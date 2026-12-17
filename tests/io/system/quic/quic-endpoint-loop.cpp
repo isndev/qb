@@ -399,97 +399,6 @@ TEST(QuicEndpointLoop, RemoteUnidirectionalStreamQuotaRenewsAfterClose) {
     qb::io::async::listener::current.clear();
 }
 
-namespace quic_endpoint_loop_test {
-
-// The native backend behind a counter of the endpoint's writer attempts (`drain_packets` calls).
-class CountingNativeBackend final : public qb::io::quic::backend {
-    std::unique_ptr<qb::io::quic::backend> _native = qb::io::quic::make_native_backend();
-
-public:
-    std::size_t writer_attempts = 0;
-
-    void
-    configure(qb::io::quic::settings const &config) override {
-        _native->configure(config);
-    }
-    void
-    start_server(qb::io::endpoint const &local, std::vector<std::string> const &alpn, qb::io::quic::tls_config const &tls) override {
-        _native->start_server(local, alpn, tls);
-    }
-    void
-    start_client(qb::io::endpoint const &local, qb::io::endpoint const &remote, std::vector<std::string> const &alpn,
-                 qb::io::quic::tls_config const &tls) override {
-        _native->start_client(local, remote, alpn, tls);
-    }
-    void
-    on_udp_datagram(qb::io::quic::packet_view datagram) override {
-        _native->on_udp_datagram(datagram);
-    }
-    void
-    on_timeout(std::chrono::steady_clock::time_point now) override {
-        _native->on_timeout(now);
-    }
-    [[nodiscard]] std::chrono::steady_clock::time_point
-    next_timeout() const override {
-        return _native->next_timeout();
-    }
-    [[nodiscard]] bool
-    wants_write() const noexcept override {
-        return _native->wants_write();
-    }
-    std::vector<qb::io::quic::packet>
-    drain_packets() override {
-        ++writer_attempts;
-        return _native->drain_packets();
-    }
-    std::vector<qb::io::quic::backend_event>
-    drain_events() override {
-        return _native->drain_events();
-    }
-    [[nodiscard]] std::uint64_t
-    open_stream(qb::io::quic::stream_direction direction) override {
-        return _native->open_stream(direction);
-    }
-    [[nodiscard]] std::uint64_t
-    open_stream(std::uint64_t connection_id, qb::io::quic::stream_direction direction) override {
-        return _native->open_stream(connection_id, direction);
-    }
-    void
-    send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) override {
-        _native->send_stream_data(connection_id, stream_id, data, fin);
-    }
-    void
-    extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) override {
-        _native->extend_stream_credit(connection_id, stream_id, bytes);
-    }
-    void
-    reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
-        _native->reset_stream(connection_id, stream_id, code);
-    }
-    void
-    stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
-        _native->stop_stream(connection_id, stream_id, code);
-    }
-    void
-    send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) override {
-        _native->send_datagram(connection_id, data);
-    }
-    void
-    close_connection(std::uint64_t connection_id, std::uint64_t code, std::string_view reason) override {
-        _native->close_connection(connection_id, code, reason);
-    }
-    void
-    close(std::uint64_t code, std::string_view reason) override {
-        _native->close(code, reason);
-    }
-    [[nodiscard]] qb::io::quic::stats
-    current_stats() const noexcept override {
-        return _native->current_stats();
-    }
-};
-
-} // namespace quic_endpoint_loop_test
-
 /**
  * @test A stream without flow-control credit does not keep the endpoint's writer spinning
  * @brief The server grants 16 bytes per client stream and never more on its own. The client queues 64
@@ -521,7 +430,7 @@ TEST(QuicEndpointLoop, CreditBlockedStreamLeavesTheWriterIdle) {
     server_settings.max_stream_data_bidi_remote = 16;
     CreditServer server;
     server.set_settings(server_settings);
-    auto               counting = std::make_unique<quic_endpoint_loop_test::CountingNativeBackend>();
+    auto               counting = std::make_unique<qb::io::test::CountingNativeBackend>();
     auto              *probe    = counting.get();
     CallbackQuicClient client{std::move(counting)};
     establish_loopback(server, client);
@@ -546,6 +455,97 @@ TEST(QuicEndpointLoop, CreditBlockedStreamLeavesTheWriterIdle) {
         << "credit must resume the stream";
     EXPECT_EQ(server.received, payload);
 
+    client.close();
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_turn_test {
+
+// A server endpoint that keeps the id of the connection it was told connected.
+class TurnServer : public qb::io::async::quic::endpoint {
+public:
+    std::uint64_t connection_id = 0;
+    using endpoint::endpoint;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        connection_id = ev.connection_id;
+    }
+};
+
+// Both ends quiet: neither has a deadline in the next two seconds -- the handshake's acknowledgements and their timers
+// are done.
+[[nodiscard]] inline bool
+quiet(qb::io::test::CountingNativeBackend const &a, qb::io::test::CountingNativeBackend const &b) {
+    return pump_until(
+        [&] {
+            const auto far = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            return a.next_timeout() > far && b.next_timeout() > far;
+        },
+        std::chrono::seconds(5));
+}
+
+// Whether a server given work holds it with no timer of its own to send it: nothing left since `sent_before`, and its
+// next deadline more than a second away.
+[[nodiscard]] inline bool
+held_past_its_timer(qb::io::test::CountingNativeBackend const &server, std::uint64_t sent_before) {
+    return server.packets_out == sent_before && server.next_timeout() > std::chrono::steady_clock::now() + std::chrono::seconds(1);
+}
+
+} // namespace quic_endpoint_loop_turn_test
+
+/**
+ * @test What a server writes on a quiet connection leaves in the drain after the write, or at the timer the library
+ *       asks for -- never at a later deadline of the connection's
+ * @brief Huly QB-1284: a server's drain attempts the connections that have work and those due at its time; what the
+ *        library holds back -- its pacing -- leaves at the endpoint's timer, armed at the library's own expiry. A
+ *        connection quiet at both ends (no deadline in the next two seconds), then five writes made outside any
+ *        dispatch, each after the connection is quiet again: the loop passes until the client holds the bytes, every
+ *        pass but the client's read one of the server's timer (its calls counted). A server that left the bytes unsent
+ *        with its next deadline over a second away holds them for a later deadline: refused at once.
+ */
+TEST(QuicEndpointLoop, WhatAServerWritesLeavesInTheDrainAfterTheWriteOrAtTheTimerTheLibraryAsksFor) {
+    namespace t = quic_endpoint_loop_turn_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    auto               serving = std::make_unique<qb::io::test::CountingNativeBackend>();
+    auto               reading = std::make_unique<qb::io::test::CountingNativeBackend>();
+    auto              *s       = serving.get();
+    auto              *c       = reading.get();
+    t::TurnServer      server{std::move(serving)};
+    CallbackQuicClient client{std::move(reading)};
+    establish_loopback(server, client);
+    ASSERT_TRUE(pump_until([&] { return server.connection_id != 0; }, std::chrono::seconds(5)));
+    const auto  stream = server.open_bidirectional_stream(server.connection_id);
+    std::string expected;
+    std::string spelled;
+    for (int k = 0; k < 5; ++k) {
+        ASSERT_TRUE(t::quiet(*s, *c)) << "write " << k << ": the connection never became quiet, the case proves nothing";
+        const std::string bytes(24, static_cast<char>('k' + k));
+        expected += bytes;
+        const auto sent_before   = s->packets_out;
+        const auto timers_before = s->timer_calls;
+        server.send_stream_data(server.connection_id, stream.id(), std::string_view{bytes});
+        int  passes = 0;
+        bool held   = false;
+        while (client.received.size() < expected.size() && passes < 10) {
+            if (t::held_past_its_timer(*s, sent_before)) {
+                held = true;
+                break;
+            }
+            qb::io::async::run(EVRUN_ONCE);
+            ++passes;
+        }
+        const auto timer_passes = s->timer_calls - timers_before;
+        spelled += std::to_string(passes) + "/" + std::to_string(timer_passes) + " ";
+        ASSERT_FALSE(held) << "write " << k << ": its bytes were held, the server's next deadline over a second away";
+        ASSERT_EQ(client.received, expected) << "write " << k << ": its bytes did not arrive in " << passes << " passes";
+        EXPECT_LE(static_cast<std::uint64_t>(passes), 1 + timer_passes)
+            << "write " << k << ": a pass that was neither the client's read nor the server's timer";
+    }
+    std::cout << "[  COUNT   ] per write, the loop passes to the client's read / the server's timer calls among them: " << spelled << '\n';
     client.close();
     server.close();
     qb::io::async::listener::current.clear();

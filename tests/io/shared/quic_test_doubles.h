@@ -722,6 +722,98 @@ deliver_quic_packets(qb::io::quic::backend &from, qb::io::quic::backend &to) {
         to.on_udp_datagram(view);
     }
 }
+
+// The native backend behind counters: the endpoint's writer attempts (`drain_packets` calls), the packets they gave it,
+// and its timer's calls (`on_timeout`, made by the endpoint's timer alone).
+class CountingNativeBackend final : public qb::io::quic::backend {
+    std::unique_ptr<qb::io::quic::backend> _native = qb::io::quic::make_native_backend();
+
+public:
+    std::size_t   writer_attempts = 0;
+    std::uint64_t packets_out     = 0;
+    std::uint64_t timer_calls     = 0;
+    void
+    configure(qb::io::quic::settings const &config) override {
+        _native->configure(config);
+    }
+    void
+    start_server(qb::io::endpoint const &local, std::vector<std::string> const &alpn, qb::io::quic::tls_config const &tls) override {
+        _native->start_server(local, alpn, tls);
+    }
+    void
+    start_client(qb::io::endpoint const &local, qb::io::endpoint const &remote, std::vector<std::string> const &alpn,
+                 qb::io::quic::tls_config const &tls) override {
+        _native->start_client(local, remote, alpn, tls);
+    }
+    void
+    on_udp_datagram(qb::io::quic::packet_view datagram) override {
+        _native->on_udp_datagram(datagram);
+    }
+    void
+    on_timeout(std::chrono::steady_clock::time_point now) override {
+        ++timer_calls;
+        _native->on_timeout(now);
+    }
+    [[nodiscard]] std::chrono::steady_clock::time_point
+    next_timeout() const override {
+        return _native->next_timeout();
+    }
+    [[nodiscard]] bool
+    wants_write() const noexcept override {
+        return _native->wants_write();
+    }
+    std::vector<qb::io::quic::packet>
+    drain_packets() override {
+        ++writer_attempts;
+        auto packets = _native->drain_packets();
+        packets_out += packets.size();
+        return packets;
+    }
+    std::vector<qb::io::quic::backend_event>
+    drain_events() override {
+        return _native->drain_events();
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(qb::io::quic::stream_direction direction) override {
+        return _native->open_stream(direction);
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(std::uint64_t connection_id, qb::io::quic::stream_direction direction) override {
+        return _native->open_stream(connection_id, direction);
+    }
+    void
+    send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) override {
+        _native->send_stream_data(connection_id, stream_id, data, fin);
+    }
+    void
+    extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) override {
+        _native->extend_stream_credit(connection_id, stream_id, bytes);
+    }
+    void
+    reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
+        _native->reset_stream(connection_id, stream_id, code);
+    }
+    void
+    stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
+        _native->stop_stream(connection_id, stream_id, code);
+    }
+    void
+    send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) override {
+        _native->send_datagram(connection_id, data);
+    }
+    void
+    close_connection(std::uint64_t connection_id, std::uint64_t code, std::string_view reason) override {
+        _native->close_connection(connection_id, code, reason);
+    }
+    void
+    close(std::uint64_t code, std::string_view reason) override {
+        _native->close(code, reason);
+    }
+    [[nodiscard]] qb::io::quic::stats
+    current_stats() const noexcept override {
+        return _native->current_stats();
+    }
+};
 #endif // QB_HAS_QUIC
 
 } // namespace qb::io::test
