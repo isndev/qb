@@ -175,10 +175,10 @@ private:
     };
     std::vector<pending_close> _pending_closes;
     std::size_t                _pending_told = 0;
-    // The batch the outermost drain is telling, and the index of the event it tells: a start after a close under it
-    // takes from the rest the closes it keeps.
-    std::vector<qb::io::quic::backend_event> _batch;
-    std::size_t                              _batch_at = 0;
+    // The batch the outermost drain is telling -- the drain's own, named here while its handlers run and no longer --
+    // and the index of the event it tells: a start after a close under it takes from the rest the closes it keeps.
+    std::span<qb::io::quic::backend_event> _batch;
+    std::size_t                            _batch_at = 0;
     // The last listener close told (`{0}` of a server): what a close made for a connection whose own close its backend
     // never reported carries.
     qb::io::quic::disconnect_reason _listener_close_reason = qb::io::quic::disconnect_reason::application_close;
@@ -945,7 +945,6 @@ private:
             frame.returned(); // the endpoint destroyed under the handlers the drain ran: refused before it is read
             --owner._drain_depth;
             owner._draining_events = false;
-            owner._batch.clear(); // what an exception left of the batch is told by no one: a start takes nothing from it
             if (owner._credit_packets_pending) [[unlikely]]
                 owner.a_credit_outlived_its_drain();
         }
@@ -1005,8 +1004,10 @@ private:
                 if (!_backend)
                     break; // a start that threw dropped it: the reap below still runs
                 try {
-                    _batch                = _backend->drain_events();
+                    auto batch            = _backend->drain_events();
                     _event_drain_failures = 0;
+                    if (!batch.empty())
+                        tell_batch(frame, batch); // nothing leaves it: what a handler throws is held there
                 } catch (...) {
                     hold("a QUIC endpoint backend's drain_events()"); // nothing to deliver: the reap below still runs
                     // What it gave back is drained again no later than a backoff.
@@ -1019,19 +1020,6 @@ private:
                     }
                     break;
                 }
-                const auto epoch = _transport_epoch;
-                for (_batch_at = 0; _batch_at < _batch.size(); ++_batch_at) {
-                    if (_transport_epoch != epoch) [[unlikely]]
-                        break; // the transport failed, or a start began another generation, under this batch: the
-                               // rest is of connections that are gone -- a start kept from it the closes
-                               // it tells
-                    try {
-                        tell_backend_event(frame, _batch[_batch_at]);
-                    } catch (...) {
-                        hold("a QUIC endpoint's event handler");
-                    }
-                }
-                _batch.clear();
                 if (_credit_packets_pending && _backend && !credit_failed) {
                     try {
                         drain_packets_under(frame);
@@ -1128,6 +1116,30 @@ protected:
     }
 
 private:
+    /// A batch of the backend's events, told in order under the frame of the drain that took it. The endpoint names it
+    /// while its handlers run (`_batch`, `_batch_at`): a start after a close under one of them takes from the rest the
+    /// closes it keeps. Its bound is read once -- no handler adds to a batch, and one that moves the epoch ends it.
+    /// Nothing leaves it -- what a handler throws is held here --, so the endpoint never names a batch that is gone.
+    void
+    tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch) noexcept {
+        const auto epoch = _transport_epoch;
+        const auto count = batch.size();
+        _batch           = batch;
+        for (std::size_t at = 0; at < count; ++at) {
+            if (_transport_epoch != epoch) [[unlikely]]
+                break; // the transport failed, or a start began another generation, under this batch: the
+                       // rest is of connections that are gone -- a start kept from it the closes
+                       // it tells
+            _batch_at = at;
+            try {
+                tell_backend_event(frame, batch[at]);
+            } catch (...) {
+                hold("a QUIC endpoint's event handler");
+            }
+        }
+        _batch = {};
+    }
+
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
     QB_GNU_ALWAYS_INLINE void
     tell_backend_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
