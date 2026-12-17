@@ -659,8 +659,9 @@ protected:
     /// drain's retry (`packet_drain_retry()`). A client whose close was told has no deadline of that backend left to
     /// serve -- ngtcp2's expiry stays in the past after an idle close, and re-armed at it by every drain, the timer
     /// spun the loop until the program closed or connected again (Huly QB-1283) --; a failed drain's retry
-    /// still runs, and a backend put in place since is served.
-    void
+    /// still runs, and a backend put in place since is served. In line where it is called: every packet drain ends with
+    /// it, and out of line it cost that drain a call and a frame (g++ 14 left it out, one inline budget a unit).
+    QB_GNU_ALWAYS_INLINE void
     arm_timer(std::optional<qb::duration> at_most = std::nullopt) {
         if (!_backend || !_timer_event)
             return;
@@ -668,8 +669,10 @@ protected:
     }
 
     /// arm_timer() once its deadline is read: `deadline` capped by `at_most` and a failed event drain's retry, and
-    /// floored by a failing streak's instant (Huly QB-1283: so is a deadline that could not be read).
-    void
+    /// floored by a failing streak's instant (Huly QB-1283: so is a deadline that could not be read). In line with
+    /// arm_timer(): out of line, the cap it is given travels by the stack at every drain, where no drain but a failed
+    /// one has a cap.
+    QB_GNU_ALWAYS_INLINE void
     arm_at(std::chrono::steady_clock::time_point deadline, std::optional<qb::duration> at_most) noexcept {
         if (!_timer_event) [[unlikely]]
             return;                                   // a derived endpoint's call, before the watcher exists or after it went
