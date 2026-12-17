@@ -507,16 +507,25 @@ protected:
     /// only.
     void
     tell_pending_closes() {
+        own_frame frame{*this}; // the drain tells them under its call's frame: this one is a class's own call
+        tell_pending_closes_under(frame.frame);
+    }
+
+private:
+    /// `tell_pending_closes()`, under the frame of the function that tells them.
+    void
+    tell_pending_closes_under(detail::endpoint_own_frame &frame) {
         while (closes_pending()) {
             auto close = std::move(_pending_closes[_pending_told].event);
             ++_pending_told;
             try {
-                dispatch(qb::io::async::quic::event::connection_closed{
-                    close.connection_id,
-                    close.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
-                                                                                     : close.connection_reason,
-                    close.error_code, std::move(close.text), close.code_space
-                });
+                tell(frame,
+                     qb::io::async::quic::event::connection_closed{
+                         close.connection_id,
+                         close.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
+                                                                                          : close.connection_reason,
+                         close.error_code, std::move(close.text), close.code_space
+                     });
             } catch (...) {
                 hold("a QUIC endpoint's on(connection_closed) of a close left to tell");
             }
@@ -525,6 +534,7 @@ protected:
         _pending_told = 0;
     }
 
+protected:
     /// The backend replaced, or started again after its close: what named its connections is over -- the epoch moves (a
     /// drain holding its batch stops, an operation under way acts on nothing more), and a facade clears what it built
     /// on them (`backend_replaced()`): a close() then connect() from a handler under a dispatch destroyed the old
@@ -721,7 +731,7 @@ protected:
         _connected_peers.clear();
         // Held, as every dispatch (Huly QB-1283): reached from the packet drain that leads every call, it
         // unwound before that call's event drain and reap, and nothing drained the events queued after the close.
-        call_scope call{*this};
+        own_call call{*this};
         if (!listener_told) {
             // Its own close follows what waits -- closes of the generation before, then its peers' --, told by whoever tells
             // them, as the endpoint's own -- superseded by a backend start that returns first (Huly QB-1283:
@@ -751,7 +761,7 @@ protected:
         // Its own close's allocation failed: connection 0's close alone, told now -- the peers' just queued dropped, never
         // told after it. Or its listener's close was told: nothing of its own, the peers' closes told as above.
         if (!listener_told)
-            dispatch_a_failed_transports_close(error_code, reason, space);
+            dispatch_a_failed_transports_close(call.frame(), error_code, reason, space);
         call.finish();
         tell_what_a_failed_transport_queued();
     }
@@ -817,56 +827,62 @@ protected:
         }
     }
 
-    void
-    drain_backend_packets() {
-        if (!_backend)
-            return;
-        struct CreditDrainGuard {
-            endpoint              &owner;
-            qb::io::quic::backend *attached;
-            const bool             pending;              // the credit it took over: a drain that fails keeps it
-            bool                   completed = false;    // set by each return below: unset, the drain threw
-            detail::endpoint_frame frame{owner._frames}; // its mark read first at its end (Huly QB-1284)
-            ~CreditDrainGuard() noexcept {
-                frame.leave(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
-                if (owner._backend.get() != attached)
-                    return;
-                const bool failed        = !completed;
-                const bool first_failure = failed && owner._packet_drain_failures == 0;
-                if (!failed)
-                    owner._packet_drain_failures = 0;
-                else if (owner._packet_drain_failures < std::numeric_limits<std::uint32_t>::max())
-                    ++owner._packet_drain_failures;
-                // A drain an exception left keeps the credit it took over: this is still the backend that received it.
-                if (failed && pending)
-                    owner._credit_packets_pending = true;
-                // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
-                // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
-                // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
-                // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
-                // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
-                // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting failure spun.
-                if (failed && owner._socket.is_open()) {
-                    const bool datagrams = !owner._pending_udp_packets.empty();
-                    const bool owed      = owner._credit_packets_pending || owner._backend->wants_write();
-                    if (owner._io_event) {
-                        const bool write = datagrams || (first_failure && owed);
-                        if (write && !(owner._io_event->events & EV_WRITE))
-                            owner._io_event->set(owner._io_event->events | EV_WRITE);
-                        else if (!write && !first_failure && (owner._io_event->events & EV_WRITE))
-                            owner._io_event->set(owner._io_event->events & ~EV_WRITE);
-                    }
-                    try {
-                        if ((datagrams || owed) && !first_failure)
-                            owner.arm_timer(owner.packet_drain_retry());
-                        else
-                            owner.arm_timer();
-                    } catch (...) {
-                        owner.rearm_after_unread_deadline(); // its deadline could not be read
-                    }
+private:
+    /// The packet drain's guard: at its end, however the drain ends, the streak of its failures and the credit it took
+    /// over are settled -- once the mark of the frame it runs under is read (Huly QB-1284).
+    struct packet_drain_guard {
+        endpoint                   &owner;
+        detail::endpoint_own_frame &frame; // the draining function's: its mark read first at the guard's end
+        qb::io::quic::backend      *attached;
+        const bool                  pending;           // the credit it took over: a drain that fails keeps it
+        bool                        completed = false; // set by each return of the drain: unset, the drain threw
+        ~packet_drain_guard() noexcept {
+            frame.returned(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
+            if (owner._backend.get() != attached)
+                return;
+            const bool failed        = !completed;
+            const bool first_failure = failed && owner._packet_drain_failures == 0;
+            if (!failed)
+                owner._packet_drain_failures = 0;
+            else if (owner._packet_drain_failures < std::numeric_limits<std::uint32_t>::max())
+                ++owner._packet_drain_failures;
+            // A drain an exception left keeps the credit it took over: this is still the backend that received it.
+            if (failed && pending)
+                owner._credit_packets_pending = true;
+            // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
+            // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
+            // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
+            // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
+            // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
+            // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting failure spun.
+            if (failed && owner._socket.is_open()) {
+                const bool datagrams = !owner._pending_udp_packets.empty();
+                const bool owed      = owner._credit_packets_pending || owner._backend->wants_write();
+                if (owner._io_event) {
+                    const bool write = datagrams || (first_failure && owed);
+                    if (write && !(owner._io_event->events & EV_WRITE))
+                        owner._io_event->set(owner._io_event->events | EV_WRITE);
+                    else if (!write && !first_failure && (owner._io_event->events & EV_WRITE))
+                        owner._io_event->set(owner._io_event->events & ~EV_WRITE);
+                }
+                try {
+                    if ((datagrams || owed) && !first_failure)
+                        owner.arm_timer(owner.packet_drain_retry());
+                    else
+                        owner.arm_timer();
+                } catch (...) {
+                    owner.rearm_after_unread_deadline(); // its deadline could not be read
                 }
             }
-        } credit_guard{*this, _backend.get(), _credit_packets_pending};
+        }
+    };
+
+    /// `drain_backend_packets()`, under the frame of the function that drains.
+    void
+    drain_packets_under(detail::endpoint_own_frame &frame) {
+        if (!_backend)
+            return;
+        packet_drain_guard credit_guard{*this, frame, _backend.get(), _credit_packets_pending};
         // Any ordinary send/close drain also flushes credits queued by the current handler.
         // Consume before calling out: a synchronous transport failure may enqueue new credit.
         _credit_packets_pending = false;
@@ -895,8 +911,46 @@ protected:
         credit_guard.completed = true;
     }
 
+protected:
     void
-    drain_backend_events() {
+    drain_backend_packets() {
+        own_frame frame{*this}; // a start's first flush, a class's own call: a frame of their own
+        drain_packets_under(frame.frame);
+    }
+
+private:
+    /// The event drain's guard. RAII, not a bare `_draining_events = false` at the bottom: an exception escaping the
+    /// credit drain's packet generation (a plain `std::bad_alloc`) would strand `_draining_events == true` for ever,
+    /// every later call bailing out at the drain's first test -- the socket read, no event ever delivered again, on a
+    /// server for every connection. Mirrors the guards in `listener::_drain_deferred` and
+    /// `CoroutineScheduler::run_ready`. At its end the mark of the frame it runs under is read first (Huly QB-1284).
+    struct event_drain_guard {
+        endpoint                   &owner;
+        detail::endpoint_own_frame &frame; // the draining function's: its mark read first at the guard's end
+        event_drain_guard(endpoint &ep, detail::endpoint_own_frame &under) noexcept
+            : owner(ep)
+            , frame(under) {
+            ++owner._drain_depth;
+        }
+        event_drain_guard(event_drain_guard const &)            = delete;
+        event_drain_guard &operator=(event_drain_guard const &) = delete;
+        ~event_drain_guard() noexcept {
+            frame.returned(); // the endpoint destroyed under the handlers the drain ran: refused before it is read
+            --owner._drain_depth;
+            owner._draining_events = false;
+            owner._batch.clear(); // what an exception left of the batch is told by no one: a start takes nothing from it
+            // An exception can bypass the final credit flush. Arrange one writable retry
+            // without changing the watcher at all on a normally completed read -- unless the packet drain is
+            // failing: its guard decided, the timer retries (Huly QB-1283).
+            if (owner._credit_packets_pending && owner._packet_drain_failures == 0 && owner._io_event && owner._socket.is_open()
+                && !(owner._io_event->events & EV_WRITE))
+                owner._io_event->set(owner._io_event->events | EV_WRITE);
+        }
+    };
+
+    /// `drain_backend_events()`, under the frame of the function that drains.
+    void
+    drain_events_under(detail::endpoint_own_frame &frame) {
         if (!_backend && !closes_pending())
             return;
         // Non-reentrant event dispatch. A user handler reached from a dispatch() below may
@@ -913,33 +967,8 @@ protected:
         }
         // A drain a derived class runs itself is a call too: what it holds goes on from its end, unless a call of the
         // endpoint is open under it (Huly QB-1283).
-        call_scope call{*this};
-        // RAII, not a bare `_draining_events = false` at the bottom: an exception escaping the credit drain's packet
-        // generation (a plain `std::bad_alloc`) would strand `_draining_events == true` for ever, every later call bailing
-        // out at the guard above -- the socket read, no event ever delivered again, on a server for every connection.
-        // Mirrors the guards in `listener::_drain_deferred` and `CoroutineScheduler::run_ready`. A frame of the endpoint
-        // too (`handler_frame`): its own mark read first at its end (Huly QB-1284).
-        struct DrainGuard {
-            endpoint              &owner;
-            detail::endpoint_frame frame; // its mark read first at its end (Huly QB-1284)
-            explicit DrainGuard(endpoint &ep) noexcept
-                : owner(ep)
-                , frame(ep._frames) {
-                ++owner._drain_depth;
-            }
-            ~DrainGuard() noexcept {
-                frame.leave();
-                --owner._drain_depth;
-                owner._draining_events = false;
-                owner._batch.clear(); // what an exception left of the batch is told by no one: a start takes nothing from it
-                // An exception can bypass the final credit flush. Arrange one writable retry
-                // without changing the watcher at all on a normally completed read -- unless the packet drain is
-                // failing: its guard decided, the timer retries (Huly QB-1283).
-                if (owner._credit_packets_pending && owner._packet_drain_failures == 0 && owner._io_event && owner._socket.is_open()
-                    && !(owner._io_event->events & EV_WRITE))
-                    owner._io_event->set(owner._io_event->events | EV_WRITE);
-            }
-        } drain_guard{*this};
+        own_call                call{*this};
+        const event_drain_guard drain_guard{*this, frame};
         // What an event's handler throws -- the derived class's `on(...)`; a stream session's own handlers are
         // contained before (Huly QB-1283) -- is held (`hold()`), and the drain goes on: every event of the batch is
         // delivered and the reap below runs. Unwound at once, it dropped every event after it (a stream or a connection
@@ -962,7 +991,7 @@ protected:
                         left_to_outer = true;
                         break;
                     }
-                    tell_pending_closes();
+                    tell_pending_closes_under(frame);
                 }
                 if (!_backend)
                     break; // a start that threw dropped it: the reap below still runs
@@ -988,7 +1017,7 @@ protected:
                                // rest is of connections that are gone -- a start kept from it the closes
                                // it tells
                     try {
-                        dispatch_backend_event(_batch[_batch_at]);
+                        tell_backend_event(frame, _batch[_batch_at]);
                     } catch (...) {
                         hold("a QUIC endpoint's event handler");
                     }
@@ -996,7 +1025,7 @@ protected:
                 _batch.clear();
                 if (_credit_packets_pending && _backend && !credit_failed) {
                     try {
-                        drain_backend_packets();
+                        drain_packets_under(frame);
                     } catch (...) {
                         // Its guard kept the obligation: a writable event retries it while the socket is open (a failed
                         // transport has nothing left to credit). Never again in this drain, which would spin on a
@@ -1020,13 +1049,13 @@ protected:
             if (_backend)
                 sample_stats();
             try { // also after a drain whose backend a start that threw dropped (Huly QB-1283)
-                tell_after_dispatch_events();
+                tell_after_dispatch_events(frame);
             } catch (...) {
                 hold("a QUIC endpoint's reap (after_dispatch_events())");
             }
             if (_backend) {
                 try {
-                    tell_drained();
+                    tell_drained(frame);
                 } catch (...) {
                     hold("a QUIC endpoint's drained()");
                 }
@@ -1039,26 +1068,50 @@ protected:
         call.finish();
     }
 
+protected:
+    void
+    drain_backend_events() {
+        own_frame frame{*this}; // a class's own drain, a start's, a failed transport's: a frame of their own
+        drain_events_under(frame.frame);
+    }
+
     /// The two drains a call ends with: the packets, then the events. What the packet drain throws -- an allocation
     /// building a packet -- is held, and the event drain still runs: unwound from there, the events the call produced
     /// waited for the next call, and a close() -- whose watchers stop after it -- left its closes in the backend for
     /// good (Huly QB-1283). Returns whether the packet drain completed.
     bool
     drain_backend() {
+        own_frame frame{*this}; // a refused operation's drain, a class's own call: a frame of their own
+        return drain_under(frame.frame);
+    }
+
+private:
+    /// `drain_backend()`, under the frame of the call that makes it.
+    bool
+    drain_under(detail::endpoint_own_frame &frame) {
         bool packets_drained = true;
         try {
-            drain_backend_packets();
+            drain_packets_under(frame);
         } catch (...) {
             hold("a QUIC endpoint's packet drain");
             packets_drained = false;
         }
-        drain_backend_events();
+        drain_events_under(frame);
         return packets_drained;
     }
 
+protected:
     /// One backend event: the endpoint's state updated, then the event dispatched (`drain_backend_events()`).
     void
     dispatch_backend_event(qb::io::quic::backend_event const &event) {
+        own_frame frame{*this}; // the drain tells its batch under its call's frame: this one is a class's own call
+        tell_backend_event(frame.frame, event);
+    }
+
+private:
+    /// `dispatch_backend_event()`, under the frame of the function that tells the event.
+    void
+    tell_backend_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
         // A failed transport told its close (fail_transport()): what the backend reports after it is of a connection
         // that is gone -- its close again, the rest of a batch's data, which admitted a session
         // mid-stream on the dead connection --, and is dropped.
@@ -1075,7 +1128,7 @@ protected:
             // A server's peer, listed once (Huly QB-1284).
             if (_server_role && event.connection_id != 0)
                 list_connected_peer(event.connection_id);
-            dispatch(qb::io::async::quic::event::connected{event.connection_id, event.text});
+            tell(frame, qb::io::async::quic::event::connected{event.connection_id, event.text});
         } else if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
             if (!_server_role || event.connection_id == 0) {
                 _state = state::closed;
@@ -1102,35 +1155,36 @@ protected:
                     _open  = true;
                 }
             }
-            dispatch(qb::io::async::quic::event::connection_closed{
-                event.connection_id,
-                event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
-                                                                                 : event.connection_reason,
-                event.error_code, event.text, event.code_space
-            });
+            tell(frame, qb::io::async::quic::event::connection_closed{
+                            event.connection_id,
+                            event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
+                                                                                             : event.connection_reason,
+                            event.error_code, event.text, event.code_space
+                        });
         } else if (event.type == qb::io::quic::backend_event::kind::stream_started) {
-            dispatch(qb::io::async::quic::event::stream_started{
-                event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
-            });
+            tell(frame, qb::io::async::quic::event::stream_started{
+                            event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
+                        });
         } else if (event.type == qb::io::quic::backend_event::kind::stream_data) {
-            dispatch(qb::io::async::quic::event::stream_data{
-                event.connection_id, event.stream_id,
-                std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}, event.error_code != 0
-            });
+            tell(frame, qb::io::async::quic::event::stream_data{
+                            event.connection_id, event.stream_id,
+                            std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}, event.error_code != 0
+                        });
         } else if (event.type == qb::io::quic::backend_event::kind::stream_data_acked) {
-            dispatch(qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
+            tell(frame, qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
         } else if (event.type == qb::io::quic::backend_event::kind::stream_closed) {
-            dispatch(qb::io::async::quic::event::stream_closed{
-                event.connection_id, event.stream_id,
-                event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset : event.stream_reason,
-                event.error_code, event.one_half
-            });
+            tell(frame, qb::io::async::quic::event::stream_closed{
+                            event.connection_id, event.stream_id,
+                            event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset
+                                                                                           : event.stream_reason,
+                            event.error_code, event.one_half
+                        });
         } else if (event.type == qb::io::quic::backend_event::kind::datagram) {
-            dispatch(qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
+            tell(frame, qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
         } else if (event.type == qb::io::quic::backend_event::kind::stream_limit_raised) {
-            dispatch(qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
+            tell(frame, qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
         } else if (event.type == qb::io::quic::backend_event::kind::peer_stop_sending) {
-            dispatch(qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
+            tell(frame, qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
         }
     }
 
@@ -1151,8 +1205,11 @@ public:
     virtual ~endpoint() {
         close_as_it_is_destroyed(); // under a call's scope of its own: nothing leaves (Huly QB-1283)
         unregister_watchers();      // runs no code of the program
-        // Last: the frames it is destroyed under are marked -- each stops the process as control returns to it (handler_frame).
+        // Last: the frames it is destroyed under are marked -- each stops the process as control returns to it
+        // (handler_frame): every node the program built, and the one mark its own frames on the stack share.
         detail::endpoint_frame::end_every(_frames);
+        if (_own_frames)
+            *_own_frames = true;
     }
 
     [[nodiscard]] bool
@@ -1254,8 +1311,8 @@ public:
 
     void
     poll() {
-        call_scope call{*this}; // what a dispatch under it throws goes on once both drains are done (Huly QB-1283)
-        drain_backend();
+        own_call call{*this}; // what a dispatch under it throws goes on once both drains are done (Huly QB-1283)
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1266,8 +1323,8 @@ public:
             return false; // from a handler its own close() tells: listen once that close returned (Huly QB-1283)
         // The call's own scope, first: what a handler told during the start throws goes on once the start is done,
         // never from its middle -- the owned backend not replaced, the socket not bound (Huly QB-1283).
-        call_scope call{*this};
-        bool       started = false;
+        own_call call{*this};
+        bool     started = false;
         try {
             restart_after_close(); // a native backend whose creation throws: what the take-out kept is told all the same
             started = start_listening(bind_uri, cert_file, key_file, alpn_protocols);
@@ -1311,8 +1368,8 @@ public:
         if (_closing_depth > 0) [[unlikely]]
             return false; // from a handler its own close() tells: connect once that close returned (Huly QB-1283)
         // The call's own scope, first: its first flush may fail the transport too.
-        call_scope call{*this};
-        bool       started = false;
+        own_call call{*this};
+        bool     started = false;
         try {
             restart_after_close();
             started = start_connecting(remote_uri, std::move(tls), alpn_protocols);
@@ -1366,14 +1423,14 @@ public:
     send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin = false) {
         if (!_backend || !_backend_started) [[unlikely]]
             return; // no start returned: no connection to act on, and no backend made for it
-        call_scope call{*this};
+        own_call call{*this};
         act_on_backend([&] { _backend->send_stream_data(connection_for(connection_id), stream_id, data, fin); });
         // The backend took the data: what fails after it -- its packets' drain, an allocation -- is held
         // (drain_backend()), never thrown as this send's refusal: it goes on from the outermost call -- this send at
         // the top level, once the data is taken; a layer that must tell it apart opens a call_scope around its sends
         // (Huly QB-1283: a FIN that had left was followed by a reset, and HTTP/3 handed out the same
         // bytes again).
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1395,7 +1452,7 @@ public:
         // Its scope first, as every call's: at the top level the drain of act_on_backend()'s catch opened the outermost
         // one, whose end let a handler's held exception go on in place of the backend's refusal (Huly
         // QB-1283).
-        call_scope call{*this};
+        own_call call{*this};
         act_on_backend([&] { _backend->extend_stream_credit(connection_for(connection_id), stream_id, bytes); });
         _credit_packets_pending = true;
         if (_draining_events) {
@@ -1405,7 +1462,7 @@ public:
         }
         // Outside dispatch credit still flushes immediately; inside, the outer event drain
         // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound.
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1418,9 +1475,9 @@ public:
     reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
         if (!_backend || !_backend_started) [[unlikely]]
             return; // no start returned: no connection to act on, and no backend made for it
-        call_scope call{*this};
+        own_call call{*this};
         act_on_backend([&] { _backend->reset_stream(connection_for(connection_id), stream_id, application_error_code); });
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1433,9 +1490,9 @@ public:
     stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
         if (!_backend || !_backend_started) [[unlikely]]
             return; // no start returned: no connection to act on, and no backend made for it
-        call_scope call{*this};
+        own_call call{*this};
         act_on_backend([&] { _backend->stop_stream(connection_for(connection_id), stream_id, application_error_code); });
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1448,11 +1505,11 @@ public:
     send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) {
         if (!_backend || !_backend_started) [[unlikely]]
             return; // no start returned: no connection to act on, and no backend made for it
-        call_scope call{*this};
+        own_call call{*this};
         act_on_backend([&] { _backend->send_datagram(connection_for(connection_id), data); });
         // Taken, as a stream's chunk: what fails after it is held (drain_backend()), never this send's
         // refusal (Huly QB-1283).
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1472,7 +1529,7 @@ public:
         // which reported the close of a connection that never was (Huly QB-1283).
         if (!_backend || !_backend_started)
             return;
-        call_scope call{*this};
+        own_call call{*this};
         try {
             _backend->close_connection(connection_for(connection_id), application_error_code, reason);
         } catch (...) {
@@ -1481,7 +1538,7 @@ public:
             // as close() holds its backend's close (Huly QB-1283).
             hold("a QUIC endpoint backend's close_connection()");
         }
-        drain_backend();
+        drain_under(call.frame());
         call.finish();
     }
 
@@ -1508,7 +1565,7 @@ public:
      */
     void
     close(std::uint64_t application_error_code = 0, std::string_view reason = {}) {
-        call_scope call{*this};
+        own_call call{*this};
         ++_closing_depth; // end_close() takes it back, on every way out
         {
             struct close_tail {
@@ -1544,7 +1601,7 @@ public:
                     // queued before it, closes and CONNECTION_CLOSEs, still drained (Huly QB-1283).
                     hold("a QUIC endpoint backend's close()");
                 }
-                if (!drain_backend() && _backend && _backend_started) {
+                if (!drain_under(call.frame()) && _backend && _backend_started) {
                     // Its packet drain failed: what the backend still holds -- its CONNECTION_CLOSE -- is taken once
                     // more, unflushed: end_close() writes it with the rest, dropping what the socket refuses.
                     // Flushed here, a client's refused write failed the transport and told its close a second
@@ -1562,10 +1619,10 @@ public:
                 // close(), poll() or start (Huly QB-1283); a failure that lasts through this one is told
                 // by the next close().
                 if (_event_drain_failures > 0 && _backend)
-                    drain_backend_events();
+                    drain_events_under(call.frame());
             } else if (closes_pending()) {
                 timer_aside const aside{*this};
-                drain_backend_events(); // what a start kept, whose backend then threw or failed: told before the end
+                drain_events_under(call.frame()); // what a start kept, whose backend then threw or failed: told before the end
             }
         }
         call.finish();
@@ -1575,8 +1632,8 @@ public:
     on(qb::io::async::event::io const &event) {
         if (!_backend || !_socket.is_open())
             return;
-        call_scope call{*this}; // the listener contains what goes on from here (listener::on)
-        handle_io(event);
+        own_call call{*this}; // the listener contains what goes on from here (listener::on)
+        handle_io(call.frame(), event);
         call.finish();
     }
 
@@ -1584,7 +1641,7 @@ public:
     on(qb::io::async::event::timer &) {
         if (!_backend || !_socket.is_open()) // closed, or its transport failed: no timeout of it is left to serve
             return;
-        call_scope call{*this};
+        own_call call{*this};
         try {
             _backend->on_timeout(std::chrono::steady_clock::now());
         } catch (...) {
@@ -1592,8 +1649,8 @@ public:
             // the timer; unwound from here, nothing was written until a datagram came (Huly QB-1283).
             hold("a QUIC endpoint backend's on_timeout()");
         }
-        drain_backend();
-        retry_a_failed_pass(call);
+        drain_under(call.frame());
+        retry_a_failed_pass(call.outermost());
         call.finish();
     }
 
@@ -1732,9 +1789,9 @@ private:
     /// event -- ran the timer at every loop pass, a held exception and a log line each (Huly QB-1283).
     /// The instant is fixed here, and no re-arm moves it. Any other pass ends the streak.
     void
-    retry_a_failed_pass(call_scope const &call) noexcept {
+    retry_a_failed_pass(const bool outermost) noexcept {
         bool spinning = false;
-        if (call.outermost() && _held && _backend && _timer_event && _socket.is_open()) {
+        if (outermost && _held && _backend && _timer_event && _socket.is_open()) {
             try {
                 spinning = _backend->next_timeout() <= std::chrono::steady_clock::now();
             } catch (...) {
@@ -1791,7 +1848,7 @@ private:
 
     /// The readable / writable event of the socket (`on(event::io)`).
     void
-    handle_io(qb::io::async::event::io const &event) {
+    handle_io(detail::endpoint_own_frame &frame, qb::io::async::event::io const &event) {
         if (::qb::io::async::detail::killed_by_its_loop(event._revents)) [[unlikely]]
             return fail_on_the_loops_kill();
         int        read_error = 0; // a client's hard read error: its transport fails once what came before it is drained
@@ -1843,7 +1900,7 @@ private:
         }
         if (event._revents & EV_WRITE)
             flush_udp_packets();
-        drain_backend(); // what its packet drain throws is held: the read's own failure below still runs
+        drain_under(frame); // what its packet drain throws is held: the read's own failure below still runs
         if (read_error != 0 && _transport_epoch == epoch && _socket.is_open()) [[unlikely]] { // still the transport it came from
             fail_its_socket(static_cast<std::uint64_t>(read_error), "QUIC UDP read failed");
             drain_what_a_failed_transport_queued(); // the watcher's call drains nothing after this (Huly QB-1284)
@@ -1920,9 +1977,11 @@ public:
     /**
      * @brief A frame of the endpoint around code of the program it runs -- a handler, a hook, a session's callback or
      *        destructor --, ended as that code returns (Huly QB-1284).
-     * @details The endpoint is destroyed from outside its own frames. Every frame of the endpoint -- a call's scope, a
-     *          drain's guard, this one -- is a node of the endpoint's chain of live frames (`detail::endpoint_frame`): the
-     *          destructor marks them, and a frame reads its own mark first when control returns to it -- set, the process
+     * @details The endpoint is destroyed from outside its own frames. Every frame of the endpoint has a mark the destructor
+     *          sets: a frame the program builds -- a call's scope, this one -- is a node of the endpoint's chain of live
+     *          frames (`detail::endpoint_frame`) and has its own; the frames the endpoint's own functions hold on a stack
+     *          -- a call, a drain, each handler they run -- share one, their outermost's (`detail::endpoint_own_frame`). A
+     *          frame reads its mark first when control returns to it -- set, the process
      *          stops with one line on stderr (`detail::refuse_endpoint_destroyed_under_its_frames()`), in every build,
      *          before anything of the endpoint is read. In 3.3.0 such a frame read the freed endpoint: a use-after-free,
      *          silent or a crash by luck. A frame that never returns stops nothing: `std::exit()` from a handler destroys
@@ -1967,42 +2026,138 @@ private:
     /// frame ends with it, before the destructor marks the frames it is destroyed under.
     void
     close_as_it_is_destroyed() {
-        call_scope call{*this};
+        own_call call{*this};
         close();
     }
 
 protected:
-    /// Every dispatch the endpoint makes of an event it builds runs under a frame of its own, around that handler alone:
-    /// the endpoint destroyed by the handler is refused as the handler returns, before anything of the endpoint is read
-    /// (Huly QB-1284). An event passed as a temporary binds here before it binds the handler's `const &`.
+    /// An event a class derived from the endpoint dispatches from its own code, built in place: its handler runs under a
+    /// frame of the endpoint, as every dispatch the endpoint makes (`tell()`) -- the endpoint destroyed by the handler is
+    /// refused as the handler returns, before anything of the endpoint is read (Huly QB-1284). An event passed as a
+    /// temporary binds here before it binds the handler's `const &`; one the class names binds the handler itself.
     template <typename Event>
     requires(!std::is_lvalue_reference_v<Event>)
     void
     dispatch(Event &&event) {
-        const handler_frame frame{*this};
-        dispatch(static_cast<Event const &>(event));
+        own_frame frame{*this};
+        tell(frame.frame, static_cast<Event const &>(event));
     }
 
 private:
-    /// The hooks a drain runs, and the one a replaced backend tells, each under a frame of its own (Huly QB-1284).
+    /// A frame of the endpoint's own for a function that no call's scope covers, ended as the function returns
+    /// (`detail::endpoint_own_frame`): the outermost of its stack, or under the one that is.
+    struct own_frame {
+        detail::endpoint_own_frame frame;
+        explicit own_frame(endpoint &owner) noexcept
+            : frame(owner._own_frames) {}
+        own_frame(own_frame const &)            = delete;
+        own_frame &operator=(own_frame const &) = delete;
+        ~own_frame() noexcept {
+            frame.leave();
+        }
+    };
+
+    /// The program's code, run under a frame of the endpoint's own: as it returns, or throws, the frame's mark is read
+    /// before anything of the endpoint (Huly QB-1284).
+    struct programs_code {
+        detail::endpoint_own_frame &frame;
+        ~programs_code() noexcept {
+            frame.returned();
+        }
+    };
+
+    /// One call of the endpoint that the endpoint makes itself -- every public call that drains or dispatches, a failed
+    /// transport's tell, the destructor's close --: `call_scope`'s rule for what a dispatch under it throws, with a frame
+    /// of the endpoint's own in place of a node (`detail::endpoint_own_frame`). Never kept across a suspension: an
+    /// automatic object of a function of the endpoint.
+    class own_call {
+    public:
+        explicit own_call(endpoint &owner) noexcept
+            : _owner(owner)
+            , _outermost(owner._call_depth == 0)
+            , _frame(owner._own_frames) {
+            ++owner._call_depth;
+        }
+        own_call(own_call const &)            = delete;
+        own_call &operator=(own_call const &) = delete;
+
+        ~own_call() noexcept {
+            if (!_open)
+                return;
+            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
+            --_owner._call_depth;
+            if (_outermost && _owner._held) [[unlikely]]
+                _owner.drop_held("logged: the call it was held for ended without it");
+        }
+
+        /// The call's own work is done: `call_scope::finish()`.
+        void
+        finish() {
+            if (!_open)
+                return;
+            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
+            _open = false;
+            --_owner._call_depth;
+            if (_outermost && _owner._held) [[unlikely]] {
+                if (std::uncaught_exceptions() != 0) {
+                    _owner.drop_held("logged: std::uncaught_exceptions() != 0 -- a destructor during an unwinding");
+                    return;
+                }
+                _owner._held_by = nullptr;
+                std::rethrow_exception(std::exchange(_owner._held, nullptr));
+            }
+        }
+
+        [[nodiscard]] bool
+        outermost() const noexcept {
+            return _outermost;
+        }
+
+        /// The call's frame: what the call runs of the program's code runs under it.
+        [[nodiscard]] detail::endpoint_own_frame &
+        frame() noexcept {
+            return _frame;
+        }
+
+    private:
+        endpoint                  &_owner;
+        const bool                 _outermost;
+        detail::endpoint_own_frame _frame; ///< its mark is read first at the call's end
+        bool                       _open = true;
+    };
+
+    /// Every dispatch the endpoint makes of an event -- one it builds in place or one it names -- goes through here: the
+    /// handler runs under the frame of the function that tells it, whose mark is read as the handler returns or throws,
+    /// before anything of the endpoint (Huly QB-1284). No site of the endpoint calls `dispatch()` itself: an event a
+    /// site had named would bind the handler bare, around the frame.
+    template <typename Event>
     void
-    tell_after_dispatch_events() {
-        const handler_frame frame{*this};
+    tell(detail::endpoint_own_frame &frame, Event const &event) {
+        const programs_code under{frame};
+        dispatch(event); // a named event: the handler itself
+    }
+
+    /// The hooks a drain runs, and the one a replaced backend tells: the frame's mark read as each returns (Huly QB-1284).
+    void
+    tell_after_dispatch_events(detail::endpoint_own_frame &frame) {
+        const programs_code under{frame};
         after_dispatch_events();
     }
     void
-    tell_drained() {
-        const handler_frame frame{*this};
+    tell_drained(detail::endpoint_own_frame &frame) {
+        const programs_code under{frame};
         drained();
     }
     void
     tell_backend_replaced() noexcept {
-        const handler_frame frame{*this};
+        own_frame           frame{*this}; // set_backend() opens no call: a frame of its own
+        const programs_code under{frame.frame};
         backend_replaced();
     }
 
     bool                    _native_backend_owned = false;
-    detail::endpoint_frame *_frames               = nullptr; ///< the chain of its live frames, the latest first
+    detail::endpoint_frame *_frames               = nullptr; ///< the chain of the frames the program built, the latest first
+    bool                   *_own_frames           = nullptr; ///< the mark of its outermost own frame on the stack, if any
 
     /// This side's socket failed -- a failed read or write, the loop's kill: the transport fails with the system's error,
     /// its space told (`close_code_space::system`, Huly QB-1284).
@@ -2087,11 +2242,12 @@ private:
 
     /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284).
     void
-    dispatch_a_failed_transports_close(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space) {
+    dispatch_a_failed_transports_close(detail::endpoint_own_frame &frame, std::uint64_t error_code, std::string_view reason,
+                                       qb::io::quic::close_code_space space) {
         try {
-            dispatch(qb::io::async::quic::event::connection_closed{
-                0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
-            });
+            tell(frame, qb::io::async::quic::event::connection_closed{
+                            0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
+                        });
         } catch (...) {
             hold("a QUIC endpoint's on(connection_closed) for its failed transport");
         }
@@ -2151,7 +2307,15 @@ private:
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
     }
+
+    template <typename>
+    friend struct endpoint_test_peer;
 };
+
+/// A door into an endpoint for qb's own tests, declared here and defined by them alone -- a specialisation on a type of
+/// the test's own; the product has no definition of it.
+template <typename Test>
+struct endpoint_test_peer;
 
 } // namespace qb::io::async::quic
 
