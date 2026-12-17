@@ -12064,10 +12064,24 @@ struct io_handler_test_peer<quic_adapter_index_test::Registry> {
         const auto it = h._keys_of.find(connection_id);
         return it == h._keys_of.end() ? 0 : it->second.first.size();
     }
-    /// Whether the index knows every session of the table: else a close walks.
+    /// Whether the index's count of the sessions it was told of is the table's size.
     static bool
     counted(handler const &h) {
         return h._indexed == h._sessions.size();
+    }
+    /// Whether every key the tables took in is listed.
+    static bool
+    whole(handler const &h) {
+        return h._index_whole;
+    }
+    /// A session admitted as a registration admits it -- in the table, counted -- whose listing failed: the index short
+    /// of its key, as the listing's catch leaves it.
+    static void
+    admit_unlisted(handler &h, std::uint64_t connection_id, std::uint64_t stream_id) {
+        h._sessions.emplace(qb::io::async::quic::stream_key{connection_id, stream_id},
+                            std::make_shared<quic_adapter_index_test::StreamOnly>(stream_id));
+        ++h._indexed;
+        h.index_lost_();
     }
 };
 } // namespace qb::io::async::quic
@@ -12112,4 +12126,34 @@ TEST(QuicRegistryIndex, AConnectionsCloseReadsItsOwnStreamsWhateverTheOthersHold
     EXPECT_TRUE(door::counted(registry)) << "the walk did not make the index again";
     EXPECT_EQ(door::listed(registry, 2), streams - 1);
     EXPECT_EQ(registry.session_count(), connections * streams - 1 - 2 * streams);
+}
+
+/**
+ * @test An index short of a key leaves the closes walking until one makes it again, whatever the count says
+ * @brief Huly QB-1284: a session admitted while its listing failed is in the table and counted, its key listed nowhere.
+ *        A registration and an unregistration after it leave the count equal to the table's size; the closes still walk
+ *        -- the index says it lost a key -- so the close of that session's connection clears it with that connection's
+ *        other sessions, and no other connection's, and makes the index whole again.
+ */
+TEST(QuicRegistryIndex, AnIndexShortOfAKeyLeavesTheClosesWalkingUntilOneMakesItAgain) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    quic_adapter_index_test::Registry registry;
+    for (std::uint64_t c = 1; c <= 8; ++c)
+        for (std::uint64_t s = 0; s < 4; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    door::admit_unlisted(registry, 5, 100);
+    EXPECT_FALSE(door::whole(registry));
+    ASSERT_NE(registry.registerSession(6, 200), nullptr); // a put and a take: the count stays the table's
+    registry.unregisterSession(3, 0);
+    EXPECT_TRUE(door::counted(registry));
+    EXPECT_FALSE(door::whole(registry));
+    registry.clearSessions(5);
+    EXPECT_EQ(registry.session(5, 100), nullptr) << "the session whose key the index lost survived its connection's close";
+    for (std::uint64_t s = 0; s < 4; ++s)
+        EXPECT_EQ(registry.session(5, 4 * s), nullptr);
+    EXPECT_EQ(registry.session_count(), 8u * 4u + 1u - 1u - 4u) << "the close cleared another connection's entries";
+    EXPECT_NE(registry.session(6, 200), nullptr);
+    EXPECT_NE(registry.session(6, 0), nullptr);
+    EXPECT_TRUE(door::whole(registry)) << "the walking close did not make the index again";
+    EXPECT_TRUE(door::counted(registry));
 }

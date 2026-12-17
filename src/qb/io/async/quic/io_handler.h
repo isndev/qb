@@ -385,12 +385,12 @@ public:
         // ended, a session taken out --, and forgets the connection at its close; an id whose entries left stays listed
         // until its list, grown to twice what its last compaction left, keeps only the ids a table still holds. It counts
         // the sessions it was told of: one put in or taken out through the mutable sessions() is not, and when that count
-        // is not the table's size the close walks the three tables, as it did, and makes the index again from them. One
-        // put in and one taken out together keep the count: that close does not see the one put in. The tables are looked
-        // up in the order the walks went -- the sessions, then the ended streams, then the sessions taken out --, and the
-        // index's own table is read by key, never walked. A list is compacted where it grows: its ids sorted and kept once,
-        // each looked up in the three tables.
-        if (_indexed == _sessions.size()) [[likely]] {
+        // is not the table's size, or a list could not grow, the close walks the tables, as it did, and makes the index
+        // again. Its limit: a session put in through sessions() and another taken out through it keep the count, and the
+        // close of the one put in's connection leaves it registered -- as every close after does, while the count holds.
+        // The tables are looked up in the walks' order (sessions, ended streams, sessions taken out); the index's table is
+        // read by key, never walked; a list is compacted where it grows, its ids sorted, kept once, looked up.
+        if (_index_whole && _indexed == _sessions.size()) [[likely]] {
             clear_indexed_connection_(connection_id);
             return;
         }
@@ -1979,8 +1979,9 @@ private:
     let_go_every_session() noexcept {
         for (auto it = _sessions.begin(); it != _sessions.end();)
             it = let_go(it);
-        _keys_of = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
-        _indexed = 0;
+        _keys_of     = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
+        _indexed     = 0;
+        _index_whole = true;
     }
 
     /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.
@@ -2024,15 +2025,18 @@ private:
     };
 
     // Each connection's stream ids in the three tables, and the size its list had after its last compaction; the count of
-    // the sessions it was told of (clearSessions(std::uint64_t)). Its own table is read by key only.
+    // the sessions it was told of, and whether every key a table took in is listed (clearSessions(std::uint64_t)). Its
+    // own table is read by key only.
     qb::unordered_map<std::uint64_t, std::pair<std::vector<std::uint64_t>, std::size_t>> _keys_of;
-    std::size_t                                                                          _indexed = 0;
+    std::size_t                                                                          _indexed     = 0;
+    bool                                                                                 _index_whole = true;
 
     template <typename>
     friend struct io_handler_test_peer;
 
     /// A key a table took in, listed under its connection; a list grown to twice what its last compaction left keeps the
-    /// ids a table still holds, once each. A list that cannot grow leaves the count wrong: the closes walk.
+    /// ids a table still holds, once each. A list that cannot grow leaves the index short of a key: the closes walk until
+    /// one of them makes it again.
     void
     index_if_new_(stream_key const &key, bool taken_in) noexcept {
         if (!taken_in)
@@ -2050,8 +2054,14 @@ private:
                 compacted = streams.size();
             }
         } catch (...) {
-            _indexed = static_cast<std::size_t>(-1);
+            index_lost_();
         }
+    }
+
+    /// The index no longer knows every key the tables took in: the closes walk the tables until one makes it again.
+    void
+    index_lost_() noexcept {
+        _index_whole = false;
     }
 
     std::pair<typename session_map_t::iterator, bool>
@@ -2066,7 +2076,8 @@ private:
 
     typename session_map_t::iterator
     erase_indexed_(typename session_map_t::iterator at) noexcept {
-        --_indexed;
+        if (_indexed != 0) // a session put in through sessions() leaves through here too
+            --_indexed;
         return _sessions.erase(at);
     }
 
@@ -2119,8 +2130,9 @@ private:
             } else
                 ++it;
         }
-        _keys_of = {};
-        _indexed = _sessions.size();
+        _keys_of     = {};
+        _indexed     = _sessions.size();
+        _index_whole = true; // a key that cannot be listed below makes it short again
         for (auto const &[key, session] : _sessions)
             index_if_new_(key, true);
         for (auto const &[key, how] : _ended_streams)

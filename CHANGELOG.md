@@ -564,11 +564,12 @@ policy.
   its close; an id whose entries left stays listed until the connection's list, grown to twice what its last compaction
   left, keeps the ids a table still holds, once each. It counts the sessions it was told of: when a session put in or
   taken out through the mutable `sessions()` makes that count differ from the table's size, the close walks the three
-  tables, as it did, and makes the index again from them; one put in and one taken out together keep the count, and that
-  close does not see the one put in. A settlement of the sessions taken out lists the ones left unended in one walk of
+  tables, as it did, and makes the index again from them; so does it when a list could not grow. One put in and one
+  taken out together keep the count: the closes of the one put in's connection then leave it registered while the count
+  holds. A settlement of the sessions taken out lists the ones left unended in one walk of
   their table, then settles each. The id-only `session()`, `session_handle()`, `stream_session()`,
   `flush_stream_session()` and `finish_stream_session()` say what they read: every session when no connection 0 holds
-  the id -- on a server, name the connection. `quic::io_handler` is 40 bytes larger (184 bytes on macOS arm64 with
+  the id -- on a server, name the connection. `quic::io_handler` is 48 bytes larger (192 bytes on macOS arm64 with
   libc++), and so is each facade.
 
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
