@@ -977,11 +977,11 @@ activation_wait(qb::ActorId const id, activation_waiter &w, void (*fire)(void *,
         return activation_state::gone; // not on this core, or killed (an Activating one included: it dies)
     if (actor->is_active())
         return activation_state::active;
-    const auto it = core->_activating.find(id);
-    if (it == core->_activating.end())
+    auto *const entry = core->_activating.find(id);
+    if (entry == nullptr)
         return activation_state::gone; // alive, not active, not Activating: a failed init awaiting its reap
     // Link at the head: order among waiters is immaterial (each is resumed through the scheduler).
-    auto &head = it->second.waiters;
+    auto &head = entry->waiters;
     w.prev     = nullptr;
     w.next     = head;
     w.fire     = fire;
@@ -999,11 +999,11 @@ activation_unwait(qb::ActorId const id, activation_waiter &w) noexcept {
     // Still linked, so the entry still exists on this core (an entry never goes away with a
     // linked waiter: it fires or detaches them first). A core that is gone has no entry.
     if (VirtualCore *const core = VirtualCore::_handler; core) {
-        if (const auto it = core->_activating.find(id); it != core->_activating.end()) {
+        if (auto *const entry = core->_activating.find(id); entry != nullptr) {
             if (w.prev)
                 w.prev->next = w.next;
             else
-                it->second.waiters = w.next;
+                entry->waiters = w.next;
             if (w.next)
                 w.next->prev = w.prev;
         }
@@ -1073,4 +1073,12 @@ qb::Actor::is_actor_alive_or_activating(ActorId const id) const noexcept {
     if (unlikely(actor == nullptr))
         actor = core.__service_slot__(id);
     return actor != nullptr && actor->is_alive();
+}
+
+// The slots of the calling core's table of activations that a pass walks (Huly QB-1284), for a case that counts them:
+// here at the tail so that it moves no line of this file. Zero off a core thread.
+std::size_t
+qb::detail::activation_slots() noexcept {
+    VirtualCore const *const core = VirtualCore::_handler;
+    return core ? core->_activating.slots() : 0;
 }

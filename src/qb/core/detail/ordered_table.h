@@ -226,13 +226,16 @@ public:
             if (value->has_value()) [[likely]]
                 f(*key, static_cast<Value const &>(**value));
     }
-    /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came.
+    /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came: the walk for a
+    /// callback that changes this table, and the value is the visit's to move from.
     template <typename F>
     void
     drain(F &&f) {
         ordered_table taken;
         swap(taken);
-        taken.for_each(f);
+        for (std::size_t i = 0; i < taken._keys.size(); ++i)
+            if (taken._values[i])
+                f(static_cast<Key const &>(taken._keys[i]), *taken._values[i]);
     }
     void
     swap(ordered_table &other) noexcept {

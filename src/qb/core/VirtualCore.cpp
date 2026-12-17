@@ -95,11 +95,11 @@ VirtualCore::~VirtualCore() noexcept {
     // destruction, then return to the map for the next one.
     auto drain_activations = [this] {
         while (!_activating.empty()) {
-            auto       it         = _activating.begin();
-            Activation activation = std::move(it->second);
-            _activating.erase(it);
-            for (auto &buckets : activation.stash)
-                _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
+            _activating.drain([this](ActorId, Activation &held) { // out of the table: an insert goes to it afresh
+                Activation activation = std::move(held);
+                for (auto &buckets : activation.stash)
+                    _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
+            });
         }
         _dying_with_frame.clear();
     };
@@ -766,7 +766,7 @@ VirtualCore::__begin_activation__(Actor &actor, qb::io::async::task<bool> &&init
     Activation act;
     act.init        = std::move(init);
     act.deadline_ns = activation_deadline_ns ? now + activation_deadline_ns : 0; // 0 ⇒ no deadline
-    _activating.emplace(actor.id(), std::move(act));
+    _activating.insert(actor.id(), std::move(act));
     QB_LOG_VERB(actor << " activating (async onInit in flight)");
 }
 
@@ -774,13 +774,13 @@ qb::duration
 VirtualCore::__activation_park_cap__(qb::duration cap) const noexcept {
     // On the monotonic clock, like the request deadlines: a step of the time of day moves neither (Huly QB-1199).
     std::uint64_t nearest = 0;
-    for (auto const &entry : _activating) {
-        auto const &act = entry.second;
+    // O(activations in flight), whatever the table once held (Huly QB-1284).
+    _activating.for_each([&nearest](ActorId, Activation const &act) {
         if (act.cancelling || act.deadline_ns == 0)
-            continue;
+            return;
         if (nearest == 0 || act.deadline_ns < nearest)
             nearest = act.deadline_ns;
-    }
+    });
     if (nearest == 0)
         return cap;
     const auto now  = qb::detail::mono_nanos();
@@ -792,7 +792,7 @@ VirtualCore::__activation_park_cap__(qb::duration cap) const noexcept {
 
 bool
 VirtualCore::__is_activating__(ActorId const id) const noexcept {
-    return _activating.find(id) != _activating.end();
+    return _activating.contains(id);
 }
 
 bool
@@ -802,16 +802,16 @@ VirtualCore::__in_init__(ActorId const id) const noexcept {
 
 bool
 VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
-    auto it = _activating.find(dest);
-    if (unlikely(it == _activating.end()))
+    Activation *const act = _activating.find(dest);
+    if (unlikely(act == nullptr))
         return false; // not actually activating — caller already filtered, defensive only
-    auto &stash = it->second.stash;
+    auto &stash = act->stash;
     if (unlikely(stash.size() >= kActivationStashCap)) {
         // A wedged-in-init actor must not OOM the core: drop the overflow and fail the
-        // activation on the next pump by forcing its deadline to expire now. Report `false`
-        // so the caller disposes the dropped event's payload (it is not taken into the stash).
+        // activation on the next pump by forcing its deadline to expire now -- before the hook runs, which holds no
+        // pointer into the table. Report `false` so the caller disposes the dropped event's payload.
+        act->deadline_ns = 1; // already in the past ⇒ pump cancels + fails it
         __dead_letter__(*event, DeadLetterReason::stash_overflow);
-        it->second.deadline_ns = 1; // already in the past ⇒ pump cancels + fails it
         return false;
     }
     // Byte-copy the event's buckets out of the transient receive buffer into owned
@@ -830,21 +830,21 @@ VirtualCore::__pump_activations__() {
         return;
     const auto now = qb::detail::mono_nanos();
 
-    // Collect ids before invoking cancellation hooks: a hook may add an actor
-    // whose onInit suspends, rehashing _activating. No map iterator or reference
-    // may span that callback. New entries are considered on the next pump.
+    // Collect ids, in the order the activations began, before invoking cancellation hooks: a hook may add
+    // an actor whose onInit suspends, growing _activating. No pointer into it may span that callback.
+    // New entries are considered on the next pump. O(activations in flight) (Huly QB-1284).
     thread_local allocator::region_vector<ActorId> scan_ids;
     thread_local allocator::region_vector<ActorId> done_ids;
     scan_ids.clear();
     done_ids.clear();
     scan_ids.reserve(_activating.size());
-    for (auto const &entry : _activating)
-        scan_ids.push_back(entry.first);
+    // A walk of the activations in flight alone, which changes nothing of the table.
+    _activating.for_each([](ActorId const id, Activation const &) { scan_ids.push_back(id); });
     for (auto const id : scan_ids) {
-        auto it = _activating.find(id);
-        if (it == _activating.end())
+        Activation *const found = _activating.find(id);
+        if (found == nullptr)
             continue; // a prior hook removed it
-        auto &act = it->second;
+        auto &act = *found;
         if (act.init.done()) {
             done_ids.push_back(id);
         } else if (!act.cancelling && act.deadline_ns && now >= act.deadline_ns) {
@@ -860,11 +860,11 @@ VirtualCore::__pump_activations__() {
     }
 
     for (auto const id : done_ids) {
-        auto it = _activating.find(id);
-        if (it == _activating.end())
+        Activation *const found = _activating.find(id);
+        if (found == nullptr)
             continue;
-        Activation act = std::move(it->second);
-        _activating.erase(it);
+        Activation act = std::move(*found);
+        _activating.erase(id);
 
         const bool dying = _dying_with_frame.erase(id) != 0;
         // Read the init verdict (frame is done): a clean `co_return false`, a thrown
@@ -1320,17 +1320,17 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
         act->__cancel_coro_scope__();
     // cancel() runs user hooks synchronously. They may add an activating
     // child and rehash this table, so find the parent's entry again.
-    const auto ait = _activating.find(id);
-    if (ait != _activating.end()) {
-        if (!ait->second.init.done()) {
+    Activation *const ait = _activating.find(id);
+    if (ait != nullptr) {
+        if (!ait->init.done()) {
             _dying_with_frame.insert(id);
             return false;
         }
         // Dropped here rather than by the pump: its waiters learn the outcome here (QB-62), and its
         // stash dies here -- disposed as on the pump's failure path (until 3.3 this erase freed the
         // stashed bytes without running a single event destructor), and reported (QB-163).
-        Activation activation = std::move(ait->second);
-        _activating.erase(ait);
+        Activation activation = std::move(*ait);
+        _activating.erase(id);
         activation.init = qb::io::async::task<bool>{}; // free completed frame before user teardown
         __fire_activation_waiters__(activation, false);
         for (auto &buckets : activation.stash) {

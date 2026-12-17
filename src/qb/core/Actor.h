@@ -1923,9 +1923,9 @@ deadline_disarm(request_deadline &d) noexcept {
     if (d.armed())
         deadline_disarm_armed(d);
 }
-/// Whether the calling thread's core has any armed deadline (tests and diagnostics; the pass reads
-/// its own list).
-[[nodiscard]] bool deadlines_armed() noexcept;
+/// Whether the calling thread's core has any armed deadline (tests and diagnostics; the pass reads its own list).
+[[nodiscard]] bool        deadlines_armed() noexcept;
+[[nodiscard]] std::size_t activation_slots() noexcept; ///< the slots a pass walks of the core's activations (tests)
 /// The pass hook: fire every deadline of `l` at or before now. `now_ns` is a fresh `mono_now()`
 /// reading the caller already made (an idle pass has one), or 0 -- then the coarse pre-check
 /// decides whether the precise clock is read at all.

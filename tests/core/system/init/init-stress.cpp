@@ -222,3 +222,91 @@ TEST(InitStress, StashOverflowFailsActivation) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------------------------
+// What a pass walks of a core's activations is what is in flight NOW (Huly QB-1284). N actors whose onInit() suspends
+// are spawned and all activate; then ONE more suspends, and while it is in flight the core's table of activations
+// holds one slot -- for N = 16 as for N = 4 096. The table the activations were held in before kept every slot it
+// ever grew to, and a pass walked them all while one activation was in flight.
+// ---------------------------------------------------------------------------------------------
+namespace activation_walk_test {
+
+using namespace std::chrono_literals;
+
+std::size_t g_activated  = 0; // written by core 0 only, as the two below
+bool        g_long_ready = false;
+std::size_t g_slots      = ~std::size_t{0};
+
+class Brief final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_await context().sleep(1ms);
+        ++g_activated;
+        co_return true;
+    }
+};
+
+class Long final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_await context().sleep(150ms);
+        g_long_ready = true;
+        co_return true;
+    }
+};
+
+class Spawning final
+    : public qb::Actor
+    , public qb::ICallback {
+    const std::size_t _n;
+    int               _phase  = 0;
+    int               _settle = 0;
+
+public:
+    explicit Spawning(std::size_t const n)
+        : _n(n) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        if (_phase == 0) {
+            for (std::size_t k = 0; k < _n; ++k)
+                addRefActor<Brief>();
+            _phase = 1;
+        } else if (_phase == 1 && g_activated == _n && ++_settle == 3) { // the pump has ended them all
+            addRefActor<Long>();                                         // its onInit() suspends: the one activation in flight
+            _phase = 2;
+        } else if (_phase == 2) {
+            g_slots = qb::detail::activation_slots();
+            _phase  = 3;
+        } else if (_phase == 3 && g_long_ready) {
+            push<qb::KillEvent>(qb::BroadcastId(getIndex()));
+            _phase = 4;
+        }
+    }
+};
+
+} // namespace activation_walk_test
+
+TEST(InitStress, APassWalksTheActivationsInFlightNotWhatTheTableOnceHeld) {
+    using namespace activation_walk_test;
+    for (const std::size_t n : {std::size_t{16}, std::size_t{4096}}) {
+        SCOPED_TRACE(n);
+        g_activated  = 0;
+        g_long_ready = false;
+        g_slots      = ~std::size_t{0};
+        qb::Main main;
+        main.addActor<Spawning>(0, n);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+        EXPECT_EQ(g_activated, n);
+        EXPECT_TRUE(g_long_ready);
+        EXPECT_EQ(g_slots, 1u) << "one activation in flight, one slot walked, whatever " << n << " activations before left";
+    }
+}

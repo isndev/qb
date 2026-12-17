@@ -152,8 +152,8 @@ private:
     friend void          detail::deadline_disarm_armed(detail::request_deadline &) noexcept;
     friend bool          detail::deadlines_armed() noexcept;
     friend std::uint64_t detail::pass_mono_nanos() noexcept;
-    // The activation waiters (`ActorHandle::ready_async`) are linked into `_activating` through
-    // the thread's current core (Huly QB-62).
+    // The activation waiters (`ActorHandle::ready_async`) are linked into `_activating` through the thread's core (QB-62).
+    friend std::size_t              detail::activation_slots() noexcept; // what a pass walks of `_activating` (QB-1284, tests)
     friend detail::activation_state detail::activation_wait(qb::ActorId, detail::activation_waiter &, void (*)(void *, bool) noexcept,
                                                             void *) noexcept;
     friend void                     detail::activation_unwait(qb::ActorId, detail::activation_waiter &) noexcept;
@@ -445,7 +445,7 @@ private:
     //     FIFO once it becomes active (the dispatch gate in `__receive_events__`),
     //   - an activation deadline bounds the window (mutual-init deadlock-proof).
     //
-    // The dispatch gate's oracle is membership in THIS map (`__is_activating__`), NOT
+    // The dispatch gate's oracle is membership in THIS table (`__is_activating__`), NOT
     // `Actor::is_active()` — the two agree on `_activated` but the gate never reads
     // `_alive`, and it DEFERS rather than withholds. `is_active()` gates the two lookups
     // (`findActor`, `isActorAlive`); `getService` gates on nothing at all. Three things
@@ -507,8 +507,8 @@ private:
             waiters = nullptr;
         }
     };
-    qb::unordered_map<ActorId, Activation> _activating;
-    DyingActorSet                          _dying_with_frame; ///< killed while their onInit frame was still suspended
+    detail::ordered_table<ActorId, Activation> _activating;       ///< in the order the activations began (Huly QB-1284)
+    DyingActorSet                              _dying_with_frame; ///< killed while their onInit frame was still suspended
 
 public:
     /// Per-actor stash cap: the events an Activating actor holds; the next one fails its activation.
