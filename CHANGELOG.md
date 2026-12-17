@@ -3394,6 +3394,15 @@ policy.
 
 ### Documentation
 
+- **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
+  so.** A component that names its protocol `Protocol` has it constructed by its own base class while the component is
+  under construction, before the derived constructor has run -- which is why `protocol()` is set in that constructor's
+  body. The rule a protocol's author follows was written nowhere: `AProtocol`'s class comment and its constructor's
+  now state it, and `readme/3_qb_io/protocols.md` opens its pitfalls with it, with what to do instead (the protocol's
+  own state in its constructor, the component's from the first `getMessageSize()`; a protocol whose constructor must
+  use its component is installed with `switch_protocol<P>(*this, ...)` from the constructed component, never named
+  `Protocol`). No code changes.
+
 - **`qb::io::transport::udp::read()` documented `0` as "the read would block".** `0` is, as in 3.3.0, a datagram of
   no octets, whose sender still becomes the reply target; a read that would block answers a negative value, told
   apart by the system error as for any socket. The comment now says so.

@@ -300,11 +300,11 @@ no_protocol() noexcept {
  * @ingroup Protocol
  * @brief Abstract base class for I/O-component-aware protocols (CRTP).
  *
- * This template class extends the `IProtocol` interface and is designed to be used
- * with the Curiously Recurring Template Pattern (CRTP). It provides the protocol
- * implementation with a reference (`_io`) to its associated I/O component (`_IO_`),
- * allowing the protocol to interact with the I/O component's buffers and dispatch
- * parsed messages to its handlers.
+ * This template class extends the `IProtocol` interface and is designed to be used with the Curiously Recurring Template
+ * Pattern (CRTP). It gives the protocol a reference (`_io`) to its I/O component (`_IO_`), through which the protocol
+ * reads the component's buffers and dispatches parsed messages to its handlers. A protocol its component names `Protocol`
+ * is constructed DURING that component's construction -- its base attaches it, before the derived constructor has run --:
+ * the protocol's constructor keeps the reference and touches nothing of the component.
  *
  * @tparam _IO_ The I/O component type (e.g., `MyTcpSession`) that this protocol works with.
  *              This `_IO_` type is expected to provide access to input/output buffers (e.g., `_io.in()`, `_io.out()`)
@@ -338,8 +338,8 @@ protected:
     AProtocol() = delete;
 
     /**
-     * @brief Constructor that associates the protocol with an I/O component.
-     * @param io Reference to the I/O component (`_IO_&`) that will use this protocol instance.
+     * @brief Constructor that associates the protocol with an I/O component: it KEEPS the reference, as a derived one must.
+     * @param io The I/O component (`_IO_&`) that will use this protocol: under construction when its base attaches a `Protocol`.
      */
     AProtocol(_IO_ &io) noexcept
         : _io(io) {}
