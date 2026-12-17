@@ -5462,6 +5462,89 @@ TEST(QuicNativeServerTurn, AConnectionWhosePeerWithholdsItsCreditIsNeitherVisite
 }
 
 /**
+ * @test A connection whose DATAGRAM waits behind a full congestion window is neither visited nor given a write attempt by a
+ *       drain, and the DATAGRAM arrives once the acknowledgements are read
+ * @brief Huly QB-1284: a DATAGRAM the library cannot send yet waits for what a read brings -- the acknowledgement that
+ *        opens the window --, not for a drain. DATAGRAMs on at both ends; one peer; the server sends 60 000 stream bytes
+ *        and, its timer served at the pacing instants and the peer's acknowledgements never handed back, fills the
+ *        window; then it sends a DATAGRAM of 100 bytes, its packets handed to the peer: the peer has no DATAGRAM and the
+ *        window has no room for another packet. One turn with no input (the packets and the events, at a time no
+ *        deadline has reached, given through the hooks): no connection visited, no write attempt, no packet. Then both
+ *        ways, timers at the clock's time: the DATAGRAM arrives.
+ */
+TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionUnvisitedUntilAReadOpensIt) {
+    namespace t = quic_handshake_ready_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers               p;
+    qb::io::quic::settings datagrams;
+    datagrams.enable_datagrams        = true;
+    datagrams.max_datagram_frame_size = 1200;
+    p.server->configure(datagrams);
+    p.start(1, datagrams);
+    ASSERT_NE(p.ids[0], 0u) << "the peer did not connect";
+    const auto    id   = p.ids[0];
+    auto         &peer = *p.clients[0];
+    std::uint64_t told = 0;
+    const auto    take = [&] {
+        for (auto const &event : peer.drain_events())
+            told += event.type == qb::io::quic::backend_event::kind::datagram ? 1 : 0;
+    };
+    const auto both_ways = [&](std::chrono::microseconds pause) { // timers at the clock's time, both ways
+        std::this_thread::sleep_for(pause);
+        if (p.server->next_timeout() <= std::chrono::steady_clock::now())
+            p.server->on_timeout(std::chrono::steady_clock::now());
+        if (peer.next_timeout() <= std::chrono::steady_clock::now())
+            peer.on_timeout(std::chrono::steady_clock::now());
+        p.route_server();
+        take();
+        p.route_clients();
+        static_cast<void>(p.server->drain_events());
+    };
+    for (int round = 0; round < 6; ++round) // the handshake's tail
+        both_ways(std::chrono::milliseconds(10));
+    const auto stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+    p.server->send_stream_data(id, stream, t::bytes_of(std::string(60000, 'f')), false);
+    // The window filled: what the pacing holds back leaves at the server's timer passes, the peer's acknowledgements never
+    // handed back -- until no other packet fits.
+    for (int pass = 0; pass < 100; ++pass) {
+        p.route_server();
+        take();
+        const auto now = p.server->current_stats();
+        if (now.bytes_in_flight + 1200 > now.congestion_window)
+            break;
+        const auto at = p.server->next_timeout();
+        if (at > std::chrono::steady_clock::now() + std::chrono::milliseconds(1))
+            break; // nothing held for the pacing: the window is as full as it gets
+        while (std::chrono::steady_clock::now() < at) {
+        }
+        p.server->on_timeout(std::chrono::steady_clock::now());
+    }
+    p.server->send_datagram(id, t::bytes_of(std::string(100, 'd')));
+    p.route_server();
+    take();
+    const auto stats = p.server->current_stats();
+    ASSERT_EQ(told, 0u) << "the DATAGRAM left with the window's bytes: the case proves nothing";
+    ASSERT_GT(stats.bytes_in_flight + 1200, stats.congestion_window) << "the window has room: the DATAGRAM is not held by it";
+    const auto attempts = h::write_attempts(*p.server, id).value_or(0);
+    h::give_drain_time(std::chrono::steady_clock::time_point{}); // before every deadline: nothing is due at the drains
+    const auto before  = h::server_children_visited(*p.server);
+    const auto packets = p.server->drain_packets().size();
+    static_cast<void>(p.server->drain_events());
+    const auto visited = h::server_children_visited(*p.server) - before;
+    h::give_drain_time(std::nullopt);
+    std::cout << "[  COST    ] a DATAGRAM behind a full window (" << stats.bytes_in_flight << " bytes in flight of " << stats.congestion_window
+              << "), one turn with no input: " << visited << " connection(s) visited, "
+              << h::write_attempts(*p.server, id).value_or(0) - attempts << " write attempt(s), " << packets << " packet(s)\n";
+    EXPECT_EQ(visited, 0u);
+    EXPECT_EQ(h::write_attempts(*p.server, id).value_or(0), attempts);
+    EXPECT_EQ(packets, 0u);
+    for (int round = 0; round < 400 && told == 0; ++round)
+        both_ways(std::chrono::microseconds(200));
+    EXPECT_EQ(told, 1u) << "the DATAGRAM held behind the window did not arrive once the acknowledgements were read";
+}
+
+/**
  * @test A write the library holds back for its pacing leaves at the timer passes its expiry asks for, with no drain
  *       giving the connection an attempt
  * @brief Huly QB-1284: bytes that wait for the library's pacing instant do not put a connection in its listener's list:
