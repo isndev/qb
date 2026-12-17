@@ -729,7 +729,8 @@ deliver_quic_packets(qb::io::quic::backend &from, qb::io::quic::backend &to) {
 }
 
 // The native backend behind counters: the endpoint's writer attempts (`drain_packets` calls), the packets they gave it,
-// and its timer's calls (`on_timeout`, made by the endpoint's timer alone).
+// and its timer's calls (`on_timeout`, made by the endpoint's timer alone). Every virtual of the backend is forwarded: an
+// endpoint over it runs as over the native backend.
 class CountingNativeBackend final : public qb::io::quic::backend {
     std::unique_ptr<qb::io::quic::backend> _native = qb::io::quic::make_native_backend();
 
@@ -833,6 +834,22 @@ public:
     [[nodiscard]] qb::io::quic::stats
     current_stats() const noexcept override {
         return _native->current_stats();
+    }
+    [[nodiscard]] std::optional<qb::duration>
+    smoothed_rtt(std::uint64_t connection_id) const noexcept override {
+        return _native->smoothed_rtt(connection_id);
+    }
+    [[nodiscard]] bool
+    set_accepting_connections(bool accepting) noexcept override {
+        return _native->set_accepting_connections(accepting);
+    }
+    [[nodiscard]] std::optional<std::uint64_t>
+    local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {
+        return _native->local_streams_left(connection_id, direction);
+    }
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept override {
+        return _native->tells_received_stop_sending();
     }
 };
 #endif // QB_HAS_QUIC
