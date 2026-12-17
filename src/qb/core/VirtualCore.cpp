@@ -91,16 +91,16 @@ VirtualCore::~VirtualCore() noexcept {
     // A suspended onInit frame must die before its actor. Its stash owns raw
     // event bytes, whose payloads need the router's type-erased disposer.
     // A payload destructor may itself add a child with suspended onInit,
-    // inserting into _activating. Extract one activation before running user
-    // destruction, then return to the map for the next one.
+    // inserting into _activating, and a frame that dies unlinks its waiters from
+    // the activations it awaits, which it finds in _activating. So each activation
+    // leaves the table alone, in the order they began, just before it dies: every
+    // one not yet destroyed stays findable, and one a destructor adds is taken too. A swap of
+    // the whole table out first would leave a dying frame's lookup nothing to find.
     auto drain_activations = [this] {
-        while (!_activating.empty()) {
-            _activating.drain([this](ActorId, Activation &held) { // out of the table: an insert goes to it afresh
-                Activation activation = std::move(held);
-                for (auto &buckets : activation.stash)
-                    _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
-            });
-        }
+        _activating.take_each([this](ActorId, Activation &activation) {
+            for (auto &buckets : activation.stash)
+                _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
+        }); // the activation, its frame with it, dies here, out of the table
         _dying_with_frame.clear();
     };
     drain_activations();

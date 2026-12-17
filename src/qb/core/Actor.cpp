@@ -996,8 +996,8 @@ void
 activation_unwait(qb::ActorId const id, activation_waiter &w) noexcept {
     if (!w.linked())
         return; // fired, detached, or never linked: the common case on every exit path
-    // Still linked, so the entry still exists on this core (an entry never goes away with a
-    // linked waiter: it fires or detaches them first). A core that is gone has no entry.
+    // Still linked, so the entry still exists on this core: an activation fires or detaches its waiters
+    // before it dies, and leaves the table alone just before (Huly QB-1284). A gone core has no entry.
     if (VirtualCore *const core = VirtualCore::_handler; core) {
         if (auto *const entry = core->_activating.find(id); entry != nullptr) {
             if (w.prev)
@@ -1081,4 +1081,18 @@ std::size_t
 qb::detail::activation_slots() noexcept {
     VirtualCore const *const core = VirtualCore::_handler;
     return core ? core->_activating.slots() : 0;
+}
+
+// The waiters linked on `id`'s activation in the calling core's table, or -1 when the table holds no activation of it
+// (Huly QB-1284), for a case that checks an activation is still findable during a core's teardown.
+std::ptrdiff_t
+qb::detail::activation_waiters(qb::ActorId const id) noexcept {
+    VirtualCore *const core  = VirtualCore::_handler;
+    auto *const        entry = core ? core->_activating.find(id) : nullptr;
+    if (entry == nullptr)
+        return -1;
+    std::ptrdiff_t n = 0;
+    for (activation_waiter const *w = entry->waiters; w != nullptr; w = w->next)
+        ++n;
+    return n;
 }

@@ -157,8 +157,8 @@ private:
     friend detail::activation_state detail::activation_wait(qb::ActorId, detail::activation_waiter &, void (*)(void *, bool) noexcept,
                                                             void *) noexcept;
     friend void                     detail::activation_unwait(qb::ActorId, detail::activation_waiter &) noexcept;
-    // A self-ask is refused while its actor is in its onInit(), and tells its request from its answer by the
-    // core's dispatch count (Huly QB-1100).
+    friend std::ptrdiff_t           detail::activation_waiters(qb::ActorId) noexcept; // an entry's waiters, -1 for none (tests)
+    // A self-ask is refused in its actor's onInit(), and tells its request from its answer by the dispatch count (QB-1100).
     friend bool detail::ask_self_begin(std::uint64_t, detail::ask_slot &) noexcept;
     friend bool detail::ask_self_arrival(std::uint64_t, detail::ask_slot &, Event &) noexcept;
     friend class CoroContext;
@@ -462,9 +462,9 @@ private:
         std::vector<std::vector<EventBucket>> stash;               ///< FIFO of byte-copied inbound unicast events
         /// The `ready_async` waiters on this activation (Huly QB-62): intrusive nodes living in
         /// the waiting coroutines' frames, fired -- unlinked first -- by whichever path ends
-        /// the activation (`__fire_activation_waiters__`). An entry never disappears with a
-        /// waiter still linked: the destructor detaches what a fire did not reach, so a frame
-        /// that finishes later finds its node unlinked and touches nothing.
+        /// the activation (`__fire_activation_waiters__`). An activation never dies with a waiter
+        /// still linked: the destructor detaches what a fire did not reach, and the pump and the
+        /// teardown take each one out of `_activating` alone, just before it dies (Huly QB-1284).
         detail::activation_waiter *waiters = nullptr;
 
         Activation() = default;

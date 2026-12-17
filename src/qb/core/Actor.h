@@ -1924,14 +1924,14 @@ deadline_disarm(request_deadline &d) noexcept {
         deadline_disarm_armed(d);
 }
 /// Whether the calling thread's core has any armed deadline (tests and diagnostics; the pass reads its own list).
-[[nodiscard]] bool        deadlines_armed() noexcept;
-[[nodiscard]] std::size_t activation_slots() noexcept; ///< the slots a pass walks of the core's activations (tests)
+[[nodiscard]] bool           deadlines_armed() noexcept;
+[[nodiscard]] std::size_t    activation_slots() noexcept;                 ///< the slots a pass walks of the core's activations (tests)
+[[nodiscard]] std::ptrdiff_t activation_waiters(qb::ActorId id) noexcept; ///< `id`'s waiters on its core, -1 off the table (tests)
 /// The pass hook: fire every deadline of `l` at or before now. `now_ns` is a fresh `mono_now()`
 /// reading the caller already made (an idle pass has one), or 0 -- then the coarse pre-check
 /// decides whether the precise clock is read at all.
 void deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept;
-/// Nanoseconds from `now_ns` to the earliest deadline of `l`: 0 when it is due, the maximum value
-/// when nothing is armed. What bounds a park -- the loop holds no timer for a request any more.
+/// Nanoseconds from `now_ns` to the earliest deadline of `l`: 0 when due, the maximum when none -- what bounds a park.
 [[nodiscard]] std::uint64_t deadlines_next_in(const deadline_list &l, std::uint64_t now_ns) noexcept;
 
 /**

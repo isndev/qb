@@ -227,7 +227,8 @@ public:
                 f(*key, static_cast<Value const &>(**value));
     }
     /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came: the walk for a
-    /// callback that changes this table, and the value is the visit's to move from.
+    /// callback that changes this table, and the value is the visit's to move from. Every entry is out of the table
+    /// while any is visited: not for values whose callbacks or destructors look each other up -- `take_each()` is.
     template <typename F>
     void
     drain(F &&f) {
@@ -236,6 +237,26 @@ public:
         for (std::size_t i = 0; i < taken._keys.size(); ++i)
             if (taken._values[i])
                 f(static_cast<Key const &>(taken._keys[i]), *taken._values[i]);
+    }
+    /// Takes the entries out one at a time, in the order they came: each is erased, then handed to `f(key, value)`,
+    /// then destroyed, while every entry not yet taken stays in the table, found by its key. What `f` or a destructor
+    /// inserts meanwhile is taken too, until the table is empty.
+    template <typename F>
+    void
+    take_each(F &&f) {
+        std::vector<Key> keys;
+        while (!empty()) {
+            keys.clear();
+            for_each([&keys](Key const &key, Value const &) { keys.push_back(key); });
+            for (Key const &key : keys) {
+                Value *const held = find(key);
+                if (held == nullptr)
+                    continue; // taken by a destructor of one taken before
+                Value taken = std::move(*held);
+                erase(key);
+                f(key, taken);
+            }
+        }
     }
     void
     swap(ordered_table &other) noexcept {

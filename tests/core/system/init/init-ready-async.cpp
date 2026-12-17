@@ -42,11 +42,14 @@
  * LeakSanitizer runs it in the `sanitize` lane, like the rest of the suite (Huly QB-1246).
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <vector>
+#include <string>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
@@ -718,3 +721,263 @@ TEST(InitReadyAsync, QB263CancelledWaiterReportsCancellationBeforeChildCleanup) 
 }
 
 } // namespace init_ready_async_test
+
+// ---------------------------------------------------------------------------------------------
+// A core's teardown takes its activations out one at a time, in the order they began, each just before it dies, so
+// that a dying frame still finds the activation it awaits (Huly QB-1284). A awaits B (and B awaits C in the chain). Each
+// frame records, as it dies, what the core holds of the activation it awaited: its waiters (0: found, this frame's node
+// already unlinked) or -1 (gone). A handler that throws tears the core down with every frame suspended: the frames die
+// in the teardown, in the order the activations began. The engine's stop kills each actor in a pass first: its frame
+// ends through its scope's cancellation, every activation still in the table, in the order of the kills.
+// ---------------------------------------------------------------------------------------------
+namespace teardown_order_test {
+
+using namespace std::chrono_literals;
+
+struct Death {
+    char           name;
+    std::ptrdiff_t awaited_waiters; ///< what the core held of the awaited activation as this frame died; -2: none awaited
+};
+std::vector<Death> g_deaths; // written by core 0 only, as the two below
+int                g_waiting = 0;
+
+/// Records, as its frame dies, the awaited activation's waiters (destroyed after the awaiter, declared before it).
+struct Probe {
+    char        name;
+    qb::ActorId awaited{};
+    ~Probe() {
+        g_deaths.push_back({name, awaited.is_valid() ? qb::detail::activation_waiters(awaited) : -2});
+    }
+};
+
+enum class Shape { a_before_b, b_before_a, chain };
+
+class Last final : public qb::Actor { // C, or B when nothing follows it: suspended until the teardown
+    const char _name;
+
+public:
+    explicit Last(char const name)
+        : _name(name) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        Probe probe{_name};
+        ++g_waiting;
+        co_await context().sleep(30s);
+        co_return true;
+    }
+};
+
+class Middle final : public qb::Actor { // B in the chain: begins, then awaits C
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        Probe probe{'B'};
+        co_await context().sleep(1ms); // B's activation began before C's
+        auto c        = addRefActor<Last>('C');
+        probe.awaited = c.id();
+        ++g_waiting;
+        co_await c.ready_async(context(), 30s);
+        co_return true;
+    }
+};
+
+qb::ActorHandle<Last> g_b; // B before A: B created by the Ender, A on a later pass
+
+class First final : public qb::Actor { // A: awaits B
+    const Shape _shape;
+
+public:
+    explicit First(Shape const shape)
+        : _shape(shape) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        Probe probe{'A'};
+        if (_shape == Shape::b_before_a) { // B's activation began before A's
+            probe.awaited = g_b.id();
+            ++g_waiting;
+            co_await g_b.ready_async(context(), 30s);
+            co_return true;
+        }
+        co_await context().sleep(1ms); // A's activation began first; B's (created now) after it
+        if (_shape == Shape::chain) {
+            auto b        = addRefActor<Middle>();
+            probe.awaited = b.id();
+            ++g_waiting;
+            co_await b.ready_async(context(), 30s);
+        } else {
+            auto b        = addRefActor<Last>('B');
+            probe.awaited = b.id();
+            ++g_waiting;
+            co_await b.ready_async(context(), 30s);
+        }
+        co_return true;
+    }
+};
+
+class Ender final
+    : public qb::Actor
+    , public qb::ICallback {
+    const Shape _shape;
+    const int   _expected;
+    const bool  _throw;
+    int         _step = 0;
+
+public:
+    Ender(Shape const shape, int const expected, bool const by_throw)
+        : _shape(shape)
+        , _expected(expected)
+        , _throw(by_throw) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        if (_shape == Shape::b_before_a && _step == 0) {
+            g_b   = addRefActor<Last>('B'); // B's activation begins
+            _step = 1;
+            return;
+        }
+        if (_shape == Shape::b_before_a && _step == 1) {
+            if (g_waiting == 1) {
+                _step = 2;
+                addRefActor<First>(_shape); // then A's, awaiting B
+            }
+            return;
+        }
+        if (g_waiting != _expected)
+            return;
+        g_waiting = -1;
+        g_b       = {};
+        if (_throw)
+            throw std::runtime_error("the core ends here, its activations suspended");
+        qb::Main::stop();
+    }
+};
+
+} // namespace teardown_order_test
+
+TEST(InitReadyAsync, ATeardownTakesEachActivationOutAloneInTheOrderTheyBegan) {
+    using namespace teardown_order_test;
+    struct Expect {
+        Shape              shape;
+        int                waiting;
+        std::vector<Death> deaths;
+    };
+    const std::vector<Expect> runs = {
+        {Shape::a_before_b, 2, {{'A', 0}, {'B', -2}}},  // B found as A's frame dies, its waiter unlinked
+        {Shape::b_before_a, 2, {{'B', -2}, {'A', -1}}}, // in the teardown, B died first, detaching A's waiter
+        {Shape::chain, 3, {{'A', 0}, {'B', 0}, {'C', -2}}}
+    }; // each found by the frame before it
+    for (const bool by_throw : {false, true}) {
+        for (auto const &run : runs) {
+            SCOPED_TRACE(std::string(by_throw ? "a handler throws" : "the engine stops") + ", shape "
+                         + std::to_string(static_cast<int>(run.shape)));
+            g_deaths.clear();
+            g_waiting = 0;
+            {
+                qb::Main main;
+                if (run.shape != Shape::b_before_a)
+                    main.addActor<First>(0, run.shape);
+                main.addActor<Ender>(0, run.shape, run.waiting, by_throw);
+                main.start(false);
+                main.join();
+                EXPECT_EQ(main.hasError(), by_throw);
+            }
+            auto expected = run.deaths;
+            if (!by_throw) { // every frame ends before the teardown, each finding what it awaited, in the kills' order
+                for (auto &death : expected)
+                    death.awaited_waiters = death.awaited_waiters == -1 ? 0 : death.awaited_waiters;
+                auto const by_name = [](Death const &l, Death const &r) {
+                    return l.name < r.name;
+                };
+                std::sort(expected.begin(), expected.end(), by_name);
+                std::sort(g_deaths.begin(), g_deaths.end(), by_name);
+            }
+            ASSERT_EQ(g_deaths.size(), expected.size());
+            for (std::size_t k = 0; k < expected.size(); ++k) {
+                EXPECT_EQ(g_deaths[k].name, expected[k].name) << "destroyed in the order the activations began";
+                EXPECT_EQ(g_deaths[k].awaited_waiters, expected[k].awaited_waiters)
+                    << g_deaths[k].name << ": what the core held of the activation it awaited, as its frame died";
+            }
+        }
+    }
+}
+
+// The same teardown with memory the case owns, for AddressSanitizer: A's frame holds a waiter node on the heap, linked
+// on B's activation through detail::activation_wait() and unlinked by detail::activation_unwait() as the frame dies,
+// then freed. A's activation began first; a handler that throws tears the core down with both suspended. B's activation
+// must not reach the node after that: under a whole-table swap the unlink missed B, and B's destructor wrote into it.
+namespace teardown_heap_test {
+
+using namespace std::chrono_literals;
+
+int g_waiting = 0; // core 0 only
+
+struct HeapWaiter {
+    qb::ActorId                    target;
+    qb::detail::activation_waiter *node = new qb::detail::activation_waiter{};
+    ~HeapWaiter() {
+        qb::detail::activation_unwait(target, *node);
+        delete node;
+    }
+};
+
+void
+on_fire(void *, bool) noexcept {}
+
+class Awaited final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_await context().sleep(30s);
+        co_return true;
+    }
+};
+
+class Holder final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_await context().sleep(1ms); // its activation began before B's
+        auto       b = addRefActor<Awaited>();
+        HeapWaiter waiter{b.id()};
+        EXPECT_EQ(qb::detail::activation_wait(b.id(), *waiter.node, &on_fire, nullptr), qb::detail::activation_state::activating);
+        ++g_waiting;
+        co_await context().sleep(30s);
+        co_return true;
+    }
+};
+
+class Thrower final
+    : public qb::Actor
+    , public qb::ICallback {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        if (g_waiting == 1) {
+            g_waiting = -1;
+            throw std::runtime_error("the core ends here, both activations suspended");
+        }
+    }
+};
+
+} // namespace teardown_heap_test
+
+TEST(InitReadyAsync, ATeardownLeavesNoWaiterNodeLinkedToMemoryItsFrameFreed) {
+    using namespace teardown_heap_test;
+    g_waiting = 0;
+    qb::Main main;
+    main.addActor<Holder>(0);
+    main.addActor<Thrower>(0);
+    main.start(false);
+    main.join();
+    EXPECT_TRUE(main.hasError());
+    EXPECT_EQ(g_waiting, -1) << "the core was torn down with both activations suspended";
+}
