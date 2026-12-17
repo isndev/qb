@@ -10392,10 +10392,10 @@ TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsRe
 
 /**
  * @test An endpoint destroyed from its handler of each event kind it dispatches is refused
- * @brief Huly QB-1284: the endpoint's dispatch sites pass the event as a temporary, which binds the frame that wraps the
- *        handler (`endpoint::dispatch(Event &&)`); a site that passed one it had named would bind the handler bare, with
- *        no frame: the batch loop then read the freed endpoint, a use-after-free ASan reports before the refusal's line.
- *        One case per kind -- the eight a backend reports.
+ * @brief Huly QB-1284: every dispatch the endpoint makes goes through one door (`endpoint::tell()`), which runs the
+ *        handler under the frame of the function that tells the event and reads the frame's mark as the handler
+ *        returns; a handler bound bare, with no frame, let the batch loop read the freed endpoint, a use-after-free ASan
+ *        reports before the refusal's line. One case per kind -- the eight a backend reports.
  */
 class QuicAdapterLifetimeByKindDeathTest : public ::testing::TestWithParam<qb::io::quic::backend_event::kind> {
 protected:
@@ -11712,6 +11712,305 @@ TEST(QuicAdapterLifetimeDeathTest, AFrameHeldAcrossASuspensionIsRefusedWithTheLi
                      routed.destroy();
                  }()),
                  "a QUIC endpoint was destroyed while a coroutine held one of its frames across a suspension");
+}
+
+// =============================================================================
+// HULY QB-1284: THE FRAMES THE ENDPOINT'S OWN FUNCTIONS HOLD ON A STACK SHARE ONE MARK
+// =============================================================================
+
+namespace quic_adapter_own_frame_test {
+
+using quic_adapter_lifetime_test::a_client;
+using quic_adapter_lifetime_test::DoomedByOneKind;
+using quic_adapter_lifetime_test::DoomedClient;
+using quic_adapter_lifetime_test::refused_cleanly;
+using quic_adapter_lifetime_test::require;
+using quic_adapter_lifetime_test::run_once;
+using quic_adapter_lifetime_test::step;
+
+/// The type the tests' door into an endpoint is defined for (`qb::io::async::quic::endpoint_test_peer`).
+struct door_key {};
+
+/// The endpoint's pointer to the mark of its outermost own frame on the stack, read through qb_test_private_member.h's
+/// door, opened below.
+struct stack_mark {
+    using type = bool *qb::io::async::quic::endpoint::*;
+};
+
+/// An endpoint that dispatches an event from its own code, outside every call of it -- built in place, through the
+/// wrapper the endpoint gives a derived class: named by its class, a class that overrides a handler hides it, and
+/// its own `dispatch(event{...})` is that handler, bare --, and whose reap runs a step.
+struct TellsFromItsOwnCode : DoomedByOneKind {
+    using DoomedByOneKind::DoomedByOneKind;
+    step at_reap;
+
+    void
+    tell_connected_now() {
+        endpoint::dispatch(qb::io::async::quic::event::connected{0, "h3"});
+    }
+
+protected:
+    void
+    after_dispatch_events() override {
+        run_once(at_reap);
+    }
+};
+
+/// An endpoint whose coroutine keeps a frame of it across a suspension -- the documented `handler_frame`, or a call's
+/// scope --, and whose handler of `connected` runs a step.
+class RoutesAcrossACall : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    step at_connected;
+
+    QB_NOINLINE quic_adapter_frame_suspension_test::Task
+                route(bool a_call) {
+        if (a_call) {
+            call_scope call{*this};
+            co_await std::suspend_always{};
+        } else {
+            const handler_frame frame{*this};
+            co_await std::suspend_always{};
+        }
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        run_once(at_connected);
+    }
+};
+
+} // namespace quic_adapter_own_frame_test
+template struct qb::io::test::private_member_door<quic_adapter_own_frame_test::stack_mark, &qb::io::async::quic::endpoint::_own_frames>;
+
+namespace qb::io::async::quic {
+/// The door these cases run the program's code through, under each frame the endpoint's own functions hold where no call
+/// of the endpoint puts it (the product declares the door and never defines it).
+template <>
+struct endpoint_test_peer<quic_adapter_own_frame_test::door_key> {
+    using step = quic_adapter_own_frame_test::step;
+
+    /// `program` under a call the endpoint makes itself: finished, or left to its destructor.
+    static void
+    under_its_own_call(endpoint &ep, step const &program, bool finished) {
+        endpoint::own_call call{ep};
+        program();
+        if (finished)
+            call.finish();
+    }
+    /// `program` under the packet drain's guard, where the code its packets run runs.
+    static void
+    under_its_packet_drain(endpoint &ep, step const &program) {
+        endpoint::own_frame          frame{ep};
+        endpoint::packet_drain_guard guard{ep, frame.frame, ep._backend.get(), false};
+        program();
+        guard.completed = true;
+    }
+    /// `program` under the event drain's guard, where the handlers of a batch run.
+    static void
+    under_its_event_drain(endpoint &ep, step const &program) {
+        endpoint::own_frame               frame{ep};
+        const endpoint::event_drain_guard guard{ep, frame.frame};
+        program();
+    }
+    /// An event the caller names, told as the endpoint tells every event of its own.
+    template <typename Event>
+    static void
+    tell_named(endpoint &ep, Event const &event) {
+        endpoint::own_frame frame{ep};
+        ep.tell(frame.frame, event);
+    }
+};
+} // namespace qb::io::async::quic
+
+/**
+ * @test An endpoint destroyed under a call's scope the program opened is refused as the scope ends
+ * @brief Huly QB-1284: `endpoint::call_scope` -- a layer's scope around its calls -- is a frame of the endpoint: at its
+ *        end, `finish()` or its destructor, it reads its own mark before it takes the endpoint's count of calls back.
+ *        Without that read both wrote into the freed endpoint: a heap-use-after-free under ASan.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedUnderACallScopeTheProgramOpenedIsRefusedAsTheScopeEnds) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t          = quic_adapter_own_frame_test;
+    const auto destroyed = [](bool finished) {
+        std::unique_ptr<t::DoomedClient> client;
+        t::a_client(client);
+        {
+            qb::io::async::quic::endpoint::call_scope layer{*client};
+            client.reset(); // the layer's own work destroys its endpoint
+            if (finished)
+                layer.finish();
+        }
+        t::require(false, "the destruction stopped the process");
+    };
+    EXPECT_DEATH(destroyed(true), t::refused_cleanly()) << "finish()";
+    EXPECT_DEATH(destroyed(false), t::refused_cleanly()) << "its destructor";
+}
+
+/**
+ * @test An endpoint destroyed under a call it makes itself, under its packet drain's guard or under its event drain's
+ *       guard, is refused at that frame's end, each alone
+ * @brief Huly QB-1284: the three ends that read the endpoint after the program's code may have run under them -- a call
+ *        the endpoint makes itself, the packet drain's guard, the event drain's guard -- read the mark of their frame
+ *        first. Every handler and hook the endpoint runs is read at its own return before control reaches them, so no
+ *        call of the endpoint reaches one of them first: the door runs the destruction under each alone. Without its
+ *        read each wrote into the freed endpoint -- the count of calls, the drain's failure streak, the depth of
+ *        drains: a heap-use-after-free under ASan.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedUnderACallOrADrainGuardOfItsOwnIsRefusedAtThatFramesEnd) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_own_frame_test;
+    using door  = qb::io::async::quic::endpoint_test_peer<t::door_key>;
+    enum class frame { a_call_finished, a_call_left, the_packet_drain, the_event_drain };
+    const auto destroyed_under = [](frame which) {
+        std::unique_ptr<t::DoomedClient> client;
+        t::a_client(client);
+        auto         &ep      = static_cast<qb::io::async::quic::endpoint &>(*client);
+        const t::step destroy = [&client] {
+            client.reset();
+        };
+        switch (which) {
+            case frame::a_call_finished:
+                door::under_its_own_call(ep, destroy, true);
+                break;
+            case frame::a_call_left:
+                door::under_its_own_call(ep, destroy, false);
+                break;
+            case frame::the_packet_drain:
+                door::under_its_packet_drain(ep, destroy);
+                break;
+            case frame::the_event_drain:
+                door::under_its_event_drain(ep, destroy);
+                break;
+        }
+        t::require(false, "the destruction stopped the process");
+    };
+    EXPECT_DEATH(destroyed_under(frame::a_call_finished), t::refused_cleanly()) << "a call of its own, finished";
+    EXPECT_DEATH(destroyed_under(frame::a_call_left), t::refused_cleanly()) << "a call of its own, left to its destructor";
+    EXPECT_DEATH(destroyed_under(frame::the_packet_drain), t::refused_cleanly()) << "the packet drain's guard";
+    EXPECT_DEATH(destroyed_under(frame::the_event_drain), t::refused_cleanly()) << "the event drain's guard";
+}
+
+/**
+ * @test An endpoint destroyed from the handler of an event it was told by name, from one a derived class dispatches from
+ *       its own code, and from its reap, is refused
+ * @brief Huly QB-1284: every dispatch the endpoint makes goes through one door (`endpoint::tell()`), which takes the
+ *        event by reference -- one the endpoint names runs its handler under the frame as one built in place does; a
+ *        `dispatch(named)` written at a site bound the handler bare, around the frame. A class derived from the endpoint
+ *        that dispatches an event of its own, built in place and outside every call, gets a frame of its own: the
+ *        outermost of its stack. The reap (`after_dispatch_events()`) is read at its return as `drained()` is.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromANamedEventsHandlerOrItsClassesOwnDispatchOrItsReapIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_own_frame_test;
+    using door  = qb::io::async::quic::endpoint_test_peer<t::door_key>;
+    enum class from { a_named_event, its_classes_own_dispatch, its_reap };
+    const auto destroyed = [](from where) {
+        FakeQuicBackend *raw = nullptr;
+        auto             ep  = std::make_unique<t::TellsFromItsOwnCode>(make_fake(raw));
+        t::require(ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the endpoint connects");
+        const t::step destroy = [&ep] {
+            ep.reset();
+        };
+        if (where == from::its_reap) {
+            ep->at_reap = destroy;
+            ep->poll();
+        } else {
+            ep->kind       = qb::io::quic::backend_event::kind::connected;
+            ep->at_handler = destroy;
+            if (where == from::a_named_event) {
+                const qb::io::async::quic::event::connected named{0, "h3"};
+                door::tell_named(*ep, named);
+            } else
+                ep->tell_connected_now();
+        }
+        t::require(false, "the handler was not told, or the destruction did not stop the process");
+    };
+    EXPECT_DEATH(destroyed(from::a_named_event), t::refused_cleanly()) << "an event told by name";
+    EXPECT_DEATH(destroyed(from::its_classes_own_dispatch), t::refused_cleanly()) << "a derived class's own dispatch";
+    EXPECT_DEATH(destroyed(from::its_reap), t::refused_cleanly()) << "after_dispatch_events()";
+}
+
+/**
+ * @test A frame a coroutine keeps across a suspension stands for no frame of the calls made meanwhile
+ * @brief Huly QB-1284: the frames the endpoint's own functions hold share the mark of the outermost one on their stack,
+ *        never a node of the chain of the frames the program built: a coroutine's `handler_frame`, or its call's scope,
+ *        lives in the coroutine's frame, and the program may end that coroutine from a handler of a call made
+ *        meanwhile. Read as the stack's mark, the node was read after the coroutine's frame was freed: a
+ *        heap-use-after-free under ASan. The call goes on, and the endpoint is destroyed after it, clean.
+ */
+TEST(QuicAdapterLifetime, AFrameACoroutineKeepsStandsForNoFrameOfTheCallsMadeMeanwhile) {
+    namespace t = quic_adapter_own_frame_test;
+    for (const bool a_call : {false, true}) {
+        SCOPED_TRACE(a_call ? "a call's scope kept across the suspension" : "a handler_frame kept across the suspension");
+        FakeQuicBackend *raw    = nullptr;
+        auto             server = std::make_unique<t::RoutesAcrossACall>(make_fake(raw));
+        ASSERT_TRUE(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        const auto routed    = server->route(a_call).handle; // suspended under its frame
+        bool       ended     = false;
+        server->at_connected = [&] {
+            routed.destroy(); // the program ends its coroutine under a call made meanwhile
+            ended = true;
+        };
+        raw->queued_events.push_back(quic_adapter_lifetime_test::connected(5));
+        raw->stats.active_connections = 1;
+        server->poll();
+        EXPECT_TRUE(ended) << "the handler was not told: the case proves nothing";
+        EXPECT_NO_THROW(server->poll()) << "the endpoint did not go on";
+        server.reset();
+    }
+}
+
+/**
+ * @test The endpoint holds no frame of its stack once its outermost call has returned or thrown
+ * @brief Huly QB-1284: the outermost of the endpoint's own frames sets the endpoint's pointer to its mark, on the stack,
+ *        and clears it at its end -- a call that returns, one that lets a held exception go on, a refused operation, a
+ *        class's own drain and failed transport, a replaced backend, a close. Left set, the pointer named a dead
+ *        frame: the next call read it, and the destructor wrote through it.
+ */
+TEST(QuicAdapterLifetime, TheEndpointHoldsNoFrameOfItsStackOnceItsOutermostCallReturnedOrThrew) {
+    namespace t          = quic_adapter_own_frame_test;
+    namespace h          = quic_adapter_held_test;
+    FakeQuicBackend *raw = nullptr;
+    h::HeldEndpoint  endpoint{make_fake(raw)};
+    const auto       held = [&endpoint] {
+        return static_cast<qb::io::async::quic::endpoint &>(endpoint).*qb::io::test::private_member<t::stack_mark>::pointer != nullptr;
+    };
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_FALSE(held()) << "after connect()";
+
+    bool under_a_handler = false;
+    endpoint.on_data     = [&](h::HeldEndpoint &, qb::io::async::quic::event::stream_data const &) {
+        under_a_handler = held();
+    };
+    raw->queued_events.push_back(h::data_event(0, 0, 'a'));
+    endpoint.poll();
+    EXPECT_TRUE(under_a_handler) << "a handler ran under no frame of the endpoint's own";
+    EXPECT_FALSE(held()) << "after a poll() that told an event";
+
+    endpoint.data_throws = {"", "handler boom"};
+    raw->queued_events.push_back(h::data_event(0, 0, 'b'));
+    EXPECT_EQ(h::what_poll_throws(endpoint), "handler boom");
+    EXPECT_FALSE(held()) << "after a poll() that let a held exception go on";
+
+    endpoint.send_stream_data(0, 0, std::string_view{"x"});
+    EXPECT_FALSE(held()) << "after a send";
+    raw->throw_on_data_send = true;
+    EXPECT_ANY_THROW(endpoint.send_stream_data(0, 0, std::string_view{"x"}));
+    EXPECT_FALSE(held()) << "after a send its backend refused";
+
+    raw->queued_events.push_back(h::data_event(0, 0, 'c'));
+    endpoint.drain_events_now();
+    EXPECT_FALSE(held()) << "after a class's own drain";
+
+    FakeQuicBackend *next = nullptr;
+    endpoint.set_backend(make_fake(next));
+    EXPECT_FALSE(held()) << "after a replaced backend";
+    endpoint.fail_transport_now();
+    EXPECT_FALSE(held()) << "after a class's own failed transport";
+    endpoint.close();
+    EXPECT_FALSE(held()) << "after close()";
 }
 
 namespace quic_adapter_failed_twice_test {

@@ -1376,24 +1376,29 @@ policy.
   was a use-after-free; `exit()` from a handler still exits (Huly QB-1284).** In 3.3.0 the endpoint's own frames -- the
   drain of its events, a call's scope, a failed transport's close, the hooks after a drain, the facades' registry --
   read the endpoint once a handler returned: an `on(connection_closed)` that destroyed its endpoint was a heap
-  use-after-free, a crash or nothing seen by luck. Each such frame is now a node of the endpoint's chain of live frames,
-  on the stack: the destructor marks them, and a frame reads its own mark first when control returns to it -- set, one
-  line on stderr (logged at the critical level too where logging is built), then `std::terminate()`, in every build,
-  before anything of the endpoint is read. The facade paths that ran the program's code under no frame now take one:
-  the hook `set_backend()` tells, the registry's `clearSessions()` and `unregisterSession()`, a session's own
-  `dispose()`, and what `feed_stream_data()` and `drain_stream_output()` run for a facade of one's own. A backend's own
-  methods are outside the rule: no code of the program runs under them with qb's backend. A frame that never returns
-  stops nothing: `exit()` called from a handler destroys a static endpoint, a heap one a static owns or a
-  `thread_local` one under frames that never resume, and the process exits with the status asked and runs its `atexit`
-  handlers, as in 3.3.0. A class derived from the endpoint that runs the program's code and then reads its own state
-  takes an `endpoint::handler_frame` around that call, or documents that a destruction from that code is undefined
-  behaviour, as it was in 3.3.0. A frame spans no suspension: a `handler_frame` kept across a `co_await` stops the
-  process as it ends if the endpoint was destroyed meanwhile, from anywhere, and the line then names the suspension.
-  Destroy the endpoint after the handler returns: hand it to `qb::io::async::defer()`, or hold it by a
-  `std::shared_ptr` that one holder keeps across the dispatch. Witnessed in `qb-io-test-unit-quic-adapter` (a
-  destruction under each kind of frame, a derived class with its frame,
-  `AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused`, and the two idioms) and in
-  `qb-io-test-system-quic-endpoint-static-exit` (`QuicEndpointExitFromItsHandlerDeathTest`).
+  use-after-free, a crash or nothing seen by luck. Each such frame now has a mark the destructor sets, and reads it
+  first when control returns to it: a frame the program builds -- a call's scope, a `handler_frame` -- is a node of the
+  endpoint's chain of live frames and has its own; the frames the endpoint's own functions hold on a stack -- a call, a
+  drain, each handler they run -- share their outermost's, so a send links nothing: it sets one pointer and clears it,
+  and one made under a handler sets none. Set, one line on stderr (logged at the critical level too where logging is
+  built), then `std::terminate()`, in every build, before anything of the endpoint is read. Every dispatch the endpoint
+  makes goes through one door, which takes the event by reference: one the endpoint names runs its handler under the
+  frame as one built in place does. The facade paths that ran the program's code under no frame now take one: the hook
+  `set_backend()` tells, the registry's `clearSessions()` and `unregisterSession()`, a session's own `dispose()`, and
+  what `feed_stream_data()` and `drain_stream_output()` run for a facade of one's own. A backend's own methods are
+  outside the rule: no code of the program runs under them with qb's backend. A frame that never returns stops nothing:
+  `exit()` called from a handler destroys a static endpoint, a heap one a static owns or a `thread_local` one under
+  frames that never resume, and the process exits with the status asked and runs its `atexit` handlers, as in 3.3.0. A
+  class derived from the endpoint that runs the program's code and then reads its own state takes an
+  `endpoint::handler_frame` around that call, or documents that a destruction from that code is undefined behaviour, as
+  it was in 3.3.0. A frame spans no suspension: a `handler_frame` kept across a `co_await` stops the process as it ends
+  if the endpoint was destroyed meanwhile, from anywhere, and the line then names the suspension. Destroy the endpoint
+  after the handler returns: hand it to `qb::io::async::defer()`, or hold it by a `std::shared_ptr` that one holder
+  keeps across the dispatch. Witnessed in `qb-io-test-unit-quic-adapter` (a destruction under each kind of frame, a
+  derived class with its frame, `AServerDestroyedUnderAHelperItsOwnCodeCallsIsRefused`, a call's scope the program
+  opened, a call and each drain guard of the endpoint's own, an event told by name, a frame a coroutine keeps across a
+  call made meanwhile, and the two idioms) and in `qb-io-test-system-quic-endpoint-static-exit`
+  (`QuicEndpointExitFromItsHandlerDeathTest`).
 
 - **A connect whose descriptor the event loop cannot watch is a failed attempt, never a connection, and a TLS handshake
   it meets ends at once (Huly QB-1284).** The loop kills such a watcher -- epoll's watch limit or ENOMEM, a kqueue

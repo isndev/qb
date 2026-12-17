@@ -296,8 +296,9 @@ private:
 [[noreturn]] void refuse_endpoint_destroyed_under_its_frames(void const *frame) noexcept;
 
 /**
- * @brief A frame's node in the chain of its endpoint's live frames (Huly QB-1284): a call (`endpoint::call_scope`), a
- *        frame around the program's code (`endpoint::handler_frame`), a drain's guard.
+ * @brief A frame's node in the chain of its endpoint's live frames (Huly QB-1284): a call the program or a layer opens
+ *        (`endpoint::call_scope`), a frame it takes around the program's code (`endpoint::handler_frame`). The
+ *        endpoint's own functions hold no node: `endpoint_own_frame`.
  * @details Linked at the frame's start, on the stack: nothing allocated, nothing sized. A frame is an automatic object of
  *          a function that does not suspend under it: kept in a coroutine's frame across a `co_await`, it is off the
  *          stack, and an endpoint destroyed meanwhile -- from outside every handler and call too -- stops the process when
@@ -307,7 +308,7 @@ private:
  *          it, and the stop is made there, before anything of the endpoint is read --, else unlinks itself. A frame that
  *          never ends refuses nothing: `std::exit()` from a handler destroys a static endpoint, a heap one a static owns,
  *          a thread_local one, under frames that never resume, and the process exits as it was asked to. The frames of
- *          one endpoint are its thread's; they end in any order (a call's scope is finished under a guard of its own).
+ *          one endpoint are its thread's; they end in any order (a coroutine may keep one past those that began after it).
  */
 class endpoint_frame {
 public:
@@ -361,6 +362,68 @@ private:
     endpoint_frame  *_prev = nullptr;
     endpoint_frame  *_next;
     bool             _ended = false;
+};
+
+/**
+ * @brief A frame one of the endpoint's own functions holds while the program's code may run under it, and the one mark
+ *        the frames of a stack share (Huly QB-1284).
+ * @details An automatic object of a function of the endpoint, none of which suspends: such frames nest on one stack, so
+ *          the outermost one's mark stands for every frame under it. A frame that finds the endpoint's pointer null is
+ *          the outermost: it sets the pointer to its own mark, and clears it at its end; a frame that finds it set keeps
+ *          what it points to. Nothing is linked: a send made outside every frame sets one pointer and clears it, one made
+ *          under a handler sets nothing. The endpoint's destructor sets that mark, with every node of its chain. A frame
+ *          reads the mark first at its end, and at each return of the program's code under it (`returned()`): set, the
+ *          endpoint was destroyed under it, and the stop is made there, before anything of the endpoint is read. A frame
+ *          the program builds -- `endpoint::call_scope`, `endpoint::handler_frame` -- is never one of these: a coroutine
+ *          may keep it across a suspension, past every frame of the stack it began under, so it keeps a node of its own
+ *          (`endpoint_frame`), and stands for no other frame.
+ */
+class endpoint_own_frame {
+public:
+    /// `outermost`: the endpoint's pointer to the mark of its outermost own frame on this stack -- null with none.
+    explicit endpoint_own_frame(bool *&outermost) noexcept
+        : _mark(outermost) {
+        if (_mark)
+            return; // under a frame of the endpoint's own: that frame's mark is this one's
+        _mark = &_ended;
+        _set  = &outermost;
+        // The address of a mark on the stack, stored in its endpoint, as a node's is (`endpoint_frame`): g++'s
+        // -Wdangling-pointer cannot see that leave() takes it back.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+        outermost = &_ended;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+    }
+    endpoint_own_frame(endpoint_own_frame const &)            = delete;
+    endpoint_own_frame &operator=(endpoint_own_frame const &) = delete;
+    endpoint_own_frame(endpoint_own_frame &&)                 = delete;
+    endpoint_own_frame &operator=(endpoint_own_frame &&)      = delete;
+    ~endpoint_own_frame()                                     = default;
+
+    /// The program's code returned under the frame, or threw: the stop when the endpoint was destroyed under it -- the
+    /// mark read, the endpoint never.
+    void
+    returned() const noexcept {
+        if (*_mark) [[unlikely]]
+            refuse_endpoint_destroyed_under_its_frames(this); // on the stack: a handler's line
+    }
+
+    /// The frame's end: the mark read first, then the endpoint's pointer cleared when this frame set it.
+    void
+    leave() noexcept {
+        returned();
+        if (_set)
+            *_set = nullptr;
+    }
+
+private:
+    bool  *_mark;            ///< the outermost frame's mark: its own when it is the outermost
+    bool **_set   = nullptr; ///< the endpoint's pointer, when this frame set it
+    bool   _ended = false;   ///< set by the endpoint's destructor, through its pointer
 };
 
 } // namespace detail

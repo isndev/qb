@@ -164,9 +164,10 @@ log_pipeline_failure() noexcept {
 } // namespace detail
 
 // The named stop of a QUIC endpoint destroyed from inside one of its own frames (Huly QB-1284): made by that frame when
-// control returns to it (`detail::endpoint_frame::leave()`), before anything of the endpoint is read -- every frame of the
-// endpoint reads it once the program's code under it returns: the drain's batch, its guard, the call's scope, the
-// facade's registry. A frame that never returns -- `std::exit()` from a handler -- makes no stop. The line first, on
+// control returns to it (`detail::endpoint_frame::leave()`, `detail::endpoint_own_frame::returned()`), before anything of
+// the endpoint is read -- every frame of the endpoint reads its mark once the program's code under it returns: each
+// handler of the drain's batch, the drain's guard, the call's scope, the facade's registry. A frame that never returns
+// -- `std::exit()` from a handler -- makes no stop. The line first, on
 // stderr, written and flushed before anything else; the log line after it, where logging is built, is queued to the
 // logger, whose exit drain an abort skips. `std::terminate()` is called, not reached by an exception: a noexcept frame on
 // the stack changes nothing.
