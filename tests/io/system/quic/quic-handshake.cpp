@@ -5555,7 +5555,8 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
  *        the library's expiry makes it due, and the timer pass writes them. One peer; the server sends 12 000 bytes at
  *        once, again after the peer acknowledged the last burst, until the library holds part of a burst back -- the
  *        peer reading what the send wrote, fewer bytes than were sent -- (not observed in 50 bursts: a failure of its
- *        own). Then nothing is handed to the server: a drain at a time no deadline has reached (given through the
+ *        own); the hold is the pacing's as the library reports it: room in the window for another packet, the next
+ *        deadline within a millisecond. Then nothing is handed to the server: a drain at a time no deadline has reached (given through the
  *        hooks) visits nothing, gives no attempt and no packet; the timer passes at the server's deadlines, each
  *        followed by the drain of its packets, bring the peer every held byte, the server's next deadline never more
  *        than a second away while bytes are held.
@@ -5604,6 +5605,13 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
     }
     ASSERT_TRUE(held) << "no write held back for the library's pacing in " << bursts << " bursts of " << burst.size()
                       << " bytes: not observed, the case proves nothing";
+    // The kind of hold, as the library reports it: room in the window for another full packet -- not the window's --, and
+    // the next deadline the pacing instant, within a millisecond -- not a loss timer's.
+    const auto at_hold = p.server->current_stats();
+    EXPECT_LE(at_hold.bytes_in_flight + 1200, at_hold.congestion_window)
+        << "the window had no room for another packet: the hold staged is the window's, not the pacing's";
+    EXPECT_LE(p.server->next_timeout(), std::chrono::steady_clock::now() + std::chrono::milliseconds(1))
+        << "the server's next deadline is not the pacing instant";
     const auto attempts = h::write_attempts(*p.server, id).value_or(0);
     h::give_drain_time(std::chrono::steady_clock::time_point{});
     const auto before = h::server_children_visited(*p.server);
