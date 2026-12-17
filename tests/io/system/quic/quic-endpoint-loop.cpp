@@ -481,8 +481,8 @@ protected:
 quiet(qb::io::test::CountingNativeBackend const &a, qb::io::test::CountingNativeBackend const &b) {
     return pump_until(
         [&] {
-            const auto far = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-            return a.next_timeout() > far && b.next_timeout() > far;
+            const auto horizon = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            return a.next_timeout() > horizon && b.next_timeout() > horizon;
         },
         std::chrono::seconds(5));
 }
