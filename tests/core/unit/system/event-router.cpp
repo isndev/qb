@@ -653,7 +653,16 @@ check_clean_route_after_throw() {
     EXPECT_TRUE(threw);
     EXPECT_EQ(OwnedEvent::destroyed, 1) << "route<true> must dispose the faulting payload";
     if (OwnedEvent::destroyed != 1) {
+        // g++ 16 (16.2.0 at -O2, and at v3.3.0) reads the payload's pointer here as never written: it does not tie the
+        // counter to route()'s disposal, so it takes this branch after the object's end -- taken only when it did not end.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
         fault->~OwnedEvent(); // release the payload on the red baseline
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
         return;
     }
 
