@@ -863,7 +863,7 @@ public:
 #endif
             return;
         }
-#ifndef NDEBUG // abi-lint: allow cc88a8bf5e59 an assert and debug bookkeeping forgotten: nothing returned, no layout, no definition
+#ifndef NDEBUG // abi-lint: allow cc88a8bf5e59 asserts its pass, drops its entry from the thread's pass table: a value Debug checks alone read
         ran_no_pass();
         forget_its_pass();
 #endif

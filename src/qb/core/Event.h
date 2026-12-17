@@ -305,7 +305,7 @@ type_id_for() noexcept {
  */
 inline void
 prepare_event_storage([[maybe_unused]] void *const raw, [[maybe_unused]] std::size_t const bytes) noexcept {
-#ifndef NDEBUG // abi-lint: allow 53141c5fc9aa zeroes an event's bucket range, storage there in every mode: a value the Debug guard alone reads
+#ifndef NDEBUG // abi-lint: allow 53141c5fc9aa zeroes event buckets, storage in every mode: read by the Debug guard, and by a member read unset
     std::memset(raw, 0, bytes);
 #endif
 }
