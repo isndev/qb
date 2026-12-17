@@ -214,9 +214,13 @@ public:
                 f(static_cast<Key const &>(_keys[i]), static_cast<Value const &>(*_values[i]));
             return;
         }
-        for (std::size_t i = 0; i < _keys.size(); ++i)
-            if (_values[i])
-                f(static_cast<Key const &>(_keys[i]), static_cast<Value const &>(*_values[i]));
+        // Both slot arrays stepped together, the key read with its slot: one flag read, one test and one branch a slot
+        // more than the dense walk.
+        std::optional<Value> const *value = _values.data();
+        Key const                  *key   = _keys.data();
+        for (std::size_t left = _keys.size(); left != 0; --left, ++key, ++value)
+            if (value->has_value()) [[likely]]
+                f(*key, static_cast<Value const &>(**value));
     }
     /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came.
     template <typename F>
