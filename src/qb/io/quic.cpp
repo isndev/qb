@@ -37,6 +37,28 @@
 #endif
 
 namespace qb::io::quic {
+#ifdef QB_IO_QUIC_TEST_HOOKS
+namespace test {
+struct due_probe_record {
+    std::uint64_t connection_id = 0;
+    int           kind          = 0; // 0 a drain's attempt, 1 the attempt inside a timer service, 2 a timer service's expiry call
+    std::int64_t  now_ns = 0, before_ns = 0, after_ns = 0;
+    std::size_t   packets = 0;
+    std::uint64_t pass    = 0;
+};
+} // namespace test
+namespace {
+std::vector<test::due_probe_record> due_probe_store;
+bool                                due_probe_on = false, due_probe_in_timer = false;
+std::uint64_t                       due_probe_pass_now = 0;
+std::int64_t
+due_probe_ns(std::chrono::steady_clock::time_point t) {
+    return t == std::chrono::steady_clock::time_point::max()
+               ? INT64_MAX
+               : std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+} // namespace
+#endif
 
 #ifdef QB_HAS_QUIC
 namespace {
@@ -532,7 +554,24 @@ public:
         }
         if (!_conn)
             return;
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        const auto due_probe_before = due_probe_ns(to_time_point(conn_get_expiry(_conn), _base));
+#endif
         auto rv = ngtcp2_conn_handle_expiry(_conn, timestamp(now));
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        if (due_probe_on)
+            due_probe_store.push_back(
+                {_connection_id, 2, due_probe_ns(now), due_probe_before, due_probe_ns(to_time_point(conn_get_expiry(_conn), _base)), 0,
+                 due_probe_pass_now});
+        struct due_probe_timer {
+            due_probe_timer() {
+                due_probe_in_timer = true;
+            }
+            ~due_probe_timer() {
+                due_probe_in_timer = false;
+            }
+        } due_probe_timer_;
+#endif
         if (rv == NGTCP2_ERR_IDLE_CLOSE) {
             queue_close_event(disconnect_reason::idle_timeout, 0, "QUIC idle timeout");
         } else if (rv < 0) {
@@ -1612,6 +1651,19 @@ private:
             return;
 #ifdef QB_IO_QUIC_TEST_HOOKS
         ++_write_attempts; // the cases count the attempts a connection is given (Huly QB-1284)
+        struct due_probe_guard {
+            native_backend &self;
+            std::int64_t    before;
+            std::size_t     packets;
+            ~due_probe_guard() {
+                if (due_probe_on && !self._server_parent && !oracle_attempting)
+                    due_probe_store.push_back(
+                        {self._connection_id, due_probe_in_timer ? 1 : 0, due_probe_ns(std::chrono::steady_clock::now()), before,
+                         due_probe_ns(self._conn ? to_time_point(conn_get_expiry(self._conn), self._base)
+                                                 : std::chrono::steady_clock::time_point::max()),
+                         self._packets.size() - packets, due_probe_pass_now});
+            }
+        } due_probe_guard_{*this, due_probe_ns(to_time_point(conn_get_expiry(_conn), _base)), _packets.size()};
 #endif
         // What throws below -- an allocation, before or between the packets -- leaves the attempt due again, as the
         // sends' catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a
@@ -3201,6 +3253,23 @@ received_close_of(native_backend &peer) {
 } // namespace
 
 namespace test {
+void
+due_probe(bool on) {
+    due_probe_on = on;
+    due_probe_store.clear();
+}
+void
+due_probe_pass(std::uint64_t pass) {
+    due_probe_pass_now = pass;
+}
+std::vector<due_probe_record>
+due_probe_records() {
+    return due_probe_store;
+}
+char const *
+due_probe_ngtcp2_version() {
+    return ngtcp2_version(0)->version_str;
+}
 enum class kept_state_family { statistic, deadline, readiness, unowed_write }; // as tests/io/shared/quic_test_doubles.h
 
 namespace {

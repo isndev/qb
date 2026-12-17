@@ -67,6 +67,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -5868,12 +5869,22 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     std::uint64_t attempts = h::write_attempts(s->native(), silent_id).value_or(0);
     std::uint64_t pass = 0, served = 0, waits_attempted = 0, most_in_a_wait = 0, most_passes_a_wait = 0, in_all = 0;
     wait          current;
+    struct drain_probe {
+        std::chrono::steady_clock::time_point at;
+        bool                                  timers;
+        std::uint64_t                         given;
+        std::ptrdiff_t                        to_silent;
+        std::size_t                           packets;
+    };
+    std::vector<drain_probe> drain_probes;
+    drain_probes.reserve(400000);
     s->after_drain = [&](std::vector<qb::io::quic::packet> const &packets, bool timers) {
         const auto now_attempts = h::write_attempts(s->native(), silent_id).value_or(attempts);
         const auto given        = now_attempts - attempts;
         attempts                = now_attempts;
         const auto to_silent =
             std::count_if(packets.begin(), packets.end(), [&](qb::io::quic::packet const &p) { return p.remote.port() == silent_port.load(); });
+        drain_probes.push_back({std::chrono::steady_clock::now(), timers, given, to_silent, packets.size()});
         if (given == 0 || (!timers && to_silent > 0)) // an attempt that wrote is work -- the 1 000 bytes --, not a wait
             return;
         if (timers) { // the timer's drain after a pass that served it: its wait ends here
@@ -5894,6 +5905,20 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     };
     std::uint64_t most_drains_in_a_pass = 0, due_at_start = 0, not_served_when_due = 0;
     const auto    ceiling = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    struct pass_probe {
+        std::int64_t  start_ns = 0, deadline_ns = 0, end_ns = 0;
+        std::uint64_t timer_calls = 0, drains = 0, served_before = 0;
+    };
+    std::vector<pass_probe> pass_probes;
+    pass_probes.reserve(200000);
+    const auto ns = [](std::chrono::steady_clock::time_point t) {
+        return t == std::chrono::steady_clock::time_point::max()
+                   ? INT64_MAX
+                   : std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+    };
+    s->arms.reserve(400000);
+    s->record_arms = true;
+    h::due_probe(true);
     while (served < 4 && std::chrono::steady_clock::now() < ceiling) {
         busy.send_stream_data(busy_stream.id(), std::string_view{"sixteen bytes..."});
         const auto drains = s->writer_attempts;
@@ -5902,12 +5927,65 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
         const auto deadline = h::kept_deadline(s->native(), silent_id);
         const bool due      = deadline && *deadline <= std::chrono::steady_clock::now();
         ++pass;
+        h::due_probe_pass(pass);
+        const auto timers_before = s->timer_calls;
+        pass_probe pp{ns(std::chrono::steady_clock::now()), deadline ? ns(*deadline) : -1, 0, 0, 0, served};
         qb::io::async::run(EVRUN_ONCE);
+        pp.end_ns      = ns(std::chrono::steady_clock::now());
+        pp.timer_calls = s->timer_calls - timers_before;
+        pp.drains      = s->writer_attempts - drains;
+        pass_probes.push_back(pp);
         most_drains_in_a_pass = std::max<std::uint64_t>(most_drains_in_a_pass, s->writer_attempts - drains);
         due_at_start += due ? 1 : 0;
         not_served_when_due += due && served == before ? 1 : 0;
     }
-    s->after_drain = nullptr;
+    s->after_drain     = nullptr;
+    const auto records = h::due_probe_records();
+    h::due_probe(false);
+    s->record_arms = false;
+    {
+        const std::int64_t t0 = pass_probes.empty() ? 0 : pass_probes.front().start_ns;
+        const auto         us = [&](std::int64_t v) {
+            return v == INT64_MAX ? std::string("max") : std::to_string((v - t0) / 1000.0);
+        };
+        std::cout << "[  PROBE   ] ngtcp2 " << h::due_probe_ngtcp2_version() << ", libev backend " << qb::io::async::listener::current.backend()
+                  << ", " << records.size() << " records, " << s->arms.size() << " timer reads, " << s->timer_times.size() << " timer calls, "
+                  << drain_probes.size() << " drains\n";
+        std::set<std::uint64_t> shown;
+        for (auto const &r : records)
+            if (r.connection_id == silent_id)
+                for (std::uint64_t q = r.pass > 2 ? r.pass - 2 : 1; q <= r.pass + 1; ++q)
+                    shown.insert(q);
+        std::size_t arm = 0;
+        for (auto q : shown) {
+            if (q == 0 || q > pass_probes.size())
+                continue;
+            auto const &pp = pass_probes[q - 1];
+            std::cout << "[  PROBE   ] pass " << q << " [" << us(pp.start_ns) << " .. " << us(pp.end_ns) << "] us, silent deadline at start "
+                      << us(pp.deadline_ns) << ", timer calls " << pp.timer_calls << ", drains " << pp.drains << ", served before "
+                      << pp.served_before << "\n";
+            while (arm < s->arms.size() && ns(s->arms[arm].first) < pp.start_ns)
+                ++arm;
+            for (std::size_t a = arm; a < s->arms.size() && ns(s->arms[a].first) <= pp.end_ns; ++a)
+                std::cout << "[  PROBE   ]     timer read at " << us(ns(s->arms[a].first)) << ": deadline " << us(ns(s->arms[a].second))
+                          << "\n";
+            for (auto const &tc : s->timer_times)
+                if (ns(tc.first) >= pp.start_ns && ns(tc.first) <= pp.end_ns)
+                    std::cout << "[  PROBE   ]     timer call at " << us(ns(tc.first)) << " (its now " << us(ns(tc.second)) << ")\n";
+            for (auto const &d : drain_probes)
+                if (ns(d.at) >= pp.start_ns && ns(d.at) <= pp.end_ns)
+                    std::cout << "[  PROBE   ]     drain ended at " << us(ns(d.at)) << (d.timers ? " after a timer call" : "")
+                              << ": silent given " << d.given << ", packets to it " << d.to_silent << " of " << d.packets << "\n";
+            for (auto const &r : records)
+                if (r.pass == q && r.connection_id == silent_id)
+                    std::cout << "[  PROBE   ]     silent "
+                              << (r.kind == 0   ? "drain attempt"
+                                  : r.kind == 1 ? "timer attempt"
+                                                : "timer expiry call")
+                              << " at " << us(r.now_ns) << ": expiry before " << us(r.before_ns) << ", after " << us(r.after_ns) << ", packets "
+                              << r.packets << "\n";
+        }
+    }
     std::cout << "[  COUNT   ] " << pass << " passes, " << s->timer_calls << " timer calls, the silent connection served by " << served
               << " of them; " << in_all << " attempts while it waited, in " << waits_attempted << " of its waits: at most " << most_in_a_wait
               << " in a wait, over " << most_passes_a_wait << " loop pass(es) at most; the packet drains of a pass: at most "

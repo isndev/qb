@@ -108,6 +108,17 @@ void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);
 // The deadline a native server keeps for its connection `connection_id` (the library's reading after the connection's
 // last call); no value when it holds no such connection or keeps it in no heap (its close listed).
 std::optional<std::chrono::steady_clock::time_point> kept_deadline(backend &server, std::uint64_t connection_id);
+struct due_probe_record {
+    std::uint64_t connection_id = 0;
+    int           kind          = 0; // 0 a drain's attempt, 1 the attempt inside a timer service, 2 a timer service's expiry call
+    std::int64_t  now_ns = 0, before_ns = 0, after_ns = 0;
+    std::size_t   packets = 0;
+    std::uint64_t pass    = 0;
+};
+void                          due_probe(bool on);
+void                          due_probe_pass(std::uint64_t pass);
+std::vector<due_probe_record> due_probe_records();
+char const                   *due_probe_ngtcp2_version();
 // One wrong kept datum, planted in a native server's connection for its oracle to find at the listener's next call (a
 // drain for the last family): its part of the statistics, its kept deadline, its readiness, or a reset of `stream_id`
 // the library holds for it with nothing owing its write attempt. False when the server holds no such connection.
@@ -774,12 +785,20 @@ public:
     on_timeout(std::chrono::steady_clock::time_point now) override {
         ++timer_calls;
         _timer_called = true;
+        if (record_arms)
+            timer_times.push_back({std::chrono::steady_clock::now(), now});
         _native->on_timeout(now);
     }
     [[nodiscard]] std::chrono::steady_clock::time_point
     next_timeout() const override {
-        return _native->next_timeout();
+        const auto at = _native->next_timeout();
+        if (record_arms)
+            arms.push_back({std::chrono::steady_clock::now(), at});
+        return at;
     }
+    bool                                                                                                         record_arms = false;
+    std::vector<std::pair<std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point>>         timer_times;
+    mutable std::vector<std::pair<std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point>> arms;
     [[nodiscard]] bool
     wants_write() const noexcept override {
         return _native->wants_write();
