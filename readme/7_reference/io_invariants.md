@@ -447,7 +447,7 @@ registry, or as a member — never relocate them.
   costs O(N) reads, not O(N²) allocations. N is the sessions registered, not
   the slots the registry's table grew to: a table holding more than 64 slots a
   session plus 1 024 is not walked, its sessions are kept beside it and each
-  checked against it (`broadcast_reads()` counts what the last broadcast read).
+  checked against it, the table deciding.
 
 ---
 

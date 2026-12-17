@@ -529,27 +529,20 @@ public:
         return static_cast<_Derived &>(*this);
     }
 
-    /**
-     * @brief How many entries the last broadcast (`stream()`, `stream_if()`) read to find its sessions
-     *
-     * The table's slots when it walked the table -- a table keeps the slots of the sessions that left it, and a walk
-     * reads them all --, the sessions kept beside the table when it holds far more slots than sessions. A diagnostic.
-     */
-    [[nodiscard]] std::size_t
-    broadcast_reads() const noexcept {
-        return _broadcast_reads;
-    }
-
 private:
     // The registry's table keeps every slot it grew to, and a walk of it reads them all: after a burst of sessions
-    // that left, a broadcast would read the slots the burst filled. A table that holds far more slots than sessions --
-    // 64 a session and 1024 more -- is no longer walked: its sessions are kept beside it, in the order they came, and
-    // a broadcast reads those, each checked against the table, which decides (a caller may change it through
-    // sessions()). It is walked again once its sessions fill it back -- 16 a session and 1024 more. Nothing here
-    // rehashes the table: a caller's iterators into sessions() stay what they were.
+    // that left, a broadcast would read the slots the burst filled. Once an erase finds the table holding far more
+    // slots than sessions -- 64 a session and 1024 more --, its sessions are kept beside it, in the order they came, and
+    // a broadcast reads those, each checked against the table, which decides: a session put in through sessions() makes
+    // the count differ, and that broadcast walks the table and drops the sequence until an erase starts it again. It is
+    // dropped too once its sessions fill the table back -- 16 a session and 1024 more. Two entries can name one session:
+    // a derived session type may choose its id, and a successor under a departed session's id can take its address;
+    // the count differs then too. Nothing here rehashes the table: a caller's iterators into sessions() stay valid.
     std::vector<std::pair<uuid, _Session const *>> _live;
-    bool                                           _live_kept       = false;
-    std::size_t                                    _broadcast_reads = 0;
+    bool                                           _live_kept = false;
+
+    template <typename>
+    friend struct io_handler_test_peer;
 
     [[nodiscard]] bool
     table_sparse_() const noexcept {
@@ -622,22 +615,18 @@ private:
     /// Whether an entry kept beside the table is the table's: its id names the same session there. The session is
     /// never read through the entry.
     [[nodiscard]] bool
-    registered_(std::pair<uuid, _Session const *> const &entry) const {
+    registered_(std::pair<uuid, _Session const *> const &entry) const noexcept {
         const auto at = _sessions.find(entry.first);
         return at != _sessions.end() && at->second.get() == entry.second;
     }
 
     void
     compact_live_() noexcept {
-        try { // a lookup hashes the id, which may allocate
-            std::size_t kept = 0;
-            for (std::size_t i = 0; i < _live.size(); ++i)
-                if (registered_(_live[i]))
-                    _live[kept++] = _live[i];
-            _live.resize(kept);
-        } catch (...) {
-            forget_live_();
-        }
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < _live.size(); ++i)
+            if (registered_(_live[i]))
+                _live[kept++] = _live[i];
+        _live.resize(kept);
     }
 
     /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
@@ -645,48 +634,33 @@ private:
     void
     snapshot_sessions_(std::vector<std::shared_ptr<_Session>> &out) {
         out.clear();
-        _broadcast_reads = 0;
         if (_live_kept) {
             out.reserve(_live.size());
-            _broadcast_reads = _live.size();
-            try { // a lookup hashes the id, which may allocate
-                std::size_t kept = 0;
-                for (std::size_t i = 0; i < _live.size(); ++i) {
-                    const auto entry = _live[i];
-                    const auto at    = _sessions.find(entry.first);
-                    if (at == _sessions.end() || at->second.get() != entry.second)
-                        continue; // it left the table
-                    _live[kept++] = entry;
-                    out.push_back(at->second);
-                }
-                _live.resize(kept);
-            } catch (...) {
-                forget_live_();
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < _live.size(); ++i) {
+                const auto entry = _live[i];
+                const auto at    = _sessions.find(entry.first);
+                if (at == _sessions.end() || at->second.get() != entry.second)
+                    continue; // it left the table
+                _live[kept++] = entry;
+                out.push_back(at->second);
             }
-            if (_live_kept && out.size() == _sessions.size())
+            _live.resize(kept);
+            if (out.size() == _sessions.size())
                 return;
-            out.clear(); // the table holds a session the sequence does not -- one put in through sessions() --: walked
+            out.clear(); // the count differs: the table decides
+            forget_live_();
         }
         out.reserve(_sessions.size());
-        if (_live_kept)
-            forget_live_(); // rebuilt below from the walk, if the table is still sparse
-        bool keep = table_sparse_();
-        if (keep) {
-            try {
-                _live.reserve(_sessions.size());
-            } catch (...) {
-                keep = false;
-            }
-        }
-        _broadcast_reads += _sessions.bucket_count();
-        for (auto const &[id, session] : _sessions) {
+        for (auto &[key, session] : _sessions)
             out.push_back(session);
-            if (keep)
-                _live.emplace_back(id, session.get());
-        }
-        _live_kept = keep;
     }
 };
+
+/// A door into a handler's registry for qb's own tests, declared here and defined by them alone; the product has no
+/// definition of it.
+template <typename Handler>
+struct io_handler_test_peer;
 
 } // namespace qb::io::async
 
