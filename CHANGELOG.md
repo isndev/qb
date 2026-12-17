@@ -541,17 +541,21 @@ policy.
   compiles into qb-io an oracle that checks the listener's kept state after each of its calls; qb's QUIC suites link
   qb-io's hooks variant, which always holds it.
 - **A broadcast reads the sessions registered now, whatever the registry held (Huly QB-1284).** `io_handler::stream()`
-  and `stream_if()` find their sessions in O(sessions registered). The registry's table keeps every slot it grew to;
-  once an unregistration finds it holding more than 64 slots a session plus 1 024, it walks the table once and keeps its
-  sessions beside it, in the order they came, and a broadcast reads those, each checked against the table, which
-  decides: when their count is not the table's -- a session put in through `sessions()`, or two entries for one session,
-  which a session type that chooses its ids can leave --, that broadcast walks the table and the sessions are no longer
-  kept beside it until an unregistration finds it sparse again. Both at once keep the count: the broadcasts then send
-  twice to the session named twice and not to the one put in, until either leaves the table. They are not kept either
-  once the sessions fill the table back (16 slots a session plus 1 024). A broadcast sends to the sessions registered
-  when it starts, as before. Nothing rehashes the table: an iterator into `sessions()` stays valid wherever it did. A
-  registration and an unregistration cost what they did; the entries of sessions that left are dropped, a lookup each,
-  once they outnumber the sessions. `io_handler` is 32 bytes larger (104 bytes on macOS arm64 with libc++).
+  and `stream_if()` find their sessions in O(sessions registered). The registry's table keeps every slot it grew to; a
+  broadcast that walks it -- as 3.3.0 did -- and finds more than 64 slots a session plus 1 024 lists the sessions' ids
+  in an index beside it, in the order it met them, and each id registered after is listed last; the next broadcasts
+  walk that order, look each id up and send to what the table holds under it. The registry's erase unlists its session
+  before the table erases it. The ids are unique in the index and in the table: a broadcast that finds as many sessions
+  as the table holds has found each once, whatever was done through `sessions()` and wherever the allocator put a
+  session; one that finds fewer -- a session put in through `sessions()` -- walks the table and lists its sessions
+  again. The id of a session taken out through `sessions()` (erased there, or cleared) is dropped by the broadcast that
+  misses it, or by a registration or an unregistration that finds more ids than twice the sessions, a lookup each. The
+  index is dropped, its storage given back, once the sessions fill the table back (16 slots a session plus 1 024). A
+  broadcast sends to the sessions registered when it starts, as before: in the table's order when it walks it, in the
+  index's when it reads it -- the ids the walk that started it met, in that walk's order, then the sessions in the
+  order they came. Nothing rehashes the table: an iterator into `sessions()` stays valid wherever it did. A program
+  that never broadcasts pays nothing at a registration or an unregistration; while the index is kept, a registration
+  allocates its place in it. `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux x86-64 with libstdc++).
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
   and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
   low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the
@@ -1285,6 +1289,25 @@ policy.
   says of its strings (qb's text on 3, OpenSSL's reason on 4).
 
 ### Fixed
+
+- **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
+  entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
+  holds a session's last owner where a program erases or clears through `sessions()` (the readme's handler of a
+  `KillEvent` clears it after `disconnect()`), where the server is destroyed with its sessions, and where
+  `disconnected()` lets go a session nothing else holds. A destructor that ran there and broadcast on its server,
+  walked `sessions()` and copied its sessions, or looked itself up met its own `shared_ptr` half destroyed in a node
+  still linked, brought it back to life and destroyed the session a second time -- a buffer it owned freed twice, which
+  AddressSanitizer reports and glibc aborts on --, in 3.3.0 too; one that registered a successor under its own id was
+  refused. And `~io_handler()` destroyed the broadcast's scratch vector before the table, which a destructor that
+  broadcast then wrote into. The node map now takes an entry out of the table -- counted out, unlinked -- before it
+  destroys its value, as `std::unordered_map` does, in `erase()` and `clear()` and its destructor; `clear()` reads each
+  bucket's head again after a destruction. A value's destructor finds the table whole and without its own entry, and
+  may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --; not
+  during a range erase, and no insertion during a `clear()`. `~io_handler()` lets its sessions go first, while all of
+  the registry lives. `qb::unordered_flat_map` is not changed: a value's destructor must not reach it. Witnessed in
+  `qb-io-test-unit-session-registry` (each way a destructor reaches its server, and a successor registered under its
+  own id) and `qb-core-test-unit-unordered-map-contract` (`AnEraseTakesTheEntryOutBeforeItDestroysTheValue` and two
+  more).
 
 - **A QUIC stream's stop of its own reading is told once, and nothing follows the whole close of its own reset (Huly
   QB-1284).** ngtcp2 calls the `stream_stop_sending` callback for the code a call of ours passed, and the native

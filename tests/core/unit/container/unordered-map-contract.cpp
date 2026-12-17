@@ -60,6 +60,12 @@
  * 5. **The case-folding wrappers (`icase_unordered_map`, `icase_map`) erase through the folded
  *    key, whatever form the key arrives in** (Huly QB-279), and their iterator and range `erase`
  *    forms erase positions. qbm-http's `Headers::remove_header` is the caller that reached it.
+ *
+ * 6. **A value whose destructor reaches its table finds it whole and without its own entry** (Huly QB-1284). The node
+ *    map's erase, its clear() and its destructor take an entry out -- counted out, unlinked -- before they destroy its
+ *    value; a destructor may erase another entry, and insert during an erase. The fork destroyed the value first, in a
+ *    node still linked: `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session
+ *    twice when its destructor broadcast. The flat map is not held to this: a value's destructor must not reach it.
  */
 
 #include <cstdint>
@@ -1542,4 +1548,162 @@ empty_after_erase(char const *family) {
 TEST(UnorderedMapContract, AnEmptiedTableBeginsAtItsEndAndClearsAtOnceItsSlotsKept) {
     unordered_map_empty_test::empty_after_erase<qb::unordered_map<int, int>>("qb::unordered_map");
     unordered_map_empty_test::empty_after_erase<qb::unordered_flat_map<int, int>>("qb::unordered_flat_map");
+}
+
+// A value whose destructor reaches its table (Huly QB-1284). The node map's erase takes the entry out of the table --
+// counted out, unlinked -- before it destroys the value, as std::unordered_map's does, and clear() and the table's own
+// destructor take each entry out the same way and read the bucket's head again after: a destructor meets the table
+// whole and without its own entry, may erase another entry -- during an erase or a clear() -- and may insert during an
+// erase, the table growing. A session registry whose table held a session's last owner met its shared_ptr half
+// destroyed in a node still linked, copied it and destroyed the session twice.
+namespace unordered_map_reentry_test {
+
+struct reaching;
+/// Eight consecutive keys to a slot: a chain whose next entry a destructor erases.
+struct by_eight {
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 8);
+    }
+};
+using table_t = qb::unordered_map<int, reaching, by_eight>;
+
+/// What the destructors saw.
+struct seen {
+    std::size_t destroyed    = 0;
+    std::size_t found_itself = 0; ///< destructors that found their own key in the table
+    std::size_t size_wrong   = 0; ///< destructors that read a size other than the count of entries a walk visits
+};
+
+/// A value that reads its table when it is destroyed -- and erases one more key, or inserts 64, when asked. A value
+/// built with no table (inserted by another's destructor, moved from) does nothing.
+struct reaching {
+    table_t *table      = nullptr;
+    seen    *log        = nullptr;
+    int      key        = 0;
+    int      erase_too  = -1;
+    int      insert_too = -1;
+
+    reaching(table_t *t, seen *l, int k)
+        : table(t)
+        , log(l)
+        , key(k) {}
+    reaching(reaching &&other) noexcept
+        : table(std::exchange(other.table, nullptr))
+        , log(other.log)
+        , key(other.key)
+        , erase_too(other.erase_too)
+        , insert_too(other.insert_too) {}
+    reaching(reaching const &)            = delete;
+    reaching &operator=(reaching const &) = delete;
+    reaching &operator=(reaching &&)      = delete;
+
+    ~reaching() {
+        if (!table)
+            return;
+        ++log->destroyed;
+        if (table->find(key) != table->end())
+            ++log->found_itself;
+        std::size_t visited = 0;
+        for ([[maybe_unused]] auto const &entry : *table)
+            ++visited;
+        if (visited != table->size())
+            ++log->size_wrong;
+        if (erase_too >= 0)
+            table->erase(erase_too);
+        if (insert_too >= 0)
+            for (int k = insert_too; k < insert_too + 64; ++k)
+                table->try_emplace(k, nullptr, nullptr, k);
+    }
+};
+
+inline void
+fill(table_t &table, seen &log, int count) {
+    for (int k = 0; k < count; ++k)
+        table.try_emplace(k, &table, &log, k);
+}
+
+} // namespace unordered_map_reentry_test
+
+TEST(UnorderedMapContract, AnEraseTakesTheEntryOutBeforeItDestroysTheValue) {
+    using namespace unordered_map_reentry_test;
+    seen    log;
+    table_t table;
+    fill(table, log, 8);
+    EXPECT_EQ(table.erase(3), 1u);
+    table.erase(table.find(4));
+    EXPECT_EQ(log.destroyed, 2u);
+    EXPECT_EQ(log.found_itself, 0u) << "a destructor found its own entry in the table";
+    EXPECT_EQ(log.size_wrong, 0u) << "a destructor read a size the table's entries do not have";
+    auto last = table.cbegin(); // the eight keys share a slot: a range inside it is erased by the range erase's own loop
+    for (int i = 0; i < 3; ++i)
+        ++last;
+    table.erase(table.cbegin(), last);
+    EXPECT_EQ(log.destroyed, 5u);
+    EXPECT_EQ(log.found_itself, 0u) << "the range erase inside a slot: a destructor found its own entry in the table";
+    EXPECT_EQ(log.size_wrong, 0u) << "the range erase inside a slot: a destructor read a size the entries do not have";
+    table.erase(table.begin(), table.end());
+    EXPECT_EQ(log.destroyed, 8u);
+    EXPECT_EQ(log.found_itself, 0u) << "the range erase: a destructor found its own entry in the table";
+    EXPECT_EQ(log.size_wrong, 0u) << "the range erase: a destructor read a size the table's entries do not have";
+    EXPECT_TRUE(table.empty());
+}
+
+TEST(UnorderedMapContract, AValuesDestructorMayEraseAnotherEntryOrInsertDuringAnErase) {
+    using namespace unordered_map_reentry_test;
+    seen    log;
+    table_t table;
+    fill(table, log, 8);
+    table.find(3)->second.erase_too = 5;
+    EXPECT_EQ(table.erase(3), 1u);
+    EXPECT_EQ(log.destroyed, 2u);
+    EXPECT_EQ(table.size(), 6u);
+    EXPECT_FALSE(table.contains(5));
+
+    const auto slots                 = table.bucket_count();
+    table.find(6)->second.insert_too = 1000; // 64 more: the table grows inside the erase
+    table.erase(table.find(6));
+    EXPECT_GT(table.bucket_count(), slots) << "the table did not grow: the case proves less than it says";
+    EXPECT_EQ(table.size(), 5u + 64u);
+    EXPECT_FALSE(table.contains(6));
+    EXPECT_EQ(log.found_itself, 0u);
+    EXPECT_EQ(log.size_wrong, 0u);
+}
+
+TEST(UnorderedMapContract, AClearTakesEachEntryOutBeforeItDestroysItsValueAndMayLoseOneMoreToADestructor) {
+    using namespace unordered_map_reentry_test;
+    {
+        seen    log;
+        table_t table;
+        fill(table, log, 64);
+        table.clear();
+        EXPECT_EQ(log.destroyed, 64u);
+        EXPECT_EQ(log.found_itself, 0u) << "a destructor found its own entry in the table";
+        EXPECT_EQ(log.size_wrong, 0u) << "a destructor read a size the table's entries do not have";
+        EXPECT_TRUE(table.empty());
+    }
+    {
+        seen    log;
+        table_t table;
+        fill(table, log, 64);
+        for (int k = 0; k < 64; k += 2)
+            table.find(k)->second.erase_too = k + 1; // whichever of the two -- one chain -- is destroyed first erases the other
+        for (int k = 1; k < 64; k += 2)
+            table.find(k)->second.erase_too = k - 1;
+        table.clear();
+        EXPECT_EQ(log.destroyed, 64u) << "a value destroyed twice, or not at all";
+        EXPECT_EQ(log.found_itself, 0u);
+        EXPECT_EQ(log.size_wrong, 0u);
+        EXPECT_TRUE(table.empty());
+    }
+    {
+        seen log;
+        {
+            table_t table;
+            fill(table, log, 64);
+        } // the table's destructor clears it the same way
+        EXPECT_EQ(log.destroyed, 64u);
+        EXPECT_EQ(log.found_itself, 0u);
+        EXPECT_EQ(log.size_wrong, 0u);
+    }
 }

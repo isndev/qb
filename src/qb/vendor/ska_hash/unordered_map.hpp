@@ -595,19 +595,28 @@ public:
     // the reason for doing this is that it's not free to find the
     // iterator pointing at the next element. if you care about the
     // next iterator, turn the return value into an iterator
+    //
+    // qb local modification (Huly QB-1284): the entry leaves the table -- counted out, unlinked -- before its value is
+    // destroyed, as std::unordered_map's erase does: a destructor that reaches the table (a session's that broadcasts
+    // on its server) finds it whole and without the entry, never a value half destroyed in a node still linked. The
+    // position returned is valid only if that destructor did not change the table.
     convertible_to_iterator
     erase(const_iterator to_erase) {
         --num_elements;
-        AllocatorTraits::destroy(*this, std::addressof(to_erase.current_element->value));
         EntryPointer *previous = to_erase.current_bucket;
         while (*previous != to_erase.current_element) {
             previous = &(*previous)->next;
         }
-        *previous = to_erase.current_element->next;
-        AllocatorTraits::deallocate(*this, to_erase.current_element, 1);
-        return {*previous, to_erase.current_bucket};
+        EntryPointer const erased = to_erase.current_element;
+        EntryPointer const next   = erased->next;
+        *previous                 = next;
+        AllocatorTraits::destroy(*this, std::addressof(erased->value));
+        AllocatorTraits::deallocate(*this, erased, 1);
+        return {next, to_erase.current_bucket};
     }
 
+    // qb local modification (Huly QB-1284): a destructor that runs in a range erase must not change the table -- the
+    // walk goes on from where it was -- and its entry is unlinked before its value is destroyed, as in erase().
     convertible_to_iterator
     erase(const_iterator begin_it, const_iterator end_it) {
         while (begin_it.current_bucket != end_it.current_bucket) {
@@ -620,8 +629,8 @@ public:
         while (*previous != end_it.current_element) {
             --num_elements;
             EntryPointer entry = *previous;
+            *previous          = entry->next;
             AllocatorTraits::destroy(*this, std::addressof(entry->value));
-            *previous = entry->next;
             AllocatorTraits::deallocate(*this, entry, 1);
         }
         return {*previous, bucket};
@@ -638,20 +647,22 @@ public:
         }
     }
 
+    // qb local modification (Huly QB-1284): each entry leaves the table -- its bucket's head moved past it, counted
+    // out -- before its value is destroyed, and the head is read again after: a destructor that reaches the table finds
+    // it whole and without that entry, and may erase another entry; it must not insert one (a rehash moves the buckets
+    // this loop walks). The destructor (~sherwood_v10_table) clears the same way.
     void
     clear() {
         if (!num_slots_minus_one || !num_elements) // qb: nothing to destroy, every slot null (Huly QB-1284)
             return;
         for (EntryPointer *it = entries, *end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
-            for (EntryPointer e = *it; e;) {
-                EntryPointer next = e->next;
+            while (EntryPointer const e = *it) {
+                *it = e->next;
+                --num_elements;
                 AllocatorTraits::destroy(*this, std::addressof(e->value));
                 AllocatorTraits::deallocate(*this, e, 1);
-                e = next;
             }
-            *it = nullptr;
         }
-        num_elements = 0;
     }
 
     void

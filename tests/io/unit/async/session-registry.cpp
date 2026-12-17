@@ -1,0 +1,568 @@
+/*
+ * qb - C++ Actor Framework
+ * Copyright (c) 2011-2026 qb - isndev (cpp.actor). All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * See the License for the specific terms.
+ */
+
+/**
+ * @file unit/async/session-registry.cpp
+ * @brief `io_handler`'s session registry: a broadcast sends once to each session its table holds, and a session whose
+ *        destructor reaches its server is destroyed once (Huly QB-1284).
+ *
+ * The sessions here have no socket: what io_handler asks of one, a count of what the broadcasts sent it, and a
+ * destructor that may reach its server -- as io's dispose() ends with the server told and a session's destructor runs
+ * where the registry lets its last owner go. No engine, no event loop.
+ *
+ *  - A DESTRUCTOR THAT REACHES ITS SERVER. The table's erase destroyed the entry's value -- the session's last owner --
+ *    before it unlinked the node: a destructor that broadcast, copied the sessions out of sessions() or looked itself
+ *    up met its own shared_ptr half destroyed in a node still linked, took its use count from 0 to 1, and its release
+ *    destroyed the session a second time (in 3.3.0 too; a member that owns memory freed twice, which AddressSanitizer
+ *    reports and glibc aborts on). So did the table's clear() -- what a program that clears sessions() does, and the
+ *    registry's destruction, where the broadcast's scratch vector was destroyed before the table. Each way is a case;
+ *    each session must be destroyed once and the destructor's broadcast reach the sessions the table still holds.
+ *  - A BROADCAST THROUGH THE INDEX. A broadcast that walks a sparse table lists its sessions' ids beside it, and the
+ *    next ones read those: each session the table holds is sent to once, in the order the ids were listed. A
+ *    successor registered under a departed session's id -- which may take its address: the allocator decides; glibc's
+ *    gives the last block freed of a size back first, AddressSanitizer's holds it in quarantine, and each case prints
+ *    what it got -- comes last and is sent to once, beside a session put in through sessions(). A destructor that
+ *    registers a successor under its own id gets it registered.
+ *  - WHAT A PROGRAM THAT NEVER BROADCASTS PAYS. A registration and an erase allocate what they allocate on a table
+ *    that never grew, after any burst, and the index costs one allocation a registration once a broadcast started it
+ *    -- counted by the global allocation functions this binary replaces (tests/shared/qb_test_global_allocation.h);
+ *    that case skips where a sanitizer's runtime defines every form.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <qb/io/async/io_handler.h>
+#include <qb/uuid.h>
+
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts each
+
+// This binary's allocations, counted while `counting` is set.
+namespace session_registry_alloc {
+std::atomic<bool>        counting{false};
+std::atomic<std::size_t> made{0};
+} // namespace session_registry_alloc
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    if (session_registry_alloc::counting.load(std::memory_order_relaxed))
+        session_registry_alloc::made.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+namespace session_registry_test {
+
+/// An id chosen by whoever makes the session -- as a derived session type may choose its own.
+inline qb::uuid
+chosen(std::uint32_t n) {
+    std::array<qb::uuid::value_type, 16> bytes{};
+    for (int i = 0; i < 4; ++i)
+        bytes[static_cast<std::size_t>(15 - i)] = static_cast<qb::uuid::value_type>(n >> (8 * i));
+    bytes[6] = 0x40;
+    bytes[8] = 0x80;
+    return qb::uuid{bytes};
+}
+
+// -----------------------------------------------------------------------------
+// Sessions whose destructor reaches their server
+// -----------------------------------------------------------------------------
+
+struct ending_server;
+struct ending_session;
+using ending_handler = qb::io::async::io_handler<ending_server, ending_session>;
+
+/// What the first destructor that runs after it is armed does, once.
+enum class at_end { nothing, read_ids, stream, stream_if, copy_sessions, look_itself_up, register_successor };
+
+/// What the sessions' destructors did: it outlives the server.
+struct ledger {
+    at_end      armed     = at_end::nothing;
+    std::size_t destroyed = 0; ///< destructor bodies run
+    std::size_t sent      = 0; ///< what the armed destructor's broadcast delivered
+    std::size_t read      = 0; ///< what the armed destructor read of the registry
+};
+
+/// A session that tells its server of its end as its last act, as io's dispose() does, and owns a buffer, as a
+/// session does: a second destruction frees it twice.
+struct ending_session {
+    using base_io_t = ending_session;
+    struct transport_io_type {
+        void
+        close() noexcept {}
+    };
+
+    ending_session(ending_server &server, ledger &book, qb::uuid id = qb::generate_random_uuid());
+    ~ending_session();
+    ending_session(ending_session const &)            = delete;
+    ending_session &operator=(ending_session const &) = delete;
+
+    transport_io_type &
+    transport() noexcept {
+        return _transport;
+    }
+    void
+    start() noexcept {}
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return _id;
+    }
+    void
+    disconnect() {
+        _handler.disconnected(_id);
+    }
+    template <typename T>
+    ending_session &
+    operator<<(T const &) noexcept {
+        ++received;
+        return *this;
+    }
+
+    std::size_t received = 0;
+
+private:
+    /// The registry, reached through its base: a session's destructor that runs in ~io_handler() finds the server's
+    /// own part destroyed already.
+    ending_handler   &_handler;
+    ledger           &_book;
+    transport_io_type _transport;
+    qb::uuid          _id;
+    std::vector<char> _buffer = std::vector<char>(64, 'b');
+
+    [[nodiscard]] std::size_t received_by_the_others() const;
+};
+
+struct ending_server : public ending_handler {};
+
+inline ending_session::ending_session(ending_server &server, ledger &book, qb::uuid id)
+    : _handler(server)
+    , _book(book)
+    , _id(id) {}
+
+inline std::size_t
+ending_session::received_by_the_others() const {
+    std::size_t sum = 0;
+    for (auto const &[key, session] : _handler.sessions())
+        if (key != _id)
+            sum += session->received;
+    return sum;
+}
+
+inline ending_session::~ending_session() {
+    ++_book.destroyed;
+    switch (std::exchange(_book.armed, at_end::nothing)) {
+        case at_end::nothing:
+            break;
+        case at_end::read_ids:
+            for (auto const &[key, session] : _handler.sessions())
+                _book.read += key == _id ? 1 : 0;
+            break;
+        case at_end::stream: {
+            const auto before = received_by_the_others();
+            _handler.stream('d');
+            _book.sent = received_by_the_others() - before;
+            break;
+        }
+        case at_end::stream_if: {
+            const auto before = received_by_the_others();
+            _handler.stream_if([](ending_session const &) { return true; }, 'd');
+            _book.sent = received_by_the_others() - before;
+            break;
+        }
+        case at_end::copy_sessions: {
+            std::vector<std::shared_ptr<ending_session>> held;
+            for (auto const &[key, session] : _handler.sessions())
+                held.push_back(session);
+            _book.read = held.size();
+            break;
+        }
+        case at_end::look_itself_up:
+            _book.read = _handler.session(_id) ? 1 : 0;
+            break;
+        case at_end::register_successor:
+            _book.read = _handler.registerSession(transport_io_type{}, _book, _id) ? 1 : 0;
+            break;
+    }
+}
+
+/// Three sessions -- or a table grown to 4 096 and left with three, so that the broadcast below lists them --, sent
+/// one broadcast, their counts reset.
+inline std::vector<qb::uuid>
+three(ending_server &server, ledger &book, bool sparse) {
+    std::vector<qb::uuid> ids;
+    const std::size_t     peak = sparse ? 4096 : 3;
+    for (std::size_t i = 0; i < peak; ++i)
+        ids.push_back(server.registerSession(ending_session::transport_io_type{}, book)->id());
+    for (std::size_t i = 3; i < peak; ++i)
+        server.unregisterSession(ids[i]);
+    ids.resize(3);
+    server.stream('w');
+    for (auto const &id : ids)
+        server.session(id)->received = 0;
+    book.destroyed = 0;
+    return ids;
+}
+
+/// The session's end told to its server with the registry holding its last owner -- reached through a plain pointer,
+/// as io's dispose() is: a shared_ptr held across the call would be the last owner, and the destructor would run after
+/// the erase.
+inline void
+end_of(ending_server &server, qb::uuid const &id) {
+    ending_session *const session = server.session(id).get();
+    session->disconnect();
+}
+
+/// The first session ends with the registry holding its last owner: its destructor, armed, runs in the registry's erase.
+inline void
+expect_its_end_runs_once(at_end act, bool sparse, std::size_t sent, std::size_t read) {
+    ledger        book;
+    ending_server server;
+    const auto    ids = three(server, book, sparse);
+    book.armed        = act;
+    end_of(server, ids[0]);
+    EXPECT_EQ(book.destroyed, 1u) << "the session was destroyed " << book.destroyed << " times";
+    EXPECT_EQ(book.sent, sent) << "what the destructor's broadcast delivered";
+    EXPECT_EQ(book.read, read) << "what the destructor read of the registry";
+    EXPECT_EQ(server.session_count(), 2u);
+    server.stream('z');
+    for (std::size_t i = 1; i < ids.size(); ++i)
+        EXPECT_EQ(server.session(ids[i])->received, sent ? 2u : 1u) << "a session the table holds";
+}
+
+// -----------------------------------------------------------------------------
+// Sessions that count, and record, what the broadcasts sent them
+// -----------------------------------------------------------------------------
+
+struct walk_server;
+
+/// `pad` gives its block a size of its own: the allocator's free list for that size holds its blocks alone.
+struct walk_session {
+    using base_io_t = walk_session;
+    struct transport_io_type {
+        void
+        close() noexcept {}
+    };
+
+    explicit walk_session(walk_server &server)
+        : _server(server) {}
+    walk_session(walk_server &server, qb::uuid id)
+        : _server(server)
+        , _id(id) {}
+
+    transport_io_type &
+    transport() noexcept {
+        return _transport;
+    }
+    void
+    start() noexcept {}
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return _id;
+    }
+    void disconnect();
+    template <typename T>
+    walk_session &
+    operator<<(T const &) noexcept {
+        ++received;
+        if (order)
+            order->push_back(tag);
+        return *this;
+    }
+
+    std::size_t                received = 0;
+    int                        tag      = 0;
+    std::vector<int>          *order    = nullptr;
+    std::array<std::byte, 600> pad{};
+
+private:
+    walk_server      &_server;
+    transport_io_type _transport;
+    qb::uuid          _id = qb::generate_random_uuid();
+};
+
+struct walk_server : public qb::io::async::io_handler<walk_server, walk_session> {};
+
+inline void
+walk_session::disconnect() {
+    static_cast<qb::io::async::io_handler<walk_server, walk_session> &>(_server).disconnected(_id);
+}
+
+/// `kept` sessions of chosen ids 1..kept and two drawn ones in a table grown to 4 096 slots through sessions() -- a
+/// table a burst left, without the burst: the sessions' blocks the allocator holds are those of this case alone --,
+/// one more registered and unregistered, then one broadcast, which lists them; their counts reset.
+inline void
+sparse(walk_server &server, std::uint32_t kept) {
+    for (std::uint32_t n = 1; n <= kept; ++n)
+        server.registerSession(walk_session::transport_io_type{}, chosen(n));
+    server.registerSession(walk_session::transport_io_type{});
+    server.registerSession(walk_session::transport_io_type{});
+    server.sessions().rehash(4096);
+    server.unregisterSession(server.registerSession(walk_session::transport_io_type{})->id());
+    server.stream('0');
+    for (auto const &[id, session] : server.sessions())
+        session->received = 0;
+}
+
+/// The session of chosen id `n` unregistered and registered again under the same id. Whether the successor took its
+/// predecessor's address is the allocator's choice: it is printed.
+inline walk_session *
+successor_of(walk_server &server, std::uint32_t n) {
+    const auto before = reinterpret_cast<std::uintptr_t>(server.session(chosen(n)).get());
+    server.unregisterSession(chosen(n));
+    auto *after = server.registerSession(walk_session::transport_io_type{}, chosen(n));
+    std::cout << "[  COUNT   ] the successor under id " << n << (reinterpret_cast<std::uintptr_t>(after) == before ? " took" : " did not take")
+              << " its predecessor's address\n";
+    return after;
+}
+
+/// The sessions the table holds that did not receive exactly one broadcast.
+inline std::size_t
+not_sent_once(walk_server &server) {
+    std::size_t wrong = 0;
+    for (auto const &[id, session] : server.sessions())
+        wrong += session->received != 1 ? 1 : 0;
+    return wrong;
+}
+
+} // namespace session_registry_test
+
+using session_registry_test::at_end;
+using session_registry_test::expect_its_end_runs_once;
+
+// =============================================================================
+// A session's destructor may reach its server
+// =============================================================================
+
+TEST(SessionRegistry, ADestructorThatReadsTheIdsDuringTheRegistrysEraseFindsItsOwnGone) {
+    expect_its_end_runs_once(at_end::read_ids, false, 0, 0);
+}
+
+TEST(SessionRegistry, ADestructorThatBroadcastsDuringTheRegistrysEraseIsRunOnce) {
+    expect_its_end_runs_once(at_end::stream, false, 2, 0);
+}
+
+TEST(SessionRegistry, ADestructorThatBroadcastsThroughTheIndexDuringTheRegistrysEraseIsRunOnce) {
+    expect_its_end_runs_once(at_end::stream, true, 2, 0);
+}
+
+TEST(SessionRegistry, ADestructorThatBroadcastsToASelectionDuringTheRegistrysEraseIsRunOnce) {
+    expect_its_end_runs_once(at_end::stream_if, false, 2, 0);
+}
+
+TEST(SessionRegistry, ADestructorThatCopiesTheSessionsOutDuringTheRegistrysEraseIsRunOnce) {
+    expect_its_end_runs_once(at_end::copy_sessions, false, 0, 2);
+}
+
+TEST(SessionRegistry, ADestructorThatLooksItselfUpDuringTheRegistrysEraseIsRunOnce) {
+    expect_its_end_runs_once(at_end::look_itself_up, false, 0, 0);
+}
+
+// A program that takes its sessions out through sessions() -- the readme's handler of a KillEvent clears it after
+// disconnect() --, all at once or one: the destructor that runs there meets the table without its own session.
+TEST(SessionRegistry, ADestructorThatBroadcastsWhileSessionsIsClearedIsRunOnce) {
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server server;
+    session_registry_test::three(server, book, false);
+    book.armed = at_end::stream;
+    server.sessions().clear();
+    EXPECT_EQ(book.destroyed, 3u) << "a session destroyed twice, or not at all";
+    EXPECT_EQ(book.sent, 2u) << "the destructor's broadcast";
+}
+
+TEST(SessionRegistry, ADestructorThatBroadcastsWhileSessionsErasesItIsRunOnce) {
+    for (bool sparse : {false, true}) {
+        session_registry_test::ledger        book;
+        session_registry_test::ending_server server;
+        const auto                           ids = session_registry_test::three(server, book, sparse);
+        book.armed                               = at_end::stream;
+        server.sessions().erase(ids[0]);
+        EXPECT_EQ(book.destroyed, 1u) << (sparse ? "through the index" : "the table walked");
+        EXPECT_EQ(book.sent, 2u) << (sparse ? "through the index" : "the table walked");
+    }
+}
+
+// The registry destroyed with its sessions: they are let go first, while all a destructor of theirs may reach of the
+// registry lives -- the broadcast's scratch vector was destroyed before the table, and a destructor that broadcast
+// wrote into it.
+TEST(SessionRegistry, ADestructorThatBroadcastsWhileItsServerIsDestroyedIsRunOnce) {
+    for (bool sparse : {false, true}) {
+        session_registry_test::ledger book;
+        {
+            session_registry_test::ending_server server;
+            session_registry_test::three(server, book, sparse);
+            book.armed = at_end::stream;
+        }
+        EXPECT_EQ(book.destroyed, 3u) << (sparse ? "through the index" : "the table walked");
+        EXPECT_EQ(book.sent, 2u) << (sparse ? "through the index" : "the table walked");
+    }
+}
+
+// The registry's erase unlists the session before the table erases it: a destructor that runs there and registers a
+// successor under its own id gets it registered and listed, and the next broadcast reaches it once, through the index
+// when there is one -- allocating nothing, where a broadcast that missed it would walk the table and list it again.
+TEST(SessionRegistry, ADestructorMayRegisterItsSuccessorUnderItsOwnId) {
+    for (bool sparse : {false, true}) {
+        session_registry_test::ledger        book;
+        session_registry_test::ending_server server;
+        const auto                           ids = session_registry_test::three(server, book, sparse);
+        book.armed                               = at_end::register_successor;
+        session_registry_test::end_of(server, ids[0]);
+        EXPECT_EQ(book.destroyed, 1u) << (sparse ? "through the index" : "the table walked");
+        EXPECT_EQ(book.read, 1u) << "the successor was refused";
+        auto successor = server.session(ids[0]);
+        ASSERT_NE(successor, nullptr);
+        session_registry_alloc::made     = 0;
+        session_registry_alloc::counting = true;
+        server.stream('s');
+        session_registry_alloc::counting = false;
+        EXPECT_EQ(successor->received, 1u);
+        EXPECT_EQ(server.session_count(), 3u);
+        if (qb::test::global_allocation::replaced) // where the allocations are counted
+            EXPECT_EQ(session_registry_alloc::made.load(), 0u) << "the next broadcast listed the sessions again";
+    }
+}
+
+// =============================================================================
+// A broadcast through the index
+// =============================================================================
+
+// A successor under a departed session's id beside a session put in through sessions(): each session the table holds
+// is sent to once.
+TEST(SessionRegistry, ASuccessorUnderADepartedSessionsIdAndASessionPutInAreEachSentToOnce) {
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 3);
+    auto *successor = session_registry_test::successor_of(server, 2);
+    ASSERT_NE(successor, nullptr);
+    auto extra = std::make_shared<session_registry_test::walk_session>(server);
+    server.sessions().emplace(extra->id(), extra);
+    server.stream('x');
+    EXPECT_EQ(successor->received, 1u) << "the successor";
+    EXPECT_EQ(extra->received, 1u) << "the session put in through sessions()";
+    EXPECT_EQ(session_registry_test::not_sent_once(server), 0u);
+}
+
+TEST(SessionRegistry, ASuccessorUnderADepartedSessionsIdIsSentToOnce) {
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 3);
+    ASSERT_NE(session_registry_test::successor_of(server, 2), nullptr);
+    server.stream('x');
+    EXPECT_EQ(session_registry_test::not_sent_once(server), 0u);
+}
+
+TEST(SessionRegistry, TwoSuccessorsAndTwoSessionsPutInAreEachSentToOnce) {
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 4);
+    ASSERT_NE(session_registry_test::successor_of(server, 2), nullptr);
+    ASSERT_NE(session_registry_test::successor_of(server, 3), nullptr);
+    for (int i = 0; i < 2; ++i) {
+        auto extra = std::make_shared<session_registry_test::walk_session>(server);
+        server.sessions().emplace(extra->id(), extra);
+    }
+    server.stream('x');
+    EXPECT_EQ(session_registry_test::not_sent_once(server), 0u);
+}
+
+// The order a broadcast through the index sends in: the ids the walk that started it listed, then the sessions in the
+// order they came; a successor under a departed session's id comes last.
+TEST(SessionRegistry, ABroadcastThroughTheIndexSendsInTheOrderTheSessionsCame) {
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 0); // two drawn sessions, listed by the broadcast that read the table
+    std::vector<int> order;
+    for (auto const &[id, session] : server.sessions())
+        session->order = &order;
+    for (std::uint32_t n = 1; n <= 4; ++n) {
+        auto *session  = server.registerSession(session_registry_test::walk_session::transport_io_type{}, session_registry_test::chosen(n));
+        session->tag   = static_cast<int>(n);
+        session->order = &order;
+    }
+    server.unregisterSession(session_registry_test::chosen(2));
+    auto *successor  = server.registerSession(session_registry_test::walk_session::transport_io_type{}, session_registry_test::chosen(2));
+    successor->tag   = 20;
+    successor->order = &order;
+    server.stream('y');
+    ASSERT_EQ(order.size(), 6u);
+    EXPECT_EQ(std::vector<int>(order.begin() + 2, order.end()), (std::vector<int>{1, 3, 4, 20}))
+        << "the order a broadcast through the index sends in";
+}
+
+// =============================================================================
+// What a program that never broadcasts pays
+// =============================================================================
+
+// A registration and an erase allocate on a table a burst left sparse what they allocate on one that never grew; once
+// a broadcast lists the sessions, a registration allocates one more at most (its place in the index), an erase nothing.
+TEST(SessionRegistry, ARegistrationAndAnEraseAllocateWhatTheyDidUntilABroadcastListsTheSessions) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none counted";
+    using session_registry_test::walk_server;
+    using session_registry_test::walk_session;
+    constexpr std::size_t kCycles = 256;
+    const auto            cost    = [](walk_server &server) {
+        for (int i = 0; i < 8; ++i) // the generator's first draw, the tables' growth: outside the count
+            server.unregisterSession(server.registerSession(walk_session::transport_io_type{})->id());
+        std::array<std::size_t, 2> made{};
+        for (std::size_t i = 0; i < kCycles; ++i) {
+            session_registry_alloc::made     = 0;
+            session_registry_alloc::counting = true;
+            auto *session                    = server.registerSession(walk_session::transport_io_type{});
+            session_registry_alloc::counting = false;
+            made[0] += session_registry_alloc::made;
+            const auto id                    = session->id();
+            session_registry_alloc::made     = 0;
+            session_registry_alloc::counting = true;
+            server.unregisterSession(id);
+            session_registry_alloc::counting = false;
+            made[1] += session_registry_alloc::made;
+        }
+        return made;
+    };
+    walk_server never_grew;
+    const auto  dense = cost(never_grew);
+
+    walk_server           burst;
+    std::vector<qb::uuid> gone;
+    for (std::size_t i = 0; i < 4096; ++i)
+        gone.push_back(burst.registerSession(walk_session::transport_io_type{})->id());
+    gone.erase(gone.begin(), gone.begin() + 3);
+    for (auto const &id : gone)
+        burst.unregisterSession(id);
+    const auto sparse = cost(burst);
+    burst.stream('s'); // lists the sessions
+    const auto listed = cost(burst);
+
+    std::cout << "[  COUNT   ] allocations of " << kCycles << " registrations / erases: a table that never grew " << dense[0] << " / "
+              << dense[1] << ", sparse " << sparse[0] << " / " << sparse[1] << ", sparse and listed " << listed[0] << " / " << listed[1]
+              << "\n";
+    EXPECT_EQ(sparse[0], dense[0]) << "a registration on a table a burst left sparse allocates more";
+    EXPECT_EQ(sparse[1], dense[1]) << "an erase on a table a burst left sparse allocates more";
+    EXPECT_LE(listed[0], dense[0] + kCycles) << "a registration with the sessions listed: one place in the index at most";
+    EXPECT_EQ(listed[1], dense[1]) << "an erase with the sessions listed allocates";
+}

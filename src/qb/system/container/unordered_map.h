@@ -55,8 +55,8 @@ namespace qb {
  * @brief A high-performance flat hash map implementation
  *
  * This is a type alias for ska::flat_hash_map which provides better performance
- * characteristics than std::unordered_map for many use cases. It uses open addressing
- * with robin hood hashing for better cache locality and performance.
+ * characteristics than std::unordered_map for many use cases (open addressing, robin hood hashing). A value's
+ * destructor must not reach the map: an erase, clear() or ~map() destroys it in a slot still counted (Huly QB-1284).
  *
  * @tparam K The key type
  * @tparam V The value type

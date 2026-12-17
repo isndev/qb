@@ -185,6 +185,13 @@ qb_add_test(MODULE qb-io TIER unit NAME listener-lazy-loop      SOURCES async/li
 qb_add_test(MODULE qb-io TIER unit NAME listener-teardown-drain SOURCES async/listener-teardown-drain.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME listener-after-loop     SOURCES async/listener-after-loop.cpp     DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME loop-destroy-detaches   SOURCES async/loop-destroy-detaches.cpp   DEPENDS ${PROJECT_NAME})
+# session-registry pins io_handler's registry (Huly QB-1284): a session whose destructor reaches its server -- a
+# broadcast, a walk of sessions(), its own lookup, a successor under its id -- while the registry erases it, a program
+# clears sessions() or the registry is destroyed is destroyed once, and a broadcast sends once to each session the table
+# holds, in the order the index lists them. A registration and an erase allocate what they did until a broadcast lists
+# the sessions, counted by the global allocation functions the binary replaces (tests/shared/qb_test_global_allocation.h):
+# registered under every sanitizer, that case skips where the runtime defines every form.
+qb_add_test(MODULE qb-io TIER unit NAME session-registry        SOURCES async/session-registry.cpp        DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp          DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 
 # --- coroutine (pure: scheduler/awaiter/generator/channel/sync/combinator/scope/etc.) ---
