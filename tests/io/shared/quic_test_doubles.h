@@ -732,6 +732,18 @@ public:
     std::size_t   writer_attempts = 0;
     std::uint64_t packets_out     = 0;
     std::uint64_t timer_calls     = 0;
+    // Told after each drain: its packets, and whether it is the first drain after a timer call (the timer's own).
+    std::function<void(std::vector<qb::io::quic::packet> const &, bool)> after_drain;
+
+    qb::io::quic::backend &
+    native() noexcept {
+        return *_native;
+    }
+
+private:
+    bool _timer_called = false;
+
+public:
     void
     configure(qb::io::quic::settings const &config) override {
         _native->configure(config);
@@ -752,6 +764,7 @@ public:
     void
     on_timeout(std::chrono::steady_clock::time_point now) override {
         ++timer_calls;
+        _timer_called = true;
         _native->on_timeout(now);
     }
     [[nodiscard]] std::chrono::steady_clock::time_point
@@ -767,6 +780,9 @@ public:
         ++writer_attempts;
         auto packets = _native->drain_packets();
         packets_out += packets.size();
+        const bool timers = std::exchange(_timer_called, false);
+        if (after_drain)
+            after_drain(packets, timers);
         return packets;
     }
     std::vector<qb::io::quic::backend_event>

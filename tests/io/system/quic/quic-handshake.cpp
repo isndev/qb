@@ -53,6 +53,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -5316,5 +5317,134 @@ TEST(QuicNativeServerTurn, TwoServersOnTwoThreadsEachCountTheirOwnListenersVisit
     ASSERT_EQ(connected[0], 20u);
     ASSERT_EQ(connected[1], 20u);
     EXPECT_EQ(visited[0], visited[1]) << "a server's count holds another listener's visits";
+}
+
+namespace quic_handshake_due_test {
+
+// A server endpoint that keeps the ids of the connections it was told connected, in their order.
+class TellingServer : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::uint64_t> connected;
+    using endpoint::endpoint;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        connected.push_back(ev.connection_id);
+    }
+};
+
+} // namespace quic_handshake_due_test
+
+/**
+ * @test A server connection that stays due after its write attempt gets, before its timer serves it, the drains of one
+ *       loop pass at most
+ * @brief Huly QB-1284: a drain attempts the connections due at its time, and a connection still due after its attempt
+ *        -- a loss timer ngtcp2 clears in its expiry call alone -- is attempted again by every drain until the
+ *        endpoint's timer serves it. The timer is armed at that deadline, and a loop pass runs its expired timers before
+ *        its reads: the attempts it gets in between are those of the drains that follow the deadline in the pass it
+ *        passed in. A peer whose loop stops once connected is sent 1 000 bytes it never acknowledges (its loss timer
+ *        expires again and again), while a second peer sends 16 bytes before every pass of the server's loop for 1.5 s.
+ *        Counted on the server's backend: the empty write attempts the silent connection got (the hooks' attempts, no
+ *        packet to it) in drains other than the timer's, between two timer calls, and the drains of every pass: the
+ *        first never above the second's largest.
+ */
+TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneLoopPassAtMostBeforeItsTimer) {
+    namespace t = quic_handshake_due_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    auto             serving = std::make_unique<qb::io::test::CountingNativeBackend>();
+    auto            *s       = serving.get();
+    t::TellingServer server{std::move(serving)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    const auto               uri = std::string{"quic://127.0.0.1:"} + std::to_string(server.local_endpoint().port());
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+
+    // The silent peer: its own loop, on a thread, stopped once it is connected -- nothing it receives is acknowledged.
+    std::atomic<int>            silent_state{0}; // 1: connected and silent, 2: failed
+    std::atomic<unsigned short> silent_port{0};
+    std::atomic<bool>           release{false};
+    std::thread                 silent([&] {
+        qb::io::async::init();
+        {
+            CallbackQuicClient peer;
+            if (!peer.connect(qb::io::uri{uri}, tls, {"h3"})) {
+                silent_state.store(2);
+                return;
+            }
+            silent_port.store(peer.local_endpoint().port());
+            const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!release.load() && peer.connected == 0 && std::chrono::steady_clock::now() < give_up)
+                qb::io::async::listener::current.run(EVRUN_NOWAIT);
+            silent_state.store(peer.connected ? 1 : 2);
+            while (!release.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            peer.close();
+        }
+        qb::io::async::listener::current.clear();
+    });
+    struct release_on_exit {
+        std::atomic<bool> &release;
+        std::thread       &thread;
+        ~release_on_exit() {
+            release.store(true);
+            if (thread.joinable())
+                thread.join();
+        }
+    } joined{release, silent};
+    ASSERT_TRUE(pump_until([&] { return silent_state.load() != 0 && server.connected.size() == 1; }, std::chrono::seconds(5)));
+    ASSERT_EQ(silent_state.load(), 1) << "the silent peer did not connect";
+    const auto silent_id = server.connected.front();
+
+    CallbackQuicClient busy;
+    ASSERT_TRUE(busy.connect(qb::io::uri{uri}, tls, {"h3"}));
+    ASSERT_TRUE(
+        pump_until([&] { return busy.current_state() == qb::io::async::quic::endpoint::state::connected && server.connected.size() == 2; },
+                   std::chrono::seconds(5)));
+    auto busy_stream = busy.open_bidirectional_stream();
+
+    const auto unacknowledged = server.open_bidirectional_stream(silent_id);
+    server.send_stream_data(silent_id, unacknowledged.id(), std::string_view{std::string(1000, 'q')});
+
+    std::uint64_t attempts          = h::write_attempts(s->native(), silent_id).value_or(0);
+    std::uint64_t empty_since_timer = 0, most_empty_between_timers = 0, served_by_timer = 0, empty_in_all = 0;
+    s->after_drain = [&](std::vector<qb::io::quic::packet> const &packets, bool timers) {
+        const auto now_attempts = h::write_attempts(s->native(), silent_id).value_or(attempts);
+        const auto given        = now_attempts - attempts;
+        attempts                = now_attempts;
+        const auto to_silent =
+            std::count_if(packets.begin(), packets.end(), [&](qb::io::quic::packet const &p) { return p.remote.port() == silent_port.load(); });
+        if (timers) { // the timer's drain: what was empty since the previous one is counted, the connection served
+            most_empty_between_timers = std::max(most_empty_between_timers, empty_since_timer);
+            empty_since_timer         = 0;
+            served_by_timer += to_silent > 0 ? 1 : 0;
+        } else if (given > 0 && to_silent == 0) {
+            empty_since_timer += given;
+            empty_in_all += given;
+        }
+    };
+    std::uint64_t most_drains_in_a_pass = 0, passes = 0;
+    const auto    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    while (std::chrono::steady_clock::now() < until) {
+        busy.send_stream_data(busy_stream.id(), std::string_view{"sixteen bytes..."});
+        const auto drains = s->writer_attempts;
+        qb::io::async::run(EVRUN_ONCE);
+        most_drains_in_a_pass = std::max<std::uint64_t>(most_drains_in_a_pass, s->writer_attempts - drains);
+        ++passes;
+    }
+    s->after_drain = nullptr;
+    std::cout << "[  COUNT   ] " << passes << " passes, " << s->timer_calls << " timer calls, the silent connection served by "
+              << served_by_timer << " of them; its empty attempts in other drains: " << empty_in_all << ", at most "
+              << most_empty_between_timers << " between two timer calls; the drains of a pass: at most " << most_drains_in_a_pass << '\n';
+    EXPECT_GE(served_by_timer, 2u) << "the silent connection's loss timer was not served: the case proves nothing";
+    EXPECT_LE(most_empty_between_timers, most_drains_in_a_pass);
+    busy.close();
+    server.close();
+    release.store(true);
+    silent.join();
+    qb::io::async::listener::current.clear();
 }
 #endif // QB_HAS_QUIC
