@@ -1310,7 +1310,8 @@ private:
         }
 
         /// One more entry naming `p` was forgotten while queued. May allocate (abort on exhaustion, as the sets do).
-        void
+        /// Out of line: it runs only after a reclaim of a woken frame, and forget() stays as small as it was.
+        QB_NOINLINE void
         add(void *p) noexcept {
             if ((_used + 1) * 2 > _cap)
                 grow();
