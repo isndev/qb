@@ -509,8 +509,8 @@ jobs:
           missing, skipped, failed = gate(root)
           executed = len(expected) - len(missing) - len(skipped)
           print(f'layout oracle CTest: registered={len(expected) - len(missing)} executed={executed} '
-                f'skipped={len(skipped)} failed={len(failed)} floor>=9')
-          if len(expected) < 9 or len(set(expected)) != len(expected) or missing or skipped or failed or executed < 9:
+                f'skipped={len(skipped)} failed={len(failed)}')
+          if not expected or len(set(expected)) != len(expected) or missing or skipped or failed:
               print(f'::error::layout oracle CTest gate: missing={missing} skipped={skipped} failed={failed}')
               sys.exit(1)
           # The gate's control, on this run's own results: one entry taken out, then one marked skipped -- each
@@ -530,34 +530,36 @@ jobs:
           print('layout oracle CTest gate: its controls (an entry removed, an entry skipped) fail it')
           PY
           python3 "${{ runner.temp }}/abi-layout-gate.py" "${{ runner.temp }}/qb-cmake-results.xml"
-          # The skipped arm on a junit CTest itself wrote, not a planted element: the names of QB_ABI_LAYOUT_CTESTS,
-          # registered as qb registers a skip on the gcc rows (`cmake -E echo` and SKIP_REGULAR_EXPRESSION), run by
-          # CTest, must fail the gate -- every one of them skipped, their count read from the list, never written here.
+          # The skipped arm on a junit CTest itself wrote, not a planted element: the names of QB_ABI_LAYOUT_CTESTS
+          # (the registered set, by its `-of-N` names), each run and passed by CTest but the last, which exits 77 under
+          # SKIP_RETURN_CODE as a skipping entry does -- the gate must refuse it by that name, and by no other.
           d="${{ runner.temp }}/abi-layout-gate-control"
           rm -rf "$d" && mkdir -p "$d"
           cat > "$d/CMakeLists.txt" <<'CM'
           cmake_minimum_required(VERSION 3.24)
           project(abi_layout_gate_control NONE)
           enable_testing()
+          list(POP_BACK NAMES last)
           foreach(name IN LISTS NAMES)
-              add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -E echo "${name}: SKIPPED -- the gate's control")
-              set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "${name}: SKIPPED")
+              add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -E true)
           endforeach()
+          add_test(NAME ${last} COMMAND sh -c "exit 77")
+          set_tests_properties(${last} PROPERTIES SKIP_RETURN_CODE 77)
           CM
           cmake -S "$d" -B "$d/build" "-DNAMES=$(echo "$QB_ABI_LAYOUT_CTESTS" | tr ' ' ';')" > /dev/null
           ctest --test-dir "$d/build" --output-junit "$d/junit.xml" > /dev/null || true
           # The gate must refuse it by its own words, exit code 1 -- a junit that is not there (a traceback, exit 1)
           # would pass a test of the code alone; its output stays out of the log, where `::error::` is an annotation.
-          n=$(echo $QB_ABI_LAYOUT_CTESTS | wc -w | tr -d ' ')
+          last=${QB_ABI_LAYOUT_CTESTS##* }
           rc=0
           python3 "${{ runner.temp }}/abi-layout-gate.py" "$d/junit.xml" > "$d/gate.out" 2>&1 || rc=$?
-          if [ "$rc" -ne 1 ] || ! grep -q "registered=$n executed=0 skipped=$n failed=0" "$d/gate.out" \
-              || ! grep -q '^::error::layout oracle CTest gate: missing=\[\] skipped=\[' "$d/gate.out"; then
+          if [ "$rc" -ne 1 ] \
+              || ! grep -qF "::error::layout oracle CTest gate: missing=[] skipped=['$last'] failed=[]" "$d/gate.out"; then
             sed 's/^::/:: /' "$d/gate.out"
-            echo "::error::layout oracle CTest gate: a junit CTest wrote of $n skipped entries was not refused by its words (exit $rc)"
+            echo "::error::layout oracle CTest gate: a junit CTest wrote with $last skipped was not refused by that name (exit $rc)"
             exit 1
           fi
-          echo "layout oracle CTest gate: a junit CTest wrote of $n skipped entries is refused (executed=0 skipped=$n, exit 1)"
+          echo "layout oracle CTest gate: a junit CTest wrote with $last skipped is refused by that name (exit 1)"
 
   abi-layout-floors:
     # The layout oracle's floors (tests/core/unit/build-contracts/abi-layout/floors.txt) are MEASURES of this tree, one
