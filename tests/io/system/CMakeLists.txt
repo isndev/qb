@@ -269,6 +269,10 @@ endif ()
 # quic-handshake: without QUIC, its two availability cases (the build says no QUIC; connect() throws).
 qb_add_test(MODULE qb-io TIER system NAME quic-handshake   SOURCES quic/quic-handshake.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES network LABELS ${_qb_quic_label})
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES quic ssl network)
+# The same source registered again over qb-io, the target that installs -- no hook, no oracle; it calls no hook: the one
+# suite of qb's own that runs a native QUIC server end to end (a handshake, streams both ways, closes told to both sides,
+# a listener closed with connections open) over the library a consumer links (Huly QB-1284).
+qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-loop-shipped SOURCES quic/quic-endpoint-loop.cpp DEPENDS ${PROJECT_NAME} REQUIRES quic ssl network)
 # Huly QB-1246: close() no longer arms its timer, so an endpoint with static storage -- closed after its thread's loop -- ends cleanly at exit.
 qb_add_test(MODULE qb-io TIER system NAME quic-endpoint-static-exit SOURCES quic/quic-endpoint-static-exit.cpp DEPENDS ${_qb_io_with_hooks} REQUIRES quic ssl network LABELS coroutine)
 # Huly QB-1283: a native send whose allocations fail says what it did -- operator new replaced, in
@@ -351,6 +355,7 @@ if (QB_HAS_SSL)
                 qb-io-test-system-text-session-loopback
                 qb-io-test-system-quic-handshake
                 qb-io-test-system-quic-endpoint-loop
+                qb-io-test-system-quic-endpoint-loop-shipped
                 qb-io-test-system-quic-endpoint-static-exit
                 qb-io-test-system-quic-native-alloc-failure)
             if (TARGET ${_ssl_dep})

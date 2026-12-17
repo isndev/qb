@@ -99,16 +99,17 @@ jobs:
           grep -Fqx "OPENSSL_CRYPTO_LIBRARY:FILEPATH=$libs/libcrypto.a" build-quic-static/CMakeCache.txt
           grep '^QB_COMPILE_DEFINITIONS:INTERNAL=' build-quic-static/CMakeCache.txt | tr ';' '\n' | grep -Fqx 'QB_HAS_QUIC=1'
 
-      # qb-io's QUIC cases: the six test binaries labelled quic, built by name (the hooks variant of qb-io two of them
-      # link comes with them), run by that label. The label's two `cmake -P` contracts build no QUIC and run on every
-      # Linux row of cmake.yml: left out here. The step holds its own floor: six executed, none skipped, none failed --
-      # an entry of which no case ran exits 75 and reads Skipped, a red here.
+      # qb-io's QUIC cases: the seven test binaries labelled quic, built by name (the hooks variant of qb-io four of
+      # them link comes with them; quic-endpoint-loop-shipped runs the same source over qb-io itself), run by that label.
+      # The label's two `cmake -P` contracts build no QUIC and run on every Linux row of cmake.yml: left out here. The
+      # step holds its own floor: seven executed, none skipped, none failed -- an entry of which no case ran exits 75
+      # and reads Skipped, a red here.
       - name: Build and run qb-io's QUIC cases
         run: |
           start=$(date +%s)
           cmake --build build-quic-static --parallel 2 --target \
             qb-io-test-unit-quic-protocol-statemachine qb-io-test-unit-quic-adapter \
-            qb-io-test-system-quic-handshake qb-io-test-system-quic-endpoint-loop \
+            qb-io-test-system-quic-handshake qb-io-test-system-quic-endpoint-loop qb-io-test-system-quic-endpoint-loop-shipped \
             qb-io-test-system-quic-endpoint-static-exit qb-io-test-system-quic-native-alloc-failure
           contracts='^qb-io-test-unit-(quic-openssl-verdict|installed-quic-openssl)$'
           registered=$(ctest --test-dir build-quic-static -N -L '^quic$' -E "$contracts" | awk '/Total Tests:/{print $3}')
@@ -119,7 +120,7 @@ jobs:
           skipped=$(grep -c '\*\*\*Skipped' quic-cases.log || true)
           failed=$(grep -cE '\*\*\*(Failed|Timeout|Exception|Not Run)' quic-cases.log || true)
           echo "qb-io's QUIC cases: registered=${registered:-0} executed=$(( ${registered:-0} - skipped )) skipped=$skipped failed=$failed ctest=$rc, $(( $(date +%s) - start )) s"
-          if [ "$rc" -ne 0 ] || [ "${registered:-0}" -ne 6 ] || [ "$skipped" -ne 0 ] || [ "$failed" -ne 0 ]; then
-            echo "::error::qb-io's QUIC cases: six executed, none skipped, none failed -- not held"
+          if [ "$rc" -ne 0 ] || [ "${registered:-0}" -ne 7 ] || [ "$skipped" -ne 0 ] || [ "$failed" -ne 0 ]; then
+            echo "::error::qb-io's QUIC cases: seven executed, none skipped, none failed -- not held"
             exit 1
           fi
