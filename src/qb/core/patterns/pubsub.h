@@ -119,8 +119,8 @@ public:
  * list holds at most twice what the last prune kept, plus one (`detail::subscriber_list`; a subscribe
  * and an unsubscribe find the subscriber by its id, O(1) amortized, Huly QB-1284). An id of another
  * core is taken out by the first prune, alive or not: the bus is per core. A publication walks the
- * subscribers in the order they subscribed; an unsubscribe or a prune leaves the others in that
- * order.
+ * subscribers in the order they subscribed, whatever was removed; after an unsubscribe it tests each
+ * slot until the next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
  * @code
  * // subscriber onInit (same core as the bus):
  * registerEvent<PriceTick>(*this);
@@ -201,9 +201,9 @@ public:
         // a measured 10-14% of dispatch throughput (one hash lookup per subscriber per publish,
         // plus a second traversal to compact), which is not a price a fan-out hot path should pay
         // for bookkeeping. `_subscribers` only ever GROWS in `subscribe()`, so that is where the
-        // bound belongs, and that is where it now is. The walk below tests each slot -- an
-        // unsubscribe leaves a hole until the holes outnumber the subscribers -- and packs nothing,
-        // hashes nothing: one test a slot and one push a subscriber (Huly QB-1284).
+        // bound belongs, and that is where it now is. The walk below packs nothing and hashes nothing:
+        // with no hole one push a subscriber; after an unsubscribe one test a slot more, until the next
+        // prune -- the sweep below at the latest -- or the holes outnumber the subscribers (QB-1284).
         //
         // The rare sweep below is the belt-and-braces for the one case `subscribe()` cannot cover:
         // every subscriber dies and no new one ever arrives, so nothing calls `subscribe()` again.
