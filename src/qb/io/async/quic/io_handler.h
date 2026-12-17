@@ -394,13 +394,13 @@ public:
             clear_indexed_connection_(connection_id);
             return;
         }
-        for (auto it = _sessions.begin(); it != _sessions.end();) {
-            if (it->first.connection_id == connection_id) {
-                set_stream_gone(*it->second);
-                it = let_go(it);
-            } else
-                ++it;
-        }
+        // Walked (Huly QB-1284): the keys of the connection's sessions are taken first, then each session is looked up and
+        // let go by its key. A release runs the session's destructor -- the program's code --, which may take out or admit
+        // any session: the walk holds no place in the table across it. It held the entry after the session it let go, and
+        // read that entry freed once the destructor had taken it out. A session a destructor admits under the connection
+        // outlives the close, as through the index, and stays listed: the next close of the connection, or
+        // clearSessions(), lets it go.
+        let_go_walked_sessions_(connection_id);
         clear_unindexed_entries_(connection_id); // the ended streams and the sessions taken out, walked; the index made again
     }
 
@@ -1974,11 +1974,25 @@ private:
         return next;
     }
 
-    /// Every session of the registry let go, one at a time (`let_go()`).
+    /// Every session of the registry let go, one at a time (`let_go()`): the keys taken in one walk, then each session
+    /// looked up and let go by its key -- no place in the table is held across a release, whose destructor may take out
+    /// or admit any session. A session a destructor admits meanwhile outlives the call. With no room for the keys, the
+    /// first session the table holds is let go, as many times as it held sessions.
     void
     let_go_every_session() noexcept {
-        for (auto it = _sessions.begin(); it != _sessions.end();)
-            it = let_go(it);
+        std::vector<stream_key> keys;
+        try {
+            keys.reserve(_sessions.size());
+            for (auto const &[key, session] : _sessions)
+                keys.push_back(key);
+        } catch (...) {
+            for (auto left = _sessions.size(); left > 0 && !_sessions.empty(); --left)
+                static_cast<void>(let_go(_sessions.begin()));
+            keys.clear();
+        }
+        for (auto const &key : keys)
+            if (const auto it = _sessions.find(key); it != _sessions.end())
+                static_cast<void>(let_go(it));
         _keys_of     = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
         _indexed     = 0;
         _index_whole = true;
@@ -2125,6 +2139,38 @@ private:
             _keys_of.erase(again); // nothing of the connection is left in the tables
         else
             compacted = ids.size(); // a session admitted under it while it closed: listed, the next close lets it go
+    }
+
+    /// The sessions of a connection let go when the index does not know every session (clearSessions(std::uint64_t)):
+    /// their stream ids taken in one walk of the table, in its order, then each session looked up and let go by its key.
+    /// With no room for the ids, the walk begins again after each release, as many times as it counted sessions of the
+    /// connection.
+    void
+    let_go_walked_sessions_(std::uint64_t connection_id) noexcept {
+        std::vector<std::uint64_t> streams;
+        try {
+            for (auto const &[key, session] : _sessions)
+                if (key.connection_id == connection_id)
+                    streams.push_back(key.stream_id);
+        } catch (...) {
+            const auto of_it = [connection_id](auto const &entry) noexcept {
+                return entry.first.connection_id == connection_id;
+            };
+            for (auto left = std::count_if(_sessions.begin(), _sessions.end(), of_it); left > 0; --left) {
+                const auto it = std::find_if(_sessions.begin(), _sessions.end(), of_it);
+                if (it == _sessions.end())
+                    return;
+                set_stream_gone(*it->second);
+                static_cast<void>(let_go(it));
+            }
+            return;
+        }
+        for (const auto stream_id : streams) {
+            if (const auto it = _sessions.find({connection_id, stream_id}); it != _sessions.end()) {
+                set_stream_gone(*it->second);
+                static_cast<void>(let_go(it));
+            }
+        }
     }
 
     /// clearSessions(std::uint64_t) when the index does not know every session: the ended streams and the sessions taken
