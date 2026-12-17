@@ -605,18 +605,18 @@ spawn([prod, count, to](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:141-142` |
-| `PubSub::subscribe` | `bool subscribe(ActorId who)` (idempotent; `false` for an id of no actor of this core) | `pubsub.h:161-179` |
-| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:180-184` |
-| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:206-233` |
-| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:198-204` |
+| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:143-144` |
+| `PubSub::subscribe` | `bool subscribe(ActorId who)` (idempotent; `false` for an id of no actor of this core) | `pubsub.h:163-181` |
+| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:182-186` |
+| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:208-235` |
+| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:200-206` |
 
 `PubSub<Topic>` is a `ServiceActor` (one instance per `VirtualCore`); add it with
 `main.addActor<qb::PubSub<Topic>>(coreId)`. Same-core actors reach it via
 `getService<qb::PubSub<Topic>>()`. A subscriber calls `subscribe(id())` (and registers a `Topic`
 handler); a publisher calls `publish(args…)`, which builds a `Topic{args…}` and pushes a copy to
 every current subscriber. **Per-core by design** — a publication reaches subscribers on the bus's own
-core only; add a bus per core for cross-core topics (`pubsub.h:103-107`).
+core only; add a bus per core for cross-core topics (`pubsub.h:105-109`).
 
 `subscribe()` and `unsubscribe()` find the subscriber by its id, O(1) amortized whatever their number. A
 subscriber that dies without `unsubscribe()` stays in the list until the next sweep -- a `subscribe()` that
@@ -632,7 +632,7 @@ completes; the next one fails the activation. Subscribe once `onInit()`'s awaits
 published meanwhile is wanted on activation and fits that bound. The list holds at most twice what the last
 sweep kept, plus one. `subscribe()` refuses an id that names no actor of this core -- another core's, a
 broadcast one, an invalid one -- and returns `false` (since 3.4; 3.3 added it, and the next sweep dropped it). A
-publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-94`).
+publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-96`).
 
 ### Example
 
@@ -997,7 +997,7 @@ qb::io::async::task<bool> onInit() override {
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:316,352,368`) |
-| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:142`) |
+| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:144`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:197,65`) |
@@ -1019,7 +1019,7 @@ qb::io::async::task<bool> onInit() override {
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
   the scope-bound timer guarantees no post-death flush (`aggregate.h:53-63`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add
-  a bus per core for cross-core topics (`pubsub.h:106-108`).
+  a bus per core for cross-core topics (`pubsub.h:108-110`).
 - **Supervision is cooperative by default.** A child must call `stop()` (or
   `notify_supervisor_down()`); a child that dies silently is not auto-restarted
   (`supervisor.h:136-146`) — unless the supervisor runs in `qb::supervision::watch` mode, which

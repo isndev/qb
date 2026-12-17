@@ -42,15 +42,18 @@ struct no_value {};
  *          every live entry moved down in order, its position recorded again. A pack of s slots follows at least
  *          (s + 1) / 2 removals since the last, so a removal pays O(1) amortized, and the vectors hold at most twice
  *          the live entries. `erase_if()` walks every entry once and packs as it goes. A walk (`for_each()`,
- *          `drain()`) visits the live entries in the order they came, one test a slot: it packs nothing.
+ *          `drain()`) visits the live entries in the order they came -- with no hole every slot with no test, else one
+ *          test a slot -- and packs nothing.
  *
  *          `Key` is hashed by `std::hash` and compared by `==`; a test instantiates the table with keys that count what
- *          they read. A pack and `erase_if()` move entries in steps that cannot fail: the table takes only keys and
- *          values whose moves do not throw, and `erase_if()` only a predicate that does not.
+ *          they read. A pack, a removal and `erase_if()` move and look up entries in steps that cannot fail: the
+ *          table takes only keys whose moves, hash and `==` do not throw and values whose moves do not, and
+ *          `erase_if()` only a predicate that does not.
  */
 template <typename Key, typename Value>
 requires(std::is_nothrow_move_constructible_v<Key> && std::is_nothrow_move_assignable_v<Key> && std::is_nothrow_move_constructible_v<Value>
-         && std::is_nothrow_move_assignable_v<Value>)
+         && std::is_nothrow_move_assignable_v<Value> && std::is_nothrow_invocable_v<std::hash<Key> const &, Key const &>
+         && noexcept(std::declval<Key const &>() == std::declval<Key const &>()))
 class ordered_table {
     std::vector<Key>                    _keys;      ///< insertion order; a hole keeps its slot until a pack
     std::vector<std::optional<Value>>   _values;    ///< beside `_keys`, slot for slot; empty in a hole
@@ -205,7 +208,8 @@ public:
         return removed;
     }
     /// Visits `f(key, value)` for each live entry, in the order they came: with no hole, every slot, no test; else
-    /// one test a slot.
+    /// one test a slot. The callback changes nothing of the table it walks -- no insert, no erase, no pack: `drain()`
+    /// is the walk for a callback that does.
     template <typename F>
     void
     for_each(F &&f) const {

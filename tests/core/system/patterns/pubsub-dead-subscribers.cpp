@@ -363,9 +363,9 @@ TEST(PubSubDeadSubscribers, LogicalServiceSubscriberSurvivesPruningAndFollowsThe
 // What a subscribe and an unsubscribe read (Huly QB-1284). The bus's list (`qb::detail::subscriber_list`) finds a
 // subscriber by its id, and reclaims the dead in a prune that a subscribe runs only once the list has doubled since
 // the last one: no subscribe walks the others unless it pays for itself, and the list stays within twice what the
-// last prune kept, plus one. An unsubscribe leaves a hole, packed once the holes outnumber the subscribers or when a
-// publication asks for the list; the subscribers keep the order they subscribed in. Run on ids and an alive check of
-// the test's own, which count; no clock is read.
+// last prune kept, plus one. An unsubscribe leaves a hole, packed once the holes outnumber the subscribers or by the
+// next prune -- a publication packs nothing; the subscribers keep the order they subscribed in. Run on ids and an alive
+// check of the test's own, which count; no clock is read.
 // ---------------------------------------------------------------------------------------------
 namespace pubsub_subscriber_list_test {
 

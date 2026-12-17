@@ -39,8 +39,9 @@ namespace detail {
  *          prune kept what it kept: a prune of n entries follows at least n / 2 adds, so a subscribe pays O(1) alive
  *          checks amortized, and between two prunes the list holds at most twice the entries the last one kept, plus
  *          one -- each of them alive then, so at most 2 (L + D) + 1 for L subscribers alive now and D dead since --,
- *          its slots at most twice that, plus one. A publication walks the slots (`for_each()`): one test each, no
- *          pack and no hash -- an unsubscribe's hole is packed only once the holes outnumber the subscribers. Before,
+ *          its slots at most twice that, plus one. A publication walks the slots (`for_each()`): with no hole no test,
+ *          else one test a slot; no pack and no hash -- an unsubscribe's hole is packed once the holes outnumber the
+ *          subscribers, or by the next prune. Before,
  *          each subscribe asked every subscriber whether it was alive and scanned them all for a duplicate, each
  *          unsubscribe walked them all. `Id` is `qb::ActorId`; a test's ids count what the list reads.
  */
@@ -71,7 +72,8 @@ public:
             prune(alive);
         return _ids.insert(who);
     }
-    /// Visits `f(id)` for each subscriber, in the order they subscribed: one test a slot, nothing packed, nothing hashed.
+    /// Visits `f(id)` for each subscriber, in the order they subscribed: with no hole no test, else one test a slot;
+    /// nothing packed, nothing hashed. The callback changes nothing of the list it walks.
     template <typename F>
     void
     for_each(F &&f) const {

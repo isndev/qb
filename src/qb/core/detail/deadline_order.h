@@ -69,7 +69,8 @@ struct deadline_order {
     static constexpr unsigned step_back = 4;
 
     /// Links `d`, unlinked, whose `at` is set: into the list, in order after its equals, when at most `step_back` of
-    /// the list's deadlines follow it -- reading at most `step_back` + 1 of them --, else into the tree.
+    /// the list's deadlines follow it -- reading at most `step_back` + 1 of them, then `first` --, else into the tree,
+    /// after stepping back over those `step_back` + 1: an arm that ends in the tree reads them on top of its O(log n).
     static void
     insert(List &l, Node &d) noexcept {
         d.seq            = ++l.seq;

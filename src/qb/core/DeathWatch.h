@@ -256,7 +256,8 @@ public:
         _of.erase(it);
         open.for_each(visit);
     }
-    /// Visits `visit(watcher, target, ticket)` for each open watch: each watcher's in the order it opened them.
+    /// Visits `visit(watcher, target, ticket)` for each open watch: each watcher's in the order it opened them. The
+    /// visit changes nothing of these tables -- no open, no withdrawal, no close: it pushes, as a core's stop does.
     template <typename Visit>
     void
     for_each(Visit &&visit) const {
