@@ -5544,6 +5544,118 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
     EXPECT_EQ(got, sent) << "held bytes did not arrive through the timer passes";
 }
 
+/**
+ * @test A reset and a stop a native server makes leave at its next packet drain, its events drained first or not
+ * @brief Huly QB-1284: a reset or a stop leaves its frame in the library and nothing else that says a write is due; the
+ *        call owes the connection its write attempt. One peer, two streams the server opened and wrote on, the
+ *        connection quiet; the server resets one (code 7) and stops the other (code 9), its events drained BEFORE its
+ *        packets -- the order a user of the backend may take --; one packet drain, its datagrams handed to the peer, no
+ *        timer pass: the peer is told the reset of the one and the stop of the other, with their codes.
+ */
+TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEventsDrainedFirst) {
+    namespace t = quic_handshake_ready_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers p;
+    p.start(1, {});
+    ASSERT_NE(p.ids[0], 0u) << "the peer did not connect";
+    const auto id    = p.ids[0];
+    auto      &peer  = *p.clients[0];
+    const auto reset = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+    const auto stop  = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+    p.server->send_stream_data(id, reset, t::bytes_of("to be reset"), false);
+    p.server->send_stream_data(id, stop, t::bytes_of("to be stopped"), false);
+    for (int round = 0; round < 6; ++round) { // the bytes, their acknowledgement and the handshake's tail, both ways
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const auto now = std::chrono::steady_clock::now();
+        if (p.server->next_timeout() <= now)
+            p.server->on_timeout(now);
+        if (peer.next_timeout() <= now)
+            peer.on_timeout(std::chrono::steady_clock::now());
+        p.route_server();
+        p.route_clients();
+        static_cast<void>(p.server->drain_events());
+        static_cast<void>(peer.drain_events());
+    }
+    // Each call alone, its events drained before its packets, one packet drain, its datagrams handed to the peer.
+    const auto told = [&](auto act, qb::io::quic::backend_event::kind kind, std::uint64_t stream, std::uint64_t code) {
+        act();
+        static_cast<void>(p.server->drain_events());
+        const auto routed = p.route_server();
+        bool       seen   = false;
+        for (auto const &event : peer.drain_events())
+            seen = seen || (event.stream_id == stream && event.type == kind && event.error_code == code);
+        return routed > 0 && seen;
+    };
+    EXPECT_TRUE(told([&] { p.server->reset_stream(id, reset, 7); }, qb::io::quic::backend_event::kind::stream_closed, reset, 7))
+        << "the peer was not told the reset at the server's next packet drain";
+    EXPECT_TRUE(told([&] { p.server->stop_stream(id, stop, 9); }, qb::io::quic::backend_event::kind::peer_stop_sending, stop, 9))
+        << "the peer was not told the stop at the server's next packet drain";
+}
+
+/**
+ * @test The oracle of a native server's turn names a wrong kept datum of each family, and work its list does not know
+ * @brief Huly QB-1284: in the build that names it, the oracle checks a listener's kept state after each of its calls,
+ *        and after a drain gives each connection neither listed nor due the write attempt a walk gave it. One peer,
+ *        a stream the server opened and wrote on, the connection quiet; then, each in its own process, one datum
+ *        planted through the hooks and the call that checks it: the connection's part of the statistics, its kept
+ *        deadline, its readiness (a write due its list does not hold) -- read at the next statistics read --, and a
+ *        reset the library holds for it with nothing owing its write attempt -- found at the next drain. Each ends the
+ *        process on the oracle's line for it.
+ */
+TEST(QuicServerOracleDeathTest, EachFamilyOfAWrongKeptDatumAndWorkTheListDoesNotKnowIsNamed) {
+    namespace t = quic_handshake_ready_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers p;
+    p.start(1, {});
+    ASSERT_NE(p.ids[0], 0u) << "the peer did not connect";
+    const auto id     = p.ids[0];
+    const auto stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
+    p.server->send_stream_data(id, stream, t::bytes_of("planted"), false);
+    for (int round = 0; round < 6; ++round) { // the bytes, their acknowledgement and the handshake's tail, both ways
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const auto now = std::chrono::steady_clock::now();
+        if (p.server->next_timeout() <= now)
+            p.server->on_timeout(now);
+        if (p.clients[0]->next_timeout() <= now)
+            p.clients[0]->on_timeout(std::chrono::steady_clock::now());
+        p.route_server();
+        p.route_clients();
+        static_cast<void>(p.server->drain_events());
+        static_cast<void>(p.clients[0]->drain_events());
+    }
+    ASSERT_GT(p.server->next_timeout(), std::chrono::steady_clock::now() + std::chrono::milliseconds(100))
+        << "the connection is not quiet: the case proves nothing";
+    using family = h::kept_state_family;
+    EXPECT_DEATH(
+        {
+            static_cast<void>(h::plant_kept_state_error(*p.server, id, family::statistic));
+            static_cast<void>(p.server->current_stats());
+        },
+        "kept state is wrong: a connection's part of the statistics is not its statistics");
+    EXPECT_DEATH(
+        {
+            static_cast<void>(h::plant_kept_state_error(*p.server, id, family::deadline));
+            static_cast<void>(p.server->current_stats());
+        },
+        "kept state is wrong: a connection's kept deadline is not the library's reading");
+    EXPECT_DEATH(
+        {
+            static_cast<void>(h::plant_kept_state_error(*p.server, id, family::readiness));
+            static_cast<void>(p.server->current_stats());
+        },
+        "kept state is wrong: a connection with work");
+    EXPECT_DEATH(
+        {
+            static_cast<void>(h::plant_kept_state_error(*p.server, id, family::unowed_write, stream));
+            static_cast<void>(p.server->drain_packets());
+        },
+        "kept state is wrong: a connection not in the list of the connections that have work had something to write");
+    // Unplanted, the same calls are quiet.
+    static_cast<void>(p.server->current_stats());
+    static_cast<void>(p.server->drain_packets());
+}
+
 namespace quic_handshake_due_test {
 
 // A server endpoint that keeps the ids of the connections it was told connected, in their order.

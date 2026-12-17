@@ -105,6 +105,11 @@ std::optional<std::uint64_t> write_attempts(backend &peer, std::uint64_t connect
 // The time a native server's drain reads instead of the clock's -- no value: the clock again. It is compared with the
 // connections' kept deadlines only, never given to ngtcp2.
 void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);
+// One wrong kept datum, planted in a native server's connection for its oracle to find at the listener's next call (a
+// drain for the last family): its part of the statistics, its kept deadline, its readiness, or a reset of `stream_id`
+// the library holds for it with nothing owing its write attempt. False when the server holds no such connection.
+enum class kept_state_family { statistic, deadline, readiness, unowed_write };
+bool plant_kept_state_error(backend &server, std::uint64_t connection_id, kept_state_family family, std::uint64_t stream_id = 0);
 } // namespace qb::io::quic::test
 #endif
 

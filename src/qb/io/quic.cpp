@@ -63,9 +63,10 @@ make_wire_alpn(std::vector<std::string> const &protocols) {
 
 #ifdef QB_IO_QUIC_TEST_HOOKS
 // Test hooks: the next `failing_random_fills` fills fail as a failing RAND_bytes does; the ALPN NOACK, Huly QB-1275.
-std::size_t failing_random_fills      = 0;
-std::size_t failing_connection_writes = 0; ///< the next writes of a connection fail as ngtcp2's NGTCP2_ERR_NOMEM
-bool        answer_alpn_with_noack    = false;
+std::size_t       failing_random_fills      = 0;
+std::size_t       failing_connection_writes = 0; ///< the next writes of a connection fail as ngtcp2's NGTCP2_ERR_NOMEM
+bool              answer_alpn_with_noack    = false;
+thread_local bool oracle_attempting         = false; ///< the server's oracle is making its own write attempt: no failure is taken
 
 bool
 injected_random_failure() noexcept {
@@ -74,7 +75,7 @@ injected_random_failure() noexcept {
 
 bool
 injected_write_failure() noexcept {
-    return failing_connection_writes > 0 && (--failing_connection_writes, true);
+    return !oracle_attempting && failing_connection_writes > 0 && (--failing_connection_writes, true);
 }
 #else
 constexpr bool answer_alpn_with_noack = false;
@@ -595,7 +596,8 @@ public:
 #ifdef QB_IO_QUIC_SERVER_ORACLE
             _oracle_drain_time = now;
             ++_oracle_drains;
-            _oracle_drain_check = true;
+            _oracle_drain_check    = true;
+            _oracle_unlisted_check = true;
 #endif
             // The connections that have work, in the order they got it (Huly QB-1284).
             for (native_backend *child = _ready_head; child;) {
@@ -2725,19 +2727,29 @@ private:
 #ifdef QB_IO_QUIC_SERVER_ORACLE
 
 public:
+    /// A violation of the oracle: one line that names the invariant and the connection, and the end of the process.
+    [[noreturn]] static void
+    oracle_broken(char const *what, std::uint64_t id) noexcept {
+        std::fprintf(stderr, "qb: a QUIC server's kept state is wrong: %s (connection %llu)\n", what, static_cast<unsigned long long>(id));
+        std::fflush(stderr);
+        std::abort();
+    }
+
     /// A listener's kept state held against the walks it replaced, after each of its public calls (checked_native_backend):
-    /// (iii) the statistics' sums and largest RTT equal a walk over its children, each child's part is its statistics --
-    /// none once its close is listed --, every child not listed holds its slot in an ordered heap; (iv) the marks and
-    /// their count equal the list of the closes listed, which holds no id twice. One pass over the list, one over the
-    /// children: O(N + L). A violation ends the process on one line that names the invariant and the connection.
+    /// the list of the closes listed names held and marked connections, each once, and every marked connection; the
+    /// list of the connections that have work is linked both ways, from its head to its tail, and holds exactly those
+    /// whose has_work() is true; after a drain, every connection due at its time got its write attempt; each
+    /// connection's write test is counted as it is; each connection's part of the statistics is its statistics -- none
+    /// once its close is listed -- and the sums and largest RTT equal a walk's; every connection not listed holds its
+    /// slot in both heaps, ordered, at its kept deadline, which is the library's reading, and none is left in a timer
+    /// pass's list of the due. One pass over the list of the closes, one over the list of the connections that have
+    /// work, one over the connections: O(N + L). check_unlisted_have_nothing() follows a drain's.
     void
     check_server_invariants() const noexcept {
         if (!_server_parent)
             return;
         const auto broken = [](char const *what, std::uint64_t id) noexcept {
-            std::fprintf(stderr, "qb: a QUIC server's kept state is wrong: %s (connection %llu)\n", what, static_cast<unsigned long long>(id));
-            std::fflush(stderr);
-            std::abort();
+            oracle_broken(what, id);
         };
         // (iv), the list: each id names a marked child, once -- the child's `_oracle_seen` says the list named it.
         for (auto const id : _server_closed_connections) {
@@ -2750,6 +2762,8 @@ public:
                 broken("the list of the closes holds an id twice", id);
         }
         // The ready list: linked both ways, each node a connection the listener holds, marked as linked.
+        if (!_ready_head && _ready_tail)
+            broken("the list of the connections that have work is empty and has a tail", _ready_tail->_connection_id);
         std::size_t linked = 0;
         for (native_backend const *child = _ready_head, *prev = nullptr; child; prev = child, child = child->_ready_next, ++linked) {
             if (child->_ready_prev != prev || !child->_ready)
@@ -2766,8 +2780,8 @@ public:
             auto const &child = *entry.second;
             if (child.has_work() != child._ready)
                 broken(child._ready ? "a connection with no work is in the list of the connections that have work"
-                                    : "a connection with work -- a call, a write due, packets, events, data queued -- is not in the list of "
-                                      "the connections that have work",
+                                    : "a connection with work -- a write owed or due, packets, events, a kept close -- is not in the list "
+                                      "of the connections that have work",
                        entry.first);
             ready += child._ready ? 1 : 0;
             if (_oracle_drain_check && !child._ready && !child._close_listed && child._deadline <= _oracle_drain_time
@@ -2827,6 +2841,40 @@ public:
             broken("the statistics' sums are not a walk's over the connections", 0);
     }
 
+    /// After a drain, the reason for work the list itself may not know: each connection neither listed, nor marked, nor
+    /// due at the time read first gets the write attempt a walk gave every connection, and one that gives a datagram or an
+    /// event -- its deadline not reached meanwhile -- had work its list does not hold. The attempt is the oracle's: not
+    /// counted among the connection's own, taking no injected failure; the connection is settled after it (the attempt
+    /// may move the library's expiry). O(N) attempts after each drain, in the oracle's build only.
+    void
+    check_unlisted_have_nothing() noexcept {
+        if (!_server_parent || !std::exchange(_oracle_unlisted_check, false))
+            return;
+        const auto before = std::chrono::steady_clock::now();
+        for (auto &entry : _server_connections) {
+            native_backend &child = *entry.second;
+            if (child._ready || child._close_listed || child._deadline <= before)
+                continue;
+#ifdef QB_IO_QUIC_TEST_HOOKS
+            const auto counted = child._write_attempts;
+            oracle_attempting  = true;
+#endif
+            try {
+                child.drain_transport();
+            } catch (...) {
+                // an allocation: its attempt is owed again (drain_transport()), and the next drain makes it
+            }
+#ifdef QB_IO_QUIC_TEST_HOOKS
+            oracle_attempting     = false;
+            child._write_attempts = counted;
+#endif
+            if ((!child._packets.empty() || !child._events.empty() || child._lost_close.pending)
+                && child._deadline > std::chrono::steady_clock::now())
+                oracle_broken("a connection not in the list of the connections that have work had something to write", entry.first);
+            settle(child);
+        }
+    }
+
 private:
     /// A child's, during one check: the list named it (check_server_invariants() sets it and clears it in the same call).
     mutable bool _oracle_seen = false;
@@ -2836,6 +2884,8 @@ private:
     std::uint64_t                         _oracle_drains       = 0;
     mutable bool                          _oracle_drain_check  = false;
     std::uint64_t                         _oracle_attempted_in = 0;
+    /// A listener's: whether check_unlisted_have_nothing() is owed (set by a drain, cleared by the check).
+    bool _oracle_unlisted_check = false;
     /// A listener's: the children its walks visited, each walk -- written by its own calls only, so two listeners on two
     /// threads share nothing (`QB_IO_QUIC_VISITED()`; read by the hooks).
     mutable std::uint64_t _children_visited = 0;
@@ -2882,6 +2932,29 @@ public:
         return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_write_attempts};
     }
     std::uint64_t _write_attempts = 0;
+    // One wrong kept datum planted in the child `connection_id`, for the oracle to find (Huly QB-1284): its part of the
+    // statistics, its kept deadline, its readiness, or a frame the library holds for it (a reset of `stream_id`) with
+    // nothing owing its attempt. False when the listener holds no such child.
+    bool
+    plant_kept_state_error_for_test(std::uint64_t connection_id, int family, std::uint64_t stream_id) noexcept {
+        const auto it = _server_connections.find(connection_id);
+        if (!_server_parent || it == _server_connections.end() || !it->second->_conn)
+            return false;
+        native_backend &child = *it->second;
+        switch (family) {
+            case 0:
+                ++child._counted.bytes_sent;
+                return true;
+            case 1:
+                child._deadline -= std::chrono::seconds(1);
+                return true;
+            case 2:
+                child._transport_pending = true;
+                return true;
+            default:
+                return ngtcp2_conn_shutdown_stream(child._conn, 0, static_cast<int64_t>(stream_id), 0) == 0;
+        }
+    }
     // The step a server's drain orders its list with, on `events` (Huly QB-1284): the drain's own for `backend_event`,
     // the same step on the counting element of `test::order_drain_list_cost()`.
     template <typename Event>
@@ -2941,6 +3014,12 @@ public:
     }
     std::vector<packet>
     drain_packets() override {
+        struct unlisted_after {
+            native_backend &backend;
+            ~unlisted_after() {
+                backend.check_unlisted_have_nothing();
+            }
+        } unlisted{inner}; // after the invariants' check below
         checked_after after{inner};
         return inner.drain_packets();
     }
@@ -3089,6 +3168,8 @@ received_close_of(native_backend &peer) {
 } // namespace
 
 namespace test {
+enum class kept_state_family { statistic, deadline, readiness, unowed_write }; // as tests/io/shared/quic_test_doubles.h
+
 namespace {
 native_backend &
 native(backend &peer) {
@@ -3154,6 +3235,11 @@ write_attempts(backend &peer, std::uint64_t connection_id) {
 void
 give_drain_time(std::optional<std::chrono::steady_clock::time_point> at) {
     drain_time_given = at;
+}
+
+bool
+plant_kept_state_error(backend &server, std::uint64_t connection_id, kept_state_family family, std::uint64_t stream_id) {
+    return native(server).plant_kept_state_error_for_test(connection_id, static_cast<int>(family), stream_id);
 }
 
 namespace {
