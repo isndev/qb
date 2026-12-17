@@ -474,7 +474,7 @@ function(qb_add_abi_layout_test)
     endforeach()
     set_tests_properties(${_al_tests} PROPERTIES LABELS "${_al_labels}" TIMEOUT 300 PROCESSORS ${_al_jobs}
                                                  SKIP_RETURN_CODE 77)
-    set_tests_properties(${_al_test} PROPERTIES TIMEOUT 360)  # the compare: 73 to 160 s on the CI runs read above
+    set_tests_properties(${_al_test} PROPERTIES TIMEOUT 360)  # the compare: 76.3 to 82.4 s on the run read above
 endfunction()
 
 # _qb_abi_compile_flags(<target> <C|CXX> <variable>): the content of a file of <target>'s flags for <language>, one

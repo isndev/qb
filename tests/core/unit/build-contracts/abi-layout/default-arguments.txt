@@ -12,10 +12,11 @@
 # end with facts of the floors key, each spelled as the key spells it (`ssl=ON`): it is judged where all of them hold
 # and nowhere else -- a template declared only under a feature --, and where they do not the template must not be
 # declared; no negation, no alternative. The census holds the SET: the run fails on a template with a default no line
-# judged here names -- a class template the unit declares only (no definition, no partial or explicit specialization: an
-# extension point a consumer defines) needs no line, nothing of it to lay out: it is counted, and its use, listed, named
-# --, and on a line judged here that names none; a listed use of a class the unit cannot complete is refused by its
-# line; scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default
+# judged here names , and on a line judged here that names none; a listed use of a class the unit cannot complete is
+# refused by its line, unless the line ends with the word `incomplete` -- the template has no definition for its
+# defaults, an extension point a consumer defines: the run holds that the use is incomplete in every mode and its name
+# one, not that no other use is complete (the word is the author's), and refuses the word on a use complete in some
+# mode; scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default
 # template argument is refused, by name; a function template's is not held (a function has no layout here: a record its
 # default makes it return is compared only where the unit lays that record out).
 qb/io/async.h qb::io::use::input qb::io::use<qb_abi_reach::input_stub>::input<>

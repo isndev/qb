@@ -165,8 +165,8 @@ fails). Every class template and alias template with a default template argument
 with its use, the template with every default left out: the run writes each use, lays it out where it names a class
 (its own record compared -- not a record the default shapes behind a pointer, a container or a member template, nor
 an enumeration the use names), and fails where what it names -- the specialization, by its mangled name -- differs (a
-line may end with facts of the floors key, `ssl=ON`, and is judged where they hold); a class template the unit
-declares only is counted, nothing of it to lay out; a variable template's default is refused, a function template's
+line may end with facts of the floors key, `ssl=ON`, and is judged where they hold, and with the word `incomplete`
+where its use is incomplete in every mode); a variable template's default is refused, a function template's
 is not held (a function has no layout here). The census is total over the release
 mode's dump, every line of which it holds to the dump's grammar (a type printed on several lines is joined to its
 node): every record definition of qb's headers is a body judged, a body that holds no storage, a record made from a
