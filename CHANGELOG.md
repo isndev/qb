@@ -540,17 +540,18 @@ policy.
   handshaken connection there. A test-only CMake option, `QB_TESTS_QUIC_SERVER_ORACLE` (refused with `QB_INSTALL`),
   compiles into qb-io an oracle that checks the listener's kept state after each of its calls; qb's QUIC suites link
   qb-io's hooks variant, which always holds it.
-- **A broadcast reads the sessions registered now, whatever the registry held (Huly QB-1284).**
-  `io_handler::stream()` and `stream_if()` find their sessions in O(sessions registered). The registry's table keeps
-  every slot it grew to; once an unregistration finds it holding more than 64 slots a session plus 1 024, it walks the
-  table once and keeps its sessions beside it, in the order they came, and a broadcast reads those, each checked
-  against the table, which decides: when their count is not the table's -- a session put in through `sessions()`, or
-  two entries for one session, which a session type that chooses its ids can leave --, that broadcast walks the table
-  and the sessions are no longer kept beside it until an unregistration finds it sparse again. They are not kept either
+- **A broadcast reads the sessions registered now, whatever the registry held (Huly QB-1284).** `io_handler::stream()`
+  and `stream_if()` find their sessions in O(sessions registered). The registry's table keeps every slot it grew to;
+  once an unregistration finds it holding more than 64 slots a session plus 1 024, it walks the table once and keeps its
+  sessions beside it, in the order they came, and a broadcast reads those, each checked against the table, which
+  decides: when their count is not the table's -- a session put in through `sessions()`, or two entries for one session,
+  which a session type that chooses its ids can leave --, that broadcast walks the table and the sessions are no longer
+  kept beside it until an unregistration finds it sparse again. Both at once keep the count: the broadcasts then send
+  twice to the session named twice and not to the one put in, until either leaves the table. They are not kept either
   once the sessions fill the table back (16 slots a session plus 1 024). A broadcast sends to the sessions registered
   when it starts, as before. Nothing rehashes the table: an iterator into `sessions()` stays valid wherever it did. A
-  registration and an unregistration cost what they did; the entries of sessions that left are dropped, a lookup
-  each, once they outnumber the sessions. `io_handler` is 32 bytes larger (104 bytes on macOS arm64 with libc++).
+  registration and an unregistration cost what they did; the entries of sessions that left are dropped, a lookup each,
+  once they outnumber the sessions. `io_handler` is 32 bytes larger (104 bytes on macOS arm64 with libc++).
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
   and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
   low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the

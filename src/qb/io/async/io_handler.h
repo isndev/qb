@@ -537,7 +537,8 @@ private:
     // the count differ, and that broadcast walks the table and drops the sequence until an erase starts it again. It is
     // dropped too once its sessions fill the table back -- 16 a session and 1024 more. Two entries can name one session:
     // a derived session type may choose its id, and a successor under a departed session's id can take its address;
-    // the count differs then too. Nothing here rehashes the table: a caller's iterators into sessions() stay valid.
+    // alone, that makes the count differ too. Its limit is snapshot_sessions_()'s. Nothing here rehashes the table: a
+    // caller's iterators into sessions() stay valid.
     std::vector<std::pair<uuid, _Session const *>> _live;
     bool                                           _live_kept = false;
 
@@ -630,7 +631,13 @@ private:
     }
 
     /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
-    /// to, one registered during it is not.
+    /// to, one registered during it is not. From the sequence, each entry is checked against the table by its id and its
+    /// session, and the count of those found decides: a session taken out or replaced through sessions() is not found, one
+    /// put in is not in the sequence, and either makes the count differ. Its limit: the count is the table's when, between
+    /// two broadcasts, a session is put in through sessions() AND one registered session is named by two entries (a
+    /// session type that chooses its ids, a successor at a departed session's address): that broadcast then sends twice
+    /// to the session named twice and not to the one put in, and so does every later one until either session leaves the
+    /// table or the sequence is dropped.
     void
     snapshot_sessions_(std::vector<std::shared_ptr<_Session>> &out) {
         out.clear();
