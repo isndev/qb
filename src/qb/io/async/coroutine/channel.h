@@ -1096,9 +1096,9 @@ private:
     bool
     deliver(U &&value) {
         if (auto *const receiver = _recv_head) { // the first parked: FIFO
-            // Unlinked before it is handed the value: its destructor knows it is not parked any more.
-            unlink_receiver(*receiver);
+            // Handed the value BEFORE it is unlinked: a copy or a move that throws leaves it parked, first.
             receiver->_result = std::forward<U>(value);
+            unlink_receiver(*receiver); // then its destructor knows it is not parked any more
             schedule_via_current(receiver->_handle);
             return true;
         }

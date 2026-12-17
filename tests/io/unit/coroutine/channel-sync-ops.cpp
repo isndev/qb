@@ -921,3 +921,61 @@ TEST_F(ChannelLoopOps, ParkedReceiversAreServedInTheOrderTheyParkedAroundARetrac
     EXPECT_EQ(got[3], 30);
     EXPECT_EQ(ch.waiter_census().receivers, 0u);
 }
+
+namespace channel_sync_ops_test {
+/// A value whose copy throws while `copies_left` is zero (a copy that allocates, failing): the hand-off's assignment.
+struct copy_may_throw {
+    static inline int copies_left = -1; ///< negative: never throws
+    int               v           = 0;
+    copy_may_throw()              = default;
+    explicit copy_may_throw(int x)
+        : v(x) {}
+    copy_may_throw(const copy_may_throw &o)
+        : v(o.v) {
+        if (copies_left == 0)
+            throw std::runtime_error("copy_may_throw: copy refused");
+        if (copies_left > 0)
+            --copies_left;
+    }
+    copy_may_throw &
+    operator=(const copy_may_throw &o) {
+        if (copies_left == 0)
+            throw std::runtime_error("copy_may_throw: copy refused");
+        if (copies_left > 0)
+            --copies_left;
+        v = o.v;
+        return *this;
+    }
+};
+
+/// Parks on `ch`, records what it received in `*got`.
+inline task<void>
+receive_copy_may_throw(channel<copy_may_throw> *ch, int *got) {
+    if (auto v = co_await ch->recv())
+        *got = v->v;
+}
+} // namespace channel_sync_ops_test
+
+// ---------------------------------------------------------------------------
+// A hand-off to a parked receiver whose copy throws leaves the channel as it was (QB-1284): the receiver is still
+// parked, first, and the next value sent reaches it. Before, it was unlinked first, then handed the value: a throw left
+// it out of the list and never woken.
+// ---------------------------------------------------------------------------
+
+TEST_F(ChannelLoopOps, AHandOffWhoseCopyThrowsLeavesTheReceiverParkedForTheNextValue) {
+    using channel_sync_ops_test::copy_may_throw;
+    channel<copy_may_throw> ch(0);
+    int                     got = 0;
+    coro_scheduler().spawn(channel_sync_ops_test::receive_copy_may_throw(&ch, &got));
+    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().receivers == 1u; })) << "the receiver never parked";
+    const copy_may_throw refused{7};
+    copy_may_throw::copies_left = 0;
+    EXPECT_THROW((void) ch.try_send(refused), std::runtime_error);
+    copy_may_throw::copies_left = -1;
+    EXPECT_EQ(ch.waiter_census().receivers, 1u) << "the receiver left the list when its hand-off threw";
+    const copy_may_throw taken{8};
+    ASSERT_TRUE(ch.try_send(taken)) << "the next value found no receiver";
+    ASSERT_TRUE(pump_until([&] { return got != 0; })) << "the receiver never resumed";
+    EXPECT_EQ(got, 8);
+    EXPECT_EQ(ch.waiter_census().receivers, 0u);
+}
