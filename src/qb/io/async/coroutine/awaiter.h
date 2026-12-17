@@ -405,7 +405,7 @@ struct timer_awaiter : awaiter_base {
      * use-after-free.
      */
     ~timer_awaiter() override {
-        unschedule(); // full scrub: a fired-but-not-yet-resumed frame must leave ready_queue_/in_flight_ too
+        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         if (yield_only_) {
             return;
         }
@@ -591,7 +591,7 @@ struct socket_awaiter : awaiter_base {
      * use-after-free.
      */
     ~socket_awaiter() override {
-        unschedule(); // full scrub: a fired-but-not-yet-resumed frame must leave ready_queue_/in_flight_ too
+        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         // Gate only on `started_` (not `ev_is_active`): `ev_io_stop` clears any
         // pending event for this watcher first, then no-ops if already inactive —
         // so a watcher that fired this tick but whose frame is being destroyed
@@ -723,7 +723,7 @@ struct async_awaiter : awaiter_base {
     }
 
     ~async_awaiter() override {
-        unschedule(); // full scrub: a fired-but-not-yet-resumed frame must leave ready_queue_/in_flight_ too
+        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         if (valid_) {
             *valid_ = false;
         }
