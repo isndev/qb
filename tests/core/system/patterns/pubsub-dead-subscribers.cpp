@@ -781,28 +781,33 @@ TEST(PubSubDeadSubscribers, APublicationReachesTheSubscribersInTheOrderTheySubsc
 // ---------------------------------------------------------------------------------------------
 // A subscriber that subscribes in its own onInit() and then awaits is Activating, and a prune keeps it (Huly
 // QB-1284): it receives every publication made after its subscribe, once it has activated. One core: A, B, C
-// subscribe and B is killed; three passes later D subscribes, or not; E subscribes itself in its onInit() and
-// sleeps; G subscribes meanwhile -- without D, G's subscribe is the one that finds the list doubled and prunes,
-// with D an earlier one did --; E activates; publications 2, 3 and 4. Under 3.3.0's rule (a prune at every
-// subscribe, an Activating actor taken for dead) E received none of them, with D or without.
+// subscribe and B is killed; three passes later D subscribes, or not; publication 1, then a marker the driver pushes
+// itself behind it; at the marker E subscribes itself in its onInit() and awaits; G subscribes meanwhile -- without
+// D, G's subscribe is the one that finds the list doubled and prunes, with D an earlier one did --; then the driver
+// releases E, which activates; publications 2, 3 and 4. Under 3.3.0's rule (a prune at every subscribe, an
+// Activating actor taken for dead) E received none of them, with D or without. Nothing here waits on a clock: E slept
+// 50 ms before its subscribe and 100 ms after it, and a pass slow enough let it subscribe before publication 1, or
+// activate before G's subscribe -- which the prune then saw nothing Activating in.
 // ---------------------------------------------------------------------------------------------
 namespace pubsub_activating_test {
-
-using namespace std::chrono_literals;
 
 struct Note : public qb::Event {
     int n;
     explicit Note(int const x)
         : n(x) {}
 };
+struct Marker : public qb::Event {};
 
 enum : std::size_t { A, B, C, D, E, G, kSubs };
 
-std::array<std::vector<int>, kSubs> g_heard; // written by core 0 only, as the three below
+std::array<std::vector<int>, kSubs> g_heard; // written by core 0 only, as the six below
 std::array<qb::ActorId, kSubs>      g_ids{};
 bool                                g_e_subscribed             = false;
 bool                                g_e_active                 = false;
+bool                                g_e_activating_at_prune    = false;
 std::size_t                         g_count_while_e_activating = 0;
+qb::io::async::async_event          g_after_first; ///< set at the marker that follows publication 1: E subscribes
+qb::io::async::async_event          g_release;     ///< set once G has subscribed: E activates
 
 class PhaseSub final : public qb::Actor {
     const std::size_t _n;
@@ -814,10 +819,10 @@ public:
     onInit() override {
         registerEvent<Note>(*this);
         if (_n == E) {
-            co_await context().sleep(50ms);
+            co_await g_after_first.wait();                   // after publication 1 ...
             getService<qb::PubSub<Note>>()->subscribe(id()); // the documented pattern: subscribe in onInit() ...
             g_e_subscribed = true;
-            co_await context().sleep(100ms); // ... then await something: Activating meanwhile
+            co_await g_release.wait(); // ... then await something: Activating until G has subscribed
             g_e_active = true;
         }
         co_return true;
@@ -841,8 +846,13 @@ public:
         : _with_d(with_d) {}
     qb::io::async::task<bool>
     onInit() override {
+        registerEvent<Marker>(*this);
         registerCallback(*this);
         co_return true;
+    }
+    void
+    on(Marker const &) {
+        g_after_first.set(); // publication 1 reached A, C and D before this marker; E subscribes on a later pass
     }
     void
     on(qb::LoopEvent const &) final {
@@ -858,10 +868,13 @@ public:
                 bus->subscribe(g_ids[D]);
         } else if (_pass == 5) {
             bus->publish(1);
+            push<Marker>(id()); // behind publication 1, on the same core
         } else if (_state == 0 && g_e_subscribed) {
-            _state = 1;
+            _state                  = 1;
+            g_e_activating_at_prune = !is_actor_alive(g_ids[E]) && is_actor_alive_or_activating(g_ids[E]);
             bus->subscribe(g_ids[G]); // E is Activating
             g_count_while_e_activating = bus->subscriber_count();
+            g_release.set();
         } else if (_state == 1 && g_e_active) {
             _state = 2;
             _at    = _pass;
@@ -886,7 +899,11 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
             heard.clear();
         g_e_subscribed             = false;
         g_e_active                 = false;
+        g_e_activating_at_prune    = false;
         g_count_while_e_activating = 0;
+        g_after_first.reset();
+        g_release.reset();
+        ASSERT_EQ(g_after_first.waiters_count() + g_release.waiters_count(), 0u);
         qb::Main main;
         main.addActor<qb::PubSub<Note>>(0);
         for (std::size_t n = 0; n < kSubs; ++n)
@@ -895,6 +912,7 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
         main.start(false);
         main.join();
         ASSERT_FALSE(main.hasError());
+        EXPECT_TRUE(g_e_activating_at_prune) << "G subscribed while E was Activating";
         EXPECT_EQ(g_heard[E], (std::vector<int>{2, 3, 4})) << "E, subscribed in its onInit() and Activating, receives what follows";
         EXPECT_EQ(g_heard[A], (std::vector<int>{1, 2, 3, 4}));
         EXPECT_EQ(g_heard[C], (std::vector<int>{1, 2, 3, 4}));
