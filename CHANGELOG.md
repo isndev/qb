@@ -522,6 +522,24 @@ policy.
 
 ### Changed
 
+- **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
+  `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
+  the largest round-trip time as each connection changes (3.3.0: a walk over its connections). Its `next_timeout()`
+  costs O(1), and a timer pass serves the connections due at its time only: each connection's deadline is kept as the
+  library reads it after the connection's last call, in a heap, O(log N) a call on a connection. A drain visits the
+  connections a write attempt made now can give a datagram or an event to -- a write a read or a credit made due, a
+  reset or a stop not yet written, packets or events they hold --, and a drain of the packets also gives a write attempt
+  to those whose deadline is due at its time; bytes that wait for the peer's credit, the congestion window or the
+  pacing instant do not count, a read or the library's expiry makes the connection due (3.3.0: every drain attempted
+  every connection). The events of one connection keep their order and the closes are told in the order already
+  documented; no order is promised between the events of different connections (3.3.0 told them in its table's order,
+  which no text promised). The endpoint keeps its connected peers in a set: O(1) a connection told connected or closed.
+  Each connection's native backend object is 608 bytes larger than in 3.3.0 -- 1 976 bytes on macOS arm64 with libc++,
+  192 of them the listener's own state, which every connection carries --, under 1 % of what the heap holds for a
+  handshaken connection there. A test-only CMake option, `QB_TESTS_QUIC_SERVER_ORACLE` (refused with `QB_INSTALL`),
+  compiles into qb-io an oracle that checks the listener's kept state after each of its calls; qb's QUIC suites link
+  qb-io's hooks variant, which always holds it.
+
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection: the
   one the peer sent, or the one this side wrote, told when its CONNECTION_CLOSE was written; 0 when none was exchanged
