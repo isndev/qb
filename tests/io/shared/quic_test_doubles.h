@@ -62,6 +62,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -98,6 +99,12 @@ void order_drain_list(std::vector<backend_event> &events);
 std::pair<std::uint64_t, std::uint64_t> order_drain_list_cost(std::vector<backend_event> const &events);
 // The children the native listener `server` visited in its walks, every walk, since it started: its own count.
 std::uint64_t server_children_visited(backend &server);
+// The write attempts a native connection was given since it started -- a server's connection named by its id, a client's
+// own; no value when the server holds no such connection.
+std::optional<std::uint64_t> write_attempts(backend &peer, std::uint64_t connection_id);
+// The time a native server's drain reads instead of the clock's -- no value: the clock again. It is compared with the
+// connections' kept deadlines only, never given to ngtcp2.
+void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);
 } // namespace qb::io::quic::test
 #endif
 

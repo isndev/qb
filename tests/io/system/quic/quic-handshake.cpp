@@ -5166,6 +5166,126 @@ TEST(QuicNativeServerTurn, ATimerPassWithNothingDueVisitsNoConnection) {
 }
 
 /**
+ * @test A turn of a native server in which one connection among 200 idle ones has work visits that connection alone, and
+ *       gives no other a write attempt
+ * @brief Huly QB-1284: every drain of a server walked every connection -- a write attempt for each, nothing asked for --,
+ *        and its write test read each one. 200 connections held idle; one peer sends a stream's bytes, read by the
+ *        server; the turn the endpoint makes of it (the deadline and the write test twice, the packets and the events
+ *        twice): each drain visits at most the connection that has work, and no other connection is given a write
+ *        attempt (counted per connection by the hooks). Then a send made outside any dispatch, on that connection: its
+ *        flush visits that one alone. The drains' time is given (the hooks), one at which no idle connection is due:
+ *        the clock is read as the time the library is given, never in a verdict.
+ */
+TEST(QuicNativeServerTurn, OneConnectionWithWorkAmongIdleOnesIsTheOnlyOneATurnVisitsOrWritesTo) {
+    namespace t = quic_handshake_order_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers   p;
+    const auto ids = p.connect(200);
+    ASSERT_EQ(ids.size(), 200u) << "the peers did not all connect";
+    auto at   = std::chrono::steady_clock::now(); // what the handshakes left due: served at the clock's time, drained
+    auto next = p.server->next_timeout();
+    for (int pass = 0; pass < 100 && next <= at; ++pass) {
+        p.server->on_timeout(at);
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+        at   = std::chrono::steady_clock::now();
+        next = p.server->next_timeout();
+    }
+    for (int round = 0; round < 2; ++round) {
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+    }
+    ASSERT_GT(p.server->next_timeout(), at) << "a connection is still due: the connections are not idle";
+    h::give_drain_time(at); // the turn's drains at a time no idle connection is due at, whatever the clock reads meanwhile
+    std::vector<std::uint64_t> attempts;
+    for (const auto id : ids)
+        attempts.push_back(h::write_attempts(*p.server, id).value_or(0));
+    constexpr std::size_t k      = 100; // the active one
+    auto                 &client = *p.clients[k];
+    const auto            stream = client.open_stream(qb::io::quic::stream_direction::bidirectional);
+    const auto            bytes  = std::array<std::byte, 5>{std::byte{'h'}, std::byte{'e'}, std::byte{'l'}, std::byte{'l'}, std::byte{'o'}};
+    client.send_stream_data(0, stream, bytes, false);
+    const auto before = h::server_children_visited(*p.server);
+    qb::io::test::deliver_quic_packets(client, *p.server);
+    for (int half = 0; half < 2; ++half) {
+        static_cast<void>(p.server->next_timeout());
+        static_cast<void>(p.server->wants_write());
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+    }
+    const auto turn = h::server_children_visited(*p.server) - before;
+    std::cout << "[  COST    ] " << ids.size() << " connections, one with a stream's bytes, its turn: " << turn << " connections visited\n";
+    EXPECT_LE(turn, 4u) << "a drain visited a connection that has no work";
+    std::size_t others_written = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        if (i != k && h::write_attempts(*p.server, ids[i]).value_or(0) != attempts[i])
+            ++others_written;
+    EXPECT_EQ(others_written, 0u) << "connections with nothing due were given a write attempt";
+    EXPECT_GT(h::write_attempts(*p.server, ids[k]).value_or(0), attempts[k]) << "the connection with work was not written to";
+
+    const auto before_send = h::server_children_visited(*p.server);
+    p.server->send_stream_data(ids[k], stream, bytes, false); // outside any dispatch: the endpoint flushes after it
+    static_cast<void>(p.server->drain_packets());
+    const auto flush = h::server_children_visited(*p.server) - before_send;
+    h::give_drain_time(std::nullopt);
+    std::cout << "[  COST    ] a send outside a dispatch on one connection among " << ids.size() << ", its flush: " << flush
+              << " connection(s) visited\n";
+    EXPECT_EQ(flush, 1u);
+}
+
+/**
+ * @test A drain of a native server gives a write attempt to the connection whose deadline is due at its time, and to no
+ *       idle connection, with no timer pass
+ * @brief Huly QB-1284: a drain walked every connection, so what ngtcp2 sends once a time has passed -- an ACK after its
+ *        delay, the rest of a flight -- went out at the first drain after it, timer pass or not. A drain that visits
+ *        the connections with work only must still visit those due at its time. 200 connections held idle (what the
+ *        handshakes left served, by passes at the clock's time); then one drain whose time is the earliest deadline
+ *        (given through the hooks: it is compared with the kept deadlines only, never given to ngtcp2): the connection
+ *        whose deadline it is gets one write attempt, every other connection none.
+ */
+TEST(QuicNativeServerTurn, ADrainGivesAWriteAttemptToTheConnectionDueAtItsTimeAndToNoIdleOne) {
+    namespace t = quic_handshake_order_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers   p;
+    const auto ids = p.connect(200);
+    ASSERT_EQ(ids.size(), 200u) << "the peers did not all connect";
+    auto at   = std::chrono::steady_clock::now();
+    auto next = p.server->next_timeout();
+    for (int pass = 0; pass < 100 && next <= at; ++pass) { // what is due at the clock's time, served and drained
+        p.server->on_timeout(at);
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+        at   = std::chrono::steady_clock::now();
+        next = p.server->next_timeout();
+    }
+    for (int round = 0; round < 2; ++round) { // the write each pass owed, given; what it left, drained
+        static_cast<void>(p.server->drain_packets());
+        static_cast<void>(p.server->drain_events());
+    }
+    next = p.server->next_timeout();
+    ASSERT_NE(next, std::chrono::steady_clock::time_point::max()) << "no connection has a deadline: the case proves nothing";
+    std::vector<std::uint64_t> attempts;
+    for (const auto id : ids)
+        attempts.push_back(h::write_attempts(*p.server, id).value_or(0));
+    h::give_drain_time(next);
+    static_cast<void>(p.server->drain_packets());
+    static_cast<void>(p.server->drain_events());
+    h::give_drain_time(std::nullopt);
+    std::size_t written = 0, attempts_given = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto given = h::write_attempts(*p.server, ids[i]).value_or(0) - attempts[i];
+        written += given > 0 ? 1 : 0;
+        attempts_given += given;
+    }
+    std::cout << "[  COST    ] " << ids.size() << " idle connections, a drain at the earliest deadline: " << written << " connection(s) given "
+              << attempts_given << " write attempt(s)\n";
+    EXPECT_EQ(written, 1u) << "the connection due at the drain's time is the only one a drain must write to";
+    EXPECT_EQ(attempts_given, 1u);
+}
+
+/**
  * @test Two native servers on two threads each count the connections their own listener visits
  * @brief Huly QB-1284: the oracle's count of the visits is the listener's, written by its own calls only -- two servers
  *        on two cores share no object. Each thread connects 20 peers to its server, then makes one turn of it; the two
@@ -5186,9 +5306,13 @@ TEST(QuicNativeServerTurn, TwoServersOnTwoThreadsEachCountTheirOwnListenersVisit
         static_cast<void>(p.server->drain_events());
         visited[k] = qb::io::quic::test::server_children_visited(*p.server) - before;
     };
+    // Their drains at a time before every deadline: what a drain visits is then the same in both turns, whatever the
+    // clock reads (a connection due at a drain's time is visited too). Given before the threads start: they only read it.
+    qb::io::quic::test::give_drain_time(std::chrono::steady_clock::time_point{});
     std::thread one(serve, 0), two(serve, 1);
     one.join();
     two.join();
+    qb::io::quic::test::give_drain_time(std::nullopt);
     ASSERT_EQ(connected[0], 20u);
     ASSERT_EQ(connected[1], 20u);
     EXPECT_EQ(visited[0], visited[1]) << "a server's count holds another listener's visits";

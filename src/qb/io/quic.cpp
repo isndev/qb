@@ -88,6 +88,20 @@ injected_write_failure() noexcept {
 }
 #endif
 
+#ifdef QB_IO_QUIC_TEST_HOOKS
+std::optional<std::chrono::steady_clock::time_point> drain_time_given; ///< the time a server's drain reads, when a case gives one
+
+std::chrono::steady_clock::time_point
+drain_time() noexcept {
+    return drain_time_given ? *drain_time_given : std::chrono::steady_clock::now();
+}
+#else
+inline std::chrono::steady_clock::time_point
+drain_time() noexcept {
+    return std::chrono::steady_clock::now();
+}
+#endif
+
 // True when `dest` was filled with CSPRNG bytes; on RAND_bytes failure it is zeroed and false returned (callers fail closed).
 bool
 fill_random(uint8_t *dest, size_t len) {
@@ -548,16 +562,8 @@ public:
 
     bool
     wants_write() const noexcept override {
-        if (_server_parent) {
-            if (!_packets.empty())
-                return true;
-            for (auto const &entry : _server_connections) {
-                QB_IO_QUIC_VISITED();
-                if (entry.second->wants_write())
-                    return true;
-            }
-            return false;
-        }
+        if (_server_parent) // its own packets, or a connection's: counted as they settle (Huly QB-1284)
+            return !_packets.empty() || _children_wanting > 0;
         // Queued data is not a reason to write: every queue was offered to ngtcp2 when it was filled,
         // and what is left waits for credit, the congestion window or pacing -- a read, a credit grant
         // or the timer makes the next attempt due.
@@ -567,18 +573,47 @@ public:
     std::vector<packet>
     drain_packets() override {
         if (_server_parent) {
-            for (auto &entry : _server_connections) {
+            // The connections due at this drain's time (one clock read) get the write attempt every connection got
+            // when a drain walked them all -- what ngtcp2 sends once a time has passed goes out at the first drain
+            // after it, timer pass or not --, never ngtcp2_conn_handle_expiry(): the timer pass keeps that. Taken out
+            // of the heap first, then each settled back with a write attempt owed: one attempt a drain, a connection
+            // still due after it attempted again at the next drain (Huly QB-1284).
+            const auto      now = drain_time();
+            native_backend *due = nullptr, *last = nullptr;
+            while (!_deadline_heap.empty() && _deadline_heap.front()->_deadline <= now) {
+                native_backend &child = *_deadline_heap.front();
+                deadline_heap_remove(child);
+                (last ? last->_due_next : due) = &child;
+                last                           = &child;
+            }
+            for (native_backend *child = due; child;) {
+                native_backend *const next = std::exchange(child->_due_next, nullptr);
+                child->_attempt_owed       = true;
+                settle(*child); // back in the heap, and in the list of the connections that have work
+                child = next;
+            }
+#ifdef QB_IO_QUIC_SERVER_ORACLE
+            _oracle_drain_time = now;
+            ++_oracle_drains;
+            _oracle_drain_check = true;
+#endif
+            // The connections that have work, in the order they got it (Huly QB-1284).
+            for (native_backend *child = _ready_head; child;) {
+                native_backend *const next = child->_ready_next; // its settle() may unlink it, never another one
                 QB_IO_QUIC_VISITED();
-                auto packets = access(*entry.second)->drain_packets();
+#ifdef QB_IO_QUIC_SERVER_ORACLE
+                child->_oracle_attempted_in = _oracle_drains;
+#endif
+                auto packets = access(*child)->drain_packets();
                 try {
                     _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
                 } catch (...) {
                     // Not taken -- the insert's allocation, before any packet moved: a packet's move cannot throw
                     // (asserted above) --: given back whole for the next drain, never lost -- a
                     // connection's CONNECTION_CLOSE among them --; the child's list was just moved out, and the move
-                    // back allocates nothing (Huly QB-1283).
-                    entry.second->_packets = std::move(packets);
-                    settle(*entry.second);
+                    // back allocates nothing (Huly QB-1283). Settled: it has work again.
+                    child->_packets = std::move(packets);
+                    settle(*child);
                     throw;
                 }
                 // Index the child's CURRENT SCID set NOW -- the child's drain_transport() above is
@@ -596,9 +631,11 @@ public:
                 // closes the window structurally: the CID is routable before the peer can have
                 // learnt it. Cost is nil on the common path -- reconcile exits after one vector
                 // comparison when nothing rotated.
-                reconcile_server_cids(entry.second.get());
+                reconcile_server_cids(child);
+                child = next;
             }
         }
+        _attempt_owed = false; // a connection's: this is its write attempt (access() owes one at every call)
         drain_transport();
         auto out = std::move(_packets);
         _packets.clear();
@@ -638,16 +675,22 @@ public:
                 drop(child->_local_cid_key);
                 drop(child->_original_dcid_key);
                 _listed_closes -= child->_close_listed ? 1 : 0;
+                _children_wanting -= child->_counted_wants ? 1 : 0;
+                ready_unlink(*child); // a close's last packet drained or not, it goes with the connection, as before
                 _server_connections.erase(conn_it);
             }
             _server_closed_connections.clear();
 
-            // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below
-            for (auto &entry : _server_connections) {
+            // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below.
+            // The connections that have work only, in the order they got it (Huly QB-1284).
+            for (native_backend *child = _ready_head; child;) {
+                native_backend *const next = child->_ready_next; // its settle() may unlink it, never another one
                 QB_IO_QUIC_VISITED();
-                auto events = access(*entry.second)->drain_events();
-                if (events.empty())
+                auto events = access(*child)->drain_events();
+                if (events.empty()) {
+                    child = next;
                     continue;
+                }
                 const auto closes = static_cast<std::size_t>(std::count_if(events.begin(), events.end(), [](backend_event const &event) {
                     return event.type == backend_event::kind::connection_closed;
                 }));
@@ -659,20 +702,21 @@ public:
                     make_room(_events, events.size());
                     make_room(_server_closed_connections, closes);
                 } catch (...) {
-                    entry.second->_events = std::move(events);
-                    settle(*entry.second); // its events back: its deadline with them (a close queued: due at once)
+                    child->_events = std::move(events);
+                    settle(*child); // its events back: its deadline with them (a close queued: due at once), and its work
                     throw;
                 }
                 for (auto &event : events) {
-                    event.connection_id = entry.first;
-                    if (event.type == backend_event::kind::connection_closed && !entry.second->_close_listed) {
-                        _server_closed_connections.push_back(entry.first);
-                        entry.second->_close_listed = true; // marked where it is listed: no reader scans the list
+                    event.connection_id = child->_connection_id;
+                    if (event.type == backend_event::kind::connection_closed && !child->_close_listed) {
+                        _server_closed_connections.push_back(child->_connection_id);
+                        child->_close_listed = true; // marked where it is listed: no reader scans the list
                         ++_listed_closes;
-                        settle(*entry.second); // its statistics leave the listener's
+                        settle(*child); // its statistics leave the listener's
                     }
                     _events.push_back(std::move(event));
                 }
+                child = next;
             }
             told_in_the_order_of_their_ids(_events);
         }
@@ -1249,6 +1293,7 @@ private:
         make_room(_deadline_heap, 1);
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
+        it->second->_attempt_owed = true; // its first datagram was a call on it
         settle(*it->second);
         return it->second.get();
     }
@@ -1547,6 +1592,9 @@ private:
         _transport_pending = false;
         if (!_conn || !_started)
             return;
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        ++_write_attempts; // the cases count the attempts a connection is given (Huly QB-1284)
+#endif
         // What throws below -- an allocation, before or between the packets -- leaves the attempt due again, as the
         // sends' catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a
         // datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly
@@ -2435,6 +2483,19 @@ private:
     native_backend                       *_due_next      = nullptr;
     /// A listener's: a min-heap of its children not listed by their kept deadline -- next_timeout() is its top.
     std::vector<native_backend *> _deadline_heap;
+    /// A child's: a call was made on it since its last write attempt (access(); its drain_packets() clears it).
+    bool _attempt_owed = false;
+    /// A child's: whether it is in its listener's list of the connections that have work, and its links there.
+    bool            _ready      = false;
+    native_backend *_ready_prev = nullptr;
+    native_backend *_ready_next = nullptr;
+    /// A child's: whether it counts among its listener's `_children_wanting`, as last settled.
+    bool _counted_wants = false;
+    /// A listener's: the list of its children that have work (`has_work()`), first in first out, and the number of
+    /// its children whose wants_write() is true.
+    native_backend *_ready_head       = nullptr;
+    native_backend *_ready_tail       = nullptr;
+    std::size_t     _children_wanting = 0;
 
     // A listener's statistics follow its children (Huly QB-1284): after every access to a child -- `access()`, whose
     // guard settles it at the end of the expression that made it, an exception included --, settle() replaces what the
@@ -2464,6 +2525,7 @@ private:
 
     [[nodiscard]] child_access
     access(native_backend &child) noexcept {
+        child._attempt_owed = true; // a call on it: a write attempt is owed it, its drain_packets() pays it (Huly QB-1284)
         return {*this, child};
     }
 
@@ -2510,6 +2572,13 @@ private:
         remove_counted(_children_counted, child._counted);
         child._counted = child._close_listed ? stats{} : child._stats;
         add_counted(_children_counted, child._counted);
+        // Its work and its write test, whether listed or not: a listed connection's last packets -- its close -- still go.
+        if (const bool wants = child.wants_write(); wants != child._counted_wants) {
+            child._counted_wants = wants;
+            wants ? ++_children_wanting : --_children_wanting;
+        }
+        if (const bool work = child.has_work(); work != child._ready)
+            work ? ready_link(child) : ready_unlink(child);
         if (child._close_listed) {
             rtt_heap_remove(child);
             deadline_heap_remove(child); // told closed: no deadline of its own until the drain after erases it
@@ -2525,6 +2594,38 @@ private:
             deadline_heap_push(child); // at accept, or after a timer pass took it out; its room made at accept
         else
             deadline_heap_sift(child._deadline_slot);
+    }
+
+    /// Whether a connection has work for its listener's drains -- the safe side: a call on it since its last write
+    /// attempt, a write attempt due, packets or events it holds, a close kept without its event, stream data or
+    /// DATAGRAMs queued (waiting for credit, the congestion window or pacing: tried at every drain, as when every
+    /// connection was) (Huly QB-1284). A connection with none of these has nothing a drain would take: what the library
+    /// has to say of it at a time is said once its deadline is due -- a drain then gives it a write attempt
+    /// (drain_packets()), the timer pass its expiry.
+    [[nodiscard]] bool
+    has_work() const noexcept {
+        return _attempt_owed || _transport_pending || !_packets.empty() || !_events.empty() || _lost_close.pending || !_pending_streams.empty()
+               || !_pending_datagrams.empty() || !_credit_blocked_streams.empty();
+    }
+
+    void
+    ready_link(native_backend &child) noexcept {
+        child._ready                                           = true;
+        child._ready_prev                                      = _ready_tail;
+        child._ready_next                                      = nullptr;
+        (_ready_tail ? _ready_tail->_ready_next : _ready_head) = &child;
+        _ready_tail                                            = &child;
+    }
+
+    void
+    ready_unlink(native_backend &child) noexcept {
+        if (!child._ready)
+            return;
+        (child._ready_prev ? child._ready_prev->_ready_next : _ready_head) = child._ready_next;
+        (child._ready_next ? child._ready_next->_ready_prev : _ready_tail) = child._ready_prev;
+        child._ready                                                       = false;
+        child._ready_prev                                                  = nullptr;
+        child._ready_next                                                  = nullptr;
     }
 
     void
@@ -2647,10 +2748,33 @@ public:
             if (std::exchange(it->second->_oracle_seen, true))
                 broken("the list of the closes holds an id twice", id);
         }
+        // The ready list: linked both ways, each node a connection the listener holds, marked as linked.
+        std::size_t linked = 0;
+        for (native_backend const *child = _ready_head, *prev = nullptr; child; prev = child, child = child->_ready_next, ++linked) {
+            if (child->_ready_prev != prev || !child->_ready)
+                broken("the list of the connections that have work is broken", child->_connection_id);
+            const auto it = _server_connections.find(child->_connection_id);
+            if (it == _server_connections.end() || it->second.get() != child)
+                broken("the list of the connections that have work holds one the listener does not", child->_connection_id);
+            if (!child->_ready_next && child != _ready_tail)
+                broken("the list of the connections that have work ends before its tail", child->_connection_id);
+        }
         stats       walked{};
-        std::size_t marked = 0, in_heap = 0;
+        std::size_t marked = 0, in_heap = 0, ready = 0, wanting = 0;
         for (auto const &entry : _server_connections) {
             auto const &child = *entry.second;
+            if (child.has_work() != child._ready)
+                broken(child._ready ? "a connection with no work is in the list of the connections that have work"
+                                    : "a connection with work -- a call, a write due, packets, events, data queued -- is not in the list of "
+                                      "the connections that have work",
+                       entry.first);
+            ready += child._ready ? 1 : 0;
+            if (_oracle_drain_check && !child._ready && !child._close_listed && child._deadline <= _oracle_drain_time
+                && child._oracle_attempted_in != _oracle_drains)
+                broken("a connection due at the drain's time was given no write attempt", entry.first);
+            if (child.wants_write() != child._counted_wants)
+                broken("a connection's write test is not counted as it is (a change not settled)", entry.first);
+            wanting += child._counted_wants ? 1 : 0;
             if (child._close_listed && !child._oracle_seen)
                 broken("a marked connection's close is not listed", entry.first);
             child._oracle_seen = false;
@@ -2682,6 +2806,11 @@ public:
         }
         if (marked != _listed_closes)
             broken("the count of the closes listed is not the number of marked connections", 0);
+        _oracle_drain_check = false; // the clause holds right after a drain
+        if (ready != linked)
+            broken("the list of the connections that have work does not hold every connection marked as in it", 0);
+        if (wanting != _children_wanting)
+            broken("the count of the connections that want to write is not the number counted", 0);
         if (in_heap != _rtt_heap.size())
             broken("the RTT heap holds another set than the connections not listed", 0);
         if (in_heap != _deadline_heap.size())
@@ -2700,6 +2829,12 @@ public:
 private:
     /// A child's, during one check: the list named it (check_server_invariants() sets it and clears it in the same call).
     mutable bool _oracle_seen = false;
+    /// A listener's: its last drain's time and number, and whether the check after it is still owed; a child's: the
+    /// number of the drain that last gave it a write attempt.
+    std::chrono::steady_clock::time_point _oracle_drain_time{};
+    std::uint64_t                         _oracle_drains       = 0;
+    mutable bool                          _oracle_drain_check  = false;
+    std::uint64_t                         _oracle_attempted_in = 0;
     /// A listener's: the children its walks visited, each walk -- written by its own calls only, so two listeners on two
     /// threads share nothing (`QB_IO_QUIC_VISITED()`; read by the hooks).
     mutable std::uint64_t _children_visited = 0;
@@ -2736,6 +2871,16 @@ public:
     children_visited_for_test() const noexcept {
         return _children_visited;
     }
+    // The write attempts a connection was given (drain_transport() past its start) -- a listener's child named by its
+    // id; no value when the listener holds no such child (Huly QB-1284).
+    [[nodiscard]] std::optional<std::uint64_t>
+    write_attempts_for_test(std::uint64_t connection_id) const noexcept {
+        if (!_server_parent)
+            return _write_attempts;
+        const auto it = _server_connections.find(connection_id);
+        return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_write_attempts};
+    }
+    std::uint64_t _write_attempts = 0;
     // The step a server's drain orders its list with, on `events` (Huly QB-1284): the drain's own for `backend_event`,
     // the same step on the counting element of `test::order_drain_list_cost()`.
     template <typename Event>
@@ -2998,6 +3143,16 @@ queued_stream(backend &peer, std::uint64_t connection_id) {
 std::uint64_t
 server_children_visited(backend &server) {
     return native(server).children_visited_for_test();
+}
+
+std::optional<std::uint64_t>
+write_attempts(backend &peer, std::uint64_t connection_id) {
+    return native(peer).write_attempts_for_test(connection_id);
+}
+
+void
+give_drain_time(std::optional<std::chrono::steady_clock::time_point> at) {
+    drain_time_given = at;
 }
 
 namespace {
