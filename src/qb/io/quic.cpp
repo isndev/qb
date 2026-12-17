@@ -662,11 +662,9 @@ public:
             // `_original_dcid_key`. The `it->second == id` guard is kept so a CID that happens to
             // collide with another connection's entry is left alone, exactly as before.
             for (auto id : _server_closed_connections) {
-                auto conn_it = _server_connections.find(id);
-                if (conn_it == _server_connections.end())
-                    continue; // already retired by an earlier duplicate id in this same list
-                auto      *child = conn_it->second.get();
-                const auto drop  = [&](std::string const &key) {
+                auto       conn_it = _server_connections.find(id); // held: the list names a marked child once (its gather)
+                auto      *child   = conn_it->second.get();
+                const auto drop    = [&](std::string const &key) {
                     if (key.empty())
                         return;
                     if (auto it = _server_cid_index.find(key); it != _server_cid_index.end() && it->second == id)
@@ -676,7 +674,6 @@ public:
                     drop(key);
                 drop(child->_local_cid_key);
                 drop(child->_original_dcid_key);
-                _listed_closes -= child->_close_listed ? 1 : 0;
                 _children_wanting -= child->_counted_wants ? 1 : 0;
                 ready_unlink(*child); // a close's last packet drained or not, it goes with the connection, as before
                 _server_connections.erase(conn_it);
@@ -713,8 +710,7 @@ public:
                     if (event.type == backend_event::kind::connection_closed && !child->_close_listed) {
                         _server_closed_connections.push_back(child->_connection_id);
                         child->_close_listed = true; // marked where it is listed: no reader scans the list
-                        ++_listed_closes;
-                        settle(*child); // its statistics leave the listener's
+                        settle(*child);              // its statistics leave the listener's
                     }
                     _events.push_back(std::move(event));
                 }
@@ -991,7 +987,7 @@ public:
             // The children's part is kept as they move (settle()): the sums over those whose close is not listed, the
             // largest RTT at the heap's top -- what a walk over every child summed here, read in O(1) (Huly QB-1284).
             auto aggregate               = _stats;
-            aggregate.active_connections = _server_connections.size() - _listed_closes;
+            aggregate.active_connections = _server_connections.size() - _server_closed_connections.size();
             aggregate.active_streams     = 0;
             add_counted(aggregate, _children_counted);
             if (!_rtt_heap.empty())
@@ -1026,11 +1022,10 @@ public:
     }
 
 private:
-    // A child whose close a drain listed is marked there (`_close_listed`) and counted (`_listed_closes`) until the drain
-    // after erases it: the readers below -- a per-connection call, the statistics -- read the mark, never the list
-    // (Huly QB-1284: each read the whole list, and the count compared every listed id with those before it). The list
-    // holds a child once: a backend queues one close in its life (queue_prepared_close(), one start), the gather that
-    // moves it marks the child, and the next drain erases every listed child before it gathers again.
+    // A child whose close a drain listed is marked there (`_close_listed`) until the drain after erases it: the readers
+    // below -- a per-connection call -- read the mark, and the statistics the list's size, never its ids (Huly QB-1284).
+    // The list holds a child once: a backend queues one close in its life (queue_prepared_close(), one start), the
+    // gather that moves it marks the child, and the next drain erases every listed child before it gathers again.
     native_backend *
     server_connection(std::uint64_t connection_id) noexcept {
         auto it = _server_connections.find(connection_id);
@@ -2470,8 +2465,6 @@ private:
 
     /// A child's: a drain listed its close (`_server_closed_connections`), told; the drain after erases it (Huly QB-1284).
     bool _close_listed = false;
-    /// A listener's: its children marked `_close_listed` -- the listed closes the next drain erases.
-    std::size_t _listed_closes = 0;
     /// A child's: the statistics it contributes to its listener's, as last settled -- none once its close is listed.
     stats _counted{};
     /// A child's: its slot in the listener's `_rtt_heap`, `no_slot` when it holds none.
@@ -2819,8 +2812,8 @@ public:
                 broken("a connection is left in a timer pass's list of the due", entry.first);
             ++in_heap;
         }
-        if (marked != _listed_closes)
-            broken("the count of the closes listed is not the number of marked connections", 0);
+        if (marked != _server_closed_connections.size())
+            broken("the closes listed are not as many as the marked connections", 0);
         _oracle_drain_check = false; // the clause holds right after a drain
         if (ready != linked)
             broken("the list of the connections that have work does not hold every connection marked as in it", 0);
