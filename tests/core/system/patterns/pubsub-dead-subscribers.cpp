@@ -372,8 +372,23 @@ namespace pubsub_subscriber_list_test {
 std::uint64_t g_ids    = 0; ///< ids hashed or compared
 std::uint64_t g_checks = 0; ///< alive checks asked
 
+std::uint64_t g_moved = 0; ///< ids copied or moved
+
 struct CountedId {
     std::uint64_t value = 0;
+    CountedId()         = default;
+    CountedId(std::uint64_t const v) noexcept // NOLINT: an id is built from its number, as the cases write it
+        : value(v) {}
+    CountedId(CountedId const &other) noexcept
+        : value(other.value) {
+        ++g_moved;
+    }
+    CountedId &
+    operator=(CountedId const &other) noexcept {
+        value = other.value;
+        ++g_moved;
+        return *this;
+    }
     friend bool
     operator==(CountedId const &a, CountedId const &b) noexcept {
         ++g_ids;
@@ -452,7 +467,7 @@ TEST(SubscriberList, ASubscribeAndAnUnsubscribeReadTheirOwnEntryWhateverTheOther
             for (const std::uint64_t id : leaving)
                 ASSERT_TRUE(list.remove(CountedId{id}));
             const std::uint64_t ids_unsubscribe = g_ids;
-            EXPECT_TRUE(list.ids().empty());
+            EXPECT_EQ(list.size(), 0u);
             EXPECT_EQ(list.slots(), 0u);
             std::printf("        [%llu subscribers, %s] subscribes: %llu alive checks, %llu ids; a duplicate %llu ids; the unsubscribes "
                         "%llu ids\n",
@@ -522,8 +537,9 @@ TEST(SubscriberList, TheDeadAreReclaimedAndTheListStaysWithinTwiceTheLiveOnesPlu
         dead.insert(live[victim]);
         live[victim] = next;
         list.add(CountedId{next++}, Alive{&dead});
-        const auto &ids = list.ids();
-        most            = std::max(most, ids.size());
+        std::vector<CountedId> ids;
+        list.for_each([&ids](CountedId const &id) { ids.push_back(id); });
+        most = std::max(most, ids.size());
         ASSERT_LE(ids.size(), 2 * kLive + 1) << "step " << step << ": the dead are not reclaimed";
         ASSERT_EQ(list.slots(), ids.size()) << "step " << step << ": a hole with nobody unsubscribing";
         if (step % 256 == 0 || step == kSteps - 1) {
@@ -554,11 +570,9 @@ TEST(SubscriberList, ARemovalAndASweepRemoveTheirOwnSubscribersAndLeaveTheOthers
         list.for_each([&out](CountedId const &id) { out.push_back(id.value); });
         return out;
     };
-    const auto packed = [&list] {
-        std::vector<std::uint64_t> out;
-        for (auto const &id : list.ids())
-            out.push_back(id.value);
-        return out;
+    const auto packed = [&list, &held] {
+        EXPECT_EQ(list.slots(), list.size()) << "no hole: nobody unsubscribed since the last pack";
+        return held();
     };
     Seeded     random{0x2545f4914f6cdd1dull};
     const auto drain = [&] {
@@ -604,7 +618,36 @@ TEST(SubscriberList, ARemovalAndASweepRemoveTheirOwnSubscribersAndLeaveTheOthers
     }
     ASSERT_EQ(packed(), model);
     drain();
-    EXPECT_TRUE(list.ids().empty());
+    EXPECT_EQ(list.size(), 0u);
+}
+
+// n subscribers, for n = 1 000 and 16 000; then n times the oldest unsubscribes and a publication walks the list, as
+// `publish()` does. The walks hash nothing and pack nothing, one test a slot; the unsubscribes pack the holes once they
+// outnumber the subscribers, so the ids every pack moved come to O(n) in all. When a publication packed the list at
+// each hole, the walks moved and hashed n^2/2 ids.
+TEST(SubscriberList, APublicationAfterAnUnsubscribeHashesNothingAndTheIdsMovedStayLinear) {
+    const std::set<std::uint64_t> none;
+    for (const std::uint64_t n : {std::uint64_t{1000}, std::uint64_t{16000}}) {
+        List list;
+        for (std::uint64_t i = 1; i <= n; ++i)
+            ASSERT_TRUE(list.add(CountedId{i}, Alive{&none}));
+        std::uint64_t walk_ids = 0;
+        std::uint64_t reached  = 0;
+        g_moved                = 0;
+        for (std::uint64_t k = 1; k <= n; ++k) {
+            ASSERT_TRUE(list.remove(CountedId{k}));
+            const std::uint64_t before = g_ids;
+            list.for_each([&reached](CountedId const &) { ++reached; });
+            walk_ids += g_ids - before;
+        }
+        std::printf("        [%llu subscribers, the oldest unsubscribed before each publication] the walks hashed or compared %llu "
+                    "ids, every pack moved %llu, %llu reached\n",
+                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(walk_ids), static_cast<unsigned long long>(g_moved),
+                    static_cast<unsigned long long>(reached));
+        EXPECT_EQ(walk_ids, 0u) << n << " subscribers: a publication hashed or compared an id";
+        EXPECT_LE(g_moved, 2 * n) << n << " subscribers: the packs moved more than the unsubscribes pay for";
+        EXPECT_EQ(reached, n * (n - 1) / 2) << n << " subscribers: each publication reaches the subscribers left, once each";
+    }
 }
 
 } // namespace pubsub_subscriber_list_test

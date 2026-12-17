@@ -41,8 +41,7 @@ struct no_value {};
  *          every live entry moved down in order, its position recorded again. A pack of s slots follows at least
  *          (s + 1) / 2 removals since the last, so a removal pays O(1) amortized, and the vectors hold at most twice
  *          the live entries. `erase_if()` walks every entry once and packs as it goes. A walk (`for_each()`,
- *          `drain()`) visits the live entries in the order they came; `keys()` packs first, so that a loop over its
- *          keys tests no hole.
+ *          `drain()`) visits the live entries in the order they came, one test a slot: it packs nothing.
  *
  *          `Key` is hashed by `std::hash` and compared by `==`; a test instantiates the table with keys that count what
  *          they read.
@@ -194,13 +193,6 @@ public:
         for (std::size_t i = 0; i < _keys.size(); ++i)
             if (_values[i])
                 f(static_cast<Key const &>(_keys[i]), static_cast<Value const &>(*_values[i]));
-    }
-    /// The keys, in the order they came, with no hole among them (the table is packed first when it holds one).
-    [[nodiscard]] std::vector<Key> const &
-    keys() noexcept {
-        if (_holes != 0)
-            pack();
-        return _keys;
     }
     /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came.
     template <typename F>

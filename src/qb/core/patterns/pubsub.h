@@ -39,11 +39,11 @@ namespace detail {
  *          prune kept what it kept: a prune of n entries follows at least n / 2 adds, so a subscribe pays O(1) alive
  *          checks amortized, and between two prunes the list holds at most twice the entries the last one kept, plus
  *          one -- each of them alive then, so at most 2 (L + D) + 1 for L subscribers alive now and D dead since --,
- *          its slots at most twice that, plus one. `ids()` hands the subscribers over with no hole among them, packing
- *          first when an unsubscribe left one: a publication's loop tests nothing per subscriber. Before, every
- *          subscribe asked every subscriber whether it was alive, then scanned them all for a duplicate, and every
- *          unsubscribe walked them all. `Id` is `qb::ActorId`; a test instantiates the list with ids that count what
- *          it reads.
+ *          its slots at most twice that, plus one. A publication walks the slots (`for_each()`): one test each, no
+ *          pack and no hash -- an unsubscribe's hole is packed only once the holes outnumber the subscribers. Before,
+ *          every subscribe asked every subscriber whether it was alive, then scanned them all for a duplicate, and
+ *          every unsubscribe walked them all. `Id` is `qb::ActorId`; a test instantiates the list with ids that count
+ *          what it reads.
  */
 template <typename Id>
 class subscriber_list {
@@ -51,11 +51,6 @@ class subscriber_list {
     std::size_t                 _prune_at = 1; ///< `add()` prunes first once the list holds this many
 
 public:
-    /// The subscribers, in the order they subscribed, with no hole among them.
-    [[nodiscard]] std::vector<Id> const &
-    ids() noexcept {
-        return _ids.keys();
-    }
     /// The subscribers held, dead ones not yet reclaimed included.
     [[nodiscard]] std::size_t
     size() const noexcept {
@@ -77,7 +72,7 @@ public:
             prune(alive);
         return _ids.insert(who);
     }
-    /// Visits `f(id)` for each subscriber, in the order they subscribed.
+    /// Visits `f(id)` for each subscriber, in the order they subscribed: one test a slot, nothing packed, nothing hashed.
     template <typename F>
     void
     for_each(F &&f) const {
@@ -206,7 +201,9 @@ public:
         // a measured 10-14% of dispatch throughput (one hash lookup per subscriber per publish,
         // plus a second traversal to compact), which is not a price a fan-out hot path should pay
         // for bookkeeping. `_subscribers` only ever GROWS in `subscribe()`, so that is where the
-        // bound belongs, and that is where it now is. This loop is left exactly as it was.
+        // bound belongs, and that is where it now is. The walk below tests each slot -- an
+        // unsubscribe leaves a hole until the holes outnumber the subscribers -- and packs nothing,
+        // hashes nothing: one test a slot and one push a subscriber (Huly QB-1284).
         //
         // The rare sweep below is the belt-and-braces for the one case `subscribe()` cannot cover:
         // every subscriber dies and no new one ever arrives, so nothing calls `subscribe()` again.
@@ -218,8 +215,7 @@ public:
             _publishes_since_prune = 0;
             prune_dead();
         }
-        for (auto const s : _subscribers.ids())
-            this->template push<Topic>(s, args...);
+        _subscribers.for_each([&](qb::ActorId const s) { this->template push<Topic>(s, args...); });
     }
 };
 
