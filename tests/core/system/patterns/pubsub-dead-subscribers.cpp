@@ -1012,3 +1012,95 @@ TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneM
         EXPECT_EQ(g_seen.other, 0u);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// An id the bus does not keep is refused at subscribe() (Huly QB-1284): another core's id, a broadcast id, an invalid
+// one -- subscribe() answers false, the list is unchanged, and a publication reaches none of them. The id of an actor
+// of the bus's core is accepted, once. Before, another core's id was added and heard every publication until the next
+// prune, then silently nothing, while subscriber_count() said 0.
+// ---------------------------------------------------------------------------------------------
+namespace pubsub_foreign_test {
+
+struct Note : public qb::Event {};
+
+std::atomic<int> g_remote_heard{0};
+std::atomic<int> g_local_heard{0};
+qb::ActorId      g_remote, g_local;
+struct Answers {
+    bool        remote = true, broadcast = true, invalid = true, local = false, local_again = false;
+    std::size_t slots_after_remote = 1, slots = 0;
+};
+Answers g_answers; // written by core 0 only
+
+class Hearer final : public qb::Actor {
+    std::atomic<int> &_heard;
+
+public:
+    explicit Hearer(std::atomic<int> &heard)
+        : _heard(heard) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Note>(*this);
+        co_return true;
+    }
+    void
+    on(Note const &) {
+        ++_heard;
+    }
+};
+
+class Asker final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _pass = 0;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        auto *bus = getService<qb::PubSub<Note>>();
+        if (++_pass == 1) {
+            g_answers.remote             = bus->subscribe(g_remote);
+            g_answers.slots_after_remote = bus->tracked_slot_count();
+            bus->publish(); // to the other core's id alone, if it were kept
+            g_answers.broadcast   = bus->subscribe(qb::BroadcastId(getIndex()));
+            g_answers.invalid     = bus->subscribe(qb::ActorId{});
+            g_answers.local       = bus->subscribe(g_local);
+            g_answers.local_again = bus->subscribe(g_local);
+            g_answers.slots       = bus->tracked_slot_count();
+            bus->publish();
+        } else if (_pass == 50) {
+            qb::Main::stop();
+        }
+    }
+};
+
+} // namespace pubsub_foreign_test
+
+TEST(PubSubDeadSubscribers, AnIdThatNamesNoActorOfTheBussCoreIsRefusedAndHearsNothing) {
+    using namespace pubsub_foreign_test;
+    g_remote_heard = 0;
+    g_local_heard  = 0;
+    g_answers      = {};
+    qb::Main main;
+    main.addActor<qb::PubSub<Note>>(0);
+    g_remote = main.addActor<Hearer>(1, std::ref(g_remote_heard));
+    g_local  = main.addActor<Hearer>(0, std::ref(g_local_heard));
+    main.addActor<Asker>(0);
+    main.start(false);
+    main.join();
+    ASSERT_FALSE(main.hasError());
+    EXPECT_FALSE(g_answers.remote) << "another core's id is refused";
+    EXPECT_EQ(g_answers.slots_after_remote, 0u) << "the list unchanged";
+    EXPECT_FALSE(g_answers.broadcast) << "a broadcast id is refused";
+    EXPECT_FALSE(g_answers.invalid) << "an invalid id is refused";
+    EXPECT_TRUE(g_answers.local);
+    EXPECT_TRUE(g_answers.local_again) << "subscribed already";
+    EXPECT_EQ(g_answers.slots, 1u) << "only the local subscriber is in the list";
+    EXPECT_EQ(g_remote_heard.load(), 0) << "a refused id hears nothing";
+    EXPECT_EQ(g_local_heard.load(), 1);
+}

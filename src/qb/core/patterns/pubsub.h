@@ -126,9 +126,10 @@ public:
  * `kPruneEveryPublishes` publishes; neither prunes per call (a prune on every publish measured at
  * 10-14% of dispatch throughput). The list holds at most twice what the last prune kept, plus one
  * (`detail::subscriber_list`; a subscribe and an unsubscribe find the subscriber by its id, O(1)
- * amortized, Huly QB-1284). A publication walks the subscribers in the order they subscribed, whatever
- * was removed; after an unsubscribe it tests each slot until the next prune, at most
- * `kPruneEveryPublishes` publications later, which packs the list.
+ * amortized, Huly QB-1284). `subscribe()` refuses an id that names no actor of this core -- another
+ * core's, a broadcast one, an invalid one -- and returns `false`. A publication walks the subscribers in
+ * the order they subscribed, whatever was removed; after an unsubscribe it tests each slot until the
+ * next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
  * @code
  * // subscriber onInit (same core as the bus), once its awaits are done:
  * registerEvent<PriceTick>(*this);
@@ -158,11 +159,15 @@ public:
     }
 
     /**
-     * @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive. An id of another core is
-     *        not a subscriber of this bus: the bus cannot see it, and the next prune reclaims it -- add a bus on that core.
+     * @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive.
+     * @return false, and nothing changes, when @p who names no actor of this core -- another core's id, a broadcast
+     *         id, an invalid one: the bus reaches its own core only (add a bus on that core); true when subscribed, or
+     *         subscribed already. What it accepts is what publications are delivered to until it unsubscribes or dies.
      */
-    void
+    bool
     subscribe(qb::ActorId who) {
+        if (!who.is_valid() || who.is_broadcast() || who.index() != this->getIndex())
+            return false; // one compare of cores, off the publication's path (Huly QB-1284)
         // A duplicate is found by its id; a new subscriber is appended, after a prune when the list
         // has doubled since the last one (Huly QB-1284): a prune of n ids follows n / 2 subscribes at
         // least, so no subscribe walks the others unless it pays for itself. The prune keeps an id
@@ -170,6 +175,7 @@ public:
         // death even when its slot is reused, and a logical service address follows the current
         // incarnation. This is the only place `_subscribers` can grow, so it is where the bound belongs.
         _subscribers.add(who, [this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
+        return true;
     }
     /** @brief Unsubscribe an actor (no-op if not subscribed): found by its id, the others keeping their order. */
     void

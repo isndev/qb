@@ -605,11 +605,11 @@ spawn([prod, count, to](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:140-141` |
-| `PubSub::subscribe` | `void subscribe(ActorId who)` (idempotent) | `pubsub.h:160-173` |
-| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:174-178` |
-| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:200-227` |
-| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:192-198` |
+| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:141-142` |
+| `PubSub::subscribe` | `bool subscribe(ActorId who)` (idempotent; `false` for an id of no actor of this core) | `pubsub.h:161-179` |
+| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:180-184` |
+| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:206-233` |
+| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:198-204` |
 
 `PubSub<Topic>` is a `ServiceActor` (one instance per `VirtualCore`); add it with
 `main.addActor<qb::PubSub<Topic>>(coreId)`. Same-core actors reach it via
@@ -630,8 +630,9 @@ the next subscribe). What is published to such a subscriber waits for it: the co
 `VirtualCore::kActivationStashCap` events for an Activating actor and delivers them in order once its `onInit()`
 completes; the next one fails the activation. Subscribe once `onInit()`'s awaits are done, unless what is
 published meanwhile is wanted on activation and fits that bound. The list holds at most twice what the last
-sweep kept, plus one. A publication walks the subscribers in the order they subscribed, whatever was removed
-(`pubsub.h:34-94`).
+sweep kept, plus one. `subscribe()` refuses an id that names no actor of this core -- another core's, a
+broadcast one, an invalid one -- and returns `false` (since 3.4; 3.3 added it, and the next sweep dropped it). A
+publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-94`).
 
 ### Example
 
@@ -996,7 +997,7 @@ qb::io::async::task<bool> onInit() override {
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:316,352,368`) |
-| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:141`) |
+| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:142`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:197,65`) |
