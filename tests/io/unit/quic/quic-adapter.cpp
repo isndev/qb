@@ -12031,3 +12031,85 @@ TEST(QuicAdapterServer, TheClosesAServerMakesWhenItListensAgainComeInTheOrderOfT
                               "closed 7 seven ended", "closed 3 ", "closed 5 ", "closed 9 "
                           }));
 }
+
+namespace quic_adapter_index_test {
+
+/// A session of one's own that knows its stream id only: the registry keys it by the connection it was registered under.
+class StreamOnly {
+public:
+    explicit StreamOnly(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+
+private:
+    std::uint64_t _stream_id;
+};
+
+class Registry : public qb::io::async::quic::io_handler<Registry, StreamOnly> {};
+
+} // namespace quic_adapter_index_test
+
+namespace qb::io::async::quic {
+/// The door this case reads the registry's index through (the product declares it and never defines it).
+template <>
+struct io_handler_test_peer<quic_adapter_index_test::Registry> {
+    using handler = io_handler<quic_adapter_index_test::Registry, quic_adapter_index_test::StreamOnly>;
+    /// The stream ids a connection's close reads.
+    static std::size_t
+    listed(handler const &h, std::uint64_t connection_id) {
+        const auto it = h._keys_of.find(connection_id);
+        return it == h._keys_of.end() ? 0 : it->second.first.size();
+    }
+    /// Whether the index knows every session of the table: else a close walks.
+    static bool
+    counted(handler const &h) {
+        return h._indexed == h._sessions.size();
+    }
+};
+} // namespace qb::io::async::quic
+
+/**
+ * @test A connection's close reads its own streams' entries, whatever the other connections hold
+ * @brief Huly QB-1284: 4 096 connections x 10 streams. A connection's close reads the 10 stream ids the index lists for
+ *        it -- another connection's list, which still names a stream that left, is not read, nor made again --, and
+ *        clears its sessions. A session put in through sessions() makes the index's count differ: that close walks the
+ *        tables, clears it, and makes the index again (the stream that left is no longer listed).
+ */
+TEST(QuicRegistryIndex, AConnectionsCloseReadsItsOwnStreamsWhateverTheOthersHold) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    quic_adapter_index_test::Registry registry;
+    constexpr std::uint64_t           connections = 4096, streams = 10;
+    for (std::uint64_t c = 1; c <= connections; ++c)
+        for (std::uint64_t s = 0; s < streams; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    ASSERT_EQ(registry.session_count(), connections * streams);
+    registry.unregisterSession(2, 0); // its id stays listed until its list is compacted, or its connection closes
+    ASSERT_TRUE(door::counted(registry));
+    ASSERT_EQ(door::listed(registry, 2), streams);
+
+    const auto read = door::listed(registry, 7);
+    std::cout << "[  COUNT   ] " << connections << " connections x " << streams << " streams: connection 7's close reads " << read
+              << " stream ids, against " << registry.session_count() << " sessions in the table\n";
+    EXPECT_EQ(read, streams);
+    registry.clearSessions(7);
+    EXPECT_EQ(registry.session_count(), connections * streams - 1 - streams);
+    for (std::uint64_t s = 0; s < streams; ++s)
+        EXPECT_EQ(registry.session(7, 4 * s), nullptr);
+    EXPECT_EQ(registry.session(8, 4), registry.session_handle(8, 4).get());
+    EXPECT_NE(registry.session(8, 4), nullptr);
+    EXPECT_EQ(door::listed(registry, 7), 0u);
+    EXPECT_EQ(door::listed(registry, 2), streams) << "the close read the other connections' entries: it walked, and made the index again";
+
+    registry.sessions().emplace(qb::io::async::quic::stream_key{9, 1000}, std::make_shared<quic_adapter_index_test::StreamOnly>(1000));
+    EXPECT_FALSE(door::counted(registry));
+    registry.clearSessions(9);
+    EXPECT_EQ(registry.session(9, 1000), nullptr) << "a session put in through sessions() survived its connection's close";
+    EXPECT_EQ(registry.session(9, 4), nullptr);
+    EXPECT_TRUE(door::counted(registry)) << "the walk did not make the index again";
+    EXPECT_EQ(door::listed(registry, 2), streams - 1);
+    EXPECT_EQ(registry.session_count(), connections * streams - 1 - 2 * streams);
+}

@@ -5,7 +5,7 @@
 
 #ifndef QB_IO_ASYNC_QUIC_IO_HANDLER_H_
 #define QB_IO_ASYNC_QUIC_IO_HANDLER_H_
-
+#include <algorithm>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
@@ -177,7 +177,7 @@ public:
     set_max_sessions(std::size_t max) noexcept {
         _max_stream_sessions = max;
     }
-
+    /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] StreamSession *
     session(std::uint64_t stream_id) noexcept {
         if (auto *exact = session(0, stream_id))
@@ -198,7 +198,7 @@ public:
         auto it = _sessions.find({connection_id, stream_id});
         return it == _sessions.end() ? nullptr : it->second.get();
     }
-
+    /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] StreamSession const *
     session(std::uint64_t stream_id) const noexcept {
         if (auto const *exact = session(0, stream_id))
@@ -219,7 +219,7 @@ public:
         auto it = _sessions.find({connection_id, stream_id});
         return it == _sessions.end() ? nullptr : it->second.get();
     }
-
+    /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] std::shared_ptr<StreamSession>
     session_handle(std::uint64_t stream_id) noexcept {
         if (auto exact = session_handle(0, stream_id))
@@ -240,7 +240,7 @@ public:
         auto it = _sessions.find({connection_id, stream_id});
         return it == _sessions.end() ? nullptr : it->second;
     }
-
+    /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] std::shared_ptr<const StreamSession>
     session_handle(std::uint64_t stream_id) const noexcept {
         if (auto exact = session_handle(0, stream_id))
@@ -379,6 +379,21 @@ public:
     void
     clearSessions(std::uint64_t connection_id) noexcept {
         // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
+        // A connection's close reads its own streams' entries (Huly QB-1284): the stream ids the index keeps for it, each
+        // looked up in the three tables -- the sessions, the ended streams, the sessions taken out --, nothing the other
+        // connections hold. The index learns an id where a table takes a key in -- an admission, a stream remembered as
+        // ended, a session taken out --, and forgets the connection at its close; an id whose entries left stays listed
+        // until its list, grown to twice what its last compaction left, keeps only the ids a table still holds. It counts
+        // the sessions it was told of: one put in or taken out through the mutable sessions() is not, and when that count
+        // is not the table's size the close walks the three tables, as it did, and makes the index again from them. One
+        // put in and one taken out together keep the count: that close does not see the one put in. The tables are looked
+        // up in the order the walks went -- the sessions, then the ended streams, then the sessions taken out --, and the
+        // index's own table is read by key, never walked. A list is compacted where it grows: its ids sorted and kept once,
+        // each looked up in the three tables.
+        if (_indexed == _sessions.size()) [[likely]] {
+            clear_indexed_connection_(connection_id);
+            return;
+        }
         for (auto it = _sessions.begin(); it != _sessions.end();) {
             if (it->first.connection_id == connection_id) {
                 set_stream_gone(*it->second);
@@ -386,22 +401,7 @@ public:
             } else
                 ++it;
         }
-        for (auto it = _ended_streams.begin(); it != _ended_streams.end();) {
-            if (it->first.connection_id == connection_id)
-                it = _ended_streams.erase(it);
-            else
-                ++it;
-        }
-        for (auto it = _taken_out.begin(); it != _taken_out.end();) {
-            if (it->first.connection_id == connection_id) {
-                if (const auto session = it->second.session.lock()) {
-                    set_stream_gone(*session);
-                    untrack_notice(*session);
-                }
-                it = _taken_out.erase(it);
-            } else
-                ++it;
-        }
+        clear_unindexed_entries_(connection_id); // the ended streams and the sessions taken out, walked; the index made again
     }
 
     /// Whether the stream's session ended and the stream is still remembered as ended: its data is dropped
@@ -952,7 +952,7 @@ private:
                 unread = session->pendingRead();
             const bool finished = fin_left(*session);
             if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive.shared())
-                _sessions.erase(at);
+                static_cast<void>(erase_indexed_(at));
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on
             mark_ended({ev.connection_id, ev.id}, finished ? ended_stream::finished : ended_stream::reset);
@@ -1253,7 +1253,7 @@ private:
         try {
             if (!_taken_out_deaths)
                 _taken_out_deaths = std::make_shared<std::atomic<std::size_t>>(0);
-            _taken_out.insert_or_assign(key, taken_out{session, input_owed, unread, tracked(*session)._fin_went});
+            index_if_new_(key, _taken_out.insert_or_assign(key, taken_out{session, input_owed, unread, tracked(*session)._fin_went}).second);
             tracked(*session)._taken_out_notice = _taken_out_deaths;
         } catch (...) {
             log_untracked_take_out();
@@ -1383,17 +1383,17 @@ private:
             if (epoch_of(ep) == epoch)
                 ep.reset_stream(k.connection_id, k.stream_id, 1);
         };
-        // The next entry to settle is found again after each: a reset made outside a dispatch drains the endpoint's
-        // events, which may change the list. abandon_taken_out() erases its entry before it calls out: each turn ends
-        // one.
-        for (;;) {
+        // The entries to settle are listed in one walk of the table, then each looked up again before it is settled: a
+        // reset made outside a dispatch drains the endpoint's events, which may change the list (abandon_taken_out()
+        // erases its entry before it calls out). One left unended meanwhile is the next settlement's: its death is
+        // counted after the exchange above. A list that could not be made counts one more death, so that the next drain
+        // settles what this one could not list (Huly QB-1284).
+        for (auto const &key : taken_out_left_unended_()) {
             if (epoch_of(ep) != epoch) [[unlikely]]
                 break; // a reset's drain ended the transport: what is left named the old connection, cleared with it
-            auto at = _taken_out.begin();
-            while (at != _taken_out.end() && !left_unended(at->second))
-                ++at;
-            if (at == _taken_out.end())
-                break;
+            const auto at = _taken_out.find(key);
+            if (at == _taken_out.end() || !left_unended(at->second))
+                continue;
             try {
                 abandon_taken_out(at, reset, give);
             } catch (...) {
@@ -1798,7 +1798,7 @@ private:
     void
     mark_ended(stream_key const &key, ended_stream how) noexcept {
         try {
-            _ended_streams.insert_or_assign(key, how);
+            index_if_new_(key, _ended_streams.insert_or_assign(key, how).second);
         } catch (...) {
             log_unremembered_end();
         }
@@ -1829,7 +1829,7 @@ private:
         if constexpr (requires { held.shared()->dispose(); })
             under_a_frame([&held] { held.shared()->dispose(); }); // its on(event::disconnected) (Huly QB-1284)
         if (it = _sessions.find(key); it != _sessions.end() && it->second == held.shared())
-            _sessions.erase(it);
+            static_cast<void>(erase_indexed_(it));
     }
 
     /// The session the registry holds for the key: the admitted one, else a new one, else nullptr when
@@ -1870,7 +1870,7 @@ private:
 
         assign_quic_ids(*session, connection_id, stream_id);
 
-        auto [it, inserted] = _sessions.emplace(key, session);
+        auto [it, inserted] = emplace_indexed_(key, session);
         if (!inserted) {
             auto registered = it->second;
             release_under_a_frame(std::move(session)); // the one made here, never registered: its destructor runs framed
@@ -1969,7 +1969,7 @@ private:
     typename session_map_t::iterator
     let_go(typename session_map_t::iterator at) noexcept {
         std::shared_ptr<StreamSession>   session = std::move(at->second);
-        typename session_map_t::iterator next    = _sessions.erase(at);
+        typename session_map_t::iterator next    = erase_indexed_(at);
         release_under_a_frame(std::move(session));
         return next;
     }
@@ -1979,6 +1979,8 @@ private:
     let_go_every_session() noexcept {
         for (auto it = _sessions.begin(); it != _sessions.end();)
             it = let_go(it);
+        _keys_of = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
+        _indexed = 0;
     }
 
     /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.
@@ -2020,7 +2022,131 @@ private:
         io_handler                    &_registry;
         std::shared_ptr<StreamSession> _session;
     };
+
+    // Each connection's stream ids in the three tables, and the size its list had after its last compaction; the count of
+    // the sessions it was told of (clearSessions(std::uint64_t)). Its own table is read by key only.
+    qb::unordered_map<std::uint64_t, std::pair<std::vector<std::uint64_t>, std::size_t>> _keys_of;
+    std::size_t                                                                          _indexed = 0;
+
+    template <typename>
+    friend struct io_handler_test_peer;
+
+    /// A key a table took in, listed under its connection; a list grown to twice what its last compaction left keeps the
+    /// ids a table still holds, once each. A list that cannot grow leaves the count wrong: the closes walk.
+    void
+    index_if_new_(stream_key const &key, bool taken_in) noexcept {
+        if (!taken_in)
+            return;
+        try {
+            auto &[streams, compacted] = _keys_of[key.connection_id];
+            streams.push_back(key.stream_id);
+            if (streams.size() > 2 * compacted + 16) {
+                std::sort(streams.begin(), streams.end());
+                streams.erase(std::unique(streams.begin(), streams.end()), streams.end());
+                std::erase_if(streams, [&](std::uint64_t stream_id) noexcept {
+                    const stream_key held{key.connection_id, stream_id};
+                    return !_sessions.contains(held) && !_ended_streams.contains(held) && !_taken_out.contains(held);
+                });
+                compacted = streams.size();
+            }
+        } catch (...) {
+            _indexed = static_cast<std::size_t>(-1);
+        }
+    }
+
+    std::pair<typename session_map_t::iterator, bool>
+    emplace_indexed_(stream_key const &key, std::shared_ptr<StreamSession> const &session) {
+        auto placed = _sessions.emplace(key, session);
+        if (placed.second) {
+            ++_indexed;
+            index_if_new_(key, true);
+        }
+        return placed;
+    }
+
+    typename session_map_t::iterator
+    erase_indexed_(typename session_map_t::iterator at) noexcept {
+        --_indexed;
+        return _sessions.erase(at);
+    }
+
+    /// clearSessions(std::uint64_t) through the index: the connection's ids, each looked up in the three tables, the
+    /// sessions first, then the ended streams, then the sessions taken out -- the order of the walks.
+    void
+    clear_indexed_connection_(std::uint64_t connection_id) noexcept {
+        const auto listed = _keys_of.find(connection_id);
+        if (listed == _keys_of.end())
+            return;
+        const std::vector<std::uint64_t> streams = std::move(listed->second.first);
+        _keys_of.erase(listed);
+        for (const auto stream_id : streams) {
+            if (const auto it = _sessions.find({connection_id, stream_id}); it != _sessions.end()) {
+                set_stream_gone(*it->second);
+                static_cast<void>(let_go(it));
+            }
+        }
+        for (const auto stream_id : streams)
+            if (const auto it = _ended_streams.find({connection_id, stream_id}); it != _ended_streams.end())
+                _ended_streams.erase(it);
+        for (const auto stream_id : streams) {
+            if (const auto it = _taken_out.find({connection_id, stream_id}); it != _taken_out.end()) {
+                if (const auto session = it->second.session.lock()) {
+                    set_stream_gone(*session);
+                    untrack_notice(*session);
+                }
+                _taken_out.erase(it);
+            }
+        }
+    }
+
+    /// clearSessions(std::uint64_t) when the index does not know every session: the ended streams and the sessions taken
+    /// out walked, as the sessions just were, then the index made again from the three tables.
+    void
+    clear_unindexed_entries_(std::uint64_t connection_id) noexcept {
+        for (auto it = _ended_streams.begin(); it != _ended_streams.end();) {
+            if (it->first.connection_id == connection_id)
+                it = _ended_streams.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = _taken_out.begin(); it != _taken_out.end();) {
+            if (it->first.connection_id == connection_id) {
+                if (const auto session = it->second.session.lock()) {
+                    set_stream_gone(*session);
+                    untrack_notice(*session);
+                }
+                it = _taken_out.erase(it);
+            } else
+                ++it;
+        }
+        _keys_of = {};
+        _indexed = _sessions.size();
+        for (auto const &[key, session] : _sessions)
+            index_if_new_(key, true);
+        for (auto const &[key, how] : _ended_streams)
+            index_if_new_(key, true);
+        for (auto const &[key, taken] : _taken_out)
+            index_if_new_(key, true);
+    }
+    /// The keys of the sessions taken out that left their streams unended, in one walk of the table (settle_taken_out()).
+    [[nodiscard]] std::vector<stream_key>
+    taken_out_left_unended_() noexcept {
+        std::vector<stream_key> left;
+        try {
+            for (auto const &[key, taken] : _taken_out)
+                if (left_unended(taken))
+                    left.push_back(key);
+        } catch (...) {
+            ++*_taken_out_deaths; // the list could not be made whole: the next drain settles again
+        }
+        return left;
+    }
 };
+
+/// A door into a QUIC registry for qb's own tests, declared here and defined by them alone; the product has no
+/// definition of it.
+template <typename Handler>
+struct io_handler_test_peer;
 
 } // namespace qb::io::async::quic
 

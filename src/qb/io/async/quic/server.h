@@ -58,7 +58,7 @@ public:
            std::vector<std::string> const &alpn_protocols = {std::string(qb::io::quic::alpn::h3)}) {
         return endpoint::listen(bind_uri, cert_file, key_file, alpn_protocols);
     }
-
+    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     [[nodiscard]] StreamSession *
     stream_session(std::uint64_t stream_id) noexcept {
         return handler_type::session(stream_id);
@@ -83,7 +83,7 @@ public:
         const auto stream = this->open_unidirectional_stream(connection_id);
         return handler_type::open_stream_session(as_endpoint(), stream.connection_id(), stream.id());
     }
-
+    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     flush_stream_session(std::uint64_t stream_id) {
         auto session = handler_type::session_handle(stream_id);
@@ -105,7 +105,7 @@ public:
     flush_stream_session(StreamSession &session) {
         return handler_type::flush_session(as_endpoint(), session, this->server_role());
     }
-
+    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     finish_stream_session(std::uint64_t stream_id) {
         auto session = handler_type::session_handle(stream_id);

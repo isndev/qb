@@ -557,6 +557,19 @@ policy.
   slots of `qb::unordered_map` and `qb::unordered_flat_map` as random ids do. A lookup, an insertion and an erasure in
   `io_handler`'s session table hash that way. A value is the process's, as any `std::hash`: nothing in qb stores or
   sends one.
+- **A QUIC connection's close reads its own streams' entries (Huly QB-1284).** `quic::io_handler::clearSessions(connection_id)`,
+  which qb's facades call at each connection's close, reads the stream ids an index keeps for that connection -- each
+  looked up in the sessions, the ended streams and the sessions taken out, in that order --, nothing the other
+  connections hold. The index learns an id where one of the three tables takes a key in and forgets the connection at
+  its close; an id whose entries left stays listed until the connection's list, grown to twice what its last compaction
+  left, keeps the ids a table still holds, once each. It counts the sessions it was told of: when a session put in or
+  taken out through the mutable `sessions()` makes that count differ from the table's size, the close walks the three
+  tables, as it did, and makes the index again from them; one put in and one taken out together keep the count, and that
+  close does not see the one put in. A settlement of the sessions taken out lists the ones left unended in one walk of
+  their table, then settles each. The id-only `session()`, `session_handle()`, `stream_session()`,
+  `flush_stream_session()` and `finish_stream_session()` say what they read: every session when no connection 0 holds
+  the id -- on a server, name the connection. `quic::io_handler` is 40 bytes larger (184 bytes on macOS arm64 with
+  libc++), and so is each facade.
 
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection: the
