@@ -605,11 +605,11 @@ spawn([prod, count, to](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:132-133` |
-| `PubSub::subscribe` | `void subscribe(ActorId who)` (idempotent) | `pubsub.h:152-165` |
-| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:166-170` |
-| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:192-219` |
-| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:184-190` |
+| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:140-141` |
+| `PubSub::subscribe` | `void subscribe(ActorId who)` (idempotent) | `pubsub.h:160-173` |
+| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:174-178` |
+| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:200-227` |
+| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:192-198` |
 
 `PubSub<Topic>` is a `ServiceActor` (one instance per `VirtualCore`); add it with
 `main.addActor<qb::PubSub<Topic>>(coreId)`. Same-core actors reach it via
@@ -622,9 +622,16 @@ core only; add a bus per core for cross-core topics (`pubsub.h:103-107`).
 subscriber that dies without `unsubscribe()` stays in the list until the next sweep -- a `subscribe()` that
 finds the list doubled since the last one, or every 1 024th publication (since 3.4, Huly QB-1284; 3.3 swept at
 every subscribe) --, and each publication meanwhile pushes to it a `Topic` the core reports as a `not_found`
-dead letter: `unsubscribe()` before dying is what leaves nothing behind. A sweep keeps every live actor of this
-core, one whose `onInit()` still runs included; the list holds at most twice what the last sweep kept, plus one.
-A publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-94`).
+dead letter (to its hook and its counter each time; in its log for the first 16, then at each power of two; a
+publication that reaches a subscriber killed earlier in the same pass, before its removal, is reported by
+nothing): `unsubscribe()` before dying is what leaves nothing behind. A sweep keeps every live actor of this
+core, one whose `onInit()` still runs included, and `subscriber_count()` counts it (since 3.4; 3.3 dropped it at
+the next subscribe). What is published to such a subscriber waits for it: the core holds up to
+`VirtualCore::kActivationStashCap` events for an Activating actor and delivers them in order once its `onInit()`
+completes; the next one fails the activation. Subscribe once `onInit()`'s awaits are done, unless what is
+published meanwhile is wanted on activation and fits that bound. The list holds at most twice what the last
+sweep kept, plus one. A publication walks the subscribers in the order they subscribed, whatever was removed
+(`pubsub.h:34-94`).
 
 ### Example
 
@@ -989,7 +996,7 @@ qb::io::async::task<bool> onInit() override {
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:316,352,368`) |
-| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:133`) |
+| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:141`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:197,65`) |

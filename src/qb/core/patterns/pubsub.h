@@ -107,22 +107,30 @@ public:
  * reaches subscribers on the bus's own core only; add a bus per core for cross-core topics.
  *
  * **A subscriber that dies without `unsubscribe()` stays in the list until the next prune.** Until
- * then every publication pushes a `Topic` to it that no actor receives, and the core reports one
- * `not_found` dead letter for each: its dead-letter hook, its counter, a WARN line in its log.
- * `subscriber_count()` does not count it. `unsubscribe()` before dying is what leaves nothing behind.
+ * then every publication pushes a `Topic` to it that no actor receives, and the core reports a
+ * `not_found` dead letter for each: to its dead-letter hook and its counter each time, in its log for
+ * the first `VirtualCore::kDeadLetterLogFirst` of them and then at each power of two. A publication
+ * that reaches a subscriber killed earlier in the same pass, before its removal, is reported by
+ * nothing (`DeadLetter.h`). `subscriber_count()` does not count a dead subscriber. `unsubscribe()`
+ * before dying is what leaves nothing behind.
  *
- * A prune keeps every id that names a live actor of this core, one whose `onInit()` still runs
- * included (`Service::is_actor_alive_or_activating`): an actor that subscribes in its `onInit()` and
- * then awaits is taken out by nothing but its own `unsubscribe()`. `subscribe()` prunes once the
- * list has doubled since the last prune, `publish()` once every `kPruneEveryPublishes` publishes;
- * neither prunes per call (a prune on every publish measured at 10-14% of dispatch throughput). The
- * list holds at most twice what the last prune kept, plus one (`detail::subscriber_list`; a subscribe
- * and an unsubscribe find the subscriber by its id, O(1) amortized, Huly QB-1284). An id of another
- * core is taken out by the first prune, alive or not: the bus is per core. A publication walks the
- * subscribers in the order they subscribed, whatever was removed; after an unsubscribe it tests each
- * slot until the next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
+ * **A subscriber whose `onInit()` still runs is kept, and what it is sent waits for it.** A prune
+ * keeps every id that names a live actor of this core, Activating included (`is_actor_alive_or_activating`),
+ * and `subscriber_count()` counts it. A publication to it is an event to an activating actor: the core
+ * holds it and delivers what it holds, in order, once the `onInit()` completes -- up to
+ * `VirtualCore::kActivationStashCap` events; the next one fails the activation, loudly (a CRIT line, a
+ * `stash_overflow` dead letter, an `init_failed` one for each event held). Subscribe once `onInit()`'s
+ * awaits are done, unless what is published meanwhile is wanted on activation and fits that bound.
+ *
+ * `subscribe()` prunes once the list has doubled since the last prune, `publish()` once every
+ * `kPruneEveryPublishes` publishes; neither prunes per call (a prune on every publish measured at
+ * 10-14% of dispatch throughput). The list holds at most twice what the last prune kept, plus one
+ * (`detail::subscriber_list`; a subscribe and an unsubscribe find the subscriber by its id, O(1)
+ * amortized, Huly QB-1284). A publication walks the subscribers in the order they subscribed, whatever
+ * was removed; after an unsubscribe it tests each slot until the next prune, at most
+ * `kPruneEveryPublishes` publications later, which packs the list.
  * @code
- * // subscriber onInit (same core as the bus):
+ * // subscriber onInit (same core as the bus), once its awaits are done:
  * registerEvent<PriceTick>(*this);
  * getService<qb::PubSub<PriceTick>>()->subscribe(id());
  * // publisher (same core):

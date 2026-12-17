@@ -898,3 +898,117 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
         EXPECT_TRUE(g_heard[B].empty());
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// What an Activating subscriber is sent waits for it, up to the core's bound (Huly QB-1284). E subscribes in its
+// onInit() and awaits; meanwhile the publisher makes N publications at once. With N = VirtualCore::kActivationStashCap
+// the core holds them all: E activates and hears 1..N in order, and no dead letter is reported. With one more, the
+// activation fails, loudly: E never activates nor hears a note, the publication past the bound is a `stash_overflow`
+// dead letter and each one held an `init_failed` one.
+// ---------------------------------------------------------------------------------------------
+namespace pubsub_bound_test {
+
+using namespace std::chrono_literals;
+
+struct Note : public qb::Event {
+    std::size_t n;
+    explicit Note(std::size_t const x)
+        : n(x) {}
+};
+
+struct Seen {
+    bool                     subscribed = false;
+    bool                     activated  = false;
+    std::vector<std::size_t> heard;
+    std::size_t              stash_overflow = 0;
+    std::size_t              init_failed    = 0;
+    std::size_t              other          = 0;
+};
+Seen        g_seen; // written by core 0 only
+qb::ActorId g_e;
+
+class Awaiting final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Note>(*this);
+        getService<qb::PubSub<Note>>()->subscribe(id());
+        g_seen.subscribed = true;
+        co_await context().sleep(150ms); // Activating meanwhile
+        g_seen.activated = true;
+        co_return true;
+    }
+    void
+    on(Note const &note) {
+        g_seen.heard.push_back(note.n);
+    }
+};
+
+class Burst final
+    : public qb::Actor
+    , public qb::ICallback {
+    const std::size_t                     _n;
+    bool                                  _published = false;
+    std::chrono::steady_clock::time_point _at;
+
+public:
+    explicit Burst(std::size_t const n)
+        : _n(n) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        if (!_published && g_seen.subscribed) {
+            auto *bus = getService<qb::PubSub<Note>>();
+            for (std::size_t k = 1; k <= _n; ++k)
+                bus->publish(k);
+            _published = true;
+            _at        = std::chrono::steady_clock::now();
+        } else if (_published && std::chrono::steady_clock::now() - _at > 600ms) {
+            push<qb::KillEvent>(qb::BroadcastId(getIndex()));
+        }
+    }
+};
+
+} // namespace pubsub_bound_test
+
+TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneMoreFailsItsActivation) {
+    using namespace pubsub_bound_test;
+    const std::size_t bound = qb::VirtualCore::kActivationStashCap;
+    for (const std::size_t n : {bound, bound + 1}) {
+        SCOPED_TRACE(n == bound ? "at the bound" : "one past the bound");
+        g_seen = {};
+        qb::Main main;
+        main.core(0).setDeadLetterHandler([](qb::DeadLetter const &d) {
+            if (d.destination != g_e)
+                ++g_seen.other;
+            else if (d.reason == qb::DeadLetterReason::stash_overflow)
+                ++g_seen.stash_overflow;
+            else if (d.reason == qb::DeadLetterReason::init_failed)
+                ++g_seen.init_failed;
+            else
+                ++g_seen.other;
+        });
+        main.addActor<qb::PubSub<Note>>(0);
+        g_e = main.addActor<Awaiting>(0);
+        main.addActor<Burst>(0, n);
+        main.start(false);
+        main.join();
+        if (n == bound) {
+            EXPECT_TRUE(g_seen.activated);
+            ASSERT_EQ(g_seen.heard.size(), bound) << "every publication held is heard once the onInit() completes";
+            for (std::size_t k = 0; k < bound; ++k)
+                ASSERT_EQ(g_seen.heard[k], k + 1) << "in order";
+            EXPECT_EQ(g_seen.stash_overflow + g_seen.init_failed, 0u);
+        } else {
+            EXPECT_FALSE(g_seen.activated) << "the publication past the bound fails the activation";
+            EXPECT_TRUE(g_seen.heard.empty());
+            EXPECT_EQ(g_seen.stash_overflow, 1u);
+            EXPECT_EQ(g_seen.init_failed, bound) << "each publication held is reported";
+        }
+        EXPECT_EQ(g_seen.other, 0u);
+    }
+}

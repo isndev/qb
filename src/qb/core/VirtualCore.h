@@ -510,12 +510,12 @@ private:
     qb::unordered_map<ActorId, Activation> _activating;
     DyingActorSet                          _dying_with_frame; ///< killed while their onInit frame was still suspended
 
-    /// Per-actor stash cap: a wedged-in-init actor must not OOM the core.
+public:
+    /// Per-actor stash cap: the events an Activating actor holds; the next one fails its activation.
     static constexpr std::size_t kActivationStashCap = 4096u;
     /// Dead letters logged one by one before the log thins out to one line per power of two.
     static constexpr std::uint64_t kDeadLetterLogFirst = 16u;
 
-public:
     /**
      * @brief Activation deadline in nanoseconds — bounds a suspended `onInit()`.
      * @details An actor whose async `onInit()` does not complete within this window is failed
