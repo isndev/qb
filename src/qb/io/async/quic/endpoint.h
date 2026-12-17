@@ -965,9 +965,6 @@ private:
             _drain_events_again = true;
             return;
         }
-        // A drain a derived class runs itself is a call too: what it holds goes on from its end, unless a call of the
-        // endpoint is open under it (Huly QB-1283).
-        own_call                call{*this};
         const event_drain_guard drain_guard{*this, frame};
         // What an event's handler throws -- the derived class's `on(...)`; a stream session's own handlers are
         // contained before (Huly QB-1283) -- is held (`hold()`), and the drain goes on: every event of the batch is
@@ -1065,14 +1062,17 @@ private:
             if (!closes_pending())
                 break;
         }
-        call.finish();
     }
 
 protected:
+    /// The event drain where no call hands it its frame -- one a derived class runs itself, a start's, a failed
+    /// transport's --: a call too. What it holds goes on from its end, unless a call of the endpoint is open under it
+    /// (Huly QB-1283). A public call drains under its own scope, and opens no other.
     void
     drain_backend_events() {
-        own_frame frame{*this}; // a class's own drain, a start's, a failed transport's: a frame of their own
-        drain_events_under(frame.frame);
+        own_call call{*this};
+        drain_events_under(call.frame());
+        call.finish();
     }
 
     /// The two drains a call ends with: the packets, then the events. What the packet drain throws -- an allocation
@@ -1081,12 +1081,19 @@ protected:
     /// good (Huly QB-1283). Returns whether the packet drain completed.
     bool
     drain_backend() {
-        own_frame frame{*this}; // a refused operation's drain, a class's own call: a frame of their own
-        return drain_under(frame.frame);
+        bool packets_drained = true;
+        try {
+            drain_backend_packets();
+        } catch (...) {
+            hold("a QUIC endpoint's packet drain");
+            packets_drained = false;
+        }
+        drain_backend_events(); // a call of its own, where none is open
+        return packets_drained;
     }
 
 private:
-    /// `drain_backend()`, under the frame of the call that makes it.
+    /// `drain_backend()` for a call of the endpoint, under that call's scope and frame: no scope of its own.
     bool
     drain_under(detail::endpoint_own_frame &frame) {
         bool packets_drained = true;
