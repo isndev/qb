@@ -252,7 +252,10 @@ across its live children and is not substituted for a missing peer estimate. A s
 same whatever its number of connections and of closes listed: the listener keeps the sums and the largest RTT as each
 connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4). Its
 `next_timeout()` costs the same too, and a timer pass serves the connections due at its time only: each connection's
-deadline is kept as ngtcp2 reads it after the connection's last call, in a heap (3.4).
+deadline is kept as ngtcp2 reads it after the connection's last call, in a heap (3.4). A drain of its packets or
+events visits the connections that have work -- a call made on them, a write due, packets or events they hold, data
+queued -- and gives a write attempt to those whose deadline is due at its time, never every connection; it takes them
+in the order they got their work, each connection's events in their order, the closes as before (3.4).
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1127-1131 (smoothed_rtt); qb/src/qb/io/quic.cpp:893-930 (aggregate and per-connection RTT) -->
 
 `endpoint::set_accepting_connections(false)` asks a live listener to refuse new handshakes without closing
