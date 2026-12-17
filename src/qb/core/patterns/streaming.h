@@ -163,7 +163,7 @@ struct stream_next_awaiter {
     qb::duration                                   timeout;
     qb::detail::request_deadline                   deadline{};
     bool                                           timed_out = false;
-    qb::io::async::cancellation_token::cancel_hook _hook{&on_token_cancelled, this};
+    qb::io::async::cancellation_token::cancel_hook _hook{&on_timeout, this};
     std::coroutine_handle<>                        parked{}; ///< handle we stored in st->waiter (cleared on teardown)
 
     stream_next_awaiter(std::shared_ptr<stream_state<E>> s, qb::duration t)
@@ -222,7 +222,7 @@ struct stream_next_awaiter {
             st->waiter = {};
     }
 
-    static void on_token_cancelled(void *self) noexcept; // the hook's: wake the parked next() (end of the file)
+    // The hook fires on_timeout(): await_resume() tests the token before `timed_out`, so a cancel is told as one.
 
 private:
     void
@@ -369,13 +369,6 @@ end_stream(qb::Actor &self, E const &request) {
     auto &ev          = self.template push<E>(request.getSource());
     ev.correlation_id = request.correlation_id;
     ev.stream_done    = true;
-}
-
-// `cancel()` fired the hook of a parked next(): wake it -- await_resume() sees the token cancelled and throws.
-template <class E>
-inline void
-detail::stream_next_awaiter<E>::on_token_cancelled(void *self) noexcept {
-    static_cast<stream_next_awaiter *>(self)->st->wake();
 }
 
 } // namespace qb

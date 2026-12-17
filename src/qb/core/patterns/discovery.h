@@ -142,9 +142,9 @@ private:
     }
     static void
     on_timeout(void *self) noexcept {
+        // `self` is never null: the deadline and the hook are both armed with `this`.
         auto *me = static_cast<discovery_awaiter *>(self);
-        if (me)
-            me->st->wake(); // window elapsed (require) / no reply (ping)
+        me->st->wake(); // window elapsed (require) / no reply (ping); a kill, through the token's hook
     }
 };
 

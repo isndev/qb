@@ -1547,7 +1547,7 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedLeavesANonOwnedFrameToItsTask
 
 /**
  * @test current_scheduler_ptr() mirrors CoroutineScheduler::current_ptr()
- * @brief The free helper used by awaiters to fetch the TLS scheduler (scheduler.h:1441-1444).
+ * @brief The free helper used by awaiters to fetch the TLS scheduler (scheduler.h:1443-1446).
  *        It must return the exact same pointer as the static accessor — non-null while a
  *        listener scheduler is installed, and null after a reset.
  */

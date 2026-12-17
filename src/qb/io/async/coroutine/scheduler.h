@@ -587,7 +587,7 @@ private:
         }
         // A frame still registered as suspended is not this scheduler's (destroy_all_suspended() ran first): it is
         // its task's, and its registration is dropped, unreported. The dedup set keeps what a destruction queued
-        // meanwhile: forget() scrubs the queue only for a frame it finds there.
+        // meanwhile: forget() counts a queued frame's entry, which stays and is skipped unread by the drain.
         suspended_coroutines_.clear();
         if (ready_queue_.empty())
             in_flight_.clear();
@@ -651,10 +651,10 @@ public:
      *    `spawn`/`spawn_tracked` and not yet reclaimed): a freed handle is not owned, so a
      *    stale handle is safe. A frame that completed is owned until the drain that frees it:
      *    it is freed here, once (callers gate on a shared "done" flag anyway).
-     *  - O(1): it touches the frame's own entries -- owned / suspended / in-flight; its
-     *    deferred-destroy entry, found by the index its promise kept, is nulled; a ready queue
-     *    entry is left in place and skipped by the drain -- BEFORE freeing the frame, so a
-     *    later `run_ready()` drain can never resume or re-destroy it.
+     *  - O(1) here: it touches the frame's own entries -- owned / suspended / in-flight; its deferred-destroy
+     *    entry, found by the index its promise kept, is nulled; a ready-queue entry stays, counted, and the drain
+     *    that reaches it makes one probe of that count a pop until the last such entry is popped (at most one probe
+     *    an entry of that drain) -- all BEFORE freeing the frame: no drain can resume or re-destroy it.
      *  - Destroying the frame runs the awaiter destructor it is parked on, which
      *    stops the libev watcher (timer/io) and unregisters it — no watcher leak.
      *  - Precondition: `h` must NOT be the coroutine currently executing. Call only
@@ -704,8 +704,8 @@ public:
      * fired in the *same* `run_ready()` drain that decided the winner, it is already sitting
      * in the ready queue / in-flight set; destroying it via the `task<T>` dtor would then
      * leave a dangling handle for a later drain to pop and resume — a use-after-free. Calling
-     * `forget()` first takes it out of the in-flight / suspended sets, O(1): its ready-queue
-     * entry stays in place, and the drain skips it without reading the soon-to-be-freed frame.
+     * `forget()` first takes it out of the in-flight / suspended sets, O(1): its ready-queue entry stays, counted, and
+     * the drain skips it unread -- one probe of the count a pop until the last forgotten entry is popped.
      *
      * Behaviour & safety:
      *  - **Same-thread only**, like every other entry point.
@@ -1148,8 +1148,8 @@ public:
             bool const deferred = handle && handle.done() && take_deferred(handle);
             if (handle && (deferred || !handle.done())) {
                 // A stale ready entry -- a root resumed by hand rather than by run_ready(), so never popped, or one a
-                // waker queued in another live scheduler, current when it fired (Huly QB-1245) -- must not outlive the
-                // frame it names: that run_ready() would call done() on freed memory.
+                // waker queued in another live scheduler, current when it fired (Huly QB-1245) -- is forgotten before
+                // its frame goes: counted, the drain skips it unread instead of calling done() on freed memory.
                 forget(handle);
                 scrub_elsewhere(this, handle, handle.done() && !deferred);
                 QB_SCHED_TRACE("destroy_all_suspended destroying owned root handle=%p", (void *) addr);
@@ -1401,7 +1401,8 @@ private:
     };
 
     ready_ring ready_queue_;
-    // The entries of `ready_queue_` forgotten while queued; none is left once the ring is empty.
+    // The entries of `ready_queue_` forgotten while queued: a drain that empties the ring takes every one (the
+    // destructor's refused path, abandon_everything(), drops the ring and leaves the table to die with it).
     forgotten_entries forgotten_;
 
     // Deduplication set: prevents double-scheduling of the same handle.
@@ -1756,8 +1757,8 @@ forget_frame_on_every_scheduler(std::coroutine_handle<> handle) noexcept {
 /**
  * @brief Scrub a coroutine handle from every scheduler of this thread before its frame is freed: the current one, every
  *        other live one, and the one destroying its frames (Huly QB-1220, QB-1245). Declared in task.h, called from
- *        task<T>::~task / move-assignment for a still-in-flight frame: `forget()` drops it from the ready queue,
- *        in-flight and suspended sets, so a waker that already queued it -- in whichever scheduler was current then --
+ *        task<T>::~task / move-assignment for a still-in-flight frame: `forget()` takes it out of the in-flight and
+ *        suspended sets and counts its ready-queue entry, so a waker that already queued it -- in whichever scheduler --
  *        cannot leave a handle for a later run_ready() or teardown drain (a use-after-free). A thread usually has one
  *        scheduler: one forget(), as before. A scheduler beyond the table's 16 is scrubbed only while it is current or
  *        destroying. The body runs out of line, in detail::forget_frame_on_every_scheduler().

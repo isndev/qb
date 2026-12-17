@@ -255,8 +255,8 @@ struct awaiter_base {
      * the ready queue + in-flight set — it is queued for resume. If the frame is then destroyed
      * before run_ready() pops it (e.g. a losing `when_any` branch reclaimed in the same drain,
      * or a cancelled `cancellable_operation`), `unregister_suspended()` alone leaves a DANGLING
-     * handle in those queues for the next drain to resume — a use-after-free. `forget()` scrubs
-     * all three sets (suspended + in-flight + ready queue), so destroying a frame is always safe
+     * handle in those queues for the next drain to resume — a use-after-free. `forget()` takes it out of
+     * the suspended and in-flight sets and counts its queued entry (skipped unread): destroying a frame is safe
      * regardless of whether its watcher had already fired this tick. Destructors must call this
      * (not just unregister_suspended) so the queued-leaf-then-destroyed window cannot UAF.
      */
