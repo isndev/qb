@@ -5680,11 +5680,13 @@ protected:
  *        -- a loss timer ngtcp2 clears in its expiry call alone -- is attempted again by every drain until the
  *        endpoint's timer serves it. The timer is armed at that deadline, and a loop pass runs its expired timers before
  *        its reads: the attempts it gets in between are those of the drains that follow the deadline in the pass it
- *        passed in. A peer whose loop stops once connected is sent 1 000 bytes it never acknowledges (its loss timer
- *        expires again and again), while a second peer sends 16 bytes before every pass of the server's loop for 1.5 s.
- *        Counted on the server's backend: the empty write attempts the silent connection got (the hooks' attempts, no
- *        packet to it) in drains other than the timer's, between two timer calls, and the drains of every pass: the
- *        first never above the second's largest.
+ *        passed in. A timer pass that fails in a row is the exception: the endpoint then arms its timer no sooner than
+ *        the streak's retry, and every drain until then attempts the due connection again. A peer whose loop stops once
+ *        connected is sent 1 000 bytes it never acknowledges (its loss timer expires again and again), while a second
+ *        peer sends 16 bytes before every pass of the server's loop until the silent connection's timer has served it
+ *        twice (not observed in 60 s: a failure of its own). Counted on the server's backend: the empty write attempts
+ *        the silent connection got (the hooks' attempts, no packet to it) in drains other than the timer's, between two
+ *        timer calls, and the drains of every pass: the first never above the second's largest.
  */
 TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneLoopPassAtMostBeforeItsTimer) {
     namespace t = quic_handshake_due_test;
@@ -5764,8 +5766,8 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
         }
     };
     std::uint64_t most_drains_in_a_pass = 0, passes = 0;
-    const auto    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-    while (std::chrono::steady_clock::now() < until) {
+    const auto    ceiling = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (served_by_timer < 2 && std::chrono::steady_clock::now() < ceiling) {
         busy.send_stream_data(busy_stream.id(), std::string_view{"sixteen bytes..."});
         const auto drains = s->writer_attempts;
         qb::io::async::run(EVRUN_ONCE);
@@ -5776,7 +5778,7 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     std::cout << "[  COUNT   ] " << passes << " passes, " << s->timer_calls << " timer calls, the silent connection served by "
               << served_by_timer << " of them; its empty attempts in other drains: " << empty_in_all << ", at most "
               << most_empty_between_timers << " between two timer calls; the drains of a pass: at most " << most_drains_in_a_pass << '\n';
-    EXPECT_GE(served_by_timer, 2u) << "the silent connection's loss timer was not served: the case proves nothing";
+    ASSERT_GE(served_by_timer, 2u) << "the silent connection's loss timer was not served twice by the timer: not observed in 60 s";
     EXPECT_LE(most_empty_between_timers, most_drains_in_a_pass);
     busy.close();
     server.close();
