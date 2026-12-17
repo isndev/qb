@@ -1104,3 +1104,84 @@ TEST(PubSubDeadSubscribers, AnIdThatNamesNoActorOfTheBussCoreIsRefusedAndHearsNo
     EXPECT_EQ(g_remote_heard.load(), 0) << "a refused id hears nothing";
     EXPECT_EQ(g_local_heard.load(), 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// A registry of bare ids kept by an ordinary actor -- not a service -- with the recipe of Actor's doc:
+// std::erase_if(registry, !is_actor_alive_or_activating(s)) (Huly QB-1284). E registers itself from its onInit() and
+// then awaits: every pass of the registry prunes while E is Activating, when is_actor_alive(E) is false, and E stays
+// registered until it activates. A prune by is_actor_alive() dropped it at the first pass.
+// ---------------------------------------------------------------------------------------------
+namespace registry_recipe_test {
+
+using namespace std::chrono_literals;
+
+struct Register : public qb::Event {};
+
+struct Seen {
+    int  prunes_while_activating  = 0; ///< prunes that ran while is_actor_alive(E) was false
+    bool registered_at_activation = false;
+    bool activated                = false;
+};
+Seen        g_seen; // written by core 0 only
+qb::ActorId g_registry;
+
+class Registrant final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        push<Register>(g_registry);
+        co_await context().sleep(100ms); // Activating meanwhile
+        g_seen.activated = true;
+        co_return true;
+    }
+};
+
+class Registry final
+    : public qb::Actor
+    , public qb::ICallback {
+    std::vector<qb::ActorId> _registry;
+    int                      _after = 0;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Register>(*this);
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(Register const &r) {
+        _registry.push_back(r.getSource());
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        if (g_seen.activated) {
+            if (_after++ == 0)
+                g_seen.registered_at_activation = !_registry.empty();
+            else if (_after == 10)
+                push<qb::KillEvent>(qb::BroadcastId(getIndex()));
+            return;
+        }
+        if (_registry.empty())
+            return;
+        if (!is_actor_alive(_registry.front()))
+            ++g_seen.prunes_while_activating;
+        std::erase_if(_registry, [this](qb::ActorId const s) { return !is_actor_alive_or_activating(s); }); // the recipe
+    }
+};
+
+} // namespace registry_recipe_test
+
+TEST(ActorRegistry, ARegistrantStillInItsOnInitIsKeptByTheRecipeOfIsActorAliveOrActivating) {
+    using namespace registry_recipe_test;
+    g_seen = {};
+    qb::Main main;
+    g_registry = main.addActor<Registry>(0);
+    main.addActor<Registrant>(0);
+    main.start(false);
+    main.join();
+    ASSERT_FALSE(main.hasError());
+    EXPECT_TRUE(g_seen.activated);
+    EXPECT_GT(g_seen.prunes_while_activating, 0) << "the registry pruned while the registrant was Activating";
+    EXPECT_TRUE(g_seen.registered_at_activation) << "the registrant was kept until it activated";
+}

@@ -889,6 +889,7 @@ public:
      * | `VirtualCore::findActor<T>(id)` | `is_active()` | **withheld** — `nullptr` |
      * | `ActorHandle<T>::get()` / `operator->` / `operator*` / `ready()` / `operator bool` | `findActor` | **withheld** — `nullptr` / `false` |
      * | `is_actor_alive(id)` (→ `VirtualCore::isActorAlive`) | `is_active()` | **withheld** — `false` |
+     * | `is_actor_alive_or_activating(id)` | `is_alive()` | **kept** — `true`: what a registry of ids prunes by |
      * | `is_active()` | `_alive && _activated` | `false` |
      * | `is_alive()` | `_alive` only | `true` — it is not a phase check |
      * | `getService<T>()` (→ `VirtualCore::getService`) | *nothing* | **handed out**, by design |
@@ -904,8 +905,7 @@ public:
      *   the dispatch gate hold the event for you.
      * - **`getService<T>()` is not gated on `is_alive()` either**, so it can hand back a
      *   service that has been `kill()`ed but not yet reaped. `findActor` / `isActorAlive`
-     *   are the only lookups that filter either condition, and they filter on `is_active()`
-     *   — never on `is_alive()` alone.
+     *   filter on `is_active()`, `is_actor_alive_or_activating` on `is_alive()` alone.
      * - **The dispatch gate defers; it does not drop.** A unicast business event addressed
      *   to an Activating actor is byte-copied into that actor's FIFO stash and replayed in
      *   order once it activates. Three things bypass the gate: broadcasts, any `KillEvent`
@@ -1176,29 +1176,29 @@ public:
     [[nodiscard]] _Event build_event(qb::ActorId const source, _Args &&...args) const noexcept;
 
     /**
-     * @brief Is `id` an actor that is still alive and active on **this** VirtualCore?
+     * @brief Is `id` an actor that is alive and active on **this** VirtualCore? `false` for an invalid id, an actor of
+     *        another core, one whose async `onInit()` is still in flight, and one that has been killed.
      * @param id The actor identifier to test.
-     * @return `true` iff an actor with that id exists on this core and its `onInit()` has
-     *         completed; `false` for an invalid id, an actor on another core, one whose async
-     *         `onInit()` is still in flight, and one that has been killed.
-     * @details
-     * Exact instance IDs never follow a reused slot; a logical service address checks the
-     * current incarnation. Both use the same active/alive gate. Handles stay tied to exact
-     * instances. No `dynamic_cast` or knowledge of the concrete type is needed.
-     * It exists for bookkeeping that stores
-     * bare `ActorId`s — a subscriber list, a routing table, a worker registry — and must drop
-     * entries whose actor has gone. The framework prunes its **own** such map when an actor dies
-     * (`VirtualCore::removeActor` → `unregisterEvents`), so any user-space mirror of it needs
-     * this to stay bounded (`qb::PubSub<Topic>` keeps one, with a test that keeps an Activating actor too).
-     * @attention Same-core only, by construction: an actor map belongs to its own VirtualCore and
-     *            is not synchronized. A `false` for a *remote* id is therefore not evidence that
-     *            the actor is gone — for cross-core liveness, ask the remote actor
-     *            (`co_await qb::ping(...)`).
-     * @code
-     * // std::erase_if(_subscribers, [this](qb::ActorId s) { return !is_actor_alive(s); });
-     * @endcode
+     * @details Exact instance IDs never follow a reused slot; a logical service address checks the current
+     *          incarnation. A phase question: a registry of bare ids that must keep its registrants prunes with
+     *          `is_actor_alive_or_activating()`, which keeps one still in its `onInit()`.
+     * @attention Same-core only: a `false` for a *remote* id is not evidence that the actor is gone -- ask the remote
+     *            actor (`co_await qb::ping(...)`).
      */
     [[nodiscard]] bool is_actor_alive(ActorId id) const noexcept;
+    /**
+     * @brief Is `id` an actor that is alive on **this** VirtualCore, its `onInit()` completed or not (Huly QB-1284)?
+     * @param id The actor identifier to test.
+     * @details What a registry of bare `ActorId`s -- a subscriber list, a routing table, a worker registry -- keeps its
+     *          entries by: an actor that registers itself in its `onInit()` and then awaits is Activating, and
+     *          `is_actor_alive()` withholds it. The framework prunes its **own** map when an actor dies
+     *          (`VirtualCore::removeActor` -> `unregisterEvents`); a user-space mirror prunes with this, as
+     *          `qb::PubSub<Topic>` does. Same-core only, as `is_actor_alive()`.
+     * @code
+     * // std::erase_if(_registry, [this](qb::ActorId s) { return !is_actor_alive_or_activating(s); });
+     * @endcode
+     */
+    [[nodiscard]] bool is_actor_alive_or_activating(ActorId id) const noexcept;
 
     /**
      * @brief Check if a given ID matches the type ID of `_Type`.
@@ -2426,16 +2426,16 @@ Actor::context() const {
 }
 
 /**
- * @brief Internal base class for services: special actors, often singletons within a core.
+ * @class Service
+ * @brief Internal base class for services.
  * @ingroup Actor
+ * @details Services are special actors, often used as singletons within a core.
  */
 class Service : public Actor {
 public:
     explicit Service(ServiceId const sid) noexcept;
-
-protected:
-    [[nodiscard]] bool is_actor_alive_or_activating(ActorId id) const noexcept; ///< `is_actor_alive()`, an Activating actor kept
 };
+
 /**
  * @class ServiceActor
  * @ingroup Actor
