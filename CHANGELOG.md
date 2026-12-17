@@ -2928,10 +2928,9 @@ policy.
   `onInit()` that returned `true` in between -- its await done in the pass that followed the overflow -- activated the
   actor: what its stash held was delivered and the event past the bound lost, reported by that dead letter alone. The
   activation now fails however the `onInit()` ends: each event held is an `init_failed` dead letter, its watchers are
-  told `init_failed`, a `ready_async()` on it answers false. A pass slow enough to put an await's end there (MSVC Debug
-  on a loaded host) turned
-  `PubSubDeadSubscribers.AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneMoreFailsItsActivation` red; the case now
-  releases its subscriber right after the overflow, and no longer waits on a clock.
+  told `init_failed`, a `ready_async()` on it answers false, and the CRIT line `async onInit failed — removing` is
+  logged. The WARN line of the cancellation that follows an overflow names its cause,
+  `activation stash overflowed — cancelling onInit`; in 3.3.0 it said `activation deadline expired`.
 
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0 a

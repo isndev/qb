@@ -437,35 +437,35 @@ private:
 
     // --- Asynchronous actor initialization (the *Activating* phase) ----------
     //
-    // An `onInit()` that performs a `co_await` suspends; the actor is then
-    // *Activating* until its coroutine resumes to completion. While Activating:
-    //   - its suspended `onInit()` frame is owned here (kept alive across the await,
-    //     so the actor object safely outlives a `co_await` — deferred destroy),
-    //   - inbound unicast *business* events are byte-copied into `stash` and replayed
-    //     FIFO once it becomes active (the dispatch gate in `__receive_events__`),
-    //   - an activation deadline bounds the window (mutual-init deadlock-proof).
+    // An `onInit()` that performs a `co_await` suspends; the actor is then *Activating* until its coroutine resumes to
+    // completion. While Activating: its suspended `onInit()` frame is owned here (kept alive across the await, so the
+    // actor object safely outlives a `co_await` — deferred destroy); inbound unicast *business* events are byte-copied
+    // into `stash` and replayed FIFO once it becomes active (the dispatch gate in `__receive_events__`); an activation
+    // deadline bounds the window (mutual-init deadlock-proof).
     //
-    // The dispatch gate's oracle is membership in THIS table (`__is_activating__`), NOT
-    // `Actor::is_active()` — the two agree on `_activated` but the gate never reads
-    // `_alive`, and it DEFERS rather than withholds. `is_active()` gates the two lookups
-    // (`findActor`, `isActorAlive`); `getService` gates on nothing at all. Three things
-    // bypass the gate: broadcasts, any `KillEvent` (an Activating actor stays killable),
-    // and the reply to a `qb::ask` this actor issued from its own `onInit()` (stashing it
-    // would deadlock the init on its own reply). Full inventory: `qb::Actor::is_active()`.
-    // The common case — `onInit()` completes synchronously (no `co_await`) — never
-    // enters this map: it is the `empty()`-guarded slow path, mirroring the
-    // `_actor_to_remove` fast-path discipline so non-async actors pay nothing.
+    // The dispatch gate's oracle is membership in THIS table (`__is_activating__`), NOT `Actor::is_active()` — the two
+    // agree on `_activated` but the gate never reads `_alive`, and it DEFERS rather than withholds. `is_active()` gates
+    // the two lookups (`findActor`, `isActorAlive`); `getService` gates on nothing at all. Three things bypass the
+    // gate: broadcasts, any `KillEvent` (an Activating actor stays killable), and the reply to a `qb::ask` this actor
+    // issued from its own `onInit()` (stashing it would deadlock the init on its own reply). Full inventory:
+    // `qb::Actor::is_active()`. The common case — `onInit()` completes synchronously (no `co_await`) — never enters
+    // this map: it is the `empty()`-guarded slow path, mirroring the `_actor_to_remove` fast-path discipline so
+    // non-async actors pay nothing.
+    static constexpr std::uint64_t kStashOverflowed = 1; ///< the deadline a stash overflow writes: no clock gives it
     struct Activation {
         qb::io::async::task<bool>             init;                ///< owns the suspended onInit frame
         std::uint64_t                         deadline_ns = 0;     ///< monotonic deadline, `qb::detail::mono_nanos()` (0 = none)
         bool                                  cancelling  = false; ///< deadline fired → scope cancelled, awaiting unwind
         std::vector<std::vector<EventBucket>> stash;               ///< FIFO of byte-copied inbound unicast events
-        /// The `ready_async` waiters on this activation (Huly QB-62): intrusive nodes living in
-        /// the waiting coroutines' frames, fired -- unlinked first -- by whichever path ends
-        /// the activation (`__fire_activation_waiters__`). An activation never dies with a waiter
-        /// still linked: the destructor detaches what a fire did not reach, and the pump and the
-        /// teardown take each one out of `_activating` alone, just before it dies (Huly QB-1284).
+        /// The `ready_async` waiters on this activation (Huly QB-62): intrusive nodes living in the waiting coroutines'
+        /// frames, fired -- unlinked first -- by whichever path ends the activation (`__fire_activation_waiters__`). An
+        /// activation never dies with a waiter still linked: the destructor detaches what a fire did not reach, and the
+        /// pump and the teardown take each one out of `_activating` alone, just before it dies (Huly QB-1284).
         detail::activation_waiter *waiters = nullptr;
+        [[nodiscard]] bool
+        overflowed() const noexcept {
+            return deadline_ns == kStashOverflowed; // its stash overflowed: it fails, whatever its onInit() returns
+        }
 
         Activation() = default;
         Activation(Activation &&rhs) noexcept

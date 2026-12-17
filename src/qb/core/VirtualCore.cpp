@@ -808,9 +808,9 @@ VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
     auto &stash = act->stash;
     if (unlikely(stash.size() >= kActivationStashCap)) {
         // A wedged-in-init actor must not OOM the core: drop the overflow and fail the activation on the next pump,
-        // whatever its onInit() does meanwhile, by forcing its deadline to 1 -- in the past, and a value no clock gives
-        // -- before the hook runs, which holds no pointer into the table. Report `false`: the caller disposes the event.
-        act->deadline_ns = 1; // the pump cancels it, or fails it done: a `co_return true` meanwhile activates nothing
+        // whatever its onInit() does meanwhile, by forcing its deadline to kStashOverflowed -- in the past, and a value
+        // no clock gives -- before the hook runs, which holds no pointer into the table. The caller disposes the event.
+        act->deadline_ns = kStashOverflowed; // the pump cancels it, or fails it done (Activation::overflowed())
         __dead_letter__(*event, DeadLetterReason::stash_overflow);
         return false;
     }
@@ -848,12 +848,12 @@ VirtualCore::__pump_activations__() {
         if (act.init.done()) {
             done_ids.push_back(id);
         } else if (!act.cancelling && act.deadline_ns && now >= act.deadline_ns) {
-            // Deadline reached: cancel the actor's coro scope so its `onInit()` unwinds
+            // Deadline reached, or the stash overflowed: cancel the actor's coro scope so its `onInit()` unwinds
             // (its cancellation-aware awaiters throw `cancelled_error`); it then reports
             // `done()` on a later pump and is finalized as a failure below.
             act.cancelling = true;
             if (Actor *const actor = __actor_slot__(id)) {
-                QB_LOG_WARN(*actor << " activation deadline expired — cancelling onInit");
+                QB_LOG_WARN(*actor << " activation " << (act.overflowed() ? "stash overflowed" : "deadline expired") << " — cancelling onInit");
                 actor->__cancel_coro_scope__();
             }
         }
@@ -867,7 +867,7 @@ VirtualCore::__pump_activations__() {
         _activating.erase(id);
 
         const bool dying      = _dying_with_frame.erase(id) != 0;
-        const bool overflowed = act.deadline_ns == 1; // the stash overflowed: failed, whatever it returned
+        const bool overflowed = act.overflowed(); // the stash overflowed: failed, whatever it returned
         // Read the init verdict (frame is done): a `co_return false`, a throw or a cancellation is "not successful".
         bool ok    = false;
         bool threw = false;
