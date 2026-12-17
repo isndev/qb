@@ -5120,7 +5120,8 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
         for (auto const &event : p.server->drain_events()) {
             if (event.type == qb::io::quic::backend_event::kind::connection_closed && event.connection_id != 0) {
                 ++told;
-                static_cast<void>(p.server->current_stats()); // the endpoint's read at each close it dispatches
+                // the endpoint's read at each close it dispatches
+                active = std::max(active, p.server->current_stats().active_connections);
             }
         }
     }
