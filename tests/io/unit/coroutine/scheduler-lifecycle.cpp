@@ -1544,7 +1544,7 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedLeavesANonOwnedFrameToItsTask
 
 /**
  * @test current_scheduler_ptr() mirrors CoroutineScheduler::current_ptr()
- * @brief The free helper used by awaiters to fetch the TLS scheduler (scheduler.h:1331-1334).
+ * @brief The free helper used by awaiters to fetch the TLS scheduler (scheduler.h:1441-1444).
  *        It must return the exact same pointer as the static accessor — non-null while a
  *        listener scheduler is installed, and null after a reset.
  */
@@ -3180,4 +3180,115 @@ TEST_F(CoroutineSchedulerTests, AWhenAnyWhoseBranchesAreWokenTogetherNeverResume
     EXPECT_EQ(b_resumed, 0) << "the reclaimed branch was resumed";
     EXPECT_FALSE(sched.has_ready());
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}
+
+namespace scheduler_lifecycle_test {
+/// A coroutine whose frame is built in the buffer it is handed (`where`, through the promise's `operator new`): the
+/// case decides which address each frame takes, in every build, sanitizers included -- which a pool cannot promise.
+struct framed_in_place {
+    struct promise_type {
+        static void *
+        operator new(std::size_t size, std::vector<char> *, char, unsigned char *where) {
+            if (size > frame_room)
+                throw std::bad_alloc{};
+            return where;
+        }
+        static void
+        operator delete(void *) noexcept {}
+        framed_in_place
+        get_return_object() noexcept {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always
+        initial_suspend() const noexcept {
+            return {};
+        }
+        std::suspend_always
+        final_suspend() const noexcept {
+            return {};
+        }
+        void
+        return_void() const noexcept {}
+        void
+        unhandled_exception() const noexcept {
+            std::terminate();
+        }
+    };
+    static constexpr std::size_t        frame_room = 1024;
+    std::coroutine_handle<promise_type> handle;
+};
+
+/// Records its name when it runs, then ends (at its final suspension: the case destroys it).
+inline framed_in_place
+records_in_place(std::vector<char> *order, char name, unsigned char *) {
+    order->push_back(name);
+    co_return;
+}
+
+/// A spawned coroutine that records its name when it starts, parks, and records it again when woken.
+inline task<void>
+records_around_a_park(std::vector<char> *order, char name) {
+    order->push_back(name);
+    co_await std::suspend_always{};
+    order->push_back(name);
+}
+} // namespace scheduler_lifecycle_test
+
+/**
+ * @test The ready queue resumes coroutines in the order they were woken, even when a frame forgotten while queued has
+ *       its address taken by a later one: the later frame resumes at the place of ITS entry, the forgotten entry
+ *       resumes nothing.
+ * @brief A and C are queued, A is forgotten and destroyed, B is built at A's address (the case owns the storage, so the
+ *        precondition holds in every build) and queued. The drain must resume C, then B.
+ */
+TEST_F(CoroutineSchedulerTests, AFrameBuiltAtTheAddressOfOneForgottenWhileQueuedResumesAtItsOwnPlace) {
+    namespace t = scheduler_lifecycle_test;
+    alignas(std::max_align_t) unsigned char first[t::framed_in_place::frame_room];
+    alignas(std::max_align_t) unsigned char second[t::framed_in_place::frame_room];
+    std::vector<char>                       order;
+    auto                                   &sched = coro_scheduler();
+    auto const                              a     = t::records_in_place(&order, 'A', first).handle;
+    auto const                              c     = t::records_in_place(&order, 'C', second).handle;
+    sched.schedule_resume(a);
+    sched.schedule_resume(c);
+    void *const a_address = a.address();
+    sched.forget(a); // reclaimed while queued: its entry stays in the ring
+    a.destroy();
+    auto const b = t::records_in_place(&order, 'B', first).handle;
+    ASSERT_EQ(b.address(), a_address) << "precondition: B must be built at A's address";
+    sched.schedule_resume(b);
+    EXPECT_EQ(sched.pending_count(), 2u);
+    sched.run_ready();
+    EXPECT_EQ(order, (std::vector<char>{'C', 'B'})) << "the drain resumed B at the place of A's forgotten entry";
+    EXPECT_EQ(sched.pending_count(), 0u);
+    EXPECT_FALSE(sched.has_ready());
+    b.destroy();
+    c.destroy();
+}
+
+/**
+ * @test The same with spawned coroutines and the frame pool: a woken frame reclaimed while queued returns its block,
+ *       the next spawn of the same size takes it, and that coroutine still starts after the one woken before it.
+ * @brief The precondition -- the pool handed B the block A had -- is asserted, not assumed.
+ */
+TEST_F(CoroutineSchedulerTests, ASpawnTakingTheBlockOfAFrameReclaimedWhileQueuedStartsAtItsOwnPlace) {
+    namespace t = scheduler_lifecycle_test;
+    std::vector<char> order;
+    auto             &sched = coro_scheduler();
+    auto const        a     = sched.spawn_tracked(t::records_around_a_park(&order, 'A'));
+    auto const        c     = sched.spawn_tracked(t::records_around_a_park(&order, 'C'));
+    sched.run_ready(); // both start and park
+    ASSERT_EQ(order, (std::vector<char>{'A', 'C'}));
+    order.clear();
+    sched.schedule_resume(a);
+    sched.schedule_resume(c);
+    void *const a_address = a.address();
+    sched.cancel_spawned(a); // reclaimed while queued: its block goes back to the pool
+    auto const b = sched.spawn_tracked(t::records_around_a_park(&order, 'B'));
+    ASSERT_EQ(b.address(), a_address) << "precondition: the pool must hand B the block A had";
+    sched.run_ready();
+    EXPECT_EQ(order, (std::vector<char>{'C', 'B'})) << "B started at the place of A's reclaimed entry";
+    sched.cancel_spawned(b);
+    sched.cancel_spawned(c);
+    EXPECT_FALSE(sched.has_work());
 }

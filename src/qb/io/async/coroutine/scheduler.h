@@ -562,7 +562,7 @@ private:
             ready_item item = ready_queue_.front();
             ready_queue_.pop_front();
             // Out of the queue, out of its dedup set, as in run_ready(); one forgotten while queued is skipped, unread.
-            const bool live = in_flight_.erase(item.handle.address()) != 0;
+            const bool live = !forgotten_.take(item.handle.address()) && in_flight_.erase(item.handle.address()) != 0;
             // Only destroy frames the scheduler owns (spawned). Non-owned entries are continuations
             // whose frame is owned by a task<T> object elsewhere — destroying them here would
             // double-free when that task's destructor runs later. Leaking a queued continuation at
@@ -726,10 +726,10 @@ public:
         void *addr = h.address();
         // A merely-parked frame is in `suspended_coroutines_` only: this erase is enough for it.
         suspended_coroutines_.erase(addr);
-        // Woken this tick, it has an entry in the ready queue too. That entry is not searched for: out of the
-        // in-flight set, it is skipped by the drain that reaches it (run_ready(), the teardown's), its frame never
-        // read. Its count leaves pending_count() at once. O(1) whatever the length of the ready queue.
-        (void) in_flight_.erase(addr);
+        // Woken this tick, its ready-queue entry is not searched for: counted in `forgotten_`, it is skipped unread by
+        // the drain that reaches it, ahead of any later entry at this address -- a later frame here keeps its own place.
+        if (in_flight_.erase(addr) != 0) // O(1) whatever the length of the queue; pending_count() drops it at once
+            forgotten_.add(addr);
     }
 
     /**
@@ -917,8 +917,8 @@ public:
             ready_item item = ready_queue_.front();
             ready_queue_.pop_front();
 
-            // Out of the in-flight set already: forgotten while queued (its frame may be gone) -- skipped, unread.
-            if (in_flight_.erase(item.handle.address()) == 0) [[unlikely]]
+            // Forgotten while queued (counted in `forgotten_`; its frame may be gone, or be another): skipped, unread.
+            if (forgotten_.take(item.handle.address()) || in_flight_.erase(item.handle.address()) == 0) [[unlikely]]
                 continue;
             std::coroutine_handle<> handle = item.handle;
 
@@ -1291,7 +1291,117 @@ private:
         std::size_t size_ = 0;
     };
 
+    /**
+     * @brief The ready-queue entries forgotten while queued, counted by the address they name: `forget()` adds one, a
+     *        drain that pops one at a counted address takes it and skips the entry. Such an entry precedes every later
+     *        entry at its address -- its frame was forgotten before another could be built there, the pool's next
+     *        frame of that size above all -- so the first entries a drain pops at a counted address are the dead ones,
+     *        and every coroutine resumes at the place of its own entry: the order of the wakes. Empty but after the
+     *        reclaim of a woken frame, when a drain reads only its total. Open addressing, linear probing,
+     *        backward-shift deletion; allocated at the first entry, doubled at half load, never shrunk. Mono-thread.
+     */
+    class forgotten_entries {
+    public:
+        forgotten_entries()                                     = default;
+        forgotten_entries(const forgotten_entries &)            = delete;
+        forgotten_entries &operator=(const forgotten_entries &) = delete;
+        ~forgotten_entries() {
+            std::free(_tab);
+        }
+
+        /// One more entry naming `p` was forgotten while queued. May allocate (abort on exhaustion, as the sets do).
+        void
+        add(void *p) noexcept {
+            if ((_used + 1) * 2 > _cap)
+                grow();
+            std::size_t i = home(p);
+            for (; _tab[i].key != nullptr; i = (i + 1) & (_cap - 1)) {
+                if (_tab[i].key == p) {
+                    ++_tab[i].count;
+                    ++_total;
+                    return;
+                }
+            }
+            _tab[i] = {p, 1};
+            ++_used;
+            ++_total;
+        }
+
+        /// True, and one fewer counted, when an entry at `p` was forgotten: the entry a drain just popped is that one.
+        QB_GNU_ALWAYS_INLINE bool
+        take(void *p) noexcept {
+            return _total != 0 && take_counted(p);
+        }
+
+    private:
+        struct slot {
+            void       *key;
+            std::size_t count;
+        };
+
+        bool
+        take_counted(void *p) noexcept {
+            const std::size_t mask = _cap - 1;
+            std::size_t       i    = home(p);
+            for (; _tab[i].key != p; i = (i + 1) & mask)
+                if (_tab[i].key == nullptr)
+                    return false;
+            --_total;
+            if (--_tab[i].count != 0)
+                return true;
+            for (std::size_t j = i;;) { // backward shift, as in detail::flat_ptr_set::erase()
+                j = (j + 1) & mask;
+                if (_tab[j].key == nullptr)
+                    break;
+                const std::size_t k = home(_tab[j].key);
+                if (((i - k) & mask) < ((j - k) & mask)) {
+                    _tab[i] = _tab[j];
+                    i       = j;
+                }
+            }
+            _tab[i] = {};
+            --_used;
+            return true;
+        }
+
+        [[nodiscard]] std::size_t
+        home(void *p) const noexcept {
+            const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 4;
+            return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> _shift);
+        }
+
+        void
+        grow() noexcept {
+            slot *const       old     = _tab;
+            const std::size_t old_cap = _cap;
+            _cap                      = _cap ? _cap * 2 : 16;
+            _shift                    = 64;
+            for (std::size_t c = _cap; c > 1; c >>= 1)
+                --_shift;
+            _tab = static_cast<slot *>(std::calloc(_cap, sizeof(slot)));
+            if (!_tab)
+                std::abort(); // bookkeeping that cannot degrade: a lost entry is a resume out of order or of a freed frame
+            for (std::size_t n = 0; n < old_cap; ++n) {
+                if (old[n].key == nullptr)
+                    continue;
+                std::size_t i = home(old[n].key);
+                while (_tab[i].key != nullptr)
+                    i = (i + 1) & (_cap - 1);
+                _tab[i] = old[n];
+            }
+            std::free(old);
+        }
+
+        slot       *_tab   = nullptr;
+        std::size_t _cap   = 0;
+        std::size_t _used  = 0; ///< addresses counted
+        std::size_t _total = 0; ///< entries counted, every address together
+        unsigned    _shift = 64;
+    };
+
     ready_ring ready_queue_;
+    // The entries of `ready_queue_` forgotten while queued; none is left once the ring is empty.
+    forgotten_entries forgotten_;
 
     // Deduplication set: prevents double-scheduling of the same handle.
     // Accessed only from the VirtualCore thread — no mutex needed.
