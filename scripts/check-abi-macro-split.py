@@ -440,8 +440,8 @@ NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCI
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
 ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs in Debug alone
-WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>|[-+*/%&|^])=")  # in an argument: an increment, a decrement,
-# an assignment that is no comparison's, a compound assignment
+WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>)=")  # in an argument: an increment, a decrement, an `=` that
+# is no comparison's (a compound assignment's `+=` ... `^=` among them), `<<=`, `>>=`
 LINE_MARKER = re.compile(r"[ \t\f\v]*#[ \t\f\v]*[0-9]")  # GNU's `# 100 "file"`: a `#line` by another spelling
 LINE_ENDS = re.compile("\r(?!\n)|[\x85\u2028\u2029]")  # a line end that is neither LF nor CR LF (NUL: refused apart)
 NOT_ASCII = re.compile(r"[^\x00-\x7f]")
@@ -1063,7 +1063,7 @@ def assert_writes(h: Header, k: int) -> int:
     last = -1
     for m in ASSERT.finditer(h.lines[k].text):
         argument, depth, j, at = [], 0, k, m.end() - 1
-        while j < len(h.lines) and (j == k or h.lines[j].kind in ("code", "empty")):
+        while j < len(h.lines) and h.lines[j].kind in ("code", "empty"):
             text = h.lines[j].text
             for c in text[at:]:
                 depth += (c == "(") - (c == ")")
@@ -1131,11 +1131,11 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
         outer = lg.branch.outer if lg.branch is not None else None
         if outer is not None:
             outer.lines.append(lg)
-        elif (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text)
-                                     or assert_writes(h, index[id(lg)]) >= 0)) or (
+            continue
+        k = index[id(lg)]
+        end = assert_writes(h, k) if lg.kind == "code" else -1
+        if (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text) or end >= 0)) or (
                 lg.kind == "directive" and names(lg.text) & macros):
-            k = index[id(lg)]
-            end = assert_writes(h, k) if lg.kind == "code" else -1
             span = h.lines[k:max(k, end) + 1]  # an `assert` that writes: the unit is its lines, to its parenthesis
             named = set().union(*[names(x.text) for x in span])
             read, cmake = uses(named)
