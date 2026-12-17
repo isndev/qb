@@ -550,6 +550,12 @@ policy.
   unregistration that finds the table sparse walks it once, and the entries of sessions that left are dropped, a lookup
   each, once they outnumber the sessions. `broadcast_reads()` tells how many entries the last broadcast read: the
   table's slots, or the entries kept beside it. `io_handler` is 40 bytes larger (112 bytes on macOS arm64 with libc++).
+- **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
+  and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
+  low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the
+  slots of `qb::unordered_map` and `qb::unordered_flat_map` as random ids do. A lookup, an insertion and an erasure in
+  `io_handler`'s session table hash that way. A value is the process's, as any `std::hash`: nothing in qb stores or
+  sends one.
 
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection: the

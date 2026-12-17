@@ -560,8 +560,7 @@ operator<<(std::basic_ostream<Elem, Traits> &s, uuid const &id) {
     return s << std::basic_string_view<Elem, Traits>(text, 36);
 }
 
-// qb local modification: built from the canonical text directly, no stream -- a std::hash<uuid> (below) is a to_string, and a
-// session table keyed by uuid hashes one per lookup.
+// qb local modification: built from the canonical text directly, no stream.
 template <class CharT = char, class Traits = std::char_traits<CharT>, class Allocator = std::allocator<CharT>>
 inline std::basic_string<CharT, Traits, Allocator>
 to_string(uuid const &id) {
@@ -844,10 +843,24 @@ struct hash<uuids::uuid> {
     using argument_type = uuids::uuid;
     using result_type   = std::size_t;
 
+    // qb local modification: the 16 bytes are read -- no text built, nothing allocated --, each half through MurmurHash3's
+    // 64-bit finalizer (the high one before it meets the low one, the two after): ids that differ in one byte, in one
+    // half, in both alike, or that count upwards spread over a table's slots.
     result_type
-    operator()(argument_type const &uuid) const {
-        std::hash<std::string> hasher;
-        return static_cast<result_type>(hasher(uuids::to_string(uuid)));
+    operator()(argument_type const &uuid) const noexcept {
+        const auto finalize = [](std::uint64_t bits) noexcept {
+            bits ^= bits >> 33;
+            bits *= 0xff51afd7ed558ccdull;
+            bits ^= bits >> 33;
+            bits *= 0xc4ceb9fe1a85ec53ull;
+            bits ^= bits >> 33;
+            return bits;
+        };
+        std::uint64_t low  = 0;
+        std::uint64_t high = 0;
+        std::memcpy(&low, uuid.as_bytes().data(), sizeof low);
+        std::memcpy(&high, uuid.as_bytes().data() + sizeof low, sizeof high);
+        return static_cast<result_type>(finalize(low ^ finalize(high)));
     }
 };
 } // namespace std

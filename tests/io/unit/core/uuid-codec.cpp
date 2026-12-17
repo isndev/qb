@@ -23,18 +23,67 @@
  *    64-bit message bit length and four zero bytes for the high ones (Huly QB-383): from 2^29 bytes hashed (512 MiB,
  *    namespace included) the digest was not SHA-1's. Known answers come from FIPS 180 and RFC 9562 / Python's
  *    hashlib and uuid modules, an implementation independent of this one.
+ *  - The HASH. `std::hash<uuid>` reads the 16 bytes: noexcept, no allocation (counted by this binary's own
+ *    `operator new`), equal ids equal, and ids that count upwards or differ in one half only spread over both table
+ *    families' slots (Huly QB-1284).
  */
 
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <ios>
+#include <iostream>
 #include <sstream>
+#include <new>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <qb/system/container/unordered_map.h>
 #include <qb/uuid.h>
+
+// This binary's allocations, counted: what a hash of a uuid allocates is read as the count's difference.
+namespace uuid_codec_alloc {
+std::atomic<std::size_t> made{0};
+void *
+take(std::size_t n) {
+    made.fetch_add(1, std::memory_order_relaxed);
+    if (void *p = std::malloc(n == 0 ? 1 : n))
+        return p;
+    throw std::bad_alloc{};
+}
+} // namespace uuid_codec_alloc
+
+void *
+operator new(std::size_t n) {
+    return uuid_codec_alloc::take(n);
+}
+void *
+operator new[](std::size_t n) {
+    return uuid_codec_alloc::take(n);
+}
+void
+operator delete(void *p) noexcept {
+    std::free(p);
+}
+void
+operator delete[](void *p) noexcept {
+    std::free(p);
+}
+void
+operator delete(void *p, std::size_t) noexcept {
+    std::free(p);
+}
+void
+operator delete[](void *p, std::size_t) noexcept {
+    std::free(p);
+}
 
 namespace uuid_codec_test {
 
@@ -211,3 +260,105 @@ TEST(UuidName, Sha1EncodesTheWholeBitLengthFrom512MiB) {
         << "2^29 bytes = 2^32 bits: the high 32 bits of the bit length were written as 0";
 }
 #endif
+
+// =============================================================================
+
+namespace uuid_codec_test {
+
+/// `count` ids from `base`, one step apart in the bytes [`from`, `to`), the last of them the lowest: an id that counts
+/// upwards in its last bytes, or in one half only; `alike`: the same count written in the other half too (a hash that
+/// only xors the halves gives all of them one value).
+std::vector<uuids::uuid>
+counting(uuids::uuid const &base, std::size_t from, std::size_t to, std::size_t count, bool alike = false) {
+    std::array<uuids::uuid::value_type, 16> bytes{};
+    for (std::size_t i = 0; i < 16; ++i)
+        bytes[i] = static_cast<uuids::uuid::value_type>(base.as_bytes()[i]);
+    std::vector<uuids::uuid> ids;
+    for (std::size_t n = 0; n < count; ++n) {
+        if (alike)
+            for (std::size_t b = from; b < to; ++b)
+                bytes[b + 8] = bytes[b];
+        ids.emplace_back(bytes);
+        for (std::size_t b = to; b-- > from && ++bytes[b] == 0;) {
+        }
+    }
+    return ids;
+}
+
+/// The ids that share a slot with an earlier one when `ids.size()` slots are indexed as qb's tables index them.
+std::size_t
+sharing_a_slot(std::vector<uuids::uuid> const &ids) {
+    ska::fibonacci_hash_policy policy;
+    std::size_t                slots = ids.size();
+    policy.commit(policy.next_size_over(slots));
+    std::vector<bool> taken(slots, false);
+    std::size_t       shared = 0;
+    for (auto const &id : ids) {
+        const auto at = policy.index_for_hash(std::hash<uuids::uuid>{}(id), slots - 1);
+        shared += taken[at] ? 1 : 0;
+        taken[at] = true;
+    }
+    return shared;
+}
+
+} // namespace uuid_codec_test
+
+static_assert(noexcept(std::hash<uuids::uuid>{}(std::declval<uuids::uuid const &>())), "a uuid's hash is noexcept");
+
+/**
+ * @test A uuid's hash reads its bytes: it allocates nothing, and equal ids hash equal
+ * @brief Huly QB-1284: the hash built the 36-character text and hashed the string -- an allocation and a formatting at
+ *        every lookup, insert and erase of a table keyed by uuid (io_handler's sessions). Counted by this binary's
+ *        own operator new; an id and its copy, and the id parsed back from its text, hash equal.
+ */
+TEST(UuidHash, ReadsTheBytesAllocatesNothingAndEqualIdsHashEqual) {
+    const auto  copy   = uuid_codec_test::probe;
+    const auto  parsed = uuids::uuid::from_string(std::string_view{uuid_codec_test::canonical});
+    std::size_t hashed = 0;
+    const auto  before = uuid_codec_alloc::made.load();
+    for (int i = 0; i < 1000; ++i)
+        hashed += std::hash<uuids::uuid>{}(uuid_codec_test::probe);
+    const auto allocated = uuid_codec_alloc::made.load() - before;
+    EXPECT_EQ(allocated, 0u) << "a hash of a uuid allocated";
+    EXPECT_EQ(hashed, 1000 * std::hash<uuids::uuid>{}(copy));
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(std::hash<uuids::uuid>{}(*parsed), std::hash<uuids::uuid>{}(copy));
+}
+
+/**
+ * @test Ids that count upwards, in their last bytes, in one half only or in both alike, spread over both table families'
+ *       slots
+ * @brief Huly QB-1284: 65 536 ids each way from a fixed id. Indexed as qb's tables index them (their fibonacci policy) at
+ *        one slot an id, the ids sharing a slot with an earlier one stay within 2 % of a random hash's 1/e of them
+ *        (24 109); and a qb::unordered_flat_map holding them needs no slot beyond its load factor's (2 an id) -- a
+ *        probe longer than its limit would have grown it -- nor a qb::unordered_map beyond its own (1 an id).
+ */
+TEST(UuidHash, IdsThatCountUpwardsSpreadOverBothTableFamilies) {
+    constexpr std::size_t count = std::size_t{1} << 16;
+    const struct {
+        char const *name;
+        std::size_t from, to;
+        bool        alike;
+    } ways[] = {
+        {"the last bytes", 14, 16, false},
+        {"the high half's first bytes", 8, 10, false},
+        {"the low half only", 0, 8, false},
+        {"both halves alike", 6, 8, true}
+    };
+    for (auto const &way : ways) {
+        const auto ids    = uuid_codec_test::counting(uuid_codec_test::probe, way.from, way.to, count, way.alike);
+        const auto shared = uuid_codec_test::sharing_a_slot(ids);
+        std::cout << "[  COUNT   ] " << count << " ids counting in " << way.name << ": " << shared << " share a slot\n";
+        ASSERT_GT(shared, 23627u) << way.name;
+        ASSERT_LT(shared, 24591u) << way.name; // the tables below are filled only by a hash that spreads
+        qb::unordered_flat_map<uuids::uuid, int> flat;
+        qb::unordered_map<uuids::uuid, int>      chained;
+        for (auto const &id : ids) {
+            flat.emplace(id, 0);
+            chained.emplace(id, 0);
+        }
+        EXPECT_EQ(flat.size(), count);
+        EXPECT_EQ(flat.bucket_count(), 2 * count) << way.name << ": the flat table grew past its load factor";
+        EXPECT_EQ(chained.bucket_count(), count) << way.name;
+    }
+}
