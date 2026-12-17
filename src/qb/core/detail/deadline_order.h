@@ -72,29 +72,42 @@ struct deadline_order {
     /// the list's deadlines follow it -- reading at most `step_back` + 1 of them --, else into the tree.
     static void
     insert(List &l, Node &d) noexcept {
-        d.seq       = ++l.seq;
-        d.up        = nullptr;
-        Node *after = l.tail; // the list's last deadline `d` does not precede: `d` goes after it, after its equals
-        for (unsigned steps = 0; after != nullptr && d.at < after->at; ++steps, after = after->prev) {
-            if (steps == step_back) { // earlier than the list's last `step_back`: O(log n) in the tree
-                tree_insert(l, d);
-                after = &d;
-                break;
-            }
-        }
-        if (after != &d) {
-            Node *const next = after != nullptr ? after->next : l.head;
-            d.place          = deadline_place::list;
-            d.prev           = after;
-            d.next           = next;
-            if (after != nullptr)
-                after->next = &d;
+        d.seq            = ++l.seq;
+        d.up             = nullptr;
+        Node *const tail = l.tail;
+        if (tail == nullptr || !(d.at < tail->at)) { // in order: after the tail -- the first test decides
+            d.place = deadline_place::list;
+            d.prev  = tail;
+            d.next  = nullptr;
+            if (tail != nullptr)
+                tail->next = &d;
             else
                 l.head = &d;
-            if (next != nullptr)
-                next->prev = &d;
-            else
-                l.tail = &d;
+            l.tail = &d;
+            if (tail != nullptr)
+                return; // the head, no later than the tail, stays before it, and so does the earliest
+        } else {
+            // Earlier than the tail: back over at most `step_back` of the list's deadlines, else the tree.
+            Node *after  = tail->prev; // the last one `d` does not precede, once found
+            bool  listed = true;
+            for (unsigned steps = 1; after != nullptr && d.at < after->at; ++steps, after = after->prev) {
+                if (steps == step_back) {
+                    tree_insert(l, d);
+                    listed = false;
+                    break;
+                }
+            }
+            if (listed) { // between `after` (or the head) and the node after it
+                Node *const next = after != nullptr ? after->next : l.head;
+                d.place          = deadline_place::list;
+                d.prev           = after;
+                d.next           = next;
+                if (after != nullptr)
+                    after->next = &d;
+                else
+                    l.head = &d;
+                next->prev = &d; // `d` precedes the tail: a next there is
+            }
         }
         Node *const first = l.first;
         if (first == nullptr || before(d, *first))

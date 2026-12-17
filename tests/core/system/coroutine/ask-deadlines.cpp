@@ -1217,10 +1217,10 @@ TEST(DeadlineOrder, TheEarliestIsTheModelsAndTheTreeStaysRedBlack) {
     EXPECT_GT(ties, 100u) << "the run must fire deadlines of one instant: the order between them is what it checks";
 }
 
-// One or a few longer requests armed first, then requests that share one shorter timeout, armed in order: each of
-// those falls before the longer ones. With 3 or 4 longer deadlines -- at most `step_back` (4) of the list's after it --
-// each arm steps back over them into the list: it reads the same at 16 as at 16 000 deadlines pending. With 5, each
-// goes into the tree: O(log n). Where an arm read 2 or 3 nodes from the tail before 3.4, the tree read up to 213 at 16
+// One or a few longer requests armed first, then requests that share one shorter timeout, armed in order, four at each
+// instant: each of those falls before the longer ones, and after the earlier arms of its instant. With 3 or 4 longer deadlines -- at most
+// `step_back` (4) of the list's after it -- each arm steps back over them into the list: it reads the same at 16 as at 16 000 deadlines
+// pending. With 5, each goes into the tree: O(log n). Where an arm read 2 or 3 nodes from the tail before 3.4, the tree read up to 213 at 16
 // 000 behind a single longer deadline.
 TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt16000) {
     static_assert(order::step_back == 4);
@@ -1234,7 +1234,7 @@ TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt1
                 arm(l, nodes[k], 30'000'000'000ull + k); // the longer requests: a health check, a ping
             Most arms;
             for (std::uint64_t k = 0; k < n; ++k)
-                arms.add(arm(l, nodes[longer + k], 1'000'000'000ull + k)); // one shorter timeout, armed in order
+                arms.add(arm(l, nodes[longer + k], 1'000'000'000ull + k / 4)); // one shorter timeout, four arms an instant
             most_at[i] = arms.most;
             print(longer == 1   ? "after 1 longer"
                   : longer == 3 ? "after 3 longer"

@@ -86,7 +86,7 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
   O(1) --, and in a red-black tree that the deadline itself carries otherwise -- a shorter timeout, a
   deadline `ask_by` propagates --, in O(log n) of the n deadlines pending on the core; a reply disarms
   it at the same cost, and nothing is allocated (since 3.4, Huly QB-1284; an arm used to walk back
-  over every later deadline of the core) (`qb/src/qb/core/detail/deadline_order.h:61-138`).
+  over every later deadline of the core) (`qb/src/qb/core/detail/deadline_order.h:61-151`).
 - **No teardown residual.** A cross-core ask leaves nothing for LeakSanitizer to report: qb's
   pattern tests run with it on in the `sanitize` lane (3.4, Huly QB-1246), where this page used to
   advise running them with leak detection off (`qb/tests/core/system/coroutine/ask-patterns.cpp:37-38`).
