@@ -5697,8 +5697,9 @@ TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEv
     // The stop's frame is all it leaves to write: the drain after it sends a datagram where the one before it sent none.
     // A peer whose library tells a STOP_SENDING it received (ngtcp2 1.24.0 and later) is told it with its code too.
     EXPECT_GT(stop_made.after, 0u) << "the server's next packet drain after the stop sent nothing";
-    if (peer.tells_received_stop_sending())
+    if (peer.tells_received_stop_sending()) {
         EXPECT_TRUE(stop_made.told) << "the peer was not told the stop at the server's next packet drain";
+    }
 }
 
 /**
