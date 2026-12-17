@@ -351,6 +351,8 @@ public:
     iterator
     begin() {
         EntryPointer *end = entries - 1;
+        if (!num_elements) // qb: an empty table is not scanned (Huly QB-1284): its slots stay after an erase
+            return {*end, end};
         for (EntryPointer *it = entries + num_slots_minus_one; it != end; --it) {
             if (*it)
                 return {*it, it};
@@ -638,7 +640,7 @@ public:
 
     void
     clear() {
-        if (!num_slots_minus_one)
+        if (!num_slots_minus_one || !num_elements) // qb: nothing to destroy, every slot null (Huly QB-1284)
             return;
         for (EntryPointer *it = entries, *end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
             for (EntryPointer e = *it; e;) {

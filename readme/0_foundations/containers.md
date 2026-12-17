@@ -67,8 +67,8 @@ Upstream `ska_hash` predates C++20 and is no longer maintained. qb's copy is a d
 
 Upstream's third table, `bytell_hash_map.hpp`, is no longer shipped. qb never used it, and it placed over-aligned value types in storage aligned only for `unsigned char`.
 
-<!-- src: qb/src/qb/vendor/ska_hash/unordered_map.hpp:182-212, :237-273, :487-512, :714-761, :992-1020, :1047-1058, :1100-1112 -->
-<!-- src: qb/src/qb/vendor/ska_hash/flat_hash_map.hpp:432-459, :479-510, :825-840, :2310-2332, :2359-2373, :2411-2431 -->
+<!-- src: qb/src/qb/vendor/ska_hash/unordered_map.hpp:182-212, :237-273, :489-514, :716-763, :994-1022, :1049-1060, :1102-1114 -->
+<!-- src: qb/src/qb/vendor/ska_hash/flat_hash_map.hpp:432-459, :479-510, :831-846, :2316-2338, :2365-2379, :2417-2437 -->
 
 ### Custom keys
 

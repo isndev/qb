@@ -80,4 +80,7 @@ qbc_bench(patterns pubsub-dispatch)
 qbc_bench(patterns saga-orchestration)
 qbc_bench(patterns resilience-overhead)
 
+# --- micro/, the vendored hash tables (after the groups: the lines above keep their numbers) ---
+qbc_bench(micro hash-table-empty)
+
 qb_status_message("Configured qb-core benchmarks (tiered: micro/system/messaging/topology/patterns)")

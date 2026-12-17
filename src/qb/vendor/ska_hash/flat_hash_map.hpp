@@ -580,6 +580,8 @@ public:
 
     iterator
     begin() {
+        if (!num_elements) // qb: an empty table is not scanned (Huly QB-1284): its slots stay after an erase
+            return end();
         for (EntryPointer it = entries;; ++it) {
             if (it->has_value())
                 return {it};
@@ -587,6 +589,8 @@ public:
     }
     const_iterator
     begin() const {
+        if (!num_elements) // qb: as begin()
+            return end();
         for (EntryPointer it = entries;; ++it) {
             if (it->has_value())
                 return {it};
@@ -792,6 +796,8 @@ public:
 
     void
     clear() {
+        if (!num_elements) // qb: nothing to destroy (Huly QB-1284)
+            return;
         for (EntryPointer it = entries, end = it + static_cast<ptrdiff_t>(num_slots_minus_one + max_lookups); it != end; ++it) {
             if (it->has_value())
                 it->destroy_value();

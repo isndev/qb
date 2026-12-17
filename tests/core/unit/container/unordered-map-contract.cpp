@@ -63,6 +63,7 @@
  */
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <map>
@@ -1476,4 +1477,69 @@ TEST(UnorderedMapContract, ALookupLeavesTheKeyItWasGivenAsItWas) {
     EXPECT_EQ(probe, "CONTENT-TYPE") << "find() moved the caller's key into its conversion";
     EXPECT_EQ(map.erase(std::move(probe)), 1u);
     EXPECT_EQ(probe, "CONTENT-TYPE") << "erase(key) moved the caller's key into its conversion";
+}
+
+// An empty table, whatever it once held (Huly QB-1284): both families keep their slots after an erase, and begin() of
+// a table that holds nothing is end() at once, clear() returns at once -- nothing else changes. Grown to 4 096 entries
+// then emptied by erase: begin() == end() (const and not), a range-for visits nothing, clear() twice keeps the slots
+// (no shrink), and a table refilled with a fixed key set iterates them in the order a fresh table of the same slot
+// count does -- the order the parent commit gives (its digest is printed, to compare across commits).
+namespace unordered_map_empty_test {
+
+template <typename Map>
+std::vector<int>
+order_of(Map const &m) {
+    std::vector<int> out;
+    for (auto const &entry : m)
+        out.push_back(entry.first);
+    return out;
+}
+
+template <typename Map>
+void
+empty_after_erase(char const *family) {
+    Map m;
+    for (int k = 0; k < 4096; ++k)
+        m.emplace(k, k);
+    const auto slots = m.bucket_count();
+    for (int k = 0; k < 4096; ++k)
+        ASSERT_EQ(m.erase(k), 1u);
+    ASSERT_TRUE(m.empty());
+    EXPECT_EQ(m.bucket_count(), slots) << family << ": an erase keeps the slots";
+    EXPECT_TRUE(m.begin() == m.end()) << family;
+    EXPECT_TRUE(static_cast<Map const &>(m).begin() == static_cast<Map const &>(m).end()) << family;
+    EXPECT_TRUE(m.cbegin() == m.cend()) << family;
+    std::size_t visits = 0;
+    for ([[maybe_unused]] auto const &entry : m)
+        ++visits;
+    EXPECT_EQ(visits, 0u) << family;
+    m.clear();
+    m.clear();
+    EXPECT_TRUE(m.empty()) << family;
+    EXPECT_EQ(m.bucket_count(), slots) << family << ": clear() keeps the slots";
+    std::vector<int> keys;
+    for (int k = 0; k < 37; ++k)
+        keys.push_back((k * 7919) % 10007);
+    for (auto const k : keys)
+        m.emplace(k, k);
+    Map fresh;
+    fresh.rehash(slots);
+    ASSERT_EQ(fresh.bucket_count(), slots) << family;
+    for (auto const k : keys)
+        fresh.emplace(k, k);
+    const auto refilled = order_of(m);
+    EXPECT_EQ(refilled, order_of(fresh)) << family << ": a refilled table iterates as a fresh one of its slot count";
+    std::uint64_t digest = 1469598103934665603ull;
+    for (auto const k : refilled)
+        digest = (digest ^ static_cast<std::uint64_t>(k)) * 1099511628211ull;
+    std::printf("        [%s] %zu slots, refilled order digest %llu\n", family, static_cast<std::size_t>(slots),
+                static_cast<unsigned long long>(digest));
+    EXPECT_FALSE(m.begin() == m.end()) << family << ": begin() of a table that holds entries is the first";
+}
+
+} // namespace unordered_map_empty_test
+
+TEST(UnorderedMapContract, AnEmptiedTableBeginsAtItsEndAndClearsAtOnceItsSlotsKept) {
+    unordered_map_empty_test::empty_after_erase<qb::unordered_map<int, int>>("qb::unordered_map");
+    unordered_map_empty_test::empty_after_erase<qb::unordered_flat_map<int, int>>("qb::unordered_flat_map");
 }
