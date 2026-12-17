@@ -28,7 +28,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -42,6 +41,8 @@
 #include <qb/main.h>
 #include <qb/io/async/coroutine.h>
 #include <qb/core/patterns/pubsub.h>
+
+#include "../../../io/shared/own_log.h"
 
 namespace {
 
@@ -929,9 +930,10 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
 // it after them. With N = VirtualCore::kActivationStashCap the core holds them all: the marker releases E, which
 // activates and hears 1..N in order, and no dead letter is reported. With one more, the activation fails, loudly,
 // however E's onInit() ends: E never activates nor hears a note, its watcher is told `init_failed`, the publication past
-// the bound is a `stash_overflow` dead letter and each one held an `init_failed` one. Released by the marker, E's
-// onInit() returns true in the pass after the overflow, before the core has cancelled it: until 3.4 the core activated
-// E there, delivered what it held and lost the one past the bound. Never released, it is unwound by that cancellation.
+// the bound is a `stash_overflow` dead letter and each one held an `init_failed` one, the core logs its CRIT line.
+// Released by the marker, E's onInit() returns true in the pass after the overflow, before the core has cancelled it:
+// until 3.4 the core activated E there, delivered what it held and lost the one past the bound. Never released, it is
+// unwound by that cancellation, whose WARN line names the overflow -- until 3.4 it said the deadline had expired.
 // Nothing here waits on a clock: E slept 150 ms, and a pass slow enough (MSVC Debug on a loaded host) ended that sleep
 // before the notes arrived, or right after the overflow.
 // ---------------------------------------------------------------------------------------------
@@ -1037,6 +1039,10 @@ TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneM
         std::size_t n;
         bool        released;
     };
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log; // what the core says of each run, at WARN and above
+    std::size_t           said_before = 0;
+#endif
     for (const Run run : {Run{bound, true}, Run{bound + 1, true}, Run{bound + 1, false}}) {
         SCOPED_TRACE(std::string(run.n == bound ? "at the bound" : "one past the bound")
                      + (run.released ? ", E released by the marker" : ", E unwound by the cancellation"));
@@ -1074,6 +1080,19 @@ TEST(PubSubDeadSubscribers, AnActivatingSubscriberIsHeldUpToTheCoresBoundAndOneM
             EXPECT_EQ(g_seen.init_failed, bound) << "each publication held is reported";
         }
         EXPECT_EQ(g_seen.other, 0u);
+#ifdef QB_WITH_LOGGING
+        auto const all  = log.drained();
+        auto const said = all.substr(said_before);
+        said_before     = all.size();
+        auto const says = [&said](char const *text) {
+            return said.find(text) != std::string::npos;
+        };
+        EXPECT_FALSE(says("activation deadline expired")) << "no deadline expired here:\n" << said;
+        EXPECT_EQ(says("async onInit failed"), run.n != bound) << "the CRIT line of a failed activation:\n" << said;
+        EXPECT_EQ(says("activation stash overflowed"), run.n != bound && !run.released)
+            << "the cancellation that follows an overflow names it:\n"
+            << said;
+#endif
     }
 }
 
@@ -1172,29 +1191,32 @@ TEST(PubSubDeadSubscribers, AnIdThatNamesNoActorOfTheBussCoreIsRefusedAndHearsNo
 // ---------------------------------------------------------------------------------------------
 // A registry of bare ids kept by an ordinary actor -- not a service -- with the recipe of Actor's doc:
 // std::erase_if(registry, !is_actor_alive_or_activating(s)) (Huly QB-1284). E registers itself from its onInit() and
-// then awaits: every pass of the registry prunes while E is Activating, when is_actor_alive(E) is false, and E stays
-// registered until it activates. A prune by is_actor_alive() dropped it at the first pass.
+// then awaits: the registry prunes on each of the kPrunes passes after the registration arrived, while E is Activating
+// -- is_actor_alive(E) false --, then releases E, and E stays registered until it activates. A prune by
+// is_actor_alive() dropped it at the first pass. E awaits the registry, not a clock: its 100 ms sleep held only because
+// the first prune comes a pass before E can resume, whatever the clock says by then.
 // ---------------------------------------------------------------------------------------------
 namespace registry_recipe_test {
 
-using namespace std::chrono_literals;
-
 struct Register : public qb::Event {};
+
+constexpr int kPrunes = 3; ///< the prunes the registry makes while E is Activating, before it releases E
 
 struct Seen {
     int  prunes_while_activating  = 0; ///< prunes that ran while is_actor_alive(E) was false
     bool registered_at_activation = false;
     bool activated                = false;
 };
-Seen        g_seen; // written by core 0 only
-qb::ActorId g_registry;
+Seen                       g_seen; // written by core 0 only, as the two below
+qb::ActorId                g_registry;
+qb::io::async::async_event g_release; ///< set by the registry after its kPrunes prunes: E activates
 
 class Registrant final : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
         push<Register>(g_registry);
-        co_await context().sleep(100ms); // Activating meanwhile
+        co_await g_release.wait(); // Activating until the registry has pruned kPrunes times
         g_seen.activated = true;
         co_return true;
     }
@@ -1204,7 +1226,9 @@ class Registry final
     : public qb::Actor
     , public qb::ICallback {
     std::vector<qb::ActorId> _registry;
-    int                      _after = 0;
+    bool                     _registered = false;
+    int                      _prunes     = 0;
+    int                      _after      = 0;
 
 public:
     qb::io::async::task<bool>
@@ -1216,6 +1240,7 @@ public:
     void
     on(Register const &r) {
         _registry.push_back(r.getSource());
+        _registered = true;
     }
     void
     on(qb::LoopEvent const &) final {
@@ -1226,11 +1251,13 @@ public:
                 push<qb::KillEvent>(qb::BroadcastId(getIndex()));
             return;
         }
-        if (_registry.empty())
+        if (!_registered)
             return;
-        if (!is_actor_alive(_registry.front()))
+        if (!_registry.empty() && !is_actor_alive(_registry.front()))
             ++g_seen.prunes_while_activating;
         std::erase_if(_registry, [this](qb::ActorId const s) { return !is_actor_alive_or_activating(s); }); // the recipe
+        if (++_prunes == kPrunes)
+            g_release.set();
     }
 };
 
@@ -1239,6 +1266,8 @@ public:
 TEST(ActorRegistry, ARegistrantStillInItsOnInitIsKeptByTheRecipeOfIsActorAliveOrActivating) {
     using namespace registry_recipe_test;
     g_seen = {};
+    g_release.reset();
+    ASSERT_EQ(g_release.waiters_count(), 0u);
     qb::Main main;
     g_registry = main.addActor<Registry>(0);
     main.addActor<Registrant>(0);
@@ -1246,6 +1275,6 @@ TEST(ActorRegistry, ARegistrantStillInItsOnInitIsKeptByTheRecipeOfIsActorAliveOr
     main.join();
     ASSERT_FALSE(main.hasError());
     EXPECT_TRUE(g_seen.activated);
-    EXPECT_GT(g_seen.prunes_while_activating, 0) << "the registry pruned while the registrant was Activating";
+    EXPECT_EQ(g_seen.prunes_while_activating, kPrunes) << "the registry pruned while the registrant was Activating";
     EXPECT_TRUE(g_seen.registered_at_activation) << "the registrant was kept until it activated";
 }
