@@ -445,9 +445,13 @@ registry, or as a member — never relocate them.
 - `stream()` / `stream_if()` fan-out reuses a persistent `_broadcast_scratch`
   vector (`src/qb/io/async/io_handler.h:174`) so broadcasting to N sessions
   costs O(N) reads, not O(N²) allocations. N is the sessions registered, not
-  the slots the registry's table grew to: a table holding more than 64 slots a
-  session plus 1 024 is not walked, its sessions are kept beside it and each
-  checked against it, the table deciding.
+  the slots the registry's table grew to: a broadcast that walks a table
+  holding more than 64 slots a session plus 1 024 lists their ids beside it,
+  and the next ones look each listed id up, the table deciding (3.4).
+- A session's destructor may reach its server -- broadcast, walk `sessions()`,
+  look itself up -- wherever the table lets its last owner go: the table takes
+  the entry out before it destroys the session, and `~io_handler()` lets the
+  sessions go while all of the registry lives (3.4; 3.3 destroyed it twice).
 
 ---
 

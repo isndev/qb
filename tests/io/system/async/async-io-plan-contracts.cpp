@@ -47,10 +47,13 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -401,104 +404,174 @@ walk_session::disconnect() {
     static_cast<async::io_handler<walk_server, walk_session> &>(_server).disconnected(_id); // its end: the registry forgets it
 }
 
+/// A table grown to `peak` sessions, all but the first `left` unregistered: the ids of those left.
+inline std::vector<qb::uuid>
+sparse_registry(walk_server &server, std::size_t peak, std::size_t left) {
+    std::vector<qb::uuid> ids;
+    for (std::size_t i = 0; i < peak; ++i)
+        ids.push_back(server.registerSession(walk_session::transport_io_type{})->id());
+    for (std::size_t i = left; i < peak; ++i)
+        server.unregisterSession(ids[i]);
+    ids.resize(left);
+    return ids;
+}
+
+/// An id chosen by whoever makes the session.
+inline qb::uuid
+chosen_id(std::uint32_t n) {
+    std::array<qb::uuid::value_type, 16> bytes{};
+    for (int i = 0; i < 4; ++i)
+        bytes[static_cast<std::size_t>(15 - i)] = static_cast<qb::uuid::value_type>(n >> (8 * i));
+    bytes[6] = 0x40;
+    bytes[8] = 0x80;
+    return qb::uuid{bytes};
+}
+
 } // namespace plan_test
 
 namespace qb::io::async {
-/// The door this case reads the registry's sequence through (the product declares it and never defines it).
+/// The door these cases read the registry's index through (the product declares it and never defines it).
 template <>
 struct io_handler_test_peer<plan_test::walk_server> {
     using handler = io_handler<plan_test::walk_server, plan_test::walk_session>;
     static bool
     kept(handler const &h) {
-        return h._live_kept;
+        return h._listed_kept;
     }
     static std::size_t
-    sequence(handler const &h) {
-        return h._live.size();
+    listed(handler const &h) {
+        return h._listed.size();
     }
-    /// An entry a departed session leaves when its successor under the same id took its address.
-    static void
-    plant(handler &h, plan_test::walk_session const &session) {
-        h._live.emplace_back(session.id(), &session);
+    static bool
+    lists(handler const &h, qb::uuid const &id) {
+        return h._listed.contains(id);
+    }
+    /// The slots the index holds: one dropped holds what a new one does.
+    static std::size_t
+    slots(handler const &h) {
+        return h._listed.bucket_count();
+    }
+    static std::size_t
+    slots_of_a_new_index() {
+        return decltype(handler::_listed){}.bucket_count();
     }
 };
 } // namespace qb::io::async
 
-// The registry's table keeps the slots of the sessions that left it. A burst of 65 536 sessions, all but 3 gone: the
-// sequence kept beside the table holds 6 entries at most, which the broadcast reads -- each of the 3 reached once --,
-// dropping those of the sessions that left. A session put in through sessions() is reached (the count differs: that
-// broadcast walks the table and drops the sequence), one taken out through it is not; an erase starts the sequence
-// again. Two entries for one session (a chosen id, a reused address) still send once. Filled back, the table is walked.
+// The registry's table keeps the slots of the sessions that left it. A burst of 65 536 sessions, all but 3 gone: no
+// index while nothing broadcasts; the first broadcast walks the table -- as 3.3.0 did --, lists the 3, and the next ones
+// read those. A session put in through sessions() is reached (that broadcast walks the table and lists it), one taken
+// out through it is not, and its id is dropped; the registry's erase unlists its session. Filled back, the index is
+// dropped and the table walked; every session is reached once each time.
 TEST_F(IoPlanContractsTest, ABroadcastReadsTheSessionsRegisteredNowWhateverTheRegistryHeld) {
-    using door                                   = qb::io::async::io_handler_test_peer<plan_test::walk_server>;
-    constexpr std::size_t                  kPeak = 65536;
-    constexpr std::size_t                  kLive = 3;
-    plan_test::walk_server                 server;
-    std::vector<qb::uuid>                  ids;
-    std::vector<plan_test::walk_session *> live;
-    for (std::size_t i = 0; i < kPeak; ++i) {
-        auto *session = server.registerSession(plan_test::walk_session::transport_io_type{});
-        ASSERT_NE(session, nullptr);
-        ids.push_back(session->id());
-        if (i < kLive)
-            live.push_back(session);
-    }
-    const auto slots = server.sessions().bucket_count();
+    using door                   = qb::io::async::io_handler_test_peer<plan_test::walk_server>;
+    constexpr std::size_t  kPeak = 65536;
+    constexpr std::size_t  kLive = 3;
+    plan_test::walk_server server;
+    const auto             ids   = plan_test::sparse_registry(server, kPeak, kLive);
+    const auto             slots = server.sessions().bucket_count();
     ASSERT_GE(slots, kPeak);
-    for (std::size_t i = kLive; i < kPeak; ++i)
-        server.unregisterSession(ids[i]);
     ASSERT_EQ(server.session_count(), kLive);
-    ASSERT_EQ(server.sessions().bucket_count(), slots) << "the table gave its slots back: the case proves nothing";
+    EXPECT_FALSE(door::kept(server)) << "a registry that never broadcast lists its sessions";
+    EXPECT_EQ(door::listed(server), 0u);
 
-    const auto read = door::sequence(server);
-    std::cout << "[  COUNT   ] " << kPeak << " sessions registered, " << kLive << " left, " << slots
-              << " slots in the table: the sequence a broadcast reads holds " << read << " entries\n";
-    ASSERT_TRUE(door::kept(server)) << "the sessions are not kept beside a sparse table: a broadcast walks its slots";
-    EXPECT_LE(read, 2 * kLive) << "the sequence keeps the entries of the sessions that left";
     server.stream('a');
-    for (auto *session : live)
-        EXPECT_EQ(session->received, 1u);
-    EXPECT_EQ(door::sequence(server), kLive) << "the broadcast did not read the sequence: it kept the entries of the sessions that left";
+    std::cout << "[  COUNT   ] " << kPeak << " sessions registered, " << kLive << " left, " << slots
+              << " slots in the table: the first broadcast listed " << door::listed(server) << " ids\n";
+    ASSERT_TRUE(door::kept(server)) << "a broadcast that walked a sparse table listed nothing: the next ones walk its slots";
+    EXPECT_EQ(door::listed(server), kLive);
+    for (auto const &id : ids)
+        EXPECT_EQ(server.session(id)->received, 1u);
 
     auto extra = std::make_shared<plan_test::walk_session>(server);
     server.sessions().emplace(extra->id(), extra);
     server.stream('b');
     EXPECT_EQ(extra->received, 1u) << "a session put in through sessions() was not reached";
-    EXPECT_FALSE(door::kept(server)) << "the count differed and the sequence was kept";
+    EXPECT_TRUE(door::lists(server, extra->id())) << "the walk did not list what the table holds";
     server.sessions().erase(extra->id());
     server.stream('c');
     EXPECT_EQ(extra->received, 1u) << "a session taken out through sessions() was reached";
-    for (auto *session : live)
-        EXPECT_EQ(session->received, 3u);
+    EXPECT_FALSE(door::lists(server, extra->id())) << "the broadcast kept the id of a session the table lacks";
+    for (auto const &id : ids)
+        EXPECT_EQ(server.session(id)->received, 3u);
 
-    server.unregisterSession(live.back()->id()); // an erase that finds the table sparse starts the sequence again
-    live.pop_back();
-    EXPECT_TRUE(door::kept(server));
-    EXPECT_EQ(door::sequence(server), kLive - 1);
+    server.unregisterSession(ids.back());
+    EXPECT_FALSE(door::lists(server, ids.back())) << "the registry's erase left its session listed";
+    EXPECT_EQ(door::listed(server), kLive - 1);
 
-    // A chosen id: a departed session's entry at its successor's address -- what a reused allocation leaves -- is a
-    // second entry for one session.
-    auto *chosen = server.registerSession(plan_test::walk_session::transport_io_type{}, qb::generate_random_uuid());
-    ASSERT_NE(chosen, nullptr);
-    door::plant(server, *chosen);
-    server.stream('d');
-    EXPECT_EQ(chosen->received, 1u) << "two entries for one session sent to it twice";
-    for (auto *session : live)
-        EXPECT_EQ(session->received, 4u);
-
-    // Filled back: the sequence is dropped and the table walked; every session is reached once.
+    // Filled back: the index is dropped and the table walked; every session is reached once.
     std::vector<plan_test::walk_session *> again;
     for (std::size_t i = 0; i < kPeak / 2; ++i)
         again.push_back(server.registerSession(plan_test::walk_session::transport_io_type{}));
     EXPECT_FALSE(door::kept(server));
-    server.stream('e');
+    server.stream('d');
     std::size_t reached = 0;
     for (auto *session : again)
         reached += session->received;
     EXPECT_EQ(reached, again.size());
-    EXPECT_EQ(chosen->received, 2u);
-    for (auto *session : live)
-        EXPECT_EQ(session->received, 5u);
+    for (std::size_t i = 0; i + 1 < ids.size(); ++i)
+        EXPECT_EQ(server.session(ids[i])->received, 4u);
+}
+
+// Sessions taken out through sessions() -- erased there one by one, or all at once as a handler that closes them may
+// clear it -- leave their ids listed, and nothing of the registry's runs as they go: a registration drops the ids the
+// table lacks once they outnumber the sessions, a lookup each, so that the index never holds more than twice the
+// sessions, whatever is taken out that way. A session registered again under a listed id keeps its place.
+TEST_F(IoPlanContractsTest, TheIndexHoldsTwiceTheSessionsAtMostWhateverSessionsIsMadeToDo) {
+    using door                   = qb::io::async::io_handler_test_peer<plan_test::walk_server>;
+    constexpr std::size_t  kPeak = 4096;
+    constexpr std::size_t  kLive = 3;
+    plan_test::walk_server server;
+    plan_test::sparse_registry(server, kPeak, kLive);
+    server.stream('s');
+    ASSERT_TRUE(door::kept(server)) << "the index was not started: the case proves nothing";
+
+    std::size_t most = 0;
+    for (std::size_t i = 0; i < kPeak; ++i) {
+        auto *session = server.registerSession(plan_test::walk_session::transport_io_type{});
+        ASSERT_NE(session, nullptr);
+        most = std::max(most, door::listed(server));
+        server.sessions().erase(session->id()); // taken out through sessions(): the registry is not told
+    }
+    std::cout << "[  COUNT   ] " << kPeak << " sessions registered and taken out through sessions(), " << kLive << " left: the index held "
+              << most << " ids at most\n";
+    ASSERT_TRUE(door::kept(server));
+    EXPECT_LE(most, 2 * (kLive + 1)) << "the index kept the ids of the sessions taken out through sessions()";
+
+    server.sessions().clear(); // all at once
+    most = 0;
+    for (std::size_t i = 0; i < kPeak; ++i) {
+        auto *session = server.registerSession(plan_test::walk_session::transport_io_type{});
+        ASSERT_NE(session, nullptr);
+        most = std::max(most, door::listed(server));
+        server.sessions().erase(session->id());
+    }
+    EXPECT_LE(most, 2u) << "the index kept the ids of the sessions cleared through sessions()";
+
+    for (int i = 0; i < 64; ++i) { // one id, again and again: one place
+        ASSERT_NE(server.registerSession(plan_test::walk_session::transport_io_type{}, plan_test::chosen_id(7)), nullptr);
+        server.sessions().erase(plan_test::chosen_id(7));
+    }
+    auto *named = server.registerSession(plan_test::walk_session::transport_io_type{}, plan_test::chosen_id(7));
+    ASSERT_NE(named, nullptr);
+    EXPECT_LE(door::listed(server), 2u);
+    server.stream('t');
+    EXPECT_EQ(named->received, 1u);
+}
+
+// The index dropped -- the sessions filling the table back -- gives its storage back: a registry that kept a long
+// index once holds none of it after.
+TEST_F(IoPlanContractsTest, TheIndexDroppedGivesItsStorageBack) {
+    using door = qb::io::async::io_handler_test_peer<plan_test::walk_server>;
+    plan_test::walk_server server;
+    plan_test::sparse_registry(server, 4096, 1);
+    server.stream('s');
+    ASSERT_TRUE(door::kept(server)) << "the index was not started: the case proves nothing";
+    while (door::kept(server)) // filled back: 16 slots a session plus 1 024
+        server.registerSession(plan_test::walk_session::transport_io_type{});
+    std::cout << "[  COUNT   ] filled back to " << server.session_count() << " sessions: the index dropped holds " << door::slots(server)
+              << " slots, a new one " << door::slots_of_a_new_index() << "\n";
+    EXPECT_EQ(door::slots(server), door::slots_of_a_new_index()) << "the index dropped kept its storage";
 }
 
 // =============================================================================

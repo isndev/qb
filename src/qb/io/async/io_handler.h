@@ -185,10 +185,10 @@ public:
      */
     io_handler() = default;
 
-    /**
-     * @brief Default destructor
-     */
-    ~io_handler() = default;
+    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (Huly QB-1284).
+    ~io_handler() {
+        _sessions.clear();
+    }
 
     /**
      * @brief Get the map of active sessions
@@ -530,17 +530,29 @@ public:
     }
 
 private:
-    // The registry's table keeps every slot it grew to, and a walk of it reads them all: after a burst of sessions
-    // that left, a broadcast would read the slots the burst filled. Once an erase finds the table holding far more
-    // slots than sessions -- 64 a session and 1024 more --, its sessions are kept beside it, in the order they came, and
-    // a broadcast reads those, each checked against the table, which decides: a session put in through sessions() makes
-    // the count differ, and that broadcast walks the table and drops the sequence until an erase starts it again. It is
-    // dropped too once its sessions fill the table back -- 16 a session and 1024 more. Two entries can name one session:
-    // a derived session type may choose its id, and a successor under a departed session's id can take its address;
-    // alone, that makes the count differ too. Its limit is snapshot_sessions_()'s. Nothing here rehashes the table: a
-    // caller's iterators into sessions() stay valid.
-    std::vector<std::pair<uuid, _Session const *>> _live;
-    bool                                           _live_kept = false;
+    // The registry's table keeps every slot it grew to, and a walk of it reads them all: after a burst of sessions that
+    // left, a broadcast would read the slots the burst filled. A broadcast that walks the table and finds it holding far
+    // more slots than sessions -- 64 a session and 1024 more -- lists its sessions' ids in an index beside it, in the
+    // order it met them, and from then on each id the registry takes in is listed after the others; a broadcast walks
+    // that order, looks each id up and sends to what the table holds under it. An id is unlisted where the registry erases
+    // its session, before the table does: a destructor that runs there and registers a successor under the same id lists
+    // it again. The index's nodes never move (the table is node-based): each holds its place in the order. The ids are
+    // unique in the index and in the table, so a broadcast that finds as many sessions as the table holds has found them
+    // all, once each, whatever was done through sessions() and wherever the allocator put a session; one that finds fewer
+    // -- a session put in through sessions() -- walks the table and lists it again. A session taken out through sessions() leaves its id
+    // listed: a registration or an erase that finds more ids than twice the sessions drops those the table lacks, a lookup
+    // each. The index is dropped once the sessions fill the table back -- 16 a session and 1024 more --, its storage given
+    // back. A program that never broadcasts lists nothing. Nothing here rehashes the table: a caller's iterators into
+    // sessions() stay valid.
+    struct place {
+        uuid   id;
+        place *prev = nullptr;
+        place *next = nullptr;
+    };
+    qb::unordered_map<uuid, place> _listed;
+    place                         *_first       = nullptr;
+    place                         *_last        = nullptr;
+    bool                           _listed_kept = false;
 
     template <typename>
     friend struct io_handler_test_peer;
@@ -558,109 +570,126 @@ private:
     std::pair<typename session_map_t::iterator, bool>
     emplace_session_(std::shared_ptr<_Session> const &session) {
         auto placed = _sessions.emplace(session->id(), session);
-        if (placed.second && _live_kept) {
-            if (table_dense_()) {
-                forget_live_();
-            } else {
-                try {
-                    _live.emplace_back(placed.first->first, session.get());
-                } catch (...) {
-                    forget_live_(); // the table is walked, until an erase finds it sparse again
-                }
-            }
+        if (placed.second && _listed_kept) {
+            if (table_dense_())
+                forget_listed_();
+            else if (listed_(placed.first->first))
+                trim_listed_();
         }
         return placed;
     }
 
+    /// The registry's own erase: the id unlisted first, then the table's entry -- whose session's destructor may run there.
     void
     erase_session_(uuid const &ident) {
+        if (_listed_kept)
+            unlist_(ident);
         if (_sessions.erase(ident))
-            after_erase_();
+            trim_listed_();
     }
 
     void
     erase_session_(typename session_map_t::iterator at) {
-        _sessions.erase(at);
-        after_erase_();
+        if (_listed_kept)
+            unlist_(at->first);
+        _sessions.erase(at); // the position it returns is not read: a destructor may have changed the table
+        trim_listed_();
     }
 
-    void
-    after_erase_() noexcept {
-        if (!_live_kept) {
-            if (table_sparse_())
-                keep_live_(); // one walk of the table, when it becomes sparse
-        } else if (_live.size() > 2 * _sessions.size()) {
-            compact_live_(); // the entries of sessions that left, once they outnumber the sessions: a lookup each
-        }
-    }
-
-    void
-    keep_live_() noexcept {
+    /// An id listed after the others, unless it is listed already (a session taken out through sessions() under it
+    /// left its place). False when the index could not grow: it is dropped, and the broadcasts walk the table.
+    bool
+    listed_(uuid const &id) noexcept {
         try {
-            _live.clear();
-            _live.reserve(_sessions.size());
-            for (auto const &[id, session] : _sessions)
-                _live.emplace_back(id, session.get());
-            _live_kept = true;
+            auto [at, made] = _listed.try_emplace(id);
+            if (made) {
+                place &added                   = at->second;
+                added.id                       = id;
+                added.prev                     = _last;
+                (_last ? _last->next : _first) = &added;
+                _last                          = &added;
+            }
+            return true;
         } catch (...) {
-            forget_live_();
+            forget_listed_();
+            return false;
         }
     }
 
     void
-    forget_live_() noexcept {
-        _live      = {};
-        _live_kept = false;
-    }
-
-    /// Whether an entry kept beside the table is the table's: its id names the same session there. The session is
-    /// never read through the entry.
-    [[nodiscard]] bool
-    registered_(std::pair<uuid, _Session const *> const &entry) const noexcept {
-        const auto at = _sessions.find(entry.first);
-        return at != _sessions.end() && at->second.get() == entry.second;
+    unlist_(uuid const &id) noexcept {
+        const auto at = _listed.find(id);
+        if (at == _listed.end())
+            return;
+        unthread_(at->second);
+        _listed.erase(at);
     }
 
     void
-    compact_live_() noexcept {
-        std::size_t kept = 0;
-        for (std::size_t i = 0; i < _live.size(); ++i)
-            if (registered_(_live[i]))
-                _live[kept++] = _live[i];
-        _live.resize(kept);
+    unthread_(place &out) noexcept {
+        (out.prev ? out.prev->next : _first) = out.next;
+        (out.next ? out.next->prev : _last)  = out.prev;
+    }
+
+    /// The ids of sessions taken out through sessions(), once the index holds more than twice the sessions: those the
+    /// table lacks are dropped, a lookup each.
+    void
+    trim_listed_() noexcept {
+        if (!_listed_kept || _listed.size() <= 2 * _sessions.size())
+            return;
+        for (place *at = _first; at;) {
+            place *const next = at->next;
+            if (!_sessions.contains(at->id)) {
+                const uuid id = at->id;
+                unthread_(*at);
+                _listed.erase(id);
+            }
+            at = next;
+        }
+    }
+
+    void
+    forget_listed_() noexcept {
+        decltype(_listed)().swap(_listed); // its storage given back
+        _first       = nullptr;
+        _last        = nullptr;
+        _listed_kept = false;
     }
 
     /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
-    /// to, one registered during it is not. From the sequence, each entry is checked against the table by its id and its
-    /// session, and the count of those found decides: a session taken out or replaced through sessions() is not found, one
-    /// put in is not in the sequence, and either makes the count differ. Its limit: the count is the table's when, between
-    /// two broadcasts, a session is put in through sessions() AND one registered session is named by two entries (a
-    /// session type that chooses its ids, a successor at a departed session's address): that broadcast then sends twice
-    /// to the session named twice and not to the one put in, and so does every later one until either session leaves the
-    /// table or the sequence is dropped.
+    /// to, one registered during it is not. Through the index: the ids in their order -- those the walk that started it
+    /// met, in that walk's order, then in the order they came --, each looked up, an id the table lacks dropped; as many
+    /// found as the table holds is all of them, once each. Fewer, or no index: the table walked, in its order -- the uuid
+    /// hash's, the same on every platform of one byte order --, and listed when it is sparse.
     void
     snapshot_sessions_(std::vector<std::shared_ptr<_Session>> &out) {
         out.clear();
-        if (_live_kept) {
-            out.reserve(_live.size());
-            std::size_t kept = 0;
-            for (std::size_t i = 0; i < _live.size(); ++i) {
-                const auto entry = _live[i];
-                const auto at    = _sessions.find(entry.first);
-                if (at == _sessions.end() || at->second.get() != entry.second)
-                    continue; // it left the table
-                _live[kept++] = entry;
-                out.push_back(at->second);
+        if (_listed_kept) {
+            out.reserve(_sessions.size()); // what it finds, at most
+            for (place *at = _first; at;) {
+                place *const next = at->next;
+                if (const auto held = _sessions.find(at->id); held != _sessions.end()) {
+                    out.push_back(held->second);
+                } else {
+                    const uuid id = at->id;
+                    unthread_(*at);
+                    _listed.erase(id);
+                }
+                at = next;
             }
-            _live.resize(kept);
             if (out.size() == _sessions.size())
                 return;
-            out.clear(); // the count differs: the table decides
-            forget_live_();
+            out.clear(); // a session put in through sessions(): the table decides
+            forget_listed_();
         }
         out.reserve(_sessions.size());
-        for (auto &[key, session] : _sessions)
+        const bool listing = table_sparse_();
+        _listed_kept       = listing;
+        for (auto &[key, session] : _sessions) {
             out.push_back(session);
+            if (_listed_kept)
+                static_cast<void>(listed_(key)); // every id is the table's: nothing to trim
+        }
     }
 };
 

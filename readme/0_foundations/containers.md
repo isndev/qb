@@ -45,6 +45,7 @@ This is worth being precise about, because "node-based" is often read as "safe",
 - **Reference use-after-free across a rehash: cannot happen.** The node is not moved.
 - **Iterator invalidation across an insert: still happens.** Holding an iterator (or a range-`for`) across an insertion into the same map is undefined behaviour in both variants.
 - **Reentrancy: still happens.** If a value's destructor, or a callback invoked while you hold a reference into the map, erases *that* entry, the node is freed and the reference dangles. Node stability protects you from the container reorganising itself; it protects you from nothing you do yourself.
+- **A value's destructor that reaches the map finds it whole.** `erase()`, `clear()` and the map's destructor take the entry out -- counted out, unlinked -- before they destroy its value, as `std::unordered_map` does (since 3.4, Huly QB-1284): the destructor does not find its own entry, and may erase another one, or insert during an erase -- the position that erase returns is then not valid. Not during a range erase, and no insertion during a `clear()`. `unordered_flat_map` gives no such promise: a value's destructor must not reach it.
 
 So when auditing engine-adjacent code that indexes a `qb::unordered_map`, the questions are "does anything insert while this iterator is live?" and "can this callback erase the entry I am holding?" — not "can this reference move?".
 
