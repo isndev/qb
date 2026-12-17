@@ -50,9 +50,12 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -340,6 +343,120 @@ TEST_F(IoPlanContractsTest, BroadcastScratchReuseHasNoCorruption) {
         EXPECT_NO_THROW({ handler.stream("ping ", i, '\n'); });
     }
     EXPECT_EQ(handler.session_count(), 0u);
+}
+
+// =============================================================================
+// A broadcast reads the sessions registered now, whatever the registry held
+// =============================================================================
+
+namespace plan_test {
+
+struct walk_server;
+
+/// A session with no socket: what io_handler asks of one, and a count of what a broadcast sent it.
+struct walk_session {
+    using base_io_t = walk_session;
+    struct transport_io_type {
+        void
+        close() noexcept {}
+    };
+
+    explicit walk_session(walk_server &server)
+        : _server(server) {}
+
+    transport_io_type &
+    transport() noexcept {
+        return _transport;
+    }
+    void
+    start() noexcept {}
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return _id;
+    }
+    void disconnect();
+    template <typename T>
+    walk_session &
+    operator<<(T const &) noexcept {
+        ++received;
+        return *this;
+    }
+
+    std::size_t received = 0;
+
+private:
+    walk_server      &_server;
+    transport_io_type _transport;
+    qb::uuid          _id = qb::generate_random_uuid();
+};
+
+struct walk_server : public async::io_handler<walk_server, walk_session> {};
+
+inline void
+walk_session::disconnect() {
+    static_cast<async::io_handler<walk_server, walk_session> &>(_server).disconnected(_id); // its end: the registry forgets it
+}
+
+} // namespace plan_test
+
+// The registry's table keeps the slots of the sessions that left it. A burst of 65 536 sessions, all but 3 gone: the
+// broadcast that follows reads 6 entries at most (`broadcast_reads()`), the next one those 3, and each reaches them once;
+// a session put in through sessions() is the table's and is reached too, one taken out through it is not; filled back,
+// the table is walked again and every session is reached once.
+TEST_F(IoPlanContractsTest, ABroadcastReadsTheSessionsRegisteredNowWhateverTheRegistryHeld) {
+    constexpr std::size_t                  kPeak = 65536;
+    constexpr std::size_t                  kLive = 3;
+    plan_test::walk_server                 server;
+    std::vector<qb::uuid>                  ids;
+    std::vector<plan_test::walk_session *> live;
+    for (std::size_t i = 0; i < kPeak; ++i) {
+        auto *session = server.registerSession(plan_test::walk_session::transport_io_type{});
+        ASSERT_NE(session, nullptr);
+        ids.push_back(session->id());
+        if (i < kLive)
+            live.push_back(session);
+    }
+    const auto slots = server.sessions().bucket_count();
+    ASSERT_GE(slots, kPeak);
+    for (std::size_t i = kLive; i < kPeak; ++i)
+        server.unregisterSession(ids[i]);
+    ASSERT_EQ(server.session_count(), kLive);
+    ASSERT_EQ(server.sessions().bucket_count(), slots)
+        << "the table gave its slots back: a walk of it would not read them, the case proves nothing";
+
+    server.stream('a');
+    std::cout << "[  COUNT   ] " << kPeak << " sessions registered, " << kLive << " left, " << slots
+              << " slots in the table: the broadcast read " << server.broadcast_reads() << '\n';
+    EXPECT_LE(server.broadcast_reads(), 2 * kLive) << "a broadcast read the slots the registry once filled, not its sessions";
+    for (auto *session : live)
+        EXPECT_EQ(session->received, 1u);
+    server.stream('a');
+    EXPECT_EQ(server.broadcast_reads(), kLive) << "a broadcast read the entries of sessions that had left";
+
+    auto extra = std::make_shared<plan_test::walk_session>(server);
+    server.sessions().emplace(extra->id(), extra);
+    server.stream('b');
+    EXPECT_EQ(extra->received, 1u) << "a session put in through sessions() was not reached";
+    server.stream('c');
+    EXPECT_EQ(server.broadcast_reads(), kLive + 1);
+    server.sessions().erase(extra->id());
+    server.stream('d');
+    EXPECT_EQ(extra->received, 2u) << "a session taken out through sessions() was reached";
+    for (auto *session : live)
+        EXPECT_EQ(session->received, 5u);
+
+    // Filled back: the table is walked again, and every session is reached once.
+    std::vector<plan_test::walk_session *> again;
+    for (std::size_t i = 0; i < kPeak / 2; ++i)
+        again.push_back(server.registerSession(plan_test::walk_session::transport_io_type{}));
+    server.stream('e');
+    EXPECT_EQ(server.broadcast_reads(), server.sessions().bucket_count());
+    std::size_t reached = 0;
+    for (auto *session : again)
+        reached += session->received;
+    EXPECT_EQ(reached, again.size());
+    for (auto *session : live)
+        EXPECT_EQ(session->received, 6u);
 }
 
 // =============================================================================

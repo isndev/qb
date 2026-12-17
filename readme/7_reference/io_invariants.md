@@ -444,7 +444,10 @@ registry, or as a member — never relocate them.
   in its buffer.
 - `stream()` / `stream_if()` fan-out reuses a persistent `_broadcast_scratch`
   vector (`src/qb/io/async/io_handler.h:174`) so broadcasting to N sessions
-  costs O(N) reads, not O(N²) allocations.
+  costs O(N) reads, not O(N²) allocations. N is the sessions registered, not
+  the slots the registry's table grew to: a table holding more than 64 slots a
+  session plus 1 024 is not walked, its sessions are kept beside it and each
+  checked against it (`broadcast_reads()` counts what the last broadcast read).
 
 ---
 

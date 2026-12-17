@@ -540,6 +540,16 @@ policy.
   handshaken connection there. A test-only CMake option, `QB_TESTS_QUIC_SERVER_ORACLE` (refused with `QB_INSTALL`),
   compiles into qb-io an oracle that checks the listener's kept state after each of its calls; qb's QUIC suites link
   qb-io's hooks variant, which always holds it.
+- **A broadcast reads the sessions registered now, whatever the registry held (Huly QB-1284).**
+  `io_handler::stream()` and `stream_if()` find their sessions in O(sessions registered). The registry's table keeps
+  every slot it grew to; once it holds more than 64 slots a session plus 1 024, its sessions are kept beside it, in the
+  order they came, and a broadcast reads those, each checked against the table, which decides -- a session put in or
+  taken out through `sessions()` included. The table is walked again once its sessions fill it back (16 slots a session
+  plus 1 024). A broadcast sends to the sessions registered when it starts, as before. Nothing rehashes the table: an
+  iterator into `sessions()` stays valid wherever it did. A registration and an unregistration cost what they did; the
+  unregistration that finds the table sparse walks it once, and the entries of sessions that left are dropped, a lookup
+  each, once they outnumber the sessions. `broadcast_reads()` tells how many entries the last broadcast read: the
+  table's slots, or the entries kept beside it. `io_handler` is 40 bytes larger (112 bytes on macOS arm64 with libc++).
 
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection: the

@@ -148,7 +148,7 @@ protected:
      */
     void
     disconnected(uuid ident) {
-        _sessions.erase(ident);
+        erase_session_(ident);
     }
 
 public:
@@ -298,7 +298,7 @@ public:
         }
 
         auto session        = std::make_shared<_Session>(static_cast<_Derived &>(*this), std::forward<Args>(args)...);
-        auto [it, inserted] = _sessions.emplace(session->id(), session);
+        auto [it, inserted] = emplace_session_(session);
 
         if (!inserted) {
             new_io.close();
@@ -383,11 +383,11 @@ public:
             if (still == _sessions.cend() || still->second != keep_alive)
                 return {typename _Session::transport_io_type{}, false}; // extracted or replaced inside its hook
             auto t_io = take_transport_(*keep_alive, queued);
-            _sessions.erase(still);
+            erase_session_(still);
             return {std::move(t_io), true};
         } else {
             auto t_io = take_transport_(*keep_alive, queued);
-            _sessions.erase(it);
+            erase_session_(it);
             return {std::move(t_io), true};
         }
     }
@@ -466,9 +466,7 @@ public:
     stream(_Args &&...args) {
         if (_broadcast_in_progress) {
             std::vector<std::shared_ptr<_Session>> local_snapshot;
-            local_snapshot.reserve(_sessions.size());
-            for (auto &[key, session] : _sessions)
-                local_snapshot.push_back(session);
+            snapshot_sessions_(local_snapshot);
             for (auto &session : local_snapshot)
                 (*session << ... << args);
             return static_cast<_Derived &>(*this);
@@ -479,10 +477,7 @@ public:
         // The snapshot is still mandatory to keep session shared-ptrs alive if a
         // handler disconnects the broadcaster's peers mid-iteration.
         try {
-            _broadcast_scratch.clear();
-            _broadcast_scratch.reserve(_sessions.size());
-            for (auto &[key, session] : _sessions)
-                _broadcast_scratch.push_back(session);
+            snapshot_sessions_(_broadcast_scratch);
             for (auto &session : _broadcast_scratch)
                 (*session << ... << args);
             _broadcast_scratch.clear();
@@ -511,9 +506,7 @@ public:
     stream_if(_Func const &func, _Args &&...args) {
         if (_broadcast_in_progress) {
             std::vector<std::shared_ptr<_Session>> local_snapshot;
-            local_snapshot.reserve(_sessions.size());
-            for (auto &[key, session] : _sessions)
-                local_snapshot.push_back(session);
+            snapshot_sessions_(local_snapshot);
             for (auto &session : local_snapshot)
                 if (func(*session))
                     (*session << ... << args);
@@ -522,10 +515,7 @@ public:
 
         _broadcast_in_progress = true;
         try {
-            _broadcast_scratch.clear();
-            _broadcast_scratch.reserve(_sessions.size());
-            for (auto &[key, session] : _sessions)
-                _broadcast_scratch.push_back(session);
+            snapshot_sessions_(_broadcast_scratch);
             for (auto &session : _broadcast_scratch)
                 if (func(*session))
                     (*session << ... << args);
@@ -537,6 +527,164 @@ public:
             throw;
         }
         return static_cast<_Derived &>(*this);
+    }
+
+    /**
+     * @brief How many entries the last broadcast (`stream()`, `stream_if()`) read to find its sessions
+     *
+     * The table's slots when it walked the table -- a table keeps the slots of the sessions that left it, and a walk
+     * reads them all --, the sessions kept beside the table when it holds far more slots than sessions. A diagnostic.
+     */
+    [[nodiscard]] std::size_t
+    broadcast_reads() const noexcept {
+        return _broadcast_reads;
+    }
+
+private:
+    // The registry's table keeps every slot it grew to, and a walk of it reads them all: after a burst of sessions
+    // that left, a broadcast would read the slots the burst filled. A table that holds far more slots than sessions --
+    // 64 a session and 1024 more -- is no longer walked: its sessions are kept beside it, in the order they came, and
+    // a broadcast reads those, each checked against the table, which decides (a caller may change it through
+    // sessions()). It is walked again once its sessions fill it back -- 16 a session and 1024 more. Nothing here
+    // rehashes the table: a caller's iterators into sessions() stay what they were.
+    std::vector<std::pair<uuid, _Session const *>> _live;
+    bool                                           _live_kept       = false;
+    std::size_t                                    _broadcast_reads = 0;
+
+    [[nodiscard]] bool
+    table_sparse_() const noexcept {
+        return _sessions.bucket_count() > 64 * _sessions.size() + 1024;
+    }
+
+    [[nodiscard]] bool
+    table_dense_() const noexcept {
+        return _sessions.bucket_count() <= 16 * _sessions.size() + 1024;
+    }
+
+    std::pair<typename session_map_t::iterator, bool>
+    emplace_session_(std::shared_ptr<_Session> const &session) {
+        auto placed = _sessions.emplace(session->id(), session);
+        if (placed.second && _live_kept) {
+            if (table_dense_()) {
+                forget_live_();
+            } else {
+                try {
+                    _live.emplace_back(placed.first->first, session.get());
+                } catch (...) {
+                    forget_live_(); // the table is walked, until an erase finds it sparse again
+                }
+            }
+        }
+        return placed;
+    }
+
+    void
+    erase_session_(uuid const &ident) {
+        if (_sessions.erase(ident))
+            after_erase_();
+    }
+
+    void
+    erase_session_(typename session_map_t::iterator at) {
+        _sessions.erase(at);
+        after_erase_();
+    }
+
+    void
+    after_erase_() noexcept {
+        if (!_live_kept) {
+            if (table_sparse_())
+                keep_live_(); // one walk of the table, when it becomes sparse
+        } else if (_live.size() > 2 * _sessions.size()) {
+            compact_live_(); // the entries of sessions that left, once they outnumber the sessions: a lookup each
+        }
+    }
+
+    void
+    keep_live_() noexcept {
+        try {
+            _live.clear();
+            _live.reserve(_sessions.size());
+            for (auto const &[id, session] : _sessions)
+                _live.emplace_back(id, session.get());
+            _live_kept = true;
+        } catch (...) {
+            forget_live_();
+        }
+    }
+
+    void
+    forget_live_() noexcept {
+        _live      = {};
+        _live_kept = false;
+    }
+
+    /// Whether an entry kept beside the table is the table's: its id names the same session there. The session is
+    /// never read through the entry.
+    [[nodiscard]] bool
+    registered_(std::pair<uuid, _Session const *> const &entry) const {
+        const auto at = _sessions.find(entry.first);
+        return at != _sessions.end() && at->second.get() == entry.second;
+    }
+
+    void
+    compact_live_() noexcept {
+        try { // a lookup hashes the id, which may allocate
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < _live.size(); ++i)
+                if (registered_(_live[i]))
+                    _live[kept++] = _live[i];
+            _live.resize(kept);
+        } catch (...) {
+            forget_live_();
+        }
+    }
+
+    /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
+    /// to, one registered during it is not.
+    void
+    snapshot_sessions_(std::vector<std::shared_ptr<_Session>> &out) {
+        out.clear();
+        _broadcast_reads = 0;
+        if (_live_kept) {
+            out.reserve(_live.size());
+            _broadcast_reads = _live.size();
+            try { // a lookup hashes the id, which may allocate
+                std::size_t kept = 0;
+                for (std::size_t i = 0; i < _live.size(); ++i) {
+                    const auto entry = _live[i];
+                    const auto at    = _sessions.find(entry.first);
+                    if (at == _sessions.end() || at->second.get() != entry.second)
+                        continue; // it left the table
+                    _live[kept++] = entry;
+                    out.push_back(at->second);
+                }
+                _live.resize(kept);
+            } catch (...) {
+                forget_live_();
+            }
+            if (_live_kept && out.size() == _sessions.size())
+                return;
+            out.clear(); // the table holds a session the sequence does not -- one put in through sessions() --: walked
+        }
+        out.reserve(_sessions.size());
+        if (_live_kept)
+            forget_live_(); // rebuilt below from the walk, if the table is still sparse
+        bool keep = table_sparse_();
+        if (keep) {
+            try {
+                _live.reserve(_sessions.size());
+            } catch (...) {
+                keep = false;
+            }
+        }
+        _broadcast_reads += _sessions.bucket_count();
+        for (auto const &[id, session] : _sessions) {
+            out.push_back(session);
+            if (keep)
+                _live.emplace_back(id, session.get());
+        }
+        _live_kept = keep;
     }
 };
 
