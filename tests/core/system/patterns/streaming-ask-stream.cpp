@@ -354,3 +354,7 @@ TEST(AskStream, ReclaimedWhileParkedNoUAF) {
     EXPECT_EQ(g_reclaim_chunk.load(), 42)
         << "the chunk never landed while the reclaimed frame was the registered waiter — the UAF path was not exercised";
 }
+
+// Every member of stream_next_awaiter<E> compiles: an explicit instantiation definition instantiates them all, the
+// hook it links on the token included (QB-1284).
+template struct qb::detail::stream_next_awaiter<Feed>;

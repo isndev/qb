@@ -200,6 +200,9 @@ namespace channel_lifetime_test {
 
 // A copyable payload whose move throws while `armed`: parked as a rendezvous sender, it makes the wake that a select's
 // registration runs throw out of await_suspend.
+/// What move_throws throws: a type of the case's own, caught exactly (channel_closed, a runtime_error, is not).
+struct move_refused {};
+
 struct move_throws {
     int                v     = 0;
     static inline bool armed = false;
@@ -210,7 +213,7 @@ struct move_throws {
     move_throws(move_throws &&o)
         : v(o.v) {
         if (armed)
-            throw std::runtime_error("move_throws: armed");
+            throw move_refused{};
     }
     move_throws &operator=(move_throws const &) = default;
     move_throws &operator=(move_throws &&)      = default;
@@ -246,7 +249,7 @@ TEST_F(ChannelLifetime, SelectWhoseRegistrationWakeThrowsStaysParkedAndTheSender
     coro_scheduler().spawn([&]() -> task<void> {
         try {
             co_await ch.send(move_throws{5}); // parks: nobody receives
-        } catch (std::runtime_error const &) {
+        } catch (channel_lifetime_test::move_refused const &) {
             sender_threw.store(true);
         }
     });
@@ -260,7 +263,7 @@ TEST_F(ChannelLifetime, SelectWhoseRegistrationWakeThrowsStaysParkedAndTheSender
             try {
                 auto r = co_await select(ch); // register -> wake the sender -> its move throws: the sender's to know
                 received.store(r.closed ? -2 : std::any_cast<move_throws>(r.value).v);
-            } catch (std::runtime_error const &) {
+            } catch (channel_lifetime_test::move_refused const &) {
                 selector_threw.store(true);
             }
             big[1] = big[0];

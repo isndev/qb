@@ -106,9 +106,16 @@ struct channel_waiter_census {
 
 /**
  * @brief Multi-Producer Single-Consumer channel
- * @tparam T Type of values passed through the channel. A copy or a move of `T` that throws is told to the party
- *           whose value it was -- a sender's own `send`, a receive's own receive -- and to no other; one limit: a
- *           reclaimed receive gives its value back from its destructor, where a move that throws ends the program.
+ * @tparam T Type of values passed through the channel. A copy or a move of `T` that throws while a value is handed
+ *           over is told to the party whose value it was -- a sender's own `send` / `send_for`, the value staying
+ *           where it was -- and to no other. Once a value has been handed to a receive it is that receive's: a move
+ *           that throws while the receive takes it (into what `recv()`, `recv_for()`, `select()` or `try_recv()`
+ *           returns) is told to that receive, and the value ends with it; `try_recv()`'s first move, before the pop,
+ *           leaves the value first in line if it throws. An allocation the channel makes during a hand-off -- the
+ *           `std::any` of a `select()` / `recv_for()` waiter, for a `T` it cannot hold inline -- that fails is told to
+ *           the waiter for a `T` that moves without throwing, to the sender for one whose move may throw; nothing is
+ *           lost in either. One limit: a reclaimed receive gives its value back from its destructor, where a move that
+ *           throws, or the growth of the buffer it is put back into (any `T`), ends the program.
  *
  * Channels enable communication between coroutines without explicit locks.
  * Multiple producers can send values; a single consumer receives them.
@@ -304,6 +311,9 @@ public:
      * @param value Value to send
      * @return Awaiter that completes when value is in buffer
      * @throws channel_closed if channel is closed
+     * @throws whatever the copy or the move of `value` threw when it was handed over -- at once, or by the wake of a
+     *         parked send (the room then goes to the next parked sender); for a `T` that moves without throwing, only
+     *         an allocation of the channel's own (see the class's `@tparam T`)
      */
     [[nodiscard]] send_awaiter
     send(T value) {
@@ -461,7 +471,7 @@ public:
     std::optional<T>
     try_recv() {
         if (!_buffer.empty()) {
-            T value = std::move(_buffer.front());
+            T value = std::move(_buffer.front()); // if this move throws, the value stays first in line
             _buffer.pop_front();
             wake_one_sender_if_any();
             return value;
@@ -855,6 +865,8 @@ public:
      * @param value  Value to send
      * @param timeout Maximum time to wait for buffer space
      * @return true if sent, false on timeout or closed channel
+     * @throws whatever the copy or the move of `value` threw when it was handed over, as `send()` does: a parked
+     *         `send_for` told by a wake is resumed once, its watchdog silenced
      *
      * A move-only `T` is handed over by every path a parked receiver or a free slot offers, and never to a
      * `select()` or `recv_for()` waiter (see `recv_for`): with only such a waiter parked, the value waits for a
@@ -1188,7 +1200,8 @@ private:
         }
     }
 
-    void wake_one_sender_telling_failures();
+    void wake_one_sender_telling_failures()
+    requires(!handoff_nothrow); // an explicit instantiation skips it otherwise
 
     /// The pop sites' wake: see `wake_one_sender` for why the test is inline on GCC and Clang and not on MSVC.
     void
@@ -1734,7 +1747,9 @@ select(std::vector<channel<T> *> chs) {
 // that just parked stays parked (deliver() assigns before it unlinks).
 template <typename T>
 void
-channel<T>::wake_one_sender_telling_failures() {
+channel<T>::wake_one_sender_telling_failures()
+requires(!handoff_nothrow)
+{
     while (auto *entry = _send_head) {
         if (entry->guard && *entry->guard) {
             unlink_sender(*entry);
