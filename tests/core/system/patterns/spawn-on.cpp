@@ -2078,6 +2078,24 @@ TEST(OrderedTable, AKillAnswersWhatIsLeftInTheOrderOfItsTickets) {
 // A table moved from, by construction or by assignment, is empty, its count of holes included: three entries put in
 // it again and the first of them removed leave one hole beside two live entries, and nothing is packed. A count of
 // holes kept from before the move packed at once.
+// erase_if() over a table with holes leaves none: 8 entries, 3 removed from the middle (3 holes, 5 live), an erase_if()
+// that removes nothing packs them; two more removals leave 2 holes beside 3 live entries -- no pack, 5 slots. A count of
+// holes erase_if() did not reset packed at once (3 slots).
+TEST(OrderedTable, EraseIfOverHolesLeavesNoHoleCounted) {
+    Table t;
+    for (std::uint64_t k = 1; k <= 8; ++k)
+        t.insert(CountedTicket{k}, Waiting{k});
+    for (std::uint64_t k = 2; k <= 4; ++k)
+        t.erase(CountedTicket{k});
+    ASSERT_EQ(t.slots(), 8u);
+    EXPECT_EQ(t.erase_if([](CountedTicket const &, Waiting const &) noexcept { return false; }), 0u);
+    ASSERT_EQ(t.slots(), 5u) << "erase_if() packs as it walks";
+    t.erase(CountedTicket{6});
+    t.erase(CountedTicket{7});
+    EXPECT_EQ(t.slots(), 5u) << "two holes beside three live entries: nothing to pack";
+    EXPECT_EQ(t.size(), 3u);
+}
+
 TEST(OrderedTable, ATableMovedFromIsEmptyItsHolesIncluded) {
     const auto with_holes = [] {
         Table t;

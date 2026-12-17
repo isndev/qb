@@ -1235,7 +1235,11 @@ TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt1
             Most arms;
             for (std::uint64_t k = 0; k < n; ++k)
                 arms.add(arm(l, nodes[longer + k], 1'000'000'000ull + k / 4)); // one shorter timeout, four arms an instant
-            most_at[i] = arms.most;
+            most_at[i]           = arms.most;
+            std::uint64_t listed = 0; // the step back's boundary, by place
+            for (std::uint64_t k = 0; k < n; ++k)
+                listed += nodes[longer + k].place == qb::detail::deadline_place::list ? 1 : 0;
+            EXPECT_EQ(listed, longer <= order::step_back ? n : 0u) << longer << " longer, n=" << n << ": arms into the list";
             print(longer == 1   ? "after 1 longer"
                   : longer == 3 ? "after 3 longer"
                   : longer == 4 ? "after 4 longer"

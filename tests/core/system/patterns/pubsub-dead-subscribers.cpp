@@ -798,8 +798,9 @@ enum : std::size_t { A, B, C, D, E, G, kSubs };
 
 std::array<std::vector<int>, kSubs> g_heard; // written by core 0 only, as the three below
 std::array<qb::ActorId, kSubs>      g_ids{};
-bool                                g_e_subscribed = false;
-bool                                g_e_active     = false;
+bool                                g_e_subscribed             = false;
+bool                                g_e_active                 = false;
+std::size_t                         g_count_while_e_activating = 0;
 
 class PhaseSub final : public qb::Actor {
     const std::size_t _n;
@@ -858,6 +859,7 @@ public:
         } else if (_state == 0 && g_e_subscribed) {
             _state = 1;
             bus->subscribe(g_ids[G]); // E is Activating
+            g_count_while_e_activating = bus->subscriber_count();
         } else if (_state == 1 && g_e_active) {
             _state = 2;
             _at    = _pass;
@@ -880,8 +882,9 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
         SCOPED_TRACE(with_d ? "D subscribed" : "D not subscribed: G's subscribe prunes");
         for (auto &heard : g_heard)
             heard.clear();
-        g_e_subscribed = false;
-        g_e_active     = false;
+        g_e_subscribed             = false;
+        g_e_active                 = false;
+        g_count_while_e_activating = 0;
         qb::Main main;
         main.addActor<qb::PubSub<Note>>(0);
         for (std::size_t n = 0; n < kSubs; ++n)
@@ -896,6 +899,7 @@ TEST(PubSubDeadSubscribers, ASubscriberActivatingAfterItsSubscribeIsKeptAndRecei
         EXPECT_EQ(g_heard[G], (std::vector<int>{2, 3, 4}));
         EXPECT_EQ(g_heard[D], with_d ? (std::vector<int>{1, 2, 3, 4}) : std::vector<int>{});
         EXPECT_TRUE(g_heard[B].empty());
+        EXPECT_EQ(g_count_while_e_activating, with_d ? 5u : 4u) << "subscriber_count() counts E while it is Activating";
     }
 }
 
