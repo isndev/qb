@@ -1329,6 +1329,13 @@ policy.
   own id) and `qb-core-test-unit-unordered-map-contract` (`AnEraseTakesTheEntryOutBeforeItDestroysTheValue` and two
   more).
 
+- **A QUIC registry's walking close holds no place in its table across the release of a session (Huly QB-1284).**
+  `quic::io_handler::clearSessions()`, and `clearSessions(connection_id)` when its index does not know every session (a
+  session put in or taken out through `sessions()`, a key it could not list), walked the table and let each session go
+  holding the entry after it: a released session's destructor -- the program's code -- that took that entry out of the
+  registry made the walk read freed memory (AddressSanitizer: heap-use-after-free). The walks take the keys first, in
+  the table's order, then let each session go by its key; with no room for the keys they begin again after each
+  release, as many times as they counted sessions. A session a destructor admits while they run outlives the call.
 - **A QUIC stream's stop of its own reading is told once, and nothing follows the whole close of its own reset (Huly
   QB-1284).** ngtcp2 calls the `stream_stop_sending` callback for the code a call of ours passed, and the native
   backend told it again after `stop_stream()` and `reset_stream()` had told it: in 3.3.0 a `stream_closed` handler

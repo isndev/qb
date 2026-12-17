@@ -75,6 +75,7 @@
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <stdexcept>
@@ -12173,6 +12174,12 @@ struct Session : public qb::io::async::quic::client<Session, Registry> {
 struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
     std::function<void(Session &)> on_destroyed; ///< run by the first session destroyed after it is set, then cleared
 
+    /// The sessions let go while what they read of the registry lives: a case that failed leaves some.
+    ~Registry() {
+        on_destroyed = nullptr;
+        clearSessions();
+    }
+
     /// Data for a stream, fed as a facade of one's own feeds it: a stream the cap refuses is remembered as ended.
     void
     feed(std::uint64_t connection_id, std::uint64_t stream_id) {
@@ -12275,4 +12282,69 @@ TEST(QuicRegistryIndex, ASessionAdmittedWhileItsConnectionClosesStaysListedUntil
     EXPECT_EQ(registry.session(1, 100), nullptr) << "the next close of the connection left it registered";
     EXPECT_FALSE(door::lists(registry, 1));
     EXPECT_EQ(registry.session_count(), 0u);
+}
+
+namespace quic_adapter_close_test {
+
+/// The entry a walk of the table holds when it lets the first session of `connection_id` go: the key after it.
+inline std::optional<qb::io::async::quic::stream_key>
+walked_after_first_of(Registry &registry, std::uint64_t connection_id) {
+    bool first = false;
+    for (auto const &[key, session] : registry.sessions()) {
+        if (first)
+            return key;
+        first = key.connection_id == connection_id;
+    }
+    return std::nullopt;
+}
+
+} // namespace quic_adapter_close_test
+
+/**
+ * @test A close that walks the table holds no place in it across the release of a session
+ * @brief Huly QB-1284: when the index does not know every session -- one put in through sessions() -- a connection's
+ *        close walks the table, and clearSessions() always walks it. The walk let each session go holding the entry
+ *        after it, and the session's destructor -- the program's code -- may take that entry out: the walk then read
+ *        freed memory (AddressSanitizer: heap-use-after-free). The walks take the keys first, then let each session go
+ *        by its key: the destructor takes out the session the walk would have read next, and the closes clear what is
+ *        theirs and nothing else.
+ */
+TEST(QuicRegistryIndex, AWalkingCloseHoldsNoPlaceInTheTableAcrossTheReleaseOfASession) {
+    using quic_adapter_close_test::Registry;
+    using quic_adapter_close_test::Session;
+    Registry registry;
+    for (std::uint64_t c = 1; c <= 8; ++c)
+        for (std::uint64_t s = 0; s < 4; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    registry.sessions().emplace(qb::io::async::quic::stream_key{99, 0}, std::make_shared<Session>(registry, 0)); // the walk
+
+    std::uint64_t                                  closing = 0;
+    std::optional<qb::io::async::quic::stream_key> next;
+    for (std::uint64_t c = 1; c <= 8 && !next; ++c)
+        if ((next = quic_adapter_close_test::walked_after_first_of(registry, c)))
+            closing = c;
+    ASSERT_TRUE(next.has_value());
+    registry.on_destroyed = [&registry, taken = *next](Session &) {
+        registry.unregisterSession(taken.connection_id, taken.stream_id);
+    };
+    registry.clearSessions(closing);
+    EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
+    EXPECT_EQ(registry.session(next->connection_id, next->stream_id), nullptr);
+    for (std::uint64_t s = 0; s < 4; ++s)
+        EXPECT_EQ(registry.session(closing, 4 * s), nullptr);
+    const auto left = registry.session_count();
+    EXPECT_EQ(left, 8u * 4u + 1u - 4u - (next->connection_id == closing ? 0u : 1u));
+
+    // clearSessions(): the first session it lets go takes out the one its walk reads next.
+    auto second = registry.sessions().begin();
+    ASSERT_NE(second, registry.sessions().end());
+    ++second;
+    ASSERT_NE(second, registry.sessions().end());
+    registry.on_destroyed = [&registry, taken = second->first](Session &) {
+        registry.unregisterSession(taken.connection_id, taken.stream_id);
+    };
+    registry.clearSessions();
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(registry.session_count(), 0u);
+    EXPECT_EQ(registry.taken_out_count(), 0u);
 }

@@ -193,6 +193,15 @@ qb_add_test(MODULE qb-io TIER unit NAME loop-destroy-detaches   SOURCES async/lo
 # registered under every sanitizer, that case skips where the runtime defines every form.
 qb_add_test(MODULE qb-io TIER unit NAME session-registry        SOURCES async/session-registry.cpp        DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp          DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+# quic-close-alloc (Huly QB-1284): a QUIC registry's walking closes, their list of keys refused by the allocator, hold no
+# place in the table across a session's release and let go what is theirs. Alone in its binary: it replaces the global
+# allocation functions (tests/shared/qb_test_global_allocation.h), registered where a program can replace them and not
+# under MSVC's Debug standard library -- uri-alloc's gate (below); its static_assert holds it to the header's own.
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address")))
+    AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    qb_add_test(MODULE qb-io TIER unit NAME quic-close-alloc SOURCES quic/quic-close-alloc.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+endif ()
 
 # --- coroutine (pure: scheduler/awaiter/generator/channel/sync/combinator/scope/etc.) ---
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
