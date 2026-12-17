@@ -1162,6 +1162,25 @@ policy.
   environment), an empty shard and one shard of one, the list of the cases, the help, a binary with its own `main()`,
   and a qb entry's `SKIP_RETURN_CODE`.
 
+- **A qb test binary that counts allocations or makes one fail replaces all twenty global allocation functions,
+  through one header (Huly QB-1284).** `tests/shared/qb_test_global_allocation.h` -- on the include path of every
+  test `qb_add_test()` builds, qb's own and a module's, through `qb-test-main` -- defines the plain, array, nothrow and
+  aligned forms of `operator new` and every `operator delete` beside them, each block given back to the allocator
+  that made it, and shows every allocation first to the binary's `qb::test::global_allocation::admit(size)`, which
+  counts it or refuses it: std::bad_alloc out of a throwing form, nullptr out of a nothrow one. A form a binary left
+  out stayed a sanitizer runtime's: GoogleTest's `stable_sort()` takes its buffer with the nothrow `new` and gives it
+  back with the sized `delete`, an alloc-dealloc mismatch under AddressSanitizer when only one of the two is
+  replaced, and where a runtime defines every form strong -- clang's Thread-, Memory- and DataFlowSanitizer and its
+  LeakSanitizer alone, off Apple -- a binary that defines any of them does not link, and the build of the whole suite
+  stops there. Under those runtimes the header defines none and `qb::test::global_allocation::replaced` is false:
+  `qb-io-test-unit-uuid-codec` skips its allocation count by name and runs its other cases, the core string test
+  asserts no bound, and the binaries every case of which needs the replacement are not registered, as before. The
+  five binaries of qb that replace the functions take the header -- the uuid codec, the core string test, uri-alloc,
+  close-after-peer-alloc and quic-native-alloc-failure --, so the string test counts array and aligned allocations
+  too and quic-native-alloc-failure's sweeps fail an aligned allocation as any other.
+  `qb-io-test-unit-global-allocation` holds the header to its twenty forms, to the size each allocation asks for, to
+  the alignment of the aligned ones and to the standard library's own allocations.
+
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the
   orders where it cannot (Huly QB-1246).** Each spawned root goes with its chain down to the awaiter parked on a
   watcher, whose destructor stops it, then the frames queued and the frames completed, sixteen passes at most. It is

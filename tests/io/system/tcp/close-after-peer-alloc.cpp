@@ -32,12 +32,11 @@
 #include <qb/io/tcp/socket.h>
 
 #include "../../shared/close_after_peer_support.h"
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
 
 using namespace std::chrono_literals;
 
-// The Nth allocation of the calling thread fails, while armed. Every form of the global allocation functions is
-// replaced, the nothrow and the array ones included: a sanitizer's runtime supplies its own for whatever form is left
-// out, and a block one of those allocated must not reach free().
+// The Nth allocation of the calling thread fails, while armed, whichever form makes it.
 namespace close_after_peer_alloc_test::injection {
 
 thread_local int  countdown = -1;    ///< -1: off; otherwise the allocations left before the one that fails.
@@ -57,76 +56,12 @@ fail_now() noexcept {
     return false;
 }
 
-inline void *
-plain(std::size_t size) {
-    if (fail_now())
-        throw std::bad_alloc();
-    if (void *p = std::malloc(size ? size : 1))
-        return p;
-    throw std::bad_alloc();
-}
-
-inline void *
-aligned(std::size_t size, std::align_val_t alignment) {
-    if (fail_now())
-        throw std::bad_alloc();
-    const std::size_t a = static_cast<std::size_t>(alignment);
-#if defined(_WIN32)
-    void *p = _aligned_malloc(size ? size : 1, a);
-#else
-    void *p = nullptr;
-    if (::posix_memalign(&p, a < sizeof(void *) ? sizeof(void *) : a, size ? size : 1) != 0)
-        p = nullptr;
-#endif
-    if (p)
-        return p;
-    throw std::bad_alloc();
-}
-
-inline void
-release_aligned(void *p) noexcept {
-#if defined(_WIN32)
-    _aligned_free(p);
-#else
-    std::free(p);
-#endif
-}
-
-template <typename Allocate>
-inline void *
-or_null(Allocate &&allocate) noexcept {
-    try {
-        return allocate();
-    } catch (...) {
-        return nullptr;
-    }
-}
-
 } // namespace close_after_peer_alloc_test::injection
 
-// clang-format off
-namespace inj = close_after_peer_alloc_test::injection;
-void *operator new(std::size_t n) { return inj::plain(n); }
-void *operator new[](std::size_t n) { return inj::plain(n); }
-void *operator new(std::size_t n, std::nothrow_t const &) noexcept { return inj::or_null([n] { return inj::plain(n); }); }
-void *operator new[](std::size_t n, std::nothrow_t const &) noexcept { return inj::or_null([n] { return inj::plain(n); }); }
-void *operator new(std::size_t n, std::align_val_t a) { return inj::aligned(n, a); }
-void *operator new[](std::size_t n, std::align_val_t a) { return inj::aligned(n, a); }
-void *operator new(std::size_t n, std::align_val_t a, std::nothrow_t const &) noexcept { return inj::or_null([n, a] { return inj::aligned(n, a); }); }
-void *operator new[](std::size_t n, std::align_val_t a, std::nothrow_t const &) noexcept { return inj::or_null([n, a] { return inj::aligned(n, a); }); }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete(void *p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
-void operator delete(void *p, std::nothrow_t const &) noexcept { std::free(p); }
-void operator delete[](void *p, std::nothrow_t const &) noexcept { std::free(p); }
-void operator delete(void *p, std::align_val_t) noexcept { inj::release_aligned(p); }
-void operator delete[](void *p, std::align_val_t) noexcept { inj::release_aligned(p); }
-void operator delete(void *p, std::size_t, std::align_val_t) noexcept { inj::release_aligned(p); }
-void operator delete[](void *p, std::size_t, std::align_val_t) noexcept { inj::release_aligned(p); }
-void operator delete(void *p, std::align_val_t, std::nothrow_t const &) noexcept { inj::release_aligned(p); }
-void operator delete[](void *p, std::align_val_t, std::nothrow_t const &) noexcept { inj::release_aligned(p); }
-// clang-format on
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    return !close_after_peer_alloc_test::injection::fail_now();
+}
 
 namespace close_after_peer_alloc_test {
 

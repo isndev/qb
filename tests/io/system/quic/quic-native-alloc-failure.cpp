@@ -13,8 +13,9 @@
  *        taken, its data delivered.
  *
  * The native backend's send queues the data and counts it, then drains its transport (Huly QB-1283).
- * This binary replaces the global operator new with one that can be told to fail the N-th
- * allocation of the thread that arms it, once; a send is armed for each N in turn, until it makes no N-th allocation.
+ * This binary replaces the global allocation functions -- every form, tests/shared/qb_test_global_allocation.h -- with ones
+ * that can be told to fail the N-th allocation of the thread that arms it, once; a send is armed for each N in turn,
+ * until it makes no N-th allocation.
  * - Before any connection the backend only queues: a send that an allocation refused counted nothing, and the queue's
  *   one frame is still free for the next one (counted before it was queued, the next send overflowed the queue).
  * - On a connection, driven in memory with its peer: a send that threw delivered nothing; one that returned delivered
@@ -61,6 +62,7 @@
 #include <qb/io/async/quic.h>
 #include <qb/io/quic.h>
 
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admits() below fails one
 #include "qb_test_private_member.h"
 #include "../../shared/loop_kill.h"
 #include "../../shared/quic_test_doubles.h"
@@ -117,23 +119,22 @@ resume(std::size_t const left) noexcept {
     t_fail_in = left;
 }
 
-void *
-allocate(std::size_t const size) {
+/// Whether the allocation of `size` bytes this thread is about to make is made: false fails it.
+bool
+admits(std::size_t const size) noexcept {
     if (t_record_size && t_first_size == 0)
         t_first_size = size;
     if (t_fail_size != 0 && size == t_fail_size) {
         t_fired = true;
-        throw std::bad_alloc{};
+        return false;
     }
     if (t_fail_in != 0 && --t_fail_in == 0) {
         t_fired = true;
         if (t_lasting)
             t_fail_in = 1; // the next one fails too
-        throw std::bad_alloc{};
+        return false;
     }
-    if (void *const memory = std::malloc(size == 0 ? 1 : size))
-        return memory;
-    throw std::bad_alloc{};
+    return true;
 }
 
 /// MSVC's debug STL allocates a container proxy in operations the standard makes noexcept: a failure injected there
@@ -250,55 +251,11 @@ struct Pair {
 
 } // namespace quic_native_alloc_failure_test
 
-// The replaceable allocation functions of the whole program, the nothrow forms included, all over malloc and free. The
-// aligned forms keep the runtime's own pair.
-void *
-operator new(std::size_t size) {
-    return quic_native_alloc_failure_test::allocate(size);
-}
-void *
-operator new[](std::size_t size) {
-    return quic_native_alloc_failure_test::allocate(size);
-}
-void *
-operator new(std::size_t size, std::nothrow_t const &) noexcept {
-    try {
-        return quic_native_alloc_failure_test::allocate(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-void *
-operator new[](std::size_t size, std::nothrow_t const &) noexcept {
-    try {
-        return quic_native_alloc_failure_test::allocate(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-void
-operator delete(void *memory, std::nothrow_t const &) noexcept {
-    std::free(memory);
-}
-void
-operator delete[](void *memory, std::nothrow_t const &) noexcept {
-    std::free(memory);
-}
-void
-operator delete(void *memory) noexcept {
-    std::free(memory);
-}
-void
-operator delete[](void *memory) noexcept {
-    std::free(memory);
-}
-void
-operator delete(void *memory, std::size_t) noexcept {
-    std::free(memory);
-}
-void
-operator delete[](void *memory, std::size_t) noexcept {
-    std::free(memory);
+// Every allocation of the whole program, whichever of the twenty forms makes it -- the aligned ones included -- is
+// shown to admits() first (qb_test_global_allocation.h).
+bool
+qb::test::global_allocation::admit(std::size_t size) noexcept {
+    return quic_native_alloc_failure_test::admits(size);
 }
 
 using quic_native_alloc_failure_test::arm;

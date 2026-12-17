@@ -43,84 +43,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <gtest/gtest.h>
 #include <qb/string.h>
 
-// The bytes the program asks the global allocator for while `string_alloc_probe::counting` is set: the oracle of the
-// bounded extraction (Huly QB-1002). The replacement is the standard's own -- malloc / free underneath -- and counts
-// nothing outside the window a test opens. EVERY scalar form is replaced, the nothrow pair included: a sanitizer
-// runtime supplies its own of each form, and a block taken by one family and given back to the other is an
-// alloc-dealloc mismatch (gtest's stable_sort takes its buffer with the nothrow form and frees it with the sized one).
-// The array and aligned forms are left whole to one family -- the runtime's, or the library's, which call these.
-//
-// Not under clang's Thread-, Memory- or DataFlowSanitizer, nor its LeakSanitizer alone: each runtime is a static
-// archive that defines the scalar forms beside the array ones, strong, so replacing the scalar forms is a duplicate
-// definition at link (clang-22, libclang_rt.tsan_cxx; clang 19, libclang_rt.msan_cxx, libclang_rt.dfsan and
-// libclang_rt.lsan -- with Address- or HWAddressSanitizer, LeakSanitizer is theirs, whose forms are weak).
-// There the probe counts nothing and the bound below is not asserted; the release, ASan and MSVC builds assert it,
-// and gcc's sanitizers (shared runtimes) still do.
-#if defined(__clang__) && defined(__has_feature)
-#if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(dataflow_sanitizer) \
-    || (__has_feature(leak_sanitizer) && !__has_feature(address_sanitizer) && !__has_feature(hwaddress_sanitizer))
-#define QB_STRING_PROBE_REPLACES_ALLOCATOR 0
-#endif
-#endif
-#if !defined(QB_STRING_PROBE_REPLACES_ALLOCATOR)
-#define QB_STRING_PROBE_REPLACES_ALLOCATOR 1
-#endif
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts the bytes
 
+// The bytes the program asks the global allocator for while `string_alloc_probe::counting` is set: the oracle of the
+// bounded extraction (Huly QB-1002), every form counted, nothing outside the window a test opens. Where a sanitizer's
+// runtime defines every form (clang's Thread-, Memory- or DataFlowSanitizer, its LeakSanitizer alone), none is
+// replaced: the probe counts nothing and the bound below is not asserted; every other build asserts it.
 namespace string_alloc_probe {
 std::atomic<bool>        counting{false};
 std::atomic<std::size_t> bytes{0};
-
-inline void *
-allocate(std::size_t size) noexcept {
-    if (counting.load(std::memory_order_relaxed))
-        bytes.fetch_add(size, std::memory_order_relaxed);
-    return std::malloc(size ? size : 1);
-}
 } // namespace string_alloc_probe
 
-#if QB_STRING_PROBE_REPLACES_ALLOCATOR
-void *
-operator new(std::size_t size) {
-    if (void *p = string_alloc_probe::allocate(size))
-        return p;
-    throw std::bad_alloc();
+bool
+qb::test::global_allocation::admit(std::size_t size) noexcept {
+    if (string_alloc_probe::counting.load(std::memory_order_relaxed))
+        string_alloc_probe::bytes.fetch_add(size, std::memory_order_relaxed);
+    return true;
 }
-
-void *
-operator new(std::size_t size, std::nothrow_t const &) noexcept {
-    return string_alloc_probe::allocate(size);
-}
-
-void
-operator delete(void *p) noexcept {
-    std::free(p);
-}
-
-void
-operator delete(void *p, std::nothrow_t const &) noexcept {
-    std::free(p);
-}
-
-#if defined(__cpp_sized_deallocation)
-void
-operator delete(void *p, std::size_t) noexcept {
-    // g++ 16 (16.2.0, not g++ 14) pairs this free() with an inlined ::operator new as mismatched, not reading that the
-    // replacement above takes every scalar block from malloc.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
-#endif
-    std::free(p);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-}
-#endif
-#endif // QB_STRING_PROBE_REPLACES_ALLOCATOR
 
 namespace {
 
@@ -1090,8 +1032,17 @@ TEST_F(StringTest, ExtractionKeepsTheCapacityAndNeverBuffersTheWord) {
     string_alloc_probe::counting.store(true);
     huge >> kept;
     string_alloc_probe::counting.store(false);
-    if (QB_STRING_PROBE_REPLACES_ALLOCATOR) {
+    if (qb::test::global_allocation::replaced) {
         EXPECT_LT(string_alloc_probe::bytes.load(), std::size_t{4096}) << "the word was buffered before it was cut";
+        // The probe sees a buffered word: the same one read into a std::string takes its megabyte.
+        std::istringstream again(std::string(1u << 20, 'w'));
+        std::string        buffered;
+        string_alloc_probe::bytes.store(0);
+        string_alloc_probe::counting.store(true);
+        again >> buffered;
+        string_alloc_probe::counting.store(false);
+        EXPECT_GE(string_alloc_probe::bytes.load(), std::size_t{1} << 20) << "the probe did not see a std::string's buffer";
+        EXPECT_EQ(buffered.size(), std::size_t{1} << 20);
     }
     EXPECT_EQ(std::string_view(kept), "wwwwwwww");
     huge >> rest;

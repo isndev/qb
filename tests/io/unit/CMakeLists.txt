@@ -285,7 +285,10 @@ unset(_qb_multi_config)
 qb_add_test(MODULE qb-io TIER unit NAME region-cache SOURCES core/region-cache.cpp DEPENDS ${PROJECT_NAME})
 # uuid-codec pins the stduuid fork's text and name codecs (Huly QB-382, QB-383): operator<< writes the canonical text
 # whatever the stream's formatting state and leaves that state as it found it, and the SHA-1 behind UUIDv5 encodes the
-# message length on 64 bits -- the 2^29-byte boundary case runs in optimised builds only (see the source).
+# message length on 64 bits -- the 2^29-byte boundary case runs in optimised builds only (see the source). Its hash
+# allocates nothing (Huly QB-1284), counted by the global allocation functions the binary replaces
+# (tests/shared/qb_test_global_allocation.h): registered under every sanitizer, that case skips where the runtime
+# defines every form.
 qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp DEPENDS ${PROJECT_NAME})
 # nanolog-record pins nanolog's record and its NonGuaranteedLogger ring (Huly QB-366, QB-367, QB-368): a char array is
 # copied into the record, a text field keeps its whole length, a ring its 32-bit indices cannot count is refused. Like
@@ -552,6 +555,15 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address")))
     AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
     qb_add_test(MODULE qb-io TIER unit NAME uri-alloc SOURCES core/uri-alloc.cpp DEPENDS ${PROJECT_NAME})
+endif ()
+# global-allocation (Huly QB-1284): the replacement every test that counts or fails allocations includes
+# (tests/shared/qb_test_global_allocation.h) -- the twenty forms each shown to its hook with their size, each block
+# given back by its own family, a refused allocation failing as its form does, the standard library's own allocations
+# through it. Registered where a program can replace the forms -- uri-alloc's gate without its MSVC Debug clause: no
+# allocation the standard library makes is refused here --, which the source's static_assert holds to the header's own.
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qb_add_test(MODULE qb-io TIER unit NAME global-allocation SOURCES core/global-allocation.cpp DEPENDS ${PROJECT_NAME})
 endif ()
 # build-contract-verdict (Huly QB-1248): the build contracts' verdict (cmake/check_build_contract.cmake) judged on
 # outputs planted in a languageless fixture, nothing compiled -- a verdict that accepted a unit that builds, a second

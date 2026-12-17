@@ -23,21 +23,19 @@
  *    64-bit message bit length and four zero bytes for the high ones (Huly QB-383): from 2^29 bytes hashed (512 MiB,
  *    namespace included) the digest was not SHA-1's. Known answers come from FIPS 180 and RFC 9562 / Python's
  *    hashlib and uuid modules, an implementation independent of this one.
- *  - The HASH. `std::hash<uuid>` reads the 16 bytes: noexcept, no allocation (counted by this binary's own
- *    `operator new`), equal ids equal, and ids that count upwards or differ in one half only spread over both table
- *    families' slots (Huly QB-1284).
+ *  - The HASH. `std::hash<uuid>` reads the 16 bytes: noexcept, no allocation (counted by the global allocation
+ *    functions this binary replaces, tests/shared/qb_test_global_allocation.h), equal ids equal, and ids that count
+ *    upwards or differ in one half only spread over both table families' slots (Huly QB-1284).
  */
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <iomanip>
 #include <ios>
 #include <iostream>
 #include <sstream>
-#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -48,41 +46,17 @@
 #include <qb/system/container/unordered_map.h>
 #include <qb/uuid.h>
 
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts each
+
 // This binary's allocations, counted: what a hash of a uuid allocates is read as the count's difference.
 namespace uuid_codec_alloc {
 std::atomic<std::size_t> made{0};
-void *
-take(std::size_t n) {
-    made.fetch_add(1, std::memory_order_relaxed);
-    if (void *p = std::malloc(n == 0 ? 1 : n))
-        return p;
-    throw std::bad_alloc{};
-}
 } // namespace uuid_codec_alloc
 
-void *
-operator new(std::size_t n) {
-    return uuid_codec_alloc::take(n);
-}
-void *
-operator new[](std::size_t n) {
-    return uuid_codec_alloc::take(n);
-}
-void
-operator delete(void *p) noexcept {
-    std::free(p);
-}
-void
-operator delete[](void *p) noexcept {
-    std::free(p);
-}
-void
-operator delete(void *p, std::size_t) noexcept {
-    std::free(p);
-}
-void
-operator delete[](void *p, std::size_t) noexcept {
-    std::free(p);
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    uuid_codec_alloc::made.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 namespace uuid_codec_test {
@@ -306,23 +280,38 @@ sharing_a_slot(std::vector<uuids::uuid> const &ids) {
 static_assert(noexcept(std::hash<uuids::uuid>{}(std::declval<uuids::uuid const &>())), "a uuid's hash is noexcept");
 
 /**
- * @test A uuid's hash reads its bytes: it allocates nothing, and equal ids hash equal
- * @brief Huly QB-1284: the hash built the 36-character text and hashed the string -- an allocation and a formatting at
- *        every lookup, insert and erase of a table keyed by uuid (io_handler's sessions). Counted by this binary's
- *        own operator new; an id and its copy, and the id parsed back from its text, hash equal.
+ * @test Equal ids hash equal: an id and its copy, and the id parsed back from its text
  */
-TEST(UuidHash, ReadsTheBytesAllocatesNothingAndEqualIdsHashEqual) {
-    const auto  copy   = uuid_codec_test::probe;
-    const auto  parsed = uuids::uuid::from_string(std::string_view{uuid_codec_test::canonical});
+TEST(UuidHash, EqualIdsHashEqual) {
+    const auto copy   = uuid_codec_test::probe;
+    const auto parsed = uuids::uuid::from_string(std::string_view{uuid_codec_test::canonical});
+    EXPECT_EQ(std::hash<uuids::uuid>{}(copy), std::hash<uuids::uuid>{}(uuid_codec_test::probe));
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(std::hash<uuids::uuid>{}(*parsed), std::hash<uuids::uuid>{}(copy));
+}
+
+/**
+ * @test A uuid's hash reads its bytes: a thousand hashes allocate nothing
+ * @brief Huly QB-1284: the hash built the 36-character text and hashed the string -- an allocation and a formatting at
+ *        every lookup, insert and erase of a table keyed by uuid (io_handler's sessions). Counted by the replaced
+ *        global allocation functions (qb_test_global_allocation.h), which first see the text to_string() makes: 36
+ *        characters, past any small-string buffer. Skipped where a sanitizer's runtime defines every allocation form
+ *        and none can be replaced.
+ */
+TEST(UuidHash, AThousandHashesAllocateNothing) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none counted";
+    const auto shown = uuid_codec_alloc::made.load();
+    EXPECT_EQ(uuids::to_string(uuid_codec_test::probe), uuid_codec_test::canonical);
+    ASSERT_GT(uuid_codec_alloc::made.load(), shown) << "the count did not see the text to_string() allocates";
+
     std::size_t hashed = 0;
     const auto  before = uuid_codec_alloc::made.load();
     for (int i = 0; i < 1000; ++i)
         hashed += std::hash<uuids::uuid>{}(uuid_codec_test::probe);
     const auto allocated = uuid_codec_alloc::made.load() - before;
     EXPECT_EQ(allocated, 0u) << "a hash of a uuid allocated";
-    EXPECT_EQ(hashed, 1000 * std::hash<uuids::uuid>{}(copy));
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(std::hash<uuids::uuid>{}(*parsed), std::hash<uuids::uuid>{}(copy));
+    EXPECT_EQ(hashed, 1000 * std::hash<uuids::uuid>{}(uuid_codec_test::probe));
 }
 
 /**
