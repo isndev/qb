@@ -1283,15 +1283,33 @@ private:
         if (!child->_conn)
             return nullptr;
 
+        // Its slots' room first -- settle() allocates nothing --, then its keys and the table: a key or the table that
+        // cannot take it (an allocation) takes back the keys entered, so its next Initial is accepted as a first one, never
+        // routed to an id the table does not hold (Huly QB-1284).
+        make_room(_rtt_heap, 1);
+        make_room(_deadline_heap, 1);
         const auto id = _next_connection_id++;
+        struct keys_taken_back {
+            native_backend       &listener;
+            native_backend const &child;
+            std::uint64_t         id;
+            bool                  kept = false;
+            ~keys_taken_back() {
+                if (kept)
+                    return;
+                for (auto const *key : {&child._local_cid_key, &child._original_dcid_key})
+                    if (auto at = listener._server_cid_index.find(*key);
+                        !key->empty() && at != listener._server_cid_index.end() && at->second == id)
+                        listener._server_cid_index.erase(at);
+            }
+        } keys{*this, *child, id};
         if (!child->_local_cid_key.empty())
             _server_cid_index.emplace(child->_local_cid_key, id);
         if (!child->_original_dcid_key.empty())
             _server_cid_index.emplace(child->_original_dcid_key, id);
-        make_room(_rtt_heap, 1); // its slots' room, before the table holds it: settle() allocates nothing
-        make_room(_deadline_heap, 1);
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
+        keys.kept = true;
         settle(*it->second); // its first datagram's read made a write attempt due (`_transport_pending`)
         return it->second.get();
     }

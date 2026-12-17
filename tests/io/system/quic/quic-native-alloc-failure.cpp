@@ -308,6 +308,72 @@ using quic_native_alloc_failure_test::kBound;
 using quic_native_alloc_failure_test::kStlAllocatesInNoexcept;
 
 /**
+ * @test An accept that an allocation refused leaves the client's next Initial accepted
+ * @brief Huly QB-1284: a server's accept entered the new connection's ids in its index before it made the room its
+ *        lists need and before its table held the connection: a failure between the two left ids naming a connection
+ *        the table does not hold, and the client's next Initial, routed by them, was dropped. Retry off: the client's
+ *        first flight makes the connection. Every allocation of the hand-over of that flight swept: whether it failed or
+ *        not, the client's flight handed over once more (a retransmission carries the same ids), then the handshake
+ *        run: both sides told connected, and the server holds one connection.
+ */
+TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNextInitialAccepted) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    std::size_t refused = 0;
+    std::size_t n       = 1;
+    for (; n < kBound; ++n) {
+        quic_native_alloc_failure_test::Pair pair;
+        qb::io::quic::settings               no_retry;
+        no_retry.enable_stateless_retry = false;
+        pair.server->configure(no_retry);
+        const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433};
+        const qb::io::endpoint   client_endpoint{"127.0.0.1", 54321};
+        qb::io::quic::tls_config server_tls;
+        server_tls.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
+        server_tls.private_key_file = qb::io::test::ssl_resource_path("key.pem");
+        pair.server->start_server(server_endpoint, {"h3"}, server_tls);
+        qb::io::quic::tls_config client_tls;
+        client_tls.server_name = "localhost";
+        client_tls.verify_peer = false;
+        pair.client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+        const auto flight    = pair.client->drain_packets();
+        const auto hand_over = [&] {
+            for (auto const &packet : flight)
+                pair.server->on_udp_datagram(
+                    {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+        };
+        arm(n);
+        bool threw = false;
+        try {
+            hand_over();
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        const bool reached = disarm(); // false: the hand-over made no n-th allocation, the sweep's last iteration
+        refused += threw ? 1 : 0;
+        hand_over(); // the client's next Initial: the same ids
+        bool       client_connected = false, server_connected = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
+            pair.exchange();
+            for (auto const &event : pair.client->drain_events())
+                client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+            for (auto const &event : pair.server->drain_events())
+                server_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+        }
+        EXPECT_TRUE(client_connected && server_connected)
+            << "allocation " << n << (threw ? ": after an accept that failed" : "") << ", the client's next Initial was not accepted";
+        EXPECT_EQ(pair.server->current_stats().active_connections, 1u) << "allocation " << n;
+        if (HasFailure() || !reached)
+            break;
+    }
+    std::cout << "[  SWEEP   ] the hand-over's allocations swept: " << n << ", the hand-over refused " << refused << " times\n";
+    ASSERT_LT(n, kBound) << "the sweep never reached the hand-over's last allocation";
+    EXPECT_GE(refused, 1u) << "no allocation of the hand-over failed it: the sweep proves nothing";
+}
+
+/**
  * @test A queued send that an allocation refused counts nothing: the queue's frames stay free
  * @brief Huly QB-1283: the native send counted a chunk before it
  *        queued it, and an allocation that failed in between left a frame counted that was never queued -- the queue's
