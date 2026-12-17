@@ -42,21 +42,22 @@ layout. Every branch of a governing conditional is governed, `#else` too, and ev
   * Outside every governed branch, a line of code that names a derived macro, a build-mode macro or the identifier
     `debug`, and a directive other than a conditional's, `#define` and `#undef` that names a derived or a build-mode
     macro, is GOVERNED ON ITS OWN: what it names expands, or selects, differently by build mode. So is a line of code
-    on which the argument of `assert` writes -- `++`, `--`, an `=` that is no comparison's, a compound assignment --,
-    the argument read, comments and literals blanked, to its closing parenthesis over the next lines of code: the
-    unit is those lines, its comment ends the last. A `#define` whose replacement names one derives, and is no
-    finding.
+    on which the argument of `assert` writes -- `++`, `--`, an `=` that is no comparison's, a compound assignment
+    written with punctuators --, the argument read, comments and literals blanked, from `assert` and its `(` on one
+    line to its closing parenthesis over the next lines of code, a directive ending the reading: the unit is those
+    lines, its comment ends the last line of code read (what this reads as a write and does not: LIMITS). A
+    `#define` whose replacement names one derives, and is no finding.
   * `qb::debug` -- qb/io.h's constant, `true` where NDEBUG is not defined -- is read as the identifier `debug`, in a
     line of code or in a `#define`'s replacement: qualified or not, by anything, behind `.` or `->` too, at a line's
     start or not. A directive other than `#define` (`#include <debug/vector>`, `#pragma`, `#error`) is not read for it.
     Anything else named `debug` in a scanned header is renamed, or its line carries its reason.
 
 A UNIT is the governed lines of one branch of an OUTERMOST governing conditional (nested conditionals included), or one
-line governed on its own. A unit is refused unless it is annotated -- and six things WRITTEN on a governed line no
-annotation answers, because what they do lands outside the lines a reason is written about, in one mode only, or is
-written by CMake (one a macro's replacement holds -- a packing macro, `DISABLE_WARNING_PUSH`, a counter behind a name
--- is an annotated line like another: its reason's reader sees the macro's name, and the compiled layout check bounds
-it for the records it lays out):
+line governed on its own. A unit is refused unless it is annotated -- and six things no annotation answers, because
+what they do lands outside the lines a reason is written about, in one mode only, or is written by CMake: the first
+five WRITTEN on a governed line (one a macro's replacement holds -- a packing macro, `DISABLE_WARNING_PUSH`, a counter
+behind a name -- is an annotated line like another: its reason's reader sees the macro's name, and the compiled layout
+check bounds it for the records it lays out), the sixth written there or reached through the unit's macros:
   * a governed line that returns a value: `return`, `co_return` or `co_yield` followed by anything but `;` -- the next
     thing written, on a later line too; within the line on a `#define`. A function's value is the build mode under a
     name nothing follows (`N = f() ? 64 : 32` sizes a record by it), on a branch's line as on a line governed on its
@@ -145,7 +146,8 @@ The first 12 hex digits of the SHA-256 of these lines, joined by line feeds, in 
      item reads a branch's), in the order of the headers' paths under their roots, then of the lines.
 Each line is a LOGICAL one: its continuation lines spliced; a directive goes on behind a block comment that crosses a
 line end. In each, every comment is a blank; every character of a literal -- a string, a character, a raw string's line,
-a header-name -- is kept as written; outside literals each run of spaces and tabs is one space, and none stands at
+a header-name -- is kept as written, but a line splice inside a raw string, which the line is read without (LIMITS);
+outside literals each run of spaces and tabs is one space, and none stands at
 either end. So a changed line, a character changed in a literal, a line added or removed, a changed condition, a header
 moved or renamed and a changed definition of any name the unit holds, of a macro such a definition expands through or of
 one the directives that select it name, however far -- or such a definition put under another conditional --, change the
@@ -262,7 +264,8 @@ directory or a file (a link to nothing, or to what cannot be reached), and a fil
 text is read as translation phases 1 to 3 read it, in their order: UTF-8, its byte order mark dropped, a line ends at a
 line feed or a carriage return before one; then a backslash before a line end splices two lines (blanks between the two:
 refused whole, above); then comments, string and character literals (an encoding prefix, a raw string -- its prefix a
-token of its own, its splices undone between its quotes), numbers (a digit separator and an exponent's sign are in a
+token of its own, its splices undone between its quotes to find where it ends -- a digest reads the line spliced),
+numbers (a digit separator and an exponent's sign are in a
 number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`, `#import`, `__has_include` and
 `__has_include_next` -- read only behind its keyword and blanks, inside its parenthesis for the last two, in any
 directive --, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is read as
@@ -277,6 +280,10 @@ LIMITS
   * a text this reading misreads where none of the whole-file refusals sees anything -- a conditional's directive
     spelled with a comment between `#` and its keyword, inside a span the reading takes for a comment; a keyword a
     macro spells (`#define QB_HAS __has_include`, then `QB_HAS(<...>)`), whose header-name is not read; among them;
+  * a line splice inside a raw string -- a backslash and a line end, which the literal keeps -- is no part of a
+    digest, which reads the logical line: added or removed, it changes the literal, not the digest;
+  * two units that end on one line -- an `assert` read over several lines whose last line is a unit of its own --
+    share one place: one comment answers both, and its digest is checked against one of them alone;
   * which definition of a name is in force at a unit -- what another header's `#include` brings first, the order of
     a definition and the unit, a `#pragma push_macro` / `pop_macro` --: the fourth item reads every definition of the
     name in the headers read, each behind its directives, and none of what decides which one the unit sees;
@@ -287,10 +294,16 @@ LIMITS
   * a macro defined outside the paths read -- a compiler's not in the list, a library's neither in it nor under the
     three prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
     `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen -- but where
-    its argument, written on the line, writes (above) --, and what it can change is not a function's body alone: in an
-    unevaluated operand it selects a type with no line under a conditional and nothing naming `qb::debug` (a default
-    template argument `!noexcept(assert(true))`); a side effect made by a function the argument calls is not read,
-    nor an `assert` a macro's replacement holds;
+    its argument, as written in the header, writes (above) --, and what it can change is not a function's body alone:
+    in an unevaluated operand it selects a type with no line under a conditional and nothing naming `qb::debug` (a
+    default template argument `!noexcept(assert(true))`); a side effect made by a function the argument calls is not
+    read, nor an `assert` a macro's replacement holds, nor four writes: `assert` and its `(` on two lines, a write a
+    macro the argument names holds (`QB_TAKE(n)`), a write behind a directive written inside the argument (the reading
+    stops at it), `or_eq`, `and_eq` and `xor_eq`;
+  * every `=` of an `assert`'s argument that is no comparison's reads as a write -- a capture default `[=]`, a
+    lambda's local, a designated initializer, an unevaluated operand (`sizeof(n = 1)`) --: such a line is refused
+    as one that writes, and a reason answers it; a `return` inside the argument -- a lambda's -- then makes it a unit
+    no reason answers, whose remedy names the rewrite (a capture by name, or the lambda defined above the `assert`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
   * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
@@ -442,7 +455,7 @@ DEFINE = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_$][A-Za-z0-9_$]*)(.*)", r
 NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCII alone, as a file read holds in code
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
-ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs in Debug alone
+ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs without NDEBUG
 WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>)=")  # in an argument: an increment, a decrement, an `=` that
 # is no comparison's (a compound assignment's `+=` ... `^=` among them), `<<=`, `>>=`
 LINE_MARKER = re.compile(r"[ \t\f\v]*#[ \t\f\v]*[0-9]")  # GNU's `# 100 "file"`: a `#line` by another spelling
@@ -1599,11 +1612,11 @@ def main(argv: list[str]) -> int:
             print("so whether it changes a layout is a human's decision. Move it out of the conditional, or end the")
             print("line named with the comment printed under it, its reason written: why nothing these lines do")
             print("changes a layout, a value or a definition used elsewhere, in either mode. The digest pins the")
-            print("lines, every character of their literals, the directives of the governing conditional that select")
-            print("them, the header's path and the definitions of every name they hold, each with the directives that")
-            print("select it, through every macro these expand to or those directives name -- not which of those")
-            print("definitions is in force there, nor the lines around them, which the reader of every later change")
-            print("reads again.")
+            print("lines, every character of their literals but a raw string's line splice, the directives of the")
+            print("governing conditional that select them, the header's path and the definitions of every name they")
+            print("hold, each with the directives that select it, through every macro these expand to or those")
+            print("directives name -- not which of those definitions is in force there, nor the lines around them,")
+            print("which the reader of every later change reads again.")
         if rewrites:  # what no comment answers: a header refused whole, a line no reason answers, the table's pins
             print("A finding that prints no comment to write -- a header refused whole, a line no reason answers, an")
             print("annotation where none is read, a pin of the script's table -- is rewritten as its finding says.")
