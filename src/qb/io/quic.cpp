@@ -662,9 +662,11 @@ public:
             // `_original_dcid_key`. The `it->second == id` guard is kept so a CID that happens to
             // collide with another connection's entry is left alone, exactly as before.
             for (auto id : _server_closed_connections) {
-                auto       conn_it = _server_connections.find(id); // held: the list names a marked child once (its gather)
-                auto      *child   = conn_it->second.get();
-                const auto drop    = [&](std::string const &key) {
+                auto conn_it = _server_connections.find(id);
+                if (conn_it == _server_connections.end()) [[unlikely]]
+                    continue; // never: the list names a held, marked child once (its gather; the oracle holds it) -- skipped all the same
+                auto      *child = conn_it->second.get();
+                const auto drop  = [&](std::string const &key) {
                     if (key.empty())
                         return;
                     if (auto it = _server_cid_index.find(key); it != _server_cid_index.end() && it->second == id)
