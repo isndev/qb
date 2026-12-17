@@ -283,14 +283,13 @@ clang's `-ast-dump` is not one node a line: a type is printed as written, and a 
 one, a `noexcept`-specifier calling one) is written with the lambda's body, on several lines. The reader holds every
 line to the dump's grammar: a node's line (its tree prefix -- `| ` or two blanks a level -- ending in `|-` or `` `- ``,
 then the node's kind or `<<<NULL>>>`) where clang's tree can hold it -- at most one level below the node's line above
-it, never after a node printed as its parent's last child at its level, its prefix's `|` where its parent's was `|-`
---, the root -- a node's kind and its address, where a root stands: the dump's first line, after a block's `Dumping
+it, never after a node printed as its parent's last child at its level --, the root -- a node's kind and its address, where a root stands: the dump's first line, after a block's `Dumping
 <name>:` line or the blank line after a block --, that `Dumping` line where a block begins (the dump's first line, after
-the blank line) and the blank line; or a line that continues the node above while a quote that node's text opened is
+the blank line, even one a raw string's quotes leave open took in) and the blank line; or a line that continues the node above while a quote that node's text opened is
 open (a backslash escapes in every quote: `'\\''`, `'\\x00'`) -- joined to it, counted, and read as one line, the
 words clang prints after a type that spans lines read with it. Any other line fails the run, by its number and its
 text: a line that is no node's never pops a frame or adds a fact; a node's line the tree cannot hold fails it the same
-way, naming the line read as a node above it and the attribute before that. clang prints an attribute's string raw (a pragma's too): a quote escaped in its source ends it
+way, on one line, naming the nearest node above it whose string clang prints raw. clang prints an attribute's string raw (a pragma's too): a quote escaped in its source ends it
 there, and the line after is refused, by the header and the line of the attribute, saying to write the string without
 the escaped quote or on one line. The quote is read only before a line that is no node's (none on qb's unit).
 
@@ -461,10 +460,13 @@ WHAT IT DOES NOT SEE
   * what is no layout: a function's signature or body (`assert`), a static member, an inline variable of a
     type that is the same in every mode;
   * a string literal written to imitate the compiler's own lines: `dump_lines` and `read_ast` read its TEXT AST
-    dump line by line (`parse_dump` its layouts), and clang prints an attribute's string raw, so a string whose line
-    break is followed by a node's line at the depth and with the prefix the tree holds there would be read as a node
-    -- one that begins `Dumping ` or a node's mark at another depth (a flag in backticks) is not; this script is a
-    guard against drift, not against its own author.
+    dump line by line (`parse_dump` its layouts), and clang prints an attribute's string raw, so the text after a line
+    break in it that begins with a node's mark (`|-`, `` `- ``, a flag in backticks) at a depth the tree holds there
+    -- at most one level below the line above, not a sibling after a last child -- is read as a node's line, whatever
+    blanks or bars stand before the mark (a child of the attribute, say), and one at another depth is refused; for a
+    declaration of the first namespace the filtered blocks meet it at several depths and refuse it in one of them. A
+    `Dumping ` text is joined, never a block's head; this script is a guard against drift, not against its own
+    author.
 
 THE POSITIVE CONTROL
 --------------------
@@ -1551,50 +1553,56 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
     """The dump's lines as the reader reads them: each node's line, joined to the lines that continue it (its quoted
     text left open, the next line no node's -- a lambda's body printed in a type); every other line is refused, by its
     number and its text: a line that is no node's never pops a frame, never adds a fact. A `Dumping` head is one only
-    where a block begins, a node's line one only where clang's tree can hold it (the marks of the lines above): an
-    attribute's string, printed raw, whose line break puts `Dumping ...` or a node's mark at the start of a line is
-    joined, or refused. `place_of(text)`: the header and the line a node's text names, as the reader's places stand, to
+    where a block begins, a node's line one only at a depth clang's tree can hold there (at most one level below the
+    line above, never a sibling after a last child): an attribute's string, printed raw, whose line break puts
+    `Dumping ...` or a node's mark at the start of a line is joined, or refused, naming the attribute. `place_of(text)`: the header and the line a node's text names, as the reader's places stand, to
     say where the refused text is."""
     def said_of(text: str) -> str:
-        kind = node_kind(text) or "a node"
+        kind = node_kind(text.rstrip()) or "a node"
         where = place_of(text) if place_of is not None else ""
         return "the `%s` of %s" % (kind, where) if where else "the `%s`" % kind
 
     def refused_tree(n: int, raw: str, why: str) -> Failure:
-        # the node whose string the line break is in: the line above where it prints raw, else the one before it
-        raw_one = held if held is not None and prints_raw(node_kind(held)) else above
+        # one line: the node whose string the line break is in -- the nearest above that prints a string raw -- or,
+        # where none is, an attribute above
         return Failure("the AST dump of the %s mode is not read as expected: its line %d is a node's line %s -- %r "
-                       "(the line above, %d: %r; before it: %r)%s: a string clang prints raw puts the text after its "
-                       "line break on a line of its own, and a line of a node's shape there reads as the dump's own -- "
-                       "write that string on one line; the census cannot be trusted" % (
+                       "(the line above, %d: %r) -- %s: a string clang prints raw puts the text after its line break on "
+                       "a line of its own, and a line of a node's shape there reads as the dump's own -- write that "
+                       "string on one line; the census cannot be trusted" % (
                            mode, n, why, raw.rstrip()[:160], held_at, (held or "").rstrip()[:120],
-                           (above or "").rstrip()[:120], " -- %s" % said_of(raw_one) if raw_one else ""))
+                           said_of(raw_node) if raw_node else "a string of an attribute above line %d" % n))
 
     held, held_at, state, known = None, 0, "", True  # known: the quote the held line leaves open is read (lazily)
-    above = None  # the node's line before the held one
+    raw_node = None  # the last node's line read whose kind prints a string raw
     # The dump's tree as clang prints it: a node's line is at most one level below the node's line before it, and a
-    # node printed as its parent's last child (`` `- ``) has no sibling after it and no `|` for it in its children's
-    # prefix. `marks[d]`: the mark of the last node's line at depth d (a root's: None); empty before a root.
+    # node printed as its parent's last child (`` `- ``) has no sibling after it. `marks[d]`: the mark of the last
+    # node's line at depth d (a root's: None); empty before the first root, set again by each root.
     marks: list[str | None] = []
+    blank = False  # the line before this one was blank
     for n, raw in enumerate(lines, 1):
         census.lines += 1
+        after_blank, blank = blank, not raw.strip()
         if AST_TREE_LINE_RE.match(raw):  # a node's line
             d = (raw.index("-") + 1) // 2
             if d > len(marks):
                 raise refused_tree(n, raw, "%d level(s) below the node's line above it, where the dump prints a child "
                                           "one level down" % (d - len(marks) + 1))
-            if d < len(marks) and marks[d] == "`" or d > 1 and (raw[2 * d - 4] == "|") != (marks[d - 1] == "|"):
-                raise refused_tree(n, raw, "its tree does not continue: the node above at its level or its parent's "
-                                          "was printed as its parent's last child")
+            if d < len(marks) and marks[d] == "`":
+                raise refused_tree(n, raw, "its tree does not continue: the node above at its level was printed as "
+                                          "its parent's last child")
             del marks[d:]
             marks.append(raw[2 * d - 2])
             if held is not None:
                 yield held
-            above, held, held_at, state, known = held, raw, n, "", False
+            held, held_at, state, known = raw, n, "", False
+            if '"' in raw and prints_raw(node_kind(raw.rstrip())):
+                raw_node = raw
             continue
-        if raw.startswith("Dumping ") and held is None:  # a filtered dump's block, where a block begins: its header
+        if raw.startswith("Dumping ") and (held is None or after_blank):  # a block's head, where a block begins: first,
+            if held is not None:  # or after the blank line -- even one a string the quotes leave open took in
+                yield held
             yield raw
-            state, known, marks = "", True, []
+            held, state, known = None, "", True
             continue
         if held is not None and not known:  # read only before a line that is no node's: none on qb's unit
             state, known = open_quote(held), True
@@ -1606,9 +1614,9 @@ def dump_lines(lines, mode: str, census: "Census", place_of=None):
         elif not raw.strip():  # the blank line after a block
             if held is not None:
                 yield held
-            above, held, state, known, marks = None, None, "", True, []
+            held, state, known = None, "", True
         elif held is None and AST_ROOT_LINE_RE.match(raw):  # the root of the dump, or of a block (after its line)
-            above, held, held_at, state, known, marks = None, raw, n, "", False, [None]
+            held, held_at, state, known, marks = raw, n, "", False, [None]
         elif raw.startswith(DUMP_MARK):
             raise Failure("the compiler printed a record's layout inside its AST dump: the census cannot read it")
         else:
@@ -4960,6 +4968,23 @@ SELF_TEST_HEADERS.update({
     # child, or a child under a `|` its parent did not print, would -- the tree's marks refuse it, at no depth jump
     "planted/g_dsib/t.h": (_width_tree("g_dsib", "") + "namespace qb {\n[[deprecated(\"the first line\\n"
                                                         "`-DQB_LEGACY_API` restores it\")]] void old_api_dsib();\n}\n"),
+    # a flag in backticks two levels and more below the attribute (the depth arm), and two lines of a string read as
+    # nodes before the line the tree refuses (the words name the attribute, on one line)
+    "planted/g_ddeep/t.h": _width_tree("g_ddeep", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                  "template <class T>\nstruct holder {\n    W w;\n    T t;\n"
+                                                  "    [[deprecated(\"the first line\\n            `-DQB_LEGACY_API` "
+                                                  "restores it\")]] void old_api();\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    "planted/g_dbar/t.h": _width_tree("g_dbar", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                "template <class T>\nstruct holder {\n"
+                                                "    [[deprecated(\"moved:\\n  |-qb::io::old_name\\n  `-qb::io::new_name\")]] "
+                                                "void old_api();\n    W w;\n    T t;\n};\n"
+                                                "inline constexpr std::size_t used = sizeof(twin<int>);\n"),
+    # a one-line string with one escaped quote on the last declaration of a filtered block: the quotes leave it open,
+    # the blank line and the next block's head follow -- a sound header
+    "planted/g_dlast/t.h": _width_tree("g_dlast", "template <class T>\nstruct twin {\n    T t;\n};\n"
+                                                  "inline constexpr std::size_t used = sizeof(twin<int>);\n"
+                                                  "[[deprecated(\"use the 3.5\\\" drive\")]] void old_drive();\n"),
     "planted/g_dqraw/t.h": _width_tree("g_dqraw", "template <class T>\nstruct holder {\n"
                                                   "    [[deprecated(\"the 5\\\" API is gone\\nuse the other one\")]] "
                                                   "void old_api();\n    W w;\n    T t;\n};\n"),
@@ -6379,6 +6404,20 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/g_dsib", "--floor", "1", "--body-floor", "1"], 1,
              ("is not read as expected: its line ", "its tree does not continue",
               "write that string on one line")),
+            ("a flag in backticks two levels and more below the attribute whose string holds it: refused by the depth "
+             "of clang's tree", [
+                compiler, "--include-root", inc, "--tree", "planted/g_ddeep", "--floor", "1", "--body-floor", "1"], 1,
+             ("level(s) below the node's line above it, where the dump prints a child one level down",
+              "the `DeprecatedAttr` of planted/g_ddeep/t.h:")),
+            ("two lines of an attribute's string read as nodes before the line refused: the words, on one line, name "
+             "the attribute", [
+                compiler, "--include-root", inc, "--tree", "planted/g_dbar", "--floor", "1", "--body-floor", "1"], 1,
+             ("is not read as expected: its line ", "-- the `DeprecatedAttr` of planted/g_dbar/t.h:",
+              "write that string on one line")),
+            ("a one-line string with one escaped quote last in a filtered block: the next block's head read as one "
+             "after the blank line, a sound tree passes", [
+                compiler, "--include-root", inc, "--tree", "planted/g_dlast", "--floor", "1", "--body-floor", "1"], 0,
+             ("OK -- ",)),
             ("a quote clang prints raw ends a string early: the line after it is no node's and continues none, refused "
              "by the grammar, by its number", [
                 compiler, "--include-root", inc, "--tree", "planted/g_dqraw", "--floor", "1", "--body-floor", "1"], 1,
