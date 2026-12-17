@@ -5138,10 +5138,9 @@ TEST(QuicNativeServerTurn, ATurnThatTellsEveryCloseVisitsEachConnectionAFewTimes
 
 /**
  * @test A timer pass of a native server with nothing due visits no connection, and its deadline is read without a walk
- * @brief Huly QB-1284: on_timeout() served every connection at every pass -- its expiry handled before its deadline, a
- *        write attempt nothing asked for --, and next_timeout() walked them all for the earliest. 200 connections held
- *        idle: a pass at a time before the earliest deadline, and the deadline read twice, visit none. The clock is read
- *        as the time the library is given, never in a verdict.
+ * @brief Huly QB-1284: a timer pass serves the connections due at its time only, and next_timeout() reads the earliest
+ *        kept deadline without a walk. 200 connections held idle: a pass at a time before the earliest deadline, and
+ *        the deadline read twice, visit none. The clock is read as the time the library is given, never in a verdict.
  */
 TEST(QuicNativeServerTurn, ATimerPassWithNothingDueVisitsNoConnection) {
     namespace t = quic_handshake_order_test;
@@ -5242,9 +5241,9 @@ TEST(QuicNativeServerTurn, OneConnectionWithWorkAmongIdleOnesIsTheOnlyOneATurnVi
 /**
  * @test A drain of a native server gives a write attempt to the connection whose deadline is due at its time, and to no
  *       idle connection, with no timer pass
- * @brief Huly QB-1284: a drain walked every connection, so what ngtcp2 sends once a time has passed -- an ACK after its
- *        delay, the rest of a flight -- went out at the first drain after it, timer pass or not. A drain that visits
- *        the connections with work only must still visit those due at its time. 200 connections held idle (what the
+ * @brief Huly QB-1284: what ngtcp2 sends once a time has passed -- an ACK after its delay, the rest of a flight -- goes
+ *        out at the first packet drain after it, timer pass or not: a drain visits the connections with work and those
+ *        due at its time. 200 connections held idle (what the
  *        handshakes left served, by passes at the clock's time); then one drain whose time is the earliest deadline
  *        (given through the hooks: it is compared with the kept deadlines only, never given to ngtcp2): the connection
  *        whose deadline it is gets one write attempt, every other connection none.

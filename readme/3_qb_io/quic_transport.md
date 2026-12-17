@@ -253,11 +253,12 @@ same whatever its number of connections and of closes listed: the listener keeps
 connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4). Its
 `next_timeout()` costs the same too, and a timer pass serves the connections due at its time only: each connection's
 deadline is kept as ngtcp2 reads it after the connection's last call, in a heap (3.4). A drain of its packets or
-events visits the connections a write attempt made now can give a datagram or an event to -- a write a read or a credit
-made due, a reset or a stop not yet written, packets or events they hold --, never every connection: bytes that wait
-for the peer's credit, the congestion window or the pacing instant do not count, a read or the library's expiry makes
-the connection due. Only a drain of its packets gives a write attempt to the connections whose deadline is due at its
-time (3.4). Each connection's events keep their order and the closes are told as before; no order is promised between
+events visits the connections that have work -- a write a read or a credit made due, a reset or a stop not yet written,
+packets or events they hold --, and a drain of its packets also those whose deadline is due at its time, each given a
+write attempt: every connection when every one is due. Bytes that wait for the peer's credit, the congestion window or
+the pacing instant are not work: a read or the library's expiry makes the connection due. A due connection gets the
+attempts of one loop pass's packet drains at most before the endpoint's timer serves it; while that timer retries after
+a failed pass, the due connections are attempted at each drain (3.4). Each connection's events keep their order and the closes are told as before; no order is promised between
 the events of different connections. Each connection's native backend object is 1 976 bytes on macOS arm64 with
 libc++, 608 more than in 3.3.0 -- 192 of them the listener's own state, which every connection carries --, under 1 % of
 what the heap holds for a handshaken connection there (about 89 KB) (3.4).

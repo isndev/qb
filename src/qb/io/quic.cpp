@@ -2764,7 +2764,7 @@ public:
         const auto broken = [](char const *what, std::uint64_t id) noexcept {
             oracle_broken(what, id);
         };
-        // (iv), the list: each id names a marked child, once -- the child's `_oracle_seen` says the list named it.
+        // The list of the closes: each id names a marked child, once -- the child's `_oracle_seen` says the list named it.
         for (auto const id : _server_closed_connections) {
             const auto it = _server_connections.find(id);
             if (it == _server_connections.end())
@@ -2859,6 +2859,11 @@ public:
     /// event -- its deadline not reached meanwhile -- had work its list does not hold. The attempt is the oracle's: not
     /// counted among the connection's own, taking no injected failure; the connection is settled after it (the attempt
     /// may move the library's expiry). O(N) attempts after each drain, in the oracle's build only.
+    /// Its limits. Its attempt is the product's own writer (drain_transport()): a hold that writer makes in front of the
+    /// library -- what it offers first -- is invisible to it. A connection whose deadline is reached between its clock
+    /// read and its check is not a miss: what its attempt wrote stays in the connection's packets, and the product's next
+    /// drain sends them. An allocation that fails in its attempt is swallowed, and the writer then owes the connection an
+    /// attempt (its `_transport_pending`): a hooks build gives that connection one attempt the product build does not.
     void
     check_unlisted_have_nothing() noexcept {
         if (!_server_parent || !std::exchange(_oracle_unlisted_check, false))

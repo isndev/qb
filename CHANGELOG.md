@@ -524,14 +524,15 @@ policy.
 
 - **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
   `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
-  the largest round-trip time as each connection changes (3.3.0: a walk over its connections). Its `next_timeout()`
-  costs O(1), and a timer pass serves the connections due at its time only: each connection's deadline is kept as the
-  library reads it after the connection's last call, in a heap, O(log N) a call on a connection. A drain visits the
-  connections a write attempt made now can give a datagram or an event to -- a write a read or a credit made due, a
-  reset or a stop not yet written, packets or events they hold --, and a drain of the packets also gives a write attempt
-  to those whose deadline is due at its time; bytes that wait for the peer's credit, the congestion window or the
-  pacing instant do not count, a read or the library's expiry makes the connection due (3.3.0: every drain attempted
-  every connection). The events of one connection keep their order and the closes are told in the order already
+  the largest round-trip time as each connection changes. Its `next_timeout()` costs O(1), and a timer pass serves the
+  connections due at its time only: each connection's deadline is kept as the library reads it after the connection's
+  last call, in a heap, O(log N) a call on a connection. A drain visits the connections that have work -- a write a read
+  or a credit made due, a reset or a stop not yet written, packets or events they hold --, and a drain of the packets
+  also those whose deadline is due at its time, each given a write attempt: every connection when every one is due.
+  Bytes that wait for the peer's credit, the congestion window or the pacing instant are not work: a read or the
+  library's expiry makes the connection due. A due connection gets the attempts of one loop pass's packet drains at most
+  before the endpoint's timer serves it; while that timer retries after a failed pass, the due connections are
+  attempted at each drain. The events of one connection keep their order and the closes are told in the order already
   documented; no order is promised between the events of different connections (3.3.0 told them in its table's order,
   which no text promised). The endpoint keeps its connected peers in a set: O(1) a connection told connected or closed.
   Each connection's native backend object is 608 bytes larger than in 3.3.0 -- 1 976 bytes on macOS arm64 with libc++,
