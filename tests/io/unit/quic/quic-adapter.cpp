@@ -5838,6 +5838,65 @@ TEST(QuicAdapterEndpoint, AHandlerUnderAPublicCallSeesOneCallOpen) {
     EXPECT_EQ(told_under([&] { endpoint.drain_events_now(); }), 1u) << "a class's own drain";
 }
 
+namespace quic_adapter_drain_guard_test {
+/// The type the tests' door into the endpoint's drain guards is defined for.
+struct door_key {};
+} // namespace quic_adapter_drain_guard_test
+
+namespace qb::io::async::quic {
+/// The door these cases end each drain's guard through, in a state no call of the endpoint leaves it in since every
+/// dispatch is held (the product declares the door and never defines it).
+template <>
+struct endpoint_test_peer<quic_adapter_drain_guard_test::door_key> {
+    /// The event drain's guard ended with a credit still owed -- what an exception that bypassed the drain's last flush
+    /// leaves: whether the writable event is asked for after it.
+    static bool
+    a_credit_owed_at_the_event_drains_end_asks_for_a_writable_event(endpoint &ep) {
+        {
+            endpoint::own_frame               frame{ep};
+            const endpoint::event_drain_guard guard{ep, frame.frame};
+            ep._credit_packets_pending = true;
+        }
+        return ep._io_event != nullptr && (ep._io_event->events & EV_WRITE) != 0;
+    }
+    /// The packet drain's guard ended on a backend that is not the one its drain began on, the endpoint's streak of
+    /// failed drains at `streak` before it: the streak and the owed credit it leaves.
+    static std::pair<std::uint32_t, bool>
+    what_a_drain_on_a_replaced_backend_leaves(endpoint &ep, std::uint32_t streak, bool completed) {
+        ep._packet_drain_failures  = streak;
+        ep._credit_packets_pending = false;
+        {
+            endpoint::own_frame          frame{ep};
+            endpoint::packet_drain_guard guard{ep, frame.frame, nullptr, true}; // began on no backend of the endpoint's
+            guard.completed = completed;
+        }
+        return {ep._packet_drain_failures, ep._credit_packets_pending};
+    }
+};
+} // namespace qb::io::async::quic
+
+/**
+ * @test The event drain's guard asks for a writable event when a credit is still owed at its end, and the packet
+ *       drain's guard settles nothing on a backend its drain did not begin on
+ * @brief Huly QB-1283: two ends of the drains' guards no call reaches since every dispatch is held -- a credit an
+ *        exception left unflushed past the event drain is retried at the next writable event; a packet drain under
+ *        which the backend was replaced ends without touching the new backend's streak of failures or its credit.
+ */
+TEST(QuicAdapterEndpoint, TheDrainsGuardsSettleACreditLeftOwedAndNothingOfAReplacedBackend) {
+    using door                        = qb::io::async::quic::endpoint_test_peer<quic_adapter_drain_guard_test::door_key>;
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    using left = std::pair<std::uint32_t, bool>;
+    EXPECT_EQ(door::what_a_drain_on_a_replaced_backend_leaves(endpoint, 3, true), (left{3, false}))
+        << "a drain that completed on another backend ended this backend's streak";
+    EXPECT_EQ(door::what_a_drain_on_a_replaced_backend_leaves(endpoint, 3, false), (left{3, false}))
+        << "a drain that failed on another backend was counted, or its credit kept, on this one";
+    static_cast<void>(door::what_a_drain_on_a_replaced_backend_leaves(endpoint, 0, true));
+    EXPECT_TRUE(door::a_credit_owed_at_the_event_drains_end_asks_for_a_writable_event(endpoint))
+        << "a credit left owed past the event drain waits for the next datagram";
+}
+
 /**
  * @test An endpoint closed while an exception unwinds logs what a handler under the close threw
  * @brief Huly QB-1283: a destructor that closes its endpoint during an unwinding -- an object on the

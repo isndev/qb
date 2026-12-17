@@ -829,53 +829,60 @@ protected:
 
 private:
     /// The packet drain's guard: at its end, however the drain ends, the streak of its failures and the credit it took
-    /// over are settled -- once the mark of the frame it runs under is read (Huly QB-1284).
+    /// over are settled -- once the mark of the frame it runs under is read (Huly QB-1284). A drain that completed
+    /// ends its streak, in line; one an exception left is settled out of line (`a_packet_drain_failed()`).
     struct packet_drain_guard {
         endpoint                   &owner;
         detail::endpoint_own_frame &frame; // the draining function's: its mark read first at the guard's end
         qb::io::quic::backend      *attached;
         const bool                  pending;           // the credit it took over: a drain that fails keeps it
         bool                        completed = false; // set by each return of the drain: unset, the drain threw
-        ~packet_drain_guard() noexcept {
+        QB_GNU_ALWAYS_INLINE ~packet_drain_guard() noexcept {
             frame.returned(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
             if (owner._backend.get() != attached)
                 return;
-            const bool failed        = !completed;
-            const bool first_failure = failed && owner._packet_drain_failures == 0;
-            if (!failed)
+            if (completed) [[likely]]
                 owner._packet_drain_failures = 0;
-            else if (owner._packet_drain_failures < std::numeric_limits<std::uint32_t>::max())
-                ++owner._packet_drain_failures;
-            // A drain an exception left keeps the credit it took over: this is still the backend that received it.
-            if (failed && pending)
-                owner._credit_packets_pending = true;
-            // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
-            // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
-            // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
-            // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
-            // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
-            // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting failure spun.
-            if (failed && owner._socket.is_open()) {
-                const bool datagrams = !owner._pending_udp_packets.empty();
-                const bool owed      = owner._credit_packets_pending || owner._backend->wants_write();
-                if (owner._io_event) {
-                    const bool write = datagrams || (first_failure && owed);
-                    if (write && !(owner._io_event->events & EV_WRITE))
-                        owner._io_event->set(owner._io_event->events | EV_WRITE);
-                    else if (!write && !first_failure && (owner._io_event->events & EV_WRITE))
-                        owner._io_event->set(owner._io_event->events & ~EV_WRITE);
-                }
-                try {
-                    if ((datagrams || owed) && !first_failure)
-                        owner.arm_timer(owner.packet_drain_retry());
-                    else
-                        owner.arm_timer();
-                } catch (...) {
-                    owner.rearm_after_unread_deadline(); // its deadline could not be read
-                }
-            }
+            else
+                owner.a_packet_drain_failed(pending);
         }
     };
+
+    /// A packet drain an exception left, on the backend it began on: one more failure of its streak.
+    QB_NOINLINE QB_COLD void
+    a_packet_drain_failed(const bool pending) noexcept {
+        const bool first_failure = _packet_drain_failures == 0;
+        if (_packet_drain_failures < std::numeric_limits<std::uint32_t>::max())
+            ++_packet_drain_failures;
+        // A drain an exception left keeps the credit it took over: this is still the backend that received it.
+        if (pending)
+            _credit_packets_pending = true;
+        // And its timer armed all the same: unarmed, a start whose first flush threw never sent its Initial, a
+        // connection whose timeout's flush threw had no idle timeout (Huly QB-1283). What it queued before the failure
+        // leaves at the next writable event, and so do what the backend still wants to write and a credit it owes, at
+        // the first failure of a streak; a failure that follows one takes the writable event back, unless datagrams
+        // wait, and leaves the retry to the timer, armed no later than the streak's backoff while anything is due
+        // (Huly QB-1283). Its drain carries the credit: asked of the writable event, a lasting failure spun.
+        if (!_socket.is_open())
+            return;
+        const bool datagrams = !_pending_udp_packets.empty();
+        const bool owed      = _credit_packets_pending || _backend->wants_write();
+        if (_io_event) {
+            const bool write = datagrams || (first_failure && owed);
+            if (write && !(_io_event->events & EV_WRITE))
+                _io_event->set(_io_event->events | EV_WRITE);
+            else if (!write && !first_failure && (_io_event->events & EV_WRITE))
+                _io_event->set(_io_event->events & ~EV_WRITE);
+        }
+        try {
+            if ((datagrams || owed) && !first_failure)
+                arm_timer(packet_drain_retry());
+            else
+                arm_timer();
+        } catch (...) {
+            rearm_after_unread_deadline(); // its deadline could not be read
+        }
+    }
 
     /// `drain_backend_packets()`, under the frame of the function that drains.
     void
@@ -934,19 +941,24 @@ private:
         }
         event_drain_guard(event_drain_guard const &)            = delete;
         event_drain_guard &operator=(event_drain_guard const &) = delete;
-        ~event_drain_guard() noexcept {
+        QB_GNU_ALWAYS_INLINE ~event_drain_guard() noexcept {
             frame.returned(); // the endpoint destroyed under the handlers the drain ran: refused before it is read
             --owner._drain_depth;
             owner._draining_events = false;
             owner._batch.clear(); // what an exception left of the batch is told by no one: a start takes nothing from it
-            // An exception can bypass the final credit flush. Arrange one writable retry
-            // without changing the watcher at all on a normally completed read -- unless the packet drain is
-            // failing: its guard decided, the timer retries (Huly QB-1283).
-            if (owner._credit_packets_pending && owner._packet_drain_failures == 0 && owner._io_event && owner._socket.is_open()
-                && !(owner._io_event->events & EV_WRITE))
-                owner._io_event->set(owner._io_event->events | EV_WRITE);
+            if (owner._credit_packets_pending) [[unlikely]]
+                owner.a_credit_outlived_its_drain();
         }
     };
+
+    /// An event drain ended with a credit still owed: an exception can bypass the final credit flush. Arrange one
+    /// writable retry without changing the watcher at all on a normally completed read -- unless the packet drain is
+    /// failing: its guard decided, the timer retries (Huly QB-1283).
+    QB_NOINLINE QB_COLD void
+    a_credit_outlived_its_drain() noexcept {
+        if (_packet_drain_failures == 0 && _io_event && _socket.is_open() && !(_io_event->events & EV_WRITE))
+            _io_event->set(_io_event->events | EV_WRITE);
+    }
 
     /// `drain_backend_events()`, under the frame of the function that drains.
     void
@@ -1117,7 +1129,7 @@ protected:
 
 private:
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
-    void
+    QB_GNU_ALWAYS_INLINE void
     tell_backend_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
         // A failed transport told its close (fail_transport()): what the backend reports after it is of a connection
         // that is gone -- its close again, the rest of a batch's data, which admitted a session
@@ -2138,7 +2150,7 @@ private:
     /// before anything of the endpoint (Huly QB-1284). No site of the endpoint calls `dispatch()` itself: an event a
     /// site had named would bind the handler bare, around the frame.
     template <typename Event>
-    void
+    QB_GNU_ALWAYS_INLINE void
     tell(detail::endpoint_own_frame &frame, Event const &event) {
         const programs_code under{frame};
         dispatch(event); // a named event: the handler itself
