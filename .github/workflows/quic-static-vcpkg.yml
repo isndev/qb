@@ -99,28 +99,130 @@ jobs:
           grep -Fqx "OPENSSL_CRYPTO_LIBRARY:FILEPATH=$libs/libcrypto.a" build-quic-static/CMakeCache.txt
           grep '^QB_COMPILE_DEFINITIONS:INTERNAL=' build-quic-static/CMakeCache.txt | tr ';' '\n' | grep -Fqx 'QB_HAS_QUIC=1'
 
-      # qb-io's QUIC cases: the seven test binaries labelled quic, built by name (the hooks variant of qb-io four of
-      # them link comes with them; quic-endpoint-loop-shipped runs the same source over qb-io itself), run by that label.
-      # The label's two `cmake -P` contracts build no QUIC and run on every Linux row of cmake.yml: left out here. The
-      # step holds its own floor: seven executed, none skipped, none failed -- an entry of which no case ran exits 75
-      # and reads Skipped, a red here.
+      # qb-io's QUIC cases: every entry the quic label selects but its two `cmake -P` contracts, which build no QUIC and
+      # run on every Linux row of cmake.yml. The targets built are the entries ctest lists: qb_add_test() names an entry
+      # after its target, so an entry added under the label is built here with no edit of this file, and one that is no
+      # target stops the build by its name (the hooks variant of qb-io four of them link comes with them;
+      # quic-endpoint-loop-shipped runs the same source over qb-io itself). The count is derived from the run's JUnit
+      # document, never written down: every registered entry executed and passed -- an entry of which no case ran
+      # exits 75 and reads Skipped, one with no binary reads Not Run, neither executed --, none skipped, none failed,
+      # and at least eight registered, a floor. Its control, on the run's own document: an entry missing, repeated,
+      # skipped, failed or not run, a result of no registered entry, ctest's failing exit and a registered set under
+      # the floor each fail it.
       - name: Build and run qb-io's QUIC cases
         run: |
           start=$(date +%s)
-          cmake --build build-quic-static --parallel 2 --target \
-            qb-io-test-unit-quic-protocol-statemachine qb-io-test-unit-quic-adapter \
-            qb-io-test-system-quic-handshake qb-io-test-system-quic-endpoint-loop qb-io-test-system-quic-endpoint-loop-shipped \
-            qb-io-test-system-quic-endpoint-static-exit qb-io-test-system-quic-native-alloc-failure
+          floor=8
           contracts='^qb-io-test-unit-(quic-openssl-verdict|installed-quic-openssl)$'
-          registered=$(ctest --test-dir build-quic-static -N -L '^quic$' -E "$contracts" | awk '/Total Tests:/{print $3}')
-          set +e
-          ctest --test-dir build-quic-static --no-tests=error --output-on-failure -L '^quic$' -E "$contracts" | tee quic-cases.log
-          rc=${PIPESTATUS[0]}
-          set -e
-          skipped=$(grep -c '\*\*\*Skipped' quic-cases.log || true)
-          failed=$(grep -cE '\*\*\*(Failed|Timeout|Exception|Not Run)' quic-cases.log || true)
-          echo "qb-io's QUIC cases: registered=${registered:-0} executed=$(( ${registered:-0} - skipped )) skipped=$skipped failed=$failed ctest=$rc, $(( $(date +%s) - start )) s"
-          if [ "$rc" -ne 0 ] || [ "${registered:-0}" -ne 7 ] || [ "$skipped" -ne 0 ] || [ "$failed" -ne 0 ]; then
-            echo "::error::qb-io's QUIC cases: seven executed, none skipped, none failed -- not held"
+          mapfile -t entries < <(ctest --test-dir build-quic-static -N -L '^quic$' -E "$contracts" \
+                                 | sed -n 's/^ *Test *#[0-9]*: //p')
+          echo "qb-io's QUIC entries, ${#entries[@]} registered: ${entries[*]}"
+          if [ "${#entries[@]}" -lt "$floor" ]; then
+            echo "::error::qb-io's QUIC cases: ${#entries[@]} registered under the quic label, the floor is $floor"
             exit 1
           fi
+          cmake --build build-quic-static --parallel 2 --target "${entries[@]}"
+          set +e
+          ctest --test-dir build-quic-static --no-tests=error --output-on-failure -L '^quic$' -E "$contracts" \
+            --output-junit "$RUNNER_TEMP/quic-cases.xml"
+          rc=$?
+          set -e
+          cat > "$RUNNER_TEMP/quic-count.py" <<'PY'
+          import copy
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          # CTest's message of an entry it reads Skipped: its SKIP_RETURN_CODE, or its SKIP_REGULAR_EXPRESSION.
+          SKIP = re.compile(r'SKIP_RETURN_CODE=\d+|SKIP_REGULAR_EXPRESSION_MATCHED')
+
+
+          def count(root, registered, rc, floor):
+              """The registered entries by what the JUnit document ctest wrote says of each, and what fails the step."""
+              results = {}
+              for case in root.iter('testcase'):
+                  results.setdefault(case.get('name'), []).append(case)
+              # Each registered entry in one class: executed = registered when every other class is empty.
+              classes = {'executed': [], 'skipped': [], 'failed': [], 'not run': [], 'missing': [], 'repeated': []}
+              for name in registered:
+                  found = results.get(name, [])
+                  if len(found) != 1:
+                      classes['repeated' if found else 'missing'].append(name)
+                      continue
+                  status, skipped = found[0].get('status'), found[0].find('skipped')
+                  if status in ('run', 'fail'):
+                      classes['executed'].append(name)
+                      if status == 'fail':
+                          classes['failed'].append(name)
+                  elif status == 'notrun' and skipped is not None and SKIP.fullmatch(skipped.get('message', '')):
+                      classes['skipped'].append(name)
+                  else:  # notrun by another message (`Unable to find executable`, a fixture that failed), disabled
+                      classes['not run'].append(name)
+              problems = [f'{word}: {names}' for word, names in classes.items() if word != 'executed' and names]
+              unregistered = sorted(set(results) - set(registered))
+              if unregistered:
+                  problems.append(f'results of entries not registered: {unregistered}')
+              if len(registered) < floor:
+                  problems.append(f'{len(registered)} registered, under the floor of {floor}')
+              if rc != 0:
+                  problems.append(f'ctest exited {rc}')
+              return classes, problems
+
+
+          def plant(root, name, kind):
+              """A copy of the document, the result of the entry `name` made `kind`."""
+              planted = copy.deepcopy(root)
+              for parent in list(planted.iter()):
+                  for case in [c for c in parent.findall('testcase') if c.get('name') == name]:
+                      if kind == 'missing':
+                          parent.remove(case)
+                      elif kind in ('repeated', 'unregistered'):
+                          parent.append(copy.deepcopy(case))
+                          if kind == 'unregistered':
+                              parent[-1].set('name', name + '-not-registered')
+                      else:
+                          case.set('status', 'fail' if kind == 'failed' else 'notrun')
+                          ET.SubElement(case, 'failure' if kind == 'failed' else 'skipped', {
+                              'message': {'failed': 'Failed', 'skipped': 'SKIP_RETURN_CODE=75',
+                                          'not run': 'Unable to find executable'}[kind]})
+              return planted
+
+
+          def only(root, names):
+              """A copy of the document holding the results of `names` alone."""
+              planted = copy.deepcopy(root)
+              for parent in list(planted.iter()):
+                  for case in [c for c in parent.findall('testcase') if c.get('name') not in names]:
+                      parent.remove(case)
+              return planted
+
+
+          junit, rc, seconds, floor = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+          registered = sys.argv[5:]
+          root = ET.parse(junit).getroot()
+          classes, problems = count(root, registered, rc, floor)
+          print(f"qb-io's QUIC cases: registered={len(registered)} "
+                + ' '.join(f"{word.replace(' ', '-')}={len(names)}" for word, names in classes.items())
+                + f' ctest={rc}, {seconds} s (registered >= {floor}, executed = registered, nothing else)')
+          for problem in problems:
+              print(f"::error::qb-io's QUIC cases: {problem}")
+          if problems:
+              sys.exit(1)
+          last = registered[-1]
+          controls = [(f'an entry {kind}', plant(root, last, kind), registered, 0, f'{kind}: {[last]}')
+                      for kind in ('missing', 'repeated', 'skipped', 'failed', 'not run')]
+          controls += [('a result of no registered entry', plant(root, last, 'unregistered'), registered, 0,
+                        f"results of entries not registered: {[last + '-not-registered']}"),
+                       ("ctest's failing exit", root, registered, 8, 'ctest exited 8'),
+                       ('a registered set under the floor', only(root, registered[:floor - 1]), registered[:floor - 1],
+                        0, f'{floor - 1} registered, under the floor of {floor}')]
+          for what, document, names, code, words in controls:
+              refused = count(document, names, code, floor)[1]
+              if words not in refused:
+                  print(f"::error::qb-io's QUIC cases: the count's control, {what}, was not refused by its words "
+                        f'({refused})')
+                  sys.exit(1)
+          print(f"qb-io's QUIC cases: the count's controls ({', '.join(c[0] for c in controls)}) each fail it")
+          PY
+          python3 "$RUNNER_TEMP/quic-count.py" "$RUNNER_TEMP/quic-cases.xml" "$rc" "$(( $(date +%s) - start ))" \
+            "$floor" "${entries[@]}"
