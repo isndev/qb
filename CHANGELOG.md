@@ -1373,6 +1373,18 @@ policy.
   constructor and a registry never assigned do what they did. Witnessed in `qb-io-test-unit-session-registry`
   (`ARegistryAssignedLetsItsOldSessionsGoOutsideItsTable`).
 
+- **A QUIC client that starts again from each close is told the close of a start the system refused at once at a later
+  pass of the loop (Huly QB-1284).** A `connect()` made from the handler of a close the endpoint tells, to an address
+  the system refuses at the first datagram -- no route (`ENETUNREACH`); a broadcast address (`EACCES`), now that the
+  socket no longer asks for broadcast --, failed its transport inside that `connect()`, and its close was told by the
+  telling under way: in 3.3.0 by recursion, each redial nested in the handler of the close before it, until the stack
+  overflowed (a redialer with no limit crashed); later by iteration, and the first `connect()` -- or the loop's pass
+  that told the first close -- never returned, every other watcher of the loop waiting, the memory growing. Such a close
+  is told at the loop's next pass, by the endpoint's timer armed at once for it: one redial a pass, the loop's other
+  watchers served between two, and the program can stop there. The close of a `connect()` the program makes itself is
+  still told inside it, as in 3.3.0; a start that is not refused at once, a server and a program that does not start
+  again from a close see nothing change.
+
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
   holds a session's last owner where a program erases or clears through `sessions()` (the readme's handler of a

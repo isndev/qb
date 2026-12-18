@@ -176,6 +176,25 @@ private:
     };
     std::vector<pending_close> _pending_closes;
     std::size_t                _pending_told = 0;
+    // A start made from the handler of a close the endpoint tells, whose transport fails at once -- its first datagram
+    // refused by the system: an address it cannot reach --, has its close told at a later pass of the loop, never by
+    // the telling under way (Huly QB-1284): a client that started again from each such close was told every close
+    // inside the call that told the first -- recursing in 3.3.0, until the stack overflowed; looping since, its first
+    // `connect()` never returned. Those closes are the last `_deferred_closes` of `_pending_closes`, left out of
+    // `closes_pending()` until the endpoint's timer -- armed at once for them -- a start or a `close()` lets them go.
+    std::size_t   _deferred_closes   = 0;
+    std::uint32_t _closes_being_told = 0; ///< `connection_closed` handlers of this endpoint on the stack
+    /// A `connection_closed` being told: its handler's start whose transport fails at once is told at a later pass.
+    struct telling_a_close {
+        std::uint32_t &depth;
+        explicit telling_a_close(std::uint32_t &told) noexcept
+            : depth(++told) {}
+        telling_a_close(telling_a_close const &)            = delete;
+        telling_a_close &operator=(telling_a_close const &) = delete;
+        ~telling_a_close() noexcept {
+            --depth;
+        }
+    };
     // The batch the outermost drain is telling -- the drain's own, named here while its handlers run and no longer --
     // and the index of the event it tells: a start after a close under it takes from the rest the closes it keeps.
     std::span<qb::io::quic::backend_event> _batch;
@@ -413,6 +432,7 @@ protected:
     /// backend's drain -- comes before anything moves: a failure leaves it all for the next take-out.
     void
     take_out_previous_generation() {
+        let_deferred_closes_go(); // told before anything of the new generation, as every close a generation left
         const bool                       server = _server_role;
         const std::vector<std::uint64_t> peers  = server ? _connected_peers.in_id_order() : std::vector<std::uint64_t>{};
         std::vector<bool>                kept(peers.size());
@@ -470,7 +490,14 @@ protected:
     /// Whether closes are left to tell. None kept is the answer of nearly every drain: read first, without the count.
     [[nodiscard]] bool
     closes_pending() const noexcept {
-        return !_pending_closes.empty() && _pending_told < _pending_closes.size();
+        return !_pending_closes.empty() && _pending_told + _deferred_closes < _pending_closes.size();
+    }
+
+    /// The closes a start under a close's handler left to a later pass (`_deferred_closes`), let go: told by whoever
+    /// tells closes next, in their order.
+    void
+    let_deferred_closes_go() noexcept {
+        _deferred_closes = 0;
     }
 
     /// A backend start returned: the endpoint's own closes not yet told are superseded -- told after it, they read as
@@ -521,6 +548,7 @@ private:
             auto close = std::move(_pending_closes[_pending_told].event);
             ++_pending_told;
             try {
+                const telling_a_close telling{_closes_being_told};
                 tell(frame,
                      qb::io::async::quic::event::connection_closed{
                          close.connection_id,
@@ -532,7 +560,11 @@ private:
                 hold("a QUIC endpoint's on(connection_closed) of a close left to tell");
             }
         }
-        _pending_closes.clear();
+        if (_deferred_closes == 0) [[likely]] {
+            _pending_closes.clear();
+        } else { // the closes left to a later pass stay, alone
+            _pending_closes.erase(_pending_closes.begin(), _pending_closes.begin() + static_cast<std::ptrdiff_t>(_pending_told));
+        }
         _pending_told = 0;
     }
 
@@ -758,6 +790,13 @@ protected:
                 queued = true;
             } catch (...) {
                 _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
+            }
+            if (queued && _closes_being_told > 0) [[unlikely]] {
+                // A start from a close's handler whose transport failed at once: its closes are told at a later pass,
+                // by the timer armed now -- the call that told the close returns, and the loop runs in between.
+                _deferred_closes += _pending_closes.size() - before;
+                if (_timer_event)
+                    _timer_event->start(qb::detail::to_ev_seconds(qb::duration::zero()));
             }
             if (queued) {
                 call.finish();
@@ -1259,6 +1298,7 @@ private:
                     _open  = true;
                 }
             }
+            const telling_a_close telling{_closes_being_told};
             tell(frame, qb::io::async::quic::event::connection_closed{
                             event.connection_id,
                             event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
@@ -1671,6 +1711,7 @@ public:
      */
     void
     close(std::uint64_t application_error_code = 0, std::string_view reason = {}) {
+        let_deferred_closes_go(); // a close left to a later pass: this close tells it
         own_call call{*this};
         ++_closing_depth; // end_close() takes it back, on every way out
         {
@@ -1746,6 +1787,15 @@ public:
 
     void
     on(qb::io::async::event::timer &) {
+        if (_deferred_closes > 0) [[unlikely]] {
+            let_deferred_closes_go(); // the later pass they were left to
+            if (!_backend || !_socket.is_open()) {
+                own_call call{*this};
+                drain_events_under(call.frame());
+                call.finish();
+                return;
+            }
+        }
         if (!_backend || !_socket.is_open()) // closed, or its transport failed: no timeout of it is left to serve
             return;
         own_call call{*this};
@@ -2387,6 +2437,7 @@ private:
     dispatch_a_failed_transports_close(detail::endpoint_own_frame &frame, std::uint64_t error_code, std::string_view reason,
                                        qb::io::quic::close_code_space space) {
         try {
+            const telling_a_close telling{_closes_being_told};
             tell(frame, qb::io::async::quic::event::connection_closed{
                             0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
                         });

@@ -16,7 +16,7 @@
  * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers — and
  * what this file targets — are the `endpoint`'s own *event-loop body* branches that only execute when
  * a REAL libngtcp2 backend produces real packets/timeouts AND the framework's libev watchers actually
- * fire (`endpoint.h:594-628,711-838,1736-1788`):
+ * fire (`endpoint.h:626-660,743-877,1777-1838`):
  *
  *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` — the
  *     budget-limited datagram drain (the live handshake leaves the budget unlimited, so the
@@ -115,7 +115,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
 /**
  * @test A tiny udp_rx_batch_size still delivers a multi-packet payload across several poll cycles
  * @brief `on(event::io)` reads at most `settings.udp_rx_batch_size` datagrams per EV_READ wakeup
- *        (endpoint.h:1740-1781). With the budget pinned to 1 on the server, a client payload that the
+ *        (endpoint.h:1781-1831). With the budget pinned to 1 on the server, a client payload that the
  *        backend fragments across multiple QUIC packets cannot all be consumed in a single readable
  *        wakeup — the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
  *        EV_READ so the remainder is drained on subsequent wakeups. Driving a payload to the server
@@ -160,10 +160,10 @@ TEST(QuicEndpointLoop, RxBatchBudgetDeliversMultiPacketPayloadAcrossPolls) {
 /**
  * @test A tiny udp_tx_batch_size still flushes a large response across several poll cycles
  * @brief `flush_udp_packets` sends at most `settings.udp_tx_batch_size` datagrams per call before
- *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:711-760). With the budget
+ *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:743-792). With the budget
  *        pinned to 1 on the server, a large server-initiated payload cannot drain in a single flush:
  *        `drain_backend_packets` must observe the still-non-empty pending queue, arm EV_WRITE
- *        (endpoint.h:832-835), and the subsequent writable wakeups must flush the rest. The client
+ *        (endpoint.h:871-874), and the subsequent writable wakeups must flush the rest. The client
  *        receiving the whole payload proves the throttled multi-poll flush over the REAL socket (the
  *        unit test only throttles the mock backend; here the bytes travel a live loopback datagram
  *        path and the EV_WRITE re-arm is genuinely taken).
@@ -222,7 +222,7 @@ TEST(QuicEndpointLoop, TxBatchBudgetFlushesLargePayloadAcrossPolls) {
 /**
  * @test The endpoint's timer watcher tears down an idle connection without any inbound packet
  * @brief `arm_timer` programs the libev timer from `backend::next_timeout()` and `on(event::timer&)`
- *        feeds `backend::on_timeout(now)` (endpoint.h:594-628,1529-1544). With a very short idle_timeout
+ *        feeds `backend::on_timeout(now)` (endpoint.h:626-660,1569-1584). With a very short idle_timeout
  *        on the client and the server then stopped (no more packets ever arrive), the ONLY thing that
  *        can close the client is its own timer firing: the connection must transition to `closed`
  *        purely through the timer path. This is the one teardown the packet-driven tests never reach
@@ -312,7 +312,7 @@ TEST(QuicEndpointLoop, ReconnectAfterCloseRearmsIoWatcherOnNewSocket) {
 
 /**
  * @test Destroying a still-connected live endpoint closes it and drops its watchers cleanly
- * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:1089-1095). The
+ * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:1128-1134). The
  *        unit-tier ListenerClearDoesNotDangleEndpointWatchers proves this for a MOCK-backed endpoint
  *        torn down by an explicit listener clear; here a NATIVE-backed client is brought to `connected`
  *        over the live loopback and then destroyed while still open, so the destructor's close() runs
@@ -1349,6 +1349,160 @@ TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldOnceThatReadsPacketsAreWr
         server.close();
         static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
     }
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_redial_test {
+
+/// What the system refuses at once since the endpoint's socket no longer asks for broadcast (EACCES, WSAEACCES).
+constexpr char const *refused_at_once = "quic://255.255.255.255:4433";
+
+/// A client that starts again, from the handler of each close it is told once `armed`, to `uri` -- up to `cap` closes;
+/// it counts the closes each pass of the loop told it (`pass` names the pass) and how deep its `connect()` nests.
+class Redialer : public qb::io::async::quic::endpoint {
+public:
+    std::string        uri     = refused_at_once;
+    int                cap     = 3;
+    bool               armed   = true;
+    int                closes  = 0;
+    int                depth   = 0;
+    int                deepest = 0;
+    int const         *pass    = nullptr;
+    std::map<int, int> per_pass;
+
+    bool
+    dial(std::string const &to) {
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        ++depth;
+        deepest       = std::max(deepest, depth);
+        const bool ok = connect(qb::io::uri{to}, tls, {"h3"});
+        --depth;
+        return ok;
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++closes;
+        if (pass)
+            ++per_pass[*pass];
+        if (armed && closes < cap)
+            static_cast<void>(dial(uri));
+    }
+};
+
+/// The most closes one pass of the loop told.
+inline int
+most_in_a_pass(Redialer const &client) {
+    int most = 0;
+    for (auto const &[pass, closes] : client.per_pass)
+        most = std::max(most, closes);
+    return most;
+}
+
+} // namespace quic_endpoint_loop_redial_test
+
+/**
+ * @test A client that starts again from each close, to an address the system refuses at once, is told one close a pass
+ *       of the loop: its first `connect()` returns, having told its own close only
+ * @brief Huly QB-1284: the close of a start made from a close's handler, whose transport failed at its first datagram,
+ *        was told by the telling under way -- in 3.3.0 by recursion, the redials nested until the stack overflowed;
+ *        since, by iteration, and the first `connect()` never returned. It is told at a later pass: one redial a
+ *        pass. The first close, of a `connect()` the program made, is still told inside it.
+ */
+TEST(QuicEndpointLoop, AClientThatStartsAgainFromEachCloseOfAStartRefusedAtOnceIsToldOneCloseAPass) {
+    namespace t = quic_endpoint_loop_redial_test;
+    qb::io::async::init();
+    t::Redialer client;
+    client.cap  = 3;
+    int pass    = 0;
+    client.pass = &pass;
+    ASSERT_TRUE(client.dial(t::refused_at_once)) << "no socket was opened and bound";
+    EXPECT_EQ(client.closes, 1) << "the first connect() told the closes of the redials its handlers made";
+    EXPECT_LE(client.deepest, 2) << "the redials nested: each under the close the one before told";
+    while (client.closes < client.cap && pass < 2000) {
+        ++pass;
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        if (client.per_pass[pass] == 0)
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    std::cout << "[ REDIAL   ] " << client.closes << " closes, at most " << t::most_in_a_pass(client) << " in one pass of the loop, over "
+              << pass << " passes; deepest connect() " << client.deepest << '\n';
+    EXPECT_EQ(client.closes, client.cap) << "the redials' closes were not all told";
+    EXPECT_LE(t::most_in_a_pass(client), 1) << "one pass of the loop told the closes of several redials";
+    client.close();
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test Another watcher of the loop is served between two redials of such a client, and can stop it: a timer fires
+ *       after a few attempts, not after the client's last
+ * @brief Huly QB-1284: told inside one call, the redials kept every other watcher of the loop waiting -- a timer, a
+ *        socket, the program's own stop -- until the last; with no cap, for ever. A timer armed before the first
+ *        `connect()` fires between two attempts, and the program that stops there sees no attempt more.
+ */
+TEST(QuicEndpointLoop, ATimerIsServedBetweenTwoRedialsAndStopsThem) {
+    namespace t = quic_endpoint_loop_redial_test;
+    qb::io::async::init();
+    t::Redialer client;
+    client.cap        = 200;
+    bool fired        = false;
+    int  closes_at_it = -1;
+    qb::io::async::callback(
+        [&] {
+            fired        = true;
+            closes_at_it = client.closes;
+        },
+        std::chrono::milliseconds(1));
+    ASSERT_TRUE(client.dial(t::refused_at_once)) << "no socket was opened and bound";
+    for (int pass = 0; !fired && pass < 100000; ++pass)
+        qb::io::async::run(EVRUN_ONCE);
+    ASSERT_TRUE(fired) << "the timer never fired";
+    const int closes_stopped = client.closes;
+    std::cout << "[ REDIAL   ] the timer fired at close " << closes_at_it << " of at most " << client.cap << "; the loop stopped at "
+              << closes_stopped << '\n';
+    EXPECT_LT(closes_at_it, client.cap) << "the timer waited for every redial";
+    EXPECT_LE(closes_stopped, closes_at_it + 1) << "the redials went on once the program stopped its loop";
+    client.armed = false;
+    client.close();
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test The redial from the close a read told -- its peer's close -- is told at a later pass too
+ * @brief Huly QB-1284: the close a read tells is a close being told: the close of a start its handler makes, refused at
+ *        once, waited for no later pass and was told by that read's own drain, with the next redial's after it.
+ */
+TEST(QuicEndpointLoop, TheRedialFromTheCloseAReadToldIsToldAtALaterPass) {
+    namespace t = quic_endpoint_loop_redial_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    qb::io::async::quic::endpoint server;
+    t::Redialer                   client;
+    client.armed = false;
+    client.cap   = 3;
+    int pass     = 0;
+    client.pass  = &pass;
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    ASSERT_TRUE(client.dial("quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())));
+    ASSERT_TRUE(pump_until([&] { return client.current_state() == qb::io::async::quic::endpoint::state::connected; }, std::chrono::seconds(5)))
+        << "the client never connected";
+    client.armed = true;
+    server.close(); // its CONNECTION_CLOSE: the client's read tells the close, whose handler redials
+    while (client.closes < client.cap && pass < 20000) {
+        ++pass;
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        if (client.per_pass[pass] == 0)
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    std::cout << "[ REDIAL   ] from a read's close: " << client.closes << " closes, at most " << t::most_in_a_pass(client)
+              << " in one pass, over " << pass << " passes\n";
+    EXPECT_EQ(client.closes, client.cap) << "the closes were not all told";
+    EXPECT_LE(t::most_in_a_pass(client), 1) << "the read that told the peer's close told its redials' closes too";
+    client.armed = false;
+    client.close();
     qb::io::async::listener::current.clear();
 }
 
