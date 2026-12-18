@@ -911,7 +911,7 @@ private:
     /// connect() from the close's handler -- left nothing to mark here, the stream being another
     /// connection's.
     template <typename Stop, typename Credit, typename Same>
-    [[nodiscard]] fed
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE fed
     feed_session(event::stream_data const &ev, Stop const &stop, Credit &credit, std::uint64_t &later, Same const &same) {
         const auto gather = [&later](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept {
             later += bytes;
@@ -1890,12 +1890,21 @@ private:
     /// the cap refuses a NEW key, or the creation hook removed the new session or threw (Huly QB-1283).
     /// `owed`: what a session taken out of this stream owed, collected for the caller to give back once the admission
     /// is done -- a credit made here drained the endpoint's events before the new session existed.
-    [[nodiscard]] std::shared_ptr<StreamSession>
-    admit_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
-        const stream_key key{connection_id, stream_id};
+    ///
+    /// The lookup of a stream already admitted -- every data event after a stream's first -- is in line; the admission
+    /// of a new one is out of line (`admit_new_session()`).
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE std::shared_ptr<StreamSession>
+                                       admit_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
         // The lookup comes first: the cap limits admission, never a stream it already admitted.
-        if (auto it = _sessions.find(key); it != _sessions.end())
+        if (auto it = _sessions.find(stream_key{connection_id, stream_id}); it != _sessions.end()) [[likely]]
             return it->second;
+        return admit_new_session(connection_id, stream_id, owed);
+    }
+
+    /// `admit_session()` for a stream the registry holds no session of.
+    [[nodiscard]] std::shared_ptr<StreamSession>
+    admit_new_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
+        const stream_key key{connection_id, stream_id};
         if (_ending || is_ended_stream(connection_id, stream_id)) [[unlikely]]
             return nullptr; // its session ended -- a server-associated one is forgotten at once --, or the registry ends
         if (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions)
