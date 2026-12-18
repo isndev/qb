@@ -32,7 +32,36 @@ struct object; // declared only: refused, by every compiler with the message
 #endif
 
 /// Where the class is asked: the alias names its io base.
+#if defined(QB_CONTRACT_CLASS_PART)
+using asked = decltype(qb::detail::class_part<qb::io::async::quic::endpoint>(std::declval<object &>()));
+#elif defined(QB_CONTRACT_ENDPOINT)
+static_assert(!qb::io::async::quic::detail::on_qbs_endpoint<object>);
+#elif defined(QB_CONTRACT_SERVER)
+namespace detail {
+struct client : qb::io::async::buffered_io<client> {
+    object &server();
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+inline void
+notify(client &session) {
+    session.dispose();
+}
+} // namespace detail
+#elif defined(QB_CONTRACT_TRACKS)
+} // namespace part_contract
+namespace qb::io::async::quic {
+template <>
+struct io_handler_test_peer<part_contract::object> {
+    static_assert(!io_handler<part_contract::object, part_contract::object>::tracks_stream());
+};
+} // namespace qb::io::async::quic
+namespace part_contract {
+#elif defined(QB_CONTRACT_IO_BASE)
+using asked = decltype(qb::io::async::detail::io_base(std::declval<object &>()));
+#else
 using asked = qb::io::async::detail::io_base_t<object>;
+#endif
 
 } // namespace part_contract
 

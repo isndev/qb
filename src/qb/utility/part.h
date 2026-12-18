@@ -62,6 +62,10 @@ template <typename _Derived, typename _Transport, typename _Server>
 class client;
 } // namespace tcp
 namespace quic {
+namespace detail {
+template <typename Derived>
+class session_base;
+} // namespace detail
 class endpoint;
 template <typename Derived, typename Server>
 class client;
@@ -88,11 +92,22 @@ struct part_among : part_of<Bases>... {
 template <typename T, template <typename...> class... Bases>
 using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr)))>;
 
-/// Whether a class is complete where it is asked: the condition of the refusals below, named so that every compiler
-/// reports qb's message. Written in place in the constrained specialization, the requires-expression was evaluated
-/// by MSVC 19.51 as `sizeof` of the incomplete class itself, which stopped there (C2027) before the message.
+/// Only a selection that rejects an incomplete class may evaluate this constraint. A successful overload
+/// probe on a forward declaration must never cache false here. The same constraint must have the same
+/// answer everywhere. Naming the requirement also lets MSVC report the selecting assertion.
 template <typename T>
 concept complete_class = requires { sizeof(T); };
+
+/// Guard the trait itself. Its derived class must be complete before is_base_of can inspect it.
+template <typename Base, typename T>
+inline constexpr bool derives_from = [] {
+    if constexpr (complete_class<T>)
+        return std::is_base_of_v<Base, T>;
+    else {
+        static_assert(complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
+        return false;
+    }
+}();
 
 template <typename T, template <typename...> class... Bases>
 struct its_part {
@@ -124,7 +139,7 @@ struct class_part_fn {
     template <typename T>
     [[nodiscard]] constexpr auto &
     operator()(T &object) const noexcept {
-        if constexpr (std::is_base_of_v<Base, T>)
+        if constexpr (derives_from<Base, T>)
             return static_cast<std::conditional_t<std::is_const_v<T>, const Base, Base> &>(object);
         else
             return object;
@@ -135,7 +150,8 @@ struct class_part_fn {
 /// `part_t` rejects. Query only after the class is complete. A variable template specialization is instantiated
 /// once, so a first query on an incomplete class keeps its answer even after the definition becomes visible.
 template <typename T, template <typename...> class... Bases>
-inline constexpr bool has_part = !requires { requires std::is_void_v<found_part<T, Bases...>>; };
+inline constexpr bool has_part =
+    !requires { requires std::is_same_v<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr))), void *>; };
 
 /// The base of `T` that is a specialization of one of these templates; `T` itself when it has none.
 template <typename T, template <typename...> class... Bases>
@@ -176,15 +192,19 @@ struct session_io_base {
     static_assert(qb::detail::complete_class<T>, "qb::detail::part: a session's class is asked for its io base where it is complete");
     using type = T; // built on none of qb's and names none: its own
 };
+// Use a fresh deduction here. The pipe insertion overload may already have instantiated has_io_base
+// for a forward declaration. Even when T is the base itself its own alias must not redirect the choice.
 template <typename T>
-requires detail::has_io_base<T>
+requires qb::detail::complete_class<T>
 struct session_io_base<T> {
-    using type = detail::io_base_t<T>;
+    using type = io_base_t<T>;
 };
 template <typename T>
-requires(!detail::has_io_base<T>) && requires { typename T::base_io_t; }
+requires qb::detail::complete_class<T>
+         && std::is_void_v<qb::detail::found_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>>
+         && requires { typename T::base_io_t; }
 struct session_io_base<T> {
-    using type = typename T::base_io_t; // built on none of qb's: the one it names, its contract
+    using type = typename T::base_io_t;
 };
 
 /// The io base a registry (`io_handler`) befriends and reaches a session through: `io_base_t` for a session class built

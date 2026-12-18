@@ -1378,8 +1378,8 @@ policy.
   ask what another of qb's bases declares there, and that class is the program's. Asked by name of the class, the
   answer was the program's as soon as its class had a member of that name, declared for something of its own -- or
   the class stopped compiling.
-  The question now has its receiver: the base, found among the bases of the class (`qb/utility/part.h`). Its helpers
-  live in the `detail` namespaces and are objects, not function templates: nothing is added to `qb` nor to
+  The question now has its receiver: the base, found among the bases of the class (`qb/utility/part.h`). The selectors
+  live in the `detail` namespaces. The callable selectors are objects. No name is added to `qb` or to
   `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
   named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
@@ -1393,9 +1393,9 @@ policy.
     session's `on(event::disconnected)` runs under a frame of the endpoint of the server its base has, whatever
     `server()` its class declares.
   - **`base_io_t`, the member type a session's io base was reached by.** `io_handler` befriends the io base found
-    among the bases of the session's class, and reaches a session it stops or ends through it. In 3.3.0 the friend was
-    the member type `base_io_t` of the session's class: a session class built on one of qb's bases that declared a
-    `base_io_t` of its own did not compile (`disconnected()` is a protected member of its registry). A session class
+    among the bases of the session's class, and reaches a session it stops or ends through it. In 3.3.0 the friend
+    is the type the session names as `base_io_t`. Naming the same base works. Naming another type can leave the
+    base without access to the registry's protected `disconnected()` when disposal calls it. A session class
     a program builds on none of qb's bases names its io base by that member type, as it did -- it is the contract of
     such a class --, and is its own io base when it names none. `pipe.h`'s `operator<<(stream &, const pipe<char> &)`
     tells an async io object from a stream by its bases too: a stream of the program's whose class has a member type
@@ -1406,38 +1406,31 @@ policy.
   - **`out()` of a TCP session**, of its `tcp::client`, where `io_handler::extractSession()` reads whether output is
     still queued: the transport's queue, whatever `out()` the session's class declares.
   - **`connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`, `append()`, `process()`, `is_connected()`,
-    `is_disposed()` and `dispose()` of a QUIC session**, of its `quic::client`, where the QUIC registry
+    `is_disposed()` and `dispose()` of a QUIC session**, of its `quic::client` or, for a session written directly
+    on `detail::session_base`, of that base, where the QUIC registry
     (`quic::io_handler`) keys the session, feeds it, hands its output over, gives back what its input holds and ends it;
     **its io base**, whose `disconnect(int)`, `disconnection_reason()` and `protocol()` the registry reads, the one its
-    `quic::client` base names and not one named by the class's own member type `base_io_t`; and **`transport_epoch()`**
-    where a registration reads it, of qb's `quic::endpoint` among the bases of the server's class. In 3.3.0 the feed and
-    the hand-over asked the session's class for `append()`, `process()`, `pendingRead()`, `pendingWrite()`, `out()`,
-    `connection_id()` and `id()`: with an `id()` or a `connection_id()` of its own, the session's output was sent on
-    another stream or connection; with a `pendingWrite()` of its own that said none, with `out()` hidden by a member of
-    other parameters, or with a data member named `id`, its output was never handed over; with `append()` or `process()`
-    hidden so, its data was never fed; and a class with a data member named `connection_id` did not compile. The
-    registry's other questions are new in this release, and a member of the program's under one of those names answered
-    them in qb's place -- a session that had ended taken for one that goes on, its stream never reset; one disposed of
-    ended again; one never disposed of; what its input held never given back; a registration that answered no session --
-    or, hidden, left the registry's branch skipped. A session type of one's own, built on none of qb's QUIC session
-    bases, is asked itself: those names are its contract, as they were. The registry still asks the session's class
-    itself, by name, as in 3.3.0, for `account_written()` -- what a hand-over sent -- and for `assign_stream_id()`,
-    `assign_connection_id()` and `assign_quic_ids()` -- the ids of an admission: a member of the program's under one of
-    those names is called in qb's place or, hiding qb's, leaves the call out.
+    stream base names. The server's `quic::endpoint` supplies both `transport_epoch()` and `extend_stream_credit()`
+    when registration returns the replaced session's unread bytes on the same connection. In 3.3.0 the feed and
+    hand-over ask the class for `append()`, `process()`, `pendingRead()`, `pendingWrite()`, `out()`, `connection_id()`
+    and `id()`. An `id()` or `connection_id()` that answers differently sends output to another stream or connection.
+    A `pendingWrite()` that says none, an `out()` with different parameters or a data member named `id` skips the
+    hand-over. The explicit FIN path still calls `id()`. A data member named `connection_id` breaks compilation of
+    the send. Hiding `append()` or `process()` skips the feed. A failed process with no output already calls
+    `dispose()` in 3.3.0. The state and reason checks, explicit disconnects, protocol end, epoch check and further
+    paths to disposal are new. Reading the class there can leave an ended stream without a reset, end a disposed
+    session again, skip disposal or credit, or return no session after registration. A session built on none of qb's QUIC session
+    bases supplies those operations itself, as in 3.3.0. The registry still asks the session's class
+    itself for `account_written()` after a send and for the admission setters, as in 3.3.0. A constructor without an
+    id gets `assign_stream_id()` first. The registry then tries `assign_quic_ids()`, falling back to separate
+    `assign_stream_id()` and `assign_connection_id()` calls. Each call needs a usable declaration. Hiding the
+    combined setter can thus select the separate ones. A replacement setter must store the admitted ids in the base.
 
-  Three shapes are refused at compile time, each with a message that says so (`qb::detail::part: ...`): a class that has
-  two of the bases asked for, a class that has the base as a base that is not public, and a class -- a registry's
-  session class among them -- asked where it is not complete. A class that has two specializations of ONE of the
-  templates is asked itself, as it was: every name the two declare is ambiguous there. A program in which no class
-  declares one of these names over the base of qb's that has it is compiled to the same code: twelve units of the suite
-  give the same object file, byte for byte, with and without the change (Apple clang 21, Release), and no class changes
-  size. Witnessed in `qb-io-test-unit-part` (what is found for a class built on each base, on none, on two), its four
-  build contracts (`qb-io-test-unit-part-two-bases`, `-part-not-public`, `-part-incomplete`,
-  `-part-session-incomplete`), `qb-io-test-unit-program-names` (each name declared by a program's class, and the code of
-  qb's that asks, run; a session class built on none of qb's bases, asked as it was), `qb-io-test-unit-quic-adapter` (a
-  session with a `server()` of its own ends under a frame of its server's endpoint) and
-  `qb-core-test-unit-program-function-names` (a program's own `part` and `io_base`, called without a qualifier on its
-  actor, its TCP session and its QUIC session).
+  Selection requires a complete class. An inaccessible or ambiguous conversion, or no unique best base among
+  different templates, also gives a `qb::detail::part` diagnostic. Two specializations of the same template can
+  prevent deduction, leaving the class itself to answer. A name inherited from both can be ambiguous unless
+  the class resolves it. These selections add no object state. A class that declares none of these names
+  keeps the same generated code.
 
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
   copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that
@@ -2371,8 +2364,9 @@ policy.
   erased whatever the registry held under them: on a connector that reconnected -- its connection id is 0, its stream
   ids start again -- the new connection's live session, freed, and the pointer `open_*_stream_session()` had returned
   left dangling. It hands itself back now (`io_handler::disconnected(StreamSession &)`, new), and the registry forgets
-  it only when it holds it, through the id form, which a facade may still override; a facade that declares the id form
-  hides the new one, and `dispose()` then calls the id form as before. A session type with a stream id alone is the id
+  it only when it holds it, through the id form, which a facade may still override. A facade that hides the
+  object overload still receives the ids. During that callback the registry checks the disposing session's
+  identity again before removing that key, including when the callback forwards the ids. A session type with a stream id alone is the id
   forms' connection 0. Witnessed in `qb-io-test-unit-quic-adapter`
   (`QuicAdapterServer.AServedSessionThatEndsForgetsItselfNotTheSessionNowUnderItsIds` and
   `ASessionWithNoConnectionIdIsForgottenByItsOwnFormOfDisconnected`).

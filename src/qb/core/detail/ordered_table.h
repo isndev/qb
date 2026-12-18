@@ -21,6 +21,7 @@
 #ifndef QB_CORE_DETAIL_ORDERED_TABLE_H
 #define QB_CORE_DETAIL_ORDERED_TABLE_H
 
+#include <memory>
 #include <cstddef>
 #include <optional>
 #include <type_traits>
@@ -144,7 +145,7 @@ public:
     [[nodiscard]] Value *
     find(Key const &key) noexcept {
         const auto it = _at.find(key);
-        return it == _at.end() ? nullptr : &*_values[it->second];
+        return it == _at.end() ? nullptr : std::addressof(*_values[it->second]);
     }
     /// Appends @p key with @p value unless the table holds @p key: false then, and nothing changes.
     bool

@@ -78,9 +78,6 @@ public:
 template <typename Derived, typename Server = void>
 class client;
 
-template <typename Derived, typename StreamSession>
-class io_handler;
-
 namespace detail {
 
 template <typename Derived>
@@ -441,11 +438,11 @@ public:
     client() = delete;
 
     explicit client(Server &server)
-        : _server(&server) {}
+        : _server(std::addressof(server)) {}
 
     client(Server &server, std::uint64_t stream_id)
         : base_t(stream_id)
-        , _server(&server) {}
+        , _server(std::addressof(server)) {}
 
     client(client const &)            = delete;
     client &operator=(client const &) = delete;

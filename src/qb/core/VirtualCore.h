@@ -26,6 +26,7 @@
 
 #ifndef QB_CORE_H
 #define QB_CORE_H
+#include <memory>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -1241,7 +1242,7 @@ VirtualCore::registerCallback(_Actor &actor) noexcept {
     auto [it, inserted] = _actor_callbacks.insert({actor.id(), _callback_list.size()}); // the place its entry takes below
     if (inserted) {
         // Maintain the flat snapshot for the workflow loop (2.6).
-        _callback_list.push_back({&actor, &actor, actor.id()});
+        _callback_list.push_back({std::addressof(actor), std::addressof(actor), actor.id()});
     }
 }
 

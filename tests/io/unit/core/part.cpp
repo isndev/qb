@@ -220,3 +220,25 @@ TEST(Part, ANameAskedThroughThePartIsTheBasesOwn) {
     n::on_none none;
     EXPECT_EQ(n::parts::part<qb::io::async::quic::client>(none).id(), 7);
 }
+
+namespace part_test::detail {
+struct early;
+using pipe_type = qb::allocator::pipe<char>;
+using insertion = decltype(std::declval<early &>() << std::declval<pipe_type const &>());
+struct early : async::buffered_io<early> {
+    using base_io_t = int;
+};
+static_assert(std::is_same_v<insertion, early &>);
+static_assert(std::is_same_v<bases::session_io_base_t<early>, async::buffered_io<early>>);
+
+struct cached;
+static_assert(!parts::has_part<cached, async::buffered_io>);
+static_assert(!bases::has_io_base<cached>);
+struct cached : async::buffered_io<cached> {
+    using base_io_t = int;
+};
+static_assert(std::is_same_v<parts::part_t<cached, async::buffered_io>, async::buffered_io<cached>>);
+static_assert(std::is_same_v<bases::session_io_base_t<cached>, async::buffered_io<cached>>);
+static_assert(std::is_same_v<decltype(bases::io_base(std::declval<cached &>())), async::buffered_io<cached> &>);
+static_assert(std::is_same_v<decltype(parts::class_part<async::buffered_io<cached>>(std::declval<cached &>())), async::buffered_io<cached> &>);
+} // namespace part_test::detail

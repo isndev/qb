@@ -251,7 +251,7 @@ public:
         const T *
         operator->() const {
             assert(_handle && detail::promise_of(_handle).current_value.has_value() && "generator::iterator operator-> on exhausted iterator");
-            return &*detail::promise_of(_handle).current_value;
+            return std::addressof(*detail::promise_of(_handle).current_value);
         }
 
     private:

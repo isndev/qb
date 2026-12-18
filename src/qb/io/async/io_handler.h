@@ -24,6 +24,7 @@
 #ifndef QB_IO_ASYNC_IO_HANDLER_H
 #define QB_IO_ASYNC_IO_HANDLER_H
 
+#include <memory>
 #include <type_traits>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
@@ -331,7 +332,7 @@ public:
             if (still == _sessions.cend() || still->second != session)
                 return nullptr;
         }
-        return &registered;
+        return std::addressof(registered);
     }
 
     /**

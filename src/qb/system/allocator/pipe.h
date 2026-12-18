@@ -539,7 +539,7 @@ public:
     recycle_back(U const &data) {
         constexpr std::size_t BUCKET_SIZE = getItemSize<U, T>();
         // `data` may be an element of this very pipe: read it where it is AFTER the allocation.
-        auto    *source = reinterpret_cast<T const *>(&data);
+        auto    *source = reinterpret_cast<T const *>(std::addressof(data));
         T *const space  = allocate_back_from(BUCKET_SIZE, source);
         return *reinterpret_cast<U *>(std::memcpy(space, source, sizeof(U)));
     }
@@ -555,7 +555,7 @@ public:
     template <typename U>
     inline U &
     recycle_back(U const &data, std::size_t const size) {
-        auto    *source = reinterpret_cast<T const *>(&data);
+        auto    *source = reinterpret_cast<T const *>(std::addressof(data));
         T *const space  = allocate_back_from(size, source);
         return *reinterpret_cast<U *>(std::memcpy(space, source, size * sizeof(T)));
     }
@@ -571,7 +571,7 @@ public:
     inline U &
     recycle(U const &data) {
         constexpr std::size_t BUCKET_SIZE = getItemSize<U, T>();
-        auto                 *source      = reinterpret_cast<T const *>(&data);
+        auto                 *source      = reinterpret_cast<T const *>(std::addressof(data));
         T *const              space       = allocate_from(BUCKET_SIZE, source);
         return *reinterpret_cast<U *>(std::memcpy(space, source, sizeof(U)));
     }
@@ -587,7 +587,7 @@ public:
     template <typename U>
     inline U &
     recycle(U const &data, std::size_t const size) {
-        auto    *source = reinterpret_cast<T const *>(&data);
+        auto    *source = reinterpret_cast<T const *>(std::addressof(data));
         T *const space  = allocate_from(size, source);
         return *reinterpret_cast<U *>(std::memcpy(space, source, size * sizeof(T)));
     }

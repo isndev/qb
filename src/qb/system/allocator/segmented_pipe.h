@@ -548,7 +548,7 @@ public:
     template <typename U>
     U &
     recycle_back(U const &data, std::size_t const size) {
-        return *reinterpret_cast<U *>(std::memcpy(allocate_back(size), &data, size * sizeof(T)));
+        return *reinterpret_cast<U *>(std::memcpy(allocate_back(size), std::addressof(data), size * sizeof(T)));
     }
 
     /**

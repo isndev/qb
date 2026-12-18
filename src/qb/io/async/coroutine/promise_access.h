@@ -41,6 +41,7 @@
 #ifndef QB_IO_ASYNC_COROUTINE_PROMISE_ACCESS_H
 #define QB_IO_ASYNC_COROUTINE_PROMISE_ACCESS_H
 
+#include <memory>
 #include <coroutine>
 
 namespace qb::io::async::detail {
@@ -61,7 +62,7 @@ template <typename P>
 [[nodiscard]] inline std::coroutine_handle<P>
 handle_from_promise(P &promise) noexcept {
 #if QB_CORO_PROMISE_VIA_BUILTIN
-    return std::coroutine_handle<P>::from_address(__builtin_coro_promise(static_cast<void *>(&promise), alignof(P), true));
+    return std::coroutine_handle<P>::from_address(__builtin_coro_promise(static_cast<void *>(std::addressof(promise)), alignof(P), true));
 #else
     return std::coroutine_handle<P>::from_promise(promise);
 #endif

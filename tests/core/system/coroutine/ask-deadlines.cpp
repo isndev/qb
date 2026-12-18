@@ -966,6 +966,7 @@ struct Key {
 };
 
 struct Node {
+    Node         *operator&() = delete;
     Key           at;
     std::uint64_t seq = 0;
     Link<Node>    prev;
@@ -1058,7 +1059,7 @@ TEST(DeadlineOrder, ArmedInOrderAnArmAndTheEarliestsRemovalReadAConstant) {
         for (std::uint64_t i = 0; i < n; ++i) {
             Node *fired = nullptr;
             fires.add(fire_first(l, fired));
-            ASSERT_EQ(fired, &nodes[i]) << "fired out of arming order";
+            ASSERT_EQ(fired, std::addressof(nodes[i])) << "fired out of arming order";
         }
         print("armed in order", n, arms, n);
         print("the earliest removed", n, fires, n);
@@ -1248,7 +1249,7 @@ TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt1
             for (std::uint64_t k = 0; k < longer + n; ++k) { // they fire in order: the short ones, then the longer
                 Node *fired = nullptr;
                 fire_first(l, fired);
-                ASSERT_EQ(fired, &nodes[k < n ? longer + k : k - n]) << longer << " longer, n=" << n << ": fired out of order";
+                ASSERT_EQ(fired, std::addressof(nodes[k < n ? longer + k : k - n])) << longer << " longer, n=" << n << ": fired out of order";
             }
         }
         if (longer <= order::step_back) {

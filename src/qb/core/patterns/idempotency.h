@@ -27,6 +27,7 @@
 #ifndef QB_CORE_PATTERNS_IDEMPOTENCY_H
 #define QB_CORE_PATTERNS_IDEMPOTENCY_H
 
+#include <memory>
 #include <cstddef>
 #include <list>
 #include <type_traits>
@@ -127,7 +128,7 @@ public:
         if (it == _index.end())
             return nullptr;
         _order.splice(_order.end(), _order, it->second); // move node to MRU end
-        return &it->second->second;
+        return std::addressof(it->second->second);
     }
 
     /**

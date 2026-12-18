@@ -47,20 +47,20 @@ struct stream_key_hash {
 class endpoint;
 
 namespace detail {
-/// Whether a class the registry serves is carried by qb's endpoint: read from its BASES, never from a name looked up
-/// in the class. A program's class may have member types of any name -- `own_frame`, `own_call`, `call_scope`,
-/// `handler_frame` among them, public or private --, and a lookup in it finds those before the endpoint's (Huly
-/// QB-1284: the registry built the program's type in place of a frame, or no longer compiled).
-template <typename T>
-inline constexpr bool on_qbs_endpoint = std::is_base_of_v<endpoint, T>;
+/// The stream base holds the ids, pipes and lifecycle of both client forms and of sessions written
+/// directly on it. The program supplies the corresponding operations on an unrelated session. Admission
+/// setters, write accounting and event handlers have their own probes below.
+inline constexpr auto session_part = qb::detail::part<quic::client, session_base>;
 
-/// Whether a class the registry serves is carried by an endpoint at all: qb's, or an endpoint type of one's own, which
-/// declares a `call_scope` (and a `handler_frame`) for it.
+/// Frame and scope names in a derived facade cannot hide the frames of qb's endpoint.
+template <typename T>
+inline constexpr bool on_qbs_endpoint = qb::detail::derives_from<endpoint, T>;
+
+/// A custom endpoint supplies its own call_scope and handler_frame.
 template <typename T>
 inline constexpr bool has_an_endpoint = on_qbs_endpoint<T> || requires { typename T::call_scope; };
 
-/// The class whose frames and calls the registry takes for a class it serves: qb's endpoint for every class derived
-/// from it, else the class itself.
+/// The endpoint whose frames and calls protect the registry.
 template <typename T>
 using endpoint_of = std::conditional_t<on_qbs_endpoint<T>, endpoint, T>;
 
@@ -76,21 +76,12 @@ enum class ended_stream : std::uint8_t {
 } // namespace detail
 
 /**
- * QUIC stream sessions are logical sessions, not movable kernel transports.
+ * QUIC streams share a UDP socket, congestion state, ACK/loss recovery, TLS, timers and connection ids.
+ * Unlike a TCP session a stream cannot move between cores. Keep the registry on the endpoint's VirtualCore.
+ * Delegate work through events carrying connection and stream ids and send responses back to that core.
  *
- * A TCP session owns one socket and can be extracted/moved to another
- * io_handler. A QUIC connection owns one UDP fd, shared congestion state,
- * ACK/loss recovery, TLS state, timers and connection IDs for all streams;
- * moving a single stream to another VirtualCore would split that state.
- *
- * In qb-core deployments, keep this handler on the VirtualCore that owns
- * the QUIC endpoint. Delegate CPU-heavy or domain work to other actors via
- * normal QB events containing connection/stream IDs and payloads, then send
- * responses back to the owner actor to write on the stream.
- *
- * The handling the `server` and `connector` facades share -- the stream_data and stream_closed dispatches, the
- * hand-over, flush and finish, the refusal of a session the application opens -- lives here once, as protected
- * members that take the facade's endpoint and its role (Huly QB-1283).
+ * The server and connector share admission, data and close dispatch, hand-over, flush and finish here.
+ * Their protected operations take the endpoint and its role (Huly QB-1283).
  */
 template <typename Derived, typename StreamSession>
 class io_handler {
@@ -335,6 +326,12 @@ public:
         const auto at = _sessions.find({connection_id, stream_id});
         if (at == _sessions.end())
             return;
+        if constexpr (detail::forwards_disconnection<Derived, io_handler>) {
+            auto const &caller = detail::disposal<io_handler>::current;
+            if (caller.registry == this && caller.connection_id == connection_id && caller.stream_id == stream_id
+                && caller.session != at->second.get())
+                return;
+        }
         if constexpr (tracks_stream()) {
             // Whoever holds it: a count of its owners counted qb's own frames (a read, a hand-over), and one taken out
             // by its own handler was kept while the same call from elsewhere let the next data admit a second session
@@ -355,28 +352,30 @@ public:
         unregisterSession(connection_id, stream_id);
     }
 
-    /// What a server-associated session's `dispose()` calls: the registry forgets that session -- it alone, through the
-    /// facade's id form (an override of it still runs). What the registry holds under its key may be another session by
-    /// then: a reconnected connector's stream ids start again, and the id forms erased the new connection's live
-    /// session, its pointer left dangling. A facade that declares the id form hides this one:
-    /// `dispose()` then calls the id form, as before.
+    /// Disposal forgets this object alone. A connector may already have reused its ids. A facade that
+    /// hides this overload still receives the two ids. The registry checks identity again on removal.
     void
     disconnected(StreamSession &session) {
         std::uint64_t connection_id = 0; // a type with no QUIC ids is the id forms' connection 0
-        if constexpr (requires { session_part(session).connection_id(); })
-            connection_id = session_part(session).connection_id();
-        const stream_key key{connection_id, session_part(session).id()};
+        if constexpr (requires { detail::session_part(session).connection_id(); })
+            connection_id = detail::session_part(session).connection_id();
+        const stream_key key{connection_id, detail::session_part(session).id()};
         if constexpr (tracks_stream()) {
             // Disposed of outside its end -- its end marks its stream first --, its stream still ours: settled as a
             // session that left it unended, after the endpoint's next drain.
             if (!stream_gone(session) && !is_ended_stream(key.connection_id, key.stream_id)) [[unlikely]]
                 disposed_unended(key, session);
             else
-                forget_taken_out(key, &session);
+                forget_taken_out(key, std::addressof(session));
         } else
-            forget_taken_out(key, &session);
-        if (const auto at = _sessions.find(key); at != _sessions.end() && at->second.get() == &session)
-            tell_disconnected(key); // the facade's, or an override of the program's: under a frame (Huly QB-1284)
+            forget_taken_out(key, std::addressof(session));
+        if (const auto at = _sessions.find(key); at != _sessions.end() && at->second.get() == std::addressof(session)) {
+            if constexpr (detail::forwards_disconnection<Derived, io_handler>) {
+                detail::disposal<io_handler> const caller{*this, std::addressof(session), key.connection_id, key.stream_id};
+                tell_disconnected(key);
+            } else
+                tell_disconnected(key);
+        }
     }
 
     void
@@ -518,13 +517,13 @@ protected:
     [[nodiscard]] stream_end
     drain_stream_output(StreamSession &session, Send &&send, Credit &&credit) {
         constexpr bool ends = requires(StreamSession &s) {
-            { session_part(s).is_connected() } -> std::same_as<bool>;
-            { session_part(s).is_disposed() } -> std::same_as<bool>;
-            session_part(s).dispose();
+            { detail::session_part(s).is_connected() } -> std::same_as<bool>;
+            { detail::session_part(s).is_disposed() } -> std::same_as<bool>;
+            detail::session_part(s).dispose();
         };
         if constexpr (ends) {
-            if (!session_part(session).is_connected()) [[unlikely]] {
-                if (session_part(session).is_disposed())
+            if (!detail::session_part(session).is_connected()) [[unlikely]] {
+                if (detail::session_part(session).is_disposed())
                     return stream_end::gone;
                 if (!ended_by_its_protocol(session)) {
                     end_session(session, ended_stream::reset, credit);
@@ -534,11 +533,11 @@ protected:
             }
         }
         if constexpr (requires(StreamSession &s) {
-                          session_part(s).pendingWrite();
-                          session_part(s).out();
-                          session_part(s).id();
+                          detail::session_part(s).pendingWrite();
+                          detail::session_part(s).out();
+                          detail::session_part(s).id();
                       }) {
-            while (session_part(session).pendingWrite() > 0) {
+            while (detail::session_part(session).pendingWrite() > 0) {
                 // The chunk leaves the output before its send: a hand-over of this session that a
                 // handler under the send makes -- a flush or a finish of it from the close or the ack its drain
                 // delivers -- finds the output without it; it went out twice, and this loop's free_front() then passed
@@ -546,7 +545,7 @@ protected:
                 // the bytes, and the buffer goes back when nothing was written meanwhile (no allocation per chunk). The
                 // output is emptied even by a move that copies (an output type of one's own): the loop goes on with
                 // what is written after alone.
-                auto &out   = session_part(session).out();
+                auto &out   = detail::session_part(session).out();
                 auto  chunk = std::move(out);
                 out.reset();
                 const auto size = chunk.size();
@@ -583,7 +582,7 @@ protected:
         if constexpr (ends) {
             // Disposed of by a nested hand-over its on(event::eos) ran (a finish_stream_session() on itself): that one
             // ended its stream already, and it is not ended twice.
-            if (session_part(session).is_disposed()) [[unlikely]]
+            if (detail::session_part(session).is_disposed()) [[unlikely]]
                 return stream_end::gone;
             if (ended_by_its_protocol(session)) [[unlikely]] {
                 // close_after_deliver() -- or a framing error -- disabled its protocol: its output delivered, it ends
@@ -595,7 +594,7 @@ protected:
                 end_session(session, ended_stream::finished, credit);
                 return stream_end::delivered;
             }
-            if (!session_part(session).is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
+            if (!detail::session_part(session).is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
                 end_session(session, ended_stream::reset, credit);
                 return stream_end::ended;
             }
@@ -678,10 +677,10 @@ protected:
         auto                  call          = call_on(ep);
         const auto            epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened
         const auto            keep_alive    = held(session);
-        const auto            connection_id = session_part(session).connection_id();
-        const auto            stream_id     = session_part(session).id();
+        const auto            connection_id = detail::session_part(session).connection_id();
+        const auto            stream_id     = detail::session_part(session).id();
         const bool            ours          = halves_of(stream_id, server_role).send;
-        finish_frame          frame{&session, false, _finishing};
+        finish_frame          frame{std::addressof(session), false, _finishing};
         const finishing_scope finishing{*this, frame}; // _finishing put back on every way out
         if (hand_over_what_it_holds(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
             && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
@@ -865,11 +864,11 @@ private:
         const bool whole  = !ev.one_half || !halves.send || !halves.read;
         if (const auto at = _sessions.find(key); at != _sessions.end()) {
             std::size_t unread = 0;
-            if constexpr (requires(StreamSession &s) { session_part(s).pendingRead(); }) {
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
                 if (auto *const read = feeding(*at->second))
                     read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
                 else if (!disposed(*at->second))
-                    unread = session_part(*at->second).pendingRead();
+                    unread = detail::session_part(*at->second).pendingRead();
             }
             if (whole)
                 set_stream_gone(*at->second); // whoever still holds it: nothing of its stream is ours any more
@@ -983,8 +982,8 @@ private:
             // unended, settled here -- forgotten, remembered as ended, what its input held given back; the
             // facade resets it, unless its FIN left (finished: what came is dropped and given back).
             std::size_t unread = 0;
-            if constexpr (requires(StreamSession &s) { session_part(s).pendingRead(); })
-                unread = session_part(*session).pendingRead();
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); })
+                unread = detail::session_part(*session).pendingRead();
             const bool finished = fin_left(*session);
             if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive.shared())
                 static_cast<void>(erase_indexed_(at));
@@ -997,11 +996,11 @@ private:
             return dropped_at_finished(ev, stop, credit, later);
         }
         if constexpr (requires(StreamSession &s, std::string_view data) {
-                          session_part(s).append(data);
-                          session_part(s).process();
+                          detail::session_part(s).append(data);
+                          detail::session_part(s).process();
                       }) {
-            const auto before = session_part(*session).pendingRead();
-            if (!session_part(*session).append(ev.payload)) {
+            const auto before = detail::session_part(*session).pendingRead();
+            if (!detail::session_part(*session).append(ev.payload)) {
                 // Its read-buffer guard ended it (buffer_overflow): disposed of -- told on(event::disconnected) --
                 // before the facade resets its stream (its stream was reset, and the session told nothing).
                 end_session(*session, ended_stream::reset, gather);
@@ -1012,7 +1011,7 @@ private:
             bool       ok;
             {
                 const feeding_scope reading{*this, read};                                   // popped on every way out of the read
-                ok = under_a_frame([session] { return session_part(*session).process(); }); // the program's handlers (Huly QB-1284)
+                ok = under_a_frame([session] { return detail::session_part(*session).process(); }); // the program's handlers (Huly QB-1284)
             }
             const bool    forgotten = read.forgotten;
             std::uint64_t consumed  = 0; // given back once the read's end is known: after the reset that ends it
@@ -1034,7 +1033,7 @@ private:
                 // there, once as the frames the read went on to consume. Given back whole, here, once.
                 if (available > 0)
                     credit(ev.connection_id, ev.id, available);
-            } else if (const auto after = session_part(*session).pendingRead(); available >= after) {
+            } else if (const auto after = detail::session_part(*session).pendingRead(); available >= after) {
                 consumed = available - after;
                 if constexpr (tracks_stream()) {
                     if (!_taken_out.empty()) [[unlikely]]
@@ -1053,7 +1052,7 @@ private:
                 end_session(*session, ended_stream::reset, credit);
                 return fed::gone;
             }
-            if (!ok && goes_on && session_part(*session).pendingWrite() == 0 && !ended_by_its_protocol(*session)) {
+            if (!ok && goes_on && detail::session_part(*session).pendingWrite() == 0 && !ended_by_its_protocol(*session)) {
                 later += consumed; // the facade resets the stream, then gives back what came with what it held
                 end_session(*session, ended_stream::reset, gather);
                 return fed::ended;
@@ -1097,14 +1096,15 @@ private:
         if constexpr (qb::has_on<StreamSession, qb::io::async::event::eos>)
             return false;
         else if constexpr (requires(StreamSession &s) {
-                               { session_part(s).is_connected() } noexcept -> std::same_as<bool>;
-                               { session_part(s).is_disposed() } -> std::same_as<bool>;
-                               session_part(s).dispose();
-                               { session_part(s).pendingWrite() } noexcept;
-                               session_part(s).out();
-                               session_part(s).id();
+                               { detail::session_part(s).is_connected() } noexcept -> std::same_as<bool>;
+                               { detail::session_part(s).is_disposed() } -> std::same_as<bool>;
+                               detail::session_part(s).dispose();
+                               { detail::session_part(s).pendingWrite() } noexcept;
+                               detail::session_part(s).out();
+                               detail::session_part(s).id();
                            })
-            return session_part(session).pendingWrite() == 0 && session_part(session).is_connected() && !ended_by_its_protocol(session);
+            return detail::session_part(session).pendingWrite() == 0 && detail::session_part(session).is_connected()
+                   && !ended_by_its_protocol(session);
         else
             return false;
     }
@@ -1113,8 +1113,8 @@ private:
     template <typename Endpoint>
     stream_end
     hand_over_what_it_holds(Endpoint &ep, StreamSession &session, bool server_role) {
-        const auto connection_id = session_part(session).connection_id();
-        const auto stream_id     = session_part(session).id();
+        const auto connection_id = detail::session_part(session).connection_id();
+        const auto stream_id     = detail::session_part(session).id();
         // Its acts are the connection's it began on: none once a handler under its sends ended the transport -- a
         // session of one's own carries no "stream gone" to stop them.
         const auto epoch = epoch_of(ep);
@@ -1231,7 +1231,7 @@ private:
         if constexpr (tracks_stream())
             tracked(session)._fin_sent = true;
         for (auto *frame = _finishing; frame; frame = frame->prev) {
-            if (frame->session == &session)
+            if (frame->session == std::addressof(session))
                 frame->fin_sent = true;
         }
     }
@@ -1276,7 +1276,7 @@ private:
     /// registry knows of its stream. A session type of one's own goes by the registry alone, as before.
     [[nodiscard]] static constexpr bool
     tracks_stream() noexcept {
-        return std::is_base_of_v<detail::session_base<StreamSession>, StreamSession>;
+        return qb::detail::derives_from<detail::session_base<StreamSession>, StreamSession>;
     }
     [[nodiscard]] static detail::session_base<StreamSession> &
     tracked(StreamSession &session) noexcept {
@@ -1305,7 +1305,7 @@ private:
             return tracked(session)._fin_sent;
         else {
             for (auto const *frame = _finishing; frame; frame = frame->prev) {
-                if (frame->session == &session && frame->fin_sent)
+                if (frame->session == std::addressof(session) && frame->fin_sent)
                     return true;
             }
             return false;
@@ -1333,9 +1333,9 @@ private:
     /// that read records it when it returns (`taken_out_read()`).
     [[nodiscard]] std::size_t
     unread_of(StreamSession &session) noexcept {
-        if constexpr (requires(StreamSession &s) { session_part(s).pendingRead(); }) {
+        if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
             if (!feeding(session))
-                return session_part(session).pendingRead();
+                return detail::session_part(session).pendingRead();
         }
         return 0;
     }
@@ -1344,7 +1344,7 @@ private:
     /// on its entry.
     void
     taken_out_read(stream_key const &key, StreamSession const &session, std::size_t unread) noexcept {
-        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == &session)
+        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == std::addressof(session))
             at->second.unread = unread;
     }
 
@@ -1355,8 +1355,8 @@ private:
         if constexpr (tracks_stream()) {
             tracked(session)._fin_went = true;
             if (!_taken_out.empty()) [[unlikely]] {
-                const auto at = _taken_out.find({session_part(session).connection_id(), session_part(session).id()});
-                if (at != _taken_out.end() && at->second.session.lock().get() == &session)
+                const auto at = _taken_out.find({detail::session_part(session).connection_id(), detail::session_part(session).id()});
+                if (at != _taken_out.end() && at->second.session.lock().get() == std::addressof(session))
                     at->second.fin_went = true;
             }
         }
@@ -1385,10 +1385,10 @@ private:
     void
     disposed_unended(stream_key const &key, StreamSession &session) noexcept {
         const std::size_t unread = unread_of(session);
-        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == &session) {
+        if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == std::addressof(session)) {
             at->second.unread   = unread;
             at->second.disposed = true;
-        } else if (const auto reg = _sessions.find(key); !_ending && reg != _sessions.end() && reg->second.get() == &session) {
+        } else if (const auto reg = _sessions.find(key); !_ending && reg != _sessions.end() && reg->second.get() == std::addressof(session)) {
             remember_taken_out(key, reg->second, true, unread);
             const auto made = _taken_out.find(key);
             if (made == _taken_out.end())
@@ -1486,7 +1486,7 @@ private:
     give_back_through_facade(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
         if constexpr (detail::has_an_endpoint<Derived>) {
             if (bytes > 0)
-                static_cast<Derived &>(*this).extend_stream_credit(connection_id, stream_id, bytes);
+                qb::detail::class_part<endpoint>(static_cast<Derived &>(*this)).extend_stream_credit(connection_id, stream_id, bytes);
         }
     }
 
@@ -1521,7 +1521,7 @@ private:
         if (at == _taken_out.end() || at->second.disposed)
             return false;
         const auto held = at->second.session.lock();
-        if (held.get() != &session)
+        if (held.get() != std::addressof(session))
             return false; // another session's, or one that died: the settlement's
         const bool owed = at->second.input_owed;
         untrack_notice(session);
@@ -1595,12 +1595,12 @@ private:
         if (held) {
             untrack_notice(*held);
             set_stream_gone(*held);
-            if constexpr (requires(StreamSession &s) { session_part(s).pendingRead(); }) {
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
                 if (owed && !left && !disposed(*held)) {
                     if (auto *const read = feeding(*held))
                         read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
                     else
-                        unread = session_part(*held).pendingRead();
+                        unread = detail::session_part(*held).pendingRead();
                 }
             }
         }
@@ -1711,21 +1711,21 @@ private:
     [[nodiscard]] feed_frame *
     feeding(StreamSession const &session) noexcept {
         for (auto *read = _feeding; read; read = read->prev) {
-            if (read->session == &session)
+            if (read->session == std::addressof(session))
                 return read;
         }
         return nullptr;
     }
 
-    /// The session the registry holds for this session's key, when it is this session: the owner a flush or a finish
-    /// keeps across the hand-over (a close its send delivered may forget the session). None for one it does not hold.
+    /// Keep this session alive across a flush or finish whose send may deliver a close.
     [[nodiscard]] std::shared_ptr<StreamSession>
     held(StreamSession &session) noexcept {
         if constexpr (requires(StreamSession &s) {
-                          session_part(s).connection_id();
-                          session_part(s).id();
+                          detail::session_part(s).connection_id();
+                          detail::session_part(s).id();
                       }) {
-            if (const auto it = _sessions.find(key_of(session)); it != _sessions.end() && it->second.get() == &session)
+            if (const auto it = _sessions.find(stream_key{detail::session_part(session).connection_id(), detail::session_part(session).id()});
+                it != _sessions.end() && it->second.get() == std::addressof(session))
                 return it->second;
         }
         return nullptr;
@@ -1734,8 +1734,8 @@ private:
     /// The session's io base, whose `disconnect(int)` a contained throw calls -- the `base_io_t` of its part that is qb's.
     static auto &
     session_io(StreamSession &session) noexcept {
-        if constexpr (requires { typename qb::detail::part_t<StreamSession, quic::client>::base_io_t; })
-            return static_cast<typename qb::detail::part_t<StreamSession, quic::client>::base_io_t &>(session);
+        if constexpr (requires { typename qb::detail::part_t<StreamSession, quic::client, detail::session_base>::base_io_t; })
+            return static_cast<typename qb::detail::part_t<StreamSession, quic::client, detail::session_base>::base_io_t &>(session);
         else
             return session;
     }
@@ -1753,9 +1753,9 @@ private:
     [[nodiscard]] static bool
     disposed(StreamSession &session) noexcept {
         if constexpr (requires(StreamSession &s) {
-                          { session_part(s).is_disposed() } -> std::same_as<bool>;
+                          { detail::session_part(s).is_disposed() } -> std::same_as<bool>;
                       })
-            return session_part(session).is_disposed();
+            return detail::session_part(session).is_disposed();
         else
             return false;
     }
@@ -1775,13 +1775,13 @@ private:
         if (disposed(session)) [[unlikely]]
             return;
         if constexpr (requires(StreamSession &s) {
-                          session_part(s).connection_id();
-                          session_part(s).id();
+                          detail::session_part(s).connection_id();
+                          detail::session_part(s).id();
                       }) {
-            const stream_key key{session_part(session).connection_id(), session_part(session).id()};
+            const stream_key key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
             std::size_t      unread = 0;
-            if constexpr (requires(StreamSession &s) { session_part(s).pendingRead(); })
-                unread = session_part(session).pendingRead();
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); })
+                unread = detail::session_part(session).pendingRead();
             // Only a stream still ours is remembered: one the application holds past its stream's close
             // -- forgotten there, its input given back (forget_stream()) -- or past its connection's sessions being
             // cleared left a mark no close would ever erase. One the application took out of the registry while its
@@ -1795,12 +1795,12 @@ private:
             const bool fed        = feeding(session) != nullptr; // a read feeding it gives its input back whole
             if (tracks_stream() ? !stream_gone(session) : registered)
                 mark_ended(key, how);
-            if constexpr (requires(StreamSession &s) { session_part(s).dispose(); })
-                under_a_frame([&session] { session_part(session).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).dispose(); })
+                under_a_frame([&session] { detail::session_part(session).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
             if (owed && unread > 0 && !fed)
                 under_a_frame([&] { credit(key.connection_id, key.stream_id, unread); }); // a facade of one's own's
-        } else if constexpr (requires(StreamSession &s) { session_part(s).dispose(); })
-            under_a_frame([&session] { session_part(session).dispose(); });
+        } else if constexpr (requires(StreamSession &s) { detail::session_part(s).dispose(); })
+            under_a_frame([&session] { detail::session_part(session).dispose(); });
     }
 
     /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no
@@ -1821,7 +1821,7 @@ private:
     [[nodiscard]] bool
     in_its_eos(StreamSession const &session) const noexcept {
         for (auto const *frame = _in_eos; frame; frame = frame->prev) {
-            if (frame->session == &session)
+            if (frame->session == std::addressof(session))
                 return true;
         }
         return false;
@@ -1835,7 +1835,7 @@ private:
     /// listener marks a dispatch (its `DispatchNode`).
     void
     tell_eos(StreamSession &session) {
-        const eos_frame frame{&session, _in_eos};
+        const eos_frame frame{std::addressof(session), _in_eos};
         _in_eos = &frame;
         if constexpr (requires { session_io(session).disconnect(int{}); }) {
             const int before = reason_of(session);
@@ -1898,8 +1898,8 @@ private:
         // to its server: read as a session disposed of outside its end, it was kept to be settled, and the stream reset a
         // second time, or at its first data after a refusal at stream_started.
         set_stream_gone(*held.shared());
-        if constexpr (requires { session_part(*held.shared()).dispose(); })
-            under_a_frame([&held] { session_part(*held.shared()).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
+        if constexpr (requires { detail::session_part(*held.shared()).dispose(); })
+            under_a_frame([&held] { detail::session_part(*held.shared()).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
         if (it = _sessions.find(key); it != _sessions.end() && it->second == held.shared())
             static_cast<void>(erase_indexed_(it));
     }
@@ -2071,7 +2071,7 @@ private:
     template <typename Send>
     void
     send_under_a_frame(Send &send, StreamSession &session, std::span<const std::byte> chunk) {
-        under_a_frame([&] { send(session_part(session).connection_id(), session_part(session).id(), chunk, false); });
+        under_a_frame([&] { send(detail::session_part(session).connection_id(), detail::session_part(session).id(), chunk, false); });
     }
 
     /// The registry lets a session go: out of the registry first, then its owner released under a frame of its own -- the
@@ -2369,26 +2369,6 @@ private:
         std::shared_ptr<StreamSession> last = std::move(at->second);
         static_cast<void>(erase_indexed_(at));
         last.reset();
-    }
-
-    /// The session as the part of it that is qb's QUIC stream session (`quic::client`, found among the bases of its
-    /// class by `qb::detail::part`): what the registry asks of a session -- its ids, its input and its output, whether
-    /// it is connected or disposed of, its disposal -- is asked of that base, which declares it, and its io base
-    /// (`session_io()`) is the `base_io_t` that base names; never a name looked up in the session's class, which is the
-    /// program's. A member of its own under one of those names answered in qb's place -- another stream's key, an
-    /// output that is not the one sent, a session taken for ended or for connected, its own `disconnect(int)` for its
-    /// io base's --, hid qb's and left a branch silently skipped, or did not compile: a data member named
-    /// `connection_id` or `id`, a `base_io_t` naming another type (Huly QB-1284). A session type of one's own, built on
-    /// none of qb's QUIC session bases, is asked itself: those names are its contract.
-    [[nodiscard]] static constexpr auto &
-    session_part(StreamSession &session) noexcept {
-        return qb::detail::part<quic::client>(session);
-    }
-
-    /// The registry's key of a session: its connection and stream ids, asked of its part that is qb's (`session_part()`).
-    [[nodiscard]] static stream_key
-    key_of(StreamSession &session) {
-        return {session_part(session).connection_id(), session_part(session).id()};
     }
 };
 
