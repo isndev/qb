@@ -555,10 +555,10 @@ policy.
   index's when it reads it -- the ids the walk that started it met, in that walk's order, then the sessions in the
   order they came. Nothing rehashes the table: an iterator into `sessions()` stays valid wherever it did. A program
   that never broadcasts pays nothing at a registration or an unregistration; while the index is kept, a registration
-  allocates its place in it. A registry copied or moved carries its sessions and its cap and no index -- the index's
-  places name one another, and copied they named the source's --: the destination lists its sessions at its first
-  broadcast that walks a sparse table, and a source moved from drops its own; `io_handler` declares the four operations
-  (in 3.3.0 they were implicit, its move a copy). `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux
+  allocates its place in it. A registry copied carries its sessions and its cap and no index -- the index's places name
+  one another, and copied they named the source's --: the destination lists its sessions at its first broadcast that
+  walks a sparse table. `io_handler` declares its two copy operations and no move: a move copies, as in 3.3.0, whose
+  declared destructor left none -- the source keeps its sessions, whose `server()` names it, and its index. `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux
   x86-64 with libstdc++).
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
   and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
