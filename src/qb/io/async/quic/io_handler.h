@@ -1800,12 +1800,15 @@ private:
 
     /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no
     /// other reason than protocol_error set. The NoProtocol sentinel of a raw session is never ok(): it does not count.
+    /// ok() is read first: a protocol that goes on -- every read's -- answers there.
     static bool
     ended_by_its_protocol(StreamSession &session) noexcept {
         if constexpr (requires(StreamSession &s) { session_io(s).protocol(); }) {
+            if (session_io(session).protocol()->ok()) [[likely]]
+                return false;
             const int reason = reason_of(session);
             return (reason == 0 || reason == static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error))
-                   && session_io(session).protocol() != qb::io::async::no_protocol() && !session_io(session).protocol()->ok();
+                   && session_io(session).protocol() != qb::io::async::no_protocol();
         } else
             return false;
     }
