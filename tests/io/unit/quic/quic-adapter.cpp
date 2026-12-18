@@ -5096,7 +5096,7 @@ TEST(QuicAdapterEndpoint, OversizedUdpPacketTripsTransportFailureAndClosesEndpoi
 
 /**
  * @test connect(uri, alpn) — the two-argument no-TLS overload — backfills server_name from the URI host
- * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:1309-1314) constructs a
+ * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:1359-1364) constructs a
  *        default tls_config, assigns server_name from the URI host, and forwards to the three-argument
  *        connect with the caller's ALPN. Every existing adapter test reaches connect() through either the
  *        single-arg `connect(uri)` default-argument form or the explicit `connect(uri, tls, alpn)` form;
@@ -13603,6 +13603,281 @@ TEST(QuicAdapterEndpoint, ABackendThatNeverRunsDryIsToldOneBatchMoreInACallAndTh
     t::a_read(endpoint); // the event left queued, then the same
     EXPECT_FALSE(gave_up) << "the read returned only once its backend ran dry";
     EXPECT_EQ(told, 3) << "a read's batch, the one its own packets' drain asked for, and the one the drain after that asked for";
+    raw->queued_events.clear();
+}
+
+// =============================================================================
+// QB-1284: WHAT A READ OWES IS WRITTEN BEFORE THE SOCKET CLOSES OR THE BACKEND GOES -- AND A CLOSE LEFT TO A LATER
+// PASS IS A REFUSED START'S ALONE, NEVER LOST
+// =============================================================================
+
+namespace quic_adapter_let_go_test {
+
+using quic_adapter_read_order_test::a_read;
+
+using quic_adapter_kill_test::counting_peer;
+
+/// The address of `peer` as a QUIC endpoint connects to it.
+inline qb::io::uri
+uri_of(counting_peer const &peer) {
+    return qb::io::uri{"quic://127.0.0.1:" + std::to_string(peer.socket.local_endpoint().port())};
+}
+
+/// What a read left its backend to write: one datagram for `peer` -- an acknowledgement, say.
+inline void
+owe_a_datagram(FakeQuicBackend &backend, counting_peer const &peer) {
+    qb::io::quic::packet owed;
+    owed.remote = peer.at();
+    owed.payload.assign(24, std::byte{'a'});
+    backend.queued_packets.push_back(std::move(owed));
+}
+
+inline qb::io::quic::backend_event
+close_event(std::uint64_t connection_id) {
+    qb::io::quic::backend_event ev;
+    ev.type              = qb::io::quic::backend_event::kind::connection_closed;
+    ev.connection_id     = connection_id;
+    ev.connection_reason = qb::io::quic::disconnect_reason::application_close;
+    return ev;
+}
+
+/// An endpoint whose handlers of a stream's data and of a close run what the case armed, and that writes down the ids
+/// of the closes it is told; a class's own failure of its transport is the case's to make.
+struct Armed : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    std::function<void(Armed &)>                                                        on_data;
+    std::function<void(Armed &, qb::io::async::quic::event::connection_closed const &)> on_close;
+    std::vector<std::uint64_t>                                                          closes;
+
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        if (on_data)
+            on_data(*this);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        closes.push_back(ev.connection_id);
+        if (on_close)
+            on_close(*this, ev);
+    }
+    void
+    fail_now() {
+        fail_transport(9, "a class's own failure");
+    }
+};
+
+/// Passes of the loop, none waiting: a timer due now is served.
+inline void
+loop_passes(int n) {
+    for (int i = 0; i < n; ++i) {
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+} // namespace quic_adapter_let_go_test
+
+/**
+ * @test A close from a handler of a read's events writes the read's packets first over a backend handed over too
+ * @brief Huly QB-1284: close() wrote what a read owed only before the close of a backend a start of its own returned
+ *        on; over one `set_backend()` put in place on a live endpoint -- reads serve it all the same -- its end closed
+ *        the socket with the read's packets in the backend: the datagram the read owed was never written. Every
+ *        socket closed and every backend taken away goes through one function that writes them first.
+ */
+TEST(QuicAdapterEndpoint, ACloseFromAReadsHandlerWritesTheReadsPacketsFirstOverABackendHandedOverToo) {
+    namespace t = quic_adapter_let_go_test;
+    for (const bool handed_over : {false, true}) {
+        SCOPED_TRACE(handed_over ? "a backend set_backend() handed over" : "the backend connect() started");
+        t::counting_peer peer;
+        ASSERT_TRUE(peer.bound);
+        FakeQuicBackend *raw = nullptr;
+        t::Armed         endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(t::uri_of(peer)));
+        endpoint.poll();
+        const int        before = peer.after_a_quiet_wait();
+        FakeQuicBackend *target = raw;
+        if (handed_over)
+            endpoint.set_backend(make_fake(target));
+        t::owe_a_datagram(*target, peer);
+        target->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'x'));
+        endpoint.on_data = [](t::Armed &ep) {
+            ep.close();
+        };
+        t::a_read(endpoint);
+        EXPECT_EQ(endpoint.current_state(), qb::io::async::quic::endpoint::state::closed);
+        EXPECT_EQ(peer.after_a_quiet_wait() - before, 1) << "the socket closed with the read's datagram in the backend";
+    }
+}
+
+/**
+ * @test A start that throws from a read's handler writes the read's packets before its socket closes, when the write
+ *       before the old socket closed had failed
+ * @brief Huly QB-1284: a start on a closed endpoint writes what a read owes before it releases the old socket; when
+ *        that drain throws, the packets stay owed, and a start that then threw closed the socket it had bound without
+ *        writing them -- the read's own drain after its handlers found the socket closed and dropped them. In both
+ *        roles.
+ */
+TEST(QuicAdapterEndpoint, AStartThatThrowsFromAReadsHandlerWritesWhatTheReadOwesBeforeItsSocketCloses) {
+    namespace t = quic_adapter_let_go_test;
+    for (const bool server : {false, true}) {
+        SCOPED_TRACE(server ? "listen()" : "connect()");
+        t::counting_peer peer;
+        ASSERT_TRUE(peer.bound);
+        FakeQuicBackend  *raw = nullptr;
+        t::Armed          endpoint{make_fake(raw)};
+        const qb::io::uri at    = server ? qb::io::uri{"quic://127.0.0.1:0"} : t::uri_of(peer);
+        const auto        start = [&](t::Armed &ep) {
+            return server ? ep.listen(at, "cert.pem", "key.pem") : ep.connect(at);
+        };
+        ASSERT_TRUE(start(endpoint));
+        endpoint.poll();
+        const int before = peer.after_a_quiet_wait();
+        t::owe_a_datagram(*raw, peer);
+        raw->queued_events.push_back(t::close_event(0)); // the client's connection, the server's listener
+        std::string start_threw;
+        endpoint.on_close = [&](t::Armed &ep, qb::io::async::quic::event::connection_closed const &) {
+            raw->throw_on_next_packet_drain = true; // the write before the old socket is released fails...
+            raw->throw_on_start             = true; // ...and the start then throws
+
+            start_threw = quic_adapter_held_test::what_throws([&] { static_cast<void>(start(ep)); });
+        };
+        EXPECT_EQ(quic_adapter_held_test::what_throws([&] { t::a_read(endpoint); }), "packet drain boom");
+        EXPECT_EQ(start_threw, "start boom");
+        EXPECT_EQ(peer.after_a_quiet_wait() - before, 1) << "the start's socket closed with the read's datagram in it";
+    }
+}
+
+/**
+ * @test A class's own failure of its transport from a peer's close is told by the call that told that close -- a
+ *       poll(), a close()
+ * @brief Huly QB-1284: a start from a close's handler refused at once has its close told at a later pass; any
+ *        `fail_transport()` under a close's handler was left to that pass too. Its close came a pass later, two polls
+ *        never told it, and under close() -- whose timer is set aside, then stopped -- nothing ever did. Only that
+ *        start's close waits: every other one is told by the telling under way, as before.
+ */
+TEST(QuicAdapterEndpoint, AClassThatFailsItsTransportFromAPeersCloseIsToldItsCloseByTheCallThatToldThatClose) {
+    namespace t = quic_adapter_let_go_test;
+    for (const bool under_close : {false, true}) {
+        SCOPED_TRACE(under_close ? "the peer's close told by close()" : "the peer's close told by poll()");
+        FakeQuicBackend *raw = nullptr;
+        t::Armed         server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "cert.pem", "key.pem"));
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        raw->stats.active_connections = 1;
+        server.poll();
+        server.on_close = [](t::Armed &ep, qb::io::async::quic::event::connection_closed const &ev) {
+            if (ev.connection_id == 5)
+                ep.fail_now();
+        };
+        raw->queued_events.push_back(t::close_event(5));
+        raw->stats.active_connections = 0;
+        if (under_close)
+            server.close();
+        else
+            server.poll();
+        EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{5, 0})) << "the failure's close was left to a later pass";
+        t::loop_passes(3);
+        server.poll();
+        EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{5, 0})) << "told again";
+        server.close();
+    }
+}
+
+/**
+ * @test A close left to a later pass is told by a close() or by a start that comes before that pass
+ * @brief Huly QB-1284: the close of a start a close's handler made, refused at once, waits for the timer's next pass.
+ *        A close() before it stops that timer, and a start releases the socket it serves: each lets the closes left
+ *        waiting go, told in their order by its own drain or by the start's outcome. Left waiting, they were told by
+ *        nothing -- the timer gone. Here the start throws: its close, the endpoint's own, is told after it.
+ */
+TEST(QuicAdapterEndpoint, ACloseLeftToALaterPassIsToldByACloseOrAStartBeforeThatPass) {
+    namespace t = quic_adapter_let_go_test;
+    for (const bool by_close : {true, false}) {
+        SCOPED_TRACE(by_close ? "close()" : "connect(), which throws");
+        FakeQuicBackend *raw = nullptr;
+        t::Armed         client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        client.poll();
+        client.on_close = [&](t::Armed &ep, qb::io::async::quic::event::connection_closed const &) {
+            if (ep.closes.size() != 1)
+                return;
+            raw->fail_next_start_flush = true; // its first datagram refused by the system
+            static_cast<void>(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        };
+        raw->queued_events.push_back(t::close_event(0));
+        client.poll();
+        ASSERT_EQ(client.closes.size(), 1u) << "the refused start's close was not left to a later pass";
+        if (by_close) {
+            client.close();
+        } else {
+            raw->throw_on_start = true;
+            const auto again    = [&] {
+                static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            };
+            EXPECT_EQ(quic_adapter_held_test::what_throws(again), "start boom");
+        }
+        EXPECT_EQ(client.closes.size(), 2u) << "the close left to a later pass was not told before the call returned";
+        t::loop_passes(3);
+        EXPECT_EQ(client.closes.size(), 2u) << "told again, or only by a later pass";
+        client.close();
+    }
+}
+
+namespace quic_adapter_let_go_test {
+
+/// An endpoint whose reap, once armed, keeps a close for another pass: its own close queued, then a start that throws
+/// -- the take-out keeps that close -- and the next packet drain queues another, drained only if a pass asks.
+struct OnceMore : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    FakeQuicBackend *raw    = nullptr;
+    bool             armed  = false;
+    bool             done   = false;
+    int              closes = 0;
+
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++closes;
+    }
+    void
+    after_dispatch_events() override {
+        if (!armed || std::exchange(done, true))
+            return;
+        raw->queued_events.push_back(close_event(0)); // the take-out keeps it: the endpoint's own close
+        raw->throw_on_start = true;                   // the start throws: the close stays kept, told by another pass
+        const auto again    = [&] {
+            static_cast<void>(connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        };
+        static_cast<void>(quic_adapter_held_test::what_throws(again));
+        raw->close_on_next_packet_drain = true; // the next packet drain queues a close
+    }
+    void
+    fail_now() {
+        fail_transport(9, "a class's own failure");
+    }
+};
+
+} // namespace quic_adapter_let_go_test
+
+/**
+ * @test The packet drain after a failed drain of events asks for no pass more, and leaves a call's one pass more to a
+ *       later pass that tells
+ * @brief Huly QB-1284: a pass whose drain of the backend's events throws ends there, its packet drain made; that drain
+ *        asks for the events no more, and the one pass more a call's told passes may ask for is still the call's: a
+ *        later pass of it -- closes a start the reap made kept, told -- asks once, and what its packet drain queued is
+ *        drained in the call. Spent by the failed pass, it was left in the backend.
+ */
+TEST(QuicAdapterEndpoint, TheDrainAfterAFailedEventDrainLeavesTheCallsOnePassMoreToALaterPass) {
+    namespace t          = quic_adapter_let_go_test;
+    FakeQuicBackend *raw = nullptr;
+    t::OnceMore      endpoint{make_fake(raw)};
+    endpoint.raw = raw;
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.poll();
+    raw->throw_on_next_event_drain = true;
+    endpoint.armed                 = true;
+    EXPECT_NE(quic_adapter_held_test::what_throws([&] { endpoint.fail_now(); }), "");
+    EXPECT_TRUE(endpoint.done);
+    EXPECT_EQ(raw->queued_events.size(), 0u) << "no pass asked for the events after the later pass's packet drain";
     raw->queued_events.clear();
 }
 
