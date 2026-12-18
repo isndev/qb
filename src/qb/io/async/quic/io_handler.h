@@ -1010,7 +1010,7 @@ private:
             feed_frame read{session, false, _feeding};
             bool       ok;
             {
-                const feeding_scope reading{*this, read};                                   // popped on every way out of the read
+                const feeding_scope reading{*this, read};                                           // popped on every way out of the read
                 ok = under_a_frame([session] { return detail::session_part(*session).process(); }); // the program's handlers (Huly QB-1284)
             }
             const bool    forgotten = read.forgotten;
