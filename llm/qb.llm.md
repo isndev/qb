@@ -1092,32 +1092,32 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **An io object is freed in `on(event::dispose&&)` -- or, derived from `destructible_in_handlers<T>`, in any of its
   handlers** (3.4, Huly QB-1284). Freed inside another handler -- `on(message)`, `on(event::disconnected&&)`,
   `on(event::eof&&)` ... --, the frame of qb that ran the handler reads it after it returns: a use-after-free. The
-  opt-in has ONE spelling, written by the class NAMED to qb's io template, publicly, naming itself: `class Client :
+  opt-in has one spelling, written by the class NAMED to qb's io template, publicly, naming itself: `class Client :
   public qb::io::use<Client>::tcp::client<>, public qb::io::async::destructible_in_handlers<Client>`
-  (`<qb/io/async/destructible.h>`). A STANDALONE object only: the class named to `io<T>`, `tcp::client<T, Transport>`,
-  `tcp::ssl::client<T>`, `udp::client<T>` or `udp::server<T>`. It may then be freed -- `delete`, its owner's `reset()`
-  -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`, `on(event::pending_write&&)`,
-  `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own `with_timeout` timer, and anything
-  they call: it then gets no later handler of that dispatch, no `on(event::disconnected&&)`, no
-  `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher and closes the socket). So may the
-  code of yours qb runs for it: the destructor of a protocol qb ends -- those a dispatch retired, those
-  `clear_protocols()` or `reset_for_reconnect()` ends, those the end of a `protocol_pass()` ends --, and what a call
-  held under a `protocol_pass()` runs (the pass of such an object is a frame too). A protocol's constructor,
-  `getMessageSize()`, `reset()` and `not_ok()` must destroy nothing: qb reads the object after them. A handler -- a
-  teardown hook included -- that throws after it freed its object is logged "its object was destroyed by it". Any
-  other spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected base; the base on a class
-  DERIVED from the one named to qb's template (`class Leaf : public Client, public destructible_in_handlers<Leaf>` --
-  derive `Client` from it instead: a class derived from an opted-in `Client` is covered by it); the base on an
-  `input<>`, an `output<>`, a `buffered_io<>`, a file watcher or a mixin; on a server's session; naming another class
-  (`destructible_in_handlers<Other>`) or reached through a class template of your own -- only `T` constructs
-  `destructible_in_handlers<T>`, so an opted-in class with no constructor is written `Client c;`, not `Client c{};`;
-  `detail::handler_destructible`, its base, derived from directly -- only `destructible_in_handlers<T>` constructs it.
-  A function of its own that calls `disconnect_now()` holds a `frame` (`const frame scope{*this};`, the base's nested
-  type) and reads `scope.destroyed()` before it touches the object again. A protocol of your own ends `onMessage()`
-  with the handler's call. qb's client templates do not derive from it (the opt-in is per type): it costs the object a
-  pointer, a dispatch one frame, a message one test, a notification handler the class declares one more, and where
-  protocols end a test after each destructor. A QUIC endpoint destroyed under its own frames STOPS the process
-  instead.
+  (`<qb/io/async/destructible.h>`) -- the base virtual or not. A STANDALONE object only: the class named to `io<T>`,
+  `tcp::client<T, Transport>`, `tcp::ssl::client<T>`, `udp::client<T>` or `udp::server<T>`. It may then be freed --
+  `delete`, its owner's `reset()` -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`,
+  `on(event::pending_write&&)`, `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own
+  `with_timeout` timer, and anything they call: it then gets no later handler of that dispatch, no
+  `on(event::disconnected&&)`, no `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher
+  and closes the socket). So may the code of yours qb runs for it: the destructor of a protocol qb ends -- those a
+  dispatch retired, those `clear_protocols()` or `reset_for_reconnect()` ends, those the end of a `protocol_pass()`
+  ends --, and what a call held under a `protocol_pass()` runs (the pass of such an object is a frame too). A
+  protocol's constructor, `getMessageSize()`, `reset()` and `not_ok()` must destroy nothing: qb reads the object after
+  them. A handler -- a teardown hook included -- that throws after it freed its object is logged "its object was
+  destroyed by it". Any other spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected
+  base; the base on a class DERIVED from the one named to qb's template (`class Leaf : public Client, public
+  destructible_in_handlers<Leaf>` -- derive `Client` from it instead: a class derived from an opted-in `Client` is
+  covered by it); the base on an `input<>`, an `output<>`, a `buffered_io<>`, a file watcher or a mixin; on a server's
+  session; naming another class (`destructible_in_handlers<Other>`) or reached through a class template of your own --
+  only `T` constructs `destructible_in_handlers<T>`, so an opted-in class with no constructor is written `Client c;`,
+  not `Client c{};`; `detail::handler_destructible`, its base, derived from directly -- only
+  `destructible_in_handlers<T>` constructs it. A function of its own that calls `disconnect_now()` holds a `frame`
+  (`const frame scope{*this};`, the base's nested type) and reads `scope.destroyed()` before it touches the object
+  again. A protocol of your own ends `onMessage()` with the handler's call. qb's client templates do not derive from
+  it (the opt-in is per type): it costs the object a pointer, a dispatch one frame, a message one test, a notification
+  handler the class declares one more, and where protocols end a test after each destructor. A QUIC endpoint destroyed
+  under its own frames STOPS the process instead.
   _(destructible.h:286-311, :72-113; io.h:336, :5404, :5707)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or

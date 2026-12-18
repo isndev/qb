@@ -24,8 +24,8 @@
  * AddressSanitizer (or the assertion of the protocol list, in a build with assertions) before it held a frame: a
  * protocol's destructor that destroys the object, or runs the loop in which its timer does -- the protocols a dispatch
  * retired, ended as it returns (a read pass, a slice a resume asked for), those a clear or a reconnect's reset ends at
- * once, those the end of a pass ends --, and the call a pass is held across; and the log line of a teardown hook that
- * destroyed its object, then threw.
+ * once, those the end of a pass ends --, and the call a pass is held across; the base written virtual; and the log line
+ * of a teardown hook that destroyed its object, then threw.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -314,6 +314,33 @@ class DetailSpelled
     : public qb::io::async::tcp::client<DetailSpelled, qb::io::transport::tcp>
     , public io_detail::handler_destructible {};
 static_assert(!std::is_default_constructible_v<DetailSpelled>, "a class derived from handler_destructible was constructible");
+
+/// The base written virtual: honoured, as the base written otherwise -- the class named still constructs it.
+class VirtualBase
+    : public qb::io::async::tcp::client<VirtualBase, qb::io::transport::tcp>
+    , public virtual qb::io::async::destructible_in_handlers<VirtualBase> {
+public:
+    using Protocol = qb::protocol::text::command<VirtualBase>;
+
+    Tally *tally = nullptr;
+    Hooks  hooks;
+
+    void
+    on(Protocol::message &&message) {
+        tally->texts.emplace_back(message.text);
+        call(tally->messages, hooks.message, hooks.throw_after_message);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        call(tally->disconnected, hooks.disconnected, hooks.throw_after_disconnected);
+    }
+    void
+    on(qb::io::async::event::dispose &&) {
+        call(tally->disposed, hooks.dispose, hooks.throw_after_dispose);
+    }
+};
+static_assert(io_detail::destructible_object<VirtualBase> && io_detail::opt_in_of<VirtualBase>() == io_detail::opt_in::honoured,
+              "the base written virtual: honoured");
 
 // ---- the code of the program qb runs for an object outside its handlers: its protocols' destructors -----------------
 
@@ -1388,6 +1415,21 @@ TEST_F(DestroyedInHandler, AClassDerivedFromOneThatOptedInInOnDisconnectedOfADis
     settle();
     EXPECT_EQ(tally.disconnected, 1);
     EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+// ---- the base written virtual ------------------------------------------------------------------------------------------
+
+TEST_F(DestroyedInHandler, TheBaseWrittenVirtualInOnMessageWithASecondMessageInTheSameRead) {
+    auto client           = connected<VirtualBase>();
+    client->hooks.message = [&] {
+        client.reset();
+    };
+    peer.send("first\nsecond\n"); // one write: both in one read
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
 }
 
 // ---- a protocol's destructor: the protocols a dispatch retired, ended once it returns ----------------------------------
