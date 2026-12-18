@@ -28,7 +28,8 @@
 #include <cstddef>
 #include <type_traits>
 #include <utility>
-#include <qb/io/async/teardown.h> /* detail::handler_mark_of, which this header specializes for io<D> */
+#include <qb/io/async/teardown.h>   /* detail::handler_mark_of, which this header specializes for io<D> */
+#include <qb/utility/type_traits.h> /* qb::has_on */
 
 namespace qb::io::async {
 
@@ -42,11 +43,11 @@ namespace detail {
 
 struct handler_frame_access;
 
-/// One frame of an object on the stack: the frame it was made under -- null in the one record that is no frame's -- and
-/// whether the object was destroyed under it.
+/// One frame of an object on the stack: whether the object was destroyed under it, and the frame it was made under -- null
+/// in the one record that is no frame's. The mark first: `outer` then lies beside the frame's own member, one store for both.
 struct handler_frame_record {
-    handler_frame_record *outer     = nullptr;
     bool                  destroyed = false;
+    handler_frame_record *outer     = nullptr;
 };
 
 /**
@@ -71,8 +72,8 @@ public:
     class frame {
     public:
         explicit frame(handler_destructible &object) noexcept
-            : _object(object) {
-            _record.outer = object._frame;
+            : _record{false, object._frame}
+            , _object(object) {
             // The address of a record on the stack, stored in the object: g++ 12 and later (-Wdangling-pointer, in -Wall)
             // cannot see that the frame takes it back at its end -- or that the object is gone when it does not. A
             // false positive, silenced at this one store, as the QUIC endpoint's own frames do.
@@ -107,8 +108,8 @@ public:
         }
 
     private:
-        handler_destructible &_object;
         handler_frame_record  _record; ///< `destroyed` is set by the object's destructor, through the object's pointer
+        handler_destructible &_object; ///< read at the frame's end alone, to give the object back what it held
     };
 
 protected:
@@ -140,6 +141,11 @@ private:
 /// (`destructible_in_handlers`). Read from its BASES, never from a name looked up in the program's class.
 template <typename T>
 concept destructible_object = std::derived_from<T, handler_destructible>;
+
+/// Whether `T` declares a handler of one of `Events`. qb tests a frame's mark after a function that runs such a handler
+/// only where the class declares one: a function that ran none left the object as it was.
+template <typename T, typename... Events>
+concept declares_one_of = (qb::has_on<T, Events> || ...);
 
 /// Declared only: names, from a pointer to a class, the `X` of its one public base `io<X>` -- the class named to qb's
 /// io template, whose handlers qb calls.
@@ -229,12 +235,17 @@ opt_in_of() noexcept {
  *          one's own ends its `onMessage()` with the call of the handler, as qb's do, or reads nothing of itself after
  *          it: it is destroyed with the object.
  *
- *          What it costs: a pointer in the object; under a frame a few loads and tests per dispatch and one per message,
- *          for an object derived from this base. Every other type compiles none of it: each test is under
- *          `if constexpr` on this base, a statement it changes is kept as it was in the other branch, it reads no mark,
- *          the three frames of such a type are a constant (`frame_for()`), and no signature changed. The opt-in is per
- *          type: qb's client templates do not derive from it. A QUIC endpoint has its own answer for the same act: an
- *          endpoint destroyed under one of its frames STOPS the process as control returns to that frame
+ *          What it costs an object derived from this base: a pointer in the object. A dispatch makes one frame and ends
+ *          it -- a record of two words on the stack, the object's pointer read and written at one end, the record's mark
+ *          read and the pointer written back at the other. A message costs one test: the address of the record read
+ *          before the handler, for the object cannot be asked after it, and the record's mark read after it. A
+ *          notification handler (`on(event::eof&&)`, `on(event::pending_read&&)`, `on(event::eos&&)`,
+ *          `on(event::pending_write&&)`) costs one test of the mark after the function that ran it, compiled only for a
+ *          class that declares it, and the record's address read before it for the `catch` when it may throw. Every other
+ *          type compiles none of it: each test is under `if constexpr` on this base, a statement it changes is kept as it
+ *          was in the other branch, it reads no mark, the three frames of such a type are a constant (`frame_for()`), and
+ *          no signature changed. The opt-in is per type: qb's client templates do not derive from it. A QUIC endpoint has its own answer for
+ * the same act: an endpoint destroyed under one of its frames STOPS the process as control returns to that frame
  *          (`quic::endpoint::handler_frame`).
  *
  *          A function of the derived class's own that calls something that may destroy the object --

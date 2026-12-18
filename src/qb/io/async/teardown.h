@@ -146,6 +146,13 @@ struct handler_mark_of {
     static constexpr bool marked = false;
 };
 
+/// The line of a handler that destroyed its object, then threw (`destructible_in_handlers`): called from the `catch (...)`
+/// that contains the exception. Out of line, its text here alone: no frame around a handler forms this text's address.
+QB_NOINLINE QB_COLD inline void
+log_handler_destroyed_its_object(char const *handler) noexcept {
+    log_handler_exception(handler, "its object was destroyed by it: nothing of the object is read");
+}
+
 /**
  * @brief Call one of an io object's notification handlers -- `on(pending_read)`, `on(eof)`, `on(pending_write)`,
  *        `on(eos)`, a session's `on(event::timer&)` -- from inside the io's own frame, what it throws contained there
@@ -177,7 +184,7 @@ run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noe
             return true;
         } catch (...) {
             if (mark.destroyed()) [[unlikely]] {
-                log_handler_exception(handler, "its object was destroyed by it: nothing of the object is read");
+                log_handler_destroyed_its_object(handler);
                 return false;
             }
             if constexpr (Then == after_throw::goes_on) {
