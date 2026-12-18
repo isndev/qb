@@ -284,6 +284,13 @@ struct handler_frame_access {
         assert(object._frame && "a handler of an object destructible in its handlers runs under no frame of it");
         return *object._frame;
     }
+
+    /// Whether a frame of `object` is on the stack: true inside every handler qb runs, false once the function that
+    /// ran it has returned.
+    [[nodiscard]] static bool
+    framed(handler_destructible const &object) noexcept {
+        return object._frame != nullptr;
+    }
 };
 
 /// What a function of qb that runs under a frame reads, before a handler, of an object that opted in: the mark of
