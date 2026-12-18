@@ -92,9 +92,12 @@ struct part_among : part_of<Bases>... {
 template <typename T, template <typename...> class... Bases>
 using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr)))>;
 
+/// Whether a class is complete where it is asked: the condition of the refusals below, named so that every compiler
+/// reports qb's message. Written in place in the constrained specialization, the requires-expression was evaluated
+/// by MSVC 19.51 as `sizeof` of the incomplete class itself, which stopped there (C2027) before the message.
 /// Only a selection that rejects an incomplete class may evaluate this constraint. A successful overload
 /// probe on a forward declaration must never cache false here. The same constraint must have the same
-/// answer everywhere. Naming the requirement also lets MSVC report the selecting assertion.
+/// answer everywhere.
 template <typename T>
 concept complete_class = requires { sizeof(T); };
 
@@ -204,7 +207,7 @@ requires qb::detail::complete_class<T>
          && std::is_void_v<qb::detail::found_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>>
          && requires { typename T::base_io_t; }
 struct session_io_base<T> {
-    using type = typename T::base_io_t;
+    using type = typename T::base_io_t; // built on none of qb's: the one it names, its contract
 };
 
 /// The io base a registry (`io_handler`) befriends and reaches a session through: `io_base_t` for a session class built

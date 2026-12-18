@@ -27,16 +27,18 @@
  *     the `transport_epoch()` of the server's class. Data members named `connection_id` and `id` among them: such a
  *     session did not compile.
  *
- * And an ordinary async registry with a class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it
- * is asked as it was.
+ * And one class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it is
+ * asked as it was.
  */
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -648,7 +650,7 @@ template struct qb::io::test::private_member_door<program_names_test::detail::ri
 
 namespace program_names_test {
 
-/// The in-memory QUIC backend used by the cases below; its raw pointer kept for the assertions.
+/// The in-memory QUIC backend a server of the cases below listens over; its raw pointer kept for the assertions.
 [[nodiscard]] inline std::unique_ptr<qb::io::quic::backend>
 fake_backend(qb::io::test::FakeQuicBackend *&raw) {
     raw = new qb::io::test::FakeQuicBackend;
@@ -746,7 +748,7 @@ struct quic_rig {
     }
 };
 
-/// A protocol of four-octet messages, each answered with "ack!", read and written through the session.
+/// A protocol of four-octet messages, each answered with "ack!", read and written through qb's session base.
 template <typename Session>
 class replier : public qb::io::async::AProtocol<Session> {
 public:
@@ -779,7 +781,7 @@ public:
 };
 
 /// A QUIC stream session of the program's, built on qb's (`use<>::quic::session`), that counts the ends it is told.
-/// Some players give one or more of qb's names a meaning of their own.
+/// Each class below derives from it and declares one name of qb's for a purpose of its own.
 template <typename Self>
 class player : public qb::io::use<Self>::quic::session {
     using base = typename qb::io::use<Self>::quic::session;
@@ -1255,7 +1257,7 @@ TEST(ProgramNames, AQuicSessionThatHidesDisposeIsEndedAtItsHandOver) {
 /**
  * @test A QUIC session whose class hides qb's `out()` by one of its own with an argument has its answer sent
  * @brief Huly QB-1284: the hand-over asked the program's class whether `out()` is a call -- the player's console takes
- *        a line: not there, the output was never handed over.
+ *        a line: not there, the output was never handed over, nor its end told.
  */
 TEST(ProgramNames, AQuicSessionThatHidesOutHasItsAnswerSent) {
     namespace n = program_names_test;
@@ -1494,14 +1496,46 @@ TEST(ProgramNames, TheTransportEpochAQuicRegistryReadsIsItsEndpoints) {
 
 namespace program_names_test::detail {
 
+struct inherited : quic::io_handler<inherited, plain> {};
+struct hidden : quic::io_handler<hidden, plain> {
+    void disconnected(std::uint64_t, std::uint64_t);
+};
+struct overloaded : quic::io_handler<overloaded, plain> {
+    using io_handler::disconnected;
+    void disconnected();
+};
+struct replaced : quic::io_handler<replaced, plain> {
+    using io_handler::disconnected;
+    void disconnected(std::uint64_t, std::uint64_t);
+};
+struct private_handler : quic::io_handler<private_handler, plain> {
+private:
+    void disconnected(std::uint64_t, std::uint64_t);
+};
+struct generic_handler : quic::io_handler<generic_handler, plain> {
+    template <typename T>
+    void disconnected(T, T);
+};
+struct data_handler : quic::io_handler<data_handler, plain> {
+    int disconnected = 0;
+};
+static_assert(!quic::detail::forwards_disconnection<inherited, inherited::io_handler>);
+static_assert(quic::detail::forwards_disconnection<hidden, hidden::io_handler>);
+static_assert(!quic::detail::forwards_disconnection<overloaded, overloaded::io_handler>);
+static_assert(quic::detail::forwards_disconnection<replaced, replaced::io_handler>);
+static_assert(quic::detail::forwards_disconnection<private_handler, private_handler::io_handler>);
+static_assert(quic::detail::forwards_disconnection<generic_handler, generic_handler::io_handler>);
+static_assert(quic::detail::forwards_disconnection<data_handler, data_handler::io_handler>);
+
 struct owner;
 struct served : quic::client<served, owner> {
     served *operator&() = delete;
     using client::client;
 };
 struct owner : quic::io_handler<owner, served> {
-    int  calls   = 0;
-    bool replace = false;
+    int                                calls   = 0;
+    bool                               replace = false;
+    std::function<void(std::uint64_t)> before_forward;
     void
     disconnected(std::uint64_t c, std::uint64_t s) {
         ++calls;
@@ -1509,6 +1543,8 @@ struct owner : quic::io_handler<owner, served> {
             unregisterSession(c, s);
             EXPECT_NE(registerSession(c, s), nullptr);
         }
+        if (before_forward)
+            before_forward(s);
         io_handler::disconnected(c, s);
     }
 };
@@ -1531,6 +1567,80 @@ TEST(ProgramNames, ForwardingTheTwoIdsForgetsOnlyTheSessionThatCalled) {
     last->dispose();
     EXPECT_EQ(registry.calls, 3);
     EXPECT_EQ(registry.session_count(), 0u);
+}
+
+TEST(ProgramNames, NestedDisposalRestoresTheOuterCaller) {
+    owner registry;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    ASSERT_NE(registry.registerSession(5, 8), nullptr);
+    const auto outer        = registry.session_handle(5, 4);
+    const auto inner        = registry.session_handle(5, 8);
+    registry.replace        = true;
+    registry.before_forward = [&](std::uint64_t id) {
+        if (id == 4)
+            inner->dispose();
+    };
+    outer->dispose();
+    EXPECT_EQ(registry.calls, 2);
+    EXPECT_EQ(registry.session_handle(5, 8), nullptr);
+    ASSERT_NE(registry.session_handle(5, 4), nullptr);
+    EXPECT_NE(registry.session_handle(5, 4), outer);
+}
+
+TEST(ProgramNames, ThrowingDisconnectionRestoresTheCaller) {
+    owner registry;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    const auto first        = registry.session_handle(5, 4);
+    registry.replace        = true;
+    registry.before_forward = [](std::uint64_t) {
+        throw std::runtime_error("disconnected");
+    };
+    EXPECT_THROW(first->dispose(), std::runtime_error);
+    ASSERT_NE(registry.session_handle(5, 4), nullptr);
+    registry.unregisterSession(5, 4);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+
+TEST(ProgramNames, DisposalChecksTheRegistryAsWellAsTheKey) {
+    owner registry;
+    owner other;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    ASSERT_NE(other.registerSession(5, 4), nullptr);
+    registry.before_forward = [&](std::uint64_t id) {
+        other.unregisterSession(5, id);
+    };
+    registry.session_handle(5, 4)->dispose();
+    EXPECT_EQ(other.session_count(), 0u);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+
+TEST(ProgramNames, DisposalIsLocalToTheCallingThread) {
+    using record = quic::detail::disposal<owner::io_handler>;
+    owner registry;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    bool empty_before       = false;
+    bool own_caller         = false;
+    bool empty_after        = false;
+    registry.before_forward = [&](std::uint64_t) {
+        EXPECT_EQ(record::current.registry, std::addressof(registry));
+        // The outer thread waits throughout the inner disposal, even with a shared record.
+        std::thread worker([&] {
+            owner other;
+            empty_before         = record::current.registry == nullptr;
+            other.before_forward = [&](std::uint64_t) {
+                own_caller = record::current.registry == std::addressof(other);
+            };
+            if (other.registerSession(5, 4))
+                other.session_handle(5, 4)->dispose();
+            empty_after = record::current.registry == nullptr;
+        });
+        worker.join();
+        EXPECT_EQ(record::current.registry, std::addressof(registry));
+    };
+    registry.session_handle(5, 4)->dispose();
+    EXPECT_TRUE(empty_before);
+    EXPECT_TRUE(own_caller);
+    EXPECT_TRUE(empty_after);
 }
 
 struct direct : quic::detail::session_base<direct> {
@@ -1588,7 +1698,7 @@ struct during_read : player<during_read> {
     }
 };
 
-TEST(ProgramNames, DISABLED_AWholeCloseSettlesOnlyInputStillOwed) {
+TEST(ProgramNames, AWholeCloseSettlesOnlyInputStillOwed) {
     quic_rig<plain> rig;
     rig.data(4, "ping");
     auto s = rig.session(4);
@@ -1614,6 +1724,122 @@ TEST(ProgramNames, DISABLED_AWholeCloseSettlesOnlyInputStillOwed) {
     reading.data(8, "more");
     reading.closed(8);
     EXPECT_EQ(reading.raw->extended_bytes, 12u);
+}
+
+TEST(ProgramNames, FinishingADisposedSessionReturnsItsUnreadInputOnce) {
+    quic_rig<plain> rig;
+    rig.data(4, "ping");
+    const auto session = rig.session(4);
+    ASSERT_TRUE(session);
+    session->dispose();
+    EXPECT_FALSE(rig.host.finish_stream_session(*session));
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    EXPECT_FALSE(rig.host.flush_stream_session(*session));
+    EXPECT_EQ(rig.raw->extend_stream_credit_calls, 1);
+    rig.data(4, "more");
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
+}
+
+TEST(ProgramNames, FinishingADisposedSessionLeavesTakenOutCreditToTheRegistry) {
+    quic_rig<plain> rig;
+    rig.data(4, "ping");
+    const auto session = rig.session(4);
+    ASSERT_TRUE(session);
+    rig.host.unregisterSession(5, 4);
+    session->dispose();
+    EXPECT_FALSE(rig.host.finish_stream_session(*session));
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+}
+
+struct rearmed : player<rearmed> {
+    void
+    restart() {
+        flush(pendingRead());
+        reset_buffered_io_state();
+    }
+};
+
+TEST(ProgramNames, RearmingTheInputAlsoRearmsItsCredit) {
+    quic_rig<rearmed> rig;
+    rig.data(4, "ping");
+    const auto session = rig.session(4);
+    ASSERT_TRUE(session);
+    session->dispose();
+    EXPECT_FALSE(rig.host.flush_stream_session(*session));
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    session->restart();
+    rig.data(4, "ab");
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 6u);
+}
+
+struct finishing_client : quic::client<finishing_client, host_of<finishing_client>> {
+    using client::client;
+    void
+    on(async::event::disconnected &&) {
+        EXPECT_FALSE(server().finish_stream_session(*this));
+    }
+};
+
+TEST(ProgramNames, ServerNotificationSkipsInputCreditedDuringDisposal) {
+    quic_rig<finishing_client> rig;
+    rig.data(4, "ping");
+    const auto session = rig.session(4);
+    ASSERT_TRUE(session);
+    session->dispose();
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    rig.host.poll();
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+}
+
+struct in_eos : player<in_eos> {
+    void
+    on(async::event::eos &&) {
+        dispose();
+    }
+};
+
+TEST(ProgramNames, DisposalInEosReturnsUnreadInputBeforeClose) {
+    quic_rig<in_eos> rig;
+    rig.data(4, "ping");
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+}
+
+struct nested_read : player<nested_read> {
+    std::function<void()> more;
+    void
+    on(async::event::pending_read &&) {
+        dispose();
+        more();
+    }
+};
+
+template <typename Session>
+struct feeding_host : quic::server<feeding_host<Session>, Session> {
+    using quic::server<feeding_host<Session>, Session>::server;
+    void
+    more() {
+        EXPECT_FALSE(this->admit_stream_data(*this, {5, 4, "more", false}, true));
+    }
+};
+
+TEST(ProgramNames, DataDuringDisposalLeavesTheActiveReadItsCredit) {
+    quic_rig<nested_read, feeding_host> rig;
+    auto                               *session = rig.host.registerSession(5, 4);
+    ASSERT_NE(session, nullptr);
+    session->more = [&] {
+        EXPECT_FALSE(rig.host.finish_stream_session(*session));
+        EXPECT_EQ(rig.raw->extended_bytes, 0u);
+        rig.host.more();
+    };
+    rig.data(4, "ping");
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
 }
 } // namespace program_names_test::detail
 
@@ -1781,7 +2007,7 @@ TEST(ProgramNames, StoredValuesUseTheirRealAddresses) {
         engine *operator&() = delete;
     };
     engine                                     random;
-    uuids::basic_uuid_random_generator<engine> generate{random};
+    uuids::basic_uuid_random_generator<engine> generate{std::addressof(random)};
     EXPECT_FALSE(generate().is_nil());
 }
 
