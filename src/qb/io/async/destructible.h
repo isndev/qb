@@ -222,7 +222,9 @@ opt_in_of() noexcept {
  *          A class that names another (`class A : ..., public destructible_in_handlers<B>`) does not compile either:
  *          only `T` constructs `destructible_in_handlers<T>` -- the compiler's own access error, at the constructor of
  *          `A`. For the same reason the base is a direct base of `T`: a class template of the program's that derives
- *          from it for its parameter is refused too.
+ *          from it for its parameter is refused too. And a `T` that declares no constructor is not list-initialized
+ *          from outside itself -- `T t{};` makes the caller construct the base --: write `T t;`, `new T()`,
+ *          `std::make_unique<T>()`, or declare a constructor.
  *
  *          How: every function of qb that runs a handler of the object is under a frame of it -- the io dispatch
  *          (`io<>::on(event::io const&)`), `io<>::dispose()` (reached outside a dispatch through `disconnect_now()`),
@@ -244,9 +246,9 @@ opt_in_of() noexcept {
  *          class that declares it, and the record's address read before it for the `catch` when it may throw. Every other
  *          type compiles none of it: each test is under `if constexpr` on this base, a statement it changes is kept as it
  *          was in the other branch, it reads no mark, the three frames of such a type are a constant (`frame_for()`), and
- *          no signature changed. The opt-in is per type: qb's client templates do not derive from it. A QUIC endpoint has its own answer for
- * the same act: an endpoint destroyed under one of its frames STOPS the process as control returns to that frame
- *          (`quic::endpoint::handler_frame`).
+ *          no signature changed. The opt-in is per type: qb's client templates do not derive from it. A QUIC endpoint has
+ *          its own answer for the same act: an endpoint destroyed under one of its frames STOPS the process as control
+ *          returns to that frame (`quic::endpoint::handler_frame`).
  *
  *          A function of the derived class's own that calls something that may destroy the object --
  *          `disconnect_now()`, whose `dispose()` runs `on(event::disconnected&&)` -- holds a `frame` and reads it:

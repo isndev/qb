@@ -1089,21 +1089,29 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   transport again in `on(event::dispose&&)` is harmless. Install the next connection's transport once `dispose()` has
   returned. In 3.3 the half-closed descriptor stayed in the object: a peer that kept writing blocked for ever.
   _(io.h:4388, :4434-4439; teardown.h:325-370, :187-193)_
-- **An io object is freed in `on(event::dispose&&)` -- or, derived from `destructible_in_handlers`, in any of its
+- **An io object is freed in `on(event::dispose&&)` -- or, derived from `destructible_in_handlers<T>`, in any of its
   handlers** (3.4, Huly QB-1284). Freed inside another handler -- `on(message)`, `on(event::disconnected&&)`,
-  `on(event::eof&&)` ... --, the frame of qb that ran the handler reads it after it returns: a use-after-free. A
-  STANDALONE object (`io<>`, `tcp::client<D>`, `tcp::ssl::client<D>`, `udp::client<D>`, `udp::server<D>`) derived
-  publicly from `qb::io::async::destructible_in_handlers` (`<qb/io/async/destructible.h>`) may be freed -- `delete`,
-  its owner's `reset()` -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`,
-  `on(event::pending_write&&)`, `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own
-  `with_timeout` timer, and anything they call: it then gets no later handler of that dispatch, no
-  `on(event::disconnected&&)`, no `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher
-  and closes the socket). A function of its own that calls `disconnect_now()` holds a
-  `destructible_in_handlers::frame` and reads `destroyed()` before it touches the object again. A protocol of your
-  own ends `onMessage()` with the handler's call. A server session that derives from it does not compile; `input<>`,
-  `output<>`, `buffered_io<>` and the file watchers are not covered; qb's client templates do not derive from it (the
-  opt-in is per type). A QUIC endpoint destroyed under its own frames STOPS the process instead.
-  _(destructible.h:97-172, :215-222; io.h:336, :5389, :5689)_
+  `on(event::eof&&)` ... --, the frame of qb that ran the handler reads it after it returns: a use-after-free. The
+  opt-in has ONE spelling, written by the class NAMED to qb's io template, publicly, naming itself: `class Client :
+  public qb::io::use<Client>::tcp::client<>, public qb::io::async::destructible_in_handlers<Client>`
+  (`<qb/io/async/destructible.h>`). A STANDALONE object only: the class named to `io<T>`, `tcp::client<T, Transport>`,
+  `tcp::ssl::client<T>`, `udp::client<T>` or `udp::server<T>`. It may then be freed -- `delete`, its owner's `reset()`
+  -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`, `on(event::pending_write&&)`,
+  `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own `with_timeout` timer, and anything
+  they call: it then gets no later handler of that dispatch, no `on(event::disconnected&&)`, no
+  `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher and closes the socket). Any other
+  spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected base; the base on a class
+  DERIVED from the one named to qb's template (`class Leaf : public Client, public destructible_in_handlers<Leaf>` --
+  derive `Client` from it instead: a class derived from an opted-in `Client` is covered by it); the base on an
+  `input<>`, an `output<>`, a `buffered_io<>`, a file watcher or a mixin; on a server's session; naming another class
+  (`destructible_in_handlers<Other>`) or reached through a class template of your own -- only `T` constructs
+  `destructible_in_handlers<T>`, so an opted-in class with no constructor is written `Client c;`, not `Client c{};`. A
+  function of its own that calls `disconnect_now()` holds a `frame` (`const frame scope{*this};`, the base's nested
+  type) and reads `scope.destroyed()` before it touches the object again. A protocol of your own ends `onMessage()`
+  with the handler's call. qb's client templates do not derive from it (the opt-in is per type): it costs the object a
+  pointer, a dispatch one frame, a message one test, and a notification handler the class declares one more. A QUIC
+  endpoint destroyed under its own frames STOPS the process instead.
+  _(destructible.h:273-298, :72-113; io.h:336, :5389, :5688)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
