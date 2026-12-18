@@ -446,6 +446,11 @@ qb_add_test(MODULE qb-io TIER system NAME suspension-tracking SOURCES coroutine/
 # disconnect() the peer reads EOF and nothing is reset, unread input included; a peer's EOF leaves no CLOSE_WAIT
 # socket; a hook that closes the transport again closes nothing else.
 qb_add_test(MODULE qb-io TIER system NAME standalone-dispose-ends-transport SOURCES tcp/standalone-dispose-ends-transport.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# A standalone io object derived from destructible_in_handlers may be destroyed in any of its handlers -- on(message),
+# pending_read, eof, eos, pending_write, disconnected, dispose, its own timer, a handler that throws after it --: nothing
+# of it is read after the handler that destroyed it (a use-after-free under ASan in 3.3 and before); an object that is
+# not derived from it is destroyed in on(event::dispose&&) as before. The TLS places are in tls-read-wants-write.
+qb_add_test(MODULE qb-io TIER system NAME destroyed-in-handler SOURCES tcp/destroyed-in-handler.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 # A standalone object that ends its own connection gives its descriptor to its thread's loop, which closes it after
 # the peer -- on the peer's EOF, an error, linger() or 16 MiB dropped, at most 64 at a time -- so a peer that keeps
 # writing is cut instead of blocked for ever and the object's last bytes survive its destruction or its reconnection;

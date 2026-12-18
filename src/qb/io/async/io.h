@@ -41,6 +41,7 @@
 #include "../config.h"
 #include "../stream.h"
 #include "../system/sys__socket.h"
+#include "destructible.h"
 #include "event/all.h"
 #include "listener.h"
 #include "protocol.h"
@@ -330,6 +331,9 @@ private:
         const ev_tstamp after = _last_activity == 0. ? 0. : _last_activity - ev_clock_now() + _timeout;
 
         if (after <= 0.) {
+            // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the handler -- its
+            // own, or the one of its stack it is under. Nothing for any other object.
+            [[maybe_unused]] const auto frame = detail::frame_for(Derived);
             if constexpr (detail::timeout_of_io_object<_Derived> && detail::after_throw_of<_Derived> == detail::after_throw::goes_on) {
                 // An object that serves every peer goes on, and its timer with it (Huly QB-1283): the handler
                 // that threw before re-arming it -- a periodic sweep, an eviction -- left it disarmed for good.
@@ -338,7 +342,14 @@ private:
                 } catch (...) {
                     // Only an object its handler did not end goes on: one it disconnect()ed is disposed
                     // of at its next dispatch, and a timer armed again would fire on it after its end. The object is
-                    // read after its handler: an io object must not be destroyed inside its own handler.
+                    // read after its handler: one that is not destructible in its handlers must not be destroyed inside
+                    // its own handler, and one that is was not -- its frame says so first.
+                    if constexpr (detail::destructible_object<_Derived>) {
+                        if (frame.destroyed()) [[unlikely]] {
+                            detail::log_handler_exception("on(event::timer)", "its object was destroyed by it: nothing of the object is read");
+                            return;
+                        }
+                    }
                     if (static_cast<typename _Derived::base_io_t &>(Derived).is_connected()) {
                         detail::log_handler_exception("on(event::timer)", "the object goes on, its timer armed again: it serves every peer");
                         if (_timeout > 0. && !this->_async_event.is_active())
@@ -3727,10 +3738,21 @@ class io : public base<io<_Derived>, event::io> {
             if constexpr (qb::has_on<_Derived, event::eos>) {
                 // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false to the
                 // reason, as to a disconnect() the hook made.
-                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
-                    auto evt__eos = event::eos{};
-                    Derived.on(std::move(evt__eos));
-                });
+                if constexpr (detail::destructible_object<_Derived>) {
+                    // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+                    // hook; set, this returns at once and its caller tests the mark too.
+                    const detail::frame_mark mark{Derived};
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                        auto evt__eos = event::eos{};
+                        Derived.on(std::move(evt__eos));
+                    });
+                    if (mark.destroyed()) [[unlikely]]
+                        return true;
+                } else
+                    detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                        auto evt__eos = event::eos{};
+                        Derived.on(std::move(evt__eos));
+                    });
             }
         }
         // Delivered -- and, for a server session, not closed yet: a peer still sending would turn the close into a
@@ -3985,12 +4007,29 @@ class io : public base<io<_Derived>, event::io> {
     suspended_read() noexcept -> detail::suspended_dispatch {
         if (_read_paused == detail::read_resumed) {
             _read_paused = detail::read_flowing;
-            if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
-                return detail::suspended_dispatch::failed;
-            Derived.eof();
-            handle_post_read();
-            feed_held_input();
-            return detail::suspended_dispatch::served;
+            if constexpr (detail::destructible_object<_Derived>) {
+                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+                // slice's handlers run; set, this returns at once and its caller tests the mark too.
+                const detail::frame_mark mark{Derived};
+                const bool               alive = process_messages();
+                if (mark.destroyed()) [[unlikely]]
+                    return detail::suspended_dispatch::served;
+                if (!_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+                    return detail::suspended_dispatch::failed;
+                Derived.eof();
+                handle_post_read();
+                if (mark.destroyed()) [[unlikely]]
+                    return detail::suspended_dispatch::served;
+                feed_held_input();
+                return detail::suspended_dispatch::served;
+            } else {
+                if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+                    return detail::suspended_dispatch::failed;
+                Derived.eof();
+                handle_post_read();
+                feed_held_input();
+                return detail::suspended_dispatch::served;
+            }
         }
         if constexpr (detail::tls_io<_Derived>) {
             const auto ret = static_cast<std::size_t>(Derived.read());
@@ -5064,7 +5103,24 @@ private:
             // goes on: the rest of this datagram is dropped, and the pass ends with it. No instruction on the path
             // that does not throw (table-driven unwinding).
             try {
-                protocol->onMessage(ret);
+                if constexpr (detail::destructible_object<_Derived>) {
+                    // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+                    // handler; set as it returns, or throws, this returns at once -- its caller tests the mark too.
+                    // Thrown by a handler that did not destroy its object, the exception goes on to the catch below.
+                    const detail::frame_mark mark{Derived};
+                    try {
+                        protocol->onMessage(ret);
+                    } catch (...) {
+                        if (mark.destroyed()) [[unlikely]] {
+                            detail::log_handler_exception("on(message)", "its object was destroyed by it: nothing of the object is read");
+                            return false;
+                        }
+                        throw;
+                    }
+                    if (mark.destroyed()) [[unlikely]]
+                        return false;
+                } else
+                    protocol->onMessage(ret);
                 ++_messages_processed;
             } catch (...) {
                 if constexpr (detail::resets_input_per_read<_Derived>) {
@@ -5166,8 +5222,9 @@ private:
         }
         // A datagram carries whole frames (Huly QB-303). What the protocol left is an incomplete frame of THIS
         // datagram's sender, just reported as `pending_read`; kept, it became the head of the next datagram's
-        // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state.
-        if constexpr (detail::resets_input_per_read<_Derived>) {
+        // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state -- or, for
+        // an object its handlers may destroy (`destructible_in_handlers`), by on(event::io) once it has read its mark.
+        if constexpr (detail::resets_input_per_read<_Derived> && !detail::destructible_object<_Derived>) {
             if (Derived.pendingRead()) {
                 Derived.in().reset();
                 this->_protocol->reset();
@@ -5326,6 +5383,13 @@ private:
         std::shared_ptr<void> _self_guard;
         bool                  ok      = false; // Declare early to avoid goto bypassing initialization
         bool                  returns = false; // an exit that returns, through `dispatched:` (the loop's error tested there)
+        // An object its handlers may destroy (`destructible_in_handlers`): every return of a handler below -- or of a
+        // function that ran one -- is tested against this frame's mark before anything of the object, its protocol or
+        // `event` is read. Nothing for any other object. At function scope too, above every goto target.
+        [[maybe_unused]] const auto frame = detail::frame_for(Derived);
+        static_assert(!(detail::destructible_object<_Derived> && _Derived::has_server),
+                      "destructible_in_handlers: a standalone io object only -- a server session is shared-owned, and its "
+                      "io dispatch holds a reference to it");
 
         if (_on_message) {
             // Refused. Under a read pass, what the component itself asked this dispatch for is made good when the
@@ -5356,14 +5420,26 @@ private:
 
             // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
             if (_read_paused != detail::read_flowing) [[unlikely]] {
-                switch (suspended_read()) {
-                    case detail::suspended_dispatch::returned:
+                if constexpr (detail::destructible_object<_Derived>) {
+                    const detail::suspended_dispatch outcome = suspended_read();
+                    if (frame.destroyed()) [[unlikely]]
+                        return;
+                    if (outcome == detail::suspended_dispatch::returned) {
                         returns = true;
                         goto dispatched;
-                    case detail::suspended_dispatch::failed:
+                    }
+                    if (outcome == detail::suspended_dispatch::failed)
                         goto error;
-                    case detail::suspended_dispatch::served:
-                        break;
+                } else {
+                    switch (suspended_read()) {
+                        case detail::suspended_dispatch::returned:
+                            returns = true;
+                            goto dispatched;
+                        case detail::suspended_dispatch::failed:
+                            goto error;
+                        case detail::suspended_dispatch::served:
+                            break;
+                    }
                 }
                 ok = true; // served: a dispatch that read nothing for the application is not one that did nothing
                 goto read_served;
@@ -5411,11 +5487,27 @@ private:
             // Update statistics
             _bytes_read += ret;
             // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
-            if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+            if constexpr (detail::destructible_object<_Derived>) {
+                const bool alive = process_messages();
+                if (frame.destroyed()) [[unlikely]]
+                    return;
+                if (!_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+                    goto error;
+            } else if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
                 goto error;
 
             Derived.eof();
             handle_post_read();
+            if constexpr (detail::destructible_object<_Derived>) {
+                if (frame.destroyed()) [[unlikely]]
+                    return;
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    if (Derived.pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
+                        Derived.in().reset();
+                        this->_protocol->reset();
+                    }
+                }
+            }
             feed_held_input(ret);
             ok = true;
         }
@@ -5449,11 +5541,21 @@ private:
                 // queue tested first, the protocol's ok() last: a handshake is rarely under way.
                 if (Derived.pendingWrite() && Derived.transport().rehandshaking() && _protocol->ok()) {
                     tls_read_drives(ok);
+                    if constexpr (detail::destructible_object<_Derived>) {
+                        if (frame.destroyed()) [[unlikely]]
+                            return;
+                    }
                     returns = true;
                     goto dispatched;
                 }
             }
-            if (!handle_write())
+            if constexpr (detail::destructible_object<_Derived>) {
+                const bool written = handle_write();
+                if (frame.destroyed()) [[unlikely]]
+                    return;
+                if (!written)
+                    goto error;
+            } else if (!handle_write())
                 goto error;
             ok = true;
         }
@@ -5572,12 +5674,19 @@ protected:
      *          hook and nothing in the framework touches `this` after it returns — that is the
      *          one safe place to delete a self-owned object. (Actors are unaffected: `kill()`
      *          defers destruction, so calling it from `on(event::disconnected&&)` is safe.)
+     *          A standalone object derived from `destructible_in_handlers` (since 3.4) may be destroyed in
+     *          `on(event::disconnected&&)` too -- and in any other of its handlers: `dispose()` then reads
+     *          nothing more of it, and `on(event::dispose&&)` is not called (`qb/io/async/destructible.h`).
      */
     void
     dispose() {
         if (_is_disposed)
             return;
         _is_disposed = true;
+        // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the hooks below -- its
+        // own when nothing of the object is on the stack (`disconnect_now()`), or the one of its stack it is under --,
+        // whose mark is read as on(event::disconnected&&) returns. Nothing for any other object.
+        [[maybe_unused]] const auto frame = detail::frame_for(Derived);
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection, read before the hooks run: no reason of this object's and a protocol
@@ -5599,6 +5708,10 @@ protected:
                 auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
                 Derived.on(std::move(evt));
             });
+            if constexpr (detail::destructible_object<_Derived>) {
+                if (frame.destroyed()) [[unlikely]]
+                    return; // its destructor stopped the watcher and closed the transport, as any destruction does
+            }
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
