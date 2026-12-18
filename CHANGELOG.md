@@ -1350,9 +1350,12 @@ policy.
   time to answer -- a loopback's own RTT, 13 microseconds -- it writes 1.98 where it wrote 1.82: the answer leaves
   sooner, before the acknowledgement is due, and the library writes that acknowledgement alone after it. What a program
   sees change:
-  - a handler of a read's events runs before that read's own packets are written -- its acknowledgements, a
-    handshake's flight --, which leave once the batch's handlers have returned, and before a close made from one of
-    them;
+  - a handler of a read's events runs before that read's own packets are written -- its acknowledgements, the
+    CONNECTION_CLOSE a fatal read queued --, which leave once the batch's handlers have returned, and before a close,
+    a start (`connect()`, `listen()` after a close) or a backend put in place (`set_backend()`) made from one of them;
+    a `connected` the read completes is told once they are written, in both roles: the handshake's last flight has
+    left, as in 3.3.0 -- one datagram more a connection than at the batch's end;
+  - `stats()` read in a handler of a read's events counts what the read received, not yet what it writes;
   - under a write budget (`udp_tx_batch_size`), a turn that tells events flushes twice;
   - an event a client read before the write that fails its transport is told, then that close: it was dropped;
   - a backend whose `drain_events()` never comes back empty is told one batch more in a call -- two in a read, whose

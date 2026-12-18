@@ -16,7 +16,7 @@
  * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers — and
  * what this file targets — are the `endpoint`'s own *event-loop body* branches that only execute when
  * a REAL libngtcp2 backend produces real packets/timeouts AND the framework's libev watchers actually
- * fire (`endpoint.h:593-627,710-835,1709-1761`):
+ * fire (`endpoint.h:594-628,711-838,1736-1788`):
  *
  *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` — the
  *     budget-limited datagram drain (the live handshake leaves the budget unlimited, so the
@@ -66,6 +66,7 @@
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
+#include <qb/io/udp/socket.h>
 
 #include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
@@ -114,7 +115,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
 /**
  * @test A tiny udp_rx_batch_size still delivers a multi-packet payload across several poll cycles
  * @brief `on(event::io)` reads at most `settings.udp_rx_batch_size` datagrams per EV_READ wakeup
- *        (endpoint.h:1713-1754). With the budget pinned to 1 on the server, a client payload that the
+ *        (endpoint.h:1740-1781). With the budget pinned to 1 on the server, a client payload that the
  *        backend fragments across multiple QUIC packets cannot all be consumed in a single readable
  *        wakeup — the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
  *        EV_READ so the remainder is drained on subsequent wakeups. Driving a payload to the server
@@ -159,10 +160,10 @@ TEST(QuicEndpointLoop, RxBatchBudgetDeliversMultiPacketPayloadAcrossPolls) {
 /**
  * @test A tiny udp_tx_batch_size still flushes a large response across several poll cycles
  * @brief `flush_udp_packets` sends at most `settings.udp_tx_batch_size` datagrams per call before
- *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:710-757). With the budget
+ *        leaving the remainder queued for the next EV_WRITE/poll (endpoint.h:711-760). With the budget
  *        pinned to 1 on the server, a large server-initiated payload cannot drain in a single flush:
  *        `drain_backend_packets` must observe the still-non-empty pending queue, arm EV_WRITE
- *        (endpoint.h:829-832), and the subsequent writable wakeups must flush the rest. The client
+ *        (endpoint.h:832-835), and the subsequent writable wakeups must flush the rest. The client
  *        receiving the whole payload proves the throttled multi-poll flush over the REAL socket (the
  *        unit test only throttles the mock backend; here the bytes travel a live loopback datagram
  *        path and the EV_WRITE re-arm is genuinely taken).
@@ -221,7 +222,7 @@ TEST(QuicEndpointLoop, TxBatchBudgetFlushesLargePayloadAcrossPolls) {
 /**
  * @test The endpoint's timer watcher tears down an idle connection without any inbound packet
  * @brief `arm_timer` programs the libev timer from `backend::next_timeout()` and `on(event::timer&)`
- *        feeds `backend::on_timeout(now)` (endpoint.h:593-627,1502-1517). With a very short idle_timeout
+ *        feeds `backend::on_timeout(now)` (endpoint.h:594-628,1529-1544). With a very short idle_timeout
  *        on the client and the server then stopped (no more packets ever arrive), the ONLY thing that
  *        can close the client is its own timer firing: the connection must transition to `closed`
  *        purely through the timer path. This is the one teardown the packet-driven tests never reach
@@ -311,7 +312,7 @@ TEST(QuicEndpointLoop, ReconnectAfterCloseRearmsIoWatcherOnNewSocket) {
 
 /**
  * @test Destroying a still-connected live endpoint closes it and drops its watchers cleanly
- * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:1086-1092). The
+ * @brief The endpoint destructor runs `close()` then `unregister_watchers()` (endpoint.h:1089-1095). The
  *        unit-tier ListenerClearDoesNotDangleEndpointWatchers proves this for a MOCK-backed endpoint
  *        torn down by an explicit listener clear; here a NATIVE-backed client is brought to `connected`
  *        over the live loopback and then destroyed while still open, so the destructor's close() runs
@@ -1137,6 +1138,217 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
     }
     std::cout << "[  LIMIT   ] attempts in the case's shape: " << in_shape << ", with the close in a later drain: " << apart << '\n';
     ASSERT_EQ(in_shape, 1) << "no attempt read the peer's close in the batch of its connected: the case's shape never held";
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_read_close_test {
+
+/// What the handler of the close a client's read made does next.
+enum class next { nothing, close, close_then_connect, connect, listen, set_backend };
+
+inline char const *
+spelled(next n) {
+    switch (n) {
+        case next::nothing:
+            return "nothing";
+        case next::close:
+            return "close()";
+        case next::close_then_connect:
+            return "close() then connect()";
+        case next::connect:
+            return "connect()";
+        case next::listen:
+            return "listen()";
+        case next::set_backend:
+            return "set_backend()";
+    }
+    return "?";
+}
+
+/// A client whose read of its server's flight fails (it verifies a self-signed certificate) and whose handler of that
+/// close -- the first close it is told -- does `act`: a start goes to `elsewhere`, where nothing answers.
+class RefusingClient : public qb::io::async::quic::endpoint {
+public:
+    next                            act = next::nothing;
+    std::string                     elsewhere;
+    int                             closes  = 0;
+    bool                            started = false;
+    bool                            owed    = false; ///< the backend still had something to write in the handler
+    qb::io::quic::disconnect_reason reason  = qb::io::quic::disconnect_reason::none;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        if (closes++ > 0)
+            return;
+        reason = ev.reason;
+        owed   = backend() && backend()->wants_write();
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        switch (act) {
+            case next::nothing:
+                break;
+            case next::close:
+                close();
+                break;
+            case next::close_then_connect:
+                close();
+                started = connect(qb::io::uri{elsewhere}, tls, {"h3"});
+                break;
+            case next::connect:
+                started = connect(qb::io::uri{elsewhere}, tls, {"h3"});
+                break;
+            case next::listen:
+                started = listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+                break;
+            case next::set_backend:
+                set_backend(qb::io::quic::make_native_backend());
+                started = true;
+                break;
+        }
+    }
+};
+
+} // namespace quic_endpoint_loop_read_close_test
+
+/**
+ * @test The close a client's read made -- its CONNECTION_CLOSE queued in the backend by that read -- reaches the server
+ *       whatever the close's handler does next: nothing, close(), a connect() or a listen() on the closed endpoint, a
+ *       set_backend()
+ * @brief Huly QB-1284: a read tells its events before it writes its packets. A client whose read of its server's
+ *        flight fails -- a certificate it refuses -- has its CONNECTION_CLOSE written by the backend in that read, and is
+ *        told the close while that packet is still in the backend. A start from the handler -- the reconnect the book
+ *        shows -- or a backend put in place destroyed that backend with the packet unwritten: the server learnt of the
+ *        end by its handshake timeout, 10 s on. The read's packets are drained first, from the backend about to go. The
+ *        server's connection must end within 1.5 s of the client's close.
+ */
+TEST(QuicEndpointLoop, TheCloseAClientsReadMadeReachesItsServerWhateverTheClosesHandlerDoesNext) {
+    namespace t = quic_endpoint_loop_read_close_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    for (const auto act :
+         {t::next::nothing, t::next::close, t::next::close_then_connect, t::next::connect, t::next::listen, t::next::set_backend}) {
+        SCOPED_TRACE(t::spelled(act));
+        qb::io::udp::socket elsewhere; // where a start from the handler goes: nothing answers there
+        ASSERT_EQ(elsewhere.bind(qb::io::uri{"quic://127.0.0.1:0"}), 0);
+        qb::io::async::quic::endpoint server;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        t::RefusingClient client;
+        client.act       = act;
+        client.elsewhere = "quic://127.0.0.1:" + std::to_string(elsewhere.local_endpoint().port());
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = true; // the server's self-signed certificate is refused at the read of its flight
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+        ASSERT_TRUE(pump_until([&] { return client.closes > 0; }, std::chrono::seconds(5))) << "the client was told no close";
+        ASSERT_EQ(client.reason, qb::io::quic::disconnect_reason::handshake_failed) << "the case proves nothing: not the read's refusal";
+        const bool ended =
+            pump_until([&] { return server.backend()->current_stats().active_connections == 0; }, std::chrono::milliseconds(1500));
+        std::cout << "[READ CLOSE] " << t::spelled(act) << ": the backend still owed packets in the handler " << client.owed
+                  << ", started again " << client.started << ", the server's connection ended within 1.5 s " << ended << '\n';
+        if (act == t::next::close_then_connect || act == t::next::connect || act == t::next::listen) {
+            EXPECT_TRUE(client.started) << "the start from the handler did not start";
+        }
+        EXPECT_TRUE(ended) << "the client's CONNECTION_CLOSE, written by its read's backend, never reached the server";
+        client.close();
+        server.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
+    }
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_connected_test {
+
+/// What an endpoint of either role is told, and whether its backend still owed packets when it was told `connected`;
+/// from its first `connected` it closes the connection through the backend itself (`backend()`), never through the
+/// endpoint, with `code`, when `leaves` is set.
+class Telling : public qb::io::async::quic::endpoint {
+public:
+    bool                            leaves = false;
+    std::uint64_t                   code   = 0;
+    bool                            owed   = false; ///< the backend wanted to write in the first `connected` handler
+    std::vector<std::string>        told;
+    qb::io::quic::disconnect_reason reason      = qb::io::quic::disconnect_reason::none;
+    std::uint64_t                   closed_with = ~std::uint64_t{0};
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told.push_back("+" + std::to_string(ev.connection_id));
+        if (told.size() > 1)
+            return;
+        owed = backend() && backend()->wants_write();
+        if (!leaves)
+            return;
+        if (ev.connection_id == 0)
+            backend()->close(code, "bye");
+        else
+            backend()->close_connection(ev.connection_id, code, "bye");
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told.push_back("-" + std::to_string(ev.connection_id));
+        if (reason == qb::io::quic::disconnect_reason::none) {
+            reason      = ev.reason;
+            closed_with = ev.error_code;
+        }
+    }
+};
+
+inline std::string
+spelled(std::vector<std::string> const &told) {
+    std::string all;
+    for (auto const &one : told)
+        all += (all.empty() ? "" : ", ") + one;
+    return all;
+}
+
+} // namespace quic_endpoint_loop_connected_test
+
+/**
+ * @test The `connected` a read completes is told once that read's packets are written, in both roles: the handshake's
+ *       last flight has left when its handler runs, whatever the handler then asks of the backend itself
+ * @brief Huly QB-1284: a read tells its events before it writes its packets. The read that completes a handshake told
+ *        `connected` with its last flight still in the backend -- the client's Finished, the server's HANDSHAKE_DONE
+ *        --, and a close made there through the backend itself (`backend()->close()`) ended the connection before the
+ *        library wrote it: the client's server, its handshake never complete, was told a transport close, its
+ *        application's code replaced by APPLICATION_ERROR, never `connected`. 3.3.0 wrote the read's packets first.
+ *        Row "client": the client closes through its backend from its `connected` (code 7); its server must be told
+ *        `connected`, then the close, with that code. Row "server": the server does from its own (code 9). In both,
+ *        the backend owes nothing when `connected` is told.
+ */
+TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldOnceThatReadsPacketsAreWritten) {
+    namespace t = quic_endpoint_loop_connected_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
+    qb::io::async::init();
+    for (const bool the_client_leaves : {true, false}) {
+        SCOPED_TRACE(the_client_leaves ? "client" : "server");
+        t::Telling server;
+        t::Telling client;
+        (the_client_leaves ? client : server).leaves = true;
+        (the_client_leaves ? client : server).code   = the_client_leaves ? 7 : 9;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+        auto &peer = the_client_leaves ? server : client; // told the close the other made
+        ASSERT_TRUE(pump_until([&] { return peer.reason != qb::io::quic::disconnect_reason::none; }, std::chrono::seconds(5)))
+            << "the peer was told no close: " << t::spelled(peer.told);
+        std::cout << "[CONNECTED ] " << (the_client_leaves ? "client" : "server") << " closes from its connected: owed there "
+                  << (the_client_leaves ? client : server).owed << "; its peer was told " << t::spelled(peer.told) << ", reason "
+                  << static_cast<int>(peer.reason) << ", code " << peer.closed_with << '\n';
+        EXPECT_FALSE(client.owed) << "the client's backend still owed packets when it was told connected";
+        EXPECT_FALSE(server.owed) << "the server's backend still owed packets when it was told connected";
+        ASSERT_FALSE(peer.told.empty());
+        EXPECT_EQ(peer.told.front()[0], '+') << "the peer was told the close of a connection it was not told connected";
+        EXPECT_EQ(peer.reason, qb::io::quic::disconnect_reason::application_close);
+        EXPECT_EQ(peer.closed_with, the_client_leaves ? 7u : 9u) << "the application's code did not reach the peer";
+        client.close();
+        server.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
+    }
     qb::io::async::listener::current.clear();
 }
 

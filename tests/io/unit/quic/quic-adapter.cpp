@@ -5096,7 +5096,7 @@ TEST(QuicAdapterEndpoint, OversizedUdpPacketTripsTransportFailureAndClosesEndpoi
 
 /**
  * @test connect(uri, alpn) — the two-argument no-TLS overload — backfills server_name from the URI host
- * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:1217-1222) constructs a
+ * @brief The convenience `connect(remote_uri, alpn_protocols)` overload (endpoint.h:1243-1248) constructs a
  *        default tls_config, assigns server_name from the URI host, and forwards to the three-argument
  *        connect with the caller's ALPN. Every existing adapter test reaches connect() through either the
  *        single-arg `connect(uri)` default-argument form or the explicit `connect(uri, tls, alpn)` form;
@@ -13333,7 +13333,7 @@ using quic_adapter_held_test::HeldEndpoint;
 
 /// The socket's event with nothing to read: the endpoint's read turn, its drains alone.
 inline void
-a_read(HeldEndpoint &endpoint) {
+a_read(qb::io::async::quic::endpoint &endpoint) {
     qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
     endpoint.on(ready);
 }
@@ -13382,6 +13382,87 @@ TEST(QuicAdapterEndpoint, AReadTellsItsEventsBeforeItDrainsItsPacketsAndDrainsTh
     raw->throw_on_next_event_drain = true;
     EXPECT_NE(quic_adapter_held_test::what_throws([&] { t::a_read(endpoint); }), "") << "the backend's failure did not go on";
     EXPECT_EQ(raw->drain_packets_calls, before + 1) << "a read whose backend's drain of events failed left its packets undrained";
+}
+
+namespace quic_adapter_read_order_test {
+
+/// An endpoint that reads, at its `connected` and at its data, how many packet drains its backend has seen.
+struct CountingEndpoint : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    FakeQuicBackend *raw          = nullptr;
+    int              at_connected = -1;
+    int              at_data      = -1;
+
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        at_connected = raw->drain_packets_calls;
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        at_data = raw->drain_packets_calls;
+    }
+};
+
+} // namespace quic_adapter_read_order_test
+
+/**
+ * @test A read that completes a handshake drains its packets before its `connected` is told, in both roles, and before
+ *       no other event
+ * @brief Huly QB-1284: a read tells its events before it writes its packets; the `connected` a read completes was told
+ *        with the handshake's last flight still in the backend, and a handler that closed through the backend itself
+ *        ended the connection before the library wrote it. The read's packets are drained once before `connected` --
+ *        the batch's other events come after that drain, with none of their own -- and once after the batch.
+ */
+TEST(QuicAdapterEndpoint, AReadThatCompletesAHandshakeDrainsItsPacketsBeforeItsConnectedIsTold) {
+    namespace t = quic_adapter_read_order_test;
+    for (const bool server : {false, true}) {
+        SCOPED_TRACE(server ? "server" : "client");
+        FakeQuicBackend    *raw = nullptr;
+        t::CountingEndpoint endpoint{make_fake(raw)};
+        endpoint.raw = raw;
+        if (server) {
+            ASSERT_TRUE(endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "cert.pem", "key.pem"));
+        } else {
+            ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        }
+        const std::uint64_t id = server ? 5 : 0;
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, id, 0, 0, "h3", {}});
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(id, 0, 'a'));
+        const int before = raw->drain_packets_calls;
+        t::a_read(endpoint);
+        EXPECT_EQ(endpoint.at_connected - before, 1) << "connected was told before the read's packets were drained";
+        EXPECT_EQ(endpoint.at_data - before, 1) << "a drain came before an event that completes no handshake";
+        EXPECT_EQ(raw->drain_packets_calls - before, 2) << "the drain before connected, then the one after the batch";
+
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(id, 0, 'b'));
+        const int then = raw->drain_packets_calls;
+        t::a_read(endpoint); // no handshake completed: the read's packets after its events, as any read's
+        EXPECT_EQ(endpoint.at_data - then, 0) << "a drain came before the events of a read that completes nothing";
+        EXPECT_EQ(raw->drain_packets_calls - then, 1);
+    }
+}
+
+/**
+ * @test A class that fails its own transport from a handler of a read's events has the read's packets drained first
+ * @brief Huly QB-1284: a read tells its events before it writes its packets; a class's own `fail_transport()` closes
+ *        the socket, and from a read's handler it closed it with the read's packets still in the backend, where they
+ *        had left before the handlers. They are drained first, as before a close or a backend replaced.
+ */
+TEST(QuicAdapterEndpoint, AClassThatFailsItsTransportFromAReadsHandlerHasTheReadsPacketsDrainedFirst) {
+    namespace t          = quic_adapter_read_order_test;
+    FakeQuicBackend *raw = nullptr;
+    t::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    const int before      = raw->drain_packets_calls;
+    int       at_the_fail = -1;
+    endpoint.on_data      = [&](t::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        ep.fail_transport_now();
+        at_the_fail = raw->drain_packets_calls - before;
+    };
+    t::a_read(endpoint);
+    EXPECT_EQ(at_the_fail, 1) << "the class failed its transport with the read's packets still owed";
+    EXPECT_EQ(endpoint.closes, 1) << "the failure's close was not told";
 }
 
 /**

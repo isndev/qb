@@ -394,6 +394,7 @@ protected:
     restart_after_close() {
         if (_state != state::closed)
             return;
+        write_what_the_backend_owes();
         take_out_previous_generation();
         release_closed_transport();
         replaced_backend();
@@ -715,6 +716,8 @@ protected:
 
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
+        if (!_transport_failed)
+            write_what_the_backend_owes(); // a class's own failure from a read's handler: the read's packets first
         const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start succeeds
         if (!failed_before)
             ++_transport_epoch;
@@ -1122,21 +1125,36 @@ protected:
     }
 
 private:
-    /// Before a close made from a handler of a read's events while the read's packets are still owed -- its events
-    /// are told before its packets are written (`handle_io()`), and no drain took them since --: they are drained
-    /// first. What the read left the backend to write -- the last flight of its handshake, its acknowledgements --
-    /// leaves before the CONNECTION_CLOSE, as when the read's packet drain came before its events. Closed first, the
-    /// library wrote none of it: a client that closed from its `connected` never sent the flight that ends its
-    /// handshake, and its server was told the close of a connection it had not been told connected. What the drain
-    /// throws is held, as a call's. A credit owed outside a read is the close's own drain's, as before.
+    /**
+     * @brief What a read left its backend to write, written before anything takes that backend away from it -- and
+     *        before the `connected` the read completes is told (Huly QB-1284).
+     * @details A read tells its events before it writes its packets (`handle_io()`): until the packet drain after the
+     *          batch, the backend holds what the read owes -- its acknowledgements, a handshake's last flight, the
+     *          CONNECTION_CLOSE a fatal read queued -- while the program runs. Every path of the endpoint that closes,
+     *          replaces or releases the backend passes here first, and so does every `connected` a read completes:
+     *          - `close()` and `close_connection()`, before the backend's close: its CONNECTION_CLOSE ends what the
+     *            library writes, and a client closed from its `connected` never sent its handshake's last flight;
+     *          - `restart_after_close()` -- a `connect()` or `listen()` on a closed endpoint -- and `set_backend()`,
+     *            before what a close left on the socket is released or handed over and the backend is replaced: the
+     *            peer of a client whose read failed fatally learnt of the end by its handshake timeout;
+     *          - `fail_transport()`, before its socket closes: a class's own failure of its transport from a read's
+     *            handler (the endpoint's own come from a socket that failed, where the read's packets were taken);
+     *          - `connected`, before it is told, in both roles: its handler starts from the state 3.3.0 gave it, the
+     *            handshake's last flight written, whatever it then asks of the endpoint or of the backend itself.
+     *          The destructor closes first (`close()`). No other path ends a backend with a socket to write on: a start
+     *          that throws resets its backend only after `restart_after_close()`, on a closed endpoint.
+     *          A credit owed under a dispatch outside a read is its batch's, or the close's own drain's, as in 3.3.0.
+     *          What the drain throws is held, as a call's -- logged where no call is open (`set_backend()`).
+     */
     void
-    drain_what_is_owed_before_a_close(detail::endpoint_own_frame &frame) {
-        if (!_read_packets_owed || !_credit_packets_pending) [[likely]]
+    write_what_the_backend_owes() noexcept {
+        if (!_read_packets_owed || !_credit_packets_pending || !_backend) [[likely]]
             return;
         try {
-            drain_packets_under(frame);
+            own_frame frame{*this};
+            drain_packets_under(frame.frame);
         } catch (...) {
-            hold("a QUIC endpoint's packet drain before its close");
+            hold("a QUIC endpoint's packet drain of what a read owes");
         }
     }
 
@@ -1202,6 +1220,14 @@ private:
         if (_state == state::closed && event.type != qb::io::quic::backend_event::kind::connection_closed) [[unlikely]]
             return;
         if (event.type == qb::io::quic::backend_event::kind::connected) {
+            // A read that completes a handshake writes what it owes before its `connected` is told: the handshake's
+            // last flight leaves first, as in 3.3.0 -- one datagram more a connection than the answer it carries.
+            if (_read_packets_owed) {
+                const auto epoch = _transport_epoch;
+                write_what_the_backend_owes();
+                if (_transport_epoch != epoch) [[unlikely]]
+                    return; // that write failed the transport: its close is told, not this connection's start
+            }
             _state = state::connected;
             // A server's peer, listed once (Huly QB-1284).
             if (_server_role && event.connection_id != 0)
@@ -1355,6 +1381,7 @@ public:
     /// place.
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
+        write_what_the_backend_owes();
         if (_state == state::closed) {
             try {
                 take_out_previous_generation();
@@ -1608,7 +1635,7 @@ public:
         if (!_backend || !_backend_started)
             return;
         own_call call{*this};
-        drain_what_is_owed_before_a_close(call.frame());
+        write_what_the_backend_owes();
         try {
             _backend->close_connection(connection_for(connection_id), application_error_code, reason);
         } catch (...) {
@@ -1673,7 +1700,7 @@ public:
             };
             if (_backend && !_transport_failed && _backend_started) {
                 timer_aside const aside{*this};
-                drain_what_is_owed_before_a_close(call.frame());
+                write_what_the_backend_owes();
                 try {
                     _backend->close(application_error_code, reason);
                 } catch (...) {
@@ -1990,9 +2017,9 @@ private:
             // acknowledgement written first went alone -- the answer a handler sends next carries none, and waits
             // behind it at the library's pacer, sometimes past the pass --, where the answer written first carries it.
             // The packets are owed from here (`_credit_packets_pending`): the first packet drain takes them -- a
-            // handler's send, a close made from a handler (`drain_what_is_owed_before_a_close()`), or the one that
-            // follows the first pass of the events, told or not. The statistics are sampled before the handlers, as
-            // the packet drain that came first sampled them.
+            // handler's send; a close, a start or a backend put in place from a handler, and a `connected` the read
+            // completes (`write_what_the_backend_owes()`); or the one that follows the first pass of the events, told
+            // or not. The statistics are sampled before the handlers, as the packet drain that came first sampled them.
             sample_stats();
             struct owing {
                 bool &owed;
