@@ -1089,8 +1089,9 @@ private:
 
     /// Whether a hand-over of the session would send nothing, tell nothing and end nothing -- what
     /// `drain_stream_output()` then answers `stream_end::open` for, and `hand_over()` after it: the session is
-    /// connected (so neither disposed of nor ended), its output is empty, its protocol has not ended it, and it has
-    /// no `on(event::eos)`, which every hand-over tells. A session of another shape -- a type of one's own whose state
+    /// connected and not disposed of -- a type of one's own may still say it is connected once disposed of, which the
+    /// full hand-over answers `stream_end::gone` --, its output is empty, its protocol has not ended it, and it has no
+    /// `on(event::eos)`, which every hand-over tells. A session of another shape -- a type of one's own whose state
     /// reads may throw among them: the full hand-over settles what they throw -- is handed over in full.
     [[nodiscard]] static bool
     nothing_to_hand_over(StreamSession &session) noexcept {
@@ -1098,13 +1099,13 @@ private:
             return false;
         else if constexpr (requires(StreamSession &s) {
                                { s.is_connected() } noexcept -> std::same_as<bool>;
-                               { s.is_disposed() } -> std::same_as<bool>;
+                               { s.is_disposed() } noexcept -> std::same_as<bool>;
                                s.dispose();
                                { s.pendingWrite() } noexcept;
                                s.out();
                                s.id();
                            })
-            return session.pendingWrite() == 0 && session.is_connected() && !ended_by_its_protocol(session);
+            return session.pendingWrite() == 0 && session.is_connected() && !session.is_disposed() && !ended_by_its_protocol(session);
         else
             return false;
     }
