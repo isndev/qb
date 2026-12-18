@@ -1341,20 +1341,23 @@ policy.
   acknowledgement alone, due at every second packet -- left before the handlers, the answer a handler sent next carried
   none, and it waited behind that acknowledgement at the library's pacer, sometimes past the loop's pass. A read now
   tells its events first and drains its packets once after them; a packet drain follows each pass of events that told
-  something, whether or not a handler sent, and the events are drained once more after it -- from there a pass repeats
-  only when a handler or a credit asked, as before, so a backend that has events at every drain is told one batch more
-  in a call, and the call returns; a call -- `poll()`, a send, a credit, the timer -- still drains its packets first,
-  and so does a read that follows a packet drain that failed, or one made under a drain already running. A send still
-  leaves where it is made: nothing of what a program sees of a send moves. What a program can see move: a handler of a
-  read's events runs before the read's own packets are written -- its acknowledgements, a handshake's flight --, which
-  leave once the batch's handlers have returned, and before a close made from one of them; under a write budget
-  (`udp_tx_batch_size`) a turn that tells events flushes twice; a client's event read before the write that fails its
-  transport is told before that close, where it was dropped. Counted on a loopback echo of 32 bytes (g++ 14, ngtcp2
-  1.22.1; nothing timed): while the library's acknowledgement delay -- min(`max_ack_delay`, smoothed RTT / 8) -- is
-  longer than the time to answer, as on a real path, the server writes 1.07 datagrams an answer where it wrote 1.52, and
-  no answer leaves after the pass where 22 in 100 did; once that delay has fallen under the time to answer -- a
-  loopback's own RTT, 13 microseconds -- it writes 1.98 where it wrote 1.82: the answer leaves sooner, before the
-  acknowledgement is due, and the library writes that acknowledgement alone after it.
+  something, whether or not a handler sent -- the first of a call asks for the events once more --; a call -- `poll()`,
+  a send, a credit, the timer -- still drains its packets first, and so does a read that follows a packet drain that
+  failed, or one made under a drain already running. A send still leaves where it is made. Counted on a loopback echo of
+  32 bytes (g++ 14, ngtcp2 1.22.1; nothing timed): while the library's acknowledgement delay -- min(`max_ack_delay`,
+  smoothed RTT / 8) -- is longer than the time to answer, as on a real path, the server writes 1.07 datagrams an answer
+  where it wrote 1.52, and no answer leaves after the pass where 22 in 100 did; once that delay has fallen under the
+  time to answer -- a loopback's own RTT, 13 microseconds -- it writes 1.98 where it wrote 1.82: the answer leaves
+  sooner, before the acknowledgement is due, and the library writes that acknowledgement alone after it. What a program
+  sees change:
+  - a handler of a read's events runs before that read's own packets are written -- its acknowledgements, a
+    handshake's flight --, which leave once the batch's handlers have returned, and before a close made from one of
+    them;
+  - under a write budget (`udp_tx_batch_size`), a turn that tells events flushes twice;
+  - an event a client read before the write that fails its transport is told, then that close: it was dropped;
+  - a backend whose `drain_events()` never comes back empty is told one batch more in a call -- two in a read, whose
+    own packets ask once more -- and the call returns: from there a pass repeats only when a handler or a credit asks,
+    as before.
 
 ### Fixed
 
