@@ -261,12 +261,12 @@ public:
             if (likely(idx < _dense_size)) {
                 auto &slot = primary_table()[idx];
                 if (likely(slot.occupied() && slot.key == key))
-                    return &slot.value;
+                    return std::addressof(slot.value);
             }
             return nullptr;
         } else {
             const auto it = _table.find(key);
-            return likely(it != _table.end()) ? &it->second : nullptr;
+            return likely(it != _table.end()) ? std::addressof(it->second) : nullptr;
         }
     }
 
@@ -289,7 +289,7 @@ public:
         if (likely(idx < _dense_size)) {
             auto &slot = _table.primary[idx];
             if (likely(slot.occupied() && slot.key == key))
-                return &slot.value;
+                return std::addressof(slot.value);
         }
         return nullptr;
     }
@@ -305,7 +305,7 @@ public:
         if (idx < _table.secondary_size) {
             auto &slot = _table.secondary[idx];
             if (slot.occupied() && slot.key == key)
-                return &slot.value;
+                return std::addressof(slot.value);
         }
         return nullptr;
     }
@@ -723,7 +723,7 @@ public:
      */
     void
     subscribe(_Handler &handler) noexcept {
-        _subscribed_handlers.insert_or_assign(handler.id(), &handler);
+        _subscribed_handlers.insert_or_assign(handler.id(), std::addressof(handler));
     }
 
     /**
@@ -960,7 +960,8 @@ public:
     template <typename _Handler>
     void
     subscribe(_Handler &handler) noexcept {
-        _subscribed_handlers.insert_or_assign(handler.id(), Entry{static_cast<void *>(&handler), &dispatch_trampoline<_Handler>});
+        _subscribed_handlers.insert_or_assign(handler.id(),
+                                              Entry{static_cast<void *>(std::addressof(handler)), &dispatch_trampoline<_Handler>});
     }
 
     /**
@@ -1566,7 +1567,7 @@ public:
     void
     dispose(_RawEvent &event) const {
         if (auto *const disposer = find_disposer(event.getID()))
-            disposer->dispose(&event);
+            disposer->dispose(std::addressof(event));
     }
 
     /**

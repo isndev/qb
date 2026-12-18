@@ -26,6 +26,8 @@
 #include <gtest/gtest.h>
 
 #include <qb/actor.h>
+#include <qb/core/detail/ordered_table.h>
+#include <qb/core/patterns/idempotency.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic/stream.h>
 
@@ -114,3 +116,37 @@ TEST(ProgramFunctionNames, AProgramsOwnPartAndIoBaseAreTheOnesItsUnqualifiedCall
     EXPECT_EQ(static_cast<void *>(&qb::io::async::detail::io_base(player)),
               static_cast<void *>(&static_cast<qb::io::async::io<n::Player> &>(player)));
 }
+
+namespace program_function_names_test::detail {
+struct callback
+    : qb::Actor
+    , qb::ICallback {
+    callback *operator&() = delete;
+    void
+    on(qb::LoopEvent const &) override {}
+    void
+    subscribe() {
+        registerCallback(*this);
+    }
+};
+
+TEST(ProgramFunctionNames, AValueCanDeleteItsAddressOperator) {
+    struct response {
+        int       count;
+        response *operator&() = delete;
+    };
+    qb::dedup_map<int, response> cache;
+    cache.put(1, {2});
+    EXPECT_EQ(cache.find(1)->count, 2);
+    qb::detail::ordered_table<int, response> table;
+    EXPECT_TRUE(table.insert(1, {3}));
+    EXPECT_EQ(table.find(1)->count, 3);
+    qb::router::internal::key_table<qb::ActorId, response> entries;
+    const auto                                             ordinary = qb::ActorId::ordinary(7, 2, 9);
+    const auto                                             service  = qb::ActorId::service_instance(7, 2, 9);
+    entries.insert_or_assign(ordinary, {4});
+    entries.insert_or_assign(service, {5});
+    EXPECT_EQ(entries.find(ordinary)->count, 4);
+    EXPECT_EQ(entries.find(service)->count, 5);
+}
+} // namespace program_function_names_test::detail

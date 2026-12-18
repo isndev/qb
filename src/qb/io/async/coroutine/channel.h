@@ -282,7 +282,7 @@ public:
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             _entry.handle    = h;
-            _entry.value     = &value;
+            _entry.value     = std::addressof(value);
             _entry.delivered = &_completed;
             if constexpr (!handoff_nothrow)
                 _entry.handoff_failure = &this->_handoff_failure;
@@ -972,7 +972,7 @@ public:
                 _handle          = h;
                 _entry.handle    = h;
                 _entry.guard     = &_guard;
-                _entry.value     = &val;
+                _entry.value     = std::addressof(val);
                 _entry.delivered = &_delivered;
                 if constexpr (!handoff_nothrow)
                     _entry.handoff_failure = &this->_handoff_failure;

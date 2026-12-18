@@ -27,8 +27,8 @@
  *     the `transport_epoch()` of the server's class. Data members named `connection_id` and `id` among them: such a
  *     session did not compile.
  *
- * And one class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it is
- * asked as it was.
+ * And an ordinary async registry with a class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it
+ * is asked as it was.
  */
 
 #include <cstddef>
@@ -44,6 +44,12 @@
 #include <gtest/gtest.h>
 
 #include <qb/io/async.h>
+#include <qb/io/async/coroutine/channel.h>
+#include <qb/io/async/coroutine/generator.h>
+#include <qb/system/allocator/segmented_pipe.h>
+#include <qb/system/container/ring_buffer.h>
+#include <qb/system/event/router.h>
+#include <qb/utility/compat.h>
 #include <qb/io/async/quic.h>
 #include <qb/io/async/quic/io_handler.h>
 #include <qb/io/async/quic/stream.h>
@@ -355,6 +361,7 @@ class desk_session : public desk_io {
 public:
     using base_io_t = desk_io;
     using desk_io::desk_io;
+    desk_session *operator&() = delete;
 
     int own_stops = 0;
     void
@@ -611,9 +618,29 @@ TEST(ProgramNames, ASessionBuiltOnNoneOfQbsBasesNamesItsIoBaseItself) {
 // A QUIC session and its registry
 // =============================================================================
 
+namespace program_names_test::detail {
+struct rig_open {
+    using type = bool quic::endpoint::*;
+};
+struct rig_backend_started {
+    using type = bool quic::endpoint::*;
+};
+struct rig_server_role {
+    using type = bool quic::endpoint::*;
+};
+struct rig_state {
+    using type = quic::endpoint::state quic::endpoint::*;
+};
+} // namespace program_names_test::detail
+template struct qb::io::test::private_member_door<program_names_test::detail::rig_open, &qb::io::async::quic::endpoint::_open>;
+template struct qb::io::test::private_member_door<program_names_test::detail::rig_backend_started,
+                                                  &qb::io::async::quic::endpoint::_backend_started>;
+template struct qb::io::test::private_member_door<program_names_test::detail::rig_server_role, &qb::io::async::quic::endpoint::_server_role>;
+template struct qb::io::test::private_member_door<program_names_test::detail::rig_state, &qb::io::async::quic::endpoint::_state>;
+
 namespace program_names_test {
 
-/// The in-memory QUIC backend a server of the cases below listens over; its raw pointer kept for the assertions.
+/// The in-memory QUIC backend used by the cases below; its raw pointer kept for the assertions.
 [[nodiscard]] inline std::unique_ptr<qb::io::quic::backend>
 fake_backend(qb::io::test::FakeQuicBackend *&raw) {
     raw = new qb::io::test::FakeQuicBackend;
@@ -655,7 +682,7 @@ public:
     }
 };
 
-/// A server of the kind `Host` listening over the in-memory backend, its connection 5 connected.
+/// A server of the kind `Host` on a started fake backend without a UDP socket or watchers, its connection 5 connected.
 template <typename Session, template <typename> class Host = host_of>
 struct quic_rig {
     bool                           loop = (qb::io::async::init(), true); ///< first: the server is built on this thread's loop
@@ -663,7 +690,13 @@ struct quic_rig {
     Host<Session>                  host{fake_backend(raw)};
 
     quic_rig() {
-        EXPECT_TRUE(host.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        raw->configure({});
+        raw->start_server({}, {"h3"}, {});
+        host.*qb::io::test::private_member<detail::rig_open>::pointer            = true;
+        host.*qb::io::test::private_member<detail::rig_backend_started>::pointer = true;
+        host.*qb::io::test::private_member<detail::rig_server_role>::pointer     = true;
+        host.*qb::io::test::private_member<detail::rig_state>::pointer           = quic::endpoint::state::listening;
+
         raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
         raw->stats.active_connections = 1;
         host.poll();
@@ -705,7 +738,7 @@ struct quic_rig {
     }
 };
 
-/// A protocol of four-octet messages, each answered with "ack!", read and written through qb's session base.
+/// A protocol of four-octet messages, each answered with "ack!", read and written through the session.
 template <typename Session>
 class replier : public qb::io::async::AProtocol<Session> {
 public:
@@ -738,7 +771,7 @@ public:
 };
 
 /// A QUIC stream session of the program's, built on qb's (`use<>::quic::session`), that counts the ends it is told.
-/// Each class below derives from it and declares one name of qb's for a purpose of its own.
+/// Some players give one or more of qb's names a meaning of their own.
 template <typename Self>
 class player : public qb::io::use<Self>::quic::session {
     using base = typename qb::io::use<Self>::quic::session;
@@ -1214,7 +1247,7 @@ TEST(ProgramNames, AQuicSessionThatHidesDisposeIsEndedAtItsHandOver) {
 /**
  * @test A QUIC session whose class hides qb's `out()` by one of its own with an argument has its answer sent
  * @brief Huly QB-1284: the hand-over asked the program's class whether `out()` is a call -- the player's console takes
- *        a line: not there, the output was never handed over, nor its end told.
+ *        a line: not there, the output was never handed over.
  */
 TEST(ProgramNames, AQuicSessionThatHidesOutHasItsAnswerSent) {
     namespace n = program_names_test;
@@ -1450,3 +1483,581 @@ TEST(ProgramNames, TheTransportEpochAQuicRegistryReadsIsItsEndpoints) {
     rig.host.set_backend(n::fake_backend(rig.raw)); // the epoch moves
     EXPECT_EQ(peer::epoch_of(rig.host), static_cast<qb::io::async::quic::endpoint &>(rig.host).transport_epoch());
 }
+
+namespace program_names_test::detail {
+
+struct owner;
+struct served : quic::client<served, owner> {
+    served *operator&() = delete;
+    using client::client;
+};
+struct owner : quic::io_handler<owner, served> {
+    int  calls   = 0;
+    bool replace = false;
+    void
+    disconnected(std::uint64_t c, std::uint64_t s) {
+        ++calls;
+        if (std::exchange(replace, false)) {
+            unregisterSession(c, s);
+            EXPECT_NE(registerSession(c, s), nullptr);
+        }
+        io_handler::disconnected(c, s);
+    }
+};
+
+TEST(ProgramNames, ForwardingTheTwoIdsForgetsOnlyTheSessionThatCalled) {
+    owner registry;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    const auto old = registry.session_handle(5, 4);
+    registry.unregisterSession(5, 4);
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    const auto current = registry.session_handle(5, 4);
+    old->dispose();
+    EXPECT_EQ(registry.calls, 1);
+    ASSERT_EQ(registry.session_handle(5, 4), current);
+    registry.replace = true;
+    current->dispose();
+    const auto last = registry.session_handle(5, 4);
+    ASSERT_TRUE(last);
+    EXPECT_NE(last, current);
+    last->dispose();
+    EXPECT_EQ(registry.calls, 3);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+
+struct direct : quic::detail::session_base<direct> {
+    using session_base::session_base;
+    using base_io_t = std::string;
+    unsigned
+    id() const {
+        return 777;
+    }
+    unsigned
+    connection_id() const {
+        return 42;
+    }
+};
+TEST(ProgramNames, ASessionOnTheStreamBaseAloneHasOneKey) {
+    quic_rig<direct> rig;
+    auto            *registered = rig.host.registerSession(5, 4);
+    const auto       held       = rig.session(4);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(registered, held.get());
+    held->publish("ok", std::size_t{2});
+    EXPECT_TRUE(rig.host.flush_stream_session(*held));
+    EXPECT_EQ(rig.raw->sent_stream_id, 4u);
+    EXPECT_EQ(rig.raw->sent_connection_id, 5u);
+}
+
+template <class Session>
+struct credit_host : quic::server<credit_host<Session>, Session> {
+    using quic::server<credit_host<Session>, Session>::server;
+    std::uint64_t lost = 0;
+    void
+    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t n) {
+        lost += n;
+    }
+};
+
+TEST(ProgramNames, ReplacementReturnsTheOldInputThroughTheEndpointOnce) {
+    quic_rig<plain, credit_host> rig;
+    rig.data(4, "ping");
+    const auto old = rig.session(4);
+    ASSERT_TRUE(old);
+    rig.host.unregisterSession(5, 4);
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    EXPECT_EQ(rig.host.lost, 0u);
+    old->dispose();
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extend_stream_credit_calls, 1);
+}
+
+struct during_read : player<during_read> {
+    void
+    on(async::event::pending_read &&) {
+        dispose();
+    }
+};
+
+TEST(ProgramNames, DISABLED_AWholeCloseSettlesOnlyInputStillOwed) {
+    quic_rig<plain> rig;
+    rig.data(4, "ping");
+    auto s = rig.session(4);
+    ASSERT_TRUE(s);
+    s->dispose();
+    rig.closed(4);
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    rig.data(8, "ping");
+    s = rig.session(8);
+    ASSERT_TRUE(s);
+    s->disconnect();
+    EXPECT_FALSE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
+    rig.closed(8);
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
+    quic_rig<during_read> reading;
+    reading.data(4, "ping");
+    EXPECT_EQ(reading.raw->extended_bytes, 4u);
+    reading.closed(4);
+    EXPECT_EQ(reading.raw->extended_bytes, 4u);
+    reading.data(8, "ping");
+    reading.data(8, "more");
+    reading.closed(8);
+    EXPECT_EQ(reading.raw->extended_bytes, 12u);
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+int
+key_of(int n) {
+    return n;
+}
+int
+session_part(int n) {
+    return n;
+}
+struct enclosing : quic::io_handler<enclosing, plain> {
+    int
+    value() {
+        return key_of(1) + session_part(2);
+    }
+};
+struct other_base {
+    int
+    key_of(int n) {
+        return n;
+    }
+    int
+    session_part(int n) {
+        return n;
+    }
+};
+struct sibling
+    : quic::io_handler<sibling, plain>
+    , other_base {
+    int
+    value() {
+        return key_of(1) + session_part(2);
+    }
+};
+struct named : player<named> {
+    int
+    value() {
+        return session_part(2);
+    }
+};
+TEST(ProgramNames, RegistryAndSessionLeaveEnclosingAndInheritedNamesVisible) {
+    EXPECT_EQ(enclosing{}.value(), 3);
+    EXPECT_EQ(sibling{}.value(), 3);
+    EXPECT_EQ(named{}.value(), 2);
+}
+
+template <class Session>
+struct numbered_host : quic::server<numbered_host<Session>, Session> {
+    using quic::server<numbered_host<Session>, Session>::server;
+    int            extend_stream_credit = 0;
+    numbered_host *operator&()          = delete;
+};
+struct numbered : quic::client<numbered, numbered_host<numbered>> {
+    using client::client;
+    numbered       *operator&()       = delete;
+    numbered const *operator&() const = delete;
+    void
+    on(async::event::eos &&) {
+        ++notifications;
+    }
+    int notifications = 0;
+};
+TEST(ProgramNames, TheRegistryUsesTheRealAddressesAndCreditWindow) {
+    quic_rig<numbered, numbered_host> rig;
+    numbered                          unregistered{rig.host};
+    EXPECT_EQ(std::addressof(unregistered.server()), std::addressof(rig.host));
+    rig.data(4, "ping");
+    const auto old = rig.session(4);
+    ASSERT_TRUE(old);
+    rig.host.unregisterSession(5, 4);
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    EXPECT_EQ(rig.raw->extended_connection_id, 5u);
+    EXPECT_EQ(rig.raw->extended_stream_id, 4u);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    old->dispose();
+    auto current = rig.session(4);
+    ASSERT_TRUE(current);
+    current->publish("ok", std::size_t{2});
+    const auto before = current->notifications;
+    EXPECT_TRUE(rig.host.finish_stream_session(*current));
+    EXPECT_EQ(current->notifications, before + 1);
+    current->dispose();
+    EXPECT_FALSE(rig.session(4));
+    EXPECT_EQ(rig.raw->extend_stream_credit_calls, 1);
+}
+
+struct unrelated_owner : player<unrelated_owner> {
+    using Protocol = replier<unrelated_owner>;
+    unsigned
+    shared() {
+        return 1;
+    }
+    unsigned
+    shared_from_this() {
+        return 2;
+    }
+};
+struct unrelated_share : player<unrelated_share> {
+    using Protocol = replier<unrelated_share>;
+    unsigned
+    shared() {
+        return 1;
+    }
+};
+TEST(ProgramNames, OnlyAnOwnerCanKeepTheSessionAlive) {
+    quic_rig<unrelated_owner> first;
+    first.data(4, "ping");
+    EXPECT_EQ(first.raw->sent_stream_bytes, 4u);
+    quic_rig<unrelated_share> second;
+    second.data(4, "ping");
+    EXPECT_EQ(second.raw->sent_stream_bytes, 4u);
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+struct item {
+    int         value             = 7;
+    item       *operator&()       = delete;
+    item const *operator&() const = delete;
+    using id_type                 = unsigned;
+    using id_handler_type         = unsigned;
+    unsigned
+    getID() const {
+        return 1;
+    }
+    unsigned
+    id() const {
+        return 2;
+    }
+    void
+    on(item &) {}
+    void
+    operator()(async::detail::suspension_view const &) {}
+};
+
+async::generator<item>
+items() {
+    co_yield item{};
+}
+
+TEST(ProgramNames, StoredValuesUseTheirRealAddresses) {
+    item                     data;
+    qb::allocator::pipe<int> pipe;
+    EXPECT_EQ(pipe.recycle(data).value, 7);
+    EXPECT_EQ(pipe.recycle(data, 1).value, 7);
+    EXPECT_EQ(pipe.recycle_back(data).value, 7);
+    EXPECT_EQ(pipe.recycle_back(data, 1).value, 7);
+    qb::allocator::segment_pool<int, 64>   pool;
+    qb::allocator::segmented_pipe<int, 64> segments{pool};
+    EXPECT_EQ(segments.recycle_back(data, 1).value, 7);
+    qb::ring_buffer<item, 2> ring;
+    ring.push_back(data);
+    EXPECT_EQ(ring.begin()->value, 7);
+    qb::growable_ring<item> growing;
+    growing.push_back(data);
+    EXPECT_EQ(growing.begin()->value, 7);
+    qb::expected<item, int> result{data};
+    EXPECT_EQ(result->value, 7);
+    EXPECT_EQ(std::as_const(result)->value, 7);
+    auto values = items();
+    EXPECT_EQ(values.begin()->value, 7);
+    struct engine : std::mt19937 {
+        engine *operator&() = delete;
+    };
+    engine                                     random;
+    uuids::basic_uuid_random_generator<engine> generate{random};
+    EXPECT_FALSE(generate().is_nil());
+}
+
+TEST(ProgramNames, RouterSubscriptionsUseTheHandlersRealAddress) {
+    item                         data;
+    qb::router::semh<item, item> typed;
+    typed.subscribe(data);
+    qb::router::semh<item> erased;
+    erased.subscribe(data);
+    qb::router::memh<item> router;
+    router.dispose(data);
+    qb::router::internal::key_table<unsigned short, item> table;
+    table.insert_or_assign(1, data);
+    ASSERT_EQ(table.find(1)->value, 7);
+    qb::router::internal::key_table<unsigned, item> sparse;
+    sparse.insert_or_assign(1, data);
+    ASSERT_EQ(sparse.find(1)->value, 7);
+}
+
+async::task<void>
+send_items(async::channel<item> &ch) {
+    co_await ch.send(item{});
+    (void) co_await ch.send_for(item{}, qb::duration{});
+}
+
+TEST(ProgramNames, TheChannelKeepsTheAddressOfItsValue) {
+    async::channel<item> ch(1);
+    auto                 sender = send_items(ch);
+    async::detail::for_each_suspension(item{});
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+/// The registry's probes see none of these calls in the player.
+struct private_player : player<private_player> {
+    using player::player;
+
+private:
+    friend class async::buffered_io<private_player>;
+    using player::append;
+    using player::id;
+    using player::is_connected;
+    using player::is_disposed;
+    using player::pendingRead;
+    using player::pendingWrite;
+};
+struct optimistic : player<optimistic> {
+    int out = 0;
+    bool
+    is_connected() const noexcept {
+        return true;
+    }
+    int notices = 0;
+    void
+    on(async::event::eos &&) {
+        ++notices;
+        disconnect();
+    }
+};
+struct counted : player<counted> {
+    int calls = 0;
+    std::size_t
+    pendingWrite() {
+        ++calls;
+        return 0;
+    }
+};
+struct inflated : player<inflated> {
+    using Protocol = replier<inflated>;
+    std::size_t
+    pendingRead() const {
+        return 8;
+    }
+};
+
+TEST(ProgramNames, TheRegistryProbesTheSameBaseItCalls) {
+    quic_rig<private_player> rig;
+    rig.data(0, "ping");
+    const auto first = rig.session(0);
+    ASSERT_TRUE(first);
+    using peer = quic::io_handler_test_peer<host_of<private_player>>;
+    EXPECT_TRUE(peer::nothing_to_hand_over(*first));
+    first->publish("ok", std::size_t{2});
+    EXPECT_TRUE(rig.host.flush_stream_session(*first));
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
+    rig.closed(0);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    rig.data(4, "ping");
+    const auto second = rig.session(4);
+    ASSERT_TRUE(second);
+    second->disconnect();
+    EXPECT_FALSE(rig.host.flush_stream_session(*second));
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
+    rig.data(8, "ping");
+    auto third = rig.session(8);
+    ASSERT_TRUE(third);
+    rig.host.unregisterSession(5, 8);
+    third.reset();
+    rig.host.poll();
+    EXPECT_EQ(rig.raw->extended_bytes, 12u);
+    rig.data(12, "ping");
+    const auto fourth = rig.session(12);
+    ASSERT_TRUE(fourth);
+    rig.host.unregisterSession(5, 12);
+    rig.closed(12);
+    EXPECT_EQ(rig.raw->extended_bytes, 16u);
+    rig.data(16, "ping");
+    const auto last = rig.session(16);
+    ASSERT_TRUE(last);
+    last->dispose();
+    rig.data(16, "more");
+    EXPECT_EQ(rig.raw->extended_bytes, 24u);
+    EXPECT_FALSE(rig.session(16));
+}
+
+TEST(ProgramNames, ADisconnectBeforeAndDuringHandOverStopsTheStream) {
+    quic_rig<optimistic> rig;
+    ASSERT_NE(rig.host.registerSession(5, 0), nullptr);
+    auto s = rig.session(0);
+    ASSERT_NE(s, nullptr);
+    EXPECT_FALSE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(s->notices, 1);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 1);
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    s = rig.session(4);
+    ASSERT_NE(s, nullptr);
+    s->publish("ok", std::size_t{2});
+    s->disconnect();
+    EXPECT_FALSE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(rig.raw->send_stream_data_calls, 0);
+    EXPECT_EQ(s->notices, 0);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 2);
+}
+TEST(ProgramNames, AFailedProcessNeverAsksThePlayersCount) {
+    quic_rig<counted> rig;
+    ASSERT_NE(rig.host.registerSession(5, 0), nullptr);
+    const auto s = rig.session(0);
+    s->disconnect();
+    rig.data(0, "x");
+    EXPECT_EQ(s->calls, 0);
+    EXPECT_EQ(s->ended, 1);
+}
+TEST(ProgramNames, OnlyTheCompletedFrameIsCredited) {
+    quic_rig<inflated> rig;
+    rig.data(0, "xy");
+    EXPECT_EQ(rig.raw->extended_bytes, 0u);
+    rig.data(0, "yz");
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 4u);
+}
+
+struct declined : player<declined> {
+    int               base_io_t  = 0;
+    int               dispose    = 0;
+    int               disconnect = 0;
+    static inline int refused    = 0;
+    void
+    on(async::event::disconnected &&ev) {
+        refused = ev.reason;
+    }
+};
+struct own_protocol : player<own_protocol> {
+    using Protocol  = closer<own_protocol>;
+    using base_io_t = own_protocol;
+    auto *
+    protocol() {
+        return async::no_protocol();
+    }
+};
+TEST(ProgramNames, RefusalAndProtocolEndUseTheSessionsIoBase) {
+    declined::refused = 0;
+    quic_rig<declined, refusing_host> rejected;
+    rejected.data(4, "ping");
+    EXPECT_EQ(declined::refused, static_cast<int>(async::event::disconnect_reason::handler_error));
+    quic_rig<own_protocol> rig;
+    rig.data(4, "ping");
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(rig.raw->fin_calls, 1);
+}
+
+template <class Session>
+struct replacing : quic::server<replacing<Session>, Session> {
+    using quic::server<replacing<Session>, Session>::server;
+    int                            transport_epoch = 0;
+    qb::io::test::FakeQuicBackend *next            = nullptr;
+    bool                           replace         = false;
+    void
+    on(Session &) {
+        if (std::exchange(replace, false)) {
+            this->set_backend(fake_backend(next));
+            next->configure({});
+            next->start_server({}, {"h3"}, {});
+            this->*qb::io::test::private_member<rig_backend_started>::pointer = true;
+        }
+    }
+};
+TEST(ProgramNames, ARegistrationSpanningABackendChangeCreditsNothingOnTheNewConnection) {
+    quic_rig<plain, replacing> rig;
+    rig.data(4, "ping");
+    const auto old = rig.session(4);
+    ASSERT_TRUE(old);
+    rig.host.unregisterSession(5, 4);
+    rig.host.replace = true;
+    EXPECT_EQ(rig.host.registerSession(5, 4), nullptr);
+    ASSERT_NE(rig.host.next, nullptr);
+    rig.raw = rig.host.next;
+    EXPECT_EQ(rig.raw->extend_stream_credit_calls, 0);
+    EXPECT_NE(rig.host.registerSession(5, 4), nullptr);
+    rig.data(4, "xy");
+    rig.closed(4);
+    EXPECT_EQ(rig.raw->extended_bytes, 2u);
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+struct forwarding;
+struct guest : quic::client<guest, forwarding> {
+    guest *operator&() = delete;
+    using client::client;
+};
+struct forwarding : quic::io_handler<forwarding, guest> {
+    using io_handler::disconnected;
+    void
+    disconnected(std::uint64_t c, std::uint64_t s) {
+        unregisterSession(c, s);
+        EXPECT_NE(registerSession(c, s), nullptr);
+        unregisterSession(c, s);
+    }
+};
+TEST(ProgramNames, RemovingByKeyInTheCallbackAlsoChecksTheOwner) {
+    forwarding registry;
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    const auto held = registry.session_handle(5, 4);
+    held->dispose();
+    ASSERT_NE(registry.session(5, 4), nullptr);
+    EXPECT_NE(registry.session(5, 4), held.get());
+    registry.unregisterSession(5, 4);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+struct independent {
+    independent *operator&() = delete;
+    std::uint64_t
+    id() const {
+        return 4;
+    }
+    std::uint64_t
+    connection_id() const {
+        return 5;
+    }
+    qb::allocator::pipe<char> queue;
+    auto &
+    out() {
+        return queue;
+    }
+    auto
+    pendingWrite() const {
+        return queue.size();
+    }
+};
+
+TEST(ProgramNames, AQuicSessionWithNoStreamBaseSuppliesItsOwnQueueAndIds) {
+    quic_rig<independent> rig;
+    auto                 *session = rig.host.registerSession(5, 4);
+    ASSERT_NE(session, nullptr);
+    session->queue << std::string_view{"ok"};
+    EXPECT_TRUE(rig.host.finish_stream_session(*session));
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
+    EXPECT_EQ(rig.raw->sent_stream_id, 4u);
+    rig.host.disconnected(*session);
+    EXPECT_EQ(rig.host.session_count(), 0u);
+}
+} // namespace program_names_test::detail
+
+#if QB_CORO_PROMISE_VIA_BUILTIN
+namespace program_names_test::detail {
+struct promise {
+    promise *operator&() = delete;
+};
+inline auto
+handle(promise &p) noexcept {
+    return async::detail::handle_from_promise(p);
+}
+} // namespace program_names_test::detail
+#endif

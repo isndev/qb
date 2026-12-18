@@ -374,11 +374,11 @@ public:
 
     [[nodiscard]] constexpr T *
     operator->() {
-        return &value();
+        return std::addressof(value());
     }
     [[nodiscard]] constexpr T const *
     operator->() const {
-        return &value();
+        return std::addressof(value());
     }
 
 private:

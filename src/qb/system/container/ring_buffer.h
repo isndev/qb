@@ -25,6 +25,7 @@
 #ifndef QB_RINGBUFFER_H
 #define QB_RINGBUFFER_H
 
+#include <memory>
 #include <algorithm>
 #include <cstddef> // size_t / ptrdiff_t — the iterator's size_type and difference_type below.
                    // libc++ drags both in through <algorithm>; libstdc++ does not, so this
@@ -117,7 +118,7 @@ public:
      */
     [[nodiscard]] pointer
     operator->() const noexcept {
-        return &((*source_)[index_]);
+        return std::addressof(((*source_)[index_]));
     }
 
     /**

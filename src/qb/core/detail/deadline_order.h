@@ -21,6 +21,7 @@
 #ifndef QB_CORE_DETAIL_DEADLINE_ORDER_H
 #define QB_CORE_DETAIL_DEADLINE_ORDER_H
 
+#include <memory>
 #include <cstdint>
 
 namespace qb::detail {
@@ -81,10 +82,10 @@ struct deadline_order {
             d.prev  = tail;
             d.next  = nullptr;
             if (tail != nullptr)
-                tail->next = &d;
+                tail->next = std::addressof(d);
             else
-                l.head = &d;
-            l.tail = &d;
+                l.head = std::addressof(d);
+            l.tail = std::addressof(d);
             if (tail != nullptr)
                 return; // the head, no later than the tail, stays before it, and so does the earliest
         } else {
@@ -104,15 +105,15 @@ struct deadline_order {
                 d.prev           = after;
                 d.next           = next;
                 if (after != nullptr)
-                    after->next = &d;
+                    after->next = std::addressof(d);
                 else
-                    l.head = &d;
-                next->prev = &d; // `d` precedes the tail: a next there is
+                    l.head = std::addressof(d);
+                next->prev = std::addressof(d); // `d` precedes the tail: a next there is
             }
         }
         Node *const first = l.first;
         if (first == nullptr || before(d, *first))
-            l.first = &d;
+            l.first = std::addressof(d);
     }
 
     /// Unlinks `d`, linked in `l`. When it was the earliest, the next earliest takes its place.
@@ -132,7 +133,7 @@ struct deadline_order {
         } else {
             tree_erase(l, d);
         }
-        if (l.first == &d)
+        if (l.first == std::addressof(d))
             l.first = earliest(l);
         d.prev = nullptr;
         d.next = nullptr;
@@ -211,13 +212,13 @@ private:
         z.up    = parent;
         z.place = deadline_place::red;
         if (parent == nullptr)
-            l.root = &z;
+            l.root = std::addressof(z);
         else if (left)
-            parent->prev = &z;
+            parent->prev = std::addressof(z);
         else
-            parent->next = &z;
+            parent->next = std::addressof(z);
         // Fix-up: a red node under a red parent climbs, two levels a step, or is settled by one or two rotations.
-        Node *x = &z;
+        Node *x = std::addressof(z);
         for (Node *p = x->up; red(p); p = x->up) {
             Node *const g = p->up; // a red node is never the root
             if (p == g->prev) {
@@ -268,14 +269,14 @@ private:
             x          = z.prev != nullptr ? z.prev : z.next;
             parent     = z.up;
             left_place = z.place;
-            transplant(l, &z, x);
+            transplant(l, std::addressof(z), x);
         } else {
             Node *y = z.next; // `z`'s successor, the leftmost of its right subtree, takes its place
             for (Node *left = y->prev; left != nullptr; left = y->prev)
                 y = left;
             left_place = y->place;
             x          = y->next;
-            if (y->up == &z) {
+            if (y->up == std::addressof(z)) {
                 parent = y;
             } else {
                 parent = y->up;
@@ -284,7 +285,7 @@ private:
                 y->next           = right;
                 right->up         = y;
             }
-            transplant(l, &z, y);
+            transplant(l, std::addressof(z), y);
             Node *const left = z.prev;
             y->prev          = left;
             left->up         = y;

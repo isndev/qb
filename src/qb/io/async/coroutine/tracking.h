@@ -27,6 +27,7 @@
 #ifndef QB_IO_ASYNC_COROUTINE_TRACKING_H
 #define QB_IO_ASYNC_COROUTINE_TRACKING_H
 
+#include <memory>
 #include <atomic>
 #include <coroutine>
 #include <string_view>
@@ -109,7 +110,7 @@ void visit_suspensions(void *ctx, void (*fn)(void *, suspension_view const &));
 template <typename Out>
 void
 for_each_suspension(Out &&out) {
-    visit_suspensions(&out, [](void *ctx, suspension_view const &v) { (*static_cast<std::remove_reference_t<Out> *>(ctx))(v); });
+    visit_suspensions(std::addressof(out), [](void *ctx, suspension_view const &v) { (*static_cast<std::remove_reference_t<Out> *>(ctx))(v); });
 }
 
 #if defined(_MSC_VER) && !defined(__clang__)

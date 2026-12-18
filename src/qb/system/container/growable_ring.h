@@ -161,7 +161,7 @@ public:
         }
         pointer
         operator->() const noexcept {
-            return &(*_r)[_i];
+            return std::addressof((*_r)[_i]);
         }
         basic_iterator &
         operator++() noexcept {
