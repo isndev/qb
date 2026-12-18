@@ -1338,18 +1338,18 @@ policy.
 
 ### Fixed
 
-- **A name one of qb's bases declares is asked of that base: a member of the program's class under the same name
-  answers nothing (Huly QB-1284).** A base of qb's reaches the class built on it to ask what another of qb's bases
-  declares there, and that class is the program's. Asked by name of the class, the answer was the program's as soon as
-  its class had a member of that name, declared for something of its own -- or the class stopped compiling.
-  `qb/utility/part.h` gives the question its receiver: `qb::part<Bases...>(object)` returns the object as the one of
-  those bases its class is built on, found among the bases of the class -- `qb::class_part<Base>(object)` where the
-  base asked for is a class and no template --, and `io_base(object)`, `io_base_t` and `has_io_base` ask the async io
-  base (`file_watcher`, `directory_watcher`, `input`, `output`, `io`, `buffered_io`). `part`, `class_part` and
-  `io_base` are objects that are called, not function templates: a function of the program's own under one of those
-  names, called without a qualifier on its actor or on its session, is the one called, where a function template of
-  qb's would be found by the namespaces of the class's bases and make the call ambiguous. A class built on none of the
-  bases asked for comes back as itself: the names are its own contract then, as they were. Asked so:
+- **At the sites listed here, a name one of qb's bases declares is asked of that base: a member of the program's
+  class under the same name answers nothing there (Huly QB-1284).** A base of qb's reaches the class built on it to
+  ask what another of qb's bases declares there, and that class is the program's. Asked by name of the class, the
+  answer was the program's as soon as its class had a member of that name, declared for something of its own -- or
+  the class stopped compiling.
+  The question now has its receiver: the base, found among the bases of the class (`qb/utility/part.h`). Its helpers
+  live in the `detail` namespaces and are objects, not function templates: nothing is added to `qb` nor to
+  `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
+  named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
+  session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
+  were. `base_io_t` is still looked up by name by `timeout_of_io_object` and `with_timeout` (`io.h`), by a protocol's
+  friend declaration (`protocol.h`) and by the QUIC registry (`quic/io_handler.h`). Asked of the base:
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
@@ -1872,7 +1872,7 @@ policy.
   that operator and the object's own `operator<<` (error C2666); g++, clang and clang-cl compiled it. The pipe is now a
   DEDUCED parameter constrained to `pipe<char>`, which no conversion reaches; every call with a pipe argument reads as
   before. And the operator never takes an async io object (one whose class is built on an async base of qb's, read
-  from its bases: `has_io_base`): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
+  from its bases): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
   or a pipe rvalue as first operand, ambiguous between the two on every compiler, compiles now. Witnessed in
   `qb-io-test-system-session-json` (`*this << j` over TCP), the datagram suites' json cases (`object << j` on
   `async::output<>` and `async::io<>` objects) and `qb-io-test-unit-json-pipe` (a json streamed into a class whose

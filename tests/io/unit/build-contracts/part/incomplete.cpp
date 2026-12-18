@@ -11,7 +11,7 @@
  * @file unit/build-contracts/part/incomplete.cpp
  * @brief A class asked for its base of qb's where it is not complete does not compile (Huly QB-1284).
  *
- * `qb::part` finds the base among the bases of the class, and an incomplete class shows none: read there, a session
+ * `qb::detail::part` finds the base among the bases of the class, and an incomplete class shows none: read there, a session
  * built on qb's base was taken for a class of the program's own making and asked by name -- and the answer kept for
  * the rest of the unit. `part_t` refuses it with a static_assert (`has_part`, a constraint, answers "none" instead).
  * This unit is built on demand by the ctest entry `qb-io-test-unit-part-incomplete`, which passes when the build fails
@@ -32,7 +32,7 @@ struct object; // declared only: refused, by every compiler with the message
 #endif
 
 /// Where the class is asked: the alias names its io base.
-using asked = qb::io::async::io_base_t<object>;
+using asked = qb::io::async::detail::io_base_t<object>;
 
 } // namespace part_contract
 

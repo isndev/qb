@@ -27,7 +27,7 @@
 #include <type_traits>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
-#include <qb/utility/part.h>        // qb::part, io_base: a session is asked through qb's bases, never by a name of its class
+#include <qb/utility/part.h>        // qb::detail::part and detail::session_io_base_t
 #include <qb/utility/type_traits.h> // qb::has_on — the two dispatch if-constexpr below test it
 #include <qb/uuid.h>
 #include <qb/io/async/event/extracted.h>
@@ -122,11 +122,11 @@ class io_handler {
      * - qb::io::async::input<_Derived>
      * - qb::io::async::output<_Derived>
      * - qb::io::async::file_watcher<_Derived>, directory_watcher<_Derived> or buffered_io<_Derived>
-     * the session's class is built on -- found among its bases (`session_io_base_t`), not by the member type
+     * the session's class is built on -- found among its bases (`detail::session_io_base_t`), not by the member type
      * `base_io_t` of that class, which the program may have declared for something of its own (Huly QB-1284). A session
      * class built on none of qb's names its io base by that member type, as it was, or is the friend itself.
      */
-    friend session_io_base_t<_Session>;
+    friend detail::session_io_base_t<_Session>;
 
 protected:
     /**
@@ -320,7 +320,7 @@ public:
                 // declare a `disconnect()` of its own that means something else, or has another signature -- and so
                 // its reason, read on the same base. A hook that ended it before it threw keeps that end
                 // and its reason.
-                auto &session_io = static_cast<session_io_base_t<_Session> &>(registered);
+                auto &session_io = static_cast<detail::session_io_base_t<_Session> &>(registered);
                 if (session_io.disconnection_reason() == 0)
                     session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
                 return nullptr;
@@ -396,8 +396,8 @@ private:
     /// Whether a session has output queued: the queue its `tcp::client` base exposes, whatever `out()` its class has.
     [[nodiscard]] static bool
     output_queued_([[maybe_unused]] _Session &session) noexcept {
-        if constexpr (requires { qb::part<tcp::client>(session).out().size(); })
-            return qb::part<tcp::client>(session).out().size() != 0;
+        if constexpr (requires { qb::detail::part<tcp::client>(session).out().size(); })
+            return qb::detail::part<tcp::client>(session).out().size() != 0;
         else
             return false;
     }
@@ -411,8 +411,8 @@ private:
     [[nodiscard]] static typename _Session::transport_io_type
     take_transport_(_Session &session, bool queued) {
         // The base's own stop(), through the base: a session may declare a `stop()` -- or a `base_io_t` -- of its own.
-        if constexpr (requires { static_cast<session_io_base_t<_Session> &>(session).stop(); })
-            static_cast<session_io_base_t<_Session> &>(session).stop();
+        if constexpr (requires { static_cast<detail::session_io_base_t<_Session> &>(session).stop(); })
+            static_cast<detail::session_io_base_t<_Session> &>(session).stop();
         // Its inactivity timer too: held past its extraction, its timeout ran and disconnected -- and told the server of
         // -- a session whose connection goes on under its next owner (Huly QB-1248). The
         // one the session names first (`inactivity_timer_t`: qbm-http's server sessions name their base template's, so

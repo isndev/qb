@@ -191,8 +191,8 @@ public:
             }
             // The io refuses a frame over its cap once the frame is REPORTED, all of it buffered: refuse it here,
             // at the colon, against the cap the component runs with (no wrap: the static assertions bound it).
-            if constexpr (requires(_IO_ const &io) { qb::io::async::io_base(io).max_message_size(); }) {
-                if (digits + 1u + len + 1u > qb::io::async::io_base(this->_io).max_message_size()) {
+            if constexpr (requires(_IO_ const &io) { qb::io::async::detail::io_base(io).max_message_size(); }) {
+                if (digits + 1u + len + 1u > qb::io::async::detail::io_base(this->_io).max_message_size()) {
                     this->not_ok();
                     return 0;
                 }
