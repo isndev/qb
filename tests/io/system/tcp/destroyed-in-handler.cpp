@@ -49,6 +49,7 @@
 #include <qb/io/udp/socket.h>
 
 #include "../../shared/loop_kill.h"
+#include "../../shared/own_log.h"
 
 using namespace std::chrono_literals;
 
@@ -1492,5 +1493,84 @@ TYPED_TEST(DestroyedInADatagramHandler, NotDestroyedItsTimerThatThrowsIsArmedAga
     this->object->setTimeout(qb::duration::zero());
     EXPECT_FALSE(framed(*this->object)) << "the timer's dispatch left its frame in the object";
 }
+
+#ifdef QB_WITH_LOGGING
+// ---- what the log says of a datagram object's handler that destroyed its object, then threw --------------------------
+// A datagram object goes on after a handler's exception, and the log says so -- of a living one. Of one its handler
+// destroyed first, the line said the same: the object named as going on no longer existed.
+
+/// The line logged for `handler` of a destroyed object, and no line that says an object goes on.
+inline void
+expect_logged_as_destroyed(std::string const &logged, std::string const &handler) {
+    EXPECT_NE(logged.find(handler + " threw: a handler threw after its hook -- contained, its object was destroyed by it"), std::string::npos)
+        << "the throw of a handler that destroyed its object was not logged as that:\n"
+        << logged;
+    EXPECT_EQ(logged.find("the object goes on"), std::string::npos) << "a destroyed object was logged as going on:\n" << logged;
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnEofThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    this->object->hooks.eof = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_eof = true;
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eof never came";
+    settle();
+    expect_logged_as_destroyed(log.drained(), "on(event::eof)");
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingReadThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    this->object->hooks.pending_read = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_pending_read = true;
+    this->send("one\npart");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending read never came";
+    settle();
+    expect_logged_as_destroyed(log.drained(), "on(event::pending_read)");
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnEosThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    this->object->answers   = true;
+    this->object->hooks.eos = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_eos = true;
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eos never came";
+    settle();
+    expect_logged_as_destroyed(log.drained(), "on(event::eos)");
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    this->object->answers             = true;
+    this->object->hooks.pending_write = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_pending_write = true;
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
+    settle();
+    expect_logged_as_destroyed(log.drained(), "on(event::pending_write)");
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, NotDestroyedItsEofThatThrowsIsLoggedAsGoingOn) {
+    qb::io::test::own_log log;
+    this->object->hooks.throw_after_eof = true;
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->tally.eofs == 1; })) << "the eof never came";
+    settle();
+    const std::string logged = log.drained();
+    EXPECT_NE(logged.find("on(event::eof) threw: a handler threw after its hook -- contained, the object goes on"), std::string::npos)
+        << logged;
+    EXPECT_EQ(logged.find("was destroyed"), std::string::npos) << "a living object was logged as destroyed:\n" << logged;
+    this->send("two\n"); // and it does go on
+    EXPECT_TRUE(run_until([&] { return this->tally.messages == 2; })) << "the object that goes on is deaf";
+}
+#endif // QB_WITH_LOGGING
 
 } // namespace destroyed_in_handler_test

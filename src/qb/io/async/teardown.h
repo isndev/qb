@@ -155,9 +155,9 @@ struct handler_mark_of {
  *          unwinding to the listener would skip, and some of these frames are `noexcept`, where it terminated the
  *          process. On a throw a connection ends (`end_on_handler_exception()`); an object that serves every peer -- a
  *          datagram object, an acceptor -- which one handler must not take from all the others, goes on
- *          (`after_throw::goes_on`). A connection whose handler destroyed it, then threw -- an object derived from
- *          `destructible_in_handlers` -- is not read: the exception is logged, and the frame that called the handler
- *          reads its mark next.
+ *          (`after_throw::goes_on`). An object whose handler destroyed it, then threw -- one derived from
+ *          `destructible_in_handlers`, a connection or not -- is not read: the exception is logged as that, and the
+ *          frame that called the handler reads its mark next.
  * @tparam Then   What the throw does to the object.
  * @param io      The io base, as for `end_on_handler_exception()`.
  * @param handler The handler's name, for the log line.
@@ -168,9 +168,9 @@ struct handler_mark_of {
 template <after_throw Then = after_throw::ends, typename Io, typename Run>
 bool
 run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noexcept {
-    if constexpr (handler_mark_of<Io>::marked && Then == after_throw::ends) {
+    if constexpr (handler_mark_of<Io>::marked) {
         // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the handler. A
-        // handler that destroyed it, then threw, leaves nothing to end.
+        // handler that destroyed it, then threw, leaves nothing to end and nothing that goes on: the log says that.
         const typename handler_mark_of<Io>::type mark{io};
         try {
             std::forward<Run>(run)();
@@ -180,8 +180,13 @@ run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noe
                 log_handler_exception(handler, "its object was destroyed by it: nothing of the object is read");
                 return false;
             }
-            end_on_handler_exception(io, handler);
-            return false;
+            if constexpr (Then == after_throw::goes_on) {
+                log_handler_exception(handler, "the object goes on: it serves every peer");
+                return true;
+            } else {
+                end_on_handler_exception(io, handler);
+                return false;
+            }
         }
     } else {
         try {
