@@ -2974,15 +2974,16 @@ policy.
   logged. The WARN line of the cancellation that follows an overflow names its cause,
   `activation stash overflowed — cancelling onInit`; in 3.3.0 it said `activation deadline expired`.
 
-- **A `qb::dedup_map` value dies only once the map is whole again, so its destructor may call `find()` or `put()`
-  (Huly QB-1284).** In 3.3.0 `clear()` destroyed the values while the index still named them, an eviction destroyed
-  the evicted value before the new entry was in, a replacement released the old value inside the assignment, the
+- **A `qb::dedup_map` value dies with the map whole, so its destructor may call `find()` or `put()` (Huly
+  QB-1284).** In 3.3.0 `clear()` destroyed the values while the index still named them, an eviction destroyed the
+  evicted value before the new entry was in, a replacement released the old value inside the assignment, the
   destructor destroyed the values after the index, and a move assignment destroyed the old values while the old index
   named them: a value whose destructor reached back into its map -- a response holding a handle that tells the
-  responder it is gone -- read a list mid-clear, a freed node or a destroyed index. `clear()` now swaps the list and
-  the index out before the values die, and what a dying value puts stays; an eviction reuses the evicted entry's node
-  for the new one, so the key type must be copy-assignable; a replaced or evicted value dies at the end of `put()`;
-  the destructor clears until nothing is left, and a move assignment drops the old entries after taking the new ones.
+  responder it is gone -- read a list mid-clear, a freed node or a destroyed index. An evicted or a replaced value is
+  now moved out and dies at the end of `put()`, the new value in. `clear()`, the destructor and a move assignment
+  empty the index first, then the list one entry at a time -- each unlinked before it is destroyed -- so a dying value
+  meets a consistent map; what it puts goes too, and `clear()` returns an empty map. Nothing allocates that did not,
+  and the key and value types need nothing they did not.
 
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0 a

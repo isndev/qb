@@ -55,13 +55,14 @@ concept idempotent_event = ask_event_type<E> && requires(E e) {
  * @class dedup_map
  * @ingroup Patterns
  * @brief A bounded **LRU** cache of `key → response`, the store behind `answer_idempotent`.
- * @tparam Key The idempotency key type (hashable, equality-comparable, copyable).
+ * @tparam Key The idempotency key type (hashable, equality-comparable).
  * @tparam Resp The cached response payload.
  * @details Holds at most `capacity` entries; inserting beyond it evicts the least-recently-used
  *          entry. `find` counts as a use (promotes to most-recently-used). Core-local (single
  *          thread) — no locking, matching the actor model. Use it as a responder member.
- *          A value dies only once the map is whole again -- evicted, replaced, cleared, or with the
- *          map -- so its destructor may call `find()` or `put()`; what it puts during `clear()` stays.
+ *          A value dies with the map whole -- evicted or replaced once the new value is in, cleared or
+ *          moved over or destroyed with the map once nothing names it -- so its destructor may call
+ *          `find()` or `put()`; what it puts while the map is cleared or destroyed goes too.
  */
 template <class Key, class Resp>
 class dedup_map {
@@ -100,20 +101,20 @@ public:
 
     dedup_map(dedup_map &&) = default;
 
-    /// Take `other`'s entries; this map's own die once it holds them.
+    /// Drop this map's entries (`clear()`), then take `other`'s.
     dedup_map &
-    operator=(dedup_map &&other) noexcept(std::is_nothrow_move_constructible_v<list_t> && std::is_nothrow_move_constructible_v<index_t>) {
+    operator=(dedup_map &&other) noexcept(std::is_nothrow_move_assignable_v<list_t> && std::is_nothrow_move_assignable_v<index_t>) {
         if (this != &other) {
-            dedup_map gone(std::move(other));
-            swap(gone);
+            clear();
+            _cap   = other._cap;
+            _order = std::move(other._order);
+            _index = std::move(other._index);
         }
         return *this;
     }
 
-    /// Clears until nothing is left: what a dying value puts dies in turn, the map whole each time.
     ~dedup_map() {
-        while (!_order.empty())
-            clear();
+        clear();
     }
 
     /**
@@ -139,15 +140,16 @@ public:
             _order.splice(_order.end(), _order, it->second);
             return;
         }
-        if (_order.size() >= _cap) { // evict the LRU entry by reusing its node: no node dies, its value at the return
-            auto const lru = _order.begin();
-            _index.erase(lru->first);
-            [[maybe_unused]] Resp evicted = std::exchange(lru->second, std::move(value));
-            lru->first                    = key;
-            _order.splice(_order.end(), _order, lru);
-            _index.emplace(key, lru);
+        if (_order.size() < _cap) {
+            _order.emplace_back(key, std::move(value));
+            _index.emplace(key, std::prev(_order.end()));
             return;
         }
+        // Evict the LRU entry: it leaves the index (a throwing hash changes nothing), its value is moved out -- to die at
+        // the return, the new entry in -- and the list unlinks its node before it destroys what is left in it.
+        [[maybe_unused]] auto unlisted = unlist_front();
+        [[maybe_unused]] Resp evicted  = std::move(_order.front().second);
+        _order.pop_front();
         _order.emplace_back(key, std::move(value));
         _index.emplace(key, std::prev(_order.end()));
     }
@@ -170,16 +172,31 @@ public:
         return _cap;
     }
 
-    /** @brief Drop all cached entries: they die after the map has let go of them, which a dying value finds empty. */
+    /**
+     * @brief Drop all cached entries, and what their values put as they die: the map ends empty.
+     * @details Allocates nothing. The index goes first (no lookup finds an entry any more), then the list, one node
+     *          at a time: the list unlinks a node before it destroys the entry, so a dying value meets a whole map.
+     *          An entry that value puts is named by the index, and leaves it with its node.
+     */
     void
     clear() noexcept {
-        list_t  doomed; // destroyed last, once the index that named its entries is gone and the map is empty
-        index_t names;
-        doomed.swap(_order);
-        names.swap(_index);
+        _index.clear();
+        while (!_order.empty()) {
+            [[maybe_unused]] typename index_t::node_type unlisted;
+            if (!_index.empty()) [[unlikely]]
+                unlisted = unlist_front();
+            _order.pop_front();
+        }
     }
 
 private:
+    /// The index's entry for the front node, out of the index (an empty handle if the index does not name it).
+    typename index_t::node_type
+    unlist_front() {
+        auto const it = _index.find(_order.front().first);
+        return it != _index.end() && it->second == _order.begin() ? _index.extract(it) : typename index_t::node_type{};
+    }
+
     void
     swap(dedup_map &other) {
         using std::swap;
