@@ -11,33 +11,10 @@
  * @file unit/container/icase-map-trait.cpp
  * @brief A case-insensitive map folds a key one way on every public path, whatever its trait derives from (Huly QB-1284).
  *
- * `qb::icase_basic_map` asks its trait for three names. `convert()` builds the key the map stores. `fold()` and
- * `fold_in_place()` are shortcuts for it: the first folds a lookup key of 128 bytes or less into a buffer on the stack,
- * the second folds a `std::string` the caller gives up where it is. A shortcut is only worth its name when it folds as
- * `convert()` does, and a name in sight does not say so: a trait that derives from `qb::string_to_lower` and redefines
- * `convert()` inherits the two others. In 3.3.0 the map took `fold()` by name, and `find`, `at`, `has` and `erase(key)`
- * of a short key never found what such a trait's `convert()` had stored.
- *
- * The map now takes the shortcuts from a trait that says they are its own: `folds_as`, a member type, names the trait
- * itself. A trait that inherits that name -- it names the base -- has every key converted, on every path.
- *
- * What is pinned:
- *
- *   - **Every put is found by every lookup** (`IcaseMapTrait`). Each way in -- `emplace`, `try_emplace` and `operator[]`
- *     with each key form, and the initializer list -- is crossed with each way to reach the entry -- `find`, `at`, both
- *     const and not, `has`, `erase(key)`, and a second `emplace`, `try_emplace` or `operator[]`, which must meet the
- *     entry and make no other -- with the key spelled in the other case, 12 bytes long and 200 bytes long, for
- *     `qb::icase_unordered_map` and `qb::icase_map`. Six traits: the default one (the control); one that redefines
- *     `convert()` alone above it; one that names itself and brings folds of its own; one that derives from THAT one and
- *     redefines `convert()` alone; one that names itself, brings its own `fold()` and deletes the `fold_in_place()` it
- *     would inherit; and one written as 3.3.0 asked -- no base, no `folds_as`, its own `convert()` and `fold()`. The
- *     key a put stores is the one `convert()` builds, whatever the path.
- *   - **Which function served a path** (`IcaseMapTraitPaths`), by the traits' own counters. A trait that inherits its
- *     folds: `convert()` on every path, `lookup_fold_capacity` 0, the same key by two forms one entry. A trait that
- *     names itself: its `fold()` for a short lookup, its `fold_in_place()` for a `std::string` given up -- it answers
- *     for both names in sight, so one that offers no `fold_in_place()` above a base that has one deletes it. A trait
- *     without the name keeps the `fold()` 3.3.0 took from it, and is never asked for `fold_in_place()`, a name 3.3.0
- *     did not know: a member of the program's own that bears it is left alone.
+ * Cross 19 ways to put a key with 64 ways to reach it, for both aliases and two lengths.
+ * In 3.3.0 a derived converter can disagree with the inherited lookup fold on short keys.
+ * Derivatives of string_to_lower now have to opt in separately for either shortcut.
+ * Independent traits keep the release buffer fold. Counters distinguish the paths.
  */
 
 #include <cstddef>
@@ -196,7 +173,7 @@ struct forms {};
 /// The forms every operation takes.
 using strings_views_and_literal =
     forms<form::string_lvalue, form::const_string_lvalue, form::string_rvalue, form::view_lvalue, form::view_rvalue, form::literal>;
-/// `const char *`: taken by `find`, `at` and `has`, and by no operation that stores or erases.
+/// With the default overload set, pointer lookup works but storage and key erase require an explicit view.
 using pointers = forms<form::pointer_lvalue, form::pointer_rvalue>;
 
 // --- the ways in -----------------------------------------------------------------------------------------------------
@@ -323,9 +300,9 @@ reached(Map &map) {
         } else if constexpr (By == reach_by::erase) {
             met = map.erase(std::forward<decltype(key)>(key)) == 1 && map.empty();
         } else if constexpr (By == reach_by::emplace) {
-            met = !map.emplace(std::forward<decltype(key)>(key), 2).second && map.size() == 1;
+            met = !map.emplace(std::forward<decltype(key)>(key), 2).second && map.size() == 1 && map.begin()->second == 1;
         } else if constexpr (By == reach_by::try_emplace) {
-            met = !map.try_emplace(std::forward<decltype(key)>(key), 2).second && map.size() == 1;
+            met = !map.try_emplace(std::forward<decltype(key)>(key), 2).second && map.size() == 1 && map.begin()->second == 1;
         } else {
             met = map[std::forward<decltype(key)>(key)] == 1 && map.size() == 1;
         }
@@ -376,7 +353,7 @@ struct calls {
 };
 
 /// Derives from the default trait and redefines `convert()` ALONE -- every signature the map calls -- to UPPER case:
-/// the `fold()` and `fold_in_place()` it inherits lower-case, so any key with a letter tells the two apart.
+/// The inherited buffer fold lowercases, so a letter distinguishes the two.
 struct upper_convert_only : qb::string_to_lower {
     template <std::size_t N>
     static std::string
@@ -401,10 +378,8 @@ struct upper_convert_only : qb::string_to_lower {
     }
 };
 
-/// Derives from the default trait too, and brings all three of its own, to UPPER case: it says so by naming itself.
+/// An opted-in derivative with two matching shortcuts.
 struct upper_named : qb::string_to_lower {
-    using folds_as = upper_named;
-
     template <std::size_t N>
     static std::string
     convert(const char (&text)[N]) {
@@ -440,8 +415,7 @@ struct upper_named : qb::string_to_lower {
     }
 };
 
-/// Derives from a trait that names itself and redefines `convert()` alone, to LOWER case: the name it inherits names
-/// its base, whose folds upper-case.
+/// A second level of inheritance does not carry the specialization along.
 struct lower_convert_over_named : upper_named {
     template <std::size_t N>
     static std::string
@@ -466,11 +440,8 @@ struct lower_convert_over_named : upper_named {
     }
 };
 
-/// Names itself above the default trait with a `fold()` of its own and NO `fold_in_place()`: a trait that names itself
-/// answers for both names in sight, so it deletes the one it would inherit, which lower-cases.
+/// An opt-in with a buffer fold and a deleted in-place overload.
 struct upper_named_without_in_place : qb::string_to_lower {
-    using folds_as = upper_named_without_in_place;
-
     template <std::size_t N>
     static std::string
     convert(const char (&text)[N]) {
@@ -501,9 +472,7 @@ struct upper_named_without_in_place : qb::string_to_lower {
     static void fold_in_place(char *, std::size_t) = delete;
 };
 
-/// A trait as 3.3.0 asked one to be: no base, no `folds_as`, the three `convert()` signatures of that release and a
-/// `fold()`, to UPPER case. `fold_in_place` is a member of the program's own that bears the name the map now asks a
-/// trait that names itself for: it lower-cases, so a map that called it would store another key.
+/// A release trait. Its unrelated in-place function lowercases.
 struct upper_unnamed {
     template <std::size_t N>
     static std::string
@@ -569,9 +538,14 @@ struct about<upper_unnamed> {
     static constexpr bool        upper_cases = true;
 };
 
-/// Whether `Trait::folds_as` is `Named`; false for a trait without the name.
-template <typename Trait, typename Named>
-inline constexpr bool names = requires { requires std::is_same_v<typename Trait::folds_as, Named>; };
+} // namespace icase_map_trait_test
+
+template <>
+inline constexpr bool qb::icase_trait_owns_folds<icase_map_trait_test::upper_named> = true;
+template <>
+inline constexpr bool qb::icase_trait_owns_folds<icase_map_trait_test::upper_named_without_in_place> = true;
+
+namespace icase_map_trait_test {
 
 // --- the maps --------------------------------------------------------------------------------------------------------
 
@@ -674,14 +648,12 @@ TYPED_TEST(IcaseMapTrait, EveryPutOfALongKeyIsFoundByEveryLookup) {
     cross_every_way_in_with_every_way_to_reach<TypeParam, long_key>();
 }
 
-// The default trait says its folds are its own, and a trait that derives from it without a word inherits that name: it
-// names the base, not the trait.
-TEST(IcaseMapTraitPaths, TheDefaultTraitNamesItselfAndATraitDerivedFromItNamesItToo) {
-    EXPECT_TRUE((names<qb::string_to_lower, qb::string_to_lower>) );
-    EXPECT_TRUE((names<upper_convert_only, qb::string_to_lower>) ) << "inherited: the name is the base's";
-    EXPECT_TRUE((names<upper_named, upper_named>) );
-    EXPECT_TRUE((names<lower_convert_over_named, upper_named>) );
-    EXPECT_FALSE((names<upper_unnamed, upper_unnamed>) ) << "a trait written for 3.3.0 has no such name";
+TEST(IcaseMapTraitPaths, OnlyExplicitSpecializationsOptIn) {
+    EXPECT_TRUE(qb::icase_trait_owns_folds<qb::string_to_lower>);
+    EXPECT_FALSE(qb::icase_trait_owns_folds<upper_convert_only>);
+    EXPECT_TRUE(qb::icase_trait_owns_folds<upper_named>);
+    EXPECT_FALSE(qb::icase_trait_owns_folds<lower_convert_over_named>);
+    EXPECT_FALSE(qb::icase_trait_owns_folds<upper_unnamed>);
     EXPECT_EQ(qb::icase_unordered_map<int>::lookup_fold_capacity, 128u);
     EXPECT_EQ(qb::icase_map<int>::lookup_fold_capacity, 128u);
 }
@@ -696,7 +668,7 @@ TEST(IcaseMapTraitPaths, ATraitThatInheritsItsFoldsHasEveryKeyConverted) {
 
         calls<trait>::reset();
         EXPECT_TRUE(map.emplace(std::string("Content-Type"), 1).second);
-        EXPECT_EQ(calls<trait>::convert, 1u) << "a std::string given up is converted: the fold_in_place() in sight is the base's";
+        EXPECT_EQ(calls<trait>::convert, 1u) << "a std::string given up is converted: there is no opt-in";
         EXPECT_EQ(map.begin()->first, "CONTENT-TYPE");
 
         calls<trait>::reset();
@@ -726,9 +698,9 @@ TEST(IcaseMapTraitPaths, ABaseMapWithoutViewLookupStoresOneKeyForSuchATraitToo) 
     EXPECT_TRUE(map.has(std::string("content-type")));
 }
 
-// A trait that names itself is served by its own three: fold() for a lookup key that fits the stack buffer,
+// A trait that opts in is served by its own three: fold() for a lookup key that fits the stack buffer,
 // fold_in_place() for a std::string given up, convert() for the rest.
-TEST(IcaseMapTraitPaths, ATraitThatNamesItselfIsServedByItsOwnFolds) {
+TEST(IcaseMapTraitPaths, ATraitThatOptsInIsServedByItsOwnFolds) {
     using trait = upper_named;
     on_both_kinds<trait>([](auto &map) {
         using Map = std::remove_reference_t<decltype(map)>;
@@ -758,11 +730,11 @@ TEST(IcaseMapTraitPaths, ATraitThatNamesItselfIsServedByItsOwnFolds) {
     });
 }
 
-// A trait that names itself answers for BOTH names in sight. This one has a fold() of its own and no fold_in_place():
-// it deletes the one its base would lend it, and a std::string given up goes through its convert().
-TEST(IcaseMapTraitPaths, ATraitThatNamesItselfAndDeletesFoldInPlaceHasAStringGivenUpConverted) {
+// A trait that opts in answers for BOTH names in sight. This one has a fold() of its own and no fold_in_place():
+// its deleted overload leaves conversion in charge of insertion.
+TEST(IcaseMapTraitPaths, ATraitThatOptsInAndDeletesFoldInPlaceHasAStringGivenUpConverted) {
     using trait = upper_named_without_in_place;
-    EXPECT_TRUE((names<trait, trait>) );
+    EXPECT_TRUE(qb::icase_trait_owns_folds<trait>);
     on_both_kinds<trait>([](auto &map) {
         using Map = std::remove_reference_t<decltype(map)>;
         EXPECT_EQ(Map::lookup_fold_capacity, 128u);
@@ -781,9 +753,9 @@ TEST(IcaseMapTraitPaths, ATraitThatNamesItselfAndDeletesFoldInPlaceHasAStringGiv
     });
 }
 
-// One level further: the base names itself, the derived trait redefines convert() alone. The folds in sight are the
+// One level further: the base opts in, the derived trait redefines convert() alone. The folds in sight are the
 // base's, and none of them runs.
-TEST(IcaseMapTraitPaths, ATraitDerivedFromOneThatNamesItselfHasEveryKeyConverted) {
+TEST(IcaseMapTraitPaths, ATraitDerivedFromOneThatOptsInHasEveryKeyConverted) {
     using trait = lower_convert_over_named;
     on_both_kinds<trait>([](auto &map) {
         using Map = std::remove_reference_t<decltype(map)>;
@@ -805,7 +777,7 @@ TEST(IcaseMapTraitPaths, ATraitDerivedFromOneThatNamesItselfHasEveryKeyConverted
 // A trait written for 3.3.0 keeps what 3.3.0 gave it -- its fold() for a short lookup key, no std::string built -- and
 // is asked for nothing 3.3.0 did not ask: a string given up goes through its convert(), and its own fold_in_place, which
 // is no fold of the map's, never runs.
-TEST(IcaseMapTraitPaths, ATraitWithoutTheNameKeepsItsFoldAndIsNotAskedForFoldInPlace) {
+TEST(IcaseMapTraitPaths, ATraitWithoutOptInKeepsItsFoldAndIsNotAskedForFoldInPlace) {
     using trait = upper_unnamed;
     on_both_kinds<trait>([](auto &map) {
         using Map = std::remove_reference_t<decltype(map)>;
@@ -816,7 +788,7 @@ TEST(IcaseMapTraitPaths, ATraitWithoutTheNameKeepsItsFoldAndIsNotAskedForFoldInP
         EXPECT_TRUE(map.try_emplace(std::string("Content-Length"), 2).second);
         map[std::string("Accept")] = 3;
         EXPECT_EQ(calls<trait>::convert, 3u) << "a std::string given up is converted";
-        EXPECT_EQ(calls<trait>::in_place, 0u) << "the map called a member it asks only a trait that names itself for";
+        EXPECT_EQ(calls<trait>::in_place, 0u) << "the map called a member it asks only a trait that opts in for";
         EXPECT_TRUE(map.has("CONTENT-TYPE") && map.has("CONTENT-LENGTH") && map.has("ACCEPT"));
 
         calls<trait>::reset();

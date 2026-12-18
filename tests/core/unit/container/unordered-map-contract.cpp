@@ -1062,7 +1062,7 @@ expect_the_three_folds_agree(const std::string &in, const char *where) {
     qb::string_to_lower::fold(in_place.data(), in_place.data(), n);
     EXPECT_EQ(in_place, expected) << "in place, " << where << ", n=" << n;
     std::string changed_only(in);
-    qb::string_to_lower::fold_in_place(changed_only.data(), n);
+    qb::detail::icase_lower_in_place(changed_only.data(), n);
     EXPECT_EQ(changed_only, expected) << "fold_in_place, " << where << ", n=" << n;
     return changed;
 }
@@ -1170,7 +1170,7 @@ public:
 
 } // namespace
 
-// fold_in_place() writes only what the fold changes (Huly QB-1248): a text already lowercase is folded here in a page
+// The in-place fold skips unchanged words and scalar bytes (Huly QB-1248): a text already lowercase is folded here in a page
 // the process may read and not write -- at every length across both paths (the byte loop under eight, the words and
 // their overlapped tail) and from every offset in a word. One store into it, of the very byte it holds, stops the test.
 TEST(StringToLower, FoldInPlaceWritesNothingIntoATextAlreadyLowercase) {
@@ -1183,7 +1183,7 @@ TEST(StringToLower, FoldInPlaceWritesNothingIntoATextAlreadyLowercase) {
     ASSERT_TRUE(page.make_read_only());
     for (std::size_t n = 0; n <= 40; ++n) {
         for (std::size_t start = 0; start + n <= text.size() && start < 16; ++start)
-            qb::string_to_lower::fold_in_place(page.data() + start, n);
+            qb::detail::icase_lower_in_place(page.data() + start, n);
     }
     EXPECT_EQ(std::string_view(page.data(), text.size()), text);
 }
@@ -1293,16 +1293,11 @@ TEST(IcaseMapNoexcept, TheMoveMembersAreAsNothrowAsTheBaseMapsOwn) {
     EXPECT_THROW(target = std::move(source), std::bad_alloc);
 }
 
-// A key the caller gives up is folded in the buffer it brought, never copied: the const overload of
-// string_to_lower::convert() copies it first, one allocation a key past the small-string capacity (Huly QB-1216: three a
-// browser's HTTP/2 request). The result is nonetheless a string of its OWN, as in 3.3, where the const overload served an
-// rvalue: a caller that binds a reference to it, or walks it in a range-for, holds a live object after the argument is
-// gone. An overload returning a reference to its argument -- what the map's own path needs, and keeps to itself -- read a
-// destroyed temporary in both lines below (Huly QB-1248).
-TEST(UnorderedMapContract, AKeyTheCallerGivesUpIsFoldedInPlaceNotCopied) {
+// In 3.3.0 direct conversion copies even a string rvalue. The map alone may transfer its buffer.
+TEST(UnorderedMapContract, DirectConversionCopiesAndOnlyInsertionTakesTheBuffer) {
     static_assert(std::is_same_v<decltype(qb::string_to_lower::convert(std::declval<std::string>())), std::string>,
                   "a string of its own: a reference to the argument would outlive a temporary in the caller's hands");
-    static_assert(noexcept(qb::string_to_lower::convert(std::declval<std::string>())), "a move and a fold: nothing to throw");
+    static_assert(!noexcept(qb::string_to_lower::convert(std::declval<std::string>())));
     const std::string &kept = qb::string_to_lower::convert(std::string(40, 'Q'));
     EXPECT_EQ(kept, std::string(40, 'q')) << "bound to a reference, the result outlives the temporary it was made from";
     std::size_t letters = 0;
@@ -1314,7 +1309,10 @@ TEST(UnorderedMapContract, AKeyTheCallerGivesUpIsFoldedInPlaceNotCopied) {
     const char *const buffer = key.data();
     const std::string folded = qb::string_to_lower::convert(std::move(key));
     EXPECT_EQ(folded, std::string(40, 'x'));
-    EXPECT_EQ(folded.data(), buffer) << "the caller's buffer, folded and moved on, not a copy";
+    EXPECT_EQ(key, std::string(40, 'X'));
+    EXPECT_NE(folded.data(), buffer);
+    EXPECT_EQ(qb::icase_map<int>::convert_key(std::move(key)), folded);
+    EXPECT_EQ(key, std::string(40, 'X'));
 
     std::string short_key = "Content-Type"; // inside every small-string buffer
     EXPECT_EQ(qb::string_to_lower::convert(std::move(short_key)), "content-type");
@@ -1328,18 +1326,17 @@ TEST(UnorderedMapContract, AKeyTheCallerGivesUpIsFoldedInPlaceNotCopied) {
 
     qb::icase_unordered_map<int> map;
     std::string                  name(40, 'Z');
-    map[std::move(name)] = 1;
+    const auto *const            original = name.data();
+    map[std::move(name)]                  = 1;
+    EXPECT_EQ(map.begin()->first.data(), original);
     EXPECT_TRUE(map.has(std::string(40, 'z')));
     EXPECT_TRUE(map.has(std::string(40, 'Z')));
 }
 
 namespace unordered_map_contract_test {
 
-/// `string_to_lower` counting the path an insert takes: a string built (`convert`), or a key folded where it is. It names
-/// itself: the map asks a trait for `fold_in_place()` only when the trait says its folds are its own.
+/// Count conversion and in-place insertion separately.
 struct counting_in_place_trait {
-    using folds_as = counting_in_place_trait;
-
     inline static int converts = 0;
     inline static int in_place = 0;
 
@@ -1371,7 +1368,7 @@ struct counting_in_place_trait {
     static void
     fold_in_place(char *text, std::size_t n) noexcept {
         ++in_place;
-        qb::string_to_lower::fold_in_place(text, n);
+        qb::detail::icase_lower_in_place(text, n);
     }
     static void
     reset() noexcept {
@@ -1380,6 +1377,9 @@ struct counting_in_place_trait {
 };
 
 } // namespace unordered_map_contract_test
+
+template <>
+inline constexpr bool qb::icase_trait_owns_folds<unordered_map_contract_test::counting_in_place_trait> = true;
 
 template <typename Map>
 class IcaseMapGivenUpKey : public ::testing::Test {};
@@ -1479,9 +1479,7 @@ TEST(UnorderedMapContract, EmplaceOfAKeyTheHashMapAlreadyHoldsLeavesItWithTheCal
     EXPECT_EQ(map.at(spelled), 1);
 }
 
-// A LOOKUP never consumes its key, whatever its value category: the converting branch -- a base map without heterogeneous
-// lookup, here std::map with the non-transparent std::less<std::string> -- converts a const view of it, where forwarding the
-// key would have handed an rvalue to the overload above and left the caller's string moved from.
+// In 3.3.0 the opaque base uses the copying string overload even for an rvalue lookup.
 TEST(UnorderedMapContract, ALookupLeavesTheKeyItWasGivenAsItWas) {
     qb::icase_basic_map<std::map<std::string, int>> map;
     map.emplace(std::string("Content-Type"), 1);
