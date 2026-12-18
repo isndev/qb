@@ -38,41 +38,43 @@ policy.
   class that is no io object the opt-in covers (an `input<>`, an `output<>`, a `buffered_io<>`, a file or directory
   watcher, a mixin -- those are still destroyed in `on(event::dispose&&)` only); a class derived from the one named to
   qb's template that names itself (qb calls the handlers of the class named: that class is the one to derive); a
-  server's session (it is shared-owned, and its io dispatch holds a reference to it). Two more are refused by the
+  server's session (it is shared-owned, and its io dispatch holds a reference to it). Three more are refused by the
   compiler's own access error: a class that names another class's base, or reaches the base through a class template of
-  the program's, has no constructor -- only `T` constructs `destructible_in_handlers<T>`. For the same reason a class
-  that opted in and declares no constructor is not list-initialized from outside itself (`Client c{};`): `Client c;` is.
-  A class further derived from one that opted in is covered by its base's opt-in. How: the functions of qb that run the
-  handlers, or code of the program for the object -- the io dispatch, `dispose()` (outside a dispatch, from
-  `disconnect_now()`), the timer, `clear_protocols()`, `reset_for_reconnect()`, a `protocol_pass()` -- hold a frame of
-  the object: a record on the frame's own stack, which the object points at and the base's destructor marks, for every
-  frame the object is under; every place that reads the object after a handler returns, after a function that ran one,
-  or after a protocol's destructor, reads its frame's record first and returns, reading nothing of the object, its
-  protocols or the event. The object's pointer is never null: under no frame it points at one constant record. A
-  function of the class's own that calls what may destroy the object -- `disconnect_now()` -- holds a `frame`
-  (`destructible_in_handlers<T>::frame`) and reads its `destroyed()` before the object. A protocol of one's own ends its
-  `onMessage()` with the call of the handler, as qb's stream protocols do. What it costs an object that opted in: a
-  pointer; a frame made and ended by a dispatch; one test a message; one test after a notification handler, compiled
-  only for a class that declares it; a test after each destructor where protocols end -- a clear, a pass, a reconnect's
-  reset, a dispatch that retired some --, off the path of a dispatch that ends none. qb's client templates do not derive
-  from the base: the opt-in is per type. A QUIC endpoint answers the same act otherwise: destroyed under one of its
-  frames, it stops the process (under Fixed). A type that is not derived from the base compiles none of it: each test is
-  under `if constexpr` on the base, a statement it changes is kept as it was in the other branch, and its three frames
-  are a constant -- the same size and the same object code (a translation unit holding a TCP client with a timer, a TLS
-  client, a datagram object with a timer and a TCP session and its server: with Apple clang 21 `-O3` the object file is
-  byte-identical to the one compiled before this change, with g++ 16.2 `-O3` the assembly is the same, instruction for
-  instruction; the same unit, with a client that opens a `protocol_pass()`, clears its protocols, switches one in,
-  resets itself for a reconnect and disconnects at once, compiled by g++ 14.2 `-O2` and `-O3`: byte-identical).
-  Witnessed in `qb-io-test-system-destroyed-in-handler` (a destruction in each handler at each place, a throw after it,
-  and a datagram object's log line for it, a slice a resume asked for, frames of the class's own and nested loop runs,
-  an owner that shares it, a new object built at the destroyed one's address, a dispatch its loop killed, an object that
-  is not destroyed, classes that declare one notification handler, a type that does not opt in, a class derived from one
-  that opted in, `udp::server` and `udp::client`; the destructor of a protocol that destroys the object, or runs the
-  loop in which its timer does, at each place qb ends one, a pass held across a call that destroys it, the log of a
-  teardown hook that destroyed its object, then threw), in `qb-io-test-system-tls-read-wants-write` (over TLS: the
-  `pending_write` of a renegotiation the read drives, under a dispatch its loop killed too, and of a write a first
-  handshake holds, the `eof` of a slice a resume asked for, `on(event::handshake&&)`), and by five units that must not
-  compile, each beside the same unit written the honoured way (`qb-io-test-unit-destructible-*`).
+  the program's, has no constructor -- only `T` constructs `destructible_in_handlers<T>` --, nor has a class derived
+  from the base's own base, `detail::handler_destructible`, directly -- only `destructible_in_handlers<T>` constructs
+  it. For the same reason a class that opted in and declares no constructor is not list-initialized from outside itself
+  (`Client c{};`): `Client c;` is. A class further derived from one that opted in is covered by its base's opt-in. How:
+  the functions of qb that run the handlers, or code of the program for the object -- the io dispatch, `dispose()`
+  (outside a dispatch, from `disconnect_now()`), the timer, `clear_protocols()`, `reset_for_reconnect()`, a
+  `protocol_pass()` -- hold a frame of the object: a record on the frame's own stack, which the object points at and the
+  base's destructor marks, for every frame the object is under; every place that reads the object after a handler
+  returns, after a function that ran one, or after a protocol's destructor, reads its frame's record first and returns,
+  reading nothing of the object, its protocols or the event. The object's pointer is never null: under no frame it
+  points at one constant record. A function of the class's own that calls what may destroy the object --
+  `disconnect_now()` -- holds a `frame` (`destructible_in_handlers<T>::frame`) and reads its `destroyed()` before the
+  object. A protocol of one's own ends its `onMessage()` with the call of the handler, as qb's stream protocols do. What
+  it costs an object that opted in: a pointer; a frame made and ended by a dispatch; one test a message; one test after
+  a notification handler, compiled only for a class that declares it; a test after each destructor where protocols end
+  -- a clear, a pass, a reconnect's reset, a dispatch that retired some --, off the path of a dispatch that ends none.
+  qb's client templates do not derive from the base: the opt-in is per type. A QUIC endpoint answers the same act
+  otherwise: destroyed under one of its frames, it stops the process (under Fixed). A type that is not derived from the
+  base compiles none of it: each test is under `if constexpr` on the base, a statement it changes is kept as it was in
+  the other branch, and its three frames are a constant -- the same size and the same object code (a translation unit
+  holding a TCP client with a timer, a TLS client, a datagram object with a timer and a TCP session and its server: with
+  Apple clang 21 `-O3` the object file is byte-identical to the one compiled before this change, with g++ 16.2 `-O3` the
+  assembly is the same, instruction for instruction; the same unit, with a client that opens a `protocol_pass()`, clears
+  its protocols, switches one in, resets itself for a reconnect and disconnects at once, compiled by g++ 14.2 `-O2` and
+  `-O3`: byte-identical). Witnessed in `qb-io-test-system-destroyed-in-handler` (a destruction in each handler at each
+  place, a throw after it, and a datagram object's log line for it, a slice a resume asked for, frames of the class's
+  own and nested loop runs, an owner that shares it, a new object built at the destroyed one's address, a dispatch its
+  loop killed, an object that is not destroyed, classes that declare one notification handler, a type that does not opt
+  in, a class derived from one that opted in, `udp::server` and `udp::client`; the destructor of a protocol that
+  destroys the object, or runs the loop in which its timer does, at each place qb ends one, a pass held across a call
+  that destroys it, the log of a teardown hook that destroyed its object, then threw), in
+  `qb-io-test-system-tls-read-wants-write` (over TLS: the `pending_write` of a renegotiation the read drives, under a
+  dispatch its loop killed too, and of a write a first handshake holds, the `eof` of a slice a resume asked for,
+  `on(event::handshake&&)`), and by six units that must not compile, each beside the same unit written the honoured way
+  (`qb-io-test-unit-destructible-*`).
 
 - **A connect's completion may take its error, typed, and `tcp::resolve_endpoints()` keeps the resolver's answer (Huly
   QB-1284).** In 3.3.0 a callback form of `qb::io::async::tcp::connect()` was handed, on a failure, an empty socket

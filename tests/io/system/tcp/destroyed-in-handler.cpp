@@ -308,6 +308,13 @@ class Bundle
 class ThroughABundle : public Bundle<ThroughABundle> {};
 static_assert(!std::is_default_constructible_v<ThroughABundle>, "a base that is not a direct base was constructible");
 
+/// The base of `destructible_in_handlers<T>` -- a name of `detail` -- derived from directly: no constructor either (and
+/// a unit that makes one does not compile: unit/build-contracts/destructible-in-handlers/detail-base.cpp).
+class DetailSpelled
+    : public qb::io::async::tcp::client<DetailSpelled, qb::io::transport::tcp>
+    , public io_detail::handler_destructible {};
+static_assert(!std::is_default_constructible_v<DetailSpelled>, "a class derived from handler_destructible was constructible");
+
 // ---- the code of the program qb runs for an object outside its handlers: its protocols' destructors -----------------
 
 /// What a protocol's destructor runs (`HookedText`): set by a case, taken by the first destructor that runs. Not a

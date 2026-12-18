@@ -653,9 +653,11 @@ unset(_qb_ncr_deployer)
 # may be destroyed in its handlers has ONE spelling -- `class T : public <qb's io base naming T>, public
 # destructible_in_handlers<T>` -- and each other one does not compile, with a message of the base's own: a class derived
 # from the one named to qb's template that names itself, a base that is not public, a mixin that opts in beside its
-# client, an io object of a kind the opt-in does not cover, a server's session. Each refused shape has its unit, beside
-# its control -- the same unit with the honoured shape, the target of the entry's name. At the end of this file: the
-# lines above it stay where the docs cite them.
+# client, an io object of a kind the opt-in does not cover, a server's session; and, with the compiler's own access
+# error -- its message is the compiler's: `private` and the base's name --, a class derived from the base's own base
+# (detail::handler_destructible). Each refused shape has its unit, beside its control -- the same unit with the
+# honoured shape, the target of the entry's name. At the end of this file: the lines above it stay where the docs
+# cite them.
 function(qb_io_destructible_contract NAME UNIT MESSAGE)
     qb_add_build_contract(MODULE qb-io NAME ${NAME} SOURCE build-contracts/destructible-in-handlers/${UNIT}.cpp
                           LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL MESSAGE "${MESSAGE}")
@@ -665,3 +667,4 @@ qb_io_destructible_contract(destructible-private-base private-base "destructible
 qb_io_destructible_contract(destructible-named-twice named-twice "T is not an io object the opt-in covers")
 qb_io_destructible_contract(destructible-not-an-io-object not-an-io-object "T is not an io object the opt-in covers")
 qb_io_destructible_contract(destructible-server-session server-session "T is a session of a server")
+qb_io_destructible_contract(destructible-detail-base detail-base "handler_destructible.*private|private.*handler_destructible")
