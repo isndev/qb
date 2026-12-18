@@ -296,8 +296,8 @@ policy.
   `PINGREQ`, `0:,` -- is a frame of its header alone and is delivered, where `size_as_header` refuses a zero. Two
   bounds hold at the prefix, before a byte of the payload is waited for: the payload bound, by default the largest
   payload whose whole frame fits `QB_MAX_MESSAGE_SIZE` (`varint::default_max_payload<Policy, LeadBytes>()`; for a
-  netstring the cap minus the digits, the colon and the comma), and the I/O component's own `max_message_size()` --
-  the cap it runs with, `set_max_message_size()` included -- which the io itself applies only once the whole frame is
+  netstring the cap minus the digits, the colon and the comma), and the `max_message_size()` of the component's io base
+  -- the cap it runs with, `set_max_message_size()` included -- which the io itself applies only once the whole frame is
   buffered. A netstring's length is refused at the digit that shows it is wrong, the colon not waited for, and its
   bound is also capped by what `MaxDigits` digits write. The decoded header is cached while the payload arrives; the
   bounds are checked at compile time against `size_t`, so no peer can wrap a frame size. `Header(n)` on both is the
@@ -1373,6 +1373,48 @@ policy.
 
 ### Fixed
 
+- **A name one of qb's bases declares is asked of that base: a member of the program's class under the same name
+  answers nothing (Huly QB-1284).** A base of qb's reaches the class built on it to ask what another of qb's bases
+  declares there, and that class is the program's. Asked by name of the class, the answer was the program's as soon
+  as its class had a member of that name, declared for something of its own -- or the class stopped compiling.
+  `qb/utility/part.h` gives the question its receiver: `qb::part<Bases...>(object)` returns the object as the one of
+  those bases its class is built on, found among the bases of the class, and `io_base()`, `io_base_t` and
+  `has_io_base` ask the async io base (`file_watcher`, `directory_watcher`, `input`, `output`, `io`, `buffered_io`).
+  A class built on none of the bases asked for comes back as itself: the names are its own contract then, as they
+  were. Asked so:
+  - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
+    session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
+    was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
+    a server told by ids was told of another stream and kept this one; with a `server()` of its own, the object it
+    returned was told in place of qb's server, and the class did not compile when that object took no such call. The
+    session's `on(event::disconnected)` runs under a frame of the endpoint of the server its base has, whatever
+    `server()` its class declares.
+  - **`base_io_t`, the member type a session's io base was reached by.** `io_handler` befriends the io base found
+    among the bases of the session's class, and reaches a session it stops or ends through it. In 3.3.0 the friend was
+    the member type `base_io_t` of the session's class: a session class built on one of qb's bases that declared a
+    `base_io_t` of its own did not compile (`disconnected()` is a protected member of its registry). A session class
+    a program builds on none of qb's bases names its io base by that member type, as it did -- it is the contract of
+    such a class --, and is its own io base when it names none. `pipe.h`'s `operator<<(stream &, const pipe<char> &)`
+    tells an async io object from a stream by its bases too: a stream of the program's whose class has a member type
+    named `base_io_t` is a stream, an io object whose class hides the name is an io object.
+  - **`max_message_size()` of an io class**, of its io base, where the varint and netstring framers read the cap a
+    frame is refused against: the cap the component runs with, `set_max_message_size()` included, whatever
+    `max_message_size()` its class declares.
+  - **`out()` of a TCP session**, of its `tcp::client`, where `io_handler::extractSession()` reads whether output is
+    still queued: the transport's queue, whatever `out()` the session's class declares.
+
+  Three shapes are refused at compile time, each with a message that says so (`qb::part: ...`): a class that has two
+  of the bases asked for, a class that has the base as a base that is not public, and a class -- a registry's session
+  class among them -- asked where it is not complete. A class that has two specializations of ONE of the templates is
+  asked itself, as it was: every name the two declare is ambiguous there. A program in which no class declares one of
+  these names over the base of qb's that has it is compiled to the same code: twelve units of the suite give the same
+  object file, byte for byte, with and without the change (Apple clang 21, Release), and no class changes size.
+  Witnessed in `qb-io-test-unit-part` (what is found for a class built on each base, on none, on two), its four build
+  contracts (`qb-io-test-unit-part-two-bases`, `-part-not-public`, `-part-incomplete`, `-part-session-incomplete`),
+  `qb-io-test-unit-program-names` (each name declared by a program's class, and the code of qb's that asks, run; a
+  session class built on none of qb's bases, asked as it was) and `qb-io-test-unit-quic-adapter` (a session with a
+  `server()` of its own ends under a frame of its server's endpoint).
+
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
   copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that
   registered a successor under its own id on its server put it back into the slot being cleared, and the clear
@@ -1872,8 +1914,8 @@ policy.
   `async::output<>`, `async::io<>` or `async::buffered_io<>` object, over every transport, was ambiguous there between
   that operator and the object's own `operator<<` (error C2666); g++, clang and clang-cl compiled it. The pipe is now a
   DEDUCED parameter constrained to `pipe<char>`, which no conversion reaches; every call with a pipe argument reads as
-  before. And the operator never takes an async io object (one whose type declares `base_io_t`, which every async base
-  does): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
+  before. And the operator never takes an async io object (one whose class is built on an async base of qb's, read
+  from its bases: `has_io_base`): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
   or a pipe rvalue as first operand, ambiguous between the two on every compiler, compiles now. Witnessed in
   `qb-io-test-system-session-json` (`*this << j` over TCP), the datagram suites' json cases (`object << j` on
   `async::output<>` and `async::io<>` objects) and `qb-io-test-unit-json-pipe` (a json streamed into a class whose
