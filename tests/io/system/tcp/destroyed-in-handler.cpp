@@ -1247,6 +1247,34 @@ TEST_F(DestroyedInHandler, InOnMessageAfterAFrameOfItsOwnFunctionEnded) {
     EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
 }
 
+// ---- a class derived from one that opted in: what the refusal of an opt-in on the derived class says to write --------
+
+TEST_F(DestroyedInHandler, AClassDerivedFromOneThatOptedInInOnMessageWithASecondMessageInTheSameRead) {
+    auto client           = connected<FurtherDerived>();
+    client->hooks.message = [&] {
+        client.reset();
+    };
+    peer.send("first\nsecond\n"); // one write: both in one read
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+TEST_F(DestroyedInHandler, AClassDerivedFromOneThatOptedInInOnDisconnectedOfADisconnectNowFromOutsideEveryDispatch) {
+    auto client                = connected<FurtherDerived>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    settle();
+    client.get()->end_now(); // no frame of the object on the stack: dispose() makes the only one
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
 // ---- a datagram object: its read pass reads its input after the handlers, its timer goes on after a throw ------------
 
 /// A datagram object over UDP -- `Base`: `udp::server` or `udp::client` --, with an inactivity timer (disarmed until a
