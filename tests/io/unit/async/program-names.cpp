@@ -1615,27 +1615,35 @@ TEST(ProgramNames, DisposalChecksTheRegistryAsWellAsTheKey) {
 }
 
 TEST(ProgramNames, DisposalIsLocalToTheCallingThread) {
-    using record = quic::detail::disposal<owner::io_handler>;
     owner registry;
     ASSERT_NE(registry.registerSession(5, 4), nullptr);
     bool empty_before       = false;
     bool own_caller         = false;
     bool empty_after        = false;
+    registry.replace        = true;
     registry.before_forward = [&](std::uint64_t) {
-        EXPECT_EQ(record::current.registry, std::addressof(registry));
+        const auto replacement = registry.session_handle(5, 4);
+        ASSERT_NE(replacement, nullptr);
+        registry.unregisterSession(5, 4);
+        EXPECT_EQ(registry.session_handle(5, 4), replacement);
         // The outer thread waits throughout the inner disposal, even with a shared record.
         std::thread worker([&] {
             owner other;
-            empty_before         = record::current.registry == nullptr;
-            other.before_forward = [&](std::uint64_t) {
-                own_caller = record::current.registry == std::addressof(other);
-            };
-            if (other.registerSession(5, 4))
-                other.session_handle(5, 4)->dispose();
-            empty_after = record::current.registry == nullptr;
+            if (!other.registerSession(5, 4))
+                return;
+            const auto inner = other.session_handle(5, 4);
+            other.unregisterSession(5, 4);
+            empty_before = other.session_count() == 0;
+            if (!other.registerSession(5, 4))
+                return;
+            inner->dispose();
+            own_caller = other.session_count() == 1;
+            other.unregisterSession(5, 4);
+            empty_after = other.session_count() == 0;
         });
         worker.join();
-        EXPECT_EQ(record::current.registry, std::addressof(registry));
+        registry.unregisterSession(5, 4);
+        EXPECT_EQ(registry.session_handle(5, 4), replacement);
     };
     registry.session_handle(5, 4)->dispose();
     EXPECT_TRUE(empty_before);

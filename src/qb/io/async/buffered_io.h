@@ -41,28 +41,41 @@ namespace detail {
 /// The inherited overload needs no such scope: the registry already checked identity on its way in.
 template <typename Registry>
 struct disposal {
-    struct identity {
-        Registry const *registry;
-        void const     *session;
-        std::uint64_t   connection_id;
-        std::uint64_t   stream_id;
-    };
-    QB_ABI_ANCHOR static inline thread_local identity current{};
-    identity                                          previous;
-    std::shared_ptr<typename Registry::IOSession>     keep;
+private:
+    friend Registry;
 
+    Registry                                     *registry;
+    disposal                                     *previous;
+    std::uint64_t                                 connection_id;
+    std::uint64_t                                 stream_id;
+    std::shared_ptr<typename Registry::IOSession> keep;
+
+public:
     disposal(Registry &owner, void const *object, std::uint64_t connection, std::uint64_t stream) noexcept
-        : previous(current)
+        : registry(std::addressof(owner))
+        , previous(owner._disposing)
+        , connection_id(connection)
+        , stream_id(stream)
         , keep(owner.session_handle(connection, stream)) {
         // Pin a matching entry so its address cannot be recycled during the callback.
         if (keep.get() != object)
             keep.reset();
-        current = {std::addressof(owner), keep.get(), connection, stream};
+        // GCC's dangling-pointer warning is a false positive here. The destructor unlinks this stack
+        // frame on every exit, including when the callback throws.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+        owner._disposing = this;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
     }
     disposal(disposal const &)            = delete;
     disposal &operator=(disposal const &) = delete;
     ~disposal() {
-        current = previous;
+        if (registry)
+            registry->_disposing = previous;
     }
 };
 
@@ -463,9 +476,9 @@ public:
                     auto &registry      = qb::detail::part<quic::io_handler>(server);
                     using registry_type = std::remove_reference_t<decltype(registry)>;
                     if constexpr (!std::is_same_v<registry_type, std::remove_reference_t<decltype(server)>>) {
-                        const auto                                  connection = session.connection_id();
-                        const auto                                  stream     = session.id();
-                        quic::detail::disposal<registry_type> const caller{registry, std::addressof(derived()), connection, stream};
+                        const auto                            connection = session.connection_id();
+                        const auto                            stream     = session.id();
+                        quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
                         server.disconnected(connection, stream);
                     } else
                         server.disconnected(session.connection_id(), session.id());

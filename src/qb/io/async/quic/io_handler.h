@@ -347,9 +347,9 @@ public:
         if (at == _sessions.end())
             return;
         if constexpr (detail::forwards_disconnection<Derived, io_handler>) {
-            auto const &caller = detail::disposal<io_handler>::current;
-            if (caller.registry == this && caller.connection_id == connection_id && caller.stream_id == stream_id
-                && caller.session != at->second.get())
+            // An empty pin means the caller had already lost its key before the callback.
+            auto const *caller = _disposing;
+            if (caller && caller->connection_id == connection_id && caller->stream_id == stream_id && caller->keep.get() != at->second.get())
                 return;
         }
         if constexpr (tracks_stream()) {
@@ -395,7 +395,7 @@ public:
         if (const auto at = _sessions.find(key); at != _sessions.end() && at->second.get() == std::addressof(session)) {
             // tell_disconnected calls the facade's, or an override of the program's: under a frame (Huly QB-1284)
             if constexpr (detail::forwards_disconnection<Derived, io_handler>) {
-                detail::disposal<io_handler> const caller{*this, std::addressof(session), key.connection_id, key.stream_id};
+                detail::disposal<io_handler> caller{*this, std::addressof(session), key.connection_id, key.stream_id};
                 tell_disconnected(key);
             } else
                 tell_disconnected(key);
@@ -2206,6 +2206,9 @@ private:
     bool                                                                                 _index_whole = true;
     bool                                                                                 _ending      = false; ///< end_() began
 
+    friend struct detail::disposal<io_handler>;
+    detail::disposal<io_handler> *_disposing = nullptr;
+
     template <typename>
     friend struct io_handler_test_peer;
 
@@ -2394,6 +2397,9 @@ private:
     /// through the mutable `sessions()` is let go by one more pass, of as many releases as the table holds then.
     void
     end_() noexcept {
+        // A callback can destroy its facade. Detach the frames before they return to a dead registry.
+        for (auto *caller = _disposing; caller; caller = caller->previous)
+            caller->registry = nullptr;
         _ending            = true;
         const auto head_of = [this](std::size_t slot) noexcept { // a slot's chain, through the table's detail access
             return ska::detailv10::slot_access::head(_sessions, slot);

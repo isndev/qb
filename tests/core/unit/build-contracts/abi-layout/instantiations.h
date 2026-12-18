@@ -484,8 +484,6 @@ template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, 
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::stream_halves;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::feeding_scope;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::finishing_scope;
-template struct qb::io::async::quic::detail::disposal<
-    qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>>::identity;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub,
                                                 qb_abi_reach::quic_session_stub>::framed_callable<qb_abi_reach::callable_stub>;
 template struct qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>::state_t;
