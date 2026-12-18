@@ -220,9 +220,9 @@ opt_in_of() noexcept {
  *          `reset()` and `not_ok()` destroy nothing: qb reads the object after them -- the first runs in its
  *          `switch_protocol()`, also from the constructor of qb's client templates, where the object is not yet made.
  *
- *          ONE spelling is honoured -- `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`
- *          -- and every other is refused where the class is compiled, never ignored. The refusals, each a
- *          `static_assert` of this base's destructor, read where `T` is complete:
+ *          The spelling honoured -- `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`,
+ *          the base virtual or not -- is the one that compiles; every other is refused where the class is compiled,
+ *          never ignored. The refusals, each a `static_assert` of this base's destructor, read where `T` is complete:
  *          - the base is private, protected or ambiguous (`class T : ..., destructible_in_handlers<T>` is private);
  *          - `T` is no io object this covers: an `input<>` (an acceptor), an `output<>`, a `buffered_io<>` (a QUIC
  *            stream session), a file or directory watcher, a mixin -- those must not be destroyed inside their handlers;
