@@ -185,3 +185,7 @@ if(QB_BUILD_TESTS)
     unset(_qb_scope_c_compiler)
     unset(_qb_scope_c_arg1)
 endif()
+# program-function-names (Huly QB-1284; qb/utility/part.h): a program's own function template named part or io_base,
+# called without a qualifier on its actor, its TCP session and its QUIC session, is the one called -- qb's two are
+# objects, which no lookup by argument finds, where a function template of qb's under either name made the call ambiguous.
+qb_add_test(MODULE qb-core TIER unit NAME program-function-names SOURCES core/program-function-names.cpp DEPENDS ${PROJECT_NAME})

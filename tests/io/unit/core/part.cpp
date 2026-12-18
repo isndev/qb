@@ -129,17 +129,19 @@ static_assert(!async::has_io_base<on_twice>);
 static_assert(std::is_same_v<async::io_base_t<on_twice>, on_twice>);
 
 // -- a class as a base: the base, a class not derived from it itself
-static_assert(std::is_same_v<decltype(qb::part<async::quic::endpoint>(std::declval<on_endpoint &>())), async::quic::endpoint &>);
-static_assert(std::is_same_v<decltype(qb::part<async::quic::endpoint>(std::declval<const on_endpoint &>())), const async::quic::endpoint &>);
-static_assert(std::is_same_v<decltype(qb::part<async::quic::endpoint>(std::declval<on_none &>())), on_none &>);
-static_assert(std::is_same_v<decltype(qb::part<async::quic::endpoint>(std::declval<async::quic::endpoint &>())), async::quic::endpoint &>);
+static_assert(std::is_same_v<decltype(qb::class_part<async::quic::endpoint>(std::declval<on_endpoint &>())), async::quic::endpoint &>);
+static_assert(
+    std::is_same_v<decltype(qb::class_part<async::quic::endpoint>(std::declval<const on_endpoint &>())), const async::quic::endpoint &>);
+static_assert(std::is_same_v<decltype(qb::class_part<async::quic::endpoint>(std::declval<on_none &>())), on_none &>);
+static_assert(
+    std::is_same_v<decltype(qb::class_part<async::quic::endpoint>(std::declval<async::quic::endpoint &>())), async::quic::endpoint &>);
 
 // -- the calls: one name, a template or a class as its argument, an object or a const one
 static_assert(std::is_same_v<decltype(qb::part<async::tcp::client>(std::declval<on_tcp_client &>())), tcp_client_of &>);
 static_assert(std::is_same_v<decltype(qb::part<async::tcp::client>(std::declval<const on_tcp_client &>())), const tcp_client_of &>);
 static_assert(std::is_same_v<decltype(async::io_base(std::declval<on_tcp_client &>())), async::io<on_tcp_client> &>);
 static_assert(std::is_same_v<decltype(async::io_base(std::declval<on_none &>())), on_none &>);
-static_assert(noexcept(async::io_base(std::declval<on_io &>())) && noexcept(qb::part<async::quic::endpoint>(std::declval<on_none &>())));
+static_assert(noexcept(async::io_base(std::declval<on_io &>())) && noexcept(qb::class_part<async::quic::endpoint>(std::declval<on_none &>())));
 
 /// An io class of the program's that has, under names of its base, members of its own.
 class Hiding : public async::buffered_io<Hiding> {
@@ -193,7 +195,7 @@ TEST(Part, TheObjectComesBackAsItsBaseOrAsItself) {
     n::on_none none;
     EXPECT_EQ(&qb::io::async::io_base(none), &none);
     EXPECT_EQ(&qb::part<qb::io::async::quic::client>(none), &none);
-    EXPECT_EQ(&qb::part<qb::io::async::quic::endpoint>(none), &none);
+    EXPECT_EQ(&qb::class_part<qb::io::async::quic::endpoint>(none), &none);
     const n::on_none &same = none;
     EXPECT_EQ(&qb::part<qb::io::async::quic::client>(same), &none);
 }

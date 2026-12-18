@@ -19,6 +19,12 @@
  * from none -- the deduction fails for both: the class is then asked itself, where every name the two declare is
  * ambiguous, an error of the compiler's at its use.
  *
+ * `part`, `class_part` and `io_base` are OBJECTS that are called, as the customization points of `std::ranges` are, and
+ * for their reason: a function template under one of those names would be found by argument-dependent lookup from
+ * every class built on one of qb's -- `qb` is a namespace of every actor's class, `qb::io::async` of every session's
+ * -- and would take any object, so that a program's own function of that name, called without a qualifier on its
+ * actor or its session, was ambiguous with it. A lookup by argument finds functions, never an object.
+ *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -99,10 +105,33 @@ struct its_part<T, Bases...> {
                                     std::conditional_t<std::is_const_v<T>, const found_part<T, Bases...>, found_part<T, Bases...>>>;
 };
 
+/// What `qb::part<Bases...>` is: an object, called.
+template <template <typename...> class... Bases>
+struct part_fn {
+    template <typename T>
+    [[nodiscard]] constexpr typename its_part<T, Bases...>::type &
+    operator()(T &object) const noexcept {
+        return static_cast<typename its_part<T, Bases...>::type &>(object);
+    }
+};
+
+/// What `qb::class_part<Base>` is: an object, called.
+template <typename Base>
+struct class_part_fn {
+    template <typename T>
+    [[nodiscard]] constexpr auto &
+    operator()(T &object) const noexcept {
+        if constexpr (std::is_base_of_v<Base, T>)
+            return static_cast<std::conditional_t<std::is_const_v<T>, const Base, Base> &>(object);
+        else
+            return object;
+    }
+};
+
 } // namespace detail
 
 /// Whether a class has one of these templates as a base -- two of them, or one that is not public, which `part_t`
-/// refuses, included. An incomplete type has no base to read: none. For a constraint: `part()` is what asks.
+/// refuses, included. An incomplete type has no base to read: none. For a constraint: `part` is what asks.
 template <typename T, template <typename...> class... Bases>
 inline constexpr bool has_part = !requires { requires std::is_void_v<detail::found_part<T, Bases...>>; };
 
@@ -110,25 +139,17 @@ inline constexpr bool has_part = !requires { requires std::is_void_v<detail::fou
 template <typename T, template <typename...> class... Bases>
 using part_t = typename detail::its_part<T, Bases...>::type;
 
-/// An object as the base of its class that is a specialization of one of these templates -- `part<quic::client>(s)`
-/// --, the object itself when its class has none. No part of this is a member's name: what is asked through the
-/// result is asked of qb's base.
-template <template <typename...> class... Bases, typename T>
-[[nodiscard]] constexpr part_t<T, Bases...> &
-part(T &object) noexcept {
-    return static_cast<part_t<T, Bases...> &>(object);
-}
+/// An object as the base of its class that is a specialization of one of these templates -- `part<quic::client>(s)`,
+/// a `part_t<S, quic::client> &` --, the object itself when its class has none. No part of this is a member's name:
+/// what is asked through the result is asked of qb's base.
+template <template <typename...> class... Bases>
+inline constexpr detail::part_fn<Bases...> part{};
 
-/// An object as the base `Base` of its class -- `part<quic::endpoint>(server)`, a class incomplete here or not --,
-/// the object itself when its class does not derive from it.
-template <typename Base, typename T>
-[[nodiscard]] constexpr auto &
-part(T &object) noexcept {
-    if constexpr (std::is_base_of_v<Base, T>)
-        return static_cast<std::conditional_t<std::is_const_v<T>, const Base, Base> &>(object);
-    else
-        return object;
-}
+/// An object as the base `Base` of its class, where the base asked for is a class and no template --
+/// `class_part<quic::endpoint>(server)`, a class incomplete here or not --, the object itself when its class does not
+/// derive from it.
+template <typename Base>
+inline constexpr detail::class_part_fn<Base> class_part{};
 
 } // namespace qb
 
@@ -145,11 +166,7 @@ using io_base_t = qb::part_t<T, file_watcher, directory_watcher, input, output, 
 
 /// An object as its async io base: what `stop()`, `disconnect(int)`, `max_message_size()` are asked through, each
 /// the base's own whatever the class declares under that name.
-template <typename T>
-[[nodiscard]] constexpr auto
-io_base(T &object) noexcept -> decltype(qb::part<file_watcher, directory_watcher, input, output, io, buffered_io>(object)) {
-    return qb::part<file_watcher, directory_watcher, input, output, io, buffered_io>(object);
-}
+inline constexpr auto io_base = qb::part<file_watcher, directory_watcher, input, output, io, buffered_io>;
 
 namespace detail {
 
