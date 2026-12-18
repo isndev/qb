@@ -1383,8 +1383,8 @@ policy.
   `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
   named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
-  were. `base_io_t` is still looked up by name by `timeout_of_io_object` and `with_timeout` (`io.h`), by a protocol's
-  friend declaration (`protocol.h`) and by the QUIC registry (`quic/io_handler.h`). Asked of the base:
+  were. `base_io_t` is still looked up by name by `timeout_of_io_object` and `with_timeout` (`io.h`) and by a
+  protocol's friend declaration (`protocol.h`). Asked of the base:
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
@@ -1405,6 +1405,22 @@ policy.
     `max_message_size()` its class declares.
   - **`out()` of a TCP session**, of its `tcp::client`, where `io_handler::extractSession()` reads whether output is
     still queued: the transport's queue, whatever `out()` the session's class declares.
+  - **`connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`, `append()`, `process()`, `is_connected()`,
+    `is_disposed()` and `dispose()` of a QUIC session**, of its `quic::client`, where the QUIC registry
+    (`quic::io_handler`) keys the session, feeds it, hands its output over, gives back what its input holds and ends it;
+    **its io base**, whose `disconnect(int)`, `disconnection_reason()` and `protocol()` the registry reads, the one its
+    `quic::client` base names and not one named by the class's own member type `base_io_t`; and **`transport_epoch()`**
+    where a registration reads it, of qb's `quic::endpoint` among the bases of the server's class. In 3.3.0 the feed and
+    the hand-over asked the session's class for `append()`, `process()`, `pendingRead()`, `pendingWrite()`, `out()`,
+    `connection_id()` and `id()`: with an `id()` or a `connection_id()` of its own, the session's output was sent on
+    another stream or connection; with a `pendingWrite()` of its own that said none, with `out()` hidden by a member of
+    other parameters, or with a data member named `id`, its output was never handed over; with `append()` or `process()`
+    hidden so, its data was never fed; and a class with a data member named `connection_id` did not compile. The
+    registry's other questions are new in this release, and a member of the program's under one of those names answered
+    them in qb's place -- a session that had ended taken for one that goes on, its stream never reset; one disposed of
+    ended again; one never disposed of; what its input held never given back; a registration that answered no session --
+    or, hidden, left the registry's branch skipped. A session type of one's own, built on none of qb's QUIC session
+    bases, is asked itself: those names are its contract, as they were.
 
   Three shapes are refused at compile time, each with a message that says so (`qb::part: ...`): a class that has two
   of the bases asked for, a class that has the base as a base that is not public, and a class -- a registry's session
