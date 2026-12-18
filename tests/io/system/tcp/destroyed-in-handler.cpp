@@ -20,6 +20,12 @@
  * nested dispatch; a new object built by the handler, at the address of the destroyed one too; a shared owner; a dispatch
  * its loop killed; and what holds the frames themselves -- every handler runs under one, none stays in the object.
  *
+ * And the code of the program qb runs for the object outside its handlers, each place a use-after-free under
+ * AddressSanitizer (or the assertion of the protocol list, in a build with assertions) before it held a frame: a
+ * protocol's destructor that destroys the object, or runs the loop in which its timer does -- the protocols a dispatch
+ * retired, ended as it returns (a read pass, a slice a resume asked for), those a clear or a reconnect's reset ends at
+ * once, those the end of a pass ends --, and the call a pass is held across.
+ *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
  * Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
@@ -301,6 +307,105 @@ class Bundle
 class ThroughABundle : public Bundle<ThroughABundle> {};
 static_assert(!std::is_default_constructible_v<ThroughABundle>, "a base that is not a direct base was constructible");
 
+// ---- the code of the program qb runs for an object outside its handlers: its protocols' destructors -----------------
+
+/// What a protocol's destructor runs (`HookedText`): set by a case, taken by the first destructor that runs. Not a
+/// member of the object: a protocol is also destroyed with its object, after the object's own members.
+Hook protocol_destroyed;
+
+/// The text protocol whose destructor runs `protocol_destroyed`: the code of the program qb runs when it ends a
+/// protocol -- one a dispatch retired, one a clear, a reconnect's reset or the end of a pass ends.
+template <typename IO>
+class HookedText : public qb::protocol::text::basic_text<IO, std::string, '\n'> {
+public:
+    using qb::protocol::text::basic_text<IO, std::string, '\n'>::basic_text;
+    ~HookedText() override {
+        if (auto hook = std::exchange(protocol_destroyed, nullptr))
+            hook();
+    }
+};
+
+/// A standalone text client over TCP that opted in, with an inactivity timer (disarmed until a case arms it), whose
+/// protocol's destructor runs `protocol_destroyed`, and functions of its own that end its protocols.
+class Retiring
+    : public qb::io::async::tcp::client<Retiring, qb::io::transport::tcp>
+    , public qb::io::async::with_timeout<Retiring>
+    , public qb::io::async::destructible_in_handlers<Retiring> {
+public:
+    using Protocol = HookedText<Retiring>;
+
+    Tally *tally = nullptr;
+    Hooks  hooks;
+
+    Retiring()
+        : qb::io::async::with_timeout<Retiring>(qb::duration::zero()) {}
+
+    void
+    on(Protocol::message &&message) {
+        tally->texts.emplace_back(message.text);
+        if (hooks.pause_on_message && tally->messages == 0)
+            this->pause_reading();
+        call(tally->messages, hooks.message, hooks.throw_after_message);
+    }
+    void
+    on(qb::io::async::event::eof &&) {
+        call(tally->eofs, hooks.eof, hooks.throw_after_eof);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        call(tally->disconnected, hooks.disconnected, hooks.throw_after_disconnected);
+    }
+    void
+    on(qb::io::async::event::dispose &&) {
+        call(tally->disposed, hooks.dispose, hooks.throw_after_dispose);
+    }
+    void
+    on(qb::io::async::event::timer &) {
+        call(tally->timers, hooks.timer, hooks.throw_after_timer);
+    }
+
+    /// A second protocol switched in: two owned, which a clear ends one after the other.
+    void
+    switch_again() {
+        ASSERT_NE(this->switch_protocol<Protocol>(*this), nullptr);
+    }
+
+    /// A pass held across `disconnect_now()`, whose `dispose()` runs `on(event::disconnected&&)`. Nothing of the object
+    /// is read after the pass ends.
+    void
+    disconnect_now_under_a_pass() {
+        const auto pass = this->protocol_pass();
+        this->disconnect_now();
+    }
+
+    /// A clear under a pass: its protocols retired, ended by the pass's end. Nothing of the object is read after it.
+    void
+    clear_under_a_pass() {
+        const auto pass = this->protocol_pass();
+        this->clear_protocols();
+    }
+
+    /// `reset_for_reconnect()` -- protected --, as a client that reconnects calls it. Nothing of the object is read after.
+    void
+    reset_to_reconnect() {
+        this->reset_for_reconnect();
+    }
+
+    /// A clear under a pass, with nothing destroyed: whether the pass held it -- no protocol ended before the pass's end
+    /// -- and whether a frame of the object stays in it once the pass has ended.
+    [[nodiscard]] bool
+    a_pass_ended_its_clear_and_left_no_frame(int const &ended) {
+        {
+            const auto pass = this->protocol_pass();
+            this->clear_protocols();
+            if (ended != 0)
+                return false;
+        }
+        return ended == 1 && !framed(*this);
+    }
+};
+static_assert(io_detail::destructible_object<Retiring>);
+
 /// The peer: a listener and the one connection it accepts.
 struct Peer {
     qb::io::tcp::listener listener;
@@ -336,12 +441,14 @@ protected:
     void
     SetUp() override {
         qb::io::async::init();
+        protocol_destroyed = nullptr;
     }
 
     void
     TearDown() override {
         settle(20ms);
         qb::io::async::listener::current.clear();
+        protocol_destroyed = nullptr;
     }
 
     template <typename Client>
@@ -1273,6 +1380,193 @@ TEST_F(DestroyedInHandler, AClassDerivedFromOneThatOptedInInOnDisconnectedOfADis
     settle();
     EXPECT_EQ(tally.disconnected, 1);
     EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+// ---- a protocol's destructor: the protocols a dispatch retired, ended once it returns ----------------------------------
+// A handler that clears its protocols under the dispatch retires them (Huly QB-1278); the dispatch ends them as it
+// returns, one destructor after the other, and reads its protocol list and the object after each. A destructor that
+// destroys the object -- or runs the loop in which one of its handlers does -- left that read on freed memory.
+
+TEST_F(DestroyedInHandler, InItsTimerInALoopRunFromTheDestructorOfAProtocolItsDispatchRetired) {
+    auto client           = connected<Retiring>();
+    client->hooks.message = [&] {
+        client->clear_protocols(); // under the dispatch: retired, ended once the read pass returns
+    };
+    client->hooks.timer = [&] {
+        client.reset(); // its own timer: a handler, fired in the loop the destructor runs
+    };
+    protocol_destroyed = [&] {
+        static_cast<void>(run_until([&] { return client == nullptr; }));
+    };
+    client->setTimeout(30ms);
+    peer.send("x\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+TEST_F(DestroyedInHandler, InTheDestructorOfTheFirstOfTwoProtocolsItsDispatchRetired) {
+    auto client = connected<Retiring>();
+    client->switch_again(); // two protocols: the clear ends both, the first one's destructor destroys the object
+    client->hooks.message = [&] {
+        client->clear_protocols();
+    };
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    peer.send("x\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+// A handler that switches a new protocol in after the clear -- an upgrade -- leaves its read pass going on: the pass
+// answers true, and only the end of the retired protocols says the object is gone.
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolItsDispatchRetiredForANewOne) {
+    auto client           = connected<Retiring>();
+    client->hooks.message = [&] {
+        client->clear_protocols();
+        client->switch_again(); // the new one is active: the read pass goes on with it
+    };
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    peer.send("x\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolTheHandlerOfASliceRetiredForANewOne) {
+    auto client                    = connected<Retiring>();
+    client->hooks.pause_on_message = true;
+    peer.send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return tally.messages == 1; })) << "the first message never came";
+    settle();
+    ASSERT_EQ(tally.messages, 1) << "the case proves nothing: the suspension did not retain the second message";
+    client->hooks.message = [&] {
+        client->clear_protocols();
+        client->switch_again();
+    };
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    client->resume_reading();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
+    settle();
+    EXPECT_EQ(tally.messages, 2);
+    EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolTheHandlerOfASliceRetired) {
+    auto client                    = connected<Retiring>();
+    client->hooks.pause_on_message = true; // the first message suspends the reading: the second stays in the buffer
+    peer.send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return tally.messages == 1; })) << "the first message never came";
+    settle();
+    ASSERT_EQ(tally.messages, 1) << "the case proves nothing: the suspension did not retain the second message";
+    client->hooks.message = [&] {
+        client->clear_protocols(); // under the slice's dispatch: retired, ended once its pass returns
+    };
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    client->resume_reading(); // the retained message is sliced from the loop, by a dispatch of its own
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
+    settle();
+    EXPECT_EQ(tally.messages, 2);
+    EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+// ---- a protocol's destructor outside every dispatch: a clear, a reconnect's reset ------------------------------------
+
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolItsClearOutsideEveryDispatchEnds) {
+    auto client = connected<Retiring>();
+    settle();
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    client->clear_protocols(); // no dispatch, no pass: its protocol ends before it returns
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 0);
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolItsResetForReconnectEnds) {
+    auto client = connected<Retiring>();
+    settle();
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    client->reset_to_reconnect(); // its clear ends its protocol, and the reset goes on only past the mark
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+// ---- a pass: the call it is held across, and the protocols its end ends ------------------------------------------------
+
+TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowAPassIsHeldAcross) {
+    auto client                = connected<Retiring>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    settle();
+    client->disconnect_now_under_a_pass(); // the pass ends after the object is gone: it reads nothing of it
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolTheEndOfAPassEnds) {
+    auto client = connected<Retiring>();
+    settle();
+    protocol_destroyed = [&] {
+        client.reset();
+    };
+    client->clear_under_a_pass(); // retired under the pass, ended as it ends
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+// What a pass ends, it ends under a frame of the object, and leaves none in it: and a clear made once it has ended ends
+// its protocols at once, as any clear outside every pass does.
+TEST_F(DestroyedInHandler, NotDestroyedAPassEndsItsClearUnderAFrameAndALaterClearEndsAtOnce) {
+    auto            client = connected<Retiring>();
+    Retiring *const raw    = client.get();
+    settle();
+    int  ended         = 0;
+    bool under         = false;
+    protocol_destroyed = [&, raw] {
+        ++ended;
+        under = framed(*raw);
+    };
+    EXPECT_TRUE(raw->a_pass_ended_its_clear_and_left_no_frame(ended)) << "the clear under the pass was not held by it";
+    EXPECT_TRUE(under) << "the end of a pass ran a protocol's destructor under no frame of the object";
+    client->switch_again();
+    protocol_destroyed = [&] {
+        ++ended;
+    };
+    client->clear_protocols(); // outside every pass: at once
+    EXPECT_EQ(ended, 2) << "a clear made after a pass ended was still held";
+    EXPECT_FALSE(framed(*raw));
+    client.reset();
+    settle();
 }
 
 // ---- a datagram object: its read pass reads its input after the handlers, its timer goes on after a throw ------------

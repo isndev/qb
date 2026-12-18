@@ -208,7 +208,13 @@ opt_in_of() noexcept {
  *          destruction: no later handler of that dispatch, no `on(event::disconnected&&)`, no `on(event::dispose&&)`,
  *          no close after the peer; the object's destructor stops its watcher and closes its descriptor, exactly as a
  *          destruction outside every handler does. A handler that throws after it destroyed its object has its
- *          exception logged; nothing of the object is read.
+ *          exception logged; nothing of the object is read. The same holds for the code of the program that qb runs
+ *          for the object outside its handlers: the destructor of a protocol it ends -- those a dispatch retired, ended
+ *          once it returns, those a `clear_protocols()` or a `reset_for_reconnect()` ends at once, those the end of a
+ *          `protocol_pass()` ends --, and what the call a `protocol_pass()` is held across runs. A protocol's
+ *          constructor, `getMessageSize()`, `reset()` and `not_ok()` destroy nothing: qb reads the object after them --
+ *          the first runs in its `switch_protocol()`, also from the constructor of qb's client templates, where the
+ *          object is not yet made.
  *
  *          ONE spelling is honoured -- `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`
  *          -- and every other is refused where the class is compiled, never ignored. The refusals, each a
@@ -226,16 +232,17 @@ opt_in_of() noexcept {
  *          from outside itself -- `T t{};` makes the caller construct the base --: write `T t;`, `new T()`,
  *          `std::make_unique<T>()`, or declare a constructor.
  *
- *          How: every function of qb that runs a handler of the object is under a frame of it -- the io dispatch
- *          (`io<>::on(event::io const&)`), `io<>::dispose()` (reached outside a dispatch through `disconnect_now()`),
- *          the timer's `on(event::timer&)` --: a frame keeps a record on its own stack, the object points at the
- *          record of its innermost frame, and each record at the one its frame was made under. Under no frame the object
- *          points at one constant record that is no frame's: its pointer is never null, in any build. This base's
- *          destructor marks the record of every frame the object is under. Each place of qb that reads the object after
- *          a handler returns -- or after a function that ran one returns -- reads its frame's record first: marked, it
- *          returns at once, and reads nothing of the object, its protocol or the event it was dispatched. A protocol of
- *          one's own ends its `onMessage()` with the call of the handler, as qb's do, or reads nothing of itself after
- *          it: it is destroyed with the object.
+ *          How: every function of qb that runs a handler of the object, or code of the program for it, is under a
+ *          frame of it -- the io dispatch (`io<>::on(event::io const&)`), `io<>::dispose()` (reached outside a dispatch
+ *          through `disconnect_now()`), the timer's `on(event::timer&)`, `clear_protocols()`, `reset_for_reconnect()`,
+ *          and the pass `protocol_pass()` returns, a frame too --: a frame keeps a record on its own stack, the object
+ *          points at the record of its innermost frame, and each record at the one its frame was made under. Under no
+ *          frame the object points at one constant record that is no frame's: its pointer is never null, in any build.
+ *          This base's destructor marks the record of every frame the object is under. Each place of qb that reads the
+ *          object after a handler returns -- after a function that ran one, after a protocol's destructor -- reads its
+ *          frame's record first: marked, it returns at once, and reads nothing of the object, its protocols, its
+ *          protocol list or the event it was dispatched. A protocol of one's own ends its `onMessage()` with the call of
+ *          the handler, as qb's do, or reads nothing of itself after it: it is destroyed with the object.
  *
  *          What it costs an object derived from this base: a pointer in the object. A dispatch makes one frame and ends
  *          it -- a record of two words on the stack, the object's pointer read and written at one end, the record's mark
@@ -243,12 +250,13 @@ opt_in_of() noexcept {
  *          before the handler, for the object cannot be asked after it, and the record's mark read after it. A
  *          notification handler (`on(event::eof&&)`, `on(event::pending_read&&)`, `on(event::eos&&)`,
  *          `on(event::pending_write&&)`) costs one test of the mark after the function that ran it, compiled only for a
- *          class that declares it, and the record's address read before it for the `catch` when it may throw. Every other
- *          type compiles none of it: each test is under `if constexpr` on this base, a statement it changes is kept as it
- *          was in the other branch, it reads no mark, the three frames of such a type are a constant (`frame_for()`), and
- *          no signature changed. The opt-in is per type: qb's client templates do not derive from it. A QUIC endpoint has
- *          its own answer for the same act: an endpoint destroyed under one of its frames STOPS the process as control
- *          returns to that frame (`quic::endpoint::handler_frame`).
+ *          class that declares it, and the record's address read before it for the `catch` when it may throw. The end
+ *          of protocols, a clear, a pass and a reconnect's reset cost a frame and a test after each destructor, off the
+ *          path of a dispatch that ends none. Every other type compiles none of it: each test is under `if constexpr` on
+ *          this base, a statement it changes is kept as it was in the other branch, it reads no mark, the three frames
+ *          of such a type are a constant (`frame_for()`), and no signature changed. The opt-in is per type: qb's client
+ *          templates do not derive from it. A QUIC endpoint has its own answer for the same act: an endpoint destroyed
+ *          under one of its frames STOPS the process as control returns to that frame (`quic::endpoint::handler_frame`).
  *
  *          A function of the derived class's own that calls something that may destroy the object --
  *          `disconnect_now()`, whose `dispose()` runs `on(event::disconnected&&)` -- holds a `frame` and reads it:

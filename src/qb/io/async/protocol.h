@@ -414,6 +414,11 @@ namespace detail {
  *          that flag is an ending's -- a destructor ran the loop --: no slicing loop follows to make good what the
  *          dispatch was for. The component says what it refuses (`dispatch_refused()`), the list keeps it for the
  *          length of the ending and hands it back (`protocols_ended()`), and the component asks the loop again.
+ *
+ *          A component its handlers may destroy (`destructible_in_handlers`) has its protocols ended under a frame of it
+ *          -- the one of its dispatch (`end_framed_dispatch()`), of its clear (`clear()` with a mark), of its pass
+ *          (`framed_pass`) --, whose mark is read after each destructor: a destructor that destroyed the component, or
+ *          ran what did, ends the ending there, and nothing of the component or of this list is read again.
  */
 class protocol_list {
     std::vector<std::unique_ptr<IProtocol>> _owned;
@@ -425,6 +430,10 @@ class protocol_list {
     /// Beside it: what the component refused to be dispatched for (four bits of its own), kept for an ending's length.
     static constexpr std::uint32_t refused_mask  = 0x78000000u;
     static constexpr unsigned      refused_shift = 27u;
+    /// Below them, the passes counted under it: a pass or the ending of a component its protocols' destructors may
+    /// destroy (`destructible_in_handlers`) is alive -- `framed_pass`, the `end_retired()` that takes a mark, which set
+    /// it and take it off. Such a component destroyed under them is no pass that outlived it: their frames tell them.
+    static constexpr std::uint32_t framed = 0x04000000u;
 
     QB_NOINLINE void
     destroy_ending() noexcept {
@@ -436,6 +445,25 @@ class protocol_list {
         }
         if (_owned.empty())
             _owned.shrink_to_fit();
+    }
+
+    /// `destroy_ending()` for a component its protocols' destructors may destroy (`destructible_in_handlers`): `mark` --
+    /// a frame of it the caller holds -- is read after each destructor. Set, the list went with its component, and
+    /// nothing of it is read again: false.
+    template <typename Mark>
+    QB_NOINLINE bool
+    destroy_ending(Mark const &mark) noexcept {
+        while (_ending != 0u) {
+            std::unique_ptr<IProtocol> first = std::move(_owned.front());
+            _owned.erase(_owned.begin());
+            --_ending;
+            first.reset(); // program code: what it runs -- a loop, a handler -- may destroy the component
+            if (mark.destroyed()) [[unlikely]]
+                return false;
+        }
+        if (_owned.empty())
+            _owned.shrink_to_fit();
+        return true;
     }
 
     // The cold half of end_dispatch(), out of line: it takes the owner alone and returns nothing, and reaches the list
@@ -464,11 +492,46 @@ class protocol_list {
         }
     }
 
+    /// `end_retired()` for a component its protocols' destructors may destroy (`destructible_in_handlers`), under a
+    /// frame of it (`mark`), read after each destructor: false once the component is gone -- nothing of it, its list or
+    /// its flag is read after that.
+    template <auto List, auto Flag, typename Owner, typename Mark>
+    QB_NOINLINE static bool
+    end_retired(Owner &owner, Mark const &mark) noexcept {
+        protocol_list &list = owner.*List;
+        if (list._passes != 0u)
+            return true;
+        bool      &in_dispatch = owner.*Flag;
+        const bool outer       = in_dispatch;
+        in_dispatch            = true;
+        list._passes |= ending_pass | framed;
+        if (!list.destroy_ending(mark)) [[unlikely]]
+            return false;
+        const std::uint32_t refused = (list._passes & refused_mask) >> refused_shift;
+        list._passes &= ~(ending_pass | refused_mask | framed);
+        in_dispatch = outer;
+        if (refused != 0u) [[unlikely]] {
+            if constexpr (told<Owner>)
+                owner.protocols_ended(refused);
+        }
+        return true;
+    }
+
+    /// The cold half of `end_framed_dispatch()`, out of line as `end_retired()` is: the mark of the frame the component
+    /// is under, read as its retired protocols begin to end.
+    template <auto List, auto Flag, typename Mark, typename Owner>
+    QB_NOINLINE static bool
+    end_framed(Owner &owner) noexcept {
+        const Mark mark{owner};
+        return end_retired<List, Flag>(owner, mark);
+    }
+
 public:
     protocol_list() = default;
-    /// A pass holds a reference to its component: one that outlives it writes into freed memory when it returns.
+    /// A pass holds a reference to its component: one that outlives it writes into freed memory when it returns. Not a
+    /// pass, nor an ending, of a component its frames tell of its destruction (`framed`).
     ~protocol_list() noexcept {
-        assert(_passes == 0u
+        assert((_passes == 0u || (_passes & framed) != 0u)
                && "a protocol_pass() outlived its component: a pass is one call's scope -- or a protocol's "
                   "destructor destroyed the component that was ending it");
     }
@@ -490,6 +553,18 @@ public:
         if (in_dispatch || joining || _passes != 0u)
             return;
         destroy_ending();
+    }
+
+    /// `clear()` for a component its protocols' destructors may destroy (`destructible_in_handlers`), under a frame of it
+    /// (`mark`): what ends before this returns ends as `destroy_ending(mark)` ends it.
+    template <typename Mark>
+    void
+    clear(bool in_dispatch, Mark const &mark) noexcept {
+        const bool joining = _ending != 0u;
+        _ending            = static_cast<std::uint32_t>(_owned.size());
+        if (in_dispatch || joining || _passes != 0u)
+            return;
+        static_cast<void>(destroy_ending(mark));
     }
 
     /// Whether `Owner` is told what it refused during an ending (`protocols_ended(std::uint32_t)`). Asked here, where
@@ -524,6 +599,20 @@ public:
     end_dispatch(bool result, Owner &owner) noexcept {
         if (_ending != 0u) [[unlikely]] // the attribute: through qb::unlikely(), clang laid the cold call out inline
             end_retired<List, Flag>(owner);
+        return result;
+    }
+
+    /// `end_dispatch()` for a component its protocols' destructors may destroy (`destructible_in_handlers`): they end
+    /// under the frame of the dispatch -- its mark (`Mark`, made of the component as they begin to end) read after each
+    /// destructor. False once the component is gone: its caller reads its frame before anything of it. The read pass
+    /// pays what it pays for `end_dispatch()`: one load, one branch, and the cold call takes the owner alone.
+    template <auto List, auto Flag, typename Mark, typename Owner>
+    [[nodiscard]] bool
+    end_framed_dispatch(bool result, Owner &owner) noexcept {
+        if (_ending != 0u) [[unlikely]] {
+            if (!end_framed<List, Flag, Mark>(owner)) [[unlikely]]
+                return false;
+        }
         return result;
     }
 
@@ -564,6 +653,46 @@ public:
             // The outermost pass ends what was retired, unless a read pass is on the stack: that one does.
             if (--list._passes == 0u && list._ending != 0u && !(_owner.*Flag)) [[unlikely]]
                 end_retired<List, Flag>(_owner);
+        }
+    };
+
+    /**
+     * @brief The pass of a component its handlers and its protocols' destructors may destroy
+     *        (`destructible_in_handlers`): a `pass` that is also a frame of the component (`Frame`).
+     * @details What the call a pass is held across runs -- a protocol's member function, the handler it reaches, a loop
+     *          run -- may destroy the component: its frame says so as the pass ends, which then reads nothing of it. The
+     *          protocols the pass ends at its end are ended under that frame, its mark read after each destructor. The
+     *          frame is made before the pass counts, and ends after it: one call's scope, as a pass and a frame are.
+     */
+    template <auto List, auto Flag, typename Owner, typename Frame>
+    class [[nodiscard]] framed_pass {
+        Frame  _frame; ///< first: made before the pass counts, ended after it
+        Owner &_owner;
+
+    public:
+        /// `object`: the component, as its frame is made of it (the class named to its io template).
+        template <typename Object>
+        framed_pass(Owner &owner, Object &object) noexcept
+            : _frame(object)
+            , _owner(owner) {
+            protocol_list &list = _owner.*List;
+            list._passes        = (list._passes + 1u) | framed;
+        }
+        framed_pass(framed_pass const &)            = delete;
+        framed_pass &operator=(framed_pass const &) = delete;
+        static void *operator new(std::size_t)      = delete; // one call's scope: never kept
+        static void *operator new[](std::size_t)    = delete;
+
+        ~framed_pass() noexcept {
+            if (_frame.destroyed()) [[unlikely]]
+                return; // the component went under the pass: nothing of it is read
+            protocol_list &list = _owner.*List;
+            if (--list._passes != framed)
+                return; // another pass, or the ending, is alive
+            list._passes = 0u;
+            // The outermost pass ends what was retired, unless a read pass is on the stack: that one does.
+            if (list._ending != 0u && !(_owner.*Flag)) [[unlikely]]
+                static_cast<void>(end_retired<List, Flag>(_owner, _frame));
         }
     };
 };
