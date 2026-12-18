@@ -66,11 +66,15 @@ struct disposal {
     }
 };
 
+// Only the registry's own two-id overload matches this pointer, even in an overload set.
+template <typename Registry>
+void accepts_disconnection(void (Registry::*)(std::uint64_t, std::uint64_t));
+
 template <typename Server, typename Registry>
-inline constexpr bool forwards_disconnection = !requires {
-    [](void (Registry::*)(std::uint64_t, std::uint64_t)) {
-    }(&Server::disconnected);
-};
+inline constexpr bool forwards_disconnection = [] {
+    static_assert(qb::detail::complete_class<Server>, "qb::detail::part: a class is asked for its bases where it is complete");
+    return !requires { quic::detail::accepts_disconnection<Registry>(&Server::disconnected); };
+}();
 } // namespace detail
 } // namespace quic
 
@@ -103,12 +107,16 @@ class buffered_io {
     detail::protocol_list _protocol_list;            // a clear during a dispatch retires, the dispatch's end destroys (QB-1278)
     bool                  _on_message         = false;
     bool                  _is_disposed        = false;
+    bool                  _input_returned     = false; // QUIC credit claimed by a read or hand-over on disposal
     int                   _reason             = 0;
     int                   _system_error       = 0;
     std::size_t           _max_message_size   = QB_MAX_MESSAGE_SIZE;
     std::size_t           _bytes_read         = 0;
     std::size_t           _bytes_written      = 0;
     std::size_t           _messages_processed = 0;
+
+    template <typename, typename>
+    friend class quic::io_handler;
 
     [[nodiscard]] _Derived &
     derived() noexcept {
@@ -418,6 +426,11 @@ public:
         return _protocol->ok(); // sentinel ok()==false (loop above only runs for a real protocol)
     }
 
+    /// Disposal asks qb's QUIC session (`quic::client`) for `has_server`, `server()`, `connection_id()` and `id()`.
+    /// That base declares all four. A member of the program's class answered in qb's place: with a `has_server` of
+    /// its own that was false the server was never told and kept the session, with a `connection_id()` or an `id()`
+    /// of its own the server was told of another stream, with a `server()` of its own another object was told, or
+    /// nothing compiled (Huly QB-1284). A class built on this one directly has no such part and is asked itself.
     void
     dispose() {
         if (_is_disposed)
@@ -485,9 +498,10 @@ protected:
     reset_buffered_io_state() noexcept {
         // Not the dispatch flag: it is process_input()'s own, and a handler that resets its component is still
         // under it (Huly QB-1278).
-        _is_disposed  = false;
-        _reason       = 0;
-        _system_error = 0;
+        _is_disposed    = false;
+        _input_returned = false;
+        _reason         = 0;
+        _system_error   = 0;
     }
 
 private:
@@ -503,6 +517,7 @@ private:
     /// `handler_frame` there, public or private, is its own business (it was built in place of the frame, hid the
     /// endpoint's, or did not compile). And the server is the one its session's base has: a `server()` of the program's
     /// own in the session's class answered in its place, and its session's end ran under no frame.
+    /// An incomplete server here is refused at compile time. Skipping its frame would leave the handler unguarded.
     [[nodiscard]] auto
     frame_of_its_server() noexcept {
         using session_type = qb::detail::part_t<_Derived, quic::client>;

@@ -654,7 +654,7 @@ public:
     using engine_type = UniformRandomNumberGenerator;
 
     explicit basic_uuid_random_generator(engine_type &gen)
-        : generator(std::addressof(gen), [](auto) {}) {}
+        : generator(&gen, [](auto) {}) {}
     explicit basic_uuid_random_generator(engine_type *gen)
         : generator(gen, [](auto) {}) {}
 
