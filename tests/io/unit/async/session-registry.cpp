@@ -687,6 +687,33 @@ TEST(SessionRegistry, AMoveCopiesTheSourceKeepsItsSessionsAndItsIndexTheDestinat
     }
 }
 
+// A registry assigned another's sessions lets its old ones go outside its table: the incoming table is built first,
+// then put in place, and the old one dies as a local -- a destructor of an old session that registers a session on its
+// server, or takes one out, acts on the table the registry holds, never on one being assigned. The table's own copy
+// assignment cleared it first and took the other's entries in after: a successor a destructor registered under its own
+// id went back into the slot being cleared, and the clear destroyed it.
+TEST(SessionRegistry, ARegistryAssignedLetsItsOldSessionsGoOutsideItsTable) {
+    using tio = session_registry_test::ending_session::transport_io_type;
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server source;
+    for (int i = 0; i < 3; ++i)
+        ASSERT_NE(source.registerSession(tio{}, book), nullptr);
+    session_registry_test::ending_server target;
+    for (int i = 0; i < 8; ++i)
+        ASSERT_NE(target.registerSession(tio{}, book), nullptr);
+    book.destroyed = 0;
+    book.armed     = at_end::register_successor; // the first old session destroyed registers its successor under its id
+    target         = source;
+    EXPECT_EQ(book.read, 1u) << "the successor was refused";
+    EXPECT_EQ(book.destroyed, 8u) << "the assignment destroyed " << book.destroyed << " sessions of the 8 it replaced";
+    EXPECT_EQ(target.session_count(), 3u + 1u) << "the assigned registry: the other's 3 sessions and the successor";
+    target.stream('x');
+    std::size_t reached = 0;
+    for (auto const &[id, session] : target.sessions())
+        reached += session->received;
+    EXPECT_EQ(reached, 4u);
+}
+
 // The registry being destroyed registers no session: each of its sessions' destructors asks for one, and each is
 // refused as past the cap -- its transport closed, nullptr. One registered there would outlive the one walk of the table
 // that ends the registry, in a table that must not grow under that walk, and die after the broadcast's scratch vector

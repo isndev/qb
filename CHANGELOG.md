@@ -1338,6 +1338,15 @@ policy.
 
 ### Fixed
 
+- **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
+  copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that
+  registered a successor under its own id on its server put it back into the slot being cleared, and the clear
+  destroyed it -- `registerSession()` had answered a session the registry no longer held. The incoming table is now
+  built first, put in place, and the old one let go as a local: an old session's destructor that registers or takes
+  out a session acts on the table the registry holds. A copy that throws leaves the registry as it was. The copy
+  constructor and a registry never assigned do what they did. Witnessed in `qb-io-test-unit-session-registry`
+  (`ARegistryAssignedLetsItsOldSessionsGoOutsideItsTable`).
+
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
   holds a session's last owner where a program erases or clears through `sessions()` (the readme's handler of a

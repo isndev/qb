@@ -715,13 +715,21 @@ public:
         : _sessions(other._sessions)
         , _max_sessions(other._max_sessions) {}
 
+    /// The assignment lets the old sessions go outside the registry's table (Huly QB-1284): the incoming table is built
+    /// first -- a copy that throws leaves the registry as it was --, then put in place, and the old one dies as a local,
+    /// after the cap: a destructor of an old session that registers a session on its server, or takes one out, acts on
+    /// the table the registry holds, never on one being assigned. The table's own assignment cleared it first: a
+    /// successor a destructor registered under its own id went back into the slot being cleared, and was destroyed with
+    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed.
     io_handler &
     operator=(io_handler const &other) {
         if (this != &other) {
+            session_map_t incoming(other._sessions);
             forget_listed_();
-            _sessions     = other._sessions;
+            _sessions.swap(incoming);
             _max_sessions = other._max_sessions;
-            forget_listed_(); // one a destructor the assignment ran started
+            incoming.clear(); // the old sessions die here, outside the registry's table
+            forget_listed_();
         }
         return *this;
     }
