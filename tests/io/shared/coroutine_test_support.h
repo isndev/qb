@@ -203,7 +203,7 @@ public:
 };
 
 // linked_cancel_hooks -- the waits parked on a token through an embedded hook (`cancellation_token::link()`): every
-// awaiter of qb-io registers that way while it waits; `get_state()->callbacks` holds the `on_cancel` callbacks alone.
+// awaiter of qb-io registers that way while it waits; `get_state()->live_callbacks()` counts the `on_cancel` ones.
 // A linked child token's own node is not counted. 0 for an empty token.
 template <typename Token>
 std::size_t
