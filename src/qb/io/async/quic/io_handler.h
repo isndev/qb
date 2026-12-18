@@ -716,6 +716,11 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     admit_stream_data(Endpoint &ep, event::stream_data const &ev, bool server_role) {
+        // Under a call of the endpoint -- the dispatch of a drain, every data event the facades are told -- a call of its
+        // own would be no outermost one: that call lets go what a handler held, and the program's code under this one
+        // runs under frames of its own, each read as that code returns.
+        if (a_call_is_open(ep)) [[likely]]
+            return admit_in_call(ep, ev, server_role);
         auto       call = call_on(ep);
         const bool told = admit_in_call(ep, ev, server_role);
         call.finish();
@@ -2020,6 +2025,17 @@ private:
             return typename detail::endpoint_of<Endpoint>::own_call{static_cast<detail::endpoint_of<Endpoint> &>(ep)};
         else
             return typename Endpoint::call_scope{ep};
+    }
+
+    /// Whether a call of qb's endpoint is open on the stack: one made under it is no outermost call. An endpoint of one's
+    /// own says no -- its calls are opened as before.
+    template <typename Endpoint>
+    [[nodiscard]] static bool
+    a_call_is_open(Endpoint &ep) noexcept {
+        if constexpr (detail::on_qbs_endpoint<Endpoint>)
+            return static_cast<detail::endpoint_of<Endpoint> &>(ep)._call_depth > 0;
+        else
+            return false;
     }
 
     /// The program's code -- a session's handler or destructor, a creation hook, an override of the facade's, what a
