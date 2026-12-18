@@ -121,10 +121,10 @@ using unordered_map = ska::unordered_map<K, V, H, E, A>;
 /**
  * @brief Utility class for case-insensitive string operations
  *
- * Provides the ASCII case folding the case-insensitive maps key on: `fold()` lowercases bytes
- * in place or into a caller's buffer, eight at a time, `fold_in_place()` where they are and writing
- * only what changes; the `convert()` overloads return the folded text as a `std::string` of its
- * own -- a copy, or, for a string the caller gives up, that string's own buffer moved on.
+ * Provides the ASCII case folding the case-insensitive maps key on: `fold()` lowercases bytes in place or into a caller's
+ * buffer, eight at a time, `fold_in_place()` where they are and writing only what changes; the `convert()` overloads return
+ * the folded text as a `std::string` of its own -- a copy, or, for a string the caller gives up, that string's own buffer
+ * moved on. `folds_as` says whose these folds are: a map takes them from a trait that names itself (`icase_basic_map`).
  */
 class string_to_lower {
     /**
@@ -152,9 +152,9 @@ class string_to_lower {
     }
 
 public:
+    using folds_as = string_to_lower; ///< The trait whose OWN `fold()` and `fold_in_place()` these are: this one.
     /**
-     * @brief Lowercases `n` bytes of `src` into `dst`, ASCII only (`'A'`..`'Z'`; every other
-     *        byte is copied unchanged).
+     * @brief Lowercases `n` bytes of `src` into `dst`, ASCII only (`'A'`..`'Z'`; every other byte is copied unchanged).
      *
      * Eight bytes per step, the last eight re-read overlapped (folding is idempotent), a byte
      * loop under eight. `dst` may be `src` itself (in place) or a non-overlapping buffer.
@@ -306,25 +306,25 @@ struct string_hash {
 /**
  * @brief A case-insensitive map implementation
  *
- * This template class wraps any map type to provide case-insensitive
- * string keys by converting keys to lowercase before operations.
+ * This template class wraps any map type to provide case-insensitive string keys by converting keys to lowercase before operations.
  *
- * The stored key is the folded one, made once, when a key is INSERTED (`emplace`, `try_emplace`,
- * `operator[]`). `_Trait::convert` builds it -- except for a `std::string` the caller gives up (a
- * non-const rvalue) under a trait that offers `fold_in_place()`: that key is folded where the caller
- * holds it and moved into the map as it is, no string built and a key already lowercase not written
- * at all (Huly QB-1216, QB-1248). A key given up is the caller's no more, inserted or not: when the
- * map already holds it, `try_emplace` and `operator[]` leave it where it was, not moved from but
- * FOLDED, and `emplace` leaves it as the base map's `emplace` leaves an argument it does not insert
- * (`qb::unordered_map` reads it and no more). A lookup (`find`, `at`, `has`, `erase(key)`) builds
- * nothing: when the base map accepts a `std::string_view` key and the trait offers `fold()`,
- * the key is folded into a buffer on the stack and looked up as a view -- no `std::string`, no
- * allocation, whatever the key's length -- and only a key longer than that buffer goes through
- * `convert()`. A base map without heterogeneous lookup, or a trait without `fold()`, keeps the
- * converting path for everything.
+ * The stored key is the folded one, made once, when a key is INSERTED (`emplace`, `try_emplace`, `operator[]`).
+ * `_Trait::convert` builds it -- except for a `std::string` the caller gives up (a non-const rvalue) under a trait whose
+ * `fold_in_place()` is its own: that key is folded where the caller holds it and moved into the map as it is, no string built
+ * and a key already lowercase not written at all (Huly QB-1216, QB-1248). A key given up is the caller's no more, inserted or
+ * not: when the map already holds it, `try_emplace` and `operator[]` leave it where it was, not moved from but FOLDED, and
+ * `emplace` leaves it as the base map's `emplace` leaves an argument it does not insert (`qb::unordered_map` reads it and no
+ * more). A lookup (`find`, `at`, `has`, `erase(key)`) builds nothing: when the base map accepts a `std::string_view` key and
+ * the trait's `fold()` is its own, the key is folded into a buffer on the stack and looked up as a view -- no `std::string`,
+ * no allocation, whatever the key's length -- and only a key longer than that buffer goes through `convert()`. A base map
+ * without heterogeneous lookup, or a trait without a `fold()` of its own, keeps the converting path for everything.
  *
  * @tparam _Map The underlying map type
- * @tparam _Trait The trait class for string conversion (defaults to string_to_lower)
+ * @tparam _Trait The trait class for string conversion (defaults to string_to_lower). Its `convert()` builds the stored key; `fold()`
+ *         and `fold_in_place()` are shortcuts that must fold as it does, taken only from a trait that says BOTH are its own by naming
+ *         itself: `using folds_as = <the trait>;` (one it would only inherit, it deletes). A trait that derives from such a trait and
+ *         redefines `convert()` alone inherits a name that is its base's: `convert()` serves its every path (Huly QB-1284). A trait
+ *         with no `folds_as` in sight is asked what 3.3 asked, by name: `convert()` and `fold()`, never `fold_in_place()`.
  */
 template <typename _Map, typename _Trait = string_to_lower>
 class icase_basic_map : _Map {
@@ -333,18 +333,18 @@ class icase_basic_map : _Map {
     /// The stack buffer a lookup key is folded into; longer keys are converted instead.
     static constexpr std::size_t inline_fold_capacity = 128;
 
-    /// Whether the base map looks a `std::string_view` up without a `std::string`
-    /// (a transparent hash and equality, or a transparent comparator).
+    /// Whether the base map looks a `std::string_view` up without a `std::string` (transparent hash and equality, or comparator).
     static constexpr bool heterogeneous_lookup = requires(const base_t &m, std::string_view v) { m.find(v); };
 
-    /// Whether the trait folds into a caller's buffer.
-    static constexpr bool trait_folds = requires(const char *s, char *d, std::size_t n) { _Trait::fold(s, d, n); };
+    /// Whether the trait says the folds in sight are its OWN (`folds_as` names it), or inherits the name of another's.
+    static constexpr bool trait_names_itself  = requires { requires std::is_same_v<typename _Trait::folds_as, _Trait>; };
+    static constexpr bool trait_names_another = !trait_names_itself && requires { typename _Trait::folds_as; };
 
-    /// Whether the trait folds a text where it is.
-    static constexpr bool trait_folds_in_place = requires(char *s, std::size_t n) { _Trait::fold_in_place(s, n); };
+    /// Whether the trait folds into a caller's buffer (a trait with no name: as 3.3 took it), and a text where it is (its own only).
+    static constexpr bool trait_folds = !trait_names_another && requires(const char *s, char *d, std::size_t n) { _Trait::fold(s, d, n); };
+    static constexpr bool trait_folds_in_place = trait_names_itself && requires(char *s, std::size_t n) { _Trait::fold_in_place(s, n); };
 
-    /// The bytes of a key, as a view: `N - 1` for a character array (a string literal),
-    /// `std::string_view` for anything that converts to one.
+    /// The bytes of a key, as a view: `N - 1` for a character array (a string literal), `std::string_view` for anything that converts to one.
     template <std::size_t N>
     [[nodiscard]] static constexpr std::string_view
     key_view(const char (&key)[N]) noexcept {
@@ -361,10 +361,8 @@ class icase_basic_map : _Map {
     template <typename T>
     static constexpr bool viewable_key = requires(const T &key) { key_view(key); };
 
-    /**
-     * @brief Runs `op` on the folded form of `key`: a view of a stack buffer when the base map
-     *        can look a view up and the key fits, the converted `std::string` otherwise.
-     */
+    /// Runs `op` on the folded form of `key`: a view of a stack buffer when the base map can look a view up, the trait's
+    /// `fold()` is its own and the key fits; the `std::string` that `convert()` builds otherwise.
     template <typename T, typename Op>
     static decltype(auto)
     with_folded_key(T &&key, Op &&op) {
@@ -376,8 +374,10 @@ class icase_basic_map : _Map {
                 return op(std::string_view{folded, raw.size()});
             }
             return op(_Trait::convert(raw));
-        } else {
+        } else if constexpr (requires { _Trait::convert(std::as_const(key)); }) {
             return op(_Trait::convert(std::as_const(key))); // a lookup never consumes its key
+        } else {
+            return op(_Trait::convert(key_view(key))); // `const char *`: two `convert()` overloads tie on it, none on its view
         }
     }
 
@@ -631,7 +631,7 @@ public:
      * @brief The longest key a lookup (`find`, `has`, `at`, `erase(key)`) folds on the stack: such a
      *        lookup builds no `std::string` and allocates nothing. A longer key is converted, which
      *        allocates; 0 when this map converts every key (a base map without heterogeneous lookup,
-     *        or a trait without `fold()`). A caller that must not allocate -- a `noexcept` lookup --
+     *        or a trait without a `fold()` of its own). A caller that must not allocate -- a `noexcept` lookup --
      *        takes another path past it (qbm-http's `Headers::has_header` / `remove_header`, Huly QB-1068).
      */
     static constexpr std::size_t lookup_fold_capacity = heterogeneous_lookup && trait_folds ? inline_fold_capacity : 0;
