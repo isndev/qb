@@ -636,8 +636,8 @@ policy.
   walking close in the table's. A settlement of the sessions taken out lists the ones left unended in one walk of
   their table, then settles each. The id-only `session()`, `session_handle()`, `stream_session()`,
   `flush_stream_session()` and `finish_stream_session()` say what they read: every session when no connection 0 holds
-  the id -- on a server, name the connection. `quic::io_handler` is 48 bytes larger (192 bytes on macOS arm64 with
-  libc++), and so is each facade.
+  the id -- on a server, name the connection. `quic::io_handler` occupies 200 bytes on macOS arm64 with libc++ (40
+  in 3.3.0), and each facade is larger by the same amount.
 
 - **A QUIC close tells the code its CONNECTION_CLOSE carried -- on this side, the code it wrote (Huly QB-1284).**
   `event::connection_closed::error_code` is the QUIC error code of the CONNECTION_CLOSE that ended the connection: the
@@ -2466,7 +2466,9 @@ policy.
   left dangling. It hands itself back now (`io_handler::disconnected(StreamSession &)`, new), and the registry forgets
   it only when it holds it, through the id form, which a facade may still override. A facade that hides the
   object overload still receives the ids. During that callback the registry checks the disposing session's
-  identity again before removing that key, including when the callback forwards the ids. A session type with a stream id alone is the id
+  identity again before removing that key, including when the callback forwards the ids; the registry object holds
+  which session that is, so the check does not depend on which shared library compiled either side. A session type
+  with a stream id alone is the id
   forms' connection 0. Witnessed in `qb-io-test-unit-quic-adapter`
   (`QuicAdapterServer.AServedSessionThatEndsForgetsItselfNotTheSessionNowUnderItsIds` and
   `ASessionWithNoConnectionIdIsForgottenByItsOwnFormOfDisconnected`).
