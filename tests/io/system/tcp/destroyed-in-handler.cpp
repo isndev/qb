@@ -10,8 +10,15 @@
  * the object after such a handler was a heap-use-after-free in 3.3 and before (`on(message)` read by the message counter
  * after it, `on(event::disconnected&&)` by the rest of `dispose()`, `on(event::eof&&)` by the read pass, a handler that
  * threw after it destroyed its object by the frame that contains the exception). The peer is the test: a loopback TCP
- * socket, a UDP socket for the datagram object. The TLS places -- a renegotiation the read drives, a first handshake a
- * write waits for, a held record after a resumed slice -- are in tls/tls-read-wants-write.cpp, with their peer.
+ * socket, a UDP socket for the datagram objects (`udp::server` and `udp::client`). The TLS places -- a renegotiation the
+ * read drives, a first handshake a write waits for, a held record after a resumed slice, `on(event::handshake&&)` -- are
+ * in tls/tls-read-wants-write.cpp, with their peer.
+ *
+ * Beside the places: a throw after the destruction in every handler; `dispose()` as the outermost frame
+ * (`disconnect_now()` from outside every dispatch); a handler that ends the object at once (`disconnect_now()`) and is
+ * destroyed in the `on(event::disconnected&&)` it runs; a handler that runs the loop again, the object destroyed by the
+ * nested dispatch; a new object built by the handler, at the address of the destroyed one too; a shared owner; a dispatch
+ * its loop killed; and what holds the frames themselves -- every handler runs under one, none stays in the object.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -25,6 +32,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -39,6 +47,8 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qb/io/udp/socket.h>
+
+#include "../../shared/loop_kill.h"
 
 using namespace std::chrono_literals;
 
@@ -101,11 +111,23 @@ call(int &count, Hook const &hook_of_the_object, bool const throw_after) {
 /// The hooks a case gives an object, one per handler, and where a throw follows.
 struct Hooks {
     Hook message, pending_read, eof, eos, pending_write, disconnected, dispose, timer;
-    bool throw_after_message = false;
-    bool throw_after_eof     = false;
-    bool throw_after_timer   = false;
-    bool pause_on_message    = false; ///< the first message suspends the reading (`pause_reading()`)
+    bool throw_after_message       = false;
+    bool throw_after_pending_read  = false;
+    bool throw_after_eof           = false;
+    bool throw_after_eos           = false;
+    bool throw_after_pending_write = false;
+    bool throw_after_disconnected  = false;
+    bool throw_after_dispose       = false;
+    bool throw_after_timer         = false;
+    bool pause_on_message          = false; ///< the first message suspends the reading (`pause_reading()`)
 };
+
+/// Whether a frame of `object` is on the stack: what qb's io functions hold around every handler they run.
+template <typename Object>
+[[nodiscard]] bool
+framed(Object const &object) noexcept {
+    return qb::io::async::detail::handler_frame_access::framed(object);
+}
 
 /// Not derived from `destructible_in_handlers`: the type of 3.3.
 struct not_destructible {};
@@ -135,7 +157,7 @@ public:
     }
     void
     on(qb::io::async::event::pending_read &&) {
-        call(tally->pending_reads, hooks.pending_read, false);
+        call(tally->pending_reads, hooks.pending_read, hooks.throw_after_pending_read);
     }
     void
     on(qb::io::async::event::eof &&) {
@@ -143,19 +165,19 @@ public:
     }
     void
     on(qb::io::async::event::eos &&) {
-        call(tally->eoss, hooks.eos, false);
+        call(tally->eoss, hooks.eos, hooks.throw_after_eos);
     }
     void
     on(qb::io::async::event::pending_write &&) {
-        call(tally->pending_writes, hooks.pending_write, false);
+        call(tally->pending_writes, hooks.pending_write, hooks.throw_after_pending_write);
     }
     void
     on(qb::io::async::event::disconnected &&) {
-        call(tally->disconnected, hooks.disconnected, false);
+        call(tally->disconnected, hooks.disconnected, hooks.throw_after_disconnected);
     }
     void
     on(qb::io::async::event::dispose &&) {
-        call(tally->disposed, hooks.dispose, false);
+        call(tally->disposed, hooks.dispose, hooks.throw_after_dispose);
     }
     void
     on(qb::io::async::event::timer &) {
@@ -163,6 +185,20 @@ public:
     }
 
     std::size_t write_cap = 0; ///< non-zero: a write hands the socket this much of the queue at most
+
+    /// `disconnect_now()` -- protected -- with no frame of this class's own: called from outside every dispatch,
+    /// `dispose()` is the outermost frame of the object.
+    void
+    end_now() {
+        this->disconnect_now();
+    }
+
+    /// What libev's fd_kill() does to the watcher of a descriptor its backend refused: stops it, and feeds it an error
+    /// with a readability and a writability.
+    void
+    killed_as_fd_kill_does() noexcept {
+        qb::io::test::plant_the_loops_kill(this->qb::io::async::io<TextClient>::_async_event); // the io's, not the timer's
+    }
 
     /// The transport's write, or a part of the queue (`write_cap`): io<> calls this class's `write()`.
     [[nodiscard]] int
@@ -190,6 +226,15 @@ public:
         const typename qb::io::async::destructible_in_handlers<TextClient>::frame scope{*this};
         this->disconnect_now();
         return scope.destroyed();
+    }
+
+    /// A function of its own that holds a frame and destroys nothing: whether its frame says so.
+    bool
+    a_frame_of_its_own_saw_nothing()
+    requires Destructible
+    {
+        const typename qb::io::async::destructible_in_handlers<TextClient>::frame scope{*this};
+        return !scope.destroyed();
     }
 };
 
@@ -570,57 +615,632 @@ TEST_F(DestroyedInHandler, NotDerivedFromItDestroyedInOnDisposeItsOwnDisconnectL
     EXPECT_EQ(tally.disposed, 1);
 }
 
-// ---- a datagram object: its read pass reads its input after the handlers, its timer goes on after a throw ------------
+// ---- a throw after the destruction, in each of the other handlers ---------------------------------------------------
 
-/// A datagram object over UDP, with an inactivity timer (disarmed until a case arms it), derived from
-/// `destructible_in_handlers<DoomedDatagrams>`.
-class DoomedDatagrams
-    : public qb::io::async::udp::server<DoomedDatagrams>
-    , public qb::io::async::with_timeout<DoomedDatagrams>
-    , public qb::io::async::destructible_in_handlers<DoomedDatagrams> {
+TEST_F(DestroyedInHandler, InOnPendingReadThatThenThrows) {
+    auto client                = connected<Doomed>();
+    client->hooks.pending_read = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_pending_read = true;
+    peer.send("whole\npart");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending read never came";
+    settle();
+    EXPECT_EQ(tally.pending_reads, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object its handler destroyed was ended for the throw";
+}
+
+TEST_F(DestroyedInHandler, InOnEosThatThenThrows) {
+    auto client       = connected<Doomed>();
+    client->hooks.eos = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_eos = true;
+    *client << "out\n";
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object its handler destroyed was ended for the throw";
+}
+
+TEST_F(DestroyedInHandler, InOnEosOfACloseAfterDeliverThatThenThrows) {
+    auto client       = connected<Doomed>();
+    client->hooks.eos = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_eos = true;
+    *client << "last\n";
+    client->close_after_deliver();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object its handler destroyed was ended for the throw";
+}
+
+TEST_F(DestroyedInHandler, InOnPendingWriteThatThenThrows) {
+    auto client                 = connected<Doomed>();
+    client->hooks.pending_write = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_pending_write = true;
+    client->write_cap                       = 4096;
+    client->publish(std::string(std::size_t{64} << 10, 'x'));
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending write never came";
+    settle();
+    EXPECT_EQ(tally.pending_writes, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object its handler destroyed was ended for the throw";
+}
+
+TEST_F(DestroyedInHandler, InOnDisconnectedThatThenThrowsWhenThePeerCloses) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_disconnected = true;
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the disconnection never came";
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisposeThatThenThrowsWhenThePeerCloses) {
+    auto client           = connected<Doomed>();
+    client->hooks.dispose = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_dispose = true;
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the disposal never came";
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 1);
+}
+
+// ---- dispose() as the outermost frame: disconnect_now() from outside every dispatch ----------------------------------
+
+TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowFromOutsideEveryDispatch) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    settle();
+    client.get()->end_now(); // no frame of the object on the stack: dispose() makes the only one
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisconnectedThatThenThrowsOfADisconnectNowFromOutsideEveryDispatch) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_disconnected = true;
+    settle();
+    client.get()->end_now();
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisposeThatThenThrowsOfADisconnectNowFromOutsideEveryDispatch) {
+    auto client           = connected<Doomed>();
+    client->hooks.dispose = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_dispose = true;
+    settle();
+    client.get()->end_now();
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 1);
+}
+
+TEST_F(DestroyedInHandler, NotDestroyedByADisconnectNowFromOutsideEveryDispatchAndDestroyedLater) {
+    auto client = connected<Doomed>();
+    settle();
+    client->end_now();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 1);
+    EXPECT_FALSE(framed(*client)) << "dispose() left its frame in the object";
+    client.reset(); // outside every frame: nothing is marked
+    settle();
+}
+
+// ---- a handler that ends the object at once: dispose() under the dispatch that ran the handler -----------------------
+
+TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowItsEosMakes) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    client->hooks.eos = [&] {
+        client.get()->end_now();
+    };
+    *client << "out\n";
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowItsEofMakesThatThenThrows) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    client->hooks.eof = [&] {
+        client.get()->end_now();
+    };
+    client->hooks.throw_after_eof = true;
+    peer.send("hello\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eof never came";
+    settle();
+    EXPECT_EQ(tally.eofs, 1);
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowItsTimerMakesThatThenThrows) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    client->hooks.timer = [&] {
+        client.get()->end_now();
+    };
+    client->hooks.throw_after_timer = true;
+    client->setTimeout(20ms);
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the timer never fired";
+    settle();
+    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+// Three frames of the object on the stack -- the dispatch's, its own function's, dispose()'s --: each sees the destruction.
+TEST_F(DestroyedInHandler, InOnDisconnectedUnderTheDispatchAFrameOfItsOwnFunctionAndDispose) {
+    auto client                = connected<Doomed>();
+    client->hooks.disconnected = [&] {
+        client.reset();
+    };
+    bool fatal        = false;
+    client->hooks.eos = [&] {
+        fatal = client.get()->disconnect_now_was_fatal();
+    };
+    *client << "out\n";
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_TRUE(fatal) << "the frame of its own function, between the dispatch's and dispose()'s, did not see the destruction";
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+// ---- a handler that runs the loop again: the object destroyed by a handler of the NESTED dispatch --------------------
+
+TEST_F(DestroyedInHandler, InOnMessageOfTheDispatchALoopRunOfItsEosMakes) {
+    auto client           = connected<Doomed>();
+    client->hooks.message = [&] {
+        client.reset();
+    };
+    client->hooks.eos = [&] {
+        peer.send("nested\n");
+        ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the nested dispatch never came";
+    };
+    *client << "out\n";
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+TEST_F(DestroyedInHandler, InItsTimerOfALoopRunItsMessageMakes) {
+    auto client         = connected<Doomed>();
+    client->hooks.timer = [&] {
+        client.reset();
+    };
+    Doomed *const raw     = client.get();
+    client->hooks.message = [&, raw] {
+        raw->setTimeout(10ms);
+        ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the nested timer never fired";
+    };
+    peer.send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+TEST_F(DestroyedInHandler, InItsTimerOfALoopRunItsMessageMakesThatThenThrows) {
+    auto client         = connected<Doomed>();
+    client->hooks.timer = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_message = true;
+    Doomed *const raw                 = client.get();
+    client->hooks.message             = [&, raw] {
+        raw->setTimeout(10ms);
+        ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the nested timer never fired";
+    };
+    peer.send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object a nested handler destroyed was ended for the throw";
+}
+
+TEST_F(DestroyedInHandler, InOnMessageOfTheDispatchALoopRunOfItsTimerMakesThatThenThrows) {
+    auto client           = connected<Doomed>();
+    client->hooks.message = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_timer = true;
+    client->hooks.timer             = [&] {
+        peer.send("nested\n");
+        ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the nested dispatch never came";
+    };
+    client->setTimeout(10ms);
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the timer never fired";
+    settle();
+    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "the object a nested handler destroyed was ended for the throw";
+}
+
+// ---- a new object built by the handler that destroyed its own ---------------------------------------------------------
+
+TEST_F(DestroyedInHandler, InOnMessageWhichBuildsANewObject) {
+    auto  client = connected<Doomed>();
+    Peer  second_peer;
+    Tally second_tally;
+    bool  rebuilt         = false;
+    client->hooks.message = [&] {
+        client.reset();
+        client        = std::make_unique<Doomed>();
+        client->tally = &second_tally;
+        EXPECT_EQ(client->transport().connect_v4("127.0.0.1", second_peer.port), qb::io::SocketStatus::Done);
+        client->start();
+        rebuilt = true;
+    };
+    peer.send("first\nsecond\n");
+    ASSERT_TRUE(run_until([&] { return rebuilt; })) << "the message never came";
+    ASSERT_TRUE(second_peer.accept());
+    settle();
+    EXPECT_EQ(tally.messages, 1) << "the second message of the destroyed object's read was handed on";
+    EXPECT_EQ(second_tally.messages, 0) << "the new object was handed the destroyed one's input";
+    EXPECT_EQ(second_tally.disconnected, 0) << "the new object was ended by the destroyed one's dispatch";
+    second_peer.send("to-the-new-one\n");
+    ASSERT_TRUE(run_until([&] { return second_tally.messages == 1; })) << "the new object is deaf";
+    second_peer.sock.close(); // and it ends as any object
+    ASSERT_TRUE(run_until([&] { return second_tally.disposed == 1; })) << "the new object's end never came";
+    EXPECT_EQ(second_tally.disconnected, 1);
+}
+
+/// Storage of the case's own: an object destroyed in it and one built in it are at one address.
+struct OneAddress {
+    alignas(Doomed) unsigned char bytes[sizeof(Doomed)];
+
+    [[nodiscard]] Doomed *
+    build(Tally &tally, std::uint16_t const port) {
+        auto *const made = ::new (static_cast<void *>(bytes)) Doomed();
+        made->tally      = &tally;
+        EXPECT_EQ(made->transport().connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+        made->start();
+        return made;
+    }
+};
+
+// The frames of the destroyed object are still on the stack when the new one is built where it was: they read their
+// own mark, never the object at that address, and leave nothing in it.
+TEST_F(DestroyedInHandler, InOnMessageWhichBuildsANewObjectAtItsAddress) {
+    static OneAddress place;
+    Doomed           *client = place.build(tally, peer.port);
+    ASSERT_TRUE(peer.accept());
+    Peer    second_peer;
+    Tally   second_tally;
+    Doomed *second        = nullptr;
+    client->hooks.message = [&] {
+        client->~Doomed();
+        client = nullptr;
+        second = place.build(second_tally, second_peer.port);
+    };
+    peer.send("first\nsecond\n");
+    ASSERT_TRUE(run_until([&] { return second != nullptr; })) << "the message never came";
+    ASSERT_TRUE(second_peer.accept());
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(second_tally.messages, 0) << "the new object was handed the destroyed one's input";
+    EXPECT_EQ(second_tally.eofs, 0) << "the new object was told the end of the destroyed one's read";
+    EXPECT_EQ(second_tally.disconnected, 0) << "the new object was ended by the destroyed one's dispatch";
+    EXPECT_FALSE(framed(*second)) << "the destroyed object's dispatch left a frame in the new one";
+    EXPECT_TRUE(second->transport().is_open());
+    second->hooks.message = [&] { // destroyed in a handler in its turn
+        second->~Doomed();
+        second = nullptr;
+    };
+    second_peer.send("again\nand-again\n");
+    ASSERT_TRUE(run_until([&] { return second == nullptr; })) << "the new object is deaf";
+    settle();
+    EXPECT_EQ(second_tally.messages, 1) << "the second message was handed to a destroyed object";
+}
+
+TEST_F(DestroyedInHandler, InOnDisconnectedWhichBuildsANewObjectAtItsAddress) {
+    static OneAddress place;
+    Doomed           *client = place.build(tally, peer.port);
+    ASSERT_TRUE(peer.accept());
+    Peer    second_peer;
+    Tally   second_tally;
+    Doomed *second             = nullptr;
+    client->hooks.disconnected = [&] {
+        client->~Doomed();
+        client = nullptr;
+        second = place.build(second_tally, second_peer.port);
+    };
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return second != nullptr; })) << "the disconnection never came";
+    ASSERT_TRUE(second_peer.accept());
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran for a destroyed object";
+    EXPECT_EQ(second_tally.disconnected, 0) << "the new object was ended by the destroyed one's dispose()";
+    EXPECT_EQ(second_tally.disposed, 0) << "the new object was told the destroyed one's disposal";
+    EXPECT_FALSE(framed(*second)) << "the destroyed object's dispose() left a frame in the new one";
+    EXPECT_TRUE(second->transport().is_open()) << "the new object's socket was closed by the destroyed one's dispose()";
+    second_peer.send("to-the-new-one\n");
+    EXPECT_TRUE(run_until([&] { return second_tally.messages == 1; })) << "the new object is deaf";
+    second->~Doomed();
+}
+
+// ---- a shared owner: the dispatch holds a share for its length, the last one is dropped as it ends -------------------
+
+/// A standalone client its owner holds by `shared_ptr`: the io dispatch keeps a share of it, so a handler that drops
+/// the owner's does not destroy it there -- the dispatch's own share does, at its end.
+class SharedDoomed
+    : public qb::io::async::tcp::client<SharedDoomed, qb::io::transport::tcp>
+    , public std::enable_shared_from_this<SharedDoomed>
+    , public qb::io::async::destructible_in_handlers<SharedDoomed> {
 public:
-    using Protocol = qb::protocol::text::command<DoomedDatagrams>;
+    using Protocol = qb::protocol::text::command<SharedDoomed>;
 
     Tally *tally = nullptr;
     Hooks  hooks;
 
-    DoomedDatagrams()
-        : qb::io::async::with_timeout<DoomedDatagrams>(qb::duration::zero()) {}
-
     void
-    on(Protocol::message &&message) {
-        tally->texts.emplace_back(message.text);
+    on(Protocol::message &&) {
         call(tally->messages, hooks.message, hooks.throw_after_message);
     }
     void
-    on(qb::io::async::event::pending_read &&) {
-        call(tally->pending_reads, hooks.pending_read, false);
-    }
-    void
     on(qb::io::async::event::eof &&) {
-        call(tally->eofs, hooks.eof, hooks.throw_after_eof);
+        call(tally->eofs, hooks.eof, false);
     }
     void
     on(qb::io::async::event::disconnected &&) {
         call(tally->disconnected, hooks.disconnected, false);
     }
     void
-    on(qb::io::async::event::timer &) {
-        call(tally->timers, hooks.timer, hooks.throw_after_timer);
+    on(qb::io::async::event::dispose &&) {
+        call(tally->disposed, hooks.dispose, false);
+    }
+    void
+    end_now() {
+        this->disconnect_now();
     }
 };
 
+TEST_F(DestroyedInHandler, ASharedOwnerDropsItsShareInOnMessage) {
+    auto client   = std::make_shared<SharedDoomed>();
+    client->tally = &tally;
+    ASSERT_EQ(client->transport().connect_v4("127.0.0.1", peer.port), qb::io::SocketStatus::Done);
+    client->start();
+    ASSERT_TRUE(peer.accept());
+    std::weak_ptr<SharedDoomed> watched = client;
+    client->hooks.message               = [&] {
+        client.reset();
+    };
+    peer.send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_TRUE(watched.expired()) << "the dispatch's share outlived it";
+    EXPECT_EQ(tally.messages, 2) << "the dispatch held a share: its read pass went on";
+}
+
+TEST_F(DestroyedInHandler, ASharedOwnerDropsItsShareInOnDisconnectedOfADisconnectNowFromOutsideEveryDispatch) {
+    auto client   = std::make_shared<SharedDoomed>();
+    client->tally = &tally;
+    ASSERT_EQ(client->transport().connect_v4("127.0.0.1", peer.port), qb::io::SocketStatus::Done);
+    client->start();
+    ASSERT_TRUE(peer.accept());
+    client->hooks.disconnected = [&] {
+        client.reset(); // the last share: no dispatch holds one
+    };
+    settle();
+    client.get()->end_now();
+    EXPECT_EQ(client, nullptr);
+    settle();
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+// ---- a dispatch its loop killed: the loop's error is read from the event after the write, never after a destruction ----
+
+TEST_F(DestroyedInHandler, InOnEosOfTheWriteOfADispatchItsLoopKilled) {
+    auto client       = connected<Doomed>();
+    client->hooks.eos = [&] {
+        client.reset();
+    };
+    settle();
+    *client << "out\n";               // queued: the killed dispatch writes it, the socket takes it, the queue is empty
+    client->killed_as_fd_kill_does(); // the watcher stopped, an error fed with a readability and a writability
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 0) << "a destroyed object was ended for the loop's error";
+    EXPECT_EQ(tally.disposed, 0);
+}
+
+TEST_F(DestroyedInHandler, NotDestroyedADispatchItsLoopKilledEndsItAfterItsWrite) {
+    auto client = connected<Doomed>();
+    settle();
+    *client << "out\n";
+    client->killed_as_fd_kill_does();
+    ASSERT_TRUE(run_until([&] { return tally.disposed == 1; })) << "the loop's kill never ended the object";
+    EXPECT_EQ(tally.eoss, 1) << "the answer queued was not written first";
+    EXPECT_EQ(tally.disconnected, 1);
+}
+
+// ---- the frames themselves: every handler runs under one, and none stays in the object --------------------------------
+
+TEST_F(DestroyedInHandler, EveryHandlerRunsUnderAFrameAndNoneStaysInTheObject) {
+    auto          client   = connected<Doomed>();
+    Doomed *const raw      = client.get();
+    int           handlers = 0, unframed = 0;
+    const Hook    counted = [&, raw] {
+        ++handlers;
+        if (!framed(*raw))
+            ++unframed;
+    };
+    client->hooks.message = client->hooks.pending_read = client->hooks.eof = client->hooks.eos = counted;
+    client->hooks.pending_write = client->hooks.disconnected = client->hooks.dispose = client->hooks.timer = counted;
+    EXPECT_FALSE(framed(*raw)) << "a frame before any dispatch";
+    peer.send("one\npart");
+    ASSERT_TRUE(run_until([&] { return tally.pending_reads == 1; })) << "the pending read never came";
+    EXPECT_FALSE(framed(*raw)) << "the read's dispatch left its frame in the object";
+    peer.send("-two\n");
+    ASSERT_TRUE(run_until([&] { return tally.eofs == 1; })) << "the eof never came";
+    *client << "out\n";
+    ASSERT_TRUE(run_until([&] { return tally.eoss == 1; })) << "the eos never came";
+    EXPECT_FALSE(framed(*raw)) << "the write's dispatch left its frame in the object";
+    client->setTimeout(10ms);
+    ASSERT_TRUE(run_until([&] { return tally.timers == 1; })) << "the timer never fired";
+    EXPECT_FALSE(framed(*raw)) << "the timer's dispatch left its frame in the object";
+    EXPECT_TRUE(client->a_frame_of_its_own_saw_nothing());
+    EXPECT_FALSE(framed(*raw)) << "a frame of its own function stayed in the object";
+    client->write_cap = 4096;
+    client->publish(std::string(std::size_t{64} << 10, 'x'));
+    ASSERT_TRUE(run_until([&] { return tally.pending_writes >= 1; })) << "the pending write never came";
+    EXPECT_FALSE(framed(*raw)) << "the write's dispatch left its frame in the object";
+    client->end_now(); // dispose() as the outermost frame: on(disconnected), on(dispose)
+    EXPECT_FALSE(framed(*raw)) << "dispose() left its frame in the object";
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_EQ(tally.disposed, 1);
+    EXPECT_EQ(handlers, tally.messages + tally.pending_reads + tally.eofs + tally.eoss + tally.pending_writes + tally.timers + 2);
+    EXPECT_GE(handlers, 9);
+    EXPECT_EQ(unframed, 0) << "a handler ran under no frame of its object";
+}
+
+// A frame of its own function, under the dispatch's, ends before the destruction: the dispatch's frame is the
+// object's again, and sees it.
+TEST_F(DestroyedInHandler, InOnMessageAfterAFrameOfItsOwnFunctionEnded) {
+    auto          client       = connected<Doomed>();
+    Doomed *const raw          = client.get();
+    bool          saw_nothing  = false;
+    bool          still_framed = false;
+    client->hooks.message      = [&, raw] {
+        saw_nothing  = raw->a_frame_of_its_own_saw_nothing();
+        still_framed = framed(*raw);
+        client.reset();
+    };
+    peer.send("first\nsecond\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the message never came";
+    settle();
+    EXPECT_TRUE(saw_nothing);
+    EXPECT_TRUE(still_framed) << "the end of an inner frame took the dispatch's frame out of the object";
+    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+}
+
+// ---- a datagram object: its read pass reads its input after the handlers, its timer goes on after a throw ------------
+
+/// A datagram object over UDP -- `Base`: `udp::server` or `udp::client` --, with an inactivity timer (disarmed until a
+/// case arms it), derived from `destructible_in_handlers<itself>`.
+template <template <typename> class Base>
+class DoomedDatagrams
+    : public Base<DoomedDatagrams<Base>>
+    , public qb::io::async::with_timeout<DoomedDatagrams<Base>>
+    , public qb::io::async::destructible_in_handlers<DoomedDatagrams<Base>> {
+public:
+    using Protocol = qb::protocol::text::command<DoomedDatagrams>;
+
+    Tally *tally = nullptr;
+    Hooks  hooks;
+    bool   answers = false; ///< each message is answered to its sender: output queued, written by the dispatch that read
+
+    DoomedDatagrams()
+        : qb::io::async::with_timeout<DoomedDatagrams>(qb::duration::zero()) {}
+
+    void
+    on(typename Protocol::message &&message) {
+        tally->texts.emplace_back(message.text);
+        if (answers)
+            *this << "answer\n";
+        call(tally->messages, hooks.message, hooks.throw_after_message);
+    }
+    void
+    on(qb::io::async::event::pending_read &&) {
+        call(tally->pending_reads, hooks.pending_read, hooks.throw_after_pending_read);
+    }
+    void
+    on(qb::io::async::event::eof &&) {
+        call(tally->eofs, hooks.eof, hooks.throw_after_eof);
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        call(tally->eoss, hooks.eos, hooks.throw_after_eos);
+    }
+    void
+    on(qb::io::async::event::pending_write &&) {
+        call(tally->pending_writes, hooks.pending_write, hooks.throw_after_pending_write);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        call(tally->disconnected, hooks.disconnected, hooks.throw_after_disconnected);
+    }
+    void
+    on(qb::io::async::event::dispose &&) {
+        call(tally->disposed, hooks.dispose, hooks.throw_after_dispose);
+    }
+    void
+    on(qb::io::async::event::timer &) {
+        call(tally->timers, hooks.timer, hooks.throw_after_timer);
+    }
+
+    /// `disconnect_now()` with no frame of this class's own: `dispose()` is the outermost frame of the object.
+    void
+    end_now() {
+        this->disconnect_now();
+    }
+};
+
+using UdpServer = DoomedDatagrams<qb::io::async::udp::server>;
+using UdpClient = DoomedDatagrams<qb::io::async::udp::client>;
+
+static_assert(io_detail::opt_in_of<UdpServer>() == io_detail::opt_in::honoured
+                  && io_detail::opt_in_of<UdpClient>() == io_detail::opt_in::honoured,
+              "a datagram object named to udp::server<T> or udp::client<T>: honoured");
+
+template <typename Object>
 class DestroyedInADatagramHandler : public ::testing::Test {
 protected:
-    Tally                            tally;
-    std::unique_ptr<DoomedDatagrams> object;
-    qb::io::udp::socket              peer;
-    qb::io::endpoint                 to;
+    Tally                   tally;
+    std::unique_ptr<Object> object;
+    qb::io::udp::socket     peer;
+    qb::io::endpoint        to;
 
     void
     SetUp() override {
         qb::io::async::init();
-        object        = std::make_unique<DoomedDatagrams>();
+        object        = std::make_unique<Object>();
         object->tally = &tally;
         ASSERT_EQ(object->transport().bind_v4(0, "127.0.0.1"), 0);
         to = qb::io::endpoint().as_in("127.0.0.1", object->transport().local_endpoint().port());
@@ -642,47 +1262,235 @@ protected:
     }
 };
 
-TEST_F(DestroyedInADatagramHandler, InOnMessage) {
-    object->hooks.message = [&] {
-        object.reset();
+struct DatagramObjectName {
+    template <typename Object>
+    static std::string
+    GetName(int) {
+        return std::is_same_v<Object, UdpServer> ? "UdpServer" : "UdpClient";
+    }
+};
+using DatagramObjects = ::testing::Types<UdpServer, UdpClient>;
+TYPED_TEST_SUITE(DestroyedInADatagramHandler, DatagramObjects, DatagramObjectName);
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnMessage) {
+    this->object->hooks.message = [&] {
+        this->object.reset();
     };
-    send("one\ntwo\n");
-    ASSERT_TRUE(run_until([&] { return object == nullptr; })) << "the datagram never came";
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the datagram never came";
     settle();
-    EXPECT_EQ(tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(this->tally.messages, 1) << "the second message was handed to a destroyed object";
 }
 
-TEST_F(DestroyedInADatagramHandler, InOnMessageThatThenThrows) {
-    object->hooks.message = [&] {
-        object.reset();
+TYPED_TEST(DestroyedInADatagramHandler, InOnMessageThatThenThrows) {
+    this->object->hooks.message = [&] {
+        this->object.reset();
     };
-    object->hooks.throw_after_message = true;
-    send("one\ntwo\n");
-    ASSERT_TRUE(run_until([&] { return object == nullptr; })) << "the datagram never came";
+    this->object->hooks.throw_after_message = true;
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the datagram never came";
     settle();
-    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(this->tally.messages, 1);
 }
 
-TEST_F(DestroyedInADatagramHandler, InOnEofOfItsDatagram) {
-    object->hooks.eof = [&] {
-        object.reset();
+TYPED_TEST(DestroyedInADatagramHandler, InOnMessageItAnswered) {
+    this->object->answers       = true;
+    this->object->hooks.message = [&] {
+        this->object.reset();
     };
-    send("one\n");
-    ASSERT_TRUE(run_until([&] { return object == nullptr; })) << "the eof never came";
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the datagram never came";
     settle();
-    EXPECT_EQ(tally.messages, 1);
-    EXPECT_EQ(tally.eofs, 1);
+    EXPECT_EQ(this->tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(this->tally.eoss, 0) << "the write half of the dispatch ran for a destroyed object";
 }
 
-TEST_F(DestroyedInADatagramHandler, InItsTimerThatThenThrows) {
-    object->hooks.timer = [&] {
-        object.reset();
+TYPED_TEST(DestroyedInADatagramHandler, InOnEofOfItsDatagram) {
+    this->object->hooks.eof = [&] {
+        this->object.reset();
     };
-    object->hooks.throw_after_timer = true;
-    object->setTimeout(20ms);
-    ASSERT_TRUE(run_until([&] { return object == nullptr; })) << "the timer never fired";
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eof never came";
     settle();
-    EXPECT_EQ(tally.timers, 1);
+    EXPECT_EQ(this->tally.messages, 1);
+    EXPECT_EQ(this->tally.eofs, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnEofThatThenThrows) {
+    this->object->hooks.eof = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_eof = true;
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eof never came";
+    settle();
+    EXPECT_EQ(this->tally.eofs, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingReadOfAnIncompleteFrame) {
+    this->object->hooks.pending_read = [&] {
+        this->object.reset();
+    };
+    this->send("one\npart");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending read never came";
+    settle();
+    EXPECT_EQ(this->tally.messages, 1);
+    EXPECT_EQ(this->tally.pending_reads, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingReadThatThenThrows) {
+    this->object->hooks.pending_read = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_pending_read = true;
+    this->send("one\npart");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending read never came";
+    settle();
+    EXPECT_EQ(this->tally.pending_reads, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnEosOfItsAnswer) {
+    this->object->answers   = true;
+    this->object->hooks.eos = [&] {
+        this->object.reset();
+    };
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(this->tally.eoss, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnEosThatThenThrows) {
+    this->object->answers   = true;
+    this->object->hooks.eos = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_eos = true;
+    this->send("one\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(this->tally.eoss, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteOfTheFirstOfTwoAnswers) {
+    this->object->answers             = true;
+    this->object->hooks.pending_write = [&] {
+        this->object.reset();
+    };
+    this->send("one\ntwo\n"); // two answers queued, one datagram a write: the first write leaves the second
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
+    settle();
+    EXPECT_EQ(this->tally.pending_writes, 1);
+    EXPECT_EQ(this->tally.eoss, 0);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteThatThenThrows) {
+    this->object->answers             = true;
+    this->object->hooks.pending_write = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_pending_write = true;
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
+    settle();
+    EXPECT_EQ(this->tally.pending_writes, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnDisconnectedItsOwnDisconnectDelivers) {
+    this->object->hooks.disconnected = [&] {
+        this->object.reset();
+    };
+    settle();
+    this->object->disconnect();
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the disconnection never came";
+    settle();
+    EXPECT_EQ(this->tally.disconnected, 1);
+    EXPECT_EQ(this->tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnDisposeItsOwnDisconnectLeadsTo) {
+    this->object->hooks.dispose = [&] {
+        this->object.reset();
+    };
+    settle();
+    this->object->disconnect();
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the disposal never came";
+    settle();
+    EXPECT_EQ(this->tally.disconnected, 1);
+    EXPECT_EQ(this->tally.disposed, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InOnDisconnectedOfADisconnectNowFromOutsideEveryDispatch) {
+    this->object->hooks.disconnected = [&] {
+        this->object.reset();
+    };
+    settle();
+    this->object.get()->end_now();
+    EXPECT_EQ(this->object, nullptr);
+    settle();
+    EXPECT_EQ(this->tally.disconnected, 1);
+    EXPECT_EQ(this->tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InItsTimer) {
+    this->object->hooks.timer = [&] {
+        this->object.reset();
+    };
+    this->object->setTimeout(20ms);
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the timer never fired";
+    settle();
+    EXPECT_EQ(this->tally.timers, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InItsTimerThatThenThrows) {
+    this->object->hooks.timer = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_timer = true;
+    this->object->setTimeout(20ms);
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the timer never fired";
+    settle();
+    EXPECT_EQ(this->tally.timers, 1);
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, InItsTimerOfALoopRunItsMessageMakesThatThenThrows) {
+    auto *const raw           = this->object.get();
+    this->object->hooks.timer = [&] {
+        this->object.reset();
+    };
+    this->object->hooks.throw_after_message = true;
+    this->object->hooks.message             = [&, raw] {
+        raw->setTimeout(10ms);
+        ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the nested timer never fired";
+    };
+    this->send("one\ntwo\n");
+    ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the datagram never came";
+    settle();
+    EXPECT_EQ(this->tally.messages, 1) << "the second message was handed to a destroyed object";
+    EXPECT_EQ(this->tally.timers, 1);
+}
+
+// ---- a datagram object derived from it that is NOT destroyed: what any datagram object does ---------------------------
+
+// The incomplete frame a datagram ended with is dropped once its `pending_read` has been told -- for an object derived
+// from it, by the dispatch after it has read its frame's mark: kept, it became the head of the next datagram's frame.
+TYPED_TEST(DestroyedInADatagramHandler, NotDestroyedTheIncompleteTailOfADatagramIsDropped) {
+    this->send("one\npart");
+    ASSERT_TRUE(run_until([&] { return this->tally.pending_reads == 1; })) << "the pending read never came";
+    this->send("two\n");
+    ASSERT_TRUE(run_until([&] { return this->tally.messages == 2; })) << "the second datagram never came";
+    settle();
+    ASSERT_EQ(this->tally.texts.size(), 2u);
+    EXPECT_EQ(this->tally.texts[1], "two") << "the incomplete tail of a datagram became the head of the next one";
+    EXPECT_FALSE(framed(*this->object)) << "a dispatch left its frame in the object";
+}
+
+TYPED_TEST(DestroyedInADatagramHandler, NotDestroyedItsTimerThatThrowsIsArmedAgain) {
+    this->object->hooks.throw_after_timer = true;
+    this->object->setTimeout(20ms);
+    ASSERT_TRUE(run_until([&] { return this->tally.timers >= 2; })) << "the timer of an object that goes on was not armed again";
+    this->object->setTimeout(qb::duration::zero());
+    EXPECT_FALSE(framed(*this->object)) << "the timer's dispatch left its frame in the object";
 }
 
 } // namespace destroyed_in_handler_test
