@@ -452,8 +452,8 @@ registry, or as a member — never relocate them.
   look itself up -- wherever the table lets its last owner go: the table takes
   the entry out before it destroys the session, and `~io_handler()` lets the
   sessions go while all of the registry lives and registers nothing after
-  (3.4; 3.3 destroyed it twice). A copy or a move of a registry carries its
-  sessions and its cap, never its index.
+  (3.4; 3.3 destroyed it twice). A copy of a registry carries its sessions and
+  its cap, never its index; a move copies, the source keeping its own.
 
 ---
 

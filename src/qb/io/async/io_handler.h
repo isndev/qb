@@ -705,19 +705,15 @@ private:
     }
 
 public:
-    /// A registry copied or moved carries its sessions and its cap, and no index (Huly QB-1284): the index's places name
-    /// one another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
-    /// destination lists its sessions again at its first broadcast that walks a sparse table; a source moved from
-    /// drops its index with its sessions. The broadcast's scratch vector is not carried either.
+    /// A registry copied carries its sessions and its cap, and no index (Huly QB-1284): the index's places name one
+    /// another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
+    /// destination lists its sessions again at its first broadcast that walks a sparse table; the broadcast's scratch
+    /// vector is not carried either. No move operation is declared: a move copies, as in 3.3.0, whose declared
+    /// destructor left none -- the source keeps its sessions, whose server() names it and whose end it must find, and
+    /// its index with them.
     io_handler(io_handler const &other)
         : _sessions(other._sessions)
         , _max_sessions(other._max_sessions) {}
-
-    io_handler(io_handler &&other) noexcept(std::is_nothrow_move_constructible_v<session_map_t>)
-        : _sessions(std::move(other._sessions))
-        , _max_sessions(other._max_sessions) {
-        other.forget_listed_();
-    }
 
     io_handler &
     operator=(io_handler const &other) {
@@ -726,18 +722,6 @@ public:
             _sessions     = other._sessions;
             _max_sessions = other._max_sessions;
             forget_listed_(); // one a destructor the assignment ran started
-        }
-        return *this;
-    }
-
-    io_handler &
-    operator=(io_handler &&other) noexcept(std::is_nothrow_move_assignable_v<session_map_t>) {
-        if (this != &other) {
-            forget_listed_();
-            _sessions     = std::move(other._sessions);
-            _max_sessions = other._max_sessions;
-            forget_listed_(); // one a destructor the assignment ran started
-            other.forget_listed_();
         }
         return *this;
     }

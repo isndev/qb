@@ -31,8 +31,8 @@
  *    registers a successor under its own id gets it registered. An extraction unlists its session too. The cases
  *    that go through the index hold that one is kept, through the file's door into the registry.
  *  - A REGISTRY COPIED OR MOVED, OR BEING DESTROYED. The index's places name one another: a copy carries the sessions
- *    and the cap and no index, a move the same, the source dropping its own -- a copied index named the original's
- *    places, and the copy's broadcast read them freed. A registry being destroyed registers no session: one a
+ *    and the cap and no index -- a copied index named the original's places, and the copy's broadcast read them freed
+ *    --, and a move copies, as in 3.3.0, the source keeping its sessions and its index. A registry being destroyed registers no session: one a
  *    destructor registered there outlived the walk of the table and died after what it reached.
  *  - AN ALLOCATION THAT FAILS. Each allocation of a broadcast that lists, and of a registration while the index is
  *    kept, fails in turn (the replaced allocation functions below): one of the index's drops it, and each session the
@@ -634,14 +634,22 @@ TEST(SessionRegistry, ACopyCarriesTheSessionsAndNoIndex) {
     }
 }
 
-// A move carries the sessions and the cap, and no index; the source drops its own with its sessions. A broadcast on the
-// destination after the source died reaches each session once. A move assignment the same.
-TEST(SessionRegistry, AMoveCarriesTheSessionsAndNoIndexAndTheSourceDropsItsOwn) {
+// A move copies, as in 3.3.0, whose declared destructor left the registry no move operation: the source keeps its
+// sessions -- whose server() names it, and whose end it must find -- and its index, its table unchanged; the
+// destination gets the sessions and the cap and no index. Each serves its sessions once; the source still finds the end
+// of one of them; and once the source is gone the destination's broadcast reaches each of its sessions once. A move
+// assignment the same.
+TEST(SessionRegistry, AMoveCopiesTheSourceKeepsItsSessionsAndItsIndexTheDestinationGetsNone) {
     using session_registry_test::walk_door;
     using session_registry_test::walk_server;
-    using tio = session_registry_test::walk_session::transport_io_type;
+    using tio        = session_registry_test::walk_session::transport_io_type;
+    const auto reset = [](walk_server &server) {
+        for (auto const &[id, session] : server.sessions())
+            session->received = 0;
+    };
     for (bool assign : {false, true}) {
-        auto source = std::make_unique<walk_server>();
+        char const *how    = assign ? "move-assigned" : "moved";
+        auto        source = std::make_unique<walk_server>();
         session_registry_test::sparse(*source, 3);
         source->set_max_sessions(64);
         ASSERT_TRUE(walk_door::kept(*source)) << "the source keeps no index: the case proves nothing";
@@ -654,16 +662,27 @@ TEST(SessionRegistry, AMoveCarriesTheSessionsAndNoIndexAndTheSourceDropsItsOwn) 
             moved_into.emplace(std::move(*source));
         }
         walk_server &moved = assign ? target : *moved_into;
-        EXPECT_FALSE(walk_door::kept(moved)) << (assign ? "move-assigned" : "moved") << ": the index came along";
-        EXPECT_FALSE(walk_door::kept(*source)) << (assign ? "move-assigned" : "moved") << ": the source kept its index";
-        EXPECT_TRUE(walk_door::order_whole(*source));
-        EXPECT_EQ(source->session_count(), 0u);
-        EXPECT_EQ(moved.session_count(), 5u);
-        EXPECT_EQ(moved.max_sessions(), 64u);
+        EXPECT_FALSE(walk_door::kept(moved)) << how << ": the index came along";
+        EXPECT_TRUE(walk_door::order_whole(moved)) << how;
+        EXPECT_EQ(moved.session_count(), 5u) << how;
+        EXPECT_EQ(moved.max_sessions(), 64u) << how;
+        EXPECT_EQ(source->session_count(), 5u) << how << ": the source gave its sessions away";
+        EXPECT_TRUE(walk_door::kept(*source)) << how << ": the source dropped its index";
+        EXPECT_TRUE(walk_door::order_whole(*source)) << how;
+        reset(*source);
+        source->stream('s');
+        EXPECT_EQ(session_registry_test::not_sent_once(*source), 0u) << how << ": the source's broadcast";
+        reset(moved);
+        moved.stream('d');
+        EXPECT_EQ(session_registry_test::not_sent_once(moved), 0u) << how << ": the destination's broadcast";
+        source->unregisterSession(session_registry_test::chosen(1)); // its end, told to the server its session names
+        EXPECT_EQ(source->session_count(), 4u) << how << ": the source did not find the end of its session";
+        EXPECT_EQ(moved.session_count(), 5u) << how;
         source.reset();
+        reset(moved);
         moved.stream('x');
-        EXPECT_EQ(session_registry_test::not_sent_once(moved), 0u) << (assign ? "move-assigned" : "moved");
-        EXPECT_TRUE(walk_door::order_whole(moved));
+        EXPECT_EQ(session_registry_test::not_sent_once(moved), 0u) << how << ": after the source died";
+        EXPECT_TRUE(walk_door::order_whole(moved)) << how;
     }
 }
 
