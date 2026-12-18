@@ -12629,3 +12629,154 @@ TEST(QuicRegistryIndex, AnIndexShortOfAKeyLeavesTheClosesWalkingUntilOneMakesItA
     EXPECT_TRUE(door::whole(registry)) << "the walking close did not make the index again";
     EXPECT_TRUE(door::counted(registry));
 }
+
+// =============================================================================
+// QB-1284: THE REGISTRY FINDS THE ENDPOINT'S FRAMES AND CALLS THROUGH ITS BASE, NEVER BY A NAME IN THE PROGRAM'S CLASS
+// =============================================================================
+
+namespace quic_adapter_program_names_test {
+
+class NamingServer;
+
+/// A session whose destructor runs what the case armed.
+class NamingSession : public qb::io::use<NamingSession>::quic::client<NamingServer> {
+public:
+    using Base = qb::io::use<NamingSession>::quic::client<NamingServer>;
+    NamingSession(NamingServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+    ~NamingSession() {
+        if (at_destruction)
+            std::exchange(at_destruction, nullptr)();
+    }
+    static inline std::function<void()> at_destruction;
+};
+
+/// A server of the program's whose class has member types named as the endpoint names its own frames and calls: its
+/// own business, as in 3.3.0. Nothing of the endpoint's is found by a name looked up in this class.
+class NamingServer : public qb::io::async::quic::server<NamingServer, NamingSession> {
+public:
+    using server::server;
+
+    /// A type nothing but the program builds: the registry never does.
+    struct own_frame {
+        explicit own_frame(NamingServer &) noexcept {
+            ++built;
+        }
+        static inline int built = 0;
+    };
+
+    std::function<void()> at_session; ///< run from the creation hook
+    void
+    on(NamingSession &) {
+        if (at_session)
+            at_session();
+    }
+
+private:
+    struct call_scope {};    ///< private: nothing outside the class can name it, and the endpoint's is hidden behind it
+    struct handler_frame {}; ///< the same
+};
+
+} // namespace quic_adapter_program_names_test
+
+/**
+ * @test A program's server class with member types named `own_frame`, `own_call`, `call_scope` and `handler_frame` is
+ *       served by the registry as any other: its types are built by nobody, the endpoint's frames and calls are there
+ * @brief Huly QB-1284: the registry reached the endpoint's own frame and call by a name looked up in the program's
+ *        class. A member type `own_frame` of the program's answered the lookup -- the registry built it around each
+ *        piece of the program's code, and a session's destructor ran with no frame of the endpoint: the refusal of an
+ *        endpoint destroyed there was gone; a member type `own_call` did not compile; a private `call_scope` made the
+ *        registry take the server for a handler with no endpoint, its registration under no call. The endpoint is
+ *        found through the class's base.
+ */
+TEST(QuicAdapterLifetime, AProgramsServerWithMemberTypesNamedAsTheEndpointsFramesIsServedByTheEndpointsOwn) {
+    namespace n          = quic_adapter_program_names_test;
+    namespace h          = quic_adapter_held_test;
+    namespace t          = quic_adapter_own_frame_test;
+    FakeQuicBackend *raw = nullptr;
+    n::NamingServer  server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->stats.active_connections = 1;
+    server.poll();
+    auto &endpoint = static_cast<qb::io::async::quic::endpoint &>(server);
+
+    n::NamingServer::own_frame::built = 0;
+    int           hooks               = 0;
+    std::uint32_t calls_open          = 0;
+    server.at_session                 = [&] {
+        ++hooks;
+        calls_open = endpoint.*qb::io::test::private_member<h::calls_open>::pointer;
+    };
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    ASSERT_EQ(hooks, 1) << "the creation hook did not run: the case proves nothing";
+    EXPECT_EQ(calls_open, 1u) << "the registration ran under no call of the endpoint: the server was taken for a handler with none";
+    EXPECT_EQ(n::NamingServer::own_frame::built, 0) << "the registry built the program's own type around the program's code";
+
+    // A session the registry lets go outside every call -- clearSessions() --: its destructor runs under a frame of the
+    // endpoint's own, the stack's mark set.
+    bool reached = false, framed = false;
+    n::NamingSession::at_destruction = [&] {
+        reached = true;
+        framed  = endpoint.*qb::io::test::private_member<t::stack_mark>::pointer != nullptr;
+    };
+    server.clearSessions();
+    ASSERT_TRUE(reached) << "the session's destructor did not run: the case proves nothing";
+    EXPECT_TRUE(framed) << "a session's destructor ran under no frame of the endpoint";
+    EXPECT_EQ(n::NamingServer::own_frame::built, 0) << "the registry built the program's own type around a session's destructor";
+}
+
+namespace quic_adapter_program_names_test {
+
+class CallNamingServer;
+
+class CallNamingSession : public qb::io::use<CallNamingSession>::quic::client<CallNamingServer> {
+public:
+    using Base = qb::io::use<CallNamingSession>::quic::client<CallNamingServer>;
+    CallNamingSession(CallNamingServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+};
+
+/// A server of the program's with a member type named `own_call` -- its record of a call it made, say: its own business,
+/// as in 3.3.0.
+class CallNamingServer : public qb::io::async::quic::server<CallNamingServer, CallNamingSession> {
+public:
+    using server::server;
+
+    struct own_call {
+        std::uint64_t stream = 0;
+    };
+
+    std::function<void()> at_session; ///< run from the creation hook
+    void
+    on(CallNamingSession &) {
+        if (at_session)
+            at_session();
+    }
+};
+
+} // namespace quic_adapter_program_names_test
+
+/**
+ * @test A program's server class with a member type named `own_call` compiles, and its registrations run under a call
+ *       of the endpoint
+ * @brief Huly QB-1284: the registry built `Endpoint::own_call{ep}`, the name looked up in the program's class: the
+ *        program's type answered, and the class -- which compiled with 3.3.0 -- no longer did (the program's record
+ *        cannot be made from a server, and has no `finish()`).
+ */
+TEST(QuicAdapterLifetime, AProgramsServerWithAMemberTypeNamedOwnCallCompilesAndRegistersUnderTheEndpointsCall) {
+    namespace n             = quic_adapter_program_names_test;
+    namespace h             = quic_adapter_held_test;
+    FakeQuicBackend    *raw = nullptr;
+    n::CallNamingServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->stats.active_connections = 1;
+    server.poll();
+    std::uint32_t calls_open = 0;
+    server.at_session        = [&] {
+        calls_open = static_cast<qb::io::async::quic::endpoint &>(server).*qb::io::test::private_member<h::calls_open>::pointer;
+    };
+    ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+    EXPECT_EQ(calls_open, 1u) << "the registration ran under no call of the endpoint";
+}

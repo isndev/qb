@@ -44,7 +44,26 @@ struct stream_key_hash {
     }
 };
 
+class endpoint;
+
 namespace detail {
+/// Whether a class the registry serves is carried by qb's endpoint: read from its BASES, never from a name looked up
+/// in the class. A program's class may have member types of any name -- `own_frame`, `own_call`, `call_scope`,
+/// `handler_frame` among them, public or private --, and a lookup in it finds those before the endpoint's (Huly
+/// QB-1284: the registry built the program's type in place of a frame, or no longer compiled).
+template <typename T>
+inline constexpr bool on_qbs_endpoint = std::is_base_of_v<endpoint, T>;
+
+/// Whether a class the registry serves is carried by an endpoint at all: qb's, or an endpoint type of one's own, which
+/// declares a `call_scope` (and a `handler_frame`) for it.
+template <typename T>
+inline constexpr bool has_an_endpoint = on_qbs_endpoint<T> || requires { typename T::call_scope; };
+
+/// The class whose frames and calls the registry takes for a class it serves: qb's endpoint for every class derived
+/// from it, else the class itself.
+template <typename T>
+using endpoint_of = std::conditional_t<on_qbs_endpoint<T>, endpoint, T>;
+
 /// How the stream of a session that ended ended (Huly QB-1283): what its later data does, and which close
 /// of the stream forgets it (`io_handler::is_ended_stream()`). Declared out of the class template so that a
 /// specialization keyed by a type a function declares holds an enumeration a probe can name (Huly QB-1284).
@@ -277,7 +296,7 @@ public:
         // the endpoint's events outside a dispatch, and a close it delivers before the new session exists left that
         // session registered for a closed stream.
         std::uint64_t owed = 0;
-        if constexpr (requires { typename Derived::call_scope; }) {
+        if constexpr (detail::has_an_endpoint<Derived>) {
             auto               call  = call_on(static_cast<Derived &>(*this));
             const auto         epoch = epoch_of(static_cast<Derived &>(*this));
             const kept_session admitted{*this, admit_session(connection_id, stream_id, owed)}; // released framed
@@ -1411,11 +1430,11 @@ private:
     }
 
     /// What `registerSession()` gives back through: the facade's endpoint, when it is one -- recognised as
-    /// `registerSession()` recognises it, by its call scope. Owed input came on a stream we read: no reading half to
-    /// ask for (`give_back()`). A handler with no endpoint has no window to give back to.
+    /// `registerSession()` recognises it (`detail::has_an_endpoint`). Owed input came on a stream we read: no reading
+    /// half to ask for (`give_back()`). A handler with no endpoint has no window to give back to.
     void
     give_back_through_facade(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
-        if constexpr (requires { typename Derived::call_scope; }) {
+        if constexpr (detail::has_an_endpoint<Derived>) {
             if (bytes > 0)
                 static_cast<Derived &>(*this).extend_stream_credit(connection_id, stream_id, bytes);
         }
@@ -1919,27 +1938,29 @@ private:
         }
     }
 
-    /// A frame of the facade's endpoint, or nothing for a registry that no endpoint carries: the endpoint's own form
-    /// where it has one -- qb's endpoint: the frames of its stack share one mark, nothing is linked
-    /// (`endpoint::own_frame`) --, else its `handler_frame`. An automatic object of a function of the registry, none of
+    /// A frame of the facade's endpoint, or nothing for a registry that no endpoint carries: qb's endpoint's own form
+    /// -- the frames of its stack share one mark, nothing is linked (`endpoint::own_frame`) -- for a class derived from
+    /// it, reached through that base (`detail::endpoint_of`), never by a name in the program's class; else the
+    /// `handler_frame` of an endpoint type of one's own. An automatic object of a function of the registry, none of
     /// which suspends.
     [[nodiscard]] auto
     frame_of_the_endpoint() noexcept {
-        if constexpr (requires { typename Derived::own_frame; })
-            return typename Derived::own_frame{static_cast<Derived &>(*this)};
+        if constexpr (detail::on_qbs_endpoint<Derived>)
+            return typename detail::endpoint_of<Derived>::own_frame{static_cast<detail::endpoint_of<Derived> &>(static_cast<Derived &>(*this))};
         else if constexpr (requires { typename Derived::handler_frame; })
             return typename Derived::handler_frame{static_cast<Derived &>(*this)};
         else
             return 0;
     }
 
-    /// One call of the facade's endpoint that the registry makes, `call_scope`'s rule: the endpoint's own form of it
-    /// where it has one (`endpoint::own_call`, a frame of its stack, no node), else its `call_scope`.
+    /// One call of the facade's endpoint that the registry makes, `call_scope`'s rule: qb's endpoint's own form of it
+    /// (`endpoint::own_call`, a frame of its stack, no node) for a class derived from it, reached through that base;
+    /// else the `call_scope` of an endpoint type of one's own.
     template <typename Endpoint>
     [[nodiscard]] static auto
     call_on(Endpoint &ep) noexcept {
-        if constexpr (requires { typename Endpoint::own_call; })
-            return typename Endpoint::own_call{ep};
+        if constexpr (detail::on_qbs_endpoint<Endpoint>)
+            return typename detail::endpoint_of<Endpoint>::own_call{static_cast<detail::endpoint_of<Endpoint> &>(ep)};
         else
             return typename Endpoint::call_scope{ep};
     }
