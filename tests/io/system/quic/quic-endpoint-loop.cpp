@@ -1307,18 +1307,20 @@ spelled(std::vector<std::string> const &told) {
 } // namespace quic_endpoint_loop_connected_test
 
 /**
- * @test The `connected` a read completes is told once that read's packets are written, in both roles: the handshake's
- *       last flight has left when its handler runs, whatever the handler then asks of the backend itself
+ * @test The `connected` a read completes is told after that read's packet drain, in both roles: what the library gives
+ *       of the read's packets is written before the handler runs -- on this loopback path, the handshake's last flight
  * @brief Huly QB-1284: a read tells its events before it writes its packets. The read that completes a handshake told
- *        `connected` with its last flight still in the backend -- the client's Finished, the server's HANDSHAKE_DONE
+ *        `connected` with nothing of it drained -- the client's Finished, the server's HANDSHAKE_DONE in the backend
  *        --, and a close made there through the backend itself (`backend()->close()`) ended the connection before the
- *        library wrote it: the client's server, its handshake never complete, was told a transport close, its
- *        application's code replaced by APPLICATION_ERROR, never `connected`. 3.3.0 wrote the read's packets first.
+ *        library wrote them: the client's server, its handshake never complete, was told a transport close, its
+ *        application's code replaced by APPLICATION_ERROR, never `connected`. 3.3.0 drained the read's packets first.
+ *        The drain writes what the library gives: its pacer may hold the flight for a later pass on a path of several
+ *        milliseconds (3.3.0 too), where no drain makes it leave sooner. On this loopback path it gives it at once.
  *        Row "client": the client closes through its backend from its `connected` (code 7); its server must be told
  *        `connected`, then the close, with that code. Row "server": the server does from its own (code 9). In both,
- *        the backend owes nothing when `connected` is told.
+ *        the backend wants to write nothing when `connected` is told: the drain ran.
  */
-TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldOnceThatReadsPacketsAreWritten) {
+TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldAfterThatReadsPacketDrain) {
     namespace t = quic_endpoint_loop_connected_test;
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
     qb::io::async::init();
@@ -1339,10 +1341,11 @@ TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldOnceThatReadsPacketsAreWr
         std::cout << "[CONNECTED ] " << (the_client_leaves ? "client" : "server") << " closes from its connected: owed there "
                   << (the_client_leaves ? client : server).owed << "; its peer was told " << t::spelled(peer.told) << ", reason "
                   << static_cast<int>(peer.reason) << ", code " << peer.closed_with << '\n';
-        EXPECT_FALSE(client.owed) << "the client's backend still owed packets when it was told connected";
-        EXPECT_FALSE(server.owed) << "the server's backend still owed packets when it was told connected";
+        EXPECT_FALSE(client.owed) << "the client's backend still wanted to write when it was told connected: no drain ran";
+        EXPECT_FALSE(server.owed) << "the server's backend still wanted to write when it was told connected: no drain ran";
         ASSERT_FALSE(peer.told.empty());
-        EXPECT_EQ(peer.told.front()[0], '+') << "the peer was told the close of a connection it was not told connected";
+        EXPECT_EQ(peer.told.front()[0], '+')
+            << "the peer was told the close of a connection it was not told connected: the flight the library gave stayed unwritten";
         EXPECT_EQ(peer.reason, qb::io::quic::disconnect_reason::application_close);
         EXPECT_EQ(peer.closed_with, the_client_leaves ? 7u : 9u) << "the application's code did not reach the peer";
         client.close();
