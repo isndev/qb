@@ -34,9 +34,24 @@
 #include <vector>
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/branch_hints.h>
+#include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
 
+namespace qb::io {
+template <typename IO>
+class istream;
+} // namespace qb::io
+
 namespace qb::io::async {
+template <typename Derived>
+class file;
+
+namespace detail {
+/// The stream that owns the input. TCP clients and files expose their transport's input through
+/// a public using-declaration. A component with none of these bases supplies its own buffer.
+template <typename IO>
+using stream_part_t = qb::detail::part_t<IO, quic::client, quic::detail::session_base, tcp::client, file, qb::io::istream>;
+} // namespace detail
 
 /**
  * @interface IProtocol
@@ -312,22 +327,8 @@ no_protocol() noexcept {
  */
 template <typename _IO_>
 class AProtocol : public IProtocol {
-    /**
-     * @brief Friend declaration for the base I/O class of the associated I/O component
-     * @details
-     * This friendship declaration allows the base I/O template class of the associated I/O component
-     * to access protected members of this protocol. The base_io_t is typically defined within the
-     * I/O component class (_IO_) as an alias to one of several possible base template classes:
-     * - qb::io::async::io<_Derived>
-     * - qb::io::async::file_watcher<_Derived>
-     * - qb::io::async::directory_watcher<_Derived>
-     * - qb::io::async::input<_Derived>
-     * - qb::io::async::output<_Derived>
-     * - qb::io::async::tcp::client<_Derived, _Transport, _Server>
-     *
-     * The exact base_io_t is determined at compile time based on the template parameter _IO_.
-     */
-    friend typename _IO_::base_io_t;
+    // A component may name Protocol::message while still incomplete. Dispatch uses the public
+    // IProtocol interface and needs neither friendship nor a lookup on that incomplete component.
 
 protected:
     _IO_ &_io; /**< Reference to the I/O component instance that this protocol is associated with. */

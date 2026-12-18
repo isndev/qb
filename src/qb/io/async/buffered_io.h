@@ -19,7 +19,17 @@
 #include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
 
+namespace qb::io {
+template <typename IO>
+class stream;
+} // namespace qb::io
+
 namespace qb::io::async {
+namespace detail {
+/// An istream alone leaves the write queue to the component.
+template <typename IO>
+using write_part_t = qb::detail::part_t<IO, quic::client, quic::detail::session_base, qb::io::stream>;
+} // namespace detail
 
 namespace quic {
 template <typename Derived, typename StreamSession>
@@ -85,7 +95,7 @@ inline constexpr bool forwards_disconnection = !requires {
  * `transport::udp`, never this class.
  *
  * This intentionally mirrors the protocol contract of async::io: protocols are
- * owned here, can be switched at runtime, and always parse from Derived::in().
+ * owned here and can be switched at runtime. Shipped framers read the stream base's input.
  */
 template <typename _Derived>
 class buffered_io {
@@ -122,7 +132,7 @@ public:
     _Protocol *
     switch_protocol(_Args &&...args) {
         auto up = std::make_unique<_Protocol>(std::forward<_Args>(args)...);
-        if (up->ok()) {
+        if (static_cast<IProtocol &>(*up).ok()) {
             auto *raw = up.get();
             _protocol_list.push_back(std::move(up));
             _protocol = raw;
@@ -173,12 +183,13 @@ public:
 
     [[nodiscard]] bool
     has_pending_read() const noexcept {
-        return _protocol->ok() && derived().pendingRead() > 0; // sentinel ok()==false ⇒ no framed read
+        return _protocol->ok()
+               && static_cast<detail::stream_part_t<_Derived> const &>(derived()).pendingRead() > 0; // sentinel ok()==false ⇒ no framed read
     }
 
     [[nodiscard]] bool
     has_pending_write() const noexcept {
-        return derived().pendingWrite() > 0;
+        return static_cast<detail::write_part_t<_Derived> const &>(derived()).pendingWrite() > 0;
     }
 
     [[nodiscard]] std::size_t
@@ -227,7 +238,7 @@ public:
     template <typename... _Args>
     auto &
     publish(_Args &&...args) {
-        auto &d = derived();
+        auto &d = static_cast<detail::write_part_t<_Derived> &>(derived());
         if (unlikely(_is_disposed || _reason))
             return d.out();
 
@@ -291,7 +302,7 @@ public:
             return false;
         if (_protocol == no_protocol()) { // no real protocol (NoProtocol sentinel): raw passthrough
             if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                const auto pending = derived().pendingRead();
+                const auto pending = static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
                 if (pending) {
                     // A throw ends the object (`handler_error`), answered as the message path answers a reason: the
                     // caller reads the result to dispose of it (Huly QB-1283).
@@ -299,7 +310,7 @@ public:
                             auto evt = event::pending_read{pending};
                             derived().on(std::move(evt));
                         }))
-                        return derived().pendingWrite() > 0;
+                        return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
                 }
             }
             return true;
@@ -325,8 +336,8 @@ public:
             const auto frame_exceeds_pending = [&]() noexcept {
                 if (!_protocol->should_flush())
                     return false;
-                if constexpr (requires { derived().pendingRead(); })
-                    return ret > derived().pendingRead();
+                if constexpr (requires { static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead(); })
+                    return ret > static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
                 else
                     return false;
             }();
@@ -356,17 +367,17 @@ public:
 
             if (unlikely(_reason)) {
                 if (likely(old_should_flush))
-                    derived().flush(ret);
+                    static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
                 end_dispatch();
-                return derived().pendingWrite() > 0;
+                return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
             }
 
             // !ok() — or onMessage() dropped the protocol entirely (clear_protocols() → the
             // NoProtocol sentinel, ok()==false). Caught by ok() alone; no per-message null check.
             if (unlikely(!_protocol->ok())) {
                 if (likely(old_should_flush))
-                    derived().flush(ret);
-                if (derived().pendingWrite() > 0) {
+                    static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
+                if (static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0) {
                     end_dispatch();
                     return true;
                 }
@@ -377,7 +388,7 @@ public:
             }
 
             if (likely(old_should_flush))
-                derived().flush(ret);
+                static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
         }
         end_dispatch();
 
@@ -385,7 +396,7 @@ public:
             // A throw ends the object (`handler_error`), answered as the message path answers a reason: the caller
             // reads the result to dispose of it (Huly QB-1283).
             bool       returned = true;
-            const auto pending  = derived().pendingRead();
+            const auto pending  = static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
             if (pending) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
                     returned = detail::run_session_handler(*this, "on(event::pending_read)", [this, pending] {
@@ -402,7 +413,7 @@ public:
                 }
             }
             if (unlikely(!returned))
-                return derived().pendingWrite() > 0;
+                return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
         }
         return _protocol->ok(); // sentinel ok()==false (loop above only runs for a real protocol)
     }

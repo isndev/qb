@@ -1341,7 +1341,7 @@ public:
     on(EV_EVENT &event, int revents) {
         // Safe reinterpret_cast: event::base<EV_EVENT> is standard-layout compatible
         // with EV_EVENT (libev watcher). Required for the C++ wrapper pattern around libev.
-        auto &w    = *reinterpret_cast<event::base<EV_EVENT> *>(&event);
+        auto &w    = *reinterpret_cast<event::base<EV_EVENT> *>(std::addressof(event));
         w._revents = revents;
         // Record this handler as mid-dispatch so a re-entrant clear() (from inside invoke())
         // does not destroy it out from under the in-flight call. invoke() may `delete this`

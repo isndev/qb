@@ -27,7 +27,18 @@
 #include "../async/protocol.h"
 #include "../async/teardown.h" /* detail::log_handler_exception (Huly QB-1283) */
 
+namespace qb::io::transport {
+class accept;
+class saccept;
+} // namespace qb::io::transport
+
 namespace qb::io::protocol {
+
+namespace detail {
+template <typename IO>
+using listener_t = std::conditional_t<qb::detail::derives_from<transport::accept, IO>, transport::accept,
+                                      std::conditional_t<qb::detail::derives_from<transport::saccept, IO>, transport::saccept, IO>>;
+} // namespace detail
 
 /**
  * @class accept
@@ -77,7 +88,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        return static_cast<size_t>(this->_io.getAccepted().is_open());
+        return static_cast<size_t>(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted().is_open());
     }
 
     /**
@@ -101,11 +112,11 @@ public:
     void
     onMessage(std::size_t /*size*/) noexcept final { // size is unused
         try {
-            this->_io.on(std::move(this->_io.getAccepted()));
+            this->_io.on(std::move(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted()));
         } catch (...) {
             async::detail::log_handler_exception("an acceptor's on(socket)", "the acceptor goes on");
         }
-        if (auto &accepted = this->_io.getAccepted(); accepted.is_open()) [[unlikely]]
+        if (auto &accepted = static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted(); accepted.is_open()) [[unlikely]]
             accepted.close();
     }
 

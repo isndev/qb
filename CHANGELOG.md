@@ -1464,8 +1464,10 @@ policy.
   `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
   named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
-  were. `base_io_t` is still looked up by name by `timeout_of_io_object` and `with_timeout` (`io.h`) and by a
-  protocol's friend declaration (`protocol.h`). Asked of the base:
+  were. `timeout_of_io_object` and `with_timeout` (`io.h`) still look up `base_io_t` by name. In 3.3.0
+  `AProtocol` also names that type as a friend. `AProtocol` needs no friendship for dispatch through
+  `IProtocol`, so a component can name its message type even while the component is incomplete.
+  Asked of the base:
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
@@ -1501,11 +1503,17 @@ policy.
     `dispose()` in 3.3.0. The state and reason checks, explicit disconnects, protocol end, epoch check and further
     paths to disposal are new. Reading the class there can leave an ended stream without a reset, end a disposed
     session again, skip disposal or credit, or return no session after registration. A session built on none of qb's QUIC session
-    bases supplies those operations itself, as in 3.3.0. The registry still asks the session's class
-    itself for `account_written()` after a send and for the admission setters, as in 3.3.0. A constructor without an
-    id gets `assign_stream_id()` first. The registry then tries `assign_quic_ids()`, falling back to separate
-    `assign_stream_id()` and `assign_connection_id()` calls. Each call needs a usable declaration. Hiding the
-    combined setter can thus select the separate ones. A replacement setter must store the admitted ids in the base.
+    bases supplies those operations itself, as in 3.3.0. In 3.3.0 the registry asks the class for
+    `account_written()` after a send and for the admission setters. It now asks the same stream base whose
+    ids and queue it reads. A constructor without an id gets `assign_stream_id()` first. The registry then
+    tries `assign_quic_ids()`, falling back to separate `assign_stream_id()` and `assign_connection_id()` calls.
+    For a class with no such base, hiding the combined setter can still select the separate ones.
+    The built-in framers read the stream's `in()`. Buffered dispatch checks and reports that input's
+    `pendingRead()` and consumes it with its `flush()`. In 3.3.0 a different count can reject a complete frame
+    or suppress its notification, and a different flush can leave it for a second delivery. The byte write,
+    variadic `publish()` and `operator<<` use the stream's `out()`, `pendingWrite()` and `max_write_buffer_size()`.
+    In 3.3.0 a different output or count can divert a variadic write or let insertion exceed the limit.
+    The program still chooses `Protocol` and its `on(...)` handlers.
 
   Selection requires a complete class. An inaccessible or ambiguous conversion, or no unique best base among
   different templates, also gives a `qb::detail::part` diagnostic. Two specializations of the same template can

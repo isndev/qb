@@ -75,6 +75,7 @@
 #ifndef QB_IO_ASYNC_COROUTINE_TASK_H
 #define QB_IO_ASYNC_COROUTINE_TASK_H
 
+#include <memory>
 #include <array>
 #include <atomic>
 #include <coroutine>
@@ -1224,7 +1225,7 @@ public:
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> caller) noexcept {
         auto &promise     = promise_of(task_.handle());
-        awaited_          = &promise;
+        awaited_          = std::addressof(promise);
         promise.borrower_ = &awaited_;
         return task_.await_suspend(caller);
     }

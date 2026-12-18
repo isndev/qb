@@ -26,6 +26,7 @@
  * @ingroup Compression
  */
 
+#include <memory>
 #include <algorithm>
 #include <cstddef>
 #include <functional>
@@ -605,7 +606,7 @@ compress(Output &output, const char *data, std::size_t size, int level, int wind
         detail::deflate_into(data, size, level, window_bits, [&output](std::size_t produced, std::size_t window) {
             if (output.size() < produced + window)
                 output.resize(produced + window);
-            return reinterpret_cast<Bytef *>(&output[0] + produced);
+            return reinterpret_cast<Bytef *>(std::addressof(output[0]) + produced);
         });
     output.resize(size_compressed);
     return size_compressed;
@@ -661,7 +662,7 @@ uncompress(Output &output, const char *data, std::size_t size, std::size_t max, 
         detail::inflate_into(data, size, max, window_bits, [&output](std::size_t produced, std::size_t window) {
             if (output.size() < produced + window)
                 output.resize(produced + window);
-            return reinterpret_cast<Bytef *>(&output[0] + produced);
+            return reinterpret_cast<Bytef *>(std::addressof(output[0]) + produced);
         });
     output.resize(size_uncompressed);
     return size_uncompressed;

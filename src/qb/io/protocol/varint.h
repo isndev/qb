@@ -275,7 +275,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = this->_io.in();
+        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
         const auto  size   = buffer.size();
         if (!_header) {
             if (size <= _LeadBytes)
@@ -369,7 +369,7 @@ public:
      */
     void
     onMessage(std::size_t size) final {
-        const char *frame  = this->_io.in().cbegin();
+        const char *frame  = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in().cbegin();
         const auto  header = this->header_size();
         this->_io.on(message{this->shiftSize(size), frame + header, frame, header});
     }

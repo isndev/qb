@@ -88,7 +88,7 @@ public:
     getMessageSize() noexcept final {
         if (_handshake_done)
             return 0;
-        const auto result = this->_io.transport().do_handshake();
+        const auto result = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).transport().do_handshake();
         if (result <= 0) {
             _pending_handshake_size = 0;
             return 0;
