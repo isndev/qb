@@ -1420,20 +1420,24 @@ policy.
     them in qb's place -- a session that had ended taken for one that goes on, its stream never reset; one disposed of
     ended again; one never disposed of; what its input held never given back; a registration that answered no session --
     or, hidden, left the registry's branch skipped. A session type of one's own, built on none of qb's QUIC session
-    bases, is asked itself: those names are its contract, as they were.
+    bases, is asked itself: those names are its contract, as they were. The registry still asks the session's class
+    itself, by name, as in 3.3.0, for `account_written()` -- what a hand-over sent -- and for `assign_stream_id()`,
+    `assign_connection_id()` and `assign_quic_ids()` -- the ids of an admission: a member of the program's under one of
+    those names is called in qb's place or, hiding qb's, leaves the call out.
 
-  Three shapes are refused at compile time, each with a message that says so (`qb::part: ...`): a class that has two
-  of the bases asked for, a class that has the base as a base that is not public, and a class -- a registry's session
-  class among them -- asked where it is not complete. A class that has two specializations of ONE of the templates is
-  asked itself, as it was: every name the two declare is ambiguous there. A program in which no class declares one of
-  these names over the base of qb's that has it is compiled to the same code: twelve units of the suite give the same
-  object file, byte for byte, with and without the change (Apple clang 21, Release), and no class changes size.
-  Witnessed in `qb-io-test-unit-part` (what is found for a class built on each base, on none, on two), its four build
-  contracts (`qb-io-test-unit-part-two-bases`, `-part-not-public`, `-part-incomplete`, `-part-session-incomplete`),
-  `qb-io-test-unit-program-names` (each name declared by a program's class, and the code of qb's that asks, run; a
-  session class built on none of qb's bases, asked as it was), `qb-io-test-unit-quic-adapter` (a session with a
-  `server()` of its own ends under a frame of its server's endpoint) and `qb-core-test-unit-program-function-names` (a
-  program's own `part` and `io_base`, called without a qualifier on its actor, its TCP session and its QUIC session).
+  Three shapes are refused at compile time, each with a message that says so (`qb::detail::part: ...`): a class that has
+  two of the bases asked for, a class that has the base as a base that is not public, and a class -- a registry's
+  session class among them -- asked where it is not complete. A class that has two specializations of ONE of the
+  templates is asked itself, as it was: every name the two declare is ambiguous there. A program in which no class
+  declares one of these names over the base of qb's that has it is compiled to the same code: twelve units of the suite
+  give the same object file, byte for byte, with and without the change (Apple clang 21, Release), and no class changes
+  size. Witnessed in `qb-io-test-unit-part` (what is found for a class built on each base, on none, on two), its four
+  build contracts (`qb-io-test-unit-part-two-bases`, `-part-not-public`, `-part-incomplete`,
+  `-part-session-incomplete`), `qb-io-test-unit-program-names` (each name declared by a program's class, and the code of
+  qb's that asks, run; a session class built on none of qb's bases, asked as it was), `qb-io-test-unit-quic-adapter` (a
+  session with a `server()` of its own ends under a frame of its server's endpoint) and
+  `qb-core-test-unit-program-function-names` (a program's own `part` and `io_base`, called without a qualifier on its
+  actor, its TCP session and its QUIC session).
 
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
   copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that
