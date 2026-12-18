@@ -393,11 +393,11 @@ public:
     }
 
 private:
-    /// Whether a session has output queued -- what it exposes of its queue: `pendingWrite()` is its base's.
+    /// Whether a session has output queued: the queue its `tcp::client` base exposes, whatever `out()` its class has.
     [[nodiscard]] static bool
     output_queued_([[maybe_unused]] _Session &session) noexcept {
-        if constexpr (requires { session.out().size(); })
-            return session.out().size() != 0;
+        if constexpr (requires { qb::part<tcp::client>(session).out().size(); })
+            return qb::part<tcp::client>(session).out().size() != 0;
         else
             return false;
     }

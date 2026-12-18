@@ -19,7 +19,8 @@
  *
  *   - a QUIC session and its server (`buffered_io::dispose()`): `has_server`, `server()`, `connection_id()`, `id()`;
  *   - a class and its io base: `base_io_t` (`io_handler`, pipe.h's `operator<<`), `max_message_size()` (the varint
- *     and netstring framers).
+ *     and netstring framers);
+ *   - a TCP session and its output (`io_handler::extractSession()`): `out()`.
  *
  * And one class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it is
  * asked as it was.
@@ -262,6 +263,32 @@ struct take_transport {
 };
 
 // =============================================================================
+// A TCP session and its output
+// =============================================================================
+
+class outbox_registry;
+
+/// A TCP session of the program's whose `out()` is its own: the outbox of what it has yet to decide to send, nothing
+/// of the octets its transport has queued.
+class outbox_session : public async::tcp::client<outbox_session, qb::io::transport::tcp, outbox_registry> {
+    qb::allocator::pipe<char> _outbox;
+
+public:
+    using client::client;
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _outbox;
+    }
+};
+
+class outbox_registry : public async::io_handler<outbox_registry, outbox_session> {};
+
+/// `io_handler::output_queued_()`, what `extractSession()` asks of the session it lets go.
+struct output_queued {
+    using type = bool (*)(outbox_session &) noexcept;
+};
+
+// =============================================================================
 // A session built on none of qb's bases
 // =============================================================================
 
@@ -336,6 +363,9 @@ struct take_desk_transport {
 template struct qb::io::test::private_member_door<
     program_names_test::take_desk_transport,
     &qb::io::async::io_handler<program_names_test::desk_registry, program_names_test::desk_session>::take_transport_>;
+template struct qb::io::test::private_member_door<
+    program_names_test::output_queued,
+    &qb::io::async::io_handler<program_names_test::outbox_registry, program_names_test::outbox_session>::output_queued_>;
 template struct qb::io::test::private_member_door<
     program_names_test::take_transport,
     &qb::io::async::io_handler<program_names_test::chat_registry, program_names_test::chat_session>::take_transport_>;
@@ -492,6 +522,33 @@ TEST(ProgramNames, ASessionExtractedIsStoppedThroughItsIoBaseWhateverItsClassNam
     const auto       taken = qb::io::test::private_member<n::take_transport>::pointer(session, false);
     EXPECT_FALSE(taken.is_open());
     EXPECT_EQ(session.own_stops, 0) << "the extraction ran the stop() of the program's class in place of its io base's";
+}
+
+// =============================================================================
+// A TCP session and its output
+// =============================================================================
+
+/**
+ * @test A session's queued output is read in the queue its TCP client base has, not in an `out()` of its class's own
+ * @brief Huly QB-1284: `io_handler::extractSession()` asked the session's class for `out()`. One of the program's own
+ *        there -- its outbox, empty -- answered that nothing was queued while the transport's queue held octets: a
+ *        TLS stream extracted so was not marked cut, and its next owner's close told the peer a stream with octets
+ *        missing was whole.
+ */
+TEST(ProgramNames, ASessionsQueuedOutputIsReadInItsTcpClientBasesQueue) {
+    namespace n = program_names_test;
+    qb::io::async::init();
+    n::outbox_registry registry;
+    n::outbox_session  session{registry};
+    const auto         queued = qb::io::test::private_member<n::output_queued>::pointer;
+    auto &queue = static_cast<qb::io::async::tcp::client<n::outbox_session, qb::io::transport::tcp, n::outbox_registry> &>(session).out();
+    EXPECT_FALSE(queued(session));
+    queue << "octets";
+    ASSERT_EQ(session.out().size(), 0u) << "the class's own out() is not the one its name finds: the case proves nothing";
+    EXPECT_TRUE(queued(session)) << "the transport's queue holds octets, and the session's own out() -- empty -- was read";
+    queue.reset();
+    session.out() << "a line the program keeps";
+    EXPECT_FALSE(queued(session)) << "the transport's queue is empty, and the session's own out() was read";
 }
 
 // =============================================================================
