@@ -12971,3 +12971,45 @@ TEST(QuicAdapterLifetime, AProgramsServerWithAMemberTypeNamedOwnCallCompilesAndR
     ASSERT_NE(server.register_stream_session(5, 0), nullptr);
     EXPECT_EQ(calls_open, 1u) << "the registration ran under no call of the endpoint";
 }
+
+namespace quic_adapter_program_names_test {
+
+/// An endpoint class that overrides one handler and dispatches that event from its own code, both ways.
+class TellsBareAndThroughTheEndpoint : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    bool framed = false; ///< whether the handler last ran under a frame of the endpoint's own
+
+    void
+    tell_unqualified() {
+        dispatch(qb::io::async::quic::event::connected{0, "h3"}); // this class's handler: the endpoint's are hidden
+    }
+    void
+    tell_through_the_endpoint() {
+        endpoint::dispatch(qb::io::async::quic::event::connected{0, "h3"});
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        framed = this->*qb::io::test::private_member<quic_adapter_own_frame_test::stack_mark>::pointer != nullptr;
+    }
+};
+
+} // namespace quic_adapter_program_names_test
+
+/**
+ * @test A class that overrides a handler runs it bare by its own unqualified dispatch, and under a frame of the
+ *       endpoint by `endpoint::dispatch`
+ * @brief Huly QB-1284: what the endpoint's `dispatch` template documents of a derived class's own dispatches. A class
+ *        that overrides a handler hides that template: its own unqualified `dispatch(event{...})` is the handler
+ *        itself, under no frame; written `endpoint::dispatch(event{...})`, the same event is told under one.
+ */
+TEST(QuicAdapterLifetime, AClassThatOverridesAHandlerRunsItBareByItsOwnDispatchAndFramedThroughTheEndpoints) {
+    quic_adapter_program_names_test::TellsBareAndThroughTheEndpoint endpoint;
+    endpoint.framed = true;
+    endpoint.tell_unqualified();
+    EXPECT_FALSE(endpoint.framed) << "the class's own dispatch reached a frame of the endpoint: its documentation says none";
+    endpoint.tell_through_the_endpoint();
+    EXPECT_TRUE(endpoint.framed) << "endpoint::dispatch() told the event under no frame";
+}

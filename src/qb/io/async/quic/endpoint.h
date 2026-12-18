@@ -2069,10 +2069,16 @@ private:
     }
 
 protected:
-    /// An event a class derived from the endpoint dispatches from its own code, built in place: its handler runs under a
-    /// frame of the endpoint, as every dispatch the endpoint makes (`tell()`) -- the endpoint destroyed by the handler is
-    /// refused as the handler returns, before anything of the endpoint is read (Huly QB-1284). An event passed as a
-    /// temporary binds here before it binds the handler's `const &`; one the class names binds the handler itself.
+    /// An event a class derived from the endpoint dispatches from its own code, built in place, when the call reaches
+    /// this template: its handler then runs under a frame of the endpoint, as every dispatch the endpoint makes
+    /// (`tell()`) -- the endpoint destroyed by the handler is refused as the handler returns, before anything of the
+    /// endpoint is read (Huly QB-1284). The call reaches it written `endpoint::dispatch(event{...})`, or unqualified in
+    /// a class that declares no `dispatch` of its own: a temporary binds here before it binds a handler's `const &`.
+    /// A class that overrides a handler hides this template, as it hides every `dispatch` of the endpoint's: its own
+    /// unqualified `dispatch(event{...})` is that handler, called bare, under no frame -- and so is an event the class
+    /// names, in any class. Nothing of the endpoint runs between such a call and the handler: an endpoint destroyed by
+    /// it is refused where the nearest frame under the call ends -- a dispatch the endpoint made, a call of it --, and
+    /// by nothing when the class called from outside every frame.
     template <typename Event>
     requires(!std::is_lvalue_reference_v<Event>)
     void
