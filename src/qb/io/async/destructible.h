@@ -42,9 +42,17 @@ namespace detail {
 
 struct handler_frame_access;
 
+/// One frame of an object on the stack: the frame it was made under -- null in the one record that is no frame's -- and
+/// whether the object was destroyed under it.
+struct handler_frame_record {
+    handler_frame_record *outer     = nullptr;
+    bool                  destroyed = false;
+};
+
 /**
- * @brief What `destructible_in_handlers<T>` holds and does, whatever `T`: the object's pointer to its frame's mark, the
- *        frames, and the destructor that sets the mark. Never a base one writes: `destructible_in_handlers<T>` is.
+ * @brief What `destructible_in_handlers<T>` holds and does, whatever `T`: the object's pointer to the record of its
+ *        innermost frame, the frames, and the destructor that marks them. Never a base one writes:
+ *        `destructible_in_handlers<T>` is.
  * @details qb's io functions read the opt-in from this class -- `destructible_object<D>` -- and make their frames of
  *          it, so that a class further derived from the one that opted in (one that adds a `with_timeout` of its own)
  *          is seen too.
@@ -53,29 +61,26 @@ class handler_destructible {
 public:
     /**
      * @brief A frame around code that may destroy its object, and the mark the destruction sets (`destroyed()`).
-     * @details The outermost frame of the object on the stack puts its own mark in the object, and takes it back at its
-     *          end unless the object was destroyed under it; a frame under it shares that mark. An automatic object of a
-     *          function that does not suspend under it: never kept, never held across a coroutine's suspension, never
-     *          allocated. qb's io functions hold one around every handler they run; a function of the derived class's
-     *          own holds one where it calls something that may destroy the object, and reads `destroyed()` before it
-     *          reads the object again.
+     * @details A frame holds a record on its own stack: it puts its address in the object, with the address the object
+     *          held -- the record of the frame it is under, or the one record that is no frame's --, and puts that one
+     *          back at its end unless the object was destroyed under it. An automatic object of a function that does
+     *          not suspend under it: never kept, never held across a coroutine's suspension, never allocated. qb's io
+     *          functions hold one around every handler they run; a function of the derived class's own holds one where
+     *          it calls something that may destroy the object, and reads `destroyed()` before it reads the object again.
      */
     class frame {
     public:
         explicit frame(handler_destructible &object) noexcept
-            : _mark(object._frame) {
-            if (_mark)
-                return; // under a frame of the object's: that frame's mark is this one's
-            _mark = &_destroyed;
-            _set  = &object._frame;
-            // The address of a mark on the stack, stored in the object: g++ 12 and later (-Wdangling-pointer, in -Wall)
+            : _object(object) {
+            _record.outer = object._frame;
+            // The address of a record on the stack, stored in the object: g++ 12 and later (-Wdangling-pointer, in -Wall)
             // cannot see that the frame takes it back at its end -- or that the object is gone when it does not. A
             // false positive, silenced at this one store, as the QUIC endpoint's own frames do.
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
 #endif
-            object._frame = &_destroyed;
+            object._frame = &_record;
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
@@ -87,24 +92,23 @@ public:
         static void *operator new(std::size_t)   = delete; // one call's scope: never kept
         static void *operator new[](std::size_t) = delete;
 
-        /// The frame's end: the outermost one takes its mark back from the object -- unless the object was destroyed
-        /// under it, and is not read.
+        /// The frame's end: the object holds again what it held before this frame -- unless it was destroyed under it,
+        /// and is not read.
         ~frame() noexcept {
-            if (_set && !_destroyed)
-                *_set = nullptr;
+            if (!_record.destroyed)
+                _object._frame = _record.outer;
         }
 
-        /// Whether the object was destroyed under this frame -- or under the outermost frame of its stack, which this one
-        /// shares. Read before the object, never after: set, the object is gone.
+        /// Whether the object was destroyed under this frame. Read before the object, never after: set, the object is
+        /// gone.
         [[nodiscard]] bool
         destroyed() const noexcept {
-            return *_mark;
+            return _record.destroyed;
         }
 
     private:
-        bool  *_mark;                ///< the outermost frame's mark: its own when it is the outermost
-        bool **_set       = nullptr; ///< the object's pointer, when this frame set it
-        bool   _destroyed = false;   ///< set by the object's destructor, through its pointer
+        handler_destructible &_object;
+        handler_frame_record  _record; ///< `destroyed` is set by the object's destructor, through the object's pointer
     };
 
 protected:
@@ -113,17 +117,23 @@ protected:
     handler_destructible(handler_destructible const &)            = delete;
     handler_destructible &operator=(handler_destructible const &) = delete;
 
-    /// Destroyed under a frame: the frame's mark is set -- every frame of that stack returns as control comes back to it,
-    /// reading nothing of the object.
+    /// Destroyed under its frames: each one's record is marked -- every frame of that stack returns as control comes back
+    /// to it, reading nothing of the object. Under none, the walk ends where it starts and nothing is written.
     ~handler_destructible() noexcept {
-        if (_frame)
-            *_frame = true;
+        for (handler_frame_record *record = _frame; record->outer != nullptr; record = record->outer)
+            record->destroyed = true;
     }
 
 private:
     friend struct handler_frame_access;
 
-    bool *_frame = nullptr; ///< the mark of the outermost frame of this object on the stack; null outside every frame
+    /// The record that is no frame's: what an object under no frame points at, and where every walk ends. Constant, so
+    /// that nothing can mark it: it is told from a frame's record by its null `outer`, never by its address.
+    static constexpr handler_frame_record _no_frame{};
+
+    /// The record of the innermost frame of this object on the stack; `_no_frame` under none. Never null: only a frame
+    /// writes it, with its own record or with what it found.
+    handler_frame_record *_frame = const_cast<handler_frame_record *>(&_no_frame);
 };
 
 /// Whether qb's io functions hold frames around the handlers of a `T`: its class, or one of its bases, opted in
@@ -210,13 +220,14 @@ opt_in_of() noexcept {
  *
  *          How: every function of qb that runs a handler of the object is under a frame of it -- the io dispatch
  *          (`io<>::on(event::io const&)`), `io<>::dispose()` (reached outside a dispatch through `disconnect_now()`),
- *          the timer's `on(event::timer&)` --: the outermost frame on the stack puts a mark on its own stack and the
- *          object holds one pointer to it, null outside every frame; a frame under it shares that mark, and nothing is
- *          linked. This base's destructor sets the mark. Each place of qb that reads the object after a handler
- *          returns -- or after a function that ran one returns -- reads the mark first: set, it returns at once, and
- *          reads nothing of the object, its protocol or the event it was dispatched. A protocol of one's own ends its
- *          `onMessage()` with the call of the handler, as qb's do, or reads nothing of itself after it: it is destroyed
- *          with the object.
+ *          the timer's `on(event::timer&)` --: a frame keeps a record on its own stack, the object points at the
+ *          record of its innermost frame, and each record at the one its frame was made under. Under no frame the object
+ *          points at one constant record that is no frame's: its pointer is never null, in any build. This base's
+ *          destructor marks the record of every frame the object is under. Each place of qb that reads the object after
+ *          a handler returns -- or after a function that ran one returns -- reads its frame's record first: marked, it
+ *          returns at once, and reads nothing of the object, its protocol or the event it was dispatched. A protocol of
+ *          one's own ends its `onMessage()` with the call of the handler, as qb's do, or reads nothing of itself after
+ *          it: it is destroyed with the object.
  *
  *          What it costs: a pointer in the object; under a frame a few loads and tests per dispatch and one per message,
  *          for an object derived from this base. Every other type compiles none of it: each test is under
@@ -275,41 +286,42 @@ protected:
 
 namespace detail {
 
-/// How qb's io functions reach the mark of an object that opted in.
+/// How qb's io functions reach the frames of an object that opted in.
 struct handler_frame_access {
-    /// The mark of the outermost frame of `object` on the stack: read before a handler, it says after the handler
-    /// whether the object is still there. Only under a frame.
-    [[nodiscard]] static bool const &
-    mark(handler_destructible &object) noexcept {
-        assert(object._frame && "a handler of an object destructible in its handlers runs under no frame of it");
-        return *object._frame;
+    /// The record of the innermost frame of `object` on the stack: read before a handler, it says after the handler
+    /// whether the object is still there. Under no frame it is the record that is no frame's, which nothing marks.
+    [[nodiscard]] static handler_frame_record const *
+    record(handler_destructible const &object) noexcept {
+        return object._frame;
     }
 
     /// Whether a frame of `object` is on the stack: true inside every handler qb runs, false once the function that
     /// ran it has returned.
     [[nodiscard]] static bool
     framed(handler_destructible const &object) noexcept {
-        return object._frame != nullptr;
+        return object._frame->outer != nullptr;
     }
 };
 
-/// What a function of qb that runs under a frame reads, before a handler, of an object that opted in: the mark of
+/// What a function of qb that runs under a frame reads, before a handler, of an object that opted in: the record of
 /// that frame, which says after the handler whether the object is still there.
 class frame_mark {
-    bool const &_mark;
+    handler_frame_record const *_record;
 
 public:
-    explicit frame_mark(handler_destructible &object) noexcept
-        : _mark(handler_frame_access::mark(object)) {}
+    explicit frame_mark(handler_destructible const &object) noexcept
+        : _record(handler_frame_access::record(object)) {
+        assert(_record->outer != nullptr && "a handler of an object destructible in its handlers runs under no frame of it");
+    }
 
     /// The io base of an object that opted in (`detail::run_session_handler()`): its object, then this base.
     template <typename D>
     explicit frame_mark(io<D> &component) noexcept
-        : frame_mark(static_cast<handler_destructible &>(static_cast<D &>(component))) {}
+        : frame_mark(static_cast<handler_destructible const &>(static_cast<D &>(component))) {}
 
     [[nodiscard]] bool
     destroyed() const noexcept {
-        return _mark;
+        return _record->destroyed;
     }
 };
 
