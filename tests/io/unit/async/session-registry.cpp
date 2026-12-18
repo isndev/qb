@@ -527,8 +527,9 @@ TEST(SessionRegistry, ADestructorMayRegisterItsSuccessorUnderItsOwnId) {
         session_registry_alloc::counting = false;
         EXPECT_EQ(successor->received, 1u);
         EXPECT_EQ(server.session_count(), 3u);
-        if (qb::test::global_allocation::replaced) // where the allocations are counted
+        if (qb::test::global_allocation::replaced) { // where the allocations are counted
             EXPECT_EQ(session_registry_alloc::made.load(), 0u) << "the next broadcast listed the sessions again";
+        }
     }
 }
 
