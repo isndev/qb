@@ -48,8 +48,8 @@ class endpoint;
 
 namespace detail {
 /// The stream base holds the ids, pipes and lifecycle of both client forms and of sessions written
-/// directly on it. The program supplies the corresponding operations on an unrelated session. Admission
-/// setters, write accounting and event handlers have their own probes below.
+/// directly on it. Admission and send use that same base. An unrelated session supplies its own
+/// operations. Event handlers always belong to the program.
 inline constexpr auto session_part = qb::detail::part<quic::client, session_base>;
 
 /// Frame and scope names in a derived facade cannot hide the frames of qb's endpoint.
@@ -564,8 +564,8 @@ protected:
                         end_on_refused_send(session);
                         throw;
                     }
-                    if constexpr (requires(StreamSession &s) { s.account_written(size); })
-                        session.account_written(size);
+                    if constexpr (requires(StreamSession &s) { detail::session_part(s).account_written(size); })
+                        detail::session_part(session).account_written(size);
                 }
                 if (out.empty()) [[likely]] {
                     chunk.reset();
@@ -1985,14 +1985,15 @@ private:
 
     static void
     assign_stream_id(StreamSession &session, std::uint64_t stream_id) {
-        if constexpr (requires(StreamSession &s) { s.assign_stream_id(stream_id); })
-            session.assign_stream_id(stream_id);
+        auto &stream = detail::session_part(session);
+        if constexpr (requires { stream.assign_stream_id(stream_id); })
+            stream.assign_stream_id(stream_id);
     }
 
     static void
     assign_quic_ids(StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id) {
-        if constexpr (requires(StreamSession &s) { s.assign_quic_ids(connection_id, stream_id); })
-            session.assign_quic_ids(connection_id, stream_id);
+        if constexpr (requires(StreamSession &s) { detail::session_part(s).assign_quic_ids(connection_id, stream_id); })
+            detail::session_part(session).assign_quic_ids(connection_id, stream_id);
         else {
             assign_stream_id(session, stream_id);
             if constexpr (requires(StreamSession &s) { s.assign_connection_id(connection_id); })

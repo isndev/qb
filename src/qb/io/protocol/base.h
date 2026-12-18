@@ -25,6 +25,7 @@
 
 #ifndef QB_IO_PROT_BASE_H_
 #define QB_IO_PROT_BASE_H_
+#include <memory>
 #include <cassert>
 #include <cstring>
 #include <limits>
@@ -95,7 +96,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = this->_io.in();
+        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
         auto        it     = buffer.begin() + _offset;
         while (it != buffer.end()) {
             if (*it == _EndByte) {
@@ -180,7 +181,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = this->_io.in();
+        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
         auto        i      = buffer.begin() + _offset;
 
         if (static_cast<std::size_t>(buffer.end() - i) < _SizeBytes)
@@ -261,11 +262,11 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        auto &buffer = this->_io.in();
+        auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
 
         if (!_size && buffer.size() >= SIZEOF) {
             _Size raw;
-            std::memcpy(&raw, buffer.begin(), SIZEOF);
+            std::memcpy(std::addressof(raw), buffer.begin(), SIZEOF);
             if constexpr (SIZEOF == 2)
                 _size = ntohs(raw);
             else if constexpr (SIZEOF == 4)

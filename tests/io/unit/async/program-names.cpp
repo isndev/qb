@@ -53,6 +53,14 @@
 #include <qb/io/async/quic.h>
 #include <qb/io/async/quic/io_handler.h>
 #include <qb/io/async/quic/stream.h>
+#if defined(QB_HAS_COMPRESSION)
+#include <qb/io/compression.h>
+#endif
+#include <qb/io/protocol/accept.h>
+#include <qb/io/protocol/handshake.h>
+#include <qb/io/transport/accept.h>
+#include <qb/io/protocol/json.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/protocol/netstring.h>
 #include <qb/io/protocol/varint.h>
 
@@ -2061,3 +2069,495 @@ handle(promise &p) noexcept {
 }
 } // namespace program_names_test::detail
 #endif
+
+namespace program_names_test::detail {
+
+struct commands : quic::client<commands> {
+    using Protocol = qb::protocol::text::command<commands>;
+    std::size_t
+    pendingRead() const noexcept {
+        return 0;
+    }
+    void
+    on(Protocol::message &&m) {
+        EXPECT_EQ(m.text, "a");
+        publish("ok", std::size_t{2});
+    }
+};
+struct command_registry : quic::io_handler<command_registry, commands> {
+    using io_handler::feed_stream_data;
+};
+TEST(ProgramNames, ACompleteCommandIsValidatedAgainstTheInputThatReceivedIt) {
+    command_registry registry;
+    auto            *session = registry.registerSession(5, 4);
+    ASSERT_NE(session, nullptr);
+    EXPECT_TRUE(registry.feed_stream_data({5, 4, "a\n", false}));
+    EXPECT_EQ(session->pendingWrite(), 2u);
+    EXPECT_EQ(session->disconnection_reason(), 0);
+}
+
+template <class T>
+struct framed : player<T> {
+    using Protocol = qb::protocol::netstring<T>;
+    int calls      = 0;
+    template <typename Message>
+    requires std::is_same_v<Message, typename Protocol::message>
+    void
+    on(Message &&m) {
+        if (++calls == 2) {
+            this->disconnect();
+            return;
+        }
+        EXPECT_EQ(m.size, 1u);
+        this->publish("ok", std::size_t{2});
+    }
+};
+struct short_count : framed<short_count> {
+    unsigned
+    pendingRead() const {
+        return 0;
+    }
+};
+struct no_progress : framed<no_progress> {
+    void
+    flush(std::size_t) {}
+};
+struct other_input : framed<other_input> {
+    qb::allocator::pipe<char> other;
+    auto &
+    in() {
+        return other;
+    }
+};
+struct quiet : player<quiet> {
+    std::size_t notified = 0;
+    void
+    on(async::event::pending_read &&ev) {
+        notified += ev.bytes;
+    }
+    unsigned
+    pendingRead() const {
+        return 0;
+    }
+};
+
+template <class Session>
+void
+receives_one_frame() {
+    quic_rig<Session> rig;
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    const auto held = rig.session(4);
+    rig.data(4, "1:a,");
+    EXPECT_EQ(held->calls, 1);
+    EXPECT_EQ(held->messages_processed(), 1u);
+    EXPECT_EQ(static_cast<quic::client<Session> &>(*held).pendingRead(), 0u);
+    EXPECT_EQ(rig.raw->extended_bytes, 4u);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 0);
+    EXPECT_EQ(rig.raw->send_stream_data_calls, 1);
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
+}
+
+TEST(ProgramNames, AFrameIsReportedAndConsumedOnce) {
+    receives_one_frame<short_count>();
+    receives_one_frame<no_progress>();
+    receives_one_frame<other_input>();
+    quic_rig<quiet> rig;
+    rig.data(4, "x");
+    ASSERT_TRUE(rig.session(4));
+    EXPECT_EQ(rig.session(4)->notified, 1u);
+}
+
+struct other_output : player<other_output> {
+    qb::allocator::pipe<char> sink;
+    auto &
+    out() {
+        return sink;
+    }
+};
+struct empty_count : player<empty_count> {
+    unsigned
+    pendingWrite() const {
+        return 0;
+    }
+};
+struct own_limit : player<own_limit> {
+    std::size_t
+    max_write_buffer_size() const {
+        return 100;
+    }
+};
+struct closing : player<closing> {
+    using Protocol = closer<closing>;
+    unsigned
+    pendingWrite() const {
+        return 0;
+    }
+};
+TEST(ProgramNames, InsertionAndPublicationWriteToTheQueueTheRegistryDrains) {
+    quic_rig<other_output> rig;
+    auto                  *s = rig.host.registerSession(5, 4);
+    ASSERT_NE(s, nullptr);
+    *s << std::string_view{"ok"};
+    EXPECT_TRUE(s->sink.empty());
+    EXPECT_EQ(s->pendingWrite(), 2u);
+    EXPECT_TRUE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
+    auto &pipe = s->publish(std::string_view{"a"}, std::string_view{"b"});
+    EXPECT_EQ(std::addressof(pipe), std::addressof(s->client::out()));
+    EXPECT_TRUE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(s->bytes_written(), 4u);
+    quic_rig<closing> end;
+    end.data(4, "ping");
+    EXPECT_EQ(end.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(end.raw->fin_calls, 1);
+}
+
+template <class Session>
+void
+respects_limit() {
+    quic_rig<Session> rig;
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    const auto s = rig.session(4);
+    s->set_max_write_buffer_size(1);
+    *s << std::string_view{"ok"};
+    EXPECT_EQ(s->disconnection_reason(), static_cast<int>(async::event::disconnect_reason::buffer_overflow));
+    EXPECT_EQ(s->out().size(), 1u);
+    EXPECT_TRUE(s->has_pending_write());
+    EXPECT_FALSE(rig.host.flush_stream_session(*s));
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 0u);
+}
+TEST(ProgramNames, TheQueueLimitAppliesToInsertionAndRollback) {
+    respects_limit<empty_count>();
+    respects_limit<own_limit>();
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+
+struct alias_field : quic::client<alias_field> {
+    int base_io_t = 0;
+};
+static_assert(sizeof(async::AProtocol<alias_field>) > 0);
+struct private_alias : quic::client<private_alias> {
+private:
+    using base_io_t = int;
+
+public:
+    using Protocol = qb::protocol::text::command<private_alias>;
+    void
+    on(Protocol::message &&) {}
+};
+static_assert(sizeof(async::AProtocol<private_alias>) > 0);
+
+struct field_names : quic::client<field_names> {
+    using client::client;
+    int pendingRead           = 0;
+    int pendingWrite          = 0;
+    int flush                 = 0;
+    int in                    = 0;
+    int out                   = 0;
+    int max_write_buffer_size = 0;
+    int messages              = 0;
+    int ends                  = 0;
+    void
+    on(async::event::eof &&) {
+        ++ends;
+    }
+    std::size_t pending = 0;
+    void
+    on(async::event::pending_read &&ev) {
+        pending = ev.bytes;
+    }
+    template <class Message>
+    void
+    on(Message &&) {
+        ++messages;
+    }
+};
+
+struct invalid_frame : async::AProtocol<field_names> {
+    explicit invalid_frame(field_names &s)
+        : AProtocol(s) {}
+    int ok = 0;
+    std::size_t
+    getMessageSize() noexcept override {
+        return 2;
+    }
+    void
+    onMessage(std::size_t) override {
+        ++this->_io.messages;
+        this->_io.disconnect();
+    }
+    void
+    reset() noexcept override {}
+};
+
+TEST(ProgramNames, TheFrameCannotExceedTheSessionInput) {
+    field_names s{4};
+    ASSERT_NE(s.switch_protocol<invalid_frame>(s), nullptr);
+    ASSERT_TRUE(s.append("a"));
+    EXPECT_FALSE(s.process());
+    EXPECT_EQ(s.disconnection_reason(), static_cast<int>(async::event::disconnect_reason::message_too_large));
+    EXPECT_EQ(s.messages, 0);
+    EXPECT_EQ(s.client::pendingRead(), 1u);
+}
+
+struct delimiter {
+    static constexpr char _EndBytes[] = "\r\n";
+};
+struct lines : qb::protocol::base::bytes_terminated<field_names, delimiter> {
+    using bytes_terminated::bytes_terminated;
+    void
+    onMessage(std::size_t) override {
+        ++this->_io.messages;
+    }
+};
+
+template <class Protocol>
+void
+delivers(std::string_view bytes) {
+    field_names s{4};
+    s.switch_protocol<Protocol>(s);
+    ASSERT_TRUE(s.append(bytes));
+    EXPECT_TRUE(s.has_pending_read());
+    EXPECT_TRUE(s.process());
+    EXPECT_EQ(s.messages, 1);
+    EXPECT_EQ(s.pending, 0u);
+    EXPECT_EQ(s.ends, 1);
+    EXPECT_FALSE(s.has_pending_read());
+    EXPECT_EQ(s.client::pendingRead(), 0u);
+}
+
+TEST(ProgramNames, EveryFramerReadsThePipeItConsumes) {
+    delivers<qb::protocol::text::command<field_names>>("x\n");
+    delivers<lines>("x\r\n");
+    delivers<qb::protocol::text::binary8<field_names>>("\1x");
+    delivers<qb::protocol::netstring<field_names>>("1:x,");
+    delivers<qb::protocol::varint_binary<field_names>>("\1x");
+    delivers<qb::protocol::json<field_names>>({"{}\0", 3});
+    delivers<qb::protocol::json_packed<field_names>>({"\x80\0", 2});
+    field_names s{4};
+    ASSERT_TRUE(s.append("a"));
+    EXPECT_TRUE(s.process());
+    EXPECT_EQ(s.pending, 1u);
+    s.switch_protocol<qb::protocol::text::command<field_names>>(s);
+    ASSERT_TRUE(s.append("\nbc"));
+    EXPECT_TRUE(s.process());
+    EXPECT_EQ(s.pending, 2u);
+    EXPECT_EQ(s.messages, 1);
+}
+
+TEST(ProgramNames, EveryWriteUsesTheSameBoundAndReturnBuffer) {
+    field_names s{4};
+    auto       &queue = s.client::out();
+    EXPECT_EQ(std::addressof(s.publish()), std::addressof(queue));
+    s.set_max_write_buffer_size(4);
+    ASSERT_NE(s.publish("a", std::size_t{1}), nullptr);
+    s << std::string_view{"b"} << std::string_view{"c"};
+    EXPECT_TRUE(s.has_pending_write());
+    EXPECT_EQ(s.client::pendingWrite(), 3u);
+    auto &after = s.publish(std::string_view{"d"}, std::string_view{"e"});
+    EXPECT_EQ(std::addressof(after), std::addressof(queue));
+    EXPECT_EQ(std::string_view(queue.cbegin(), queue.size()), "abcd");
+    EXPECT_FALSE(s.is_connected());
+    auto &refused = s.publish(std::string_view{"f"});
+    EXPECT_EQ(std::addressof(refused), std::addressof(queue));
+    EXPECT_EQ(queue.size(), 4u);
+    field_names full{4};
+    full.set_max_write_buffer_size(1);
+    full << std::string_view{"a"} << std::string_view{"b"};
+    EXPECT_EQ(full.client::pendingWrite(), 1u);
+    EXPECT_FALSE(full.is_connected());
+    EXPECT_EQ(full.publish("c", std::size_t{1}), nullptr);
+}
+
+struct accept_names : qb::io::transport::accept {
+    using base_io_t = accept_names;
+    int getAccepted = 0;
+    void
+    on(socket_type &&) {}
+};
+struct exchange {
+    int
+    do_handshake() {
+        return 1;
+    }
+    void
+    close() noexcept {}
+};
+struct negotiating
+    : async::buffered_io<negotiating>
+    , qb::io::stream<exchange> {
+    int out                   = 0;
+    int pendingWrite          = 0;
+    int max_write_buffer_size = 0;
+    using base_io_t           = negotiating;
+    int transport             = 0;
+    int in                    = 0;
+    int completed             = 0;
+    void
+    on(async::event::handshake &&) {
+        ++completed;
+    }
+    void
+    on(qb::protocol::text::command<negotiating>::message &&) {
+        ++completed;
+    }
+};
+TEST(ProgramNames, TheTransportSuppliesTheListenerSocketAndHandshake) {
+    accept_names                                                      listener;
+    qb::io::protocol::accept<accept_names, accept_names::socket_type> accept{listener};
+    EXPECT_EQ(accept.getMessageSize(), 0u);
+    negotiating                              session;
+    qb::io::protocol::handshake<negotiating> handshake{session};
+    ASSERT_EQ(handshake.getMessageSize(), 1u);
+    handshake.onMessage(1);
+    qb::protocol::text::command<negotiating> text{session};
+    session.istream::in() << std::string_view{"x\n"};
+    ASSERT_EQ(text.getMessageSize(), 2u);
+    text.onMessage(2);
+    EXPECT_EQ(session.completed, 2);
+    session << std::string_view{"ok"};
+    EXPECT_EQ(session.stream::pendingWrite(), 2u);
+    EXPECT_TRUE(session.has_pending_write());
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+
+struct scorer : player<scorer> {
+    std::size_t score = 0;
+    void
+    assign_stream_id(std::uint64_t) {
+        ++score;
+    }
+    void
+    assign_quic_ids(std::uint64_t, std::uint64_t) {}
+    void
+    account_written(std::size_t n) {
+        score += n;
+    }
+};
+
+struct score_fields : quic::detail::session_base<score_fields> {
+    int assign_quic_ids      = 0;
+    int assign_stream_id     = 0;
+    int assign_connection_id = 0;
+    int account_written      = 0;
+};
+
+template <typename Session>
+void
+counts_what_it_sends() {
+    quic_rig<Session> rig;
+    auto             *registered = rig.host.registerSession(5, 4);
+    auto              session    = rig.session(4);
+    ASSERT_TRUE(session);
+    EXPECT_EQ(registered, session.get());
+    EXPECT_EQ(session->connection_id(), 5u);
+    EXPECT_EQ(session->id(), 4u);
+    *session << std::string_view{"ok"};
+    EXPECT_TRUE(rig.host.flush_stream_session(*session));
+    EXPECT_EQ(rig.raw->sent_connection_id, 5u);
+    EXPECT_EQ(rig.raw->sent_stream_id, 4u);
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
+    EXPECT_EQ(session->bytes_written(), 2u);
+    if constexpr (std::is_same_v<Session, scorer>)
+        EXPECT_EQ(session->score, 0u);
+}
+
+TEST(ProgramNames, TheSessionBaseHoldsTheAdmittedIdsAndCountsEachSend) {
+    counts_what_it_sends<scorer>();
+    counts_what_it_sends<score_fields>();
+}
+
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+
+struct octet {
+    unsigned char value;
+    octet() = default;
+    octet(unsigned n)
+        : value(static_cast<unsigned char>(n)) {}
+    operator unsigned() const {
+        return value;
+    }
+    octet *operator&() = delete;
+};
+static_assert(sizeof(octet) == 1 && std::is_trivially_copyable_v<octet>);
+
+struct sized_octets : qb::protocol::base::size_as_header<field_names, octet> {
+    using size_as_header::size_as_header;
+    void
+    onMessage(std::size_t) override {
+        ++this->_io.messages;
+    }
+};
+
+TEST(ProgramNames, TheHeaderAndCompressionBufferUseTheAddressOfEachOctet) {
+    delivers<sized_octets>("\1x");
+#if defined(QB_HAS_COMPRESSION)
+    std::vector<octet> compressed, plain;
+    ASSERT_GT(qb::compression::deflate::compress(compressed, "ab", 2), 0u);
+    ASSERT_EQ(qb::compression::deflate::uncompress(plain, reinterpret_cast<char const *>(compressed.data()), compressed.size()), 2u);
+    EXPECT_EQ(plain[0].value, 'a');
+    EXPECT_EQ(plain[1].value, 'b');
+#endif
+}
+
+// Instantiating these calls needs no open socket, active watcher or suspended coroutine.
+struct watched : ev::timer {
+    watched *operator&() = delete;
+};
+inline void
+dispatch(async::listener &loop, watched &timer) {
+    loop.on(timer, 0);
+}
+inline void
+option(qb::io::socket &socket, item &value) {
+    static_cast<void>(socket.set_optval(SOL_SOCKET, SO_RCVBUF, value));
+    static_cast<void>(socket.get_optval(SOL_SOCKET, SO_RCVBUF, value));
+}
+
+struct borrowed {
+    struct promise_type {
+        promise_type           *operator&() = delete;
+        void                  **borrower_   = nullptr;
+        std::coroutine_handle<> continuation_;
+    };
+    std::coroutine_handle<promise_type>
+    handle() const noexcept {
+        return {};
+    }
+    std::coroutine_handle<>
+    await_suspend(std::coroutine_handle<> caller) noexcept {
+        return caller;
+    }
+};
+inline void
+suspend(async::detail::borrowed_task_awaiter<borrowed> &awaiter, std::coroutine_handle<> caller) {
+    static_cast<void>(awaiter.await_suspend(caller));
+}
+} // namespace program_names_test::detail
+
+namespace program_names_test::detail {
+
+struct reading_file : async::file<reading_file> {
+    int in = 0;
+};
+static_assert(std::is_same_v<async::detail::stream_part_t<reading_file>, async::file<reading_file>>);
+static_assert(
+    std::is_same_v<async::detail::stream_part_t<chat_session>, async::tcp::client<chat_session, qb::io::transport::tcp, chat_registry>>);
+static_assert(std::is_same_v<async::detail::stream_part_t<direct>, quic::detail::session_base<direct>>);
+static_assert(std::is_same_v<async::detail::write_part_t<direct>, quic::detail::session_base<direct>>);
+static_assert(std::is_same_v<async::detail::stream_part_t<served>, quic::client<served, owner>>);
+static_assert(std::is_same_v<async::detail::write_part_t<served>, quic::client<served, owner>>);
+#ifdef QB_HAS_SSL
+struct accepting_tls : qb::io::transport::saccept {
+    int getAccepted = 0;
+};
+static_assert(std::is_same_v<qb::io::protocol::detail::listener_t<accepting_tls>, qb::io::transport::saccept>);
+#endif
+} // namespace program_names_test::detail

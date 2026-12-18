@@ -1311,7 +1311,7 @@ public:
     template <typename _Ty>
     inline static int
     set_optval(socket_type sockfd, int level, int optname, const _Ty &optval) {
-        return set_optval(sockfd, level, optname, &optval, static_cast<socklen_t>(sizeof(_Ty)));
+        return set_optval(sockfd, level, optname, std::addressof(optval), static_cast<socklen_t>(sizeof(_Ty)));
     }
 
     int
@@ -1354,7 +1354,7 @@ public:
     inline static int
     get_optval(socket_type sockfd, int level, int optname, _Ty &optval) {
         socklen_t optlen = static_cast<socklen_t>(sizeof(_Ty));
-        return get_optval(sockfd, level, optname, &optval, &optlen);
+        return get_optval(sockfd, level, optname, std::addressof(optval), &optlen);
     }
     static int
     get_optval(socket_type sockfd, int level, int optname, void *optval, socklen_t *optlen) {
