@@ -28,7 +28,15 @@
  *    successor registered under a departed session's id -- which may take its address: the allocator decides; glibc's
  *    gives the last block freed of a size back first, AddressSanitizer's holds it in quarantine, and each case prints
  *    what it got -- comes last and is sent to once, beside a session put in through sessions(). A destructor that
- *    registers a successor under its own id gets it registered.
+ *    registers a successor under its own id gets it registered. An extraction unlists its session too. The cases
+ *    that go through the index hold that one is kept, through the file's door into the registry.
+ *  - A REGISTRY COPIED OR MOVED, OR BEING DESTROYED. The index's places name one another: a copy carries the sessions
+ *    and the cap and no index, a move the same, the source dropping its own -- a copied index named the original's
+ *    places, and the copy's broadcast read them freed. A registry being destroyed registers no session: one a
+ *    destructor registered there outlived the walk of the table and died after what it reached.
+ *  - AN ALLOCATION THAT FAILS. Each allocation of a broadcast that lists, and of a registration while the index is
+ *    kept, fails in turn (the replaced allocation functions below): one of the index's drops it, and each session the
+ *    table holds is sent to once, then and at the next broadcast.
  *  - WHAT A PROGRAM THAT NEVER BROADCASTS PAYS. A registration and an erase allocate what they allocate on a table
  *    that never grew, after any burst, and the index costs one allocation a registration once a broadcast started it
  *    -- counted by the global allocation functions this binary replaces (tests/shared/qb_test_global_allocation.h);
@@ -56,6 +64,8 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <new>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -66,18 +76,63 @@
 
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts each
 
-// This binary's allocations, counted while `counting` is set.
+// This binary's allocations, counted while `counting` is set; the one `fail_in` names fails (0: the next one, -1: none).
 namespace session_registry_alloc {
 std::atomic<bool>        counting{false};
 std::atomic<std::size_t> made{0};
+std::atomic<long>        fail_in{-1};
+std::atomic<std::size_t> failed{0};
 } // namespace session_registry_alloc
 
 bool
 qb::test::global_allocation::admit(std::size_t) noexcept {
     if (session_registry_alloc::counting.load(std::memory_order_relaxed))
         session_registry_alloc::made.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    const long left = session_registry_alloc::fail_in.load(std::memory_order_relaxed);
+    if (left < 0)
+        return true;
+    session_registry_alloc::fail_in.store(left - 1, std::memory_order_relaxed);
+    if (left > 0)
+        return true;
+    session_registry_alloc::failed.fetch_add(1, std::memory_order_relaxed);
+    return false;
 }
+
+namespace qb::io::async {
+/// The door this file reads a registry's index through, for each of its servers (the product declares it and never
+/// defines it).
+template <typename Server>
+struct io_handler_test_peer {
+    template <typename Handler>
+    static bool
+    kept(Handler const &h) {
+        return h._listed_kept;
+    }
+    template <typename Handler>
+    static bool
+    lists(Handler const &h, qb::uuid const &id) {
+        return h._listed.contains(id);
+    }
+    /// The order is whole: each place the index's own node, linked both ways, as many as the ids, the ends right; and
+    /// an index not kept holds nothing.
+    template <typename Handler>
+    static bool
+    order_whole(Handler const &h) {
+        std::size_t n    = 0;
+        auto const *prev = static_cast<decltype(h._first)>(nullptr);
+        for (auto const *at = h._first; at; prev = at, at = at->next) {
+            if (at->prev != prev)
+                return false;
+            const auto found = h._listed.find(at->id);
+            if (found == h._listed.end() || &found->second != at || ++n > h._listed.size())
+                return false;
+        }
+        if (n != h._listed.size() || h._last != prev)
+            return false;
+        return h._listed_kept || (h._listed.empty() && h._first == nullptr);
+    }
+};
+} // namespace qb::io::async
 
 namespace session_registry_test {
 
@@ -105,10 +160,15 @@ enum class at_end { nothing, read_ids, stream, stream_if, copy_sessions, look_it
 
 /// What the sessions' destructors did: it outlives the server.
 struct ledger {
-    at_end      armed     = at_end::nothing;
-    std::size_t destroyed = 0; ///< destructor bodies run
-    std::size_t sent      = 0; ///< what the armed destructor's broadcast delivered
-    std::size_t read      = 0; ///< what the armed destructor read of the registry
+    at_end      armed           = at_end::nothing;
+    std::size_t destroyed       = 0;     ///< destructor bodies run
+    std::size_t sent            = 0;     ///< what the armed destructor's broadcast delivered
+    std::size_t read            = 0;     ///< what the armed destructor read of the registry
+    bool        register_at_end = false; ///< every destructor of a session not itself late registers a late one
+    std::size_t late_made       = 0;
+    std::size_t late_refused    = 0;
+    std::size_t late_destroyed  = 0; ///< late sessions destroyed: each broadcasts as it goes
+    std::size_t closed          = 0; ///< transports a refused registration closed
 };
 
 /// A session that tells its server of its end as its last act, as io's dispose() does, and owns a buffer, as a
@@ -116,14 +176,20 @@ struct ledger {
 struct ending_session {
     using base_io_t = ending_session;
     struct transport_io_type {
+        ledger *book = nullptr;
         void
-        close() noexcept {}
+        close() noexcept {
+            if (book)
+                ++book->closed;
+        }
     };
 
-    ending_session(ending_server &server, ledger &book, qb::uuid id = qb::generate_random_uuid());
+    ending_session(ending_server &server, ledger &book, qb::uuid id = qb::generate_random_uuid(), bool late = false);
     ~ending_session();
     ending_session(ending_session const &)            = delete;
     ending_session &operator=(ending_session const &) = delete;
+
+    bool late = false; ///< registered by another session's destructor
 
     transport_io_type &
     transport() noexcept {
@@ -162,8 +228,9 @@ private:
 
 struct ending_server : public ending_handler {};
 
-inline ending_session::ending_session(ending_server &server, ledger &book, qb::uuid id)
-    : _handler(server)
+inline ending_session::ending_session(ending_server &server, ledger &book, qb::uuid id, bool is_late)
+    : late(is_late)
+    , _handler(server)
     , _book(book)
     , _id(id) {}
 
@@ -178,6 +245,13 @@ ending_session::received_by_the_others() const {
 
 inline ending_session::~ending_session() {
     ++_book.destroyed;
+    if (late) {
+        ++_book.late_destroyed;
+        _handler.stream('L');
+    } else if (_book.register_at_end) {
+        auto *made = _handler.registerSession(transport_io_type{&_book}, _book, qb::generate_random_uuid(), true);
+        ++(made ? _book.late_made : _book.late_refused);
+    }
     switch (std::exchange(_book.armed, at_end::nothing)) {
         case at_end::nothing:
             break;
@@ -225,6 +299,9 @@ three(ending_server &server, ledger &book, bool sparse) {
         server.unregisterSession(ids[i]);
     ids.resize(3);
     server.stream('w');
+    EXPECT_EQ(qb::io::async::io_handler_test_peer<ending_server>::kept(server), sparse)
+        << (sparse ? "no index after a broadcast that walked a sparse table: the case does not go through one"
+                   : "an index beside a table that never grew");
     for (auto const &id : ids)
         server.session(id)->received = 0;
     book.destroyed = 0;
@@ -352,6 +429,11 @@ not_sent_once(walk_server &server) {
     return wrong;
 }
 
+} // namespace session_registry_test
+
+namespace session_registry_test {
+using walk_door   = qb::io::async::io_handler_test_peer<walk_server>;
+using ending_door = qb::io::async::io_handler_test_peer<ending_server>;
 } // namespace session_registry_test
 
 using session_registry_test::at_end;
@@ -511,6 +593,203 @@ TEST(SessionRegistry, ABroadcastThroughTheIndexSendsInTheOrderTheSessionsCame) {
     ASSERT_EQ(order.size(), 6u);
     EXPECT_EQ(std::vector<int>(order.begin() + 2, order.end()), (std::vector<int>{1, 3, 4, 20}))
         << "the order a broadcast through the index sends in";
+}
+
+// =============================================================================
+// A registry copied or moved, a registry being destroyed, an erase by position
+// =============================================================================
+
+// A copy carries the sessions and the cap, and no index: the index's places name one another, and copied as they were
+// they named the original's -- changed under the copy, then freed with it. A broadcast on the copy after the original
+// changed and died reaches each of its sessions once; the copy lists them at its first broadcast that walks a sparse
+// table. A copy assignment the same.
+TEST(SessionRegistry, ACopyCarriesTheSessionsAndNoIndex) {
+    using session_registry_test::walk_door;
+    using session_registry_test::walk_server;
+    using tio = session_registry_test::walk_session::transport_io_type;
+    for (bool assign : {false, true}) {
+        auto original = std::make_unique<walk_server>();
+        session_registry_test::sparse(*original, 3);
+        original->set_max_sessions(64);
+        ASSERT_TRUE(walk_door::kept(*original)) << "the original keeps no index: the case proves nothing";
+        std::optional<walk_server> copied;
+        walk_server                target;
+        if (assign) {
+            target.registerSession(tio{}); // what the assignment replaces
+            target = *original;
+        } else {
+            copied.emplace(*original);
+        }
+        walk_server &copy = assign ? target : *copied;
+        EXPECT_FALSE(walk_door::kept(copy)) << (assign ? "assigned" : "copied") << ": the index came along";
+        EXPECT_TRUE(walk_door::order_whole(copy));
+        EXPECT_EQ(copy.session_count(), 5u);
+        EXPECT_EQ(copy.max_sessions(), 64u);
+        original->registerSession(tio{});                              // the original changes
+        original->unregisterSession(session_registry_test::chosen(1)); // (its session stays the copy's)
+        original.reset();                                              // and dies
+        copy.stream('x');
+        EXPECT_EQ(session_registry_test::not_sent_once(copy), 0u) << (assign ? "assigned" : "copied");
+        EXPECT_TRUE(walk_door::order_whole(copy)) << (assign ? "assigned" : "copied");
+    }
+}
+
+// A move carries the sessions and the cap, and no index; the source drops its own with its sessions. A broadcast on the
+// destination after the source died reaches each session once. A move assignment the same.
+TEST(SessionRegistry, AMoveCarriesTheSessionsAndNoIndexAndTheSourceDropsItsOwn) {
+    using session_registry_test::walk_door;
+    using session_registry_test::walk_server;
+    using tio = session_registry_test::walk_session::transport_io_type;
+    for (bool assign : {false, true}) {
+        auto source = std::make_unique<walk_server>();
+        session_registry_test::sparse(*source, 3);
+        source->set_max_sessions(64);
+        ASSERT_TRUE(walk_door::kept(*source)) << "the source keeps no index: the case proves nothing";
+        std::optional<walk_server> moved_into;
+        walk_server                target;
+        if (assign) {
+            target.registerSession(tio{}); // what the assignment replaces
+            target = std::move(*source);
+        } else {
+            moved_into.emplace(std::move(*source));
+        }
+        walk_server &moved = assign ? target : *moved_into;
+        EXPECT_FALSE(walk_door::kept(moved)) << (assign ? "move-assigned" : "moved") << ": the index came along";
+        EXPECT_FALSE(walk_door::kept(*source)) << (assign ? "move-assigned" : "moved") << ": the source kept its index";
+        EXPECT_TRUE(walk_door::order_whole(*source));
+        EXPECT_EQ(source->session_count(), 0u);
+        EXPECT_EQ(moved.session_count(), 5u);
+        EXPECT_EQ(moved.max_sessions(), 64u);
+        source.reset();
+        moved.stream('x');
+        EXPECT_EQ(session_registry_test::not_sent_once(moved), 0u) << (assign ? "move-assigned" : "moved");
+        EXPECT_TRUE(walk_door::order_whole(moved));
+    }
+}
+
+// The registry being destroyed registers no session: each of its sessions' destructors asks for one, and each is
+// refused as past the cap -- its transport closed, nullptr. One registered there would outlive the one walk of the table
+// that ends the registry, in a table that must not grow under that walk, and die after the broadcast's scratch vector
+// and the index it reaches.
+TEST(SessionRegistry, ARegistryBeingDestroyedRegistersNoSession) {
+    for (bool sparse : {false, true}) {
+        session_registry_test::ledger book;
+        {
+            session_registry_test::ending_server server;
+            server.sessions().rehash(sparse ? 4096 : 1024); // the table does not grow below, at the parent either
+            for (int i = 0; i < (sparse ? 4 : 16); ++i)
+                server.registerSession(session_registry_test::ending_session::transport_io_type{}, book);
+            server.stream('w');
+            EXPECT_EQ(session_registry_test::ending_door::kept(server), sparse);
+            book.register_at_end = true;
+        }
+        const std::size_t count = sparse ? 4 : 16;
+        EXPECT_EQ(book.late_made, 0u) << "a registry being destroyed registered a session";
+        EXPECT_EQ(book.late_refused, count);
+        EXPECT_EQ(book.closed, count) << "a refused registration left its transport open";
+        EXPECT_EQ(book.late_destroyed, 0u);
+        EXPECT_EQ(book.destroyed, count);
+    }
+}
+
+// An extraction erases by position: the registry unlists the session there too, before the table erases it.
+TEST(SessionRegistry, AnExtractionUnlistsTheSession) {
+    using session_registry_test::walk_door;
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 3);
+    ASSERT_TRUE(walk_door::kept(server));
+    auto taken = server.extractSession(session_registry_test::chosen(2));
+    ASSERT_TRUE(taken.second);
+    EXPECT_FALSE(walk_door::lists(server, session_registry_test::chosen(2))) << "the extraction left its session listed";
+    EXPECT_TRUE(walk_door::order_whole(server));
+    EXPECT_EQ(server.session_count(), 4u);
+    server.stream('x');
+    EXPECT_EQ(session_registry_test::not_sent_once(server), 0u);
+}
+
+// =============================================================================
+// An allocation that fails in the index
+// =============================================================================
+
+// A broadcast that walks a sparse table lists its sessions; each allocation it makes fails in turn. The scratch
+// vector's (the first) fails the broadcast before it sends anything; one of the index's drops the index and the
+// broadcast sends to each session once all the same. The next broadcast sends to each once and lists them.
+TEST(SessionRegistry, AnAllocationTheIndexCannotMakeDropsItAndEachSessionIsSentToOnce) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none fails";
+    using session_registry_test::walk_door;
+    std::size_t dropped = 0;
+    for (long fail_at = 0; fail_at < 8; ++fail_at) {
+        session_registry_test::walk_server server; // three sessions in a table of 4 096 slots, no broadcast yet
+        for (int i = 0; i < 3; ++i)
+            server.registerSession(session_registry_test::walk_session::transport_io_type{});
+        server.sessions().rehash(4096);
+        ASSERT_FALSE(walk_door::kept(server));
+        const std::size_t before        = session_registry_alloc::failed;
+        bool              threw         = false;
+        session_registry_alloc::fail_in = fail_at;
+        try {
+            server.stream('a');
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        session_registry_alloc::fail_in = -1;
+        const bool  hit                 = session_registry_alloc::failed != before;
+        std::size_t wrong               = 0;
+        for (auto const &[id, session] : server.sessions())
+            wrong += session->received != (threw ? 0u : 1u) ? 1 : 0;
+        EXPECT_EQ(wrong, 0u) << "allocation " << fail_at << (threw ? ": the broadcast threw" : "");
+        EXPECT_TRUE(walk_door::order_whole(server)) << "allocation " << fail_at;
+        if (hit && !threw) {
+            EXPECT_FALSE(walk_door::kept(server)) << "allocation " << fail_at << " failed in the index, which was kept";
+            ++dropped;
+        }
+        server.stream('b');
+        for (auto const &[id, session] : server.sessions())
+            EXPECT_EQ(session->received, threw ? 1u : 2u) << "allocation " << fail_at << ": the next broadcast";
+        EXPECT_TRUE(walk_door::kept(server)) << "allocation " << fail_at << ": the next broadcast listed nothing";
+        EXPECT_TRUE(walk_door::order_whole(server));
+    }
+    std::cout << "[  COUNT   ] a listing broadcast: " << dropped << " of its allocations failed in the index\n";
+    EXPECT_GE(dropped, 2u) << "no allocation of the index was failed: the case proves nothing";
+}
+
+// A registration while the index is kept; each of its allocations fails in turn: the session's (the registration
+// throws, nothing registered), the table's entry (the same), its place in the index (registered, the index dropped).
+// The next broadcast sends to each session the table holds once.
+TEST(SessionRegistry, ARegistrationWhoseIndexPlaceCannotBeMadeIsRegisteredAndTheIndexDropped) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none fails";
+    using session_registry_test::walk_door;
+    std::size_t registered_unlisted = 0;
+    for (long fail_at = 0; fail_at < 6; ++fail_at) {
+        session_registry_test::walk_server server;
+        session_registry_test::sparse(server, 3);
+        ASSERT_TRUE(walk_door::kept(server));
+        const std::size_t                    before = session_registry_alloc::failed;
+        session_registry_test::walk_session *made   = nullptr;
+        bool                                 threw  = false;
+        session_registry_alloc::fail_in             = fail_at;
+        try {
+            made = server.registerSession(session_registry_test::walk_session::transport_io_type{});
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        session_registry_alloc::fail_in = -1;
+        const bool hit                  = session_registry_alloc::failed != before;
+        EXPECT_EQ(server.session_count(), made ? 6u : 5u) << "allocation " << fail_at;
+        EXPECT_TRUE(walk_door::order_whole(server)) << "allocation " << fail_at;
+        if (hit && made) {
+            EXPECT_FALSE(walk_door::kept(server)) << "allocation " << fail_at << " failed in the index, which was kept";
+            ++registered_unlisted;
+        }
+        EXPECT_TRUE(made || threw) << "allocation " << fail_at;
+        server.stream('b');
+        EXPECT_EQ(session_registry_test::not_sent_once(server), 0u) << "allocation " << fail_at;
+        EXPECT_TRUE(walk_door::order_whole(server));
+    }
+    std::cout << "[  COUNT   ] a registration: " << registered_unlisted << " registered with its place in the index refused\n";
+    EXPECT_GE(registered_unlisted, 1u) << "no place in the index was refused: the case proves nothing";
 }
 
 // =============================================================================
