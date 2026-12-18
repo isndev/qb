@@ -1099,7 +1099,11 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`, `on(event::pending_write&&)`,
   `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own `with_timeout` timer, and anything
   they call: it then gets no later handler of that dispatch, no `on(event::disconnected&&)`, no
-  `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher and closes the socket). Any other
+  `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher and closes the socket). So may the
+  code of yours qb runs for it: the destructor of a protocol qb ends -- those a dispatch retired, those
+  `clear_protocols()` or `reset_for_reconnect()` ends, those the end of a `protocol_pass()` ends --, and what a call
+  held under a `protocol_pass()` runs (the pass of such an object is a frame too). A protocol's constructor,
+  `getMessageSize()`, `reset()` and `not_ok()` must destroy nothing: qb reads the object after them. Any other
   spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected base; the base on a class
   DERIVED from the one named to qb's template (`class Leaf : public Client, public destructible_in_handlers<Leaf>` --
   derive `Client` from it instead: a class derived from an opted-in `Client` is covered by it); the base on an
@@ -1109,9 +1113,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   function of its own that calls `disconnect_now()` holds a `frame` (`const frame scope{*this};`, the base's nested
   type) and reads `scope.destroyed()` before it touches the object again. A protocol of your own ends `onMessage()`
   with the handler's call. qb's client templates do not derive from it (the opt-in is per type): it costs the object a
-  pointer, a dispatch one frame, a message one test, and a notification handler the class declares one more. A QUIC
-  endpoint destroyed under its own frames STOPS the process instead.
-  _(destructible.h:273-298, :72-113; io.h:336, :5389, :5688)_
+  pointer, a dispatch one frame, a message one test, a notification handler the class declares one more, and where
+  protocols end a test after each destructor. A QUIC endpoint destroyed under its own frames STOPS the process
+  instead.
+  _(destructible.h:281-306, :72-113; io.h:336, :5404, :5707)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the

@@ -4014,7 +4014,9 @@ class io : public base<io<_Derived>, event::io> {
                 const bool               alive = process_messages();
                 if (mark.destroyed()) [[unlikely]]
                     return detail::suspended_dispatch::served;
-                if (!_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+                // The protocols it retired end under the mark: false for an object one of their destructors destroyed,
+                // whose caller reads its own frame's mark before this answer.
+                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this))
                     return detail::suspended_dispatch::failed;
                 Derived.eof();
                 handle_post_read();
@@ -4172,7 +4174,13 @@ public:
     void
     clear_protocols() {
         _protocol = no_protocol(); // first: a destructor's switch_protocol() stays the active one; never null
-        _protocol_list.clear(_on_message);
+        if constexpr (detail::destructible_object<_Derived>) {
+            // An object a protocol's destructor may destroy (`destructible_in_handlers`): what ends here ends under a
+            // frame of it, whose mark is read after each destructor. Nothing for any other object.
+            const detail::handler_destructible::frame scope{Derived};
+            _protocol_list.clear(_on_message, scope);
+        } else
+            _protocol_list.clear(_on_message);
     }
 
     /**
@@ -4188,10 +4196,17 @@ public:
      *          is still dispatched, and its teardown is not held. A pass is one call's scope -- an automatic object
      *          of the function that runs the protocol, never kept and never held across a coroutine's suspension:
      *          it holds a reference to its component, not a share, and retires every clear for as long as it lives.
+     *          The pass of an object derived from `destructible_in_handlers` is a frame of it too
+     *          (`detail::protocol_list::framed_pass`): what the call it is held across runs may destroy the object, and
+     *          the pass then reads nothing of it as it ends.
      */
     [[nodiscard]] auto
     protocol_pass() noexcept {
-        return detail::protocol_list::pass<&io::_protocol_list, &io::_on_message, io>{*this};
+        if constexpr (detail::destructible_object<_Derived>) {
+            using framed = detail::protocol_list::framed_pass<&io::_protocol_list, &io::_on_message, io, detail::handler_destructible::frame>;
+            return framed{*this, Derived};
+        } else
+            return detail::protocol_list::pass<&io::_protocol_list, &io::_on_message, io>{*this};
     }
 
     [[nodiscard]] IProtocol *
@@ -5488,8 +5503,12 @@ private:
                 const bool alive = process_messages(); // false for an object its handler destroyed: the mark is read then
                 if (!alive && frame.destroyed()) [[unlikely]]
                     return;
-                if (!_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+                // The protocols it retired end under the frame: false for an object one of their destructors destroyed.
+                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this)) {
+                    if (frame.destroyed()) [[unlikely]]
+                        return;
                     goto error;
+                }
             } else if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
                 goto error;
 
@@ -5817,7 +5836,14 @@ protected:
     reset_for_reconnect() {
         Derived.in().reset();
         Derived.out().reset();
-        clear_protocols();
+        if constexpr (detail::destructible_object<_Derived>) {
+            // An object a protocol's destructor may destroy (`destructible_in_handlers`): read again only past its mark.
+            const detail::handler_destructible::frame scope{Derived};
+            clear_protocols();
+            if (scope.destroyed()) [[unlikely]]
+                return;
+        } else
+            clear_protocols();
         _read_paused = detail::read_flowing; // nothing is retained any more: a suspension would make the next connection deaf
     }
 
