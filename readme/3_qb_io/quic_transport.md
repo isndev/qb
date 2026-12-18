@@ -128,6 +128,11 @@ arms its timer: what a handler sends leaves with them (3.4). Its statistics are 
 that closes the endpoint or a connection, starts it again (`connect()`, `listen()` after a close) or puts another
 backend in place has the read's packets written first, and a `connected` the read completes is told once they are
 written: its handler finds the handshake's last flight sent, as in 3.3.0, whatever it then asks of the backend.
+A handler that calls the backend itself (`backend()`) acts before the rest of the read's packets: a
+`backend()->close()` from the handler of any other event ends the connection with what the read owes unwritten --
+its acknowledgements, a stream count raised, the answers to the peer's control frames, the data an acknowledgement it
+read declared lost --, all of which the connection's close makes moot; the endpoint's own `close()` and
+`close_connection()` write them first.
 <!-- src: qb/src/qb/io/quic/backend.h:68-87; qb/src/qb/io/quic.cpp:730-751,525-540,543-578; qb/src/qb/io/async/quic/endpoint.h:768-842,1379-1400,1544-1559,1789-1805 -->
 
 Receive counters and read callbacks update immediately. Sent-byte and sent-packet counters describe
