@@ -214,7 +214,7 @@ private:
     }
     static void
     release(state *s) noexcept {
-        if (s && --s->refs == 0) {
+        if (s && --s->refs == 0) [[unlikely]] {
             if (s->_child_links)
                 delete static_cast<child_state *>(s);
             else
