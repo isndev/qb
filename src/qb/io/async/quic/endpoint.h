@@ -2124,22 +2124,17 @@ private:
                 _owner.drop_held("logged: the call it was held for ended without it");
         }
 
-        /// The call's own work is done: `call_scope::finish()`.
-        void
+        /// The call's own work is done: `call_scope::finish()`. In line -- a count given back and one test --; what the
+        /// outermost call does with an exception it held is out of line.
+        QB_GNU_ALWAYS_INLINE void
         finish() {
             if (!_open)
                 return;
             _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             _open = false;
             --_owner._call_depth;
-            if (_outermost && _owner._held) [[unlikely]] {
-                if (std::uncaught_exceptions() != 0) {
-                    _owner.drop_held("logged: std::uncaught_exceptions() != 0 -- a destructor during an unwinding");
-                    return;
-                }
-                _owner._held_by = nullptr;
-                std::rethrow_exception(std::exchange(_owner._held, nullptr));
-            }
+            if (_outermost && _owner._held) [[unlikely]]
+                _owner.let_go_on_what_a_call_held();
         }
 
         [[nodiscard]] bool
@@ -2159,6 +2154,18 @@ private:
         detail::endpoint_own_frame _frame; ///< its mark is read first at the call's end
         bool                       _open = true;
     };
+
+    /// The outermost call is done, and a dispatch under it threw: that exception goes on from here -- or is logged,
+    /// during an unwinding, where a second exception would end the process (`call_scope::finish()`).
+    QB_NOINLINE QB_COLD void
+    let_go_on_what_a_call_held() {
+        if (std::uncaught_exceptions() != 0) {
+            drop_held("logged: std::uncaught_exceptions() != 0 -- a destructor during an unwinding");
+            return;
+        }
+        _held_by = nullptr;
+        std::rethrow_exception(std::exchange(_held, nullptr));
+    }
 
     /// Every dispatch the endpoint makes of an event -- one it builds in place or one it names -- goes through here: the
     /// handler runs under the frame of the function that tells it, whose mark is read as the handler returns or throws,
@@ -2341,6 +2348,11 @@ private:
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
     }
+
+    /// qb's registry of stream sessions (`io_handler`) takes the endpoint's own frames and calls, as the endpoint's
+    /// functions do: none of its functions suspends.
+    template <typename, typename>
+    friend class io_handler;
 
     template <typename>
     friend struct endpoint_test_peer;

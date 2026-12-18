@@ -278,9 +278,9 @@ public:
         // session registered for a closed stream.
         std::uint64_t owed = 0;
         if constexpr (requires { typename Derived::call_scope; }) {
-            typename Derived::call_scope call{static_cast<Derived &>(*this)};
-            const auto                   epoch = epoch_of(static_cast<Derived &>(*this));
-            const kept_session           admitted{*this, admit_session(connection_id, stream_id, owed)}; // released framed
+            auto               call  = call_on(static_cast<Derived &>(*this));
+            const auto         epoch = epoch_of(static_cast<Derived &>(*this));
+            const kept_session admitted{*this, admit_session(connection_id, stream_id, owed)}; // released framed
             if (epoch_of(static_cast<Derived &>(*this)) == epoch) // its hook ended no transport: still this connection's
                 give_back_through_facade(connection_id, stream_id, owed);
             call.finish();
@@ -616,9 +616,9 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] StreamSession *
     open_stream_session(Endpoint &ep, std::uint64_t connection_id, std::uint64_t stream_id) {
-        typename Endpoint::call_scope call{ep};
-        const auto                    epoch   = epoch_of(ep);
-        auto *const                   session = registerSession(connection_id, stream_id);
+        auto        call    = call_on(ep);
+        const auto  epoch   = epoch_of(ep);
+        auto *const session = registerSession(connection_id, stream_id);
         // Not when its creation hook ended the transport it began on: connection 0 may be another one now, whose stream
         // of the same id this mark and reset would end.
         if (!session && epoch_of(ep) == epoch) [[unlikely]] {
@@ -638,9 +638,9 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     flush_session(Endpoint &ep, StreamSession &session, bool server_role) {
-        typename Endpoint::call_scope call{ep}; // the sends under it release their bytes before anything goes on
-        const auto                    keep_alive = held(session);
-        const bool                    goes_on = hand_over(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
+        auto       call       = call_on(ep); // the sends under it release their bytes before anything goes on
+        const auto keep_alive = held(session);
+        const bool goes_on    = hand_over(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
         call.finish();
         return goes_on;
     }
@@ -655,14 +655,14 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     finish_session(Endpoint &ep, StreamSession &session, bool server_role) {
-        typename Endpoint::call_scope call{ep};
-        const auto                    epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened
-        const auto                    keep_alive    = held(session);
-        const auto                    connection_id = session.connection_id();
-        const auto                    stream_id     = session.id();
-        const bool                    ours          = halves_of(stream_id, server_role).send;
-        finish_frame                  frame{&session, false, _finishing};
-        const finishing_scope         finishing{*this, frame}; // _finishing put back on every way out
+        auto                  call          = call_on(ep);
+        const auto            epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened
+        const auto            keep_alive    = held(session);
+        const auto            connection_id = session.connection_id();
+        const auto            stream_id     = session.id();
+        const bool            ours          = halves_of(stream_id, server_role).send;
+        finish_frame          frame{&session, false, _finishing};
+        const finishing_scope finishing{*this, frame}; // _finishing put back on every way out
         if (hand_over(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
             && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
             try {
@@ -696,8 +696,8 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     admit_stream_data(Endpoint &ep, event::stream_data const &ev, bool server_role) {
-        typename Endpoint::call_scope call{ep};
-        const bool                    told = admit_in_call(ep, ev, server_role);
+        auto       call = call_on(ep);
+        const bool told = admit_in_call(ep, ev, server_role);
         call.finish();
         return told;
     }
@@ -724,7 +724,7 @@ protected:
     template <typename Endpoint>
     void
     forget_stream(Endpoint &ep, event::stream_closed const &ev, bool server_role) {
-        typename Endpoint::call_scope call{ep};
+        auto call = call_on(ep);
         forget_in_call(ep, ev, server_role);
         call.finish();
     }
@@ -1373,9 +1373,9 @@ private:
         _taken_out_deaths->exchange(0); // a death counted from here on is settled by this call or the next
         // One call of the endpoint: what a handler under its resets throws goes on from its end -- never caught below,
         // and logged as what it is not. Its credits are the connection's it began on.
-        typename Endpoint::call_scope call{ep};
-        const auto                    epoch = epoch_of(ep);
-        const auto                    give  = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+        auto       call  = call_on(ep);
+        const auto epoch = epoch_of(ep);
+        const auto give  = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
             if (epoch_of(ep) == epoch)
                 give_back(ep, cid, sid, bytes, server_role);
         };
@@ -1919,13 +1919,29 @@ private:
         }
     }
 
-    /// A frame of the facade's endpoint (`endpoint::handler_frame`), or nothing for a registry that no endpoint carries.
+    /// A frame of the facade's endpoint, or nothing for a registry that no endpoint carries: the endpoint's own form
+    /// where it has one -- qb's endpoint: the frames of its stack share one mark, nothing is linked
+    /// (`endpoint::own_frame`) --, else its `handler_frame`. An automatic object of a function of the registry, none of
+    /// which suspends.
     [[nodiscard]] auto
     frame_of_the_endpoint() noexcept {
-        if constexpr (requires { typename Derived::handler_frame; })
+        if constexpr (requires { typename Derived::own_frame; })
+            return typename Derived::own_frame{static_cast<Derived &>(*this)};
+        else if constexpr (requires { typename Derived::handler_frame; })
             return typename Derived::handler_frame{static_cast<Derived &>(*this)};
         else
             return 0;
+    }
+
+    /// One call of the facade's endpoint that the registry makes, `call_scope`'s rule: the endpoint's own form of it
+    /// where it has one (`endpoint::own_call`, a frame of its stack, no node), else its `call_scope`.
+    template <typename Endpoint>
+    [[nodiscard]] static auto
+    call_on(Endpoint &ep) noexcept {
+        if constexpr (requires { typename Endpoint::own_call; })
+            return typename Endpoint::own_call{ep};
+        else
+            return typename Endpoint::call_scope{ep};
     }
 
     /// The program's code -- a session's handler or destructor, a creation hook, an override of the facade's, what a
