@@ -776,7 +776,7 @@ protected:
 private:
     template <typename, typename, typename, typename, typename, typename, typename, typename, typename>
     friend class sherwood_v10_table; // merge_nodes reads the table it takes from, whose hasher may differ
-
+    friend struct slot_access;       // qb local modification (Huly QB-1284): the one way to the slots, at the file's end
     EntryPointer                                   *entries             = Entry::empty_pointer();
     size_t                                          num_slots_minus_one = 0;
     typename HashPolicySelector<ArgumentHash>::type hash_policy;
@@ -1139,5 +1139,31 @@ public:
         return !(lhs == rhs);
     }
 };
+
+namespace detailv10 {
+// qb local modification (Huly QB-1284): the one way to a node table's slots -- a detail, no member of the public table.
+// head() is the head of a slot's chain: end() for an empty slot, one past the last, or an empty table. An owner that
+// lets its values go one at a time -- the slots ascending, each slot's head taken again after each release -- lets them
+// go in the order clear() destroys them, holds no position across a value's destructor and allocates nothing: an erase
+// never rehashes, only an insertion grows the table.
+struct slot_access {
+    template <typename Table>
+    [[nodiscard]] static typename Table::iterator
+    head(Table &table, size_t slot) {
+        auto &self = node_table(table);
+        if (!self.num_elements || slot > self.num_slots_minus_one || !self.entries[static_cast<ptrdiff_t>(slot)])
+            return table.end();
+        return {self.entries[static_cast<ptrdiff_t>(slot)], self.entries + static_cast<ptrdiff_t>(slot)};
+    }
+
+private:
+    /// The node table a map or a set is: its public base.
+    template <typename T, typename FindKey, typename AH, typename H, typename AE, typename E, typename AA, typename EA, typename BA>
+    static sherwood_v10_table<T, FindKey, AH, H, AE, E, AA, EA, BA> &
+    node_table(sherwood_v10_table<T, FindKey, AH, H, AE, E, AA, EA, BA> &table) noexcept {
+        return table;
+    }
+};
+} // namespace detailv10
 
 } // end namespace ska

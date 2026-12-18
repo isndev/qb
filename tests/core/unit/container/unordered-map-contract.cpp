@@ -66,6 +66,10 @@
  *    value; a destructor may erase another entry, and insert during an erase. The fork destroyed the value first, in a
  *    node still linked: `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session
  *    twice when its destructor broadcast. The flat map is not held to this: a value's destructor must not reach it.
+ *
+ * 7. **The node table's slots, walked as clear() walks them** (Huly QB-1284): the head of a slot's chain, reached through
+ *    the table's detail access type (`ska::detailv10::slot_access`, no member of the public table), walked ascending and
+ *    taken again after each erase, lets the values go in the order clear() destroys them, allocating nothing.
  */
 
 #include <cstdint>
@@ -1706,4 +1710,73 @@ TEST(UnorderedMapContract, AClearTakesEachEntryOutBeforeItDestroysItsValueAndMay
         EXPECT_EQ(log.found_itself, 0u);
         EXPECT_EQ(log.size_wrong, 0u);
     }
+}
+
+// The head of a slot's chain (Huly QB-1284), through the table's detail access type: end() for an empty slot, one past
+// the last or an empty table. Walking the slots ascending and taking each slot's head again after each erase lets the values
+// go in the order clear() destroys them -- what a registry that lets its sessions go one at a time does at its end.
+namespace unordered_map_slot_test {
+
+inline std::vector<int> gone;
+
+struct noted {
+    int key = 0;
+    ~noted() {
+        gone.push_back(key);
+    }
+};
+
+/// Eight consecutive keys to a slot: chains of several entries.
+struct by_eight {
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 8);
+    }
+};
+
+using table_t = qb::unordered_map<int, std::unique_ptr<noted>, by_eight>;
+
+inline table_t::iterator
+slot_head_of(table_t &table, std::size_t slot) {
+    return ska::detailv10::slot_access::head(table, slot);
+}
+
+inline void
+fill(table_t &table) {
+    for (int k = 0; k < 200; ++k) {
+        auto value = std::make_unique<noted>();
+        value->key = k;
+        table.emplace(k, std::move(value));
+    }
+}
+
+} // namespace unordered_map_slot_test
+
+TEST(UnorderedMapContract, TheSlotHeadsWalkedAscendingLetTheValuesGoInTheOrderClearDoes) {
+    using namespace unordered_map_slot_test;
+    table_t empty;
+    EXPECT_TRUE(slot_head_of(empty, 0) == empty.end()) << "an empty table";
+    table_t cleared;
+    fill(cleared);
+    gone.clear();
+    cleared.clear();
+    const std::vector<int> clear_order = std::exchange(gone, {});
+    ASSERT_EQ(clear_order.size(), 200u);
+
+    table_t walked;
+    fill(walked);
+    ASSERT_EQ(walked.bucket_count(), cleared.bucket_count());
+    EXPECT_TRUE(slot_head_of(walked, walked.bucket_count()) == walked.end()) << "one past the last slot";
+    gone.clear();
+    std::size_t slots_seen = 0;
+    for (std::size_t slot = 0; slot < walked.bucket_count(); ++slot) {
+        slots_seen += slot_head_of(walked, slot) != walked.end() ? 1 : 0;
+        for (auto head = slot_head_of(walked, slot); head != walked.end(); head = slot_head_of(walked, slot)) {
+            EXPECT_EQ(walked.bucket(head->first), slot) << "a head that is not its slot's";
+            walked.erase(head);
+        }
+    }
+    EXPECT_TRUE(walked.empty());
+    EXPECT_GT(slots_seen, 1u);
+    EXPECT_EQ(gone, clear_order) << "the walk let the values go in another order than clear()";
 }
