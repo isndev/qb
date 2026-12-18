@@ -567,8 +567,10 @@ TEST_F(IoPlanContractsTest, TheIndexDroppedGivesItsStorageBack) {
     plan_test::sparse_registry(server, 4096, 1);
     server.stream('s');
     ASSERT_TRUE(door::kept(server)) << "the index was not started: the case proves nothing";
-    while (door::kept(server)) // filled back: 16 slots a session plus 1 024
+    // Filled back: 16 slots a session plus 1 024, reached by 4 096 sessions at most (a table of 4 096 slots, or 8 192).
+    for (std::size_t i = 0; i < 4096 && door::kept(server); ++i)
         server.registerSession(plan_test::walk_session::transport_io_type{});
+    ASSERT_FALSE(door::kept(server)) << "the sessions filled the table back and the index was kept";
     std::cout << "[  COUNT   ] filled back to " << server.session_count() << " sessions: the index dropped holds " << door::slots(server)
               << " slots, a new one " << door::slots_of_a_new_index() << "\n";
     EXPECT_EQ(door::slots(server), door::slots_of_a_new_index()) << "the index dropped kept its storage";

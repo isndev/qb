@@ -555,7 +555,11 @@ policy.
   index's when it reads it -- the ids the walk that started it met, in that walk's order, then the sessions in the
   order they came. Nothing rehashes the table: an iterator into `sessions()` stays valid wherever it did. A program
   that never broadcasts pays nothing at a registration or an unregistration; while the index is kept, a registration
-  allocates its place in it. `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux x86-64 with libstdc++).
+  allocates its place in it. A registry copied or moved carries its sessions and its cap and no index -- the index's
+  places name one another, and copied they named the source's --: the destination lists its sessions at its first
+  broadcast that walks a sparse table, and a source moved from drops its own; `io_handler` declares the four operations
+  (in 3.3.0 they were implicit, its move a copy). `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux
+  x86-64 with libstdc++).
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
   and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
   low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the
@@ -1327,7 +1331,9 @@ policy.
   bucket's head again after a destruction. A value's destructor finds the table whole and without its own entry, and
   may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --; not
   during a range erase, and no insertion during a `clear()`. `~io_handler()` lets its sessions go first, while all of
-  the registry lives. `qb::unordered_flat_map` is not changed: a value's destructor must not reach it. Witnessed in
+  the registry lives, and registers nothing from then on: `registerSession()` refuses there as past the cap, `nullptr`
+  and the transport closed -- a session a destructor registered would outlive that walk of the table, which must not
+  grow under it, and die after what it reaches. `qb::unordered_flat_map` is not changed: a value's destructor must not reach it. Witnessed in
   `qb-io-test-unit-session-registry` (each way a destructor reaches its server, and a successor registered under its
   own id) and `qb-core-test-unit-unordered-map-contract` (`AnEraseTakesTheEntryOutBeforeItDestroysTheValue` and two
   more).

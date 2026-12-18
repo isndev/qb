@@ -185,9 +185,9 @@ public:
      */
     io_handler() = default;
 
-    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (Huly QB-1284).
+    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()).
     ~io_handler() {
-        _sessions.clear();
+        end_();
     }
 
     /**
@@ -251,8 +251,8 @@ public:
      * @tparam Args Types of additional arguments forwarded to the session constructor.
      * @param new_io The transport I/O object (e.g. accepted socket) for the new session.
      * @param args  Additional arguments forwarded to the session constructor.
-     * @return Pointer to the newly created session on success, or `nullptr` if the session
-     *         limit has been reached (in which case `new_io` is closed and no session is
+     * @return Pointer to the newly created session on success, or `nullptr` if the session limit has been reached
+     *         or the registry is being destroyed (Huly QB-1284; in either case `new_io` is closed and no session is
      *         allocated), or the `on(_Session&)` hook extracted or replaced it, or threw -- the session
      *         then ends (`handler_error`, or the reason the hook ended it with before it threw; Huly
      *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
@@ -289,9 +289,9 @@ public:
     template <typename... Args>
     _Session *
     registerSession(typename _Session::transport_io_type &&new_io, Args &&...args) {
-        // DoS hardening: enforce the session cap *before* allocating the session.
-        // `new_io` already owns an open FD (and possibly an `SSL*`), so closing it
-        // here is O(1) and frees kernel resources immediately.
+        if (_ending) // a registry being destroyed takes no session in, refused as past the cap (end_(), Huly QB-1284)
+            return new_io.close(), nullptr;
+        // DoS hardening: the cap enforced *before* allocating -- `new_io` owns an open FD (and an `SSL*`), closed in O(1).
         if (_max_sessions > 0 && _sessions.size() >= _max_sessions) {
             new_io.close();
             return nullptr;
@@ -553,6 +553,7 @@ private:
     place                         *_first       = nullptr;
     place                         *_last        = nullptr;
     bool                           _listed_kept = false;
+    bool                           _ending      = false; ///< the registry is being destroyed: it registers nothing
 
     template <typename>
     friend struct io_handler_test_peer;
@@ -690,6 +691,55 @@ private:
             if (_listed_kept)
                 static_cast<void>(listed_(key)); // every id is the table's: nothing to trim
         }
+    }
+
+    /// The registry's end: its sessions let go while all a destructor of theirs may reach of it lives -- the
+    /// broadcast's scratch vector and the index are declared after the table, and died before it -- and no session
+    /// registered from then on: one a destructor registered there would outlive the one walk of the table, in a table
+    /// that must not grow under that walk, or die after what it reaches. registerSession() refuses it as past the cap:
+    /// its transport closed, nothing allocated, nullptr.
+    void
+    end_() noexcept {
+        _ending = true;
+        _sessions.clear();
+    }
+
+public:
+    /// A registry copied or moved carries its sessions and its cap, and no index (Huly QB-1284): the index's places name
+    /// one another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
+    /// destination lists its sessions again at its first broadcast that walks a sparse table; a source moved from
+    /// drops its index with its sessions. The broadcast's scratch vector is not carried either.
+    io_handler(io_handler const &other)
+        : _sessions(other._sessions)
+        , _max_sessions(other._max_sessions) {}
+
+    io_handler(io_handler &&other) noexcept(std::is_nothrow_move_constructible_v<session_map_t>)
+        : _sessions(std::move(other._sessions))
+        , _max_sessions(other._max_sessions) {
+        other.forget_listed_();
+    }
+
+    io_handler &
+    operator=(io_handler const &other) {
+        if (this != &other) {
+            forget_listed_();
+            _sessions     = other._sessions;
+            _max_sessions = other._max_sessions;
+            forget_listed_(); // one a destructor the assignment ran started
+        }
+        return *this;
+    }
+
+    io_handler &
+    operator=(io_handler &&other) noexcept(std::is_nothrow_move_assignable_v<session_map_t>) {
+        if (this != &other) {
+            forget_listed_();
+            _sessions     = std::move(other._sessions);
+            _max_sessions = other._max_sessions;
+            forget_listed_(); // one a destructor the assignment ran started
+            other.forget_listed_();
+        }
+        return *this;
     }
 };
 
