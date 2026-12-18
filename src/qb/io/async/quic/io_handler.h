@@ -1246,7 +1246,17 @@ private:
         feeding_scope(io_handler &o, feed_frame &f) noexcept
             : owner(o)
             , frame(f) {
+            // The address of a frame on the stack, stored in the registry: g++ 12 and later (-Wdangling-pointer, in -Wall)
+            // cannot see that it is taken back on every way out of the scope that holds the frame. A false positive,
+            // silenced at this one store, in every unit that compiles the header: a consumer's -Werror included.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
             owner._feeding = &frame;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
         }
         feeding_scope(feeding_scope const &)            = delete;
         feeding_scope &operator=(feeding_scope const &) = delete;
@@ -1263,7 +1273,15 @@ private:
         finishing_scope(io_handler &o, finish_frame &f) noexcept
             : owner(o)
             , frame(f) {
+            // -Wdangling-pointer cannot see that the frame is taken back on every way out (see feeding_scope).
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
             owner._finishing = &frame;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
         }
         finishing_scope(finishing_scope const &)            = delete;
         finishing_scope &operator=(finishing_scope const &) = delete;
@@ -1836,7 +1854,15 @@ private:
     void
     tell_eos(StreamSession &session) {
         const eos_frame frame{std::addressof(session), _in_eos};
+        // -Wdangling-pointer cannot see that the frame is taken back on every way out (see feeding_scope).
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
         _in_eos = &frame;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
         if constexpr (requires { session_io(session).disconnect(int{}); }) {
             const int before = reason_of(session);
             try {
