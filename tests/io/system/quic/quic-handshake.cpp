@@ -5898,15 +5898,17 @@ TEST(QuicNativeServerTurn, AnAttemptThatLeavesTheConnectionNotDueEndsItsWait) {
  *        its reads: the attempts it gets in between are those of the drains that follow the deadline in the pass it
  *        passed in. A timer pass that fails in a row is the exception: the endpoint then arms its timer no sooner than
  *        the streak's retry, and every drain until then attempts the due connection again. A peer whose loop stops once
- *        connected is sent 1 000 bytes it never acknowledges (its loss timer expires again and again), while a second
- *        peer sends 16 bytes before every pass of the server's loop, the passes counted, until the silent connection's
- *        timer has served it four times (not observed in 60 s: a failure of its own). A wait is a maximal stretch in
- *        which the silent connection is due -- its kept deadline, read through the hooks where each drain ends, at or
- *        before that end -- and its timer has not served it: the timer's service ends it, and so does an attempt after
- *        which its deadline is ahead (a deadline the library sets a few microseconds after the timer's own write, for
- *        its pacing, is settled by the next drain's attempt). Each wait: its attempts -- drains other than the
- *        timer's that gave it one and wrote it nothing -- fall in ONE loop pass, and number no more than that pass's
- *        packet drains; and a pass that begins with its kept deadline reached serves it.
+ *        the server is told its connection -- its own `connected` comes earlier: its handshake completes once its
+ *        Finished is queued, and the write that carries it may be left to a later pass of its loop, which a loop
+ *        stopped there never makes -- is sent 1 000 bytes it never acknowledges (its loss timer expires again and
+ *        again), while a second peer sends 16 bytes before every pass of the server's loop, the passes counted, until
+ *        the silent connection's timer has served it four times (not observed in 60 s: a failure of its own). A wait is
+ *        a maximal stretch in which the silent connection is due -- its kept deadline, read through the hooks where
+ *        each drain ends, at or before that end -- and its timer has not served it: the timer's service ends it, and so
+ *        does an attempt after which its deadline is ahead (a deadline the library sets a few microseconds after the
+ *        timer's own write, for its pacing, is settled by the next drain's attempt). Each wait: its attempts -- drains
+ *        other than the timer's that gave it one and wrote it nothing -- fall in ONE loop pass, and number no more than
+ *        that pass's packet drains; and a pass that begins with its kept deadline reached serves it.
  */
 TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneLoopPassAtMostBeforeItsTimer) {
     namespace t = quic_handshake_due_test;
@@ -5922,8 +5924,12 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
     tls.server_name = "localhost";
     tls.verify_peer = false;
 
-    // The silent peer: its own loop, on a thread, stopped once it is connected -- nothing it receives is acknowledged.
-    std::atomic<int>            silent_state{0}; // 1: connected and silent, 2: failed
+    // The silent peer: its own loop, on a thread, stopped once the server was told the connection -- nothing it receives
+    // is acknowledged after. Not at its own `connected`: its handshake completes once its Finished is queued, and the
+    // write that carries it may be left to a later pass of its loop -- stopped there, it never sent it, and the server
+    // waited for it until its handshake timeout.
+    std::atomic<int>            silent_state{0};    // 1: connected and silent, 2: failed
+    std::atomic<bool>           server_told{false}; // the server was told the silent peer's connection
     std::atomic<unsigned short> silent_port{0};
     std::atomic<bool>           release{false};
     std::thread                 silent([&] {
@@ -5936,7 +5942,7 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
             }
             silent_port.store(peer.local_endpoint().port());
             const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!release.load() && peer.connected == 0 && std::chrono::steady_clock::now() < give_up)
+            while (!release.load() && (peer.connected == 0 || !server_told.load()) && std::chrono::steady_clock::now() < give_up)
                 qb::io::async::listener::current.run(EVRUN_NOWAIT);
             silent_state.store(peer.connected ? 1 : 2);
             while (!release.load())
@@ -5954,7 +5960,13 @@ TEST(QuicNativeServerTurn, AConnectionStillDueAfterItsAttemptGetsTheDrainsOfOneL
                 thread.join();
         }
     } joined{release, silent};
-    ASSERT_TRUE(pump_until([&] { return silent_state.load() != 0 && server.connected.size() == 1; }, std::chrono::seconds(5)));
+    ASSERT_TRUE(pump_until(
+        [&] {
+            if (server.connected.size() == 1)
+                server_told.store(true);
+            return silent_state.load() != 0 && server.connected.size() == 1;
+        },
+        std::chrono::seconds(5)));
     ASSERT_EQ(silent_state.load(), 1) << "the silent peer did not connect";
     const auto silent_id = server.connected.front();
 
