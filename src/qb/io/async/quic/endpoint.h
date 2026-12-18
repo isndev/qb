@@ -60,6 +60,7 @@ private:
     bool _draining_events        = false;
     bool _drain_events_again     = false;
     bool _credit_packets_pending = false;
+    bool _read_packets_owed      = false; ///< a read's events are being told, its packets not yet drained (`handle_io()`)
     // fail_transport() closed the socket and told the close (Huly QB-1283): nothing can be sent any more,
     // and close() closes nothing of the backend again -- its CONNECTION_CLOSE, written on the closed socket, failed the
     // transport again and told the close a second time, and the backend's own close event a third.
@@ -966,7 +967,13 @@ private:
             _io_event->set(_io_event->events | EV_WRITE);
     }
 
-    /// `drain_backend_events()`, under the frame of the function that drains.
+    /// `drain_backend_events()`, under the frame of the function that drains. Each pass that tells something -- kept
+    /// closes, a batch -- is followed by ONE packet drain, whether or not a handler sent, and the events are drained
+    /// again, until a pass tells nothing: what the handlers left the backend to write -- an acknowledgement due by
+    /// then, a credit -- leaves once they have all run, and what writing it queued is told before the hooks. Packets
+    /// still owed when it begins (`_credit_packets_pending`: a credit, or a read's own -- `handle_io()` drains none
+    /// before its events) are drained after its first pass, told or not. Not under close(), which writes what it left
+    /// itself: a backend a close's handler put in place holds nothing of the socket being closed.
     void
     drain_events_under(detail::endpoint_own_frame &frame) {
         if (!_backend && !closes_pending())
@@ -990,8 +997,8 @@ private:
         // closed never told) and skipped the reap. So is what the backend's own drain_events() throws (the reap still
         // runs), what the credit drain throws, and what the reap throws; the outermost call lets the first go on once
         // it is done (`call_scope`).
-        bool credit_failed = false;
-        bool left_to_outer = false;
+        bool packets_failed = false;
+        bool left_to_outer  = false;
         for (;;) {
             _draining_events = true;
             do {
@@ -1001,20 +1008,25 @@ private:
                 // -- nothing more dispatched, no hook run -- and leaves them, and what follows them, to that drain,
                 // which passes again after its hooks: run on, it told them under the hook (Huly QB-1283; so did
                 // a drain begun there with nothing waiting, whose handler then started again).
+                bool told = false; // this pass told something: kept closes, a batch
                 if (closes_pending()) {
                     if (_drain_depth > 1) {
                         left_to_outer = true;
                         break;
                     }
                     tell_pending_closes_under(frame);
+                    told = true;
                 }
                 if (!_backend)
                     break; // a start that threw dropped it: the reap below still runs
+                bool events_failed = false;
                 try {
                     auto batch            = _backend->drain_events();
                     _event_drain_failures = 0;
-                    if (!batch.empty())
+                    if (!batch.empty()) {
                         tell_batch(frame, batch); // nothing leaves it: what a handler throws is held there
+                        told = true;
+                    }
                 } catch (...) {
                     hold("a QUIC endpoint backend's drain_events()"); // nothing to deliver: the reap below still runs
                     // What it gave back is drained again no later than a backoff.
@@ -1025,9 +1037,12 @@ private:
                     } catch (...) {
                         rearm_after_unread_deadline(); // its deadline could not be read
                     }
-                    break;
+                    events_failed = true; // the packets a read owes are still drained below
                 }
-                if (_credit_packets_pending && _backend && !credit_failed) {
+                // ONE packet drain after what this pass told, whether or not a handler sent; the packets owed -- a
+                // read's own, a credit's --, as before. Then the events again: writing can itself queue a close, told
+                // under this same guard, before the outermost reap -- until a pass tells nothing.
+                if (((told && _closing_depth == 0) || _credit_packets_pending) && _backend && !packets_failed) {
                     try {
                         drain_packets_under(frame);
                     } catch (...) {
@@ -1035,13 +1050,13 @@ private:
                         // transport has nothing left to credit). Never again in this drain, which would spin on a
                         // failure that persists (an allocation) -- but what the batch's handlers queued is still
                         // delivered below (Huly QB-1283: a `break` left it for a drain that may never come).
-                        hold("a QUIC endpoint's credit drain");
-                        credit_failed = true;
+                        hold("a QUIC endpoint's packet drain after its events");
+                        packets_failed = true;
                     }
-                    // Packet generation can itself queue a close. Deliver it under this same guard,
-                    // before the outermost reap, even when no mutator requested another event drain.
                     _drain_events_again = true;
                 }
+                if (events_failed)
+                    break;
             } while (_drain_events_again && (_backend || closes_pending()));
             _draining_events = false; // clear BEFORE the reap below (the guard's dtor is a harmless re-clear)
             if (left_to_outer)
@@ -1100,6 +1115,24 @@ protected:
     }
 
 private:
+    /// Before a close made from a handler of a read's events while the read's packets are still owed -- its events
+    /// are told before its packets are written (`handle_io()`), and no drain took them since --: they are drained
+    /// first. What the read left the backend to write -- the last flight of its handshake, its acknowledgements --
+    /// leaves before the CONNECTION_CLOSE, as when the read's packet drain came before its events. Closed first, the
+    /// library wrote none of it: a client that closed from its `connected` never sent the flight that ends its
+    /// handshake, and its server was told the close of a connection it had not been told connected. What the drain
+    /// throws is held, as a call's. A credit owed outside a read is the close's own drain's, as before.
+    void
+    drain_what_is_owed_before_a_close(detail::endpoint_own_frame &frame) {
+        if (!_read_packets_owed || !_credit_packets_pending) [[likely]]
+            return;
+        try {
+            drain_packets_under(frame);
+        } catch (...) {
+            hold("a QUIC endpoint's packet drain before its close");
+        }
+    }
+
     /// `drain_backend()` for a call of the endpoint, under that call's scope and frame: no scope of its own.
     bool
     drain_under(detail::endpoint_own_frame &frame) {
@@ -1568,6 +1601,7 @@ public:
         if (!_backend || !_backend_started)
             return;
         own_call call{*this};
+        drain_what_is_owed_before_a_close(call.frame());
         try {
             _backend->close_connection(connection_for(connection_id), application_error_code, reason);
         } catch (...) {
@@ -1632,6 +1666,7 @@ public:
             };
             if (_backend && !_transport_failed && _backend_started) {
                 timer_aside const aside{*this};
+                drain_what_is_owed_before_a_close(call.frame());
                 try {
                     _backend->close(application_error_code, reason);
                 } catch (...) {
@@ -1938,7 +1973,29 @@ private:
         }
         if (event._revents & EV_WRITE)
             flush_udp_packets();
-        drain_under(frame); // what its packet drain throws is held: the read's own failure below still runs
+        if (_drain_depth > 0 || _packet_drain_failures > 0) [[unlikely]] {
+            // Packets first, as a call's two drains: under a drain already on the stack -- a handler or a hook that runs
+            // the loop -- the events below wait for that drain, and the packets must not; and after a packet drain that
+            // failed, this one is its retry, never behind handlers.
+            drain_under(frame); // what its packet drain throws is held: the read's own failure below still runs
+        } else {
+            // The read's events first, then its packets: nothing is written before the handlers of what was read. An
+            // acknowledgement written first went alone -- the answer a handler sends next carries none, and waits
+            // behind it at the library's pacer, sometimes past the pass --, where the answer written first carries it.
+            // The packets are owed from here (`_credit_packets_pending`): the first packet drain takes them -- a
+            // handler's send, a close made from a handler (`drain_what_is_owed_before_a_close()`), or the one that
+            // follows the first pass of the events, told or not. The statistics are sampled before the handlers, as
+            // the packet drain that came first sampled them.
+            sample_stats();
+            struct owing {
+                bool &owed;
+                ~owing() noexcept {
+                    owed = false;
+                }
+            } const this_read{_read_packets_owed = true};
+            _credit_packets_pending = true;
+            drain_events_under(frame);
+        }
         if (read_error != 0 && _transport_epoch == epoch && _socket.is_open()) [[unlikely]] { // still the transport it came from
             fail_its_socket(static_cast<std::uint64_t>(read_error), "QUIC UDP read failed");
             drain_what_a_failed_transport_queued(); // the watcher's call drains nothing after this (Huly QB-1284)

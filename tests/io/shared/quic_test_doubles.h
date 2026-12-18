@@ -181,9 +181,11 @@ public:
     bool                     throw_on_next_credit         = false; ///< the next credit throws, once counted
     std::function<void()>    stop_step;                            ///< run once inside the next stop
     std::string              call_log;                             ///< 'r' a reset, 's' a stop, 'c' a credit, in the order made
-    int                      drain_packets_calls = 0;
-    bool                     server_role         = false; ///< start_server() was called last
-    int                      timeout_calls       = 0;
+    int                      drain_packets_calls               = 0;
+    int                      packet_drains_at_close            = -1;    ///< drain_packets_calls when close() was last called
+    int                      packet_drains_at_close_connection = -1;    ///< the same of close_connection()
+    bool                     server_role                       = false; ///< start_server() was called last
+    int                      timeout_calls                     = 0;
     std::vector<std::chrono::steady_clock::time_point> timeout_call_times; ///< the instant of each on_timeout() call
     std::chrono::steady_clock::time_point              next_timeout_at = std::chrono::steady_clock::time_point::max(); ///< next_timeout()
     bool                                     next_timeout_throws       = false; ///< next_timeout() throws while set: its deadline unreadable
@@ -437,6 +439,7 @@ public:
     void
     close(std::uint64_t application_error_code, std::string_view reason) override {
         ++close_calls;
+        packet_drains_at_close = drain_packets_calls;
         if (throw_on_close) {
             throw_on_close = false;
             throw std::runtime_error("backend close boom");
@@ -469,8 +472,9 @@ public:
     void
     close_connection(std::uint64_t connection_id, std::uint64_t application_error_code, std::string_view reason) override {
         ++close_connection_calls;
-        closed_connection_id = connection_id;
-        close_code           = application_error_code;
+        packet_drains_at_close_connection = drain_packets_calls;
+        closed_connection_id              = connection_id;
+        close_code                        = application_error_code;
         close_reason.assign(reason);
         stats.active_connections = 0;
         stats.active_streams     = 0;

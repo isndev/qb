@@ -598,7 +598,8 @@ TEST(QuicAdapterEndpoint, ReentrantSendCloseIsDeferredPastTheOuterDispatch) {
 
     EXPECT_EQ(raw->extend_stream_credit_calls, 2);
     EXPECT_EQ(raw->extended_bytes, 4u);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3) << "poll, the nested send, and only the remaining credit batch each drain once";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4)
+        << "poll, the nested send, the one drain after the data's batch (its credits), the one after the close's batch";
     EXPECT_FALSE(endpoint.close_seen_reentrantly) << "connection_closed was dispatched on a nested stack inside the stream_data handler";
     ASSERT_EQ(endpoint.order.size(), 3u);
     EXPECT_EQ(endpoint.order[0], "stream_data:enter");
@@ -621,7 +622,8 @@ TEST(QuicAdapterEndpoint, ReadCreditBatchDrainsOnceAndDispatchesWriterFailureAft
     EXPECT_EQ(raw->extended_bytes, 12u);
     EXPECT_EQ(endpoint.packet_drains_in_handler, std::vector<int>(6, packet_drains + 1))
         << "credit updates must not drain inside either handler";
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 2) << "poll's initial packet drain plus one drain for all six credits";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3)
+        << "poll's initial packet drain, one drain for all six credits, and the one after the batch that told the writer's close";
     EXPECT_EQ(endpoint.order, (std::vector<std::string>{"data:enter", "data:exit", "data:enter", "data:exit", "connection_closed"}));
     EXPECT_EQ(endpoint.current_state(), State::closed);
 }
@@ -641,7 +643,8 @@ TEST(QuicAdapterEndpoint, FailedCreditPacketDrainRetriesWithoutAnotherInboundPac
     EXPECT_EQ(endpoint.order, (std::vector<std::string>{"data:enter", "data:exit"}));
 
     qb::io::async::run(EVRUN_NOWAIT);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3) << "the incomplete credit drain must be retried by EV_WRITE";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4)
+        << "the incomplete credit drain must be retried by EV_WRITE, and one drain follows the batch that told its close";
     EXPECT_EQ(raw->extend_stream_credit_calls, 3) << "retry packet generation without regranting credit";
     EXPECT_EQ(endpoint.order, (std::vector<std::string>{"data:enter", "data:exit", "connection_closed"}));
     EXPECT_EQ(endpoint.current_state(), State::closed);
@@ -5600,10 +5603,18 @@ TEST(QuicAdapterEndpoint, EveryCallLetsGoOnWhatAFailedTransportsCloseThrewOnceIt
         endpoint.throw_on_close = true;
         raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // the call's first drain fails it
         raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+        int closes_at_the_data = -1;
+        endpoint.on_data       = [&closes_at_the_data](HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+            closes_at_the_data = ep.closes;
+        };
         EXPECT_EQ(quic_adapter_held_test::what_throws([&] { call.run(endpoint); }), "close boom") << "the call did not hear it";
         EXPECT_EQ(endpoint.closes, 1);
         EXPECT_TRUE(raw->queued_events.empty()) << "the event queued behind the failed transport was left undrained";
-        EXPECT_EQ(endpoint.data_dispatches, 0u) << "an event of the dead connection was delivered after its close";
+        // A call writes first: its drain fails the transport before the event is told, and the event is dropped. A read
+        // tells its events before it writes: the event, read while the transport lived, is told -- then the write fails.
+        const bool a_read = std::string_view{call.name} == "on(io)";
+        EXPECT_EQ(endpoint.data_dispatches, a_read ? 1u : 0u) << "an event of the dead connection was delivered after its close";
+        EXPECT_EQ(closes_at_the_data, a_read ? 0 : -1) << "the read's event was told after the close its write earned";
         EXPECT_EQ(endpoint.reaps, 1) << "the reap was skipped";
     }
 }
@@ -11410,14 +11421,14 @@ TEST(QuicAdapterKill, AServerKilledWithNoPeerOrWithDatagramsQueuedIsToldItsOwnCl
             packet.payload.assign(8, std::byte{'s'});
             raw->queued_packets.push_back(std::move(packet));
         }
-        server.poll();
-        ASSERT_TRUE(peer.reached(1));
-        ASSERT_EQ(peer.count(), 1);
+        server.poll(); // two flushes of one datagram each: its own packet drain, and the one after its batch (`connected`)
+        ASSERT_TRUE(peer.reached(2));
+        ASSERT_EQ(peer.count(), 2);
         ASSERT_TRUE(t::plant_the_kill(server));
         t::turns();
         EXPECT_EQ(server.closes, (std::vector<t::told>{t::killed(5, 0), t::killed(0, 0)}));
         t::turns();
-        EXPECT_EQ(peer.after_a_quiet_wait(), 1) << "a queued datagram was written after the kill";
+        EXPECT_EQ(peer.after_a_quiet_wait(), 2) << "a queued datagram was written after the kill";
     }
 }
 
@@ -13310,4 +13321,165 @@ TEST(QuicAdapterLifetime, AServerWithAPublicMemberTypeNamedHandlerFrameCompilesA
     session->dispose();
     ASSERT_TRUE(reached) << "the session's handler did not run: the case proves nothing";
     EXPECT_TRUE(framed) << "the session's on(event::disconnected) ran under no frame of its server's endpoint";
+}
+
+// =============================================================================
+// QB-1284: A READ TELLS ITS EVENTS BEFORE IT WRITES, AND ONE PACKET DRAIN FOLLOWS EACH PASS OF EVENTS THAT TOLD SOMETHING
+// =============================================================================
+
+namespace quic_adapter_read_order_test {
+
+using quic_adapter_held_test::HeldEndpoint;
+
+/// The socket's event with nothing to read: the endpoint's read turn, its drains alone.
+inline void
+a_read(HeldEndpoint &endpoint) {
+    qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
+    endpoint.on(ready);
+}
+
+/// Whether a read's packets are owed, read through qb_test_private_member.h's door, opened below.
+struct read_owes {
+    using type = bool qb::io::async::quic::endpoint::*;
+};
+
+} // namespace quic_adapter_read_order_test
+template struct qb::io::test::private_member_door<quic_adapter_read_order_test::read_owes, &qb::io::async::quic::endpoint::_read_packets_owed>;
+
+/**
+ * @test A read tells its events before it drains its packets, samples the statistics before them, and drains its
+ *       packets once after them -- also when it told nothing, and when the backend's drain of events failed
+ * @brief Huly QB-1284: the read's packet drain came before its events: what the library had to write by then -- an
+ *        acknowledgement alone -- left before the handlers, and the answer a handler sent next carried none and waited
+ *        behind it. Nothing is written before the handlers of what a read brought.
+ */
+TEST(QuicAdapterEndpoint, AReadTellsItsEventsBeforeItDrainsItsPacketsAndDrainsThemOnceAfterThem) {
+    namespace t          = quic_adapter_read_order_test;
+    FakeQuicBackend *raw = nullptr;
+    t::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    raw->stats.smoothed_rtt_us          = 7;
+    int           drains_at_the_handler = -1;
+    std::uint64_t rtt_at_the_handler    = 0;
+    auto          before                = raw->drain_packets_calls;
+    endpoint.on_data                    = [&](t::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        drains_at_the_handler = raw->drain_packets_calls - before;
+        rtt_at_the_handler    = ep.stats().smoothed_rtt_us;
+    };
+    t::a_read(endpoint);
+    EXPECT_EQ(drains_at_the_handler, 0) << "a packet drain came before the read's events";
+    EXPECT_EQ(rtt_at_the_handler, 7u) << "the statistics the handler read were not sampled by this read";
+    EXPECT_EQ(raw->drain_packets_calls, before + 1) << "the read's packets: one drain, after its batch";
+    EXPECT_FALSE(static_cast<qb::io::async::quic::endpoint &>(endpoint).*qb::io::test::private_member<t::read_owes>::pointer)
+        << "the read is over and its packets still read as owed";
+
+    before = raw->drain_packets_calls;
+    t::a_read(endpoint); // nothing to tell
+    EXPECT_EQ(raw->drain_packets_calls, before + 1) << "a read that told nothing did not drain its packets once";
+
+    before                         = raw->drain_packets_calls;
+    raw->throw_on_next_event_drain = true;
+    EXPECT_NE(quic_adapter_held_test::what_throws([&] { t::a_read(endpoint); }), "") << "the backend's failure did not go on";
+    EXPECT_EQ(raw->drain_packets_calls, before + 1) << "a read whose backend's drain of events failed left its packets undrained";
+}
+
+/**
+ * @test One packet drain follows a batch whether or not a handler sent
+ * @brief Huly QB-1284: a call's packet drain comes first, as before, and one follows each pass of events that told
+ *        something: what the handlers left the backend to write -- an acknowledgement due by then -- leaves once they
+ *        have all run, not at the next timer.
+ */
+TEST(QuicAdapterEndpoint, OnePacketDrainFollowsABatchWhetherOrNotAHandlerSent) {
+    namespace t          = quic_adapter_read_order_test;
+    FakeQuicBackend *raw = nullptr;
+    t::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    auto before = raw->drain_packets_calls;
+    endpoint.poll(); // no event: the call's own drain alone
+    EXPECT_EQ(raw->drain_packets_calls, before + 1);
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    before = raw->drain_packets_calls;
+    endpoint.poll(); // a handler that sends nothing
+    EXPECT_EQ(raw->drain_packets_calls, before + 2) << "the call's drain, then one after the batch";
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'b'));
+    endpoint.on_data = [](t::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        ep.send_stream_data(0, 0, std::string_view{"x"});
+    };
+    before = raw->drain_packets_calls;
+    endpoint.poll(); // a handler that sends: its send drains at once, as it did
+    EXPECT_EQ(raw->drain_packets_calls, before + 3) << "the call's drain, the send's, one after the batch";
+}
+
+/**
+ * @test A read writes first when a packet drain failed before it, and when it runs under a drain already on the stack
+ * @brief Huly QB-1284: the two reads that keep the packets before the events. After a packet drain that failed, the
+ *        read's drain is its retry, never behind handlers; under a drain on the stack -- a handler that runs the loop
+ *        -- the read's events wait for that drain, and its packets must not.
+ */
+TEST(QuicAdapterEndpoint, AReadWritesFirstAfterAFailedPacketDrainAndUnderADrainOnTheStack) {
+    namespace t          = quic_adapter_read_order_test;
+    FakeQuicBackend *raw = nullptr;
+    t::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->throw_on_next_packet_drain = true;
+    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { endpoint.poll(); }), "packet drain boom");
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    int  drains_at_the_handler = -1;
+    auto before                = raw->drain_packets_calls;
+    endpoint.on_data           = [&](t::HeldEndpoint &, qb::io::async::quic::event::stream_data const &) {
+        drains_at_the_handler = raw->drain_packets_calls - before;
+    };
+    t::a_read(endpoint);
+    EXPECT_EQ(drains_at_the_handler, 1) << "the retry of the failed packet drain waited behind the read's handlers";
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'b'));
+    int nested       = -1;
+    endpoint.on_data = [&](t::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+        const auto at = raw->drain_packets_calls;
+        t::a_read(ep); // a read under this handler: its events wait for the drain on the stack
+        nested = raw->drain_packets_calls - at;
+    };
+    endpoint.poll();
+    EXPECT_EQ(nested, 1) << "a read under a drain on the stack did not drain its packets at once";
+}
+
+/**
+ * @test A close made from a handler of a read's events drains the read's packets before the backend closes
+ * @brief Huly QB-1284: with its events told first, a read still owes its packets when a handler closes -- and the
+ *        library writes none of what it owed once closed: a client that closed from its `connected` never sent the
+ *        flight that ends its handshake. They are drained first, the connection's close and the endpoint's alike; a
+ *        close under a call, whose packets were drained before its events, drains nothing before it.
+ */
+TEST(QuicAdapterEndpoint, ACloseFromAHandlerOfAReadsEventsDrainsTheReadsPacketsFirst) {
+    namespace t = quic_adapter_read_order_test;
+    for (const bool the_endpoints : {false, true}) {
+        SCOPED_TRACE(the_endpoints ? "close()" : "close_connection()");
+        FakeQuicBackend *raw = nullptr;
+        t::HeldEndpoint  endpoint{make_fake(raw)};
+        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        const auto closing = [the_endpoints](t::HeldEndpoint &ep, qb::io::async::quic::event::stream_data const &) {
+            if (the_endpoints)
+                ep.close();
+            else
+                ep.close_connection(0, 0, "bye");
+        };
+        const auto at_the_close = [&] {
+            return the_endpoints ? raw->packet_drains_at_close : raw->packet_drains_at_close_connection;
+        };
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+        endpoint.on_data = closing;
+        auto before      = raw->drain_packets_calls;
+        t::a_read(endpoint);
+        EXPECT_EQ(at_the_close() - before, 1) << "the backend was closed with the read's packets still owed";
+        if (the_endpoints)
+            continue; // closed: no second turn
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'b'));
+        endpoint.on_data = closing;
+        before           = raw->drain_packets_calls;
+        endpoint.poll();
+        EXPECT_EQ(at_the_close() - before, 1) << "a close under a call drained packets of its own before the backend closed";
+    }
 }
