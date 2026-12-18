@@ -13311,3 +13311,81 @@ TEST(QuicAdapterLifetime, AServerWithAPublicMemberTypeNamedHandlerFrameCompilesA
     ASSERT_TRUE(reached) << "the session's handler did not run: the case proves nothing";
     EXPECT_TRUE(framed) << "the session's on(event::disconnected) ran under no frame of its server's endpoint";
 }
+
+namespace quic_adapter_program_names_test {
+
+/// What the program calls a server: the game server a player is attached to. It is told of things too.
+struct GameServer {
+    int told = 0;
+    template <typename Session>
+    void
+    disconnected(Session &) noexcept {
+        ++told;
+    }
+};
+inline GameServer the_game_server;
+
+class AttachedHost;
+
+/// A session of a QUIC server whose class declares a `server()` of its own, which returns the game server.
+class AttachedSession : public qb::io::use<AttachedSession>::quic::client<AttachedHost> {
+public:
+    using Base = qb::io::use<AttachedSession>::quic::client<AttachedHost>;
+    AttachedSession(AttachedHost &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+    [[nodiscard]] GameServer &
+    server() noexcept {
+        return the_game_server;
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        if (at_disconnected)
+            std::exchange(at_disconnected, nullptr)();
+    }
+    static inline std::function<void()> at_disconnected;
+};
+
+class AttachedHost : public qb::io::async::quic::server<AttachedHost, AttachedSession> {
+public:
+    using server::server;
+    void
+    on(AttachedSession &) {}
+};
+
+} // namespace quic_adapter_program_names_test
+
+/**
+ * @test A session whose class declares a `server()` of its own runs its handler under a frame of the endpoint of the
+ *       server it has, and that server is the one told of its end
+ * @brief Huly QB-1284: a session's own dispose() reached its server by the name `server()` looked up in the session's
+ *        class -- the program's. One of its own there, returning an object of the program's, answered: that object is
+ *        no endpoint, so the session's on(event::disconnected) ran under no frame -- an endpoint destroyed from it was
+ *        no longer refused --, and that object was told of the session's end in place of qb's server, which kept the
+ *        session. The server is the one the session's base has.
+ */
+TEST(QuicAdapterLifetime, ASessionWithAServerOfItsOwnEndsUnderAFrameOfItsServersEndpointAndIsForgottenByIt) {
+    namespace n          = quic_adapter_program_names_test;
+    FakeQuicBackend *raw = nullptr;
+    n::AttachedHost  server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->stats.active_connections = 1;
+    server.poll();
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_EQ(server.session_count(), 1u);
+    ASSERT_EQ(&session->server(), &n::the_game_server) << "the class's own server() is not the one its name finds: the case proves nothing";
+    auto &endpoint = static_cast<qb::io::async::quic::endpoint &>(server);
+    bool  reached = false, framed = false;
+    n::the_game_server.told             = 0;
+    n::AttachedSession::at_disconnected = [&] {
+        reached = true;
+        framed  = endpoint.*qb::io::test::private_member<n::node_chain>::pointer != nullptr;
+    };
+    session->disconnect();
+    session->dispose(); // its own, from outside every call of the endpoint: no frame but the session's
+    ASSERT_TRUE(reached) << "the session's handler did not run: the case proves nothing";
+    EXPECT_TRUE(framed) << "the session's on(event::disconnected) ran under no frame of its server's endpoint";
+    EXPECT_EQ(n::the_game_server.told, 0) << "the session's end was told to the object its own server() returns";
+    EXPECT_EQ(server.session_count(), 0u) << "qb's server was not told of the session's end: it kept the session";
+}
