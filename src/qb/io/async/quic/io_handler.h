@@ -659,7 +659,8 @@ protected:
     flush_session(Endpoint &ep, StreamSession &session, bool server_role) {
         auto       call       = call_on(ep); // the sends under it release their bytes before anything goes on
         const auto keep_alive = held(session);
-        const bool goes_on    = hand_over(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
+        // In full: a flush is asked for a session that published.
+        const bool goes_on = hand_over_what_it_holds(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
         call.finish();
         return goes_on;
     }
@@ -682,7 +683,7 @@ protected:
         const bool            ours          = halves_of(stream_id, server_role).send;
         finish_frame          frame{&session, false, _finishing};
         const finishing_scope finishing{*this, frame}; // _finishing put back on every way out
-        if (hand_over(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
+        if (hand_over_what_it_holds(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
             && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
             try {
                 send_fin(ep, session, connection_id, stream_id); // counted before it is sent: a finish under that send sends none
@@ -1060,9 +1061,43 @@ private:
     /// cleared. Its ids are read first: a server-associated session's `dispose()` hands it back
     /// to its server. Every caller holds the session across it (a lookup of its own was a second one of the
     /// registry per data event).
+    ///
+    /// A session with nothing to hand over is answered in line (`nothing_to_hand_over()`): after each data event of a
+    /// stream that only reads, the hand-over found nothing in two calls.
+    template <typename Endpoint>
+    QB_GNU_ALWAYS_INLINE stream_end
+    hand_over(Endpoint &ep, StreamSession &session, bool server_role) {
+        if (nothing_to_hand_over(session)) [[likely]]
+            return stream_end::open;
+        return hand_over_what_it_holds(ep, session, server_role);
+    }
+
+    /// Whether a hand-over of the session would send nothing, tell nothing and end nothing -- what
+    /// `drain_stream_output()` then answers `stream_end::open` for, and `hand_over()` after it: the session is
+    /// connected (so neither disposed of nor ended), its output is empty, its protocol has not ended it, and it has
+    /// no `on(event::eos)`, which every hand-over tells. A session of another shape -- a type of one's own whose state
+    /// reads may throw among them: the full hand-over settles what they throw -- is handed over in full.
+    [[nodiscard]] static bool
+    nothing_to_hand_over(StreamSession &session) noexcept {
+        if constexpr (qb::has_on<StreamSession, qb::io::async::event::eos>)
+            return false;
+        else if constexpr (requires(StreamSession &s) {
+                               { s.is_connected() } noexcept -> std::same_as<bool>;
+                               { s.is_disposed() } -> std::same_as<bool>;
+                               s.dispose();
+                               { s.pendingWrite() } noexcept;
+                               s.out();
+                               s.id();
+                           })
+            return session.pendingWrite() == 0 && session.is_connected() && !ended_by_its_protocol(session);
+        else
+            return false;
+    }
+
+    /// `hand_over()` of a session that has something to hand over, or to end.
     template <typename Endpoint>
     stream_end
-    hand_over(Endpoint &ep, StreamSession &session, bool server_role) {
+    hand_over_what_it_holds(Endpoint &ep, StreamSession &session, bool server_role) {
         const auto connection_id = session.connection_id();
         const auto stream_id     = session.id();
         // Its acts are the connection's it began on: none once a handler under its sends ended the transport -- a

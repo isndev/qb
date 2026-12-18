@@ -1223,7 +1223,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   session and `registerSession()` returns `nullptr`. A protocol you write: declare its `onMessage()`
   without `noexcept`, or a throw in it still terminates. A JSON handler's exception is no longer reported as a protocol
   error. _(teardown.h:110-124, :154-167; io.h:1648-1661, :90-94, :318-338; protocol/accept.h:103-110;
-  event/disconnected.h:51-56; quic/endpoint.h:145-233; quic/io_handler.h:675-857)_
+  event/disconnected.h:51-56; quic/endpoint.h:145-233; quic/io_handler.h:676-858)_
 - **Server bind is exclusive on Windows.** `socket::pserve` sets `SO_EXCLUSIVEADDRUSE` on Windows (`#ifdef _WIN32`)
   so an in-use bind fails fast with `WSAEADDRINUSE` and no other process can hijack/shadow the port; POSIX keeps
   `SO_REUSEADDR` (TIME_WAIT rebind). _(sys__socket.cpp:286-303)_

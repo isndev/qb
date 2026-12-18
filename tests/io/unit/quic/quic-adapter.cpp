@@ -13605,3 +13605,239 @@ TEST(QuicAdapterEndpoint, ABackendThatNeverRunsDryIsToldOneBatchMoreInACallAndTh
     EXPECT_EQ(told, 3) << "a read's batch, the one its own packets' drain asked for, and the one the drain after that asked for";
     raw->queued_events.clear();
 }
+
+// =============================================================================
+// QB-1283: A HAND-OVER WITH NOTHING TO DELIVER IS ANSWERED IN LINE -- AND ONLY THAT ONE
+// =============================================================================
+
+namespace quic_adapter_hand_over_test {
+
+/// A stream session of 4-byte frames whose frame handler runs what the case armed, and which counts its ends. `Eos`:
+/// whether it has an on(event::eos) -- a session that has one is told at every hand-over, one that has none is not
+/// handed over when it has nothing to deliver.
+template <bool Eos>
+class Session : public qb::io::use<Session<Eos>>::quic::session {
+public:
+    using Base = typename qb::io::use<Session<Eos>>::quic::session;
+    explicit Session(std::uint64_t stream_id)
+        : Base(stream_id) {}
+    struct frame {
+        std::string text;
+    };
+    static inline std::function<void(Session &, std::string const &)> at_frame;
+    static inline int                                                 ends = 0, eos = 0;
+
+    void
+    on(frame &&f) {
+        if (at_frame)
+            at_frame(*this, f.text);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++ends;
+    }
+    void
+    on(qb::io::async::event::eos &&)
+    requires Eos
+    {
+        ++eos;
+    }
+    /// What a session with no protocol is told of its input: runs what the case armed.
+    void
+    on(qb::io::async::event::pending_read &&) {
+        if (at_frame)
+            at_frame(*this, {});
+    }
+};
+
+template <bool Eos>
+class FourBytes final : public qb::io::async::AProtocol<Session<Eos>> {
+public:
+    explicit FourBytes(Session<Eos> &session) noexcept
+        : qb::io::async::AProtocol<Session<Eos>>(session) {}
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.pendingRead() >= 4 ? 4 : 0;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(typename Session<Eos>::frame{std::string(this->_io.in().begin(), size)});
+    }
+    void
+    reset() noexcept final {}
+};
+
+template <bool Eos>
+class Connector : public qb::io::async::quic::connector<Connector<Eos>, Session<Eos>> {
+public:
+    using qb::io::async::quic::connector<Connector<Eos>, Session<Eos>>::connector;
+    bool raw             = false; ///< its sessions get no protocol: their input is told as it comes
+    bool end_at_creation = false; ///< its sessions' protocol is ended as they are created, nothing published
+    void
+    on(Session<Eos> &session) {
+        if (raw)
+            return;
+        session.template switch_protocol<FourBytes<Eos>>(session);
+        if (end_at_creation)
+            session.close_after_deliver();
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {}
+};
+
+/// A stream session of a type of one's own whose state reads may throw: its `is_connected()` is not `noexcept`, and
+/// throws once its read armed it. No `on(event::eos)`: nothing else sends its hand-over the full way.
+class ReadsThatMayThrow {
+public:
+    explicit ReadsThatMayThrow(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] bool
+    is_connected() const {
+        if (std::exchange(throw_at_next_read, false))
+            throw std::runtime_error("a session's state read threw");
+        return !_disposed;
+    }
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _disposed;
+    }
+    void
+    dispose() noexcept {
+        _disposed = true;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    bool
+    append(std::string_view data) {
+        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
+        return true;
+    }
+    /// Its read takes all of its input, and arms the throw of its next state read: its hand-over's.
+    bool
+    process() {
+        _in.reset();
+        throw_at_next_read = true;
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+
+    static inline bool throw_at_next_read = false;
+
+private:
+    std::uint64_t             _connection_id = 0;
+    std::uint64_t             _stream_id     = 0;
+    bool                      _disposed      = false;
+    qb::allocator::pipe<char> _in;
+    qb::allocator::pipe<char> _out;
+};
+
+class OwnTypeConnector : public qb::io::async::quic::connector<OwnTypeConnector, ReadsThatMayThrow> {
+public:
+    using connector::connector;
+};
+
+} // namespace quic_adapter_hand_over_test
+
+/**
+ * @test A session that published nothing is still handed over when it ended, when its protocol ended it, and when it
+ *       has an on(event::eos) to tell
+ * @brief Huly QB-1283: after each data event the registry hands the session's output to the endpoint; a session that
+ *        is connected, with nothing to deliver, no protocol's end and no on(event::eos), is answered in line. Each of
+ *        the three others must still be handed over with an empty output: one that disconnected under its read has its
+ *        stream reset, one whose protocol ended it (close_after_deliver()) has its stream finished, one that has an
+ *        on(event::eos) is told it.
+ */
+TEST(QuicAdapterConnector, ASessionWithNothingToDeliverIsStillHandedOverWhenItEndedOrHasAnEosToTell) {
+    namespace t = quic_adapter_hand_over_test;
+    using quiet = t::Session<false>;
+    {
+        // A session with no protocol that disconnects from its on(event::pending_read): its read still says "go on",
+        // and it is the hand-over that finds it ended, nothing published, and resets its stream.
+        FakeQuicBackend    *raw = nullptr;
+        t::Connector<false> client{make_fake(raw)};
+        client.raw = true;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        quiet::ends     = 0;
+        quiet::at_frame = [](quiet &session, std::string const &) {
+            session.disconnect();
+        };
+        quic_adapter_test::queue_stream_data(*raw, 0, 1, "stop");
+        client.poll();
+        EXPECT_EQ(quiet::ends, 1) << "the session was not told its end";
+        EXPECT_EQ(raw->reset_stream_calls, 1) << "a session that ended with nothing to deliver left its stream unreset";
+        EXPECT_EQ(raw->send_stream_data_calls, 0);
+    }
+    {
+        // A session whose protocol was ended before its first read -- close_after_deliver() from its creation hook,
+        // nothing published --: its read takes nothing and leaves it connected, and it is the hand-over that ends it
+        // and finishes its stream.
+        FakeQuicBackend    *raw = nullptr;
+        t::Connector<false> client{make_fake(raw)};
+        client.end_at_creation = true;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        quiet::ends     = 0;
+        quiet::at_frame = nullptr;
+        quic_adapter_test::queue_stream_data(*raw, 0, 1, "end!");
+        client.poll();
+        EXPECT_EQ(raw->reset_stream_calls, 0) << "a session its protocol ended was reset";
+        EXPECT_EQ(raw->send_stream_data_calls, 1) << "its stream was not finished: no FIN";
+        EXPECT_TRUE(raw->sent_stream_fin);
+        EXPECT_EQ(quiet::ends, 1);
+    }
+    quiet::at_frame = nullptr;
+    {
+        using telling          = t::Session<true>;
+        FakeQuicBackend   *raw = nullptr;
+        t::Connector<true> client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        telling::eos = 0;
+        quic_adapter_test::queue_stream_data(*raw, 0, 1, "data"); // a frame its handler answers nothing to
+        client.poll();
+        EXPECT_EQ(telling::eos, 1) << "a session with an on(event::eos) was not told it after a read that published nothing";
+        EXPECT_EQ(raw->send_stream_data_calls, 0);
+    }
+}
+
+/**
+ * @test A session of one's own type whose state reads may throw is handed over the full way: what its read throws
+ *       goes on, the process lives
+ * @brief Huly QB-1283: the hand-over answered in line reads the session's state in a `noexcept` test; a type of one's
+ *        own whose reads are not `noexcept` is handed over the full way, which settles what they throw and lets it go
+ *        on, as before. Read in line, the throw ended the process (`std::terminate()`).
+ */
+TEST(QuicAdapterConnector, ASessionOfOnesOwnTypeWhoseReadsMayThrowIsHandedOverTheFullWay) {
+    namespace t                              = quic_adapter_hand_over_test;
+    t::ReadsThatMayThrow::throw_at_next_read = false;
+    FakeQuicBackend    *raw                  = nullptr;
+    t::OwnTypeConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "data");
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(client), "a session's state read threw")
+        << "what the session's state read threw at its hand-over did not go on";
+    EXPECT_FALSE(t::ReadsThatMayThrow::throw_at_next_read) << "the session's read was not followed by its hand-over: the case "
+                                                              "proves nothing";
+    EXPECT_EQ(raw->send_stream_data_calls, 0);
+}
