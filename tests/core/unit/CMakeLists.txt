@@ -189,3 +189,5 @@ endif()
 # called without a qualifier on its actor, its TCP session and its QUIC session, is the one called -- qb's two are
 # objects, which no lookup by argument finds, where a function template of qb's under either name made the call ambiguous.
 qb_add_test(MODULE qb-core TIER unit NAME program-function-names SOURCES core/program-function-names.cpp DEPENDS ${PROJECT_NAME})
+# A using-directive also finds objects and types. Exercise all eight names at global scope.
+qb_add_test(MODULE qb-core TIER unit NAME program-using-names SOURCES core/program-using-names.cpp DEPENDS ${PROJECT_NAME})

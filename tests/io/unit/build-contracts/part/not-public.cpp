@@ -12,7 +12,7 @@
  * @brief A class that has the base qb asks for as a base that is not public does not compile where it is asked (Huly
  *        QB-1284).
  *
- * `qb::part` returns the object as the base of qb's its class is built on. A base that is not public cannot be
+ * `qb::detail::part` returns the object as the base of qb's its class is built on. A base that is not public cannot be
  * reached from qb: taken for a class with none, the class was asked itself, by the names the hidden base declares --
  * which found nothing, or something of the program's. `part_t` refuses it with a static_assert.
  * This unit is built on demand by the ctest entry `qb-io-test-unit-part-not-public`, which passes when the build fails
@@ -33,7 +33,7 @@ struct object : private qb::io::async::io<object> {}; // out of qb's reach: refu
 #endif
 
 /// Where the class is asked: the alias names its io base.
-using asked = qb::io::async::io_base_t<object>;
+using asked = qb::io::async::detail::io_base_t<object>;
 
 } // namespace part_contract
 

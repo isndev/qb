@@ -299,8 +299,8 @@ public:
             const std::size_t payload = static_cast<std::size_t>(r.value);
             // The io refuses a frame over its cap once the frame is REPORTED, all of it buffered: refuse it here, at
             // the prefix, against the cap the component runs with (no wrap: both terms are bounded above).
-            if constexpr (requires(_IO_ const &io) { qb::io::async::io_base(io).max_message_size(); }) {
-                if (header + payload > qb::io::async::io_base(this->_io).max_message_size()) {
+            if constexpr (requires(_IO_ const &io) { qb::io::async::detail::io_base(io).max_message_size(); }) {
+                if (header + payload > qb::io::async::detail::io_base(this->_io).max_message_size()) {
                     this->not_ok();
                     return 0;
                 }

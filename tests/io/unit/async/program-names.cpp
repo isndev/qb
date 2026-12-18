@@ -15,7 +15,7 @@
  * qb's io bases reach the class built on them to ask what another of qb's bases declares there. Asked by name of
  * the class, the answer was the program's as soon as its class had a member of that name: each class below has one,
  * with the meaning a program would give it, and each case runs the code of qb's that asks -- what it does is what it
- * does for a class that declares nothing. What `qb::part` finds is pinned in unit/core/part.cpp; here are the sites.
+ * does for a class that declares nothing. What `qb::detail::part` finds is pinned in unit/core/part.cpp; here are the sites.
  *
  *   - a QUIC session and its server (`buffered_io::dispose()`): `has_server`, `server()`, `connection_id()`, `id()`;
  *   - a class and its io base: `base_io_t` (`io_handler`, pipe.h's `operator<<`), `max_message_size()` (the varint
@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -242,20 +243,30 @@ static_assert(requires(quiet_io &io, const qb::allocator::pipe<char> &pipe) {
 
 class chat_registry;
 
-/// A TCP session of the program's with a member type `base_io_t` and a `stop()` of its own: the type its handlers
-/// are written against, and what stops its own work.
+/// The chat application stops its own work and disconnects a player independently of the transport.
 class chat_session : public async::tcp::client<chat_session, qb::io::transport::tcp, chat_registry> {
 public:
     using client::client;
     using base_io_t = chat_session;
     int own_stops   = 0;
+    int own_reason  = 0;
     void
     stop() noexcept {
         ++own_stops;
     }
+    void
+    disconnect(int reason) noexcept {
+        own_reason = reason;
+    }
 };
 
-class chat_registry : public async::io_handler<chat_registry, chat_session> {};
+class chat_registry : public async::io_handler<chat_registry, chat_session> {
+public:
+    void
+    on(chat_session &) {
+        throw std::runtime_error("chat registration failed");
+    }
+};
 
 /// `io_handler::take_transport_()`, what `extractSession()` runs on the session it lets go.
 struct take_transport {
@@ -522,6 +533,19 @@ TEST(ProgramNames, ASessionExtractedIsStoppedThroughItsIoBaseWhateverItsClassNam
     const auto       taken = qb::io::test::private_member<n::take_transport>::pointer(session, false);
     EXPECT_FALSE(taken.is_open());
     EXPECT_EQ(session.own_stops, 0) << "the extraction ran the stop() of the program's class in place of its io base's";
+}
+
+/// A throwing registration hook ends the transport even when the session names itself as base_io_t.
+TEST(ProgramNames, AThrowingRegistrationHookEndsTheIoBaseWithHandlerError) {
+    namespace n = program_names_test;
+    qb::io::async::init();
+    n::chat_registry registry;
+    ASSERT_EQ(registry.registerSession(qb::io::tcp::socket{}), nullptr);
+    // The registry holds the session until the next dispatch. Inspect both reasons before disposal.
+    ASSERT_EQ(registry.sessions().size(), 1u);
+    const auto &session = *registry.sessions().begin()->second;
+    EXPECT_EQ(session.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+    EXPECT_EQ(session.own_reason, 0);
 }
 
 // =============================================================================

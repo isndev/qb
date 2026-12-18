@@ -11,10 +11,9 @@
  * @file unit/build-contracts/part/session-incomplete.cpp
  * @brief A session's class asked for its io base where it is not complete does not compile (Huly QB-1284).
  *
- * A registry befriends, and reaches a session through, the io base of the session's class
- * (`session_io_base_t`): the one of qb's it is built on, or the one a class built on none names. An incomplete class
- * shows no base and names nothing: read there, the session itself was taken for its io base, and the base it turned
- * out to have was no friend of its registry. `session_io_base_t` refuses it with a static_assert.
+ * A registry uses `qb::io::async::detail::session_io_base_t` to choose the friend that can reach it.
+ * An incomplete session hides its bases and member types. Treating the session itself as the friend
+ * would deny its eventual io base access, so the alias rejects the incomplete class.
  * This unit is built on demand by the ctest entry `qb-io-test-unit-part-session-incomplete`, which passes when the
  * build fails with the static_assert's message as its only error -- a unit that compiles, or one refused for another
  * reason too, fails it. Built with `QB_CONTRACT_CONTROL`, the class is defined first: that unit is the target of the
@@ -33,7 +32,7 @@ struct session; // declared only: refused, by every compiler with the message
 #endif
 
 /// Where the class is asked: the alias names the io base a registry would reach it through.
-using asked = qb::io::async::session_io_base_t<session>;
+using asked = qb::io::async::detail::session_io_base_t<session>;
 
 } // namespace part_contract
 

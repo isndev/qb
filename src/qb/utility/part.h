@@ -6,7 +6,7 @@
  * bases declares there: whether a session has a server, its stream id, its output. Asked BY NAME of the class
  * itself, the answer is whatever that name finds first, and the class is the program's: a member it declares for a
  * purpose of its own -- an `id()`, a `server()`, a constant named `has_server` -- answered in qb's place, or hid
- * qb's and left the question without an answer, silently either way (Huly QB-1284). `qb::part` asks the base
+ * qb's and left the question without an answer, silently either way (Huly QB-1284). `qb::detail::part` asks the base
  * instead. It is found among the BASES of the class, which no member can hide, and the object comes back as that
  * base: a name looked up through it is the base's own.
  *
@@ -16,14 +16,12 @@
  * What the language can tell, it tells: a class that has TWO of the bases asked for (`input<>` and `output<>` where
  * its io base is asked), or has the one as a base that is not public, is refused with a message -- which of the two
  * answers, or how to reach it, is not qb's to guess. Two specializations of ONE template is the case it cannot tell
- * from none -- the deduction fails for both: the class is then asked itself, where every name the two declare is
- * ambiguous, an error of the compiler's at its use.
+ * from none -- the deduction fails for both: the class is then asked itself, where a name the two declare is
+ * ambiguous, an error of the compiler's at its use -- unless the class declares that name itself, which then answers.
  *
- * `part`, `class_part` and `io_base` are OBJECTS that are called, as the customization points of `std::ranges` are, and
- * for their reason: a function template under one of those names would be found by argument-dependent lookup from
- * every class built on one of qb's -- `qb` is a namespace of every actor's class, `qb::io::async` of every session's
- * -- and would take any object, so that a program's own function of that name, called without a qualifier on its
- * actor or its session, was ambiguous with it. A lookup by argument finds functions, never an object.
+ * The helpers live in `qb::detail` and `qb::io::async::detail` so a using-directive for either enclosing
+ * namespace leaves the program's names alone. `part`, `class_part` and `io_base` are function objects.
+ * Argument-dependent lookup only finds functions, so it cannot add these objects to a program's calls.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -70,8 +68,7 @@ class client;
 } // namespace quic
 } // namespace qb::io::async
 
-namespace qb {
-namespace detail {
+namespace qb::detail {
 
 /// One template as a base: its specialization, deduced from a pointer to the class. Declared, never defined.
 template <template <typename...> class Base>
@@ -93,19 +90,19 @@ using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_
 
 template <typename T, template <typename...> class... Bases>
 struct its_part {
-    static_assert(sizeof(T) == 0, "qb::part: the class has more than one of the bases qb asks one of, or one that is not public");
+    static_assert(sizeof(T) == 0, "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public");
     using type = T; // refused above: its message the only error
 };
 
 template <typename T, template <typename...> class... Bases>
 requires requires { typename found_part<T, Bases...>; }
 struct its_part<T, Bases...> {
-    static_assert(requires { sizeof(T); }, "qb::part: a class is asked for its bases where it is complete");
+    static_assert(requires { sizeof(T); }, "qb::detail::part: a class is asked for its bases where it is complete");
     using type = std::conditional_t<std::is_void_v<found_part<T, Bases...>>, T,
                                     std::conditional_t<std::is_const_v<T>, const found_part<T, Bases...>, found_part<T, Bases...>>>;
 };
 
-/// What `qb::part<Bases...>` is: an object, called.
+/// What `qb::detail::part<Bases...>` is: an object, called.
 template <template <typename...> class... Bases>
 struct part_fn {
     template <typename T>
@@ -115,7 +112,7 @@ struct part_fn {
     }
 };
 
-/// What `qb::class_part<Base>` is: an object, called.
+/// What `qb::detail::class_part<Base>` is: an object, called.
 template <typename Base>
 struct class_part_fn {
     template <typename T>
@@ -128,73 +125,69 @@ struct class_part_fn {
     }
 };
 
-} // namespace detail
-
-/// Whether a class has one of these templates as a base -- two of them, or one that is not public, which `part_t`
-/// refuses, included. An incomplete type has no base to read: none. For a constraint: `part` is what asks.
+/// Whether a class has one of these templates as a base, including inaccessible or ambiguous bases that
+/// `part_t` rejects. Query only after the class is complete. A variable template specialization is instantiated
+/// once, so a first query on an incomplete class keeps its answer even after the definition becomes visible.
 template <typename T, template <typename...> class... Bases>
-inline constexpr bool has_part = !requires { requires std::is_void_v<detail::found_part<T, Bases...>>; };
+inline constexpr bool has_part = !requires { requires std::is_void_v<found_part<T, Bases...>>; };
 
 /// The base of `T` that is a specialization of one of these templates; `T` itself when it has none.
 template <typename T, template <typename...> class... Bases>
-using part_t = typename detail::its_part<T, Bases...>::type;
+using part_t = typename its_part<T, Bases...>::type;
 
 /// An object as the base of its class that is a specialization of one of these templates -- `part<quic::client>(s)`,
 /// a `part_t<S, quic::client> &` --, the object itself when its class has none. No part of this is a member's name:
 /// what is asked through the result is asked of qb's base.
 template <template <typename...> class... Bases>
-inline constexpr detail::part_fn<Bases...> part{};
+inline constexpr part_fn<Bases...> part{};
 
 /// An object as the base `Base` of its class, where the base asked for is a class and no template --
 /// `class_part<quic::endpoint>(server)`, a class incomplete here or not --, the object itself when its class does not
 /// derive from it.
 template <typename Base>
-inline constexpr detail::class_part_fn<Base> class_part{};
+inline constexpr class_part_fn<Base> class_part{};
 
-} // namespace qb
+} // namespace qb::detail
 
-namespace qb::io::async {
+namespace qb::io::async::detail {
 
-/// Whether a class is built on one of qb's async io bases: what makes an object an async io object.
+/// Whether a class is built on one of qb's async io bases. Like `qb::detail::has_part`, this variable template
+/// keeps the result of its first instantiation. Completing the class after an early query cannot change it.
 template <typename T>
-inline constexpr bool has_io_base = qb::has_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
+inline constexpr bool has_io_base = qb::detail::has_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
 
 /// The async io base of a class -- `input<>`, `output<>`, `io<>`, a watcher, `buffered_io<>` --, the class itself
 /// when it is built on none.
 template <typename T>
-using io_base_t = qb::part_t<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
+using io_base_t = qb::detail::part_t<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
 
 /// An object as its async io base: what `stop()`, `disconnect(int)`, `max_message_size()` are asked through, each
 /// the base's own whatever the class declares under that name.
-inline constexpr auto io_base = qb::part<file_watcher, directory_watcher, input, output, io, buffered_io>;
-
-namespace detail {
+inline constexpr auto io_base = qb::detail::part<file_watcher, directory_watcher, input, output, io, buffered_io>;
 
 template <typename T>
 struct session_io_base {
-    static_assert(requires { sizeof(T); }, "qb::part: a session's class is asked for its io base where it is complete");
+    static_assert(requires { sizeof(T); }, "qb::detail::part: a session's class is asked for its io base where it is complete");
     using type = T; // built on none of qb's and names none: its own
 };
 template <typename T>
-requires has_io_base<T>
+requires detail::has_io_base<T>
 struct session_io_base<T> {
-    using type = io_base_t<T>;
+    using type = detail::io_base_t<T>;
 };
 template <typename T>
-requires(!has_io_base<T>) && requires { typename T::base_io_t; }
+requires(!detail::has_io_base<T>) && requires { typename T::base_io_t; }
 struct session_io_base<T> {
     using type = typename T::base_io_t; // built on none of qb's: the one it names, its contract
 };
-
-} // namespace detail
 
 /// The io base a registry (`io_handler`) befriends and reaches a session through: `io_base_t` for a session class built
 /// on one of qb's async bases -- found among its bases, whatever member type `base_io_t` the class declares. A session
 /// class a program builds on none of them names its io base itself, by that member type -- the contract of such a
 /// class, as it was --, and is its own io base when it names none.
 template <typename T>
-using session_io_base_t = typename detail::session_io_base<T>::type;
+using session_io_base_t = typename session_io_base<T>::type;
 
-} // namespace qb::io::async
+} // namespace qb::io::async::detail
 
 #endif // QB_UTILITY_PART_H

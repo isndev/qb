@@ -12,12 +12,8 @@
  * @brief Huly QB-1284: a function of the program's named `part` or `io_base`, called without a qualifier on one of its
  *        classes, is the program's.
  *
- * `qb::part` and `qb::io::async::io_base` (qb/utility/part.h) are objects that are called, not function templates. A
- * function template under either name is one argument-dependent lookup finds from every class built on one of qb's --
- * `qb` is a namespace of every actor's class, `qb::io::async` of every session's --, and each took any object: a
- * program with a function template of its own under that name, called without a qualifier on its actor or on its
- * session, was ambiguous between the two and no longer compiled. A lookup by argument finds functions, never an
- * object: the program's call names the program's function.
+ * Function templates in `qb` or `qb::io::async` would participate in argument-dependent lookup for actors
+ * and sessions. The helpers in the two detail namespaces are function objects, which that lookup ignores.
  *
  * The program below has both functions, with the meaning a program would give them, and calls each on an actor, on
  * a TCP session and on a QUIC session. What each call returns is the program's type -- or the unit does not compile.
@@ -89,18 +85,23 @@ asked_of(Player &player, Stream &stream) {
     return part(player).number + io_base(player).radix + part(stream).number + io_base(stream).radix;
 }
 
+// Keep the helpers callable objects even when ordinary lookup cannot see them.
+static_assert(std::is_object_v<decltype(qb::detail::part<qb::io::async::tcp::client>)>);
+static_assert(std::is_object_v<decltype(qb::detail::class_part<Worker>)>);
+static_assert(std::is_object_v<decltype(qb::io::async::detail::io_base)>);
+
 // And qb's own, by their qualified names, go on answering for the same objects: the base of qb's each is built on.
-static_assert(std::is_same_v<decltype(qb::io::async::io_base(std::declval<Player &>())), qb::io::async::io<Player> &>);
-static_assert(
-    std::is_same_v<decltype(qb::part<qb::io::async::quic::client>(std::declval<Stream &>())), qb::io::async::quic::client<Stream, Lobby> &>);
-static_assert(std::is_same_v<decltype(qb::part<qb::io::async::tcp::client>(std::declval<Worker &>())), Worker &>);
+static_assert(std::is_same_v<decltype(qb::io::async::detail::io_base(std::declval<Player &>())), qb::io::async::io<Player> &>);
+static_assert(std::is_same_v<decltype(qb::detail::part<qb::io::async::quic::client>(std::declval<Stream &>())),
+                             qb::io::async::quic::client<Stream, Lobby> &>);
+static_assert(std::is_same_v<decltype(qb::detail::part<qb::io::async::tcp::client>(std::declval<Worker &>())), Worker &>);
 
 } // namespace program_function_names_test
 
 /**
  * @test A program's own `part` and `io_base`, called without a qualifier on its sessions, are the ones that run
- * @brief Huly QB-1284: with `qb::part` and `qb::io::async::io_base` as function templates each of these calls was
- *        ambiguous -- the program's function against qb's, found by the namespaces of the session's bases.
+ * @brief Huly QB-1284. These calls were ambiguous when qb declared function templates in the namespaces
+ *        associated with the sessions' bases.
  */
 TEST(ProgramFunctionNames, AProgramsOwnPartAndIoBaseAreTheOnesItsUnqualifiedCallsRun) {
     namespace n = program_function_names_test;
@@ -110,5 +111,6 @@ TEST(ProgramFunctionNames, AProgramsOwnPartAndIoBaseAreTheOnesItsUnqualifiedCall
     n::Lobby  lobby;
     n::Stream stream{lobby, 9};
     EXPECT_EQ(n::asked_of(player, stream), 3 + 16 + 3 + 16);
-    EXPECT_EQ(static_cast<void *>(&qb::io::async::io_base(player)), static_cast<void *>(&static_cast<qb::io::async::io<n::Player> &>(player)));
+    EXPECT_EQ(static_cast<void *>(&qb::io::async::detail::io_base(player)),
+              static_cast<void *>(&static_cast<qb::io::async::io<n::Player> &>(player)));
 }

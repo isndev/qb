@@ -11,7 +11,7 @@
  * @file unit/build-contracts/part/two-bases.cpp
  * @brief A class that has two of the bases qb asks one of does not compile where it is asked (Huly QB-1284).
  *
- * `qb::part` finds the base of qb's a class is built on among its bases, and asks that base what it used to ask the
+ * `qb::detail::part` finds the base of qb's a class is built on among its bases, and asks that base what it used to ask the
  * class by name. A class built on `input<>` AND `output<>` has two io bases: which of them stops, ends or caps the
  * object is not qb's to guess -- taken for a class with none, it was asked itself, where each of those names is
  * ambiguous. `part_t` refuses it with a static_assert.
@@ -35,7 +35,7 @@ struct object // two: refused, by every compiler with the message
 #endif
 
 /// Where the class is asked: the alias names its io base.
-using asked = qb::io::async::io_base_t<object>;
+using asked = qb::io::async::detail::io_base_t<object>;
 
 } // namespace part_contract
 
