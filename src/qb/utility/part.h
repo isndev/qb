@@ -88,6 +88,12 @@ struct part_among : part_of<Bases>... {
 template <typename T, template <typename...> class... Bases>
 using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr)))>;
 
+/// Whether a class is complete where it is asked: the condition of the refusals below, named so that every compiler
+/// reports qb's message. Written in place in the constrained specialization, the requires-expression was evaluated
+/// by MSVC 19.51 as `sizeof` of the incomplete class itself, which stopped there (C2027) before the message.
+template <typename T>
+concept complete_class = requires { sizeof(T); };
+
 template <typename T, template <typename...> class... Bases>
 struct its_part {
     static_assert(sizeof(T) == 0, "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public");
@@ -97,7 +103,7 @@ struct its_part {
 template <typename T, template <typename...> class... Bases>
 requires requires { typename found_part<T, Bases...>; }
 struct its_part<T, Bases...> {
-    static_assert(requires { sizeof(T); }, "qb::detail::part: a class is asked for its bases where it is complete");
+    static_assert(complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
     using type = std::conditional_t<std::is_void_v<found_part<T, Bases...>>, T,
                                     std::conditional_t<std::is_const_v<T>, const found_part<T, Bases...>, found_part<T, Bases...>>>;
 };
@@ -167,7 +173,7 @@ inline constexpr auto io_base = qb::detail::part<file_watcher, directory_watcher
 
 template <typename T>
 struct session_io_base {
-    static_assert(requires { sizeof(T); }, "qb::detail::part: a session's class is asked for its io base where it is complete");
+    static_assert(qb::detail::complete_class<T>, "qb::detail::part: a session's class is asked for its io base where it is complete");
     using type = T; // built on none of qb's and names none: its own
 };
 template <typename T>
