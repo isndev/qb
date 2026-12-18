@@ -27,6 +27,7 @@ qb/io/async.h qb::io::use::quic::connector qb::io::use<qb_abi_reach::quic_void_c
 qb/io/async.h qb::io::use::tcp::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::client<>
 qb/io/async.h qb::io::use::tcp::ssl::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::ssl::client<> ssl=ON
 qb/io/async/coroutine/task.h qb::io::async::task qb::io::async::task<>
+qb/io/async/destructible.h qb::io::async::detail::class_named_to_io qb::io::async::detail::class_named_to_io<int>
 qb/io/async/event/signal.h qb::io::async::event::signal qb::io::async::event::signal<>
 qb/io/async/io_handler.h qb::io::async::inactivity_name_::declared qb::io::async::inactivity_name_::declared<qb_abi_reach::tcp_session_stub>
 qb/io/async/quic/client.h qb::io::async::quic::connector qb::io::async::quic::connector<qb_abi_reach::quic_void_connector_stub>

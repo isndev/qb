@@ -195,6 +195,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::Timeout<callable_stub>),
     sizeof(qb::io::async::ScopedTimeout<callable_stub>),
     sizeof(qb::io::async::buffered_io<io_stub>),
+    sizeof(qb::io::async::destructible_in_handlers<tcp_client_stub>),
     // protocols
     sizeof(qb::protocol::base::byte_terminated<protocol_io_stub, '\n'>),
     sizeof(qb::protocol::base::size_as_header<protocol_io_stub>),
