@@ -1390,12 +1390,13 @@ policy.
   below). Through qb's registry of stream sessions (`io_handler`, under `quic::server`) no frame is linked any more --
   it takes the endpoint's own --, a data event's hand-over with nothing to deliver is answered in line, its session is
   held across the hand-over only when it has something to hand over, its protocol is asked first whether it goes on, and
-  no call of the endpoint is opened under the drain's own: a session's flush costs 507 against 950 before, a stream's
-  data fed to its session 930 against 1 300; 3.3.0 spent 219 and 809 there, and what remains above it is the endpoint's,
-  as above, and the registry's own work of this cycle -- its frames, the hold of a session across a hand-over that runs
-  the program's code, its checks of a stream's end, of the sessions taken out of it and of the transport, and the
-  server's settlement after each drain. `sizeof(endpoint)` is unchanged; `call_scope`, `handler_frame` and every
-  signature are as they were.
+  neither a data event's admission nor a credit opens a call of the endpoint under the drain's own -- a credit there
+  still asks the drain for its events again, as it always did --: a session's flush costs 507 against 950 before, a
+  stream's data fed to its session 930 against 1 300; 3.3.0 spent 219 and 809 there, and what remains above it is the
+  endpoint's, as above, and the registry's own work of this cycle -- its frames, the hold of a session across a
+  hand-over that runs the program's code, its checks of a stream's end, of the sessions taken out of it and of the
+  transport, and the server's settlement after each drain. `sizeof(endpoint)` is unchanged; `call_scope`,
+  `handler_frame` and every signature are as they were.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** The
   endpoint's read drained its packets before it told the events it had read: what the library had to write by then -- an

@@ -1672,13 +1672,16 @@ public:
             return; // nothing to credit, or no start returned: no connection to credit
         if (_draining_events) {
             // Under a dispatch -- a handler's credit, the registry's after each event it fed --: the drain on the stack
-            // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound, and asks for the events
-            // again after that drain of packets (drain_events_under()). No call's scope: every event drain runs under one
-            // already. No frame: no code of the program runs under a backend's own method, and what act_on_backend()'s
-            // catch drains of the backend's refusal runs under frames of its own, which share the drain's mark and read it
-            // as the program's code returns (Huly QB-1284).
+            // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound, and the credit asks it
+            // for the events again, as it always did: what the backend queued under the credit is told in this call
+            // also when no drain of packets follows to ask -- one failed in this drain, or a path that asks nothing took
+            // the packets owed (`set_backend()`, a restart, the write before a `connected`). No call's scope: every
+            // event drain runs under one already. No frame: no code of the program runs under a backend's own method,
+            // and what act_on_backend()'s catch drains of the backend's refusal runs under frames of its own, which share
+            // the drain's mark and read it as the program's code returns (Huly QB-1284).
             act_on_backend([&] { _backend->extend_stream_credit(connection_for(connection_id), stream_id, bytes); });
             _credit_packets_pending = true;
+            _drain_events_again     = true;
             return;
         }
         // Its scope first, as every call's: at the top level the drain of act_on_backend()'s catch opened the outermost
