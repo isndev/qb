@@ -2,10 +2,9 @@
  * @file qb/system/allocator/pipe.h
  * @brief Implementation of a dynamic extensible buffer
  *
- * This file defines the `base_pipe` and `pipe` classes that implement an extensible
- * buffer capable of storing data efficiently with automatic capacity management. These
- * classes are widely used in the asynchronous I/O system for managing input and output
- * data.
+ * This file defines the `base_pipe` and `pipe` classes that implement an extensible buffer capable of storing data
+ * efficiently with automatic capacity management. These classes are widely used in the asynchronous I/O system for
+ * managing input and output data.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - C++ Actor Framework (cpp.actor)
@@ -24,6 +23,7 @@
 #include <qb/string.h>
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/nocopy.h>
+#include <qb/utility/part.h>
 #include <qb/utility/prefix.h>
 #include <string_view>
 #include <type_traits>
@@ -970,14 +970,14 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
  *          parameter of type `pipe<char> const &` was a candidate for every argument the compiler took for
  *          convertible to a pipe -- MSVC takes nlohmann's `qb::json` for one --, and `object << j` on an async io
  *          object was ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284). Never an
- *          async io object's (a `base_io_t` is what every async base declares): its own `operator<<` publishes the
- *          pipe -- the same octets on a stream --, where this one, chosen for a const pipe that came first, published
- *          it as an expression of its own, and a datagram object's expression was split there; a non-const pipe was
- *          ambiguous between the two.
+ *          async io object's (`has_io_base`: its class is built on an async base of qb's, whatever member type
+ *          `base_io_t` it declares or hides): its own `operator<<` publishes the pipe -- the same octets on a stream
+ *          --, where this one, chosen for a const pipe that came first, published it as an expression of its own, and
+ *          a datagram object's expression was split there; a non-const pipe was ambiguous between the two.
  */
 template <typename stream, typename Pipe>
 requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>
-         && !requires { typename stream::base_io_t; })
+         && !qb::io::async::has_io_base<stream>)
 stream &
 operator<<(stream &os, Pipe const &p) {
     os << std::string_view(p.begin(), p.size());

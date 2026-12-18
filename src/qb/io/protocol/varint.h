@@ -36,6 +36,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <qb/system/allocator/pipe.h>
+#include <qb/utility/part.h>
 #include "../config.h"
 #include "../async/protocol.h"
 
@@ -220,7 +221,7 @@ namespace qb::protocol {
  * `QB_MAX_MESSAGE_SIZE` default or what `set_max_message_size()` set), when the component has one. The io itself
  * refuses an oversized frame only once all of it is buffered.
  *
- * @tparam _IO_        The I/O component (needs `in()`; its `max_message_size()` is read when it has one).
+ * @tparam _IO_        The I/O component (needs `in()`; the `max_message_size()` of its io base is read, its own if none).
  * @tparam _Policy     `varint::protobuf_policy` (the default) or `varint::mqtt_policy`.
  * @tparam _LeadBytes  Fixed bytes before the varint, part of the frame (1 for MQTT: the packet type and flags).
  * @tparam _MaxPayload The largest payload accepted; a longer one is a protocol error, refused before its bytes
@@ -298,8 +299,8 @@ public:
             const std::size_t payload = static_cast<std::size_t>(r.value);
             // The io refuses a frame over its cap once the frame is REPORTED, all of it buffered: refuse it here, at
             // the prefix, against the cap the component runs with (no wrap: both terms are bounded above).
-            if constexpr (requires(_IO_ const &io) { io.max_message_size(); }) {
-                if (header + payload > this->_io.max_message_size()) {
+            if constexpr (requires(_IO_ const &io) { qb::io::async::io_base(io).max_message_size(); }) {
+                if (header + payload > qb::io::async::io_base(this->_io).max_message_size()) {
                     this->not_ok();
                     return 0;
                 }
