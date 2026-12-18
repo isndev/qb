@@ -55,11 +55,13 @@ concept idempotent_event = ask_event_type<E> && requires(E e) {
  * @class dedup_map
  * @ingroup Patterns
  * @brief A bounded **LRU** cache of `key → response`, the store behind `answer_idempotent`.
- * @tparam Key The idempotency key type (hashable, equality-comparable).
+ * @tparam Key The idempotency key type (hashable, equality-comparable, copyable).
  * @tparam Resp The cached response payload.
  * @details Holds at most `capacity` entries; inserting beyond it evicts the least-recently-used
  *          entry. `find` counts as a use (promotes to most-recently-used). Core-local (single
  *          thread) — no locking, matching the actor model. Use it as a responder member.
+ *          A value dies only once the map is whole again -- evicted, replaced, cleared, or with the
+ *          map -- so its destructor may call `find()` or `put()`; what it puts during `clear()` stays.
  */
 template <class Key, class Resp>
 class dedup_map {
@@ -96,8 +98,23 @@ public:
     requires(!copy_assign_safe)
     = delete;
 
-    dedup_map(dedup_map &&)            = default;
-    dedup_map &operator=(dedup_map &&) = default;
+    dedup_map(dedup_map &&) = default;
+
+    /// Take `other`'s entries; this map's own die once it holds them.
+    dedup_map &
+    operator=(dedup_map &&other) noexcept(std::is_nothrow_move_constructible_v<list_t> && std::is_nothrow_move_constructible_v<index_t>) {
+        if (this != &other) {
+            dedup_map gone(std::move(other));
+            swap(gone);
+        }
+        return *this;
+    }
+
+    /// Clears until nothing is left: what a dying value puts dies in turn, the map whole each time.
+    ~dedup_map() {
+        while (!_order.empty())
+            clear();
+    }
 
     /**
      * @brief Look up `key`; on a hit, promote it to most-recently-used.
@@ -118,13 +135,18 @@ public:
     void
     put(const Key &key, Resp value) {
         if (auto it = _index.find(key); it != _index.end()) {
-            it->second->second = std::move(value);
+            [[maybe_unused]] Resp replaced = std::exchange(it->second->second, std::move(value)); // dies at the return
             _order.splice(_order.end(), _order, it->second);
             return;
         }
-        if (_order.size() >= _cap) {
-            _index.erase(_order.front().first); // evict LRU
-            _order.pop_front();
+        if (_order.size() >= _cap) { // evict the LRU entry by reusing its node: no node dies, its value at the return
+            auto const lru = _order.begin();
+            _index.erase(lru->first);
+            [[maybe_unused]] Resp evicted = std::exchange(lru->second, std::move(value));
+            lru->first                    = key;
+            _order.splice(_order.end(), _order, lru);
+            _index.emplace(key, lru);
+            return;
         }
         _order.emplace_back(key, std::move(value));
         _index.emplace(key, std::prev(_order.end()));
@@ -148,11 +170,13 @@ public:
         return _cap;
     }
 
-    /** @brief Drop all cached entries. */
+    /** @brief Drop all cached entries: they die after the map has let go of them, which a dying value finds empty. */
     void
     clear() noexcept {
-        _order.clear();
-        _index.clear();
+        list_t  doomed; // destroyed last, once the index that named its entries is gone and the map is empty
+        index_t names;
+        doomed.swap(_order);
+        names.swap(_index);
     }
 
 private:
