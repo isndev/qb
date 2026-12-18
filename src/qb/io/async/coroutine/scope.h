@@ -779,13 +779,13 @@ with_scope(F f) -> task<typename std::invoke_result_t<F, coroutine_scope &>::val
  * @tparam P Predicate type
  * @param factory Function creating new tasks
  * @param should_continue Predicate checking if should continue
- * @param cancel_token Cancellation token
+ * @param cancel_token Cancellation token (optional; without one, the empty token, which never cancels and allocates nothing)
  * @return Task that loops
  * @ingroup Coroutine
  */
 template <typename F, typename P>
 task<void>
-repeat_while(F factory, P should_continue, cancellation_token cancel_token = {}) {
+repeat_while(F factory, P should_continue, cancellation_token cancel_token = cancellation_token{null_token}) {
     while (!cancel_token.is_cancelled() && should_continue()) {
         auto t = factory();
         co_await make_cancellable(std::move(t), cancel_token, false);

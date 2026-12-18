@@ -590,6 +590,10 @@ policy.
 
 ### Changed
 
+- **`with_deadline()` and `repeat_while()` called without a token allocate none (Huly QB-1283).** Their default token
+  was a new `cancellation_token`, a state allocated at each call that nothing could cancel: neither function cancels it,
+  and no caller, operation, factory or predicate can reach it. It is the empty token now (`null_token`): no allocation,
+  and the same behaviour -- it reads not cancelled, and `with_deadline()`'s link to it links nothing.
 - **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
   `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
   the largest round-trip time as each connection changes. Its `next_timeout()` costs O(1), and a timer pass serves the
