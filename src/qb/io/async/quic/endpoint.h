@@ -1178,8 +1178,8 @@ private:
      *            peer of a client whose read failed fatally learnt of the end by its handshake timeout;
      *          - `fail_transport()`, before its socket closes: a class's own failure of its transport from a read's
      *            handler (the endpoint's own come from a socket that failed, where the read's packets were taken);
-     *          - `connected`, before it is told, in both roles: its handler starts from the state 3.3.0 gave it, the
-     *            handshake's last flight written, whatever it then asks of the endpoint or of the backend itself.
+     *          - `connected`, before it is told, in both roles: what the library gives of the read's packets is
+     *            written -- the handshake's last flight unless its pacer holds it for a later pass, as in 3.3.0.
      *          The destructor closes first (`close()`). No other path ends a backend with a socket to write on: a start
      *          that throws resets its backend only after `restart_after_close()`, on a closed endpoint.
      *          A credit owed under a dispatch outside a read is its batch's, or the close's own drain's, as in 3.3.0.
@@ -1259,8 +1259,8 @@ private:
         if (_state == state::closed && event.type != qb::io::quic::backend_event::kind::connection_closed) [[unlikely]]
             return;
         if (event.type == qb::io::quic::backend_event::kind::connected) {
-            // A read that completes a handshake writes what it owes before its `connected` is told: the handshake's
-            // last flight leaves first, as in 3.3.0 -- one datagram more a connection than the answer it carries.
+            // A read that completes a handshake writes what the library gives before `connected` is told -- its last
+            // flight, unless the pacer holds it for a later pass, as in 3.3.0: one datagram more a connection.
             if (_read_packets_owed) {
                 const auto epoch = _transport_epoch;
                 write_what_the_backend_owes();

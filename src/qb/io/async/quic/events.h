@@ -22,6 +22,11 @@ namespace qb::io::async::quic::event {
 /// that other peer is still listed: there connection 0 names no sole peer -- the opens without an id throw, a send, a
 /// datagram and `close_connection(0)` reach no connection. Name the peer by the id its `connected` carries. A failed
 /// transport's closes are the endpoint's own, in the order `connection_closed` says: the peers', then connection 0's.
+/// A client is told `connected` once its side of the handshake is complete -- before its server's: the datagram that
+/// carries its Finished is written when the library gives it, by the read that completed the handshake, before
+/// `connected` is told, or by a later pass of the endpoint -- its timer --, when the library's pacer holds it (seen on
+/// paths of several milliseconds). A client that stops its loop at `connected` may then leave its server's handshake to
+/// that server's handshake timeout; so did 3.3.0.
 struct connected {
     std::uint64_t connection_id = 0;
     std::string   negotiated_alpn;

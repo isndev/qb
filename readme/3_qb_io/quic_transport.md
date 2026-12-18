@@ -126,8 +126,9 @@ the read left -- its acknowledgements, a handshake's flight, a CONNECTION_CLOSE 
 arms its timer: what a handler sends leaves with them (3.4). Its statistics are sampled before the handlers:
 `stats()` read in a handler of a read's events counts what the read received, not yet what it writes. A handler
 that closes the endpoint or a connection, starts it again (`connect()`, `listen()` after a close) or puts another
-backend in place has the read's packets written first, and a `connected` the read completes is told once they are
-written: its handler finds the handshake's last flight sent, as in 3.3.0, whatever it then asks of the backend.
+backend in place has the read's packets written first, and a `connected` the read completes is told once what the
+backend gives of them is written: the handshake's last flight when the library gives it in that pass -- its pacer may
+hold it for a later pass of the endpoint (its timer), as in 3.3.0 --, whatever the handler then asks of the backend.
 A handler that calls the backend itself (`backend()`) acts before the rest of the read's packets: a
 `backend()->close()` from the handler of any other event ends the connection with what the read owes unwritten --
 its acknowledgements, a stream count raised, the answers to the peer's control frames, the data an acknowledgement it
@@ -508,7 +509,7 @@ The endpoint dispatches eight typed events to derived `on(event::...)` overloads
 | `stream_limit_raised` | `connection_id`, `direction`, `limit`                    |
 | `peer_stop_sending`   | `connection_id`, `id`, `error_code`                      |
 
-<!-- src: qb/src/qb/io/async/quic/events.h:25-88 -->
+<!-- src: qb/src/qb/io/async/quic/events.h:30-93 -->
 
 The peer's STOP_SENDING for a stream is told when it is received, with the code the frame carried (3.4, Huly QB-1284): `peer_stop_sending`, a fact of its own -- `stream_closed` tells nothing of it. Nothing of the stream ends there: it stays open, its session registered, and on a bidirectional stream the peer's data still arrives; ngtcp2 answers with RESET_STREAM -- unless every byte this side sent on the stream and its FIN were acknowledged already --, and what this side sends on the stream from then on is dropped for that stream alone, the connection untouched -- a facade can stop the work that feeds the stream. Its whole close is told as ever, `stream_closed` `reset`, with the stop's code unless a reset or a stop of the stream set one before (ngtcp2 keeps the first). A backend tells it when `backend::tells_received_stop_sending()` says so: the native backend when qb was compiled against the headers of ngtcp2 1.24.0 or later -- the answer is fixed at qb's build -- a newer libngtcp2 loaded changes nothing, and one that predates the struct versions those headers pass (1.23 and older, for 1.24 headers) stops the process at its first connection --; built against older headers, the peer's stop is known only at the stream's close. The facades forward it to an `on(event::peer_stop_sending const &)` the program declares; a program that declares none is told nothing. This side's own stop of its reading (`stop_stream()`) is told once, at the call -- `stream_closed` `stop_sending`, `one_half` --, and a stream this side reset (`reset_stream()`) is told its whole close at the call and nothing more (3.3.0 told a stop twice, and a reset's close was followed by a stop, the peer's answering reset and a second close).
 
