@@ -1284,6 +1284,27 @@ policy.
   categories and a socket's record, and a message asked after an explicit `OPENSSL_cleanup()` follows what OpenSSL
   says of its strings (qb's text on 3, OpenSSL's reason on 4).
 
+- **A QUIC send costs 280 instructions where 3.3.0 spent 203, and what it pays above 3.3.0 is what the rules of this
+  cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside
+  every handler at 571 instructions -- counted on an endpoint over a backend that does nothing (g++ 14, x86-64,
+  callgrind; nothing timed). What no rule asks of a send that tells no event and has no close left to tell is gone from
+  that path: the six frames it linked and unlinked are one pointer set and cleared -- the frames the endpoint's own
+  functions hold on a stack share the mark of the outermost one, a frame the program builds keeps its node --, the event
+  drain opens no second call scope, the drains' guards end in line and settle a failure out of line, the batch is the
+  drain's own and no member, the timer is armed in line, and nothing is flushed when nothing waits to be written. Of the
+  77 that remain, 34 are the frame of the call -- its mark set and cleared, and read wherever code of the program may
+  have run --, since an endpoint destroyed under one of its frames is refused before it is read; 15 are the call's
+  scope, since what a dispatch under a call throws is held and goes on from the outermost call; and the rest are the
+  tests those rules read on every drain: the closes a restart kept, the backend read again after code of the program
+  ran, the socket still open before the timer is armed, a told client's deadline and a failed drain's backoff, the
+  streaks of failed drains, and `drained()`. `after_dispatch_events()` is called after every drain, an empty one
+  included, as in 3.3.0. A send made under a handler costs 209 against 170; an acknowledgement told by `poll()` 82
+  against 65, a stream's data told 515 against 502. Through qb's registry of stream sessions (`io_handler`, under
+  `quic::server`) no frame is linked any more -- it takes the endpoint's own --: a session's flush costs 521 against 950
+  before, a stream's data fed to its session 1 170 against 1 300; 3.3.0 spent 220 and 809 there, and the difference is
+  the registry's own work of this cycle. `sizeof(endpoint)` is unchanged; `call_scope`, `handler_frame` and every
+  signature are as they were.
+
 ### Fixed
 
 - **A QUIC stream's stop of its own reading is told once, and nothing follows the whole close of its own reset (Huly
