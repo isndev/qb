@@ -2689,8 +2689,9 @@ counts_what_it_sends() {
     EXPECT_EQ(rig.raw->sent_stream_id, 4u);
     EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
     EXPECT_EQ(session->bytes_written(), 2u);
-    if constexpr (std::is_same_v<Session, scorer>)
+    if constexpr (std::is_same_v<Session, scorer>) {
         EXPECT_EQ(session->score, 0u);
+    }
 }
 
 TEST(ProgramNames, TheSessionBaseHoldsTheAdmittedIdsAndCountsEachSend) {
