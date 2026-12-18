@@ -133,13 +133,24 @@ framed(Object const &object) noexcept {
 /// Not derived from `destructible_in_handlers`: the type of 3.3.
 struct not_destructible {};
 
+/// The notification handlers of a dispatch a client declares beside `on(message)`. qb compiles the test of a frame's
+/// mark after one of its functions only where the class declares a handler that function runs: a class that declares
+/// ONE of them is the witness of each.
+enum handlers : unsigned {
+    h_pending_read  = 1u,
+    h_eof           = 2u,
+    h_eos           = 4u,
+    h_pending_write = 8u,
+    h_all           = 15u,
+};
+
 /// A standalone text client over TCP, with an inactivity timer (disarmed until a case arms it): derived from
-/// `destructible_in_handlers<TextClient>` when `Destructible`.
-template <bool Destructible>
+/// `destructible_in_handlers<TextClient>` when `Destructible`, and declaring the handlers of `Handlers`.
+template <bool Destructible, unsigned Handlers = h_all>
 class TextClient
-    : public qb::io::async::tcp::client<TextClient<Destructible>, qb::io::transport::tcp>
-    , public qb::io::async::with_timeout<TextClient<Destructible>>
-    , public std::conditional_t<Destructible, qb::io::async::destructible_in_handlers<TextClient<Destructible>>, not_destructible> {
+    : public qb::io::async::tcp::client<TextClient<Destructible, Handlers>, qb::io::transport::tcp>
+    , public qb::io::async::with_timeout<TextClient<Destructible, Handlers>>
+    , public std::conditional_t<Destructible, qb::io::async::destructible_in_handlers<TextClient<Destructible, Handlers>>, not_destructible> {
 public:
     using Protocol = qb::protocol::text::command<TextClient>;
 
@@ -157,19 +168,27 @@ public:
         call(tally->messages, hooks.message, hooks.throw_after_message);
     }
     void
-    on(qb::io::async::event::pending_read &&) {
+    on(qb::io::async::event::pending_read &&)
+    requires((Handlers & h_pending_read) != 0)
+    {
         call(tally->pending_reads, hooks.pending_read, hooks.throw_after_pending_read);
     }
     void
-    on(qb::io::async::event::eof &&) {
+    on(qb::io::async::event::eof &&)
+    requires((Handlers & h_eof) != 0)
+    {
         call(tally->eofs, hooks.eof, hooks.throw_after_eof);
     }
     void
-    on(qb::io::async::event::eos &&) {
+    on(qb::io::async::event::eos &&)
+    requires((Handlers & h_eos) != 0)
+    {
         call(tally->eoss, hooks.eos, hooks.throw_after_eos);
     }
     void
-    on(qb::io::async::event::pending_write &&) {
+    on(qb::io::async::event::pending_write &&)
+    requires((Handlers & h_pending_write) != 0)
+    {
         call(tally->pending_writes, hooks.pending_write, hooks.throw_after_pending_write);
     }
     void
@@ -241,6 +260,15 @@ public:
 
 using Doomed = TextClient<true>;
 using Plain  = TextClient<false>;
+
+/// Opted in, and declaring one notification handler.
+using OnlyPendingRead  = TextClient<true, h_pending_read>;
+using OnlyEof          = TextClient<true, h_eof>;
+using OnlyEos          = TextClient<true, h_eos>;
+using OnlyPendingWrite = TextClient<true, h_pending_write>;
+static_assert(qb::has_on<OnlyEof, qb::io::async::event::eof> && !qb::has_on<OnlyEof, qb::io::async::event::pending_read>
+                  && !qb::has_on<OnlyEof, qb::io::async::event::eos> && !qb::has_on<OnlyEof, qb::io::async::event::pending_write>,
+              "a class that declares on(event::eof&&) alone declares none of the three others");
 
 // ---- what qb honours, read where the classes are compiled ---------------------------------------------------------
 // The shapes qb REFUSES with a message of its own are units that must not compile (unit/build-contracts/
@@ -467,6 +495,64 @@ TEST_F(DestroyedInHandler, InOnEosOfACloseAfterDeliver) {
     EXPECT_EQ(tally.eoss, 1);
     EXPECT_EQ(tally.disconnected, 0);
     EXPECT_EQ(tally.disposed, 0);
+}
+
+// ---- a class that declares ONE of these handlers: the mark is tested after the function that runs it ---------------
+// Each of these declares a handler the three others do not. A test compiled for the wrong handler goes on with a destroyed
+// object: after the read, it asks the object what it has queued; after the write it reads nothing of the object but for a
+// dispatch its loop killed, which sets the object's error -- so the two write cases are dispatches the loop killed.
+
+TEST_F(DestroyedInHandler, InOnEofTheOneNotificationItsClassDeclares) {
+    auto client       = connected<OnlyEof>();
+    client->hooks.eof = [&] {
+        client.reset();
+    };
+    peer.send("hello\n");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eof never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.eofs, 1);
+}
+
+TEST_F(DestroyedInHandler, InOnPendingReadTheOneNotificationItsClassDeclares) {
+    auto client                = connected<OnlyPendingRead>();
+    client->hooks.pending_read = [&] {
+        client.reset();
+    };
+    peer.send("whole\npart");
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending read never came";
+    settle();
+    EXPECT_EQ(tally.messages, 1);
+    EXPECT_EQ(tally.pending_reads, 1);
+}
+
+TEST_F(DestroyedInHandler, InOnEosTheOneNotificationItsClassDeclaresOfADispatchItsLoopKilled) {
+    auto client       = connected<OnlyEos>();
+    client->hooks.eos = [&] {
+        client.reset();
+    };
+    settle();
+    *client << "out\n";               // queued: the killed dispatch writes it, the socket takes it, the queue is empty
+    client->killed_as_fd_kill_does(); // the watcher stopped, an error fed with a readability and a writability
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the eos never came";
+    settle();
+    EXPECT_EQ(tally.eoss, 1);
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+TEST_F(DestroyedInHandler, InOnPendingWriteTheOneNotificationItsClassDeclaresOfADispatchItsLoopKilled) {
+    auto client                 = connected<OnlyPendingWrite>();
+    client->hooks.pending_write = [&] {
+        client.reset();
+    };
+    settle();
+    client->write_cap = 4096; // a write hands the socket part of the queue
+    client->publish(std::string(std::size_t{64} << 10, 'x'));
+    client->killed_as_fd_kill_does(); // the killed dispatch writes a part, and tells what is left
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending write never came";
+    settle();
+    EXPECT_EQ(tally.pending_writes, 1);
+    EXPECT_EQ(tally.disconnected, 0);
 }
 
 // ---- on(event::disconnected), on(event::dispose): dispose() ---------------------------------------------------------

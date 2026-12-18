@@ -346,7 +346,7 @@ private:
                     // its own handler, and one that is was not -- its frame says so first.
                     if constexpr (detail::destructible_object<_Derived>) {
                         if (frame.destroyed()) [[unlikely]] {
-                            detail::log_handler_exception("on(event::timer)", "its object was destroyed by it: nothing of the object is read");
+                            detail::log_handler_destroyed_its_object("on(event::timer)");
                             return;
                         }
                     }
@@ -5112,7 +5112,7 @@ private:
                         protocol->onMessage(ret);
                     } catch (...) {
                         if (mark.destroyed()) [[unlikely]] {
-                            detail::log_handler_exception("on(message)", "its object was destroyed by it: nothing of the object is read");
+                            detail::log_handler_destroyed_its_object("on(message)");
                             return false;
                         }
                         throw;
@@ -5485,8 +5485,8 @@ private:
             _bytes_read += ret;
             // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
             if constexpr (detail::destructible_object<_Derived>) {
-                const bool alive = process_messages();
-                if (frame.destroyed()) [[unlikely]]
+                const bool alive = process_messages(); // false for an object its handler destroyed: the mark is read then
+                if (!alive && frame.destroyed()) [[unlikely]]
                     return;
                 if (!_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
                     goto error;
@@ -5496,8 +5496,10 @@ private:
             Derived.eof();
             handle_post_read();
             if constexpr (detail::destructible_object<_Derived>) {
-                if (frame.destroyed()) [[unlikely]]
-                    return;
+                if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
+                    if (frame.destroyed()) [[unlikely]] // by the handler handle_post_read() ran
+                        return;
+                }
                 if constexpr (detail::resets_input_per_read<_Derived>) {
                     if (Derived.pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
                         Derived.in().reset();
@@ -5538,7 +5540,7 @@ private:
                 // queue tested first, the protocol's ok() last: a handshake is rarely under way.
                 if (Derived.pendingWrite() && Derived.transport().rehandshaking() && _protocol->ok()) {
                     tls_read_drives(ok);
-                    if constexpr (detail::destructible_object<_Derived>) {
+                    if constexpr (detail::destructible_object<_Derived> && qb::has_on<_Derived, event::pending_write>) {
                         if (frame.destroyed()) [[unlikely]]
                             return;
                     }
@@ -5546,12 +5548,12 @@ private:
                     goto dispatched;
                 }
             }
-            if constexpr (detail::destructible_object<_Derived>) {
-                const bool written = handle_write();
+            if constexpr (detail::destructible_object<_Derived> && detail::declares_one_of<_Derived, event::eos, event::pending_write>) {
+                // False is never the answer for an object its handler destroyed: after a handler, handle_write() returns true.
+                if (!handle_write()) [[unlikely]]
+                    goto error;
                 if (frame.destroyed()) [[unlikely]]
                     return;
-                if (!written)
-                    goto error;
             } else if (!handle_write())
                 goto error;
             ok = true;
