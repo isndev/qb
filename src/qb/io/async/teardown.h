@@ -137,6 +137,16 @@ enum class after_throw : bool {
 };
 
 /**
+ * @brief What `run_session_handler()` reads, before the handler, of the io base `Io` it is given: for the `io<>` of an
+ *        object derived from `destructible_in_handlers` -- `qb/io/async/destructible.h` specializes this --, the mark of
+ *        its frame, which says in the `catch` whether the object is still there to be ended; nothing for any other.
+ */
+template <typename Io>
+struct handler_mark_of {
+    static constexpr bool marked = false;
+};
+
+/**
  * @brief Call one of an io object's notification handlers -- `on(pending_read)`, `on(eof)`, `on(pending_write)`,
  *        `on(eos)`, a session's `on(event::timer&)` -- from inside the io's own frame, what it throws contained there
  *        (Huly QB-1283).
@@ -145,27 +155,46 @@ enum class after_throw : bool {
  *          unwinding to the listener would skip, and some of these frames are `noexcept`, where it terminated the
  *          process. On a throw a connection ends (`end_on_handler_exception()`); an object that serves every peer -- a
  *          datagram object, an acceptor -- which one handler must not take from all the others, goes on
- *          (`after_throw::goes_on`).
+ *          (`after_throw::goes_on`). A connection whose handler destroyed it, then threw -- an object derived from
+ *          `destructible_in_handlers` -- is not read: the exception is logged, and the frame that called the handler
+ *          reads its mark next.
  * @tparam Then   What the throw does to the object.
  * @param io      The io base, as for `end_on_handler_exception()`.
  * @param handler The handler's name, for the log line.
  * @param run     A lambda written inside the base's member function that calls the handler (it keeps that function's
  *                access, as `run_teardown_hook()`'s does).
- * @return False when the handler threw and the object is being ended, true otherwise.
+ * @return False when the handler threw and the object is being ended -- or was destroyed by it --, true otherwise.
  */
 template <after_throw Then = after_throw::ends, typename Io, typename Run>
 bool
 run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noexcept {
-    try {
-        std::forward<Run>(run)();
-        return true;
-    } catch (...) {
-        if constexpr (Then == after_throw::goes_on) {
-            log_handler_exception(handler, "the object goes on: it serves every peer");
+    if constexpr (handler_mark_of<Io>::marked && Then == after_throw::ends) {
+        // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the handler. A
+        // handler that destroyed it, then threw, leaves nothing to end.
+        const typename handler_mark_of<Io>::type mark{io};
+        try {
+            std::forward<Run>(run)();
             return true;
-        } else {
+        } catch (...) {
+            if (mark.destroyed()) [[unlikely]] {
+                log_handler_exception(handler, "its object was destroyed by it: nothing of the object is read");
+                return false;
+            }
             end_on_handler_exception(io, handler);
             return false;
+        }
+    } else {
+        try {
+            std::forward<Run>(run)();
+            return true;
+        } catch (...) {
+            if constexpr (Then == after_throw::goes_on) {
+                log_handler_exception(handler, "the object goes on: it serves every peer");
+                return true;
+            } else {
+                end_on_handler_exception(io, handler);
+                return false;
+            }
         }
     }
 }

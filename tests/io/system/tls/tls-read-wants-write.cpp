@@ -26,6 +26,9 @@
  *   for there.
  * - **OpenSSL's state is the judge**: a socket error the read's write met is retried where OpenSSL keeps the session
  *   (every OpenSSL 3 measured, and OpenSSL 4.1.0 for a handshake write), and reported aborted where it ended it.
+ * - **Destroyed in a handler of those places**: a client derived from `destructible_in_handlers` destroyed in the
+ *   `pending_write` of a renegotiation the read drives, of a write its first handshake holds, or in the `eof` of a slice
+ *   a resume asked for: nothing of it is read after the handler (the TCP places: tcp/destroyed-in-handler.cpp).
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -55,6 +58,7 @@
 #include <openssl/ssl.h>
 
 #include <qb/io/async.h>
+#include <qb/io/async/destructible.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
@@ -2462,4 +2466,146 @@ TEST_F(TlsReadWantsWrite, OutputLeftQueuedUnderASuspensionWatchesWritabilityAlon
     session->resume_reading();
     EXPECT_TRUE(peer.pump_until([&] { return peer.received == expected + "pong\n"; })) << "the ping was never answered after the resume";
     EXPECT_EQ(state.pings, 1u);
+}
+
+// ---- A client derived from destructible_in_handlers, destroyed in a handler a TLS place of the io dispatch ran ----------
+// Each place reads the client after the handler -- the dispatch's event after a renegotiation the read drives, after a
+// write its first handshake holds; the input TLS holds after the slice a resume asked for --: a use-after-free under
+// AddressSanitizer before the client could say it may be destroyed there (the TCP places: tcp/destroyed-in-handler.cpp).
+
+namespace tls_read_wants_write_test {
+/// What a destroyed client's handlers saw: kept by the case, which outlives the client.
+struct Seen {
+    std::size_t messages       = 0;
+    std::size_t pending_writes = 0;
+    std::size_t eofs           = 0;
+    std::size_t disconnected   = 0;
+};
+
+/// A standalone TLS client derived from `destructible_in_handlers`: a hook may destroy it -- the `unique_ptr` that owns
+/// it --, copied before it runs; nothing of the client is read after it.
+class DoomedClient
+    : public qb::io::use<DoomedClient>::tcp::ssl::client<>
+    , public qb::io::async::destructible_in_handlers {
+public:
+    using Protocol = qb::protocol::text::command<DoomedClient>;
+    using Hook     = std::function<void()>;
+
+    Seen *seen             = nullptr;
+    Hook  on_pending_write = nullptr; ///< never named as a member of qb's io objects: io<> looks names up in this class
+    Hook  on_eof           = nullptr;
+    bool  pause_on_first   = false; ///< the first message suspends the reading: what follows it is retained
+
+    void
+    on(Protocol::message &&) {
+        if (pause_on_first && seen->messages == 0u)
+            this->pause_reading();
+        ++seen->messages;
+    }
+    void
+    on(qb::io::async::event::pending_write &&) {
+        ++seen->pending_writes;
+        const Hook hook = on_pending_write;
+        if (hook)
+            hook();
+    }
+    void
+    on(qb::io::async::event::eof &&) {
+        ++seen->eofs;
+        const Hook hook = on_eof;
+        if (hook)
+            hook();
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++seen->disconnected;
+    }
+};
+} // namespace tls_read_wants_write_test
+
+// The read drives a renegotiation, output queued waits for its end (`tls_read_drives()`): the client destroyed in that
+// pending_write, the dispatch reads no event of it.
+TEST_F(TlsReadWantsWrite, AClientDestroyedInThePendingWriteOfARenegotiationTheReadDrives) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    Seen       seen;
+    auto       client = std::make_unique<DoomedClient>();
+    client->seen      = &seen;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client->transport()));
+    client->start();
+    pump(20ms);
+    ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
+    ERR_clear_error();
+    ASSERT_EQ(SSL_do_handshake(peer.ssl), 1);
+    ASSERT_TRUE(pump_while_not([&] { return SSL_in_init(client->transport().ssl_handle()) == 1; }))
+        << "the client never answered the HelloRequest";
+    pump(20ms);
+    bool rehandshaking       = false;
+    client->on_pending_write = [&] {
+        rehandshaking = client->transport().rehandshaking();
+        client.reset();
+    };
+    *client << "data\n"; // queued while the renegotiation is under way: the read drives it
+    EXPECT_TRUE(pump_while_not([&] { return client == nullptr; })) << "the pending_write never came";
+    pump(20ms);
+    EXPECT_TRUE(rehandshaking) << "the case proves nothing: no renegotiation was under way at the pending_write";
+    EXPECT_EQ(seen.pending_writes, 1u);
+    EXPECT_EQ(seen.disconnected, 0u);
+}
+
+// A write its first handshake holds -- OpenSSL waits for the server's flight (`tls_took_nothing()`): the client
+// destroyed in that pending_write, the dispatch reads no event of it.
+TEST_F(TlsReadWantsWrite, AClientDestroyedInThePendingWriteOfAWriteItsFirstHandshakeHolds) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    Seen       seen;
+    auto       client = std::make_unique<DoomedClient>();
+    client->seen      = &seen;
+    client->transport().set_insecure();
+    const int ret = client->transport().n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+    const int err = qb::io::socket::get_last_errno();
+    ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(err)) << "n_connect: " << ret << ", error " << err;
+    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    ASSERT_NO_FATAL_FAILURE(peer.attach()); // the raw server answers nothing: the client's handshake waits for it
+    // The ClientHello leaves: the connection is up, and the client's handshake waits for the server's flight.
+    wait_for([&] { return client->transport().handshake_status() != 0 || readable_now(peer.tcp.native_handle()); });
+    ASSERT_EQ(client->transport().handshake_status(), 0);
+    ASSERT_TRUE(readable_now(peer.tcp.native_handle())) << "the case proves nothing: the ClientHello never left";
+    bool waits_for_the_peer  = false;
+    client->on_pending_write = [&] {
+        waits_for_the_peer = client->transport().write_wants_read();
+        client.reset();
+    };
+    *client << "data\n";
+    client->start(); // the write drives the handshake, and waits for the server's flight
+    EXPECT_TRUE(pump_while_not([&] { return client == nullptr; })) << "the pending_write never came";
+    pump(20ms);
+    EXPECT_TRUE(waits_for_the_peer) << "the case proves nothing: the write did not wait for the server's flight";
+    EXPECT_EQ(seen.pending_writes, 1u);
+    EXPECT_EQ(seen.disconnected, 0u);
+}
+
+// The slice a resume asked for: its eof, then the input TLS holds -- read after the slice (`suspended_read()`): the
+// client destroyed in that eof, nothing of it is read.
+TEST_F(TlsReadWantsWrite, AClientDestroyedInTheEofOfTheSliceAResumeAsked) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    Seen       seen;
+    auto       client      = std::make_unique<DoomedClient>();
+    client->seen           = &seen;
+    client->pause_on_first = true;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client->transport()));
+    client->start();
+    ASSERT_TRUE(peer.write("one\ntwo\n")); // one record: both in one read
+    ASSERT_TRUE(pump_while_not([&] { return seen.messages == 1u; })) << "the first message never came";
+    pump(20ms);
+    ASSERT_EQ(seen.messages, 1u) << "the case proves nothing: the suspension did not retain the second message";
+    client->on_eof = [&] {
+        client.reset();
+    };
+    client->resume_reading(); // the retained message is sliced from the loop, by a dispatch of its own
+    EXPECT_TRUE(pump_while_not([&] { return client == nullptr; })) << "the eof of the slice never came";
+    pump(20ms);
+    EXPECT_EQ(seen.messages, 2u);
+    EXPECT_EQ(seen.disconnected, 0u);
 }

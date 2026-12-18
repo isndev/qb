@@ -1089,6 +1089,21 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   transport again in `on(event::dispose&&)` is harmless. Install the next connection's transport once `dispose()` has
   returned. In 3.3 the half-closed descriptor stayed in the object: a peer that kept writing blocked for ever.
   _(io.h:4388, :4434-4439; teardown.h:325-370, :187-193)_
+- **An io object is freed in `on(event::dispose&&)` -- or, derived from `destructible_in_handlers`, in any of its
+  handlers** (3.4, Huly QB-1284). Freed inside another handler -- `on(message)`, `on(event::disconnected&&)`,
+  `on(event::eof&&)` ... --, the frame of qb that ran the handler reads it after it returns: a use-after-free. A
+  STANDALONE object (`io<>`, `tcp::client<D>`, `tcp::ssl::client<D>`, `udp::client<D>`, `udp::server<D>`) derived
+  publicly from `qb::io::async::destructible_in_handlers` (`<qb/io/async/destructible.h>`) may be freed -- `delete`,
+  its owner's `reset()` -- in `on(message)`, `on(event::pending_read&&)`, `on(event::eof&&)`,
+  `on(event::pending_write&&)`, `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)`, its own
+  `with_timeout` timer, and anything they call: it then gets no later handler of that dispatch, no
+  `on(event::disconnected&&)`, no `on(event::dispose&&)`, no close after its peer (its destructor stops the watcher
+  and closes the socket). A function of its own that calls `disconnect_now()` holds a
+  `destructible_in_handlers::frame` and reads `destroyed()` before it touches the object again. A protocol of your
+  own ends `onMessage()` with the handler's call. A server session that derives from it does not compile; `input<>`,
+  `output<>`, `buffered_io<>` and the file watchers are not covered; qb's client templates do not derive from it (the
+  opt-in is per type). A QUIC endpoint destroyed under its own frames STOPS the process instead.
+  _(destructible.h:97-172, :215-222; io.h:336, :5389, :5689)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the

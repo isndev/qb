@@ -84,6 +84,7 @@ llm/qb.llm.api.md	crypto.h:1120-1124	b836147352c8	static std::vector<unsigned ch
 llm/qb.llm.api.md	crypto.h:817-825	8e21780c7681	* @brief Operation modes for elliptic curve encryption.
 llm/qb.llm.api.md	crypto.h:828-828	9e7269fef498	enum class EnvelopeFormat {
 llm/qb.llm.api.md	crypto_asymmetric.cpp:450-450	0ac40dcef3d3	return std::make_pair(ephemeral_pub_key, encrypted_data);
+llm/qb.llm.api.md	destructible.h:97-172	69efaa25e119	class destructible_in_handlers {
 llm/qb.llm.api.md	generator.h:114-114	3afa8eb31568	promise_type() noexcept = default;
 llm/qb.llm.api.md	generator.h:145-145	882d0e02a5aa	yield_value(std::type_identity_t<U> value) {
 llm/qb.llm.api.md	generator.h:348-348	cb8ff1e26552	QB_CORO_PROMISE_POOLED_NEW_DELETE()
@@ -281,6 +282,8 @@ llm/qb.llm.md	crypto.h:122-127	d1e0d208ae9b	inline int
 llm/qb.llm.md	crypto.h:33-44	0e90de8e08fe	// This header used to `#error "missing OpenSSL Library"` when QB_HAS...
 llm/qb.llm.md	crypto.h:666-668	951a022022dd	* @return Vector containing the decrypted data or empty if authentica...
 llm/qb.llm.md	crypto.h:908-914	225ca9a0d77c	* Returns an empty string if the token is invalid or expired.
+llm/qb.llm.md	destructible.h:215-222	089dc064dbfa	template <typename T>
+llm/qb.llm.md	destructible.h:97-172	69efaa25e119	class destructible_in_handlers {
 llm/qb.llm.md	ev++.h:785-785	ff2366882bf0	set(const char *path, ev_tstamp interval = 0.) EV_NOEXCEPT {
 llm/qb.llm.md	event/disconnected.h:51-56	70fa13b81135	handler_error     = -4, /**< An exception escaped one of the connecti...
 llm/qb.llm.md	file.h:115-115	b1f6c4d76864	explicit file(std::filesystem::path const &fname, int flags = O_RDWR)...
@@ -309,6 +312,7 @@ llm/qb.llm.md	io.h:3283-3284	bce72901ad51	if (_read_paused == detail::read_suspe
 llm/qb.llm.md	io.h:3285-3291	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
 llm/qb.llm.md	io.h:3338-3343	45a70f0c7416	pause_reading() noexcept
 llm/qb.llm.md	io.h:3355-3362	734a5733aeac	resume_reading() noexcept
+llm/qb.llm.md	io.h:336-336	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
 llm/qb.llm.md	io.h:3406-3407	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
 llm/qb.llm.md	io.h:3894-3901	ceb8704b7ca9	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
 llm/qb.llm.md	io.h:3981-3986	023932d17383	if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
@@ -327,6 +331,8 @@ llm/qb.llm.md	io.h:4494-4495	1d5ba9591555	*          Call it where the next conn
 llm/qb.llm.md	io.h:4503-4508	ca70dfc667da	reset_for_reconnect() {
 llm/qb.llm.md	io.h:510-546	e202a9e7e165	* @brief Run a callable INLINE, right now (no scheduling).
 llm/qb.llm.md	io.h:515-555	0e2027553895	* @warning Despite the name, this overload does **not** defer: it sim...
+llm/qb.llm.md	io.h:5389-5389	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:5689-5689	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
 llm/qb.llm.md	io.h:768-771	91f115a44f84	start(const std::filesystem::path &fpath, qb::duration interval = std...
 llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t sockets_cap = 64;
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
