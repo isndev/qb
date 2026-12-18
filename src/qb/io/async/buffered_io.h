@@ -17,6 +17,10 @@
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/type_traits.h>
 
+namespace qb::io::async::quic {
+class endpoint;
+} // namespace qb::io::async::quic
+
 namespace qb::io::async {
 
 /**
@@ -429,11 +433,20 @@ private:
     /// A QUIC server's session: its `on(event::disconnected)`, then its server told, each run under a frame of the
     /// server's endpoint (`quic::endpoint::handler_frame`) that ends with it: the endpoint destroyed from that code is
     /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). Nothing for another.
+    /// The endpoint is read from the BASES of the server's class -- qb's QUIC endpoint, for every class derived from
+    /// it --, never from a name looked up in that class, which is the program's: a member type named `handler_frame`
+    /// there, public or private, is its own business (it was built in place of the frame, hid the endpoint's, or did
+    /// not compile). A server's class not yet complete where this is read has no base to read: no frame.
     [[nodiscard]] auto
     frame_of_its_server() noexcept {
-        if constexpr (requires(_Derived &d) { typename std::remove_cvref_t<decltype(d.server())>::handler_frame; })
-            return typename std::remove_cvref_t<decltype(derived().server())>::handler_frame{derived().server()};
-        else
+        if constexpr (requires(_Derived &d) {
+                          sizeof(std::remove_cvref_t<decltype(d.server())>);
+                          requires std::is_base_of_v<quic::endpoint, std::remove_cvref_t<decltype(d.server())>>;
+                      }) {
+            using server_type   = std::remove_cvref_t<decltype(derived().server())>;
+            using endpoint_type = std::conditional_t<std::is_base_of_v<quic::endpoint, server_type>, quic::endpoint, server_type>;
+            return typename endpoint_type::handler_frame{static_cast<endpoint_type &>(derived().server())};
+        } else
             return no_frame{};
     }
 };

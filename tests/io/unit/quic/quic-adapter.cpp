@@ -13013,3 +13013,135 @@ TEST(QuicAdapterLifetime, AClassThatOverridesAHandlerRunsItBareByItsOwnDispatchA
     endpoint.tell_through_the_endpoint();
     EXPECT_TRUE(endpoint.framed) << "endpoint::dispatch() told the event under no frame";
 }
+
+// =============================================================================
+// QB-1284: A SESSION FINDS ITS SERVER'S ENDPOINT THROUGH THE SERVER'S BASE, NEVER BY A NAME IN THE PROGRAM'S CLASS
+// =============================================================================
+
+namespace quic_adapter_program_names_test {
+
+/// The chain of the frames the program holds on an endpoint, read through qb_test_private_member.h's door, opened below.
+struct node_chain {
+    using type = qb::io::async::quic::detail::endpoint_frame *qb::io::async::quic::endpoint::*;
+};
+
+class HidingServer;
+
+/// A session whose handler of its own end runs what the case armed.
+class HidingSession : public qb::io::use<HidingSession>::quic::client<HidingServer> {
+public:
+    using Base = qb::io::use<HidingSession>::quic::client<HidingServer>;
+    HidingSession(HidingServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+    void
+    on(qb::io::async::event::disconnected &&) {
+        if (at_disconnected)
+            std::exchange(at_disconnected, nullptr)();
+    }
+    static inline std::function<void()> at_disconnected;
+};
+
+/// A server of the program's with a private member type named `handler_frame`: its own business, as in 3.3.0 -- and the
+/// endpoint's is hidden behind it for whoever looks the name up in this class.
+class HidingServer : public qb::io::async::quic::server<HidingServer, HidingSession> {
+public:
+    using server::server;
+    void
+    on(HidingSession &) {}
+
+private:
+    struct handler_frame {};
+};
+
+} // namespace quic_adapter_program_names_test
+template struct qb::io::test::private_member_door<quic_adapter_program_names_test::node_chain, &qb::io::async::quic::endpoint::_frames>;
+
+/**
+ * @test A session disposed of from outside every call runs its handler under a frame of its server's endpoint, also
+ *       when the server's class has a private member type named `handler_frame`
+ * @brief Huly QB-1284: a session's own dispose() found the frame of its server's endpoint by the name `handler_frame`
+ *        looked up in the server's class -- the program's. A private member type of that name there hid the
+ *        endpoint's: the session's on(event::disconnected) ran under no frame, and an endpoint destroyed from it was
+ *        no longer refused. The endpoint is found through the server's base.
+ */
+TEST(QuicAdapterLifetime, ASessionsOwnDisposeRunsUnderAFrameOfTheEndpointWhateverItsServersClassNames) {
+    namespace n          = quic_adapter_program_names_test;
+    FakeQuicBackend *raw = nullptr;
+    n::HidingServer  server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->stats.active_connections = 1;
+    server.poll();
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    auto &endpoint = static_cast<qb::io::async::quic::endpoint &>(server);
+    bool  reached = false, framed = false;
+    n::HidingSession::at_disconnected = [&] {
+        reached = true;
+        framed  = endpoint.*qb::io::test::private_member<n::node_chain>::pointer != nullptr;
+    };
+    session->disconnect();
+    session->dispose(); // its own, from outside every call of the endpoint: no frame but the session's
+    ASSERT_TRUE(reached) << "the session's handler did not run: the case proves nothing";
+    EXPECT_TRUE(framed) << "the session's on(event::disconnected) ran under no frame of its server's endpoint";
+}
+
+namespace quic_adapter_program_names_test {
+
+class RecordingServer;
+
+class RecordingSession : public qb::io::use<RecordingSession>::quic::client<RecordingServer> {
+public:
+    using Base = qb::io::use<RecordingSession>::quic::client<RecordingServer>;
+    RecordingSession(RecordingServer &server, std::uint64_t stream_id)
+        : Base(server, stream_id) {}
+    void
+    on(qb::io::async::event::disconnected &&) {
+        if (at_disconnected)
+            std::exchange(at_disconnected, nullptr)();
+    }
+    static inline std::function<void()> at_disconnected;
+};
+
+/// A server of the program's with a public member type named `handler_frame` that nothing builds from a server -- its
+/// record of a frame it handled, say: its own business, as in 3.3.0.
+class RecordingServer : public qb::io::async::quic::server<RecordingServer, RecordingSession> {
+public:
+    using server::server;
+    struct handler_frame {
+        std::uint64_t stream = 0;
+    };
+    void
+    on(RecordingSession &) {}
+};
+
+} // namespace quic_adapter_program_names_test
+
+/**
+ * @test A server class with a public member type named `handler_frame` that no server builds compiles, and its
+ *       sessions' own dispose() runs under the endpoint's frame
+ * @brief Huly QB-1284: a session's dispose() built `handler_frame{server}` from the name looked up in its server's
+ *        class: such a class -- which compiled with 3.3.0 -- no longer did (buffered_io.h: cannot convert the server to
+ *        the type's first member). The frame is the endpoint's, found through the server's base.
+ */
+TEST(QuicAdapterLifetime, AServerWithAPublicMemberTypeNamedHandlerFrameCompilesAndItsSessionsDisposeIsFramed) {
+    namespace n            = quic_adapter_program_names_test;
+    FakeQuicBackend   *raw = nullptr;
+    n::RecordingServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    raw->stats.active_connections = 1;
+    server.poll();
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    auto &endpoint = static_cast<qb::io::async::quic::endpoint &>(server);
+    bool  reached = false, framed = false;
+    n::RecordingSession::at_disconnected = [&] {
+        reached = true;
+        framed  = endpoint.*qb::io::test::private_member<n::node_chain>::pointer != nullptr;
+    };
+    session->disconnect();
+    session->dispose();
+    ASSERT_TRUE(reached) << "the session's handler did not run: the case proves nothing";
+    EXPECT_TRUE(framed) << "the session's on(event::disconnected) ran under no frame of its server's endpoint";
+}
