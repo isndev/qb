@@ -112,12 +112,10 @@ public:
         handler_destructible &_object; ///< read at the frame's end alone, to give the object back what it held
     };
 
-protected:
-    handler_destructible() noexcept = default;
-
     handler_destructible(handler_destructible const &)            = delete;
     handler_destructible &operator=(handler_destructible const &) = delete;
 
+protected:
     /// Destroyed under its frames: each one's record is marked -- every frame of that stack returns as control comes back
     /// to it, reading nothing of the object. Under none, the walk ends where it starts and nothing is written.
     ~handler_destructible() noexcept {
@@ -127,6 +125,12 @@ protected:
 
 private:
     friend struct handler_frame_access;
+    template <typename T>
+    friend class qb::io::async::destructible_in_handlers;
+
+    /// Only `destructible_in_handlers<T>` makes it: a class that derives from this one directly -- a name of `detail`,
+    /// whose refusals it would skip -- has no constructor.
+    handler_destructible() noexcept = default;
 
     /// The record that is no frame's: what an object under no frame points at, and where every walk ends. Constant, so
     /// that nothing can mark it: it is told from a frame's record by its null `outer`, never by its address.
@@ -228,9 +232,10 @@ opt_in_of() noexcept {
  *          A class that names another (`class A : ..., public destructible_in_handlers<B>`) does not compile either:
  *          only `T` constructs `destructible_in_handlers<T>` -- the compiler's own access error, at the constructor of
  *          `A`. For the same reason the base is a direct base of `T`: a class template of the program's that derives
- *          from it for its parameter is refused too. And a `T` that declares no constructor is not list-initialized
- *          from outside itself -- `T t{};` makes the caller construct the base --: write `T t;`, `new T()`,
- *          `std::make_unique<T>()`, or declare a constructor.
+ *          from it for its parameter is refused too. So is a class that derives from `detail::handler_destructible`, the
+ *          base of this one, directly: only `destructible_in_handlers<T>` constructs it. And a `T` that declares no
+ *          constructor is not list-initialized from outside itself -- `T t{};` makes the caller construct the base --:
+ *          write `T t;`, `new T()`, `std::make_unique<T>()`, or declare a constructor.
  *
  *          How: every function of qb that runs a handler of the object, or code of the program for it, is under a
  *          frame of it -- the io dispatch (`io<>::on(event::io const&)`), `io<>::dispose()` (reached outside a dispatch

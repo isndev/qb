@@ -1110,14 +1110,15 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   derive `Client` from it instead: a class derived from an opted-in `Client` is covered by it); the base on an
   `input<>`, an `output<>`, a `buffered_io<>`, a file watcher or a mixin; on a server's session; naming another class
   (`destructible_in_handlers<Other>`) or reached through a class template of your own -- only `T` constructs
-  `destructible_in_handlers<T>`, so an opted-in class with no constructor is written `Client c;`, not `Client c{};`. A
-  function of its own that calls `disconnect_now()` holds a `frame` (`const frame scope{*this};`, the base's nested
+  `destructible_in_handlers<T>`, so an opted-in class with no constructor is written `Client c;`, not `Client c{};`;
+  `detail::handler_destructible`, its base, derived from directly -- only `destructible_in_handlers<T>` constructs it.
+  A function of its own that calls `disconnect_now()` holds a `frame` (`const frame scope{*this};`, the base's nested
   type) and reads `scope.destroyed()` before it touches the object again. A protocol of your own ends `onMessage()`
   with the handler's call. qb's client templates do not derive from it (the opt-in is per type): it costs the object a
   pointer, a dispatch one frame, a message one test, a notification handler the class declares one more, and where
   protocols end a test after each destructor. A QUIC endpoint destroyed under its own frames STOPS the process
   instead.
-  _(destructible.h:281-306, :72-113; io.h:336, :5404, :5707)_
+  _(destructible.h:286-311, :72-113; io.h:336, :5404, :5707)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
