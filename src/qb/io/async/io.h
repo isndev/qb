@@ -5717,19 +5717,26 @@ protected:
         end_linger(); // its bound, whatever ended it: the peer, the bound, a disconnect() (Huly QB-1089)
         detail::end_cut_stream(Derived.transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
-            detail::run_teardown_hook("on(event::disconnected)", [this] {
-                // Its reason and the error of the call that ended the connection: the system's, or over TLS what TLS
-                // recorded -- a handshake that failed, a TLS error, a stream cut without the peer's close_notify,
-                // where a call's error is told and only there (`detail::disconnected_of`, Huly QB-1284).
-                // No reason and no error: the peer's clean end, as before.
-                // A plain transport records nothing: the event is built as it was.
-                auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
-                Derived.on(std::move(evt));
-            });
             if constexpr (detail::destructible_object<_Derived>) {
+                // The hook reads its frame's mark in its own catch: a hook that destroyed it, then threw, is logged as that.
+                detail::run_teardown_hook("on(event::disconnected)", [this, &frame] {
+                    detail::run_marked_hook("on(event::disconnected)", frame, [this] {
+                        auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                        Derived.on(std::move(evt));
+                    });
+                });
                 if (frame.destroyed()) [[unlikely]]
                     return; // its destructor stopped the watcher and closed the transport, as any destruction does
-            }
+            } else
+                detail::run_teardown_hook("on(event::disconnected)", [this] {
+                    // Its reason and the error of the call that ended the connection: the system's, or over TLS what TLS
+                    // recorded -- a handshake that failed, a TLS error, a stream cut without the peer's close_notify,
+                    // where a call's error is told and only there (`detail::disconnected_of`, Huly QB-1284).
+                    // No reason and no error: the peer's clean end, as before.
+                    // A plain transport records nothing: the event is built as it was.
+                    auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                    Derived.on(std::move(evt));
+                });
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
@@ -5771,10 +5778,18 @@ protected:
                                   detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, _linger),
                                   std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
-                detail::run_teardown_hook("on(event::dispose)", [this] {
-                    auto evt__dispose = event::dispose{};
-                    Derived.on(std::move(evt__dispose));
-                });
+                if constexpr (detail::destructible_object<_Derived>)
+                    detail::run_teardown_hook("on(event::dispose)", [this, &frame] { // its frame's mark read in its own catch
+                        detail::run_marked_hook("on(event::dispose)", frame, [this] {
+                            auto evt__dispose = event::dispose{};
+                            Derived.on(std::move(evt__dispose));
+                        });
+                    });
+                else
+                    detail::run_teardown_hook("on(event::dispose)", [this] {
+                        auto evt__dispose = event::dispose{};
+                        Derived.on(std::move(evt__dispose));
+                    });
             }
         }
     }

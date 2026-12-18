@@ -1103,8 +1103,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   code of yours qb runs for it: the destructor of a protocol qb ends -- those a dispatch retired, those
   `clear_protocols()` or `reset_for_reconnect()` ends, those the end of a `protocol_pass()` ends --, and what a call
   held under a `protocol_pass()` runs (the pass of such an object is a frame too). A protocol's constructor,
-  `getMessageSize()`, `reset()` and `not_ok()` must destroy nothing: qb reads the object after them. Any other
-  spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected base; the base on a class
+  `getMessageSize()`, `reset()` and `not_ok()` must destroy nothing: qb reads the object after them. A handler -- a
+  teardown hook included -- that throws after it freed its object is logged "its object was destroyed by it". Any
+  other spelling is a COMPILE ERROR, never an opt-in that is ignored: a private or protected base; the base on a class
   DERIVED from the one named to qb's template (`class Leaf : public Client, public destructible_in_handlers<Leaf>` --
   derive `Client` from it instead: a class derived from an opted-in `Client` is covered by it); the base on an
   `input<>`, an `output<>`, a `buffered_io<>`, a file watcher or a mixin; on a server's session; naming another class
