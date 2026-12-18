@@ -15,11 +15,8 @@
 #include <qb/io/async/protocol.h>
 #include <qb/io/async/teardown.h>
 #include <qb/utility/branch_hints.h>
+#include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
-
-namespace qb::io::async::quic {
-class endpoint;
-} // namespace qb::io::async::quic
 
 namespace qb::io::async {
 
@@ -31,6 +28,9 @@ namespace qb::io::async {
  *   - in(), out()
  *   - pendingRead(), pendingWrite()
  *   - flush(std::size_t)
+ * and, when it has a server to tell of its end: `has_server`, `server()`, `id()` -- `connection_id()` too when its
+ * server keys on it. qb's QUIC session (`quic::client`) is such a type: in a class built on it those four are asked
+ * of THAT base, whatever the program's class declares under the same names (Huly QB-1284).
  *
  * out() must be a PLAIN buffer -- a pipe the derived type owns: naming it queues nothing. publish() names it for
  * each of its refusals, for its operands and to return it. An output that BEGINS a record when it is named -- a
@@ -382,17 +382,17 @@ public:
             });
         }
 
-        if constexpr (requires { _Derived::has_server; }) {
-            if constexpr (_Derived::has_server) {
+        if constexpr (requires { qb::part_t<_Derived, quic::client>::has_server; }) {
+            if constexpr (qb::part_t<_Derived, quic::client>::has_server) {
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283).
                 [[maybe_unused]] const auto frame = frame_of_its_server(); // its server told, alone (Huly QB-1284)
-                if constexpr (requires { derived().server().disconnected(derived()); })
-                    derived().server().disconnected(derived());
-                else if constexpr (requires { derived().connection_id(); })
-                    derived().server().disconnected(derived().connection_id(), derived().id());
+                if constexpr (requires { session_part().server().disconnected(derived()); })
+                    session_part().server().disconnected(derived());
+                else if constexpr (requires { session_part().connection_id(); })
+                    session_part().server().disconnected(session_part().connection_id(), session_part().id());
                 else
-                    derived().server().disconnected(derived().id());
+                    session_part().server().disconnected(session_part().id());
             } else if constexpr (qb::has_on<_Derived, event::dispose>) {
                 detail::run_teardown_hook("on(event::dispose)", [this] {
                     auto evt = event::dispose{};
@@ -434,20 +434,32 @@ private:
     /// server's endpoint (`quic::endpoint::handler_frame`) that ends with it: the endpoint destroyed from that code is
     /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). Nothing for another.
     /// The endpoint is read from the BASES of the server's class -- qb's QUIC endpoint, for every class derived from
-    /// it --, never from a name looked up in that class, which is the program's: a member type named `handler_frame`
-    /// there, public or private, is its own business (it was built in place of the frame, hid the endpoint's, or did
-    /// not compile). A server's class not yet complete where this is read has no base to read: no frame.
+    /// it (`qb::part`) --, never from a name looked up in that class, which is the program's: a member type named
+    /// `handler_frame` there, public or private, is its own business (it was built in place of the frame, hid the
+    /// endpoint's, or did not compile). And the server is the one its session's base has: a `server()` of the program's
+    /// own in the session's class answered in its place, and its session's end ran under no frame. A server's class not
+    /// yet complete where this is read has no base to read: no frame.
     [[nodiscard]] auto
     frame_of_its_server() noexcept {
-        if constexpr (requires(_Derived &d) {
-                          sizeof(std::remove_cvref_t<decltype(d.server())>);
-                          requires std::is_base_of_v<quic::endpoint, std::remove_cvref_t<decltype(d.server())>>;
+        if constexpr (requires(buffered_io &self) {
+                          sizeof(std::remove_cvref_t<decltype(self.session_part().server())>);
+                          requires std::is_base_of_v<quic::endpoint, std::remove_cvref_t<decltype(self.session_part().server())>>;
                       }) {
-            using server_type   = std::remove_cvref_t<decltype(derived().server())>;
-            using endpoint_type = std::conditional_t<std::is_base_of_v<quic::endpoint, server_type>, quic::endpoint, server_type>;
-            return typename endpoint_type::handler_frame{static_cast<endpoint_type &>(derived().server())};
+            auto &endpoint = qb::part<quic::endpoint>(session_part().server());
+            return typename std::remove_reference_t<decltype(endpoint)>::handler_frame{endpoint};
         } else
             return no_frame{};
+    }
+
+    /// The object as the type its server is asked of -- `has_server`, `server()`, `connection_id()`, `id()`: the part of
+    /// it that is qb's QUIC session (`quic::client`), which declares the four, never the class built on it, which is
+    /// the program's. A member of that class under one of those names answered in qb's place: with a `has_server` of
+    /// its own that was false the server was never told and kept the session, with a `connection_id()` or an `id()`
+    /// of its own the server was told of another stream, with a `server()` of its own another object was told, or
+    /// nothing compiled (Huly QB-1284). A class built on this one directly has no such part and is asked itself.
+    [[nodiscard]] constexpr auto &
+    session_part() noexcept {
+        return qb::part<quic::client>(derived());
     }
 };
 
