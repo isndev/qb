@@ -541,6 +541,14 @@ protected:
     }
 
 private:
+    /// A `connection_closed` told, under `_closes_being_told` (a start its handler makes, refused at once, is told at a
+    /// later pass): out of line, where the batch's other events are told in line.
+    QB_NOINLINE void
+    tell_a_close(detail::endpoint_own_frame &frame, qb::io::async::quic::event::connection_closed const &ev) {
+        const telling_a_close telling{_closes_being_told};
+        tell(frame, ev);
+    }
+
     /// `tell_pending_closes()`, under the frame of the function that tells them.
     void
     tell_pending_closes_under(detail::endpoint_own_frame &frame) {
@@ -548,14 +556,13 @@ private:
             auto close = std::move(_pending_closes[_pending_told].event);
             ++_pending_told;
             try {
-                const telling_a_close telling{_closes_being_told};
-                tell(frame,
-                     qb::io::async::quic::event::connection_closed{
-                         close.connection_id,
-                         close.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
-                                                                                          : close.connection_reason,
-                         close.error_code, std::move(close.text), close.code_space
-                     });
+                tell_a_close(frame, qb::io::async::quic::event::connection_closed{
+                                        close.connection_id,
+                                        close.connection_reason == qb::io::quic::disconnect_reason::none
+                                            ? qb::io::quic::disconnect_reason::transport_error
+                                            : close.connection_reason,
+                                        close.error_code, std::move(close.text), close.code_space
+                                    });
             } catch (...) {
                 hold("a QUIC endpoint's on(connection_closed) of a close left to tell");
             }
@@ -1064,7 +1071,6 @@ private:
                 }
                 if (!_backend)
                     break; // a start that threw dropped it: the reap below still runs
-                bool events_failed = false;
                 try {
                     auto batch            = _backend->drain_events();
                     _event_drain_failures = 0;
@@ -1082,7 +1088,9 @@ private:
                     } catch (...) {
                         rearm_after_unread_deadline(); // its deadline could not be read
                     }
-                    events_failed = true; // the packets a read owes are still drained below
+                    // The packets a read owes are still drained, out of line: the pass ends there.
+                    drain_packets_after_a_failed_event_drain(frame, told, packets_failed);
+                    break;
                 }
                 // ONE packet drain after what this pass told, whether or not a handler sent; the packets owed -- a
                 // read's own, a credit's --, as before. Then the events again: writing can itself queue a close, told
@@ -1104,8 +1112,6 @@ private:
                     if (owed || std::exchange(once_more, false))
                         _drain_events_again = true;
                 }
-                if (events_failed)
-                    break;
             } while (_drain_events_again && (_backend || closes_pending()));
             _draining_events = false; // clear BEFORE the reap below (the guard's dtor is a harmless re-clear)
             if (left_to_outer)
@@ -1132,6 +1138,20 @@ private:
             // those hooks returned -- never under them (Huly QB-1283).
             if (!closes_pending())
                 break;
+        }
+    }
+
+    /// The pass's packet drain after the backend's drain of events failed (`drain_events_under()`), out of line: the
+    /// same drain as after a pass that told, and the pass ends.
+    QB_NOINLINE QB_COLD void
+    drain_packets_after_a_failed_event_drain(detail::endpoint_own_frame &frame, bool told, bool &packets_failed) noexcept {
+        if (((told && _closing_depth == 0) || _credit_packets_pending) && _backend && !packets_failed) {
+            try {
+                drain_packets_under(frame);
+            } catch (...) {
+                hold("a QUIC endpoint's packet drain after its events");
+                packets_failed = true;
+            }
         }
     }
 
@@ -1185,10 +1205,17 @@ private:
      *          A credit owed under a dispatch outside a read is its batch's, or the close's own drain's, as in 3.3.0.
      *          What the drain throws is held, as a call's -- logged where no call is open (`set_backend()`).
      */
-    void
+    QB_GNU_ALWAYS_INLINE void
     write_what_the_backend_owes() noexcept {
         if (!_read_packets_owed || !_credit_packets_pending || !_backend) [[likely]]
             return;
+        write_what_a_read_owes();
+    }
+
+    /// `write_what_the_backend_owes()`'s drain, out of line: the paths it serves are rare -- a `connected`, a close, a
+    /// start or a replacement under a read's handler --, and in line at each it grew the calls that read and send.
+    QB_NOINLINE QB_COLD void
+    write_what_a_read_owes() noexcept {
         try {
             own_frame frame{*this};
             drain_packets_under(frame.frame);
@@ -1298,13 +1325,13 @@ private:
                     _open  = true;
                 }
             }
-            const telling_a_close telling{_closes_being_told};
-            tell(frame, qb::io::async::quic::event::connection_closed{
-                            event.connection_id,
-                            event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
-                                                                                             : event.connection_reason,
-                            event.error_code, event.text, event.code_space
-                        });
+            tell_a_close(frame,
+                         qb::io::async::quic::event::connection_closed{
+                             event.connection_id,
+                             event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
+                                                                                              : event.connection_reason,
+                             event.error_code, event.text, event.code_space
+                         });
         } else if (event.type == qb::io::quic::backend_event::kind::stream_started) {
             tell(frame, qb::io::async::quic::event::stream_started{
                             event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
@@ -1793,13 +1820,8 @@ public:
     void
     on(qb::io::async::event::timer &) {
         if (_deferred_closes > 0) [[unlikely]] {
-            let_deferred_closes_go(); // the later pass they were left to
-            if (!_backend || !_socket.is_open()) {
-                own_call call{*this};
-                drain_events_under(call.frame());
-                call.finish();
+            if (tell_the_deferred_closes())
                 return;
-            }
         }
         if (!_backend || !_socket.is_open()) // closed, or its transport failed: no timeout of it is left to serve
             return;
@@ -1817,6 +1839,20 @@ public:
     }
 
 private:
+    /// The later pass the closes a start under a close's handler left wait for (`_deferred_closes`): let go, and told
+    /// here when the timer serves nothing else -- a transport that failed --: true, the pass is done; else by the
+    /// timer's own drain.
+    QB_NOINLINE QB_COLD bool
+    tell_the_deferred_closes() {
+        let_deferred_closes_go();
+        if (_backend && _socket.is_open())
+            return false;
+        own_call call{*this};
+        drain_events_under(call.frame());
+        call.finish();
+        return true;
+    }
+
     /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound; what the
     /// backend's start throws goes on, nothing left bound.
     bool
@@ -2442,10 +2478,9 @@ private:
     dispatch_a_failed_transports_close(detail::endpoint_own_frame &frame, std::uint64_t error_code, std::string_view reason,
                                        qb::io::quic::close_code_space space) {
         try {
-            const telling_a_close telling{_closes_being_told};
-            tell(frame, qb::io::async::quic::event::connection_closed{
-                            0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
-                        });
+            tell_a_close(frame, qb::io::async::quic::event::connection_closed{
+                                    0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
+                                });
         } catch (...) {
             hold("a QUIC endpoint's on(connection_closed) for its failed transport");
         }

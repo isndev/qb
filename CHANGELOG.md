@@ -1315,30 +1315,34 @@ policy.
   on the compile lines counts `-fsanitize=vptr` as it counts `-fsanitize=address,undefined`, each a word of its own on
   at least 100 lines, and fails on a tree or a compiler that loses it.
 
-- **A QUIC send costs 280 instructions where 3.3.0 spent 203, and what it pays above 3.3.0 is what the rules of this
+- **A QUIC send costs 279 instructions where 3.3.0 spent 201, and what it pays above 3.3.0 is what the rules of this
   cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside
-  every handler at 571 instructions -- counted on an endpoint over a backend that does nothing (g++ 14, x86-64,
-  callgrind; nothing timed). What no rule asks of a send that tells no event and has no close left to tell is gone from
-  that path: the six frames it linked and unlinked are one pointer set and cleared -- the frames the endpoint's own
-  functions hold on a stack share the mark of the outermost one, a frame the program builds keeps its node --, the event
-  drain opens no second call scope, the drains' guards end in line and settle a failure out of line, the batch is the
-  drain's own and no member, the timer is armed in line, and nothing is flushed when nothing waits to be written. Of the
-  77 that remain, 34 are the frame of the call -- its mark set and cleared, and read wherever code of the program may
+  every handler at 571 instructions -- counted on an endpoint over a backend that does nothing and hands one batch of 64
+  events a `poll()` (g++ 14, x86-64, callgrind; nothing timed). What no rule asks of a send that tells no event and has
+  no close left to tell is gone from that path: the six frames it linked and unlinked are one pointer set and cleared --
+  the frames the endpoint's own functions hold on a stack share the mark of the outermost one, a frame the program
+  builds keeps its node --, the event drain opens no second call scope, the drains' guards end in line and settle a
+  failure out of line, the batch is the drain's own and no member, the timer is armed in line, nothing is flushed when
+  nothing waits to be written, and what the read order and the closes left to a later pass add to the drains -- the
+  write of what a read owes, a close told under its count, a failed event drain's packet drain -- is out of line. Of the
+  78 that remain, 31 are the frame of the call -- its mark set and cleared, and read wherever code of the program may
   have run --, since an endpoint destroyed under one of its frames is refused before it is read; 15 are the call's
   scope, since what a dispatch under a call throws is held and goes on from the outermost call; and the rest are the
   tests those rules read on every drain: the closes a restart kept, the backend read again after code of the program
   ran, the socket still open before the timer is armed, a told client's deadline and a failed drain's backoff, the
-  streaks of failed drains, and `drained()`. `after_dispatch_events()` is called after every drain, an empty one
-  included, as in 3.3.0. A send made under a handler costs 209 against 170; an acknowledgement told by `poll()` 82
-  against 65, a stream's data told 515 against 502. Through qb's registry of stream sessions (`io_handler`, under
-  `quic::server`) no frame is linked any more -- it takes the endpoint's own --, a data event's hand-over with nothing
-  to deliver is answered in line, its session is held across the hand-over only when it has something to hand over, its
-  protocol is asked first whether it goes on, and no call of the endpoint is opened under the drain's own: a session's
-  flush costs 540 against 950 before, a stream's data fed to its session 929 against 1 300; 3.3.0 spent 220 and 809
-  there, and what remains above it is the endpoint's, as above, and the registry's own work of this cycle -- its frames,
-  the hold of a session across a hand-over that runs the program's code, its checks of a stream's end, of the sessions
-  taken out of it and of the transport, and the server's settlement after each drain. `sizeof(endpoint)` is unchanged;
-  `call_scope`, `handler_frame` and every signature are as they were.
+  streaks of failed drains, whether a pass told something -- a packet drain follows it -- and `drained()`.
+  `after_dispatch_events()` is called after every drain, an empty one included, as in 3.3.0. A send made under a handler
+  costs 207 against 170; an acknowledgement told by `poll()` 85 against 65, a stream's data told 520 against 503 -- of
+  which 2.6 an event are the packet drain that follows a batch and the events asked once more after it (the read order,
+  below). Through qb's registry of stream sessions (`io_handler`, under `quic::server`) no frame is linked any more --
+  it takes the endpoint's own --, a data event's hand-over with nothing to deliver is answered in line, its session is
+  held across the hand-over only when it has something to hand over, its protocol is asked first whether it goes on, and
+  no call of the endpoint is opened under the drain's own: a session's flush costs 507 against 950 before, a stream's
+  data fed to its session 930 against 1 300; 3.3.0 spent 219 and 809 there, and what remains above it is the endpoint's,
+  as above, and the registry's own work of this cycle -- its frames, the hold of a session across a hand-over that runs
+  the program's code, its checks of a stream's end, of the sessions taken out of it and of the transport, and the
+  server's settlement after each drain. `sizeof(endpoint)` is unchanged; `call_scope`, `handler_frame` and every
+  signature are as they were.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** The
   endpoint's read drained its packets before it told the events it had read: what the library had to write by then -- an
