@@ -5872,6 +5872,20 @@ struct endpoint_test_peer<quic_adapter_drain_guard_test::door_key> {
         }
         return {ep._packet_drain_failures, ep._credit_packets_pending};
     }
+    /// The packet drain a class of one's own calls outside every call of the endpoint, on a backend the endpoint holds
+    /// as the one it made itself -- as it holds its native one, which a start after a close replaces and a start that
+    /// throws lets go (`ensure_backend()`, `restart_after_close()`, `start_connecting()`). The tests' double stands in
+    /// for the first of them: it can queue a datagram the system refuses.
+    static void
+    a_classes_own_packet_drain_on_a_backend_the_endpoint_made(endpoint &ep) {
+        ep._native_backend_owned = true;
+        ep.drain_backend_packets();
+    }
+    /// Whether the endpoint holds a backend.
+    [[nodiscard]] static bool
+    holds_a_backend(endpoint const &ep) noexcept {
+        return ep._backend != nullptr;
+    }
 };
 } // namespace qb::io::async::quic
 
@@ -9049,6 +9063,35 @@ TEST(QuicAdapterConnector, APacketDrainThatFailsIsCountedAndADrainThatReachesAnE
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "");
     EXPECT_FALSE(client.is_open()) << "the flush did not fail the transport";
     EXPECT_EQ(s::drain_failures(ep), 0u) << "a drain that ended on the socket its flush closed left the count on";
+}
+
+/**
+ * @test A packet drain whose flush failed the transport ends there when a handler under the flush left the endpoint
+ *       no backend
+ * @brief Huly QB-1283: a client's flush that fails its transport outside every call tells that close under the flush.
+ *        A handler of it that connects again, the start throwing, leaves an endpoint that makes its own backend with
+ *        none: the drain that flushed reads no backend after its flush -- no statistics, no deadline. The start that
+ *        throws is the native backend's, refusing an empty list of protocols.
+ */
+TEST(QuicAdapterConnector, APacketDrainWhoseFlushFailedEndsWhereAHandlerUnderItLeftTheEndpointNoBackend) {
+    using door = qb::io::async::quic::endpoint_test_peer<quic_adapter_drain_guard_test::door_key>;
+    if (!qb::io::quic::available())
+        GTEST_SKIP() << "an endpoint makes no backend of its own in a build without the native one";
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                      *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // its flush fails the transport
+    std::string start_threw;
+    client.close_step = [&start_threw](quic_adapter_generation_test::RestartingQuicConnector &c) {
+        start_threw = quic_adapter_held_test::what_throws(
+            [&c] { static_cast<void>(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}, std::vector<std::string>{})); });
+    };
+    door::a_classes_own_packet_drain_on_a_backend_the_endpoint_made(client); // the double is replaced under it
+    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 QUIC UDP write failed"})) << "the close was not told under the flush";
+    EXPECT_EQ(start_threw, "QUIC requires at least one ALPN protocol") << "the handler's connect did not throw from its start";
+    EXPECT_FALSE(door::holds_a_backend(client)) << "the start that threw left the backend the endpoint made";
+    EXPECT_FALSE(client.is_open());
 }
 
 /**

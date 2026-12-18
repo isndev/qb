@@ -465,10 +465,10 @@ protected:
         _connected_peers.clear();
     }
 
-    /// Whether closes are left to tell.
+    /// Whether closes are left to tell. None kept is the answer of nearly every drain: read first, without the count.
     [[nodiscard]] bool
     closes_pending() const noexcept {
-        return _pending_told < _pending_closes.size();
+        return !_pending_closes.empty() && _pending_told < _pending_closes.size();
     }
 
     /// A backend start returned: the endpoint's own closes not yet told are superseded -- told after it, they read as
@@ -899,10 +899,14 @@ private:
         auto packets            = _backend->drain_packets();
         for (auto &pkt : packets)
             _pending_udp_packets.push_back(std::move(pkt));
-        flush_udp_packets();
-        if (!_backend) {
-            credit_guard.completed = true; // every return sets it; unread here: the backend is not the one attached
-            return;
+        // Nothing waits to be written: nothing to flush, no failure of the transport under it, no handler that could
+        // have taken the backend away -- a drain that found no packet goes straight on.
+        if (!_pending_udp_packets.empty()) {
+            flush_udp_packets();
+            if (!_backend) {
+                credit_guard.completed = true; // every return sets it; unread here: the backend is not the one attached
+                return;
+            }
         }
         sample_stats();
         if (!_socket.is_open()) {
