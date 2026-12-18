@@ -1335,8 +1335,11 @@ TEST(UnorderedMapContract, AKeyTheCallerGivesUpIsFoldedInPlaceNotCopied) {
 
 namespace unordered_map_contract_test {
 
-/// `string_to_lower` counting the path an insert takes: a string built (`convert`), or a key folded where it is.
+/// `string_to_lower` counting the path an insert takes: a string built (`convert`), or a key folded where it is. It names
+/// itself: the map asks a trait for `fold_in_place()` only when the trait says its folds are its own.
 struct counting_in_place_trait {
+    using folds_as = counting_in_place_trait;
+
     inline static int converts = 0;
     inline static int in_place = 0;
 

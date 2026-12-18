@@ -64,6 +64,11 @@ qb_add_test(MODULE qb-core TIER unit NAME growable-ring SOURCES system/growable-
 # replacement before it evicts the oldest element (a throwing constructor leaves it untouched, push_back(front()) is
 # valid — Huly QB-278), the evict-first fallback for a move that may throw, Overwrite=false, the wrap, clear().
 qb_add_test(MODULE qb-core TIER unit NAME ring-buffer SOURCES container/ring-buffer.cpp DEPENDS ${PROJECT_NAME})
+# icase-map-trait pins what qb::icase_basic_map asks of its trait (Huly QB-1284): a key put in by any public path is found,
+# erased and replaced by every other, for a trait that redefines convert() alone above qb::string_to_lower as for one that
+# names itself (folds_as) and brings folds of its own; the map takes fold() and fold_in_place() from the second only, and
+# keeps for a trait written for 3.3.0 (no folds_as in sight) the fold() that release took from it.
+qb_add_test(MODULE qb-core TIER unit NAME icase-map-trait SOURCES container/icase-map-trait.cpp DEPENDS ${PROJECT_NAME})
 # endian pins qb::byteswap (qb/utility/compat.h) and the qb::endian conversions, untested until 3.3: one-byte types
 # -- bool included, which the C++20 fallback did not compile (Huly QB-358) -- swap to themselves on both the
 # std::byteswap (C++23) and the portable (C++20) path, wider integers and enums reverse their bytes, floating point
