@@ -1340,13 +1340,16 @@ policy.
 
 - **A name one of qb's bases declares is asked of that base: a member of the program's class under the same name
   answers nothing (Huly QB-1284).** A base of qb's reaches the class built on it to ask what another of qb's bases
-  declares there, and that class is the program's. Asked by name of the class, the answer was the program's as soon
-  as its class had a member of that name, declared for something of its own -- or the class stopped compiling.
+  declares there, and that class is the program's. Asked by name of the class, the answer was the program's as soon as
+  its class had a member of that name, declared for something of its own -- or the class stopped compiling.
   `qb/utility/part.h` gives the question its receiver: `qb::part<Bases...>(object)` returns the object as the one of
-  those bases its class is built on, found among the bases of the class, and `io_base()`, `io_base_t` and
-  `has_io_base` ask the async io base (`file_watcher`, `directory_watcher`, `input`, `output`, `io`, `buffered_io`).
-  A class built on none of the bases asked for comes back as itself: the names are its own contract then, as they
-  were. Asked so:
+  those bases its class is built on, found among the bases of the class -- `qb::class_part<Base>(object)` where the
+  base asked for is a class and no template --, and `io_base(object)`, `io_base_t` and `has_io_base` ask the async io
+  base (`file_watcher`, `directory_watcher`, `input`, `output`, `io`, `buffered_io`). `part`, `class_part` and
+  `io_base` are objects that are called, not function templates: a function of the program's own under one of those
+  names, called without a qualifier on its actor or on its session, is the one called, where a function template of
+  qb's would be found by the namespaces of the class's bases and make the call ambiguous. A class built on none of the
+  bases asked for comes back as itself: the names are its own contract then, as they were. Asked so:
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
@@ -1377,8 +1380,9 @@ policy.
   Witnessed in `qb-io-test-unit-part` (what is found for a class built on each base, on none, on two), its four build
   contracts (`qb-io-test-unit-part-two-bases`, `-part-not-public`, `-part-incomplete`, `-part-session-incomplete`),
   `qb-io-test-unit-program-names` (each name declared by a program's class, and the code of qb's that asks, run; a
-  session class built on none of qb's bases, asked as it was) and `qb-io-test-unit-quic-adapter` (a session with a
-  `server()` of its own ends under a frame of its server's endpoint).
+  session class built on none of qb's bases, asked as it was), `qb-io-test-unit-quic-adapter` (a session with a
+  `server()` of its own ends under a frame of its server's endpoint) and `qb-core-test-unit-program-function-names` (a
+  program's own `part` and `io_base`, called without a qualifier on its actor, its TCP session and its QUIC session).
 
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
   copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that

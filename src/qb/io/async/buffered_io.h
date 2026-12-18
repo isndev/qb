@@ -434,7 +434,7 @@ private:
     /// server's endpoint (`quic::endpoint::handler_frame`) that ends with it: the endpoint destroyed from that code is
     /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). Nothing for another.
     /// The endpoint is read from the BASES of the server's class -- qb's QUIC endpoint, for every class derived from
-    /// it (`qb::part`) --, never from a name looked up in that class, which is the program's: a member type named
+    /// it (`qb::class_part`) --, never from a name looked up in that class, which is the program's: a member type named
     /// `handler_frame` there, public or private, is its own business (it was built in place of the frame, hid the
     /// endpoint's, or did not compile). And the server is the one its session's base has: a `server()` of the program's
     /// own in the session's class answered in its place, and its session's end ran under no frame. A server's class not
@@ -445,7 +445,7 @@ private:
                           sizeof(std::remove_cvref_t<decltype(self.session_part().server())>);
                           requires std::is_base_of_v<quic::endpoint, std::remove_cvref_t<decltype(self.session_part().server())>>;
                       }) {
-            auto &endpoint = qb::part<quic::endpoint>(session_part().server());
+            auto &endpoint = qb::class_part<quic::endpoint>(session_part().server());
             return typename std::remove_reference_t<decltype(endpoint)>::handler_frame{endpoint};
         } else
             return no_frame{};
