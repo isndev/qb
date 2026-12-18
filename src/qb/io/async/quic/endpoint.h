@@ -182,8 +182,16 @@ private:
     // inside the call that told the first -- recursing in 3.3.0, until the stack overflowed; looping since, its first
     // `connect()` never returned. Those closes are the last `_deferred_closes` of `_pending_closes`, left out of
     // `closes_pending()` until the endpoint's timer -- armed at once for them -- a start or a `close()` lets them go.
-    std::size_t   _deferred_closes   = 0;
-    std::uint32_t _closes_being_told = 0; ///< `connection_closed` handlers of this endpoint on the stack
+    // That start is marked (`_first_flush_under_a_close`): any other close -- a class's own `fail_transport()` from a
+    // close's handler among them -- is told by the telling under way, as before. A `close()` lets them go and its drain
+    // tells them before it returns; a start lets them go with what its take-out keeps, told once its outcome is known
+    // -- the endpoint's own superseded by a backend start that returns, as every own close untold. A program that, from
+    // each such close's handler, starts again and then closes lets each go with that `close()`: the telling under way
+    // tells them one after another, in the call that told the first, for as long as the program goes on -- iteration,
+    // where 3.3.0 recursed.
+    std::size_t   _deferred_closes           = 0;
+    std::uint32_t _closes_being_told         = 0;     ///< `connection_closed` handlers of this endpoint on the stack
+    bool          _first_flush_under_a_close = false; ///< a start from one of them is flushing its first datagrams
     /// A `connection_closed` being told: its handler's start whose transport fails at once is told at a later pass.
     struct telling_a_close {
         std::uint32_t &depth;
@@ -389,8 +397,10 @@ protected:
      *          came before it: the backend it replaced took them with it -- no close told, and what was built on those
      *          connections (qbm-http's HTTP/3 connections, whose ids the next backend gives again) stayed --, and a
      *          start from the listener's close's handler cut short the batch that carried its connections' closes. What
+     *          a read left the backend to write is written first and what the close left released
+     *          (`release_closed_transport()`): the take-out keeps what that write queues -- a fatal write's close. What
      *          the backend still holds of the generation before, and what the batch the drain tells still carries, are
-     *          taken out first -- an allocation failing there changes nothing, the next start takes it out again:
+     *          taken out then -- an allocation failing there leaves them in place, the next start takes them out:
      *          - each connection of a server that was told connected and not told closed keeps its close -- the one its
      *            backend reported, or one made here (`application_close`) when none came -- and the next drain tells
      *            it, before anything of the new generation. Never under the handler that started again: told there,
@@ -404,23 +414,22 @@ protected:
      *            started;
      *          - the rest is dropped: what else was held is of connections that are gone -- a backend started again
      *            told it on the next connection.
-     *          Then what the close left is released, the epoch moves and `backend_replaced()` clears what was built on
-     *          the old connections -- for a backend started again too: the sessions of a close it superseded stayed in
-     *          the registry --, and an owned native backend is replaced. The closes kept are told after the start's
-     *          outcome (`tell_what_the_start_left()`).
+     *          Then the epoch moves and `backend_replaced()` clears what was built on the old connections -- for a
+     *          backend started again too: the sessions of a close it superseded stayed in the registry --, and an owned
+     *          native backend is replaced. The closes kept are told after the start's outcome
+     *          (`tell_what_the_start_left()`).
      */
     void
     restart_after_close() {
         if (_state != state::closed)
             return;
-        write_what_the_backend_owes();
-        take_out_previous_generation();
-        release_closed_transport();
+        release_closed_transport(); // what a read owes written, then what the close left: before the take-out
+        take_out_previous_generation(_backend.get());
         replaced_backend();
         _backend_started = false;
         if (_native_backend_owned) {
-            _credit_packets_pending = false;
-            _backend                = qb::io::quic::make_native_backend();
+            auto fresh = qb::io::quic::make_native_backend();
+            let_go(its_socket::kept, &fresh); // the old one, in `fresh` from here, goes with it
         }
     }
 
@@ -428,18 +437,20 @@ protected:
     /// the backend still holds of the generation before and what the rest of the drain's batch carries. A server's
     /// connections told connected and not told closed keep their close; the endpoint's own close is kept before them,
     /// as its own, unless one is kept already -- all of it after every close an older generation left untold;
-    /// the rest is dropped; the connected peers are cleared. Everything that can throw -- the allocations, the
-    /// backend's drain -- comes before anything moves: a failure leaves it all for the next take-out.
+    /// the rest is dropped; the connected peers are cleared. The closes left to a later pass are let go first, told
+    /// before anything of the new generation -- by the start's outcome when the rest fails. Everything else that can
+    /// throw -- the allocations, the backend's drain (`from`: the backend the generation ran on) -- comes before
+    /// anything moves: a failure leaves it all for the next take-out.
     void
-    take_out_previous_generation() {
+    take_out_previous_generation(qb::io::quic::backend *from) {
         let_deferred_closes_go(); // told before anything of the new generation, as every close a generation left
         const bool                       server = _server_role;
         const std::vector<std::uint64_t> peers  = server ? _connected_peers.in_id_order() : std::vector<std::uint64_t>{};
         std::vector<bool>                kept(peers.size());
         _pending_closes.reserve(_pending_closes.size() + peers.size() + 1); // every move below is noexcept
         std::vector<qb::io::quic::backend_event> held;
-        if (_backend)
-            held = _backend->drain_events();
+        if (from)
+            held = from->drain_events();
         auto       reason = _listener_close_reason;
         auto       code   = std::pair{_listener_close_code, _listener_close_space}; // and its space (Huly QB-1284)
         const auto untold = static_cast<std::ptrdiff_t>(_pending_told);             // where the untold ones begin
@@ -594,18 +605,11 @@ protected:
     /// What a closed connection or listener left -- its socket, still bound, its watchers and the packets it had not
     /// sent: a close the backend reported leaves them -- released before the next connect() or listen() binds: a
     /// reconnect from the close's handler, the book's shape, failed at the bind after the fresh backend was in (Huly
-    /// QB-1283). What a close the backend reported left unsent is written first
-    /// (`write_what_the_close_left()`).
+    /// QB-1283). What a read left the backend to write is written first (`let_go()`), then what a close the backend
+    /// reported left unsent (`write_what_the_close_left()`).
     void
     release_closed_transport() noexcept {
-        if (_io_event)
-            _io_event->stop();
-        if (_timer_event)
-            _timer_event->stop();
-        write_what_the_close_left();
-        if (_socket.is_open())
-            _socket.close();
-        _socket_close_told = false;
+        let_go(its_socket::closed);
     }
 
     /// What a close left unsent -- its CONNECTION_CLOSE behind the write budget (`udp_tx_batch_size`) or an EAGAIN --,
@@ -755,18 +759,13 @@ protected:
 
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
-        if (!_transport_failed)
-            write_what_the_backend_owes(); // a class's own failure from a read's handler: the read's packets first
+        // A class's own failure from a read's handler: the read's packets first -- the endpoint's own come from a
+        // socket that failed, under the drain that took them --, before it reads whether it failed already: a write
+        // the socket refuses there is that failure, told as before.
+        let_go(its_socket::failed);
         const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start succeeds
         if (!failed_before)
             ++_transport_epoch;
-        _pending_udp_packets.clear();
-        if (_io_event)
-            _io_event->stop();
-        if (_timer_event)
-            _timer_event->stop();
-        if (_socket.is_open())
-            _socket.close();
         // Released, and nothing told again: a client whose close was told, a transport that failed before (QB-1284).
         if (std::exchange(_socket_close_told, false) || failed_before) [[unlikely]]
             return;
@@ -798,7 +797,7 @@ protected:
             } catch (...) {
                 _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
             }
-            if (queued && _closes_being_told > 0) [[unlikely]] {
+            if (queued && _first_flush_under_a_close) [[unlikely]] {
                 // A start from a close's handler whose transport failed at once: its closes are told at a later pass,
                 // by the timer armed now -- the call that told the close returns, and the loop runs in between.
                 _deferred_closes += _pending_closes.size() - before;
@@ -1142,7 +1141,8 @@ private:
     }
 
     /// The pass's packet drain after the backend's drain of events failed (`drain_events_under()`), out of line: the
-    /// same drain as after a pass that told, and the pass ends.
+    /// same packet drain as after a pass that told, which asks for the events no more -- the pass ends --, so the one
+    /// pass more a call's told passes may ask for (`once_more`) is left to a later pass of the call that tells.
     QB_NOINLINE QB_COLD void
     drain_packets_after_a_failed_event_drain(detail::endpoint_own_frame &frame, bool told, bool &packets_failed) noexcept {
         if (((told && _closing_depth == 0) || _credit_packets_pending) && _backend && !packets_failed) {
@@ -1189,22 +1189,72 @@ private:
      *        before the `connected` the read completes is told (Huly QB-1284).
      * @details A read tells its events before it writes its packets (`handle_io()`): until the packet drain after the
      *          batch, the backend holds what the read owes -- its acknowledgements, a handshake's last flight, the
-     *          CONNECTION_CLOSE a fatal read queued -- while the program runs. Every path of the endpoint that closes,
-     *          replaces or releases the backend passes here first, and so does every `connected` a read completes:
-     *          - `close()` and `close_connection()`, before the backend's close: its CONNECTION_CLOSE ends what the
-     *            library writes, and a client closed from its `connected` never sent its handshake's last flight;
-     *          - `restart_after_close()` -- a `connect()` or `listen()` on a closed endpoint -- and `set_backend()`,
-     *            before what a close left on the socket is released or handed over and the backend is replaced: the
-     *            peer of a client whose read failed fatally learnt of the end by its handshake timeout;
-     *          - `fail_transport()`, before its socket closes: a class's own failure of its transport from a read's
-     *            handler (the endpoint's own come from a socket that failed, where the read's packets were taken);
-     *          - `connected`, before it is told, in both roles: what the library gives of the read's packets is
-     *            written -- the handshake's last flight unless its pacer holds it for a later pass, as in 3.3.0.
-     *          The destructor closes first (`close()`). No other path ends a backend with a socket to write on: a start
-     *          that throws resets its backend only after `restart_after_close()`, on a closed endpoint.
+     *          CONNECTION_CLOSE a fatal read queued -- while the program runs. They are written:
+     *          - by `let_go()`, the only function that closes the socket or takes the backend away, before it does: the
+     *            peer of a client whose read failed fatally, and that started again from the close's handler, learnt of
+     *            the end by its handshake timeout; a `close()` from a read's handler over a backend `set_backend()`
+     *            handed over closed the socket with the read's packets in the backend;
+     *          - before the backend's own close, in `close()` and `close_connection()`: its CONNECTION_CLOSE ends what
+     *            the library writes, and a client closed from its `connected` never sent its handshake's last flight;
+     *          - before a `connected` a read completes is told, in both roles: what the library gives of the read's
+     *            packets -- the handshake's last flight unless its pacer holds it for a later pass, as in 3.3.0.
+     *          The destructor closes first (`close()`).
      *          A credit owed under a dispatch outside a read is its batch's, or the close's own drain's, as in 3.3.0.
      *          What the drain throws is held, as a call's -- logged where no call is open (`set_backend()`).
      */
+    /// What becomes of the socket when the endpoint lets go (`let_go()`).
+    enum class its_socket : std::uint8_t {
+        kept,        ///< as it is: the backend alone goes
+        handed_over, ///< what a told close left on it written once, its told rules ended: it serves the next backend
+        closed,      ///< its watchers stopped, what a close left on it written once, closed
+        failed       ///< what was queued on it dropped, its watchers stopped, closed: a failed transport writes no more
+    };
+
+    /**
+     * @brief The only function of the endpoint that closes its socket or takes its backend away (Huly QB-1284): what a
+     *        read left the backend to write is written first, while both are in place.
+     * @details `end_close()` (every `close()`), `release_closed_transport()`, `restart_after_close()` (a `connect()` or
+     *          `listen()` on a closed endpoint), `set_backend()`, `fail_transport()` and the two starts that throw
+     *          close the socket or replace the backend through it, and nothing else does. The socket is then `kept`,
+     *          `handed_over`, `closed` or closed as a `failed` transport's (`its_socket`), and the backend is exchanged
+     *          with `*next` when one is given -- an empty one removes it --: the caller holds the old one from there.
+     */
+    QB_NOINLINE QB_COLD void
+    let_go(its_socket socket, std::unique_ptr<qb::io::quic::backend> *next = nullptr) noexcept {
+        write_what_the_backend_owes();
+        switch (socket) {
+            case its_socket::kept:
+                break;
+            case its_socket::handed_over:
+                write_what_the_close_left();
+                _socket_close_told = false;
+                break;
+            case its_socket::closed:
+                if (_io_event)
+                    _io_event->stop();
+                if (_timer_event)
+                    _timer_event->stop();
+                write_what_the_close_left();
+                if (_socket.is_open())
+                    _socket.close();
+                _socket_close_told = false;
+                break;
+            case its_socket::failed:
+                _pending_udp_packets.clear();
+                if (_io_event)
+                    _io_event->stop();
+                if (_timer_event)
+                    _timer_event->stop();
+                if (_socket.is_open())
+                    _socket.close();
+                break;
+        }
+        if (next) {
+            _credit_packets_pending = false;
+            _backend.swap(*next);
+        }
+    }
+
     QB_GNU_ALWAYS_INLINE void
     write_what_the_backend_owes() noexcept {
         if (!_read_packets_owed || !_credit_packets_pending || !_backend) [[likely]]
@@ -1448,10 +1498,17 @@ public:
     /// place.
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
-        write_what_the_backend_owes();
-        if (_state == state::closed) {
+        const bool closed = _state == state::closed;
+        // What the told close left on its socket -- its last datagrams -- written once, a refusal dropped, and that
+        // socket's told rules end there: the socket serves the backend put in place under the rules of any
+        // transport, a refused write or a failed read failing it, told as that backend's. Kept, the rules silenced
+        // the new backend -- its refused writes dropped, its failed read never told, nor its close after it (Huly
+        // QB-1283); released, the socket left it no transport, and its deadlines went unserved. From here `backend`
+        // holds the old one.
+        let_go(closed && _socket_close_told ? its_socket::handed_over : its_socket::kept, &backend);
+        if (closed) {
             try {
-                take_out_previous_generation();
+                take_out_previous_generation(backend.get());
             } catch (...) {
                 // an allocation, or the old backend's own drain: noexcept, the replacement goes on, those closes untold
                 qb::io::async::detail::log_handler_exception("a QUIC endpoint's take-out at set_backend()",
@@ -1460,18 +1517,10 @@ public:
             supersede_own_closes(); // the program replaced the backend itself: the endpoint's own close goes with it
             if ((_draining_events || _drain_depth > 0) && closes_pending())
                 _drain_events_again = true;
-            // What the told close left on its socket -- its last datagrams -- written once, a refusal dropped, and that
-            // socket's told rules end there: the socket serves the backend put in place under the rules of any
-            // transport, a refused write or a failed read failing it, told as that backend's. Kept, the rules silenced
-            // the new backend -- its refused writes dropped, its failed read never told, nor its close after it (Huly
-            // QB-1283); released, the socket left it no transport, and its deadlines went unserved.
-            if (std::exchange(_socket_close_told, false)) [[unlikely]]
-                write_what_the_close_left();
         }
-        _credit_packets_pending = false;
-        _backend                = std::move(backend);
-        _native_backend_owned   = false;
-        _backend_started        = false;
+        backend.reset(); // the old backend, gone before the hook below, as when it was replaced in place
+        _native_backend_owned = false;
+        _backend_started      = false;
         _connected_peers.clear();
         replaced_backend(); // the hook it tells runs under a frame of its own (tell_backend_replaced(), Huly QB-1284)
     }
@@ -1839,6 +1888,21 @@ public:
     }
 
 private:
+    /// A start's first flush: under a close's handler (`_closes_being_told`), its transport failing at once leaves its
+    /// close to a later pass (`fail_transport()`). The mark of a start that encloses this one comes back after it.
+    struct first_flush {
+        endpoint  &owner;
+        const bool before;
+        explicit first_flush(endpoint &ep) noexcept
+            : owner(ep)
+            , before(std::exchange(ep._first_flush_under_a_close, ep._closes_being_told > 0)) {}
+        first_flush(first_flush const &)            = delete;
+        first_flush &operator=(first_flush const &) = delete;
+        ~first_flush() noexcept {
+            owner._first_flush_under_a_close = before;
+        }
+    };
+
     /// The later pass the closes a start under a close's handler left wait for (`_deferred_closes`): let go, and told
     /// here when the timer serves nothing else -- a transport that failed --: true, the pass is done; else by the
     /// timer's own drain.
@@ -1870,9 +1934,10 @@ private:
         try {
             _backend->start_server(_local_endpoint, alpn_protocols, tls);
         } catch (...) {
-            _socket.close(); // a start that threw leaves nothing bound: the next listen() binds again (Huly QB-1283)
-            if (_native_backend_owned)
-                _backend.reset(); // nor a backend it may have started: the next listen() makes a fresh one
+            // A start that threw leaves nothing bound -- the next listen() binds again (Huly QB-1283) --, nor an owned
+            // backend it may have started: the next listen() makes a fresh one.
+            std::unique_ptr<qb::io::quic::backend> none;
+            let_go(its_socket::failed, _native_backend_owned ? &none : nullptr);
             throw;
         }
         _backend_started = true;
@@ -1885,6 +1950,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
+        const first_flush flush{*this};
         drain_backend_packets();
         return true;
     }
@@ -1913,9 +1979,10 @@ private:
         try {
             _backend->start_client(_local_endpoint, remote, alpn_protocols, tls);
         } catch (...) {
-            _socket.close(); // a start that threw leaves nothing bound: the next connect() binds again (Huly QB-1283)
-            if (_native_backend_owned)
-                _backend.reset(); // nor a backend it may have started: the next connect() makes a fresh one
+            // A start that threw leaves nothing bound -- the next connect() binds again (Huly QB-1283) --, nor an owned
+            // backend it may have started: the next connect() makes a fresh one.
+            std::unique_ptr<qb::io::quic::backend> none;
+            let_go(its_socket::failed, _native_backend_owned ? &none : nullptr);
             throw;
         }
         _backend_started = true;
@@ -1928,6 +1995,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
+        const first_flush flush{*this};
         drain_backend_packets(); // its first flush may fail the transport: that close's handler is held (Huly QB-1283)
         return true;
     }
@@ -1938,16 +2006,9 @@ private:
     /// --: the drain that tells them, or the next start, takes them out.
     void
     end_close() noexcept {
-        if (_io_event)
-            _io_event->stop();
-        if (_timer_event)
-            _timer_event->stop();
-        write_what_the_close_left();
-        if (_socket.is_open())
-            _socket.close();
-        _socket_close_told = false;
-        _state             = state::closed;
-        _open              = false;
+        let_go(its_socket::closed); // what a read owes first: a backend no start of the endpoint's own returned on too
+        _state = state::closed;
+        _open  = false;
         --_closing_depth;
     }
 

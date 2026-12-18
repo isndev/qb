@@ -1359,11 +1359,14 @@ policy.
   sooner, before the acknowledgement is due, and the library writes that acknowledgement alone after it. What a program
   sees change:
   - a handler of a read's events runs before that read's own packets are written -- its acknowledgements, the
-    CONNECTION_CLOSE a fatal read queued --, which leave once the batch's handlers have returned, and before a close,
-    a start (`connect()`, `listen()` after a close) or a backend put in place (`set_backend()`) made from one of them;
-    a `connected` the read completes is told once what the library gives of them is written, in both roles -- the
-    handshake's last flight, unless the library's pacer holds it for a later pass, as in 3.3.0 --: one datagram more
-    a connection than at the batch's end;
+    CONNECTION_CLOSE a fatal read queued --: the first packet drain after it writes them -- a send, a `poll()`, a
+    reset, a stop or a DATAGRAM a handler makes --, at the latest the one after the batch's handlers, and nothing
+    closes the socket or takes the backend away before them: a close, a class's own failure of its transport
+    (`fail_transport()`), a start (`connect()`, `listen()` after a close) or a backend put in place (`set_backend()`)
+    made from one of them writes them first, over a backend `set_backend()` handed over too; a `connected` the read
+    completes is told once what the library gives of them is written, in both roles -- the handshake's last flight,
+    unless the library's pacer holds it for a later pass, as in 3.3.0 --: one datagram more a connection than at the
+    batch's end;
   - `stats()` read in a handler of a read's events counts what the read received, not yet what it writes;
   - under a write budget (`udp_tx_batch_size`), a turn that tells events flushes twice;
   - an event a client read before the write that fails its transport is told, then that close: it was dropped;
@@ -1390,9 +1393,15 @@ policy.
   overflowed (a redialer with no limit crashed); later by iteration, and the first `connect()` -- or the loop's pass
   that told the first close -- never returned, every other watcher of the loop waiting, the memory growing. Such a close
   is told at the loop's next pass, by the endpoint's timer armed at once for it: one redial a pass, the loop's other
-  watchers served between two, and the program can stop there. The close of a `connect()` the program makes itself is
-  still told inside it, as in 3.3.0; a start that is not refused at once, a server and a program that does not start
-  again from a close see nothing change.
+  watchers served between two, and the program can stop there. Only that start's close waits: the close of a
+  `connect()` the program makes itself is still told inside it, as in 3.3.0, and so is any other close a close's
+  handler causes -- a class's own `fail_transport()` among them --; a start that is not refused at once, a server and a
+  program that does not start again from a close see nothing change. A `close()` or a start made before that pass tells
+  the close that waits: `close()` before it returns, a start once its outcome is known -- the endpoint's own close
+  superseded by a backend start that returns, as every own close not yet told. A program that, from each such close's
+  handler, starts again and then calls `close()` lets each close go with it, and the telling under way tells them one
+  after another in the call that told the first, for as long as the program goes on, as before this release -- where
+  3.3.0 recursed; one redial a pass needs the `close()` left out, or made from a later pass.
 
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
