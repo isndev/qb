@@ -26,7 +26,7 @@
  *   for there.
  * - **OpenSSL's state is the judge**: a socket error the read's write met is retried where OpenSSL keeps the session
  *   (every OpenSSL 3 measured, and OpenSSL 4.1.0 for a handshake write), and reported aborted where it ended it.
- * - **Destroyed in a handler of those places**: a client derived from `destructible_in_handlers` destroyed in the
+ * - **Destroyed in a handler of those places**: a client derived from `destructible_in_handlers<T>` destroyed in the
  *   `pending_write` of a renegotiation the read drives, of a write its first handshake holds, or in the `eof` of a slice
  *   a resume asked for: nothing of it is read after the handler (the TCP places: tcp/destroyed-in-handler.cpp).
  *
@@ -2482,11 +2482,11 @@ struct Seen {
     std::size_t disconnected   = 0;
 };
 
-/// A standalone TLS client derived from `destructible_in_handlers`: a hook may destroy it -- the `unique_ptr` that owns
-/// it --, copied before it runs; nothing of the client is read after it.
+/// A standalone TLS client derived from `destructible_in_handlers<DoomedClient>`: a hook may destroy it -- the
+/// `unique_ptr` that owns it --, copied before it runs; nothing of the client is read after it.
 class DoomedClient
     : public qb::io::use<DoomedClient>::tcp::ssl::client<>
-    , public qb::io::async::destructible_in_handlers {
+    , public qb::io::async::destructible_in_handlers<DoomedClient> {
 public:
     using Protocol = qb::protocol::text::command<DoomedClient>;
     using Hook     = std::function<void()>;

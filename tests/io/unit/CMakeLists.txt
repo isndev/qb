@@ -648,6 +648,24 @@ unset(_qb_ncr_live_code)
 unset(_qb_ncr_live_regex)
 unset(_qb_ncr_live_fail)
 unset(_qb_ncr_deployer)
+
+# Build contracts (Huly QB-1284; qb_add_build_contract(), cmake/qbBuildContract.cmake): the opt-in of an io object that
+# may be destroyed in its handlers has ONE spelling -- `class T : public <qb's io base naming T>, public
+# destructible_in_handlers<T>` -- and each other one does not compile, with a message of the base's own: a class derived
+# from the one named to qb's template that names itself, a base that is not public, a mixin that opts in beside its
+# client, an io object of a kind the opt-in does not cover, a server's session. Each refused shape has its unit, beside
+# its control -- the same unit with the honoured shape, the target of the entry's name. At the end of this file: the
+# lines above it stay where the docs cite them.
+function(qb_io_destructible_contract NAME UNIT MESSAGE)
+    qb_add_build_contract(MODULE qb-io NAME ${NAME} SOURCE build-contracts/destructible-in-handlers/${UNIT}.cpp
+                          LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL MESSAGE "${MESSAGE}")
+endfunction()
+qb_io_destructible_contract(destructible-derived-further derived-further "T is not the class named to the io template of qb")
+qb_io_destructible_contract(destructible-private-base private-base "destructible_in_handlers<T> is not a public base of T")
+qb_io_destructible_contract(destructible-named-twice named-twice "T is not an io object the opt-in covers")
+qb_io_destructible_contract(destructible-not-an-io-object not-an-io-object "T is not an io object the opt-in covers")
+qb_io_destructible_contract(destructible-server-session server-session "T is a session of a server")
+
 # qb::detail::part (Huly QB-1284; qb/utility/part.h): the part of a program's class that is one of qb's bases, found among its
 # bases -- what qb asks through instead of a name looked up in the class, which is the program's. part pins what it
 # finds for a class built on each of those bases and for a class built on none. The build contracts hold what it
