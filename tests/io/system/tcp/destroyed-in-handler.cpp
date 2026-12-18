@@ -1,7 +1,7 @@
 /**
  * @file qb/tests/io/system/tcp/destroyed-in-handler.cpp
- * @brief A standalone io object derived from `destructible_in_handlers` may be destroyed in any of its handlers: nothing
- *        of it, its protocol or its dispatch's event is read after the handler that destroyed it, which ends its
+ * @brief A standalone io object derived from `destructible_in_handlers<T>` may be destroyed in any of its handlers:
+ *        nothing of it, its protocol or its dispatch's event is read after the handler that destroyed it, which ends its
  *        dispatch; an object that is not derived from it keeps the rule of 3.3 -- destroyed in `on(event::dispose&&)`
  *        only.
  *
@@ -111,12 +111,12 @@ struct Hooks {
 struct not_destructible {};
 
 /// A standalone text client over TCP, with an inactivity timer (disarmed until a case arms it): derived from
-/// `destructible_in_handlers` when `Destructible`.
+/// `destructible_in_handlers<TextClient>` when `Destructible`.
 template <bool Destructible>
 class TextClient
     : public qb::io::async::tcp::client<TextClient<Destructible>, qb::io::transport::tcp>
     , public qb::io::async::with_timeout<TextClient<Destructible>>
-    , public std::conditional_t<Destructible, qb::io::async::destructible_in_handlers, not_destructible> {
+    , public std::conditional_t<Destructible, qb::io::async::destructible_in_handlers<TextClient<Destructible>>, not_destructible> {
 public:
     using Protocol = qb::protocol::text::command<TextClient>;
 
@@ -187,7 +187,7 @@ public:
     disconnect_now_was_fatal()
     requires Destructible
     {
-        const qb::io::async::destructible_in_handlers::frame scope{*this};
+        const typename qb::io::async::destructible_in_handlers<TextClient>::frame scope{*this};
         this->disconnect_now();
         return scope.destroyed();
     }
@@ -195,6 +195,37 @@ public:
 
 using Doomed = TextClient<true>;
 using Plain  = TextClient<false>;
+
+// ---- what qb honours, read where the classes are compiled ---------------------------------------------------------
+// The shapes qb REFUSES with a message of its own are units that must not compile (unit/build-contracts/
+// destructible-in-handlers): a base that is not public, a class derived from the one named to qb's template, a class
+// that is no io object, a server's session.
+
+namespace io_detail = qb::io::async::detail;
+
+static_assert(io_detail::destructible_object<Doomed> && io_detail::opt_in_of<Doomed>() == io_detail::opt_in::honoured,
+              "the class named to qb's template, derived publicly from destructible_in_handlers<itself>: honoured");
+static_assert(!io_detail::destructible_object<Plain>, "a class that is not derived from it has no frame");
+
+/// A class derived from one that opted in: qb's frames are its base's.
+class FurtherDerived : public Doomed {};
+static_assert(io_detail::destructible_object<FurtherDerived>, "the opt-in of a base is read through it");
+
+/// A class that names ANOTHER class's base: only the class named constructs `destructible_in_handlers<T>`, so this one
+/// has no constructor -- it cannot be made, never ignored.
+class NamesAnother
+    : public qb::io::async::tcp::client<NamesAnother, qb::io::transport::tcp>
+    , public qb::io::async::destructible_in_handlers<Doomed> {};
+static_assert(!std::is_default_constructible_v<NamesAnother>, "a class that names another's base was constructible");
+
+/// The base behind a class template of the program's, for its parameter: not a direct base of the class named -- no
+/// constructor either.
+template <typename D>
+class Bundle
+    : public qb::io::async::tcp::client<D, qb::io::transport::tcp>
+    , public qb::io::async::destructible_in_handlers<D> {};
+class ThroughABundle : public Bundle<ThroughABundle> {};
+static_assert(!std::is_default_constructible_v<ThroughABundle>, "a base that is not a direct base was constructible");
 
 /// The peer: a listener and the one connection it accepts.
 struct Peer {
@@ -542,11 +573,11 @@ TEST_F(DestroyedInHandler, NotDerivedFromItDestroyedInOnDisposeItsOwnDisconnectL
 // ---- a datagram object: its read pass reads its input after the handlers, its timer goes on after a throw ------------
 
 /// A datagram object over UDP, with an inactivity timer (disarmed until a case arms it), derived from
-/// `destructible_in_handlers`.
+/// `destructible_in_handlers<DoomedDatagrams>`.
 class DoomedDatagrams
     : public qb::io::async::udp::server<DoomedDatagrams>
     , public qb::io::async::with_timeout<DoomedDatagrams>
-    , public qb::io::async::destructible_in_handlers {
+    , public qb::io::async::destructible_in_handlers<DoomedDatagrams> {
 public:
     using Protocol = qb::protocol::text::command<DoomedDatagrams>;
 

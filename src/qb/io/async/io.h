@@ -5387,9 +5387,6 @@ private:
         // function that ran one -- is tested against this frame's mark before anything of the object, its protocol or
         // `event` is read. Nothing for any other object. At function scope too, above every goto target.
         [[maybe_unused]] const auto frame = detail::frame_for(Derived);
-        static_assert(!(detail::destructible_object<_Derived> && _Derived::has_server),
-                      "destructible_in_handlers: a standalone io object only -- a server session is shared-owned, and its "
-                      "io dispatch holds a reference to it");
 
         if (_on_message) {
             // Refused. Under a read pass, what the component itself asked this dispatch for is made good when the
