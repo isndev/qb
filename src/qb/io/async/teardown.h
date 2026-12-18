@@ -154,6 +154,28 @@ log_handler_destroyed_its_object(char const *handler) noexcept {
 }
 
 /**
+ * @brief The hook of an object whose hooks may destroy it (`destructible_in_handlers`), as `run_teardown_hook()` runs it:
+ *        `mark` -- `dispose()`'s frame, read before the hook -- is read in this `catch`.
+ * @details A hook that destroyed its object, then threw, is logged as every handler of such an object is
+ *          (`log_handler_destroyed_its_object()`), and nothing of the teardown follows it -- `dispose()` reads the same
+ *          mark. What a hook throws without destroying its object goes on to `run_teardown_hook()`'s own `catch`:
+ *          contained, the teardown completes. Called inside the lambda `run_teardown_hook()` is given, so that
+ *          `dispose()` calls `run_teardown_hook()` as it does for any object: a third argument at that call made g++ lay
+ *          out the io dispatch otherwise -- its read loop out of line, for a class that declares every handler.
+ */
+template <typename Mark, typename Run>
+void
+run_marked_hook(char const *hook, Mark const &mark, Run &&run) {
+    try {
+        std::forward<Run>(run)();
+    } catch (...) {
+        if (!mark.destroyed())
+            throw; // a living object's: run_teardown_hook() contains it
+        log_handler_destroyed_its_object(hook);
+    }
+}
+
+/**
  * @brief Call one of an io object's notification handlers -- `on(pending_read)`, `on(eof)`, `on(pending_write)`,
  *        `on(eos)`, a session's `on(event::timer&)` -- from inside the io's own frame, what it throws contained there
  *        (Huly QB-1283).

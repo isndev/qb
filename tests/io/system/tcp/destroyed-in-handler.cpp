@@ -24,7 +24,8 @@
  * AddressSanitizer (or the assertion of the protocol list, in a build with assertions) before it held a frame: a
  * protocol's destructor that destroys the object, or runs the loop in which its timer does -- the protocols a dispatch
  * retired, ended as it returns (a read pass, a slice a resume asked for), those a clear or a reconnect's reset ends at
- * once, those the end of a pass ends --, and the call a pass is held across.
+ * once, those the end of a pass ends --, and the call a pass is held across; and the log line of a teardown hook that
+ * destroyed its object, then threw.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -1978,6 +1979,58 @@ TYPED_TEST(DestroyedInADatagramHandler, NotDestroyedItsEofThatThrowsIsLoggedAsGo
     EXPECT_EQ(logged.find("was destroyed"), std::string::npos) << "a living object was logged as destroyed:\n" << logged;
     this->send("two\n"); // and it does go on
     EXPECT_TRUE(run_until([&] { return this->tally.messages == 2; })) << "the object that goes on is deaf";
+}
+
+// ---- what the log says of a teardown hook that destroyed its object, then threw -------------------------------------
+// One fact, one line, whatever the handler: a teardown hook -- on(event::disconnected&&), on(event::dispose&&) -- that
+// destroyed its object, then threw, was logged "contained, the teardown completes", of a teardown that did not.
+
+TEST_F(DestroyedInHandler, InOnDisconnectedThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    auto                  client = connected<Doomed>();
+    client->hooks.disconnected   = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_disconnected = true;
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the disconnection never came";
+    settle();
+    EXPECT_EQ(tally.disposed, 0) << "on(dispose) ran on a destroyed object";
+    const std::string logged = log.drained();
+    expect_logged_as_destroyed(logged, "on(event::disconnected)");
+    EXPECT_EQ(logged.find("the teardown completes"), std::string::npos) << "a teardown that did not complete was said to:\n" << logged;
+}
+
+TEST_F(DestroyedInHandler, InOnDisposeThatThenThrowsIsLoggedAsDestroyed) {
+    qb::io::test::own_log log;
+    auto                  client = connected<Doomed>();
+    client->hooks.dispose        = [&] {
+        client.reset();
+    };
+    client->hooks.throw_after_dispose = true;
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the disposal never came";
+    settle();
+    const std::string logged = log.drained();
+    expect_logged_as_destroyed(logged, "on(event::dispose)");
+    EXPECT_EQ(logged.find("the teardown completes"), std::string::npos) << logged;
+}
+
+TEST_F(DestroyedInHandler, NotDestroyedItsOnDisconnectedThatThrowsIsLoggedAsTheTeardownCompleting) {
+    qb::io::test::own_log log;
+    auto                  client           = connected<Doomed>();
+    client->hooks.throw_after_disconnected = true;
+    settle();
+    peer.sock.close();
+    ASSERT_TRUE(run_until([&] { return tally.disposed == 1; })) << "the teardown did not complete";
+    const std::string logged = log.drained();
+    EXPECT_NE(logged.find("on(event::disconnected) threw: a handler threw after its hook -- contained, the teardown completes"),
+              std::string::npos)
+        << logged;
+    EXPECT_EQ(logged.find("was destroyed"), std::string::npos) << "a living object was logged as destroyed:\n" << logged;
+    client.reset();
 }
 #endif // QB_WITH_LOGGING
 

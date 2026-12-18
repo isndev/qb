@@ -208,13 +208,13 @@ opt_in_of() noexcept {
  *          destruction: no later handler of that dispatch, no `on(event::disconnected&&)`, no `on(event::dispose&&)`,
  *          no close after the peer; the object's destructor stops its watcher and closes its descriptor, exactly as a
  *          destruction outside every handler does. A handler that throws after it destroyed its object has its
- *          exception logged; nothing of the object is read. The same holds for the code of the program that qb runs
- *          for the object outside its handlers: the destructor of a protocol it ends -- those a dispatch retired, ended
- *          once it returns, those a `clear_protocols()` or a `reset_for_reconnect()` ends at once, those the end of a
- *          `protocol_pass()` ends --, and what the call a `protocol_pass()` is held across runs. A protocol's
- *          constructor, `getMessageSize()`, `reset()` and `not_ok()` destroy nothing: qb reads the object after them --
- *          the first runs in its `switch_protocol()`, also from the constructor of qb's client templates, where the
- *          object is not yet made.
+ *          exception logged as that -- "its object was destroyed by it" --, the teardown hooks as every other; nothing
+ *          of the object is read. The same holds for the code of the program that qb runs for the object outside its
+ *          handlers: the destructor of a protocol it ends -- those a dispatch retired, ended once it returns, those a
+ *          `clear_protocols()` or a `reset_for_reconnect()` ends at once, those the end of a `protocol_pass()` ends --,
+ *          and what the call a `protocol_pass()` is held across runs. A protocol's constructor, `getMessageSize()`,
+ *          `reset()` and `not_ok()` destroy nothing: qb reads the object after them -- the first runs in its
+ *          `switch_protocol()`, also from the constructor of qb's client templates, where the object is not yet made.
  *
  *          ONE spelling is honoured -- `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`
  *          -- and every other is refused where the class is compiled, never ignored. The refusals, each a
