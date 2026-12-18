@@ -12821,6 +12821,172 @@ TEST(QuicRegistryIndex, AWalkingCloseHoldsNoPlaceInTheTableAcrossTheReleaseOfASe
     EXPECT_EQ(registry.taken_out_count(), 0u);
 }
 
+namespace quic_adapter_end_test {
+
+struct Registry;
+struct Session;
+
+/// What the destructors of the sessions of a registry being destroyed did. It outlives the registry: the class derived
+/// from the registry is destroyed before it.
+struct record {
+    std::function<void()>                               armed; ///< run by the first session destroyed after it is set, then cleared
+    std::vector<std::uint64_t>                          order; ///< the stream ids, in the order their sessions were destroyed
+    qb::io::async::quic::io_handler<Registry, Session> *registry = nullptr;
+};
+inline record seen;
+
+struct Session : public qb::io::async::quic::client<Session, Registry> {
+    using Base = qb::io::async::quic::client<Session, Registry>;
+    using Base::Base;
+    ~Session() noexcept {
+        seen.order.push_back(id());
+        if (auto act = std::exchange(seen.armed, nullptr))
+            act();
+    }
+};
+
+/// A registry with no destructor of its own -- as qb's facades: its sessions are let go by the registry's.
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
+
+/// A registry holding 12 sessions on three connections, the record reset.
+inline std::unique_ptr<Registry>
+filled() {
+    auto registry = std::make_unique<Registry>();
+    for (std::uint64_t c = 1; c <= 3; ++c)
+        for (std::uint64_t s = 0; s < 4; ++s)
+            static_cast<void>(registry->registerSession(c, 16 * c + 4 * s));
+    seen          = {};
+    seen.registry = registry.get();
+    return registry;
+}
+
+/// A value of a plain table, recording its destruction as a session does.
+struct probe {
+    std::uint64_t id = 0;
+    ~probe() {
+        seen.order.push_back(id);
+    }
+};
+
+} // namespace quic_adapter_end_test
+
+/**
+ * @test A registry destroyed with its sessions lets them go while all of it lives, and takes nothing in meanwhile
+ * @brief Huly QB-1284: the registry's destructor was defaulted and its table its first member: the sessions taken out,
+ *        the ended streams and the index died before the table let its sessions go, and a session's destructor that
+ *        took a sibling out read the index freed, one that registered a session read it too and grew the table under
+ *        its clear (AddressSanitizer: heap-use-after-free in index_if_new_). The registry's destructor lets its
+ *        sessions go in its body, refuses every admission from then on, and keeps nothing taken out.
+ */
+TEST(QuicRegistryEnd, ADestructorThatTakesASiblingOutWhileItsRegistryIsDestroyedReadsItWhole) {
+    auto registry                     = quic_adapter_end_test::filled();
+    quic_adapter_end_test::seen.armed = [] {
+        quic_adapter_end_test::seen.registry->unregisterSession(2, 36);
+    };
+    registry.reset();
+    EXPECT_EQ(quic_adapter_end_test::seen.order.size(), 12u) << "a session destroyed twice, or not at all";
+    EXPECT_FALSE(quic_adapter_end_test::seen.armed) << "no session was destroyed";
+}
+
+TEST(QuicRegistryEnd, ARegistryBeingDestroyedAdmitsNoSession) {
+    auto        registry              = quic_adapter_end_test::filled();
+    bool        asked                 = false;
+    void const *admitted              = &asked;
+    quic_adapter_end_test::seen.armed = [&] {
+        asked    = true;
+        admitted = quic_adapter_end_test::seen.registry->registerSession(9, 0);
+    };
+    registry->sessions().rehash(1024); // the table does not grow below, at the parent either
+    registry.reset();
+    ASSERT_TRUE(asked);
+    EXPECT_EQ(admitted, nullptr) << "a registry being destroyed admitted a session";
+    EXPECT_EQ(quic_adapter_end_test::seen.order.size(), 12u);
+}
+
+/// The control: a registry that lets its sessions go in its own destructor's body first, as the close tests' do.
+TEST(QuicRegistryEnd, ARegistryClearedBeforeItsDestructionReadsItWholeToo) {
+    auto registry                     = quic_adapter_end_test::filled();
+    quic_adapter_end_test::seen.armed = [] {
+        quic_adapter_end_test::seen.registry->unregisterSession(2, 36);
+    };
+    registry->clearSessions();
+    registry.reset();
+    EXPECT_EQ(quic_adapter_end_test::seen.order.size(), 12u);
+}
+
+/**
+ * @test A registry destroyed with its sessions lets them go in the order its table's own destruction did
+ * @brief Huly QB-1284: what a program whose sessions' destructors do not reach the registry sees is unchanged: each
+ *        session destroyed once, in the order a table of the same keys, taken in in the same order, destroys its values
+ *        -- the order of 3.3.0's registry, whose table let them go as its last member died.
+ */
+TEST(QuicRegistryEnd, ARegistryDestroyedLetsItsSessionsGoInTheOrderItsTableDid) {
+    using qb::io::async::quic::stream_key;
+    std::vector<std::uint64_t> table_order;
+    {
+        qb::unordered_map<stream_key, std::shared_ptr<quic_adapter_end_test::probe>, qb::io::async::quic::stream_key_hash> table;
+        for (std::uint64_t c = 1; c <= 3; ++c)
+            for (std::uint64_t s = 0; s < 4; ++s)
+                table.emplace(stream_key{c, 16 * c + 4 * s},
+                              std::make_shared<quic_adapter_end_test::probe>(quic_adapter_end_test::probe{16 * c + 4 * s}));
+        auto registry = quic_adapter_end_test::filled();
+        ASSERT_EQ(registry->sessions().bucket_count(), table.bucket_count());
+        quic_adapter_end_test::seen.order.clear();
+        table       = {};
+        table_order = std::exchange(quic_adapter_end_test::seen.order, {});
+        registry.reset();
+    }
+    EXPECT_EQ(table_order.size(), 12u);
+    EXPECT_EQ(quic_adapter_end_test::seen.order, table_order) << "the registry let its sessions go in another order";
+}
+
+namespace quic_adapter_end_frames_test {
+
+struct Registry;
+
+/// The frames the registry took of its endpoint.
+inline std::size_t frames = 0;
+
+struct Session : public qb::io::async::quic::client<Session, Registry> {
+    using Base = qb::io::async::quic::client<Session, Registry>;
+    using Base::Base;
+};
+
+/// A registry with an endpoint type of its own -- its call's scope and its frame --, each frame it takes counted.
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
+    struct call_scope {
+        explicit call_scope(Registry &) noexcept {}
+        void
+        finish() noexcept {}
+    };
+    struct handler_frame {
+        explicit handler_frame(Registry &) noexcept {
+            ++frames;
+        }
+    };
+    void
+    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t) noexcept {}
+};
+
+} // namespace quic_adapter_end_frames_test
+
+/**
+ * @test A registry destroyed takes no frame of its endpoint
+ * @brief Huly QB-1284: the endpoint is the object being destroyed, or a base of it: a frame protects nothing there, and
+ *        reads an endpoint a class that derives from the registry before it has destroyed already. The registry's end
+ *        reads nothing of its endpoint, as its defaulted destructor did not.
+ */
+TEST(QuicRegistryEnd, ARegistryDestroyedTakesNoFrameOfItsEndpoint) {
+    namespace n   = quic_adapter_end_frames_test;
+    auto registry = std::make_unique<n::Registry>();
+    for (std::uint64_t s = 0; s < 8; ++s)
+        ASSERT_NE(registry->registerSession(1, 4 * s), nullptr);
+    const std::size_t before = n::frames;
+    ASSERT_GT(before, 0u) << "a registration took no frame: the case proves nothing";
+    registry.reset();
+    EXPECT_EQ(n::frames, before) << "the registry's end took a frame of its endpoint, the object being destroyed";
+}
+
 // =============================================================================
 // QB-1284: THE REGISTRY FINDS THE ENDPOINT'S FRAMES AND CALLS THROUGH ITS BASE, NEVER BY A NAME IN THE PROGRAM'S CLASS
 // =============================================================================

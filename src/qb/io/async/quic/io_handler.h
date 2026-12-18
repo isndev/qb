@@ -162,11 +162,11 @@ private:
 
 public:
     io_handler()                              = default;
-    io_handler(io_handler const &)            = delete;
+    io_handler(io_handler const &)            = delete; // and no move: a copy deleted, a destructor declared
     io_handler &operator=(io_handler const &) = delete;
-    io_handler(io_handler &&)                 = delete;
-    io_handler &operator=(io_handler &&)      = delete;
-    ~io_handler()                             = default;
+    ~io_handler() {
+        end_(); // its sessions let go while every member lives, nothing taken in after (Huly QB-1284)
+    }
 
     [[nodiscard]] session_map_t &
     sessions() noexcept {
@@ -339,7 +339,7 @@ public:
             // Whoever holds it: a count of its owners counted qb's own frames (a read, a hand-over), and one taken out
             // by its own handler was kept while the same call from elsewhere let the next data admit a second session
             // mid-stream.
-            if (!stream_gone(*at->second) && !disposed(*at->second))
+            if (!_ending && !stream_gone(*at->second) && !disposed(*at->second)) // none kept by a registry that ends
                 remember_taken_out(at->first, at->second, true, unread_of(*at->second));
         }
         static_cast<void>(let_go(at));
@@ -861,7 +861,7 @@ private:
                 // Past a close of one half our sending half is still its session's, told when the stream closes whole,
                 // and settled if it leaves it unended -- at once when nobody else holds it: erased below, it dies here.
                 // Its input is given back here, not again at its end.
-                if (!disposed(*at->second))
+                if (!_ending && !disposed(*at->second))
                     remember_taken_out(key, at->second, false);
             }
             static_cast<void>(let_go(at)); // under a frame of its own: its destructor is the program's (Huly QB-1284)
@@ -1338,7 +1338,7 @@ private:
         if (const auto at = _taken_out.find(key); at != _taken_out.end() && at->second.session.lock().get() == &session) {
             at->second.unread   = unread;
             at->second.disposed = true;
-        } else if (const auto reg = _sessions.find(key); reg != _sessions.end() && reg->second.get() == &session) {
+        } else if (const auto reg = _sessions.find(key); !_ending && reg != _sessions.end() && reg->second.get() == &session) {
             remember_taken_out(key, reg->second, true, unread);
             const auto made = _taken_out.find(key);
             if (made == _taken_out.end())
@@ -1861,8 +1861,8 @@ private:
         // The lookup comes first: the cap limits admission, never a stream it already admitted.
         if (auto it = _sessions.find(key); it != _sessions.end())
             return it->second;
-        if (is_ended_stream(connection_id, stream_id)) [[unlikely]]
-            return nullptr; // its session ended -- a server-associated one is forgotten at once --: no new one mid-stream
+        if (_ending || is_ended_stream(connection_id, stream_id)) [[unlikely]]
+            return nullptr; // its session ended -- a server-associated one is forgotten at once --, or the registry ends
         if (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions)
             return nullptr;
         if constexpr (tracks_stream()) {
@@ -2081,6 +2081,7 @@ private:
     qb::unordered_map<std::uint64_t, std::pair<std::vector<std::uint64_t>, std::size_t>> _keys_of;
     std::size_t                                                                          _indexed     = 0;
     bool                                                                                 _index_whole = true;
+    bool                                                                                 _ending      = false; ///< end_() began
 
     template <typename>
     friend struct io_handler_test_peer;
@@ -2090,7 +2091,7 @@ private:
     /// one of them makes it again.
     void
     index_if_new_(stream_key const &key, bool taken_in) noexcept {
-        if (!taken_in)
+        if (!taken_in || _ending) // a registry that ends lists nothing (end_())
             return;
         try {
             auto &[streams, compacted] = _keys_of[key.connection_id];
@@ -2253,6 +2254,48 @@ private:
             ++*_taken_out_deaths; // the list could not be made whole: the next drain settles again
         }
         return left;
+    }
+
+    /// The registry's end, from its destructor's body (Huly QB-1284): every session let go while every member of the
+    /// registry lives, and nothing taken in from then on. The members are destroyed after the body, `_sessions` -- the
+    /// first declared -- last: a session the table let go there ran its destructor, the program's code, after the
+    /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a
+    /// session read them freed. The sessions go in the order the table's own destruction let them go, 3.3.0's -- its
+    /// slots ascending, each slot's chain from its head --, taking the slot's head again after each release: no place is
+    /// held across one, and nothing is allocated. An erase never rehashes, and nothing is taken in from the first
+    /// release on, so the slots stay where they are. A release here takes no frame of the endpoint (`release_at_end_()`).
+    /// From the first release on, an admission is refused -- `registerSession()` and `register_stream_session()`, the facades'
+    /// `open_stream_session()` and the data for a new stream answer nullptr for a key not registered, nothing
+    /// constructed --, a session taken out is not kept (`remember_taken_out()` is not reached), and nothing is listed
+    /// (`index_if_new_()`). The walk makes as many releases as the table held when it began; what a destructor put in
+    /// through the mutable `sessions()` is let go by one more pass, of as many releases as the table holds then.
+    void
+    end_() noexcept {
+        _ending            = true;
+        const auto head_of = [this](std::size_t slot) noexcept { // a slot's chain, through the table's detail access
+            return ska::detailv10::slot_access::head(_sessions, slot);
+        };
+        auto left = _sessions.size();
+        for (std::size_t slot = 0; left > 0 && slot < _sessions.bucket_count(); ++slot)
+            for (auto head = head_of(slot); left > 0 && head != _sessions.end(); head = head_of(slot), --left)
+                release_at_end_(head);
+        for (left = _sessions.size(); left > 0 && !_sessions.empty(); --left)
+            release_at_end_(_sessions.begin());
+    }
+
+    /// A session let go at the registry's end: out of the table, then its owner released -- with no frame of the
+    /// endpoint, which a frame cannot protect here. Where the registry takes frames, its endpoint is its derived class
+    /// (or a base of it), so a base subobject of the object being destroyed: its destruction has begun, and only that
+    /// destruction ends the endpoint. A session's destructor that destroyed it again -- the owner deleted a second time,
+    /// or its destructor called -- is a double destruction, undefined before any frame is read: the object's own parts
+    /// already died, and its storage is freed under the destructors still running. And a frame needs a live endpoint:
+    /// a class that derives from the registry before its endpoint has destroyed the endpoint by now -- a frame would be
+    /// written into it -- where the defaulted destructor of 3.3.0 read nothing of it.
+    void
+    release_at_end_(typename session_map_t::iterator at) noexcept {
+        std::shared_ptr<StreamSession> last = std::move(at->second);
+        static_cast<void>(erase_indexed_(at));
+        last.reset();
     }
 };
 

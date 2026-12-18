@@ -1366,6 +1366,22 @@ policy.
   registry made the walk read freed memory (AddressSanitizer: heap-use-after-free). The walks take the keys first, in
   the table's order, then let each session go by its key; with no room for the keys they begin again after each
   release, as many times as they counted sessions. A session a destructor admits while they run outlives the call.
+- **A QUIC registry destroyed with its sessions lets them go while all of it lives, and admits nothing meanwhile (Huly
+  QB-1284).** `quic::io_handler`'s destructor was defaulted and its session table is its first member: the sessions
+  taken out, the streams remembered as ended and the index died before the table let its sessions go, and a session's
+  destructor that took a sibling out of the registry, or registered a session, read them freed (AddressSanitizer:
+  heap-use-after-free; 3.3.0 had neither the index nor the sessions taken out). The destructor now lets every session go
+  in its body, in the order the table's own destruction let them go (its slots in ascending order, each slot's chain
+  from its head), taking the slot's head again after each release -- nothing allocated, no place held across a
+  release; an erase never rehashes --, with no frame of the facade's endpoint: the endpoint is the object being
+  destroyed, or a base of it, and none of its frames could stop a second destruction of it, undefined before any frame
+  is read; a class deriving from the registry before its endpoint keeps a destruction that reads nothing of the dead
+  endpoint, as in 3.3.0. From then on nothing is admitted: `registerSession()`, `register_stream_session()`, the
+  facades' `open_stream_session()` and the data for a new stream answer `nullptr` for a key not registered, nothing
+  constructed; a session taken out is not kept, nothing is listed. A program whose sessions' destructors do not reach
+  the registry sees what it saw: each session destroyed once, in the same order, no callback added or taken away,
+  nothing allocated. Witnessed in `qb-io-test-unit-quic-adapter`
+  (`QuicRegistryEnd`) and `qb-io-test-unit-quic-close-alloc` (the order with every allocation refused).
 - **A QUIC stream's stop of its own reading is told once, and nothing follows the whole close of its own reset (Huly
   QB-1284).** ngtcp2 calls the `stream_stop_sending` callback for the code a call of ours passed, and the native
   backend told it again after `stop_stream()` and `reset_stream()` had told it: in 3.3.0 a `stream_closed` handler

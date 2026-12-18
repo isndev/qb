@@ -10,6 +10,9 @@
  * to fail; the first session it lets go takes out, in its destructor, the session a walk holding its place would read
  * next.
  *
+ * A registry destroyed with its sessions lets them go in its destructor's body, in its table's order, and allocates
+ * nothing to do it: with every allocation refused, each session is destroyed once, in that order.
+ *
  * Alone in its binary: it replaces the global allocation functions (tests/shared/qb_test_global_allocation.h, all twenty
  * forms) to make the Nth allocation of the calling thread fail, and is registered where a program can replace them, as
  * uri-alloc is. Skipped under MSVC's debug standard library, as uri-alloc is.
@@ -26,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -44,9 +48,14 @@ namespace quic_close_alloc_test::injection {
 
 thread_local int  countdown = -1;    ///< -1: off; otherwise the allocations left before the one that fails.
 thread_local bool fired     = false; ///< Whether the armed allocation was reached, and failed.
+thread_local bool every     = false; ///< Every allocation fails, while set; `fired` says whether one was asked for.
 
 inline bool
 fail_now() noexcept {
+    if (every) {
+        fired = true;
+        return true;
+    }
     if (countdown < 0)
         return false;
     if (countdown-- == 0) {
@@ -180,4 +189,71 @@ TEST(QuicCloseAlloc, ClearSessionsWhoseKeysCannotBeListedLetsEverySessionGo) {
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
     EXPECT_EQ(registry.taken_out_count(), 0u);
+}
+
+namespace quic_close_alloc_end_test {
+
+struct Registry;
+
+/// The stream ids of the sessions destroyed, in that order: storage reserved before any allocation is made to fail.
+inline std::vector<std::uint64_t> order;
+
+struct Session : public qb::io::async::quic::client<Session, Registry> {
+    using Base = qb::io::async::quic::client<Session, Registry>;
+    using Base::Base;
+    ~Session() noexcept {
+        order.push_back(id());
+    }
+};
+
+/// A registry with no destructor of its own, as qb's facades: its sessions are let go by the registry's.
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
+
+/// A value of a plain table, recording its destruction as a session does.
+struct probe {
+    std::uint64_t id = 0;
+    ~probe() {
+        order.push_back(id);
+    }
+};
+
+} // namespace quic_close_alloc_end_test
+
+/**
+ * @test A registry destroyed while every allocation fails lets its sessions go, in its table's order
+ * @brief Huly QB-1284: the registry's destructor lets every session go in its body, in the order the table's own
+ *        destruction let them go -- 3.3.0's, a table of the same keys taken in in the same order --, and allocates
+ *        nothing to do it: with every allocation refused, each session is destroyed once, in that order.
+ */
+TEST(QuicCloseAlloc, ARegistryDestroyedWhileEveryAllocationFailsLetsItsSessionsGoInItsTablesOrder) {
+    using namespace quic_close_alloc_end_test;
+    using qb::io::async::quic::stream_key;
+    using quic_close_alloc_test::injection::every;
+    using quic_close_alloc_test::injection::fired;
+    order.clear();
+    order.reserve(256);
+    {
+        qb::unordered_map<stream_key, std::shared_ptr<probe>, qb::io::async::quic::stream_key_hash> table;
+        for (std::uint64_t c = 1; c <= 4; ++c)
+            for (std::uint64_t s = 0; s < 8; ++s) {
+                auto value = std::make_shared<probe>();
+                value->id  = 64 * c + 4 * s;
+                table.emplace(stream_key{c, 64 * c + 4 * s}, std::move(value));
+            }
+        table = {};
+    }
+    const std::vector<std::uint64_t> table_order = order;
+    ASSERT_EQ(table_order.size(), 32u);
+    order.clear();
+    auto registry = std::make_unique<Registry>();
+    for (std::uint64_t c = 1; c <= 4; ++c)
+        for (std::uint64_t s = 0; s < 8; ++s)
+            ASSERT_NE(registry->registerSession(c, 64 * c + 4 * s), nullptr);
+    order.clear();
+    fired = false;
+    every = true; // from here, every allocation fails
+    registry.reset();
+    every = false;
+    EXPECT_FALSE(fired) << "the registry's destruction asked for an allocation";
+    EXPECT_EQ(order, table_order) << "the registry let its sessions go in another order";
 }
