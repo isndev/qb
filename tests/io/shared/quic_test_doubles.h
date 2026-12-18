@@ -180,6 +180,7 @@ public:
     bool                     throw_on_next_reset          = false; ///< the next reset throws, once counted
     bool                     throw_on_next_credit         = false; ///< the next credit throws, once counted
     std::function<void()>    stop_step;                            ///< run once inside the next stop
+    std::function<void()>    credit_step;                          ///< run once inside the next credit, once counted
     std::string              call_log;                             ///< 'r' a reset, 's' a stop, 'c' a credit, in the order made
     int                      drain_packets_calls               = 0;
     int                      packet_drains_at_close            = -1;    ///< drain_packets_calls when close() was last called
@@ -379,6 +380,8 @@ public:
         extended_connection_id = connection_id;
         extended_stream_id     = stream_id;
         extended_bytes += bytes;
+        if (credit_step)
+            std::exchange(credit_step, nullptr)(); // a test's own step, inside the credit: what the backend queued under it
     }
 
     void

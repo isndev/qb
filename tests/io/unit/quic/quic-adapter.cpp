@@ -14149,3 +14149,107 @@ TEST(QuicAdapterConnector, ASessionItsOwnEndLetsGoAtItsHandOverIsHeldAcrossIt) {
     EXPECT_EQ(quiet::ends, 1);
     EXPECT_EQ(client.stream_session(0, 1), nullptr) << "the session its own end let go is still registered";
 }
+
+// =============================================================================
+// QB-1284: A CREDIT GIVEN UNDER A DISPATCH ASKS FOR THE EVENTS AGAIN
+// =============================================================================
+
+namespace quic_adapter_credit_ask_test {
+
+/// A datagram event that carries `text`.
+inline qb::io::quic::backend_event
+datagram(std::string_view text) {
+    qb::io::quic::backend_event event;
+    event.type          = qb::io::quic::backend_event::kind::datagram;
+    event.connection_id = 0;
+    for (const char c : text)
+        event.payload.push_back(static_cast<std::byte>(c));
+    return event;
+}
+
+/// An endpoint that writes down the datagrams it is told, each followed by a space, and runs what the case armed.
+class Told final : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::string                                      told;
+    std::function<void(Told &, std::string const &)> at;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::datagram const &ev) override {
+        const std::string text(ev.payload);
+        told += text + ' ';
+        if (at)
+            at(*this, text);
+    }
+};
+
+} // namespace quic_adapter_credit_ask_test
+
+/**
+ * @test What a backend put in place under a credit already holds is told in the call that credited
+ * @brief Huly QB-1284: a credit given under a dispatch asks the drain on the stack for its events again. A handler
+ *        credits, then puts a second backend in place (`set_backend()`, which drops the packets owed with the first),
+ *        in a pass after the one the drain makes for what a pass told, which is spent: without the credit's own ask,
+ *        no pass follows, and what the second backend holds is told at the next drain -- after the call returned. A
+ *        program 3.3.0 runs: it told it in the same call.
+ */
+TEST(QuicAdapterEndpoint, WhatABackendPutInPlaceUnderACreditHoldsIsToldInTheCallThatCredited) {
+    namespace t          = quic_adapter_credit_ask_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Told          endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    FakeQuicBackend *second = nullptr;
+    auto             next   = make_fake(second);
+    second->queued_events.push_back(t::datagram("z"));
+    bool credited = false;
+    endpoint.at   = [&raw, &next, &credited](t::Told &ep, std::string const &text) {
+        if (text == "a") {
+            raw->queued_events.push_back(t::datagram("p")); // what the backend queues under the send
+            ep.send_stream_data(0, 0, std::string_view{"s"});
+        } else if (text == "p") {
+            ep.extend_stream_credit(0, 0, 1);
+            credited = raw->extend_stream_credit_calls == 1;
+            raw      = nullptr;              // the first backend goes with set_backend(): never read after
+            ep.set_backend(std::move(next)); // the packets the credit owes go with it
+        }
+    };
+    raw->queued_events.push_back(t::datagram("a"));
+    endpoint.poll();
+    endpoint.at = nullptr;
+    ASSERT_TRUE(credited) << "the credit was not made under the dispatch: the case proves nothing";
+    ASSERT_EQ(endpoint.backend(), second) << "the second backend was not put in place: the case proves nothing";
+    EXPECT_EQ(endpoint.told, "a p z ") << "what the backend put in place under the credit holds was not told in the call "
+                                          "that credited";
+}
+
+/**
+ * @test What a backend queues under a credit given after a failed packet drain is told in the call that credited
+ * @brief Huly QB-1284: a credit given under a dispatch asks the drain on the stack for its events again. A packet drain
+ *        of that drain failed -- held, and never tried again in it --; a later handler credits, and the backend
+ *        queues an event under the credit: no drain of packets follows to ask for the events, and without the
+ *        credit's own ask that event is told at the next drain, after the call returned.
+ */
+TEST(QuicAdapterEndpoint, WhatABackendQueuesUnderACreditAfterAFailedPacketDrainIsToldInTheCallThatCredited) {
+    namespace t          = quic_adapter_credit_ask_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Told          endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.at = [raw](t::Told &ep, std::string const &text) {
+        if (text == "a") {
+            raw->queued_events.push_back(t::datagram("x")); // queued before the packet drain that follows this pass ...
+            raw->throw_on_next_packet_drain = true;         // ... which fails
+        } else if (text == "x") {
+            raw->credit_step = [raw] {
+                raw->queued_events.push_back(t::datagram("y")); // what the backend queues under the credit
+            };
+            ep.extend_stream_credit(0, 0, 1);
+        }
+    };
+    raw->queued_events.push_back(t::datagram("a"));
+    EXPECT_THROW(endpoint.poll(), std::runtime_error) << "the failed packet drain did not go on from the call";
+    endpoint.at = nullptr;
+    ASSERT_EQ(raw->extend_stream_credit_calls, 1) << "the credit was not made under the dispatch: the case proves nothing";
+    ASSERT_FALSE(raw->throw_on_next_packet_drain) << "no packet drain failed: the case proves nothing";
+    EXPECT_EQ(endpoint.told, "a x y ") << "what the backend queued under the credit was not told in the call that credited";
+}
