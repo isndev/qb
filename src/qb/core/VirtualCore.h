@@ -1242,7 +1242,11 @@ VirtualCore::registerCallback(_Actor &actor) noexcept {
     auto [it, inserted] = _actor_callbacks.insert({actor.id(), _callback_list.size()}); // the place its entry takes below
     if (inserted) {
         // Maintain the flat snapshot for the workflow loop (2.6).
-        _callback_list.push_back({std::addressof(actor), std::addressof(actor), actor.id()});
+        // References first: a reference converts to a base with no null test, a pointer to a base that is not
+        // the first does not (g++ -Wnonnull-compare on `std::addressof(actor)`).
+        ICallback   &callback = actor;
+        Actor const &base     = actor;
+        _callback_list.push_back({std::addressof(callback), std::addressof(base), actor.id()});
     }
 }
 
