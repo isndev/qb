@@ -9,6 +9,44 @@ policy.
 
 ### Added
 
+- **A standalone io object derived from `qb::io::async::destructible_in_handlers` may be destroyed in any of its
+  handlers (Huly QB-1284).** An io object destroyed inside one of its own handlers is read after it by the frame of qb
+  that ran the handler, in 3.3.0 as since: the message counter after `on(message)`, the rest of `dispose()` after
+  `on(event::disconnected&&)`, the read pass after `on(event::eof&&)` or `on(event::pending_read&&)`, the drain of a
+  `close_after_deliver()` after its `on(event::eos&&)`, the frame that contains what a handler throws -- a heap
+  use-after-free under AddressSanitizer, a crash in Release (a `tcp::client` in a `unique_ptr`, `reset()` in its
+  `on(message)` or its `on(event::disconnected&&)`, at 3.3.0 and since) --, and the dispatch's event after
+  `on(event::eos&&)` or `on(event::pending_write&&)`: a read of a destroyed watcher, whose memory the listener's pool
+  keeps, unseen by the sanitizer. The one place the contract allows is `on(event::dispose&&)`, the last hook, and it
+  stays the rule for every type that does not opt in. A STANDALONE object -- `io<>`, `tcp::client<D>`,
+  `tcp::ssl::client<D>`, `udp::client<D>`, `udp::server<D>` -- derived publicly from the new base
+  (`<qb/io/async/destructible.h>`) may be destroyed -- `delete`, the `reset()` of the `unique_ptr` that owns it -- in
+  `on(message)` (through qb's stream and datagram protocols), `on(event::pending_read&&)`, `on(event::eof&&)`,
+  `on(event::pending_write&&)`, `on(event::eos&&)`, `on(event::disconnected&&)`, `on(event::dispose&&)` and its own
+  `with_timeout` timer, and in what they call: the three functions of qb that run its handlers -- the io dispatch,
+  `dispose()` (outside a dispatch, from `disconnect_now()`), the timer -- hold a frame of it whose mark the base's
+  destructor sets, and every place that reads the object after a handler returns, or after a function that ran one,
+  reads that mark first and returns, reading nothing of the object, its protocol or the event. Such an object gets no
+  later handler of that dispatch, no `on(event::disconnected&&)`, no `on(event::dispose&&)` and no close after its peer:
+  its destructor stops its watcher and closes its socket, as a destruction outside every handler does; what a handler
+  throws after it destroyed its object is logged. A function of the class's own that calls what may destroy it --
+  `disconnect_now()` -- holds a `destructible_in_handlers::frame` and reads its `destroyed()` before the object. A
+  protocol of one's own ends its `onMessage()` with the call of the handler, as qb's seven stream protocols do. The
+  opt-in is per type: qb's client templates do not derive from it; a server session that does is refused at compile time
+  (it is shared-owned, and its io dispatch holds it); `input<>` (an acceptor), `output<>`, `buffered_io<>` (QUIC stream
+  sessions) and the file watchers are not covered. A QUIC endpoint answers the same act otherwise: destroyed under one
+  of its frames, it stops the process (under Fixed). Any other type compiles none of it: each test is under
+  `if constexpr` on the base, a statement it changes is kept as it was in the other branch, it reads no mark, and its
+  three frames are a constant -- the same size, and the same object code (g++ 14.2 -O3: every function of a translation
+  unit holding a TCP client with a timer, a TLS client, a datagram object with a timer and a TCP session and its server,
+  223 of 223, the io dispatch of each among them; every function of qbm-http's `http1-access-log-loopback`, qbm-pgsql's
+  `prepared-throughput` and qbm-redis's `client-roundtrip` benchmarks, the same instructions counted on a pass of each).
+  Opted in, it costs a pointer, a few loads and tests a dispatch, a load and a test a message. Witnessed in
+  `qb-io-test-system-destroyed-in-handler` (25 cases: a destruction in each handler at each place, a throw after it, a
+  slice a resume asked for, a frame of the class's own, an object that is not destroyed, two types that do not opt in, a
+  datagram object's four) and in `qb-io-test-system-tls-read-wants-write` (the `pending_write` of a renegotiation the
+  read drives and of a write a first handshake holds, the `eof` of a slice a resume asked for, over TLS).
+
 - **A connect's completion may take its error, typed, and `tcp::resolve_endpoints()` keeps the resolver's answer (Huly
   QB-1284).** In 3.3.0 a callback form of `qb::io::async::tcp::connect()` was handed, on a failure, an empty socket
   and nothing else: the thread's last error it could read was left by the connector's own teardown, not by the failure
