@@ -1311,13 +1311,13 @@ with_deadline_owned(task<T> operation, std::chrono::steady_clock::time_point dea
  *
  * @param operation Task to run
  * @param deadline Max time point
- * @param token Cancellation token (optional)
+ * @param token Cancellation token (optional; without one, the empty token, which never cancels and allocates nothing)
  * @return Result or throws timeout_error / cancelled_error
  * @ingroup Coroutine
  */
 template <typename T>
 task<T>
-with_deadline(task<T> &&operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = {}) {
+with_deadline(task<T> &&operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = cancellation_token{null_token}) {
     return detail::with_deadline_owned(std::move(operation), deadline, std::move(token));
 }
 
