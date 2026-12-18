@@ -14331,3 +14331,125 @@ TEST(QuicAdapterEndpoint, WhatABackendQueuesUnderACreditAfterAFailedPacketDrainI
     ASSERT_FALSE(raw->throw_on_next_packet_drain) << "no packet drain failed: the case proves nothing";
     EXPECT_EQ(endpoint.told, "a x y ") << "what the backend queued under the credit was not told in the call that credited";
 }
+
+// =============================================================================
+// QB-1283: A SESSION DISPOSED OF IS HANDED OVER THE FULL WAY, WHATEVER ITS is_connected() SAYS
+// =============================================================================
+
+namespace quic_adapter_disposed_test {
+
+class Connector;
+
+/// A stream session of a type of one's own whose `is_connected()` reads its stream's state, not its disposal: it
+/// still says it is connected once disposed of. Its read, once armed, takes it out of the registry, registers another
+/// session for its stream and disposes of that one at once: after the read, the registry holds a session disposed of
+/// that says it is connected.
+class SaysConnected {
+public:
+    explicit SaysConnected(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] bool
+    is_connected() const noexcept {
+        return true; // its stream is never closed here
+    }
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _disposed;
+    }
+    void
+    dispose() noexcept {
+        _disposed = true;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    bool
+    append(std::string_view data) {
+        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
+        return true;
+    }
+    bool process();
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+
+    static inline Connector *owner                = nullptr;
+    static inline bool       replace_at_next_read = false;
+
+private:
+    std::uint64_t             _connection_id = 0;
+    std::uint64_t             _stream_id     = 0;
+    bool                      _disposed      = false;
+    qb::allocator::pipe<char> _in;
+    qb::allocator::pipe<char> _out;
+};
+
+class Connector : public qb::io::async::quic::connector<Connector, SaysConnected> {
+public:
+    using connector::connector;
+    int told = 0;
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        ++told;
+    }
+};
+
+inline bool
+SaysConnected::process() {
+    _in.reset();
+    if (std::exchange(replace_at_next_read, false)) {
+        const auto connection_id = _connection_id, stream_id = _stream_id;
+        owner->unregisterSession(connection_id, stream_id); // this session leaves the registry: the read holds it
+        if (auto *const fresh = owner->registerSession(connection_id, stream_id))
+            fresh->dispose(); // another one takes its stream, disposed of at once
+    }
+    return true;
+}
+
+} // namespace quic_adapter_disposed_test
+
+/**
+ * @test A data event whose stream's session was disposed of under its read is not told to the facade, though that
+ *       session says it is connected
+ * @brief Huly QB-1283: after each data event the registry hands over the session it holds for the stream -- the one
+ *        fed, or one a handler under the read registered in its place. One disposed of is answered `stream_end::gone`
+ *        by the full hand-over, and the facade's `on(event::stream_data)` is not told the data. A type of one's own may
+ *        still say it is connected once disposed of: answered in line from `is_connected()` alone, it was taken for a
+ *        session with nothing to hand over, and the facade was told.
+ */
+TEST(QuicAdapterConnector, ADataEventWhoseStreamsSessionWasDisposedOfUnderItsReadIsNotToldToTheFacade) {
+    namespace t          = quic_adapter_disposed_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Connector     client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    t::SaysConnected::owner                = &client;
+    t::SaysConnected::replace_at_next_read = true;
+    quic_adapter_test::queue_stream_data(*raw, 0, 0, "data"); // a bidirectional stream: both halves ours
+    client.poll();
+    t::SaysConnected::owner = nullptr;
+    ASSERT_FALSE(t::SaysConnected::replace_at_next_read) << "the session was not read: the case proves nothing";
+    auto *const held = client.stream_session(0, 0);
+    ASSERT_NE(held, nullptr) << "the registry holds no session for the stream: the case proves nothing";
+    ASSERT_TRUE(held->is_disposed()) << "the session the registry holds was not disposed of: the case proves nothing";
+    EXPECT_EQ(client.told, 0) << "the facade was told the data of a stream whose session the registry holds disposed of";
+}
