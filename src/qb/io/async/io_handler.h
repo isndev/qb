@@ -2,9 +2,8 @@
  * @file qb/io/async/io_handler.h
  * @brief Session management for the asynchronous IO framework
  *
- * This file defines the io_handler class which provides session management
- * functionality for asynchronous IO operations. It handles the registration,
- * tracking, and cleanup of IO sessions.
+ * This file defines the io_handler class which provides session management functionality for asynchronous IO
+ * operations. It handles the registration, tracking, and cleanup of IO sessions.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -28,6 +27,7 @@
 #include <type_traits>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
+#include <qb/utility/part.h>        // qb::part, io_base: a session is asked through qb's bases, never by a name of its class
 #include <qb/utility/type_traits.h> // qb::has_on — the two dispatch if-constexpr below test it
 #include <qb/uuid.h>
 #include <qb/io/async/event/extracted.h>
@@ -114,19 +114,19 @@ struct usable_t : std::bool_constant<usable<_Session>> {};
 template <typename _Derived, typename _Session>
 class io_handler {
     /**
-     * @brief Friendship declaration for the base_io_t of the session class
+     * @brief Friendship declaration for the io base of the session class
      * @details
      * This gives the base I/O class of the session access to private members
-     * of the io_handler, particularly the disconnected() method. The base_io_t
-     * is typically a specialization of the io<> template from one of:
+     * of the io_handler, particularly the disconnected() method: the one of
      * - qb::io::async::io<_Derived>
-     * - qb::io::async::file_watcher<_Derived>
-     * - qb::io::async::directory_watcher<_Derived>
      * - qb::io::async::input<_Derived>
      * - qb::io::async::output<_Derived>
-     * - qb::io::async::tcp::client<_Derived, _Transport, _Server>
+     * - qb::io::async::file_watcher<_Derived>, directory_watcher<_Derived> or buffered_io<_Derived>
+     * the session's class is built on -- found among its bases (`session_io_base_t`), not by the member type
+     * `base_io_t` of that class, which the program may have declared for something of its own (Huly QB-1284). A session
+     * class built on none of qb's names its io base by that member type, as it was, or is the friend itself.
      */
-    friend typename _Session::base_io_t;
+    friend session_io_base_t<_Session>;
 
 protected:
     /**
@@ -316,11 +316,11 @@ public:
             } catch (...) {
                 qb::io::async::detail::log_handler_exception("a server's on(Session&)",
                                                              "the session ends (handler_error), registration returns nullptr");
-                // The base's own disconnect(int), by name, as take_transport_() calls its stop(): a session may declare
-                // a `disconnect()` of its own that means something else, or has another signature -- and so its
-                // reason, read on the same base. A hook that ended it before it threw keeps that end
+                // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
+                // declare a `disconnect()` of its own that means something else, or has another signature -- and so
+                // its reason, read on the same base. A hook that ended it before it threw keeps that end
                 // and its reason.
-                auto &session_io = static_cast<typename _Session::base_io_t &>(registered);
+                auto &session_io = static_cast<session_io_base_t<_Session> &>(registered);
                 if (session_io.disconnection_reason() == 0)
                     session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
                 return nullptr;
@@ -410,9 +410,9 @@ private:
     /// stream is marked cut first, so that its next owner's close does not tell the peer it is whole (Huly QB-1270).
     [[nodiscard]] static typename _Session::transport_io_type
     take_transport_(_Session &session, bool queued) {
-        // The base's own stop(), by name: a session may declare a `stop()` of its own that means something else.
-        if constexpr (requires { static_cast<typename _Session::base_io_t &>(session).stop(); })
-            static_cast<typename _Session::base_io_t &>(session).stop();
+        // The base's own stop(), through the base: a session may declare a `stop()` -- or a `base_io_t` -- of its own.
+        if constexpr (requires { static_cast<session_io_base_t<_Session> &>(session).stop(); })
+            static_cast<session_io_base_t<_Session> &>(session).stop();
         // Its inactivity timer too: held past its extraction, its timeout ran and disconnected -- and told the server of
         // -- a session whose connection goes on under its next owner (Huly QB-1248). The
         // one the session names first (`inactivity_timer_t`: qbm-http's server sessions name their base template's, so

@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <qb/system/allocator/pipe.h>
+#include <qb/utility/part.h>
 #include "../config.h"
 #include "../async/protocol.h"
 
@@ -64,7 +65,7 @@ netstring_pow10(std::size_t n) noexcept {
  * belongs (checked when the whole frame is there). The io itself refuses an oversized frame only once all of it
  * is buffered.
  *
- * @tparam _IO_         The I/O component (needs `in()`; its `max_message_size()` is read when it has one).
+ * @tparam _IO_         The I/O component (needs `in()`; the `max_message_size()` of its io base is read, its own if none).
  * @tparam _StringTrait `std::string` (a copy) or `const std::string_view` (a view into the input buffer, valid
  *                      for the duration of the `on(...)` call), as `text::basic_text` offers.
  * @tparam _MaxDigits   The most digits a length may have (9: Bernstein's 999 999 999); at most
@@ -190,8 +191,8 @@ public:
             }
             // The io refuses a frame over its cap once the frame is REPORTED, all of it buffered: refuse it here,
             // at the colon, against the cap the component runs with (no wrap: the static assertions bound it).
-            if constexpr (requires(_IO_ const &io) { io.max_message_size(); }) {
-                if (digits + 1u + len + 1u > this->_io.max_message_size()) {
+            if constexpr (requires(_IO_ const &io) { qb::io::async::io_base(io).max_message_size(); }) {
+                if (digits + 1u + len + 1u > qb::io::async::io_base(this->_io).max_message_size()) {
                     this->not_ok();
                     return 0;
                 }
