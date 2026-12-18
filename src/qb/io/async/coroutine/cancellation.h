@@ -173,14 +173,14 @@ public:
         bool          cancelled{false};
         bool          firing{false};       ///< `cancel()` is walking `callbacks` in place (see remove_on_cancel).
         bool          _child_links{false}; ///< internal deletion discriminator; layout not yet certified
-        std::uint32_t free_slot{0};        ///< the first free slot (a fresh token's: 0, inline); all ones: none
+        std::uint32_t free_head{0};        ///< 1 + the first free entry's index, 0: none; unread once cancelled
         /// Circular list of `cancel_hook`s, this sentinel included; empty when it points to itself.
         cancel_hook hooks;
-        // The live callbacks, each under its id `generation << 32 | slot`; slot 0 is `slot0`, slot k `slots[k - 1]`,
-        // each `generation << 32 | link`: the callback's index here while registered, then the next free slot.
+        // Each callback under a word: its id `generation << 32 | index` while registered; once removed, its next
+        // generation `<< 32`, the free bit and the list's link (1 + the next free index, 0: none); retired: all ones.
         std::vector<std::pair<id_type, std::function<void()>>> callbacks;
-        std::vector<std::uint64_t>                             slots;
-        std::uint64_t slot0{(std::uint64_t{1} << 32) | ~std::uint32_t{0}}; ///< inline: one callback allocates no slot
+        /// The callbacks registered: the entries whose word is an id (free and retired entries are not).
+        [[nodiscard]] std::size_t live_callbacks() const noexcept;
     };
 
 private:
@@ -395,15 +395,15 @@ public:
      * this token. For cross-thread cancellation, send a qb actor event to the
      * owning thread and call cancel() from its event handler.
      *
-     * @details The callbacks are fired **in place**, not from a moved-out copy, so a
-     *          `remove_on_cancel(id)` issued while they fire (by an awaiter that a previous
-     *          callback tore down) still finds its entry and neuters it. That is the contract
-     *          an awaiter registered by `on_cancel` relies on: *a callback is never invoked after
-     *          `remove_on_cancel` returned*, even mid-`cancel()`. Before this held, each awaiter carried a
-     *          `std::shared_ptr<bool>` liveness flag captured into its callback — one heap
-     *          control block plus a 24-byte closure (over `std::function`'s small-buffer size
-     *          on libstdc++, a second allocation) on EVERY `qb::ask`, semaphore park and
-     *          `check_cancelled`, paid whether or not anything was ever cancelled.
+     * @details The hooks first, then the linked children, then the callbacks, **in place** and in the
+     *          order of their entries: a registration takes the entry a removal freed before it
+     *          appends one, so a callback may run before one registered earlier. In place, not from a
+     *          moved-out copy, so a `remove_on_cancel(id)` issued while they fire (by an awaiter a
+     *          previous callback tore down) still finds its entry and empties it: *a callback is never
+     *          invoked after `remove_on_cancel` returned*, even mid-`cancel()`, which every awaiter
+     *          registered by `on_cancel` relies on. Before this held, each awaiter carried a
+     *          `std::shared_ptr<bool>` liveness flag captured into its callback -- a heap control
+     *          block and a closure on EVERY `qb::ask`, semaphore park and `check_cancelled`.
      */
     void
     cancel() {
@@ -421,7 +421,7 @@ public:
      * @brief Register a callback invoked when cancel() is called.
      *
      * If already cancelled, the callback is invoked immediately (same thread). O(1), amortized,
-     * whatever the number of callbacks registered on the token.
+     * whatever the number of callbacks registered on the token: a free entry, or a new one.
      * @return A registration id for `remove_on_cancel`, or `0` if the token is empty or was
      *         already cancelled (callback ran inline / was dropped — nothing to deregister).
      * @note Awaiters that complete **normally** (without cancellation) should deregister via
@@ -438,7 +438,7 @@ public:
             callback();
             return 0;
         }
-        // A free slot, or a new one. Never 0 (a generation starts at 1), and never the id of an earlier registration:
+        // A free entry, or a new one. Never 0 (a generation starts at 1), and never the id of an earlier registration:
         // see remove_on_cancel.
         return register_callback(*_state, std::move(callback));
     }
@@ -470,15 +470,15 @@ public:
     /**
      * @brief Deregister a callback previously registered with `on_cancel`.
      * @param id The id returned by `on_cancel` (a `0` id is ignored).
-     * @details Idempotent and O(1), whatever the number of callbacks registered on the token: the
-     *          id names its slot, the slot the callback's place, and the last callback fills that
-     *          place. A slot freed here is reused under its next generation and retired after its
-     *          last one, so an id is issued once in the token's life and a removed id never
-     *          removes a later registration. Safe to call after cancellation fired (the entry is
-     *          already gone → no-op). Same-thread only. Called from INSIDE `cancel()`'s walk (an
-     *          awaiter torn down by an earlier callback deregistering itself) it neuters the entry
-     *          in place instead of erasing it, so the walk's indices stay valid and the callback
-     *          never runs — which is what lets an awaiter capture a bare `this` in its callback.
+     * @details Idempotent and O(1), whatever the number of callbacks registered on the token: the id names its entry,
+     *          which must carry the id itself. The entry is emptied where it is and goes to the head of the free list
+     *          under its next generation -- retired after its last one --, so an id is issued once in the token's
+     *          life and a removed id never removes a later registration. The callable is destroyed last, out of the
+     *          token's storage: its destructor may register on this token. Safe to call after cancellation fired (the
+     *          entry is already gone → no-op). Same-thread only. Called from INSIDE `cancel()`'s walk (an awaiter
+     *          torn down by an earlier callback deregistering itself) it only empties the entry, so the walk's
+     *          indices stay valid and the callback never runs -- which is what lets an awaiter capture a bare `this`
+     *          in its callback.
      */
     void
     remove_on_cancel(id_type id) const noexcept {
@@ -487,9 +487,9 @@ public:
     }
 
 private:
-    // The two steps of `state`'s slots, defined at the end of this file: register_callback takes a free slot (or a new
-    // one) and appends the callback; deregister_callback frees the id's slot under its next generation (retires it after
-    // the last one) and moves the last callback into the removed one's place.
+    // The two steps of `state`'s free list, defined at the end of this file: register_callback takes the first free
+    // entry (or appends one); deregister_callback empties the id's entry and frees it under its next generation, or
+    // retires it after its last one.
     QB_GNU_ALWAYS_INLINE static id_type register_callback(state &s, std::function<void()> &&callback);
     QB_GNU_ALWAYS_INLINE static void    deregister_callback(state &s, id_type id) noexcept;
 
@@ -501,8 +501,8 @@ public:
     }
 
     /**
-     * @brief The shared state, for introspection (tests count `callbacks`, whose size is the number
-     *        of callbacks registered); `nullptr` for an empty token. Non-owning: valid for as long as
+     * @brief The shared state, for introspection (tests count `live_callbacks()`, the callbacks
+     *        registered); `nullptr` for an empty token. Non-owning: valid for as long as
      *        some token copy holds the state.
      */
     [[nodiscard]] state *
@@ -1328,73 +1328,63 @@ cancellation_awaiter::on_token_cancelled(void *self) noexcept {
 }
 
 namespace detail {
-// Every slot of `s` is taken: a new one, generation 1, at the head of the free list -- slot k > 0 is `slots[k - 1]`, slot
-// 0 the inline `slot0` a fresh token starts with. Out of line: once per high-water mark past the first callback.
-QB_NOINLINE inline void
-add_cancel_slot(cancellation_token::state &s) {
-    constexpr std::uint32_t none = ~std::uint32_t{0};
-    if (s.slots.size() >= none - 1) // slots 0 .. none - 1: all ones names no slot
-        throw std::length_error("cancellation_token: too many callbacks");
-    s.slots.push_back((std::uint64_t{1} << 32) | s.free_slot);
-    s.free_slot = static_cast<std::uint32_t>(s.slots.size());
-}
-
-// Slot `slot` of `s` (at most `s.slots.size()`): the inline one, or one of the vector.
-[[nodiscard]] inline std::uint64_t &
-cancel_slot(cancellation_token::state &s, std::uint32_t slot) noexcept {
-    return slot == 0 ? s.slot0 : s.slots[slot - 1];
-}
+/// An entry's word: the bit that marks a free entry (an index stays below it), and all ones, a retired entry.
+inline constexpr std::uint32_t cancel_free_bit = std::uint32_t{1} << 31;
 } // namespace detail
 
-// `on_cancel` on a live token: the callback goes at the end of `callbacks`, under an id that names the first free slot
-// of `slots` and that slot's generation. No scan; an allocation only when a vector grows past its high-water mark.
+inline std::size_t
+cancellation_token::state::live_callbacks() const noexcept {
+    std::size_t live = 0;
+    for (auto const &entry : callbacks)
+        live += (static_cast<std::uint32_t>(entry.first) & detail::cancel_free_bit) == 0 ? 1 : 0;
+    return live;
+}
+
+// `on_cancel` on a live token: the first free entry takes the callback under its generation, or the callback goes at
+// the end of `callbacks`, generation 1. No scan; an allocation only when `callbacks` grows past its high-water mark.
 inline cancellation_token::id_type
 cancellation_token::register_callback(state &s, std::function<void()> &&callback) {
-    constexpr std::uint64_t high = ~std::uint64_t{~std::uint32_t{0}}; // the generation's half of a slot and of an id
-    if (s.free_slot == ~std::uint32_t{0}) [[unlikely]]
-        detail::add_cancel_slot(s);
-    const std::uint32_t slot  = s.free_slot;
-    std::uint64_t      &place = detail::cancel_slot(s, slot);
-    const std::uint64_t entry = place;
-    const id_type       id    = (entry & high) | slot;
-    const auto          at    = static_cast<std::uint32_t>(s.callbacks.size());
-    s.callbacks.emplace_back(id, std::move(callback)); // may throw: the slot stays free
-    s.free_slot = static_cast<std::uint32_t>(entry);
-    place       = (entry & high) | at;
+    constexpr std::uint64_t high = ~std::uint64_t{~std::uint32_t{0}}; // the generation's half of a word and of an id
+    if (s.free_head != 0) {
+        const std::uint32_t at    = s.free_head - 1;
+        auto               &entry = s.callbacks[at];
+        const id_type       id    = (entry.first & high) | at;
+        entry.second              = std::move(callback);
+        s.free_head               = static_cast<std::uint32_t>(entry.first) & ~detail::cancel_free_bit;
+        entry.first               = id;
+        return id;
+    }
+    const auto at = static_cast<std::uint32_t>(s.callbacks.size());
+    if (at >= detail::cancel_free_bit - 1) [[unlikely]] // 1 + an index (the link to it) stays below the free bit
+        throw std::length_error("cancellation_token: too many callbacks");
+    const id_type id = (std::uint64_t{1} << 32) | at;
+    s.callbacks.emplace_back(id, std::move(callback)); // may throw: nothing changed
     return id;
 }
 
-// `remove_on_cancel` on a live token: the id's slot says where its callback is, and the entry there must carry the id
-// itself -- a freed slot links to another slot's entry, a reused one to its later registration -- so a removed, fired
-// or never-issued id finds nothing. Touches that entry, the last one and their two slots.
+// `remove_on_cancel` on a live token: the id names its entry, which must carry the id itself -- a free entry's word
+// has the free bit, a retired one is all ones, a reused one carries a later generation -- so a removed, fired or
+// never-issued id finds nothing. Out of `cancel()`'s walk the entry heads the free list; inside it, it stays as it is.
+// Then the callable leaves the entry and dies out of it, last: its destructor may register on this token, which may
+// move `callbacks`, so nothing writes to the entry after (a move may leave a copy behind: libc++ keeps a small one).
 inline void
 cancellation_token::deregister_callback(state &s, id_type id) noexcept {
-    constexpr std::uint32_t none = ~std::uint32_t{0};
-    constexpr std::uint64_t high = ~std::uint64_t{none};
-    const auto              slot = static_cast<std::uint32_t>(id);
-    if (slot > s.slots.size()) // slots 0 (inline) .. slots.size()
+    const auto at = static_cast<std::uint32_t>(id);
+    if (at >= s.callbacks.size())
         return;
-    std::uint64_t    &place = detail::cancel_slot(s, slot);
-    const auto        at    = static_cast<std::uint32_t>(place);
-    const std::size_t size  = s.callbacks.size();
-    if (at >= size || s.callbacks[at].first != id)
+    auto &entry = s.callbacks[at];
+    if (entry.first != id)
         return;
-    if (s.firing) {
-        s.callbacks[at].second = nullptr; // `cancel()` is iterating: keep the entry, drop the callable.
-        return;
+    if (!s.firing) {
+        if (const std::uint64_t next = (id >> 32) + 1; next <= ~std::uint32_t{0}) [[likely]] {
+            entry.first = (next << 32) | detail::cancel_free_bit | s.free_head;
+            s.free_head = at + 1;
+        } else {
+            entry.first = ~std::uint64_t{0}; // retired after its last generation: never reused, so no id comes back
+        }
     }
-    if (const std::uint64_t next = (id >> 32) + 1; next <= none) [[likely]] { // free under the slot's next generation...
-        place       = (next << 32) | s.free_slot;
-        s.free_slot = slot;
-    } else {
-        place = ~std::uint64_t{0}; // ...or retired after its last one: never reused, so no id comes back
-    }
-    if (at + 1 != size) { // the last callback fills the hole, as swap-with-back always did: `cancel()` walks that order
-        s.callbacks[at]  = std::move(s.callbacks.back());
-        auto &moved_slot = detail::cancel_slot(s, static_cast<std::uint32_t>(s.callbacks[at].first));
-        moved_slot       = (moved_slot & high) | at;
-    }
-    s.callbacks.pop_back();
+    std::function<void()> const callable = std::move(entry.second);
+    entry.second                         = nullptr;
 }
 
 } // namespace qb::io::async

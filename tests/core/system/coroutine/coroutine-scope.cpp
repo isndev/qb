@@ -864,7 +864,7 @@ public:
         const bool cancel_children = cancel_children_;
         auto       ctx             = context(); // real actor scope, kept alive throughout every census
         ctx.token().on_cancel([observation] { observation->parent_callbacks.fetch_add(1, std::memory_order_relaxed); });
-        observation->callbacks_baseline = static_cast<int>(ctx.token().get_state()->callbacks.size());
+        observation->callbacks_baseline = static_cast<int>(ctx.token().get_state()->live_callbacks());
         observation->hooks_baseline     = live_scope_hooks(ctx.token());
         for (int i = 0; i < ChildCount; ++i) {
             // Each Marker is owned solely by the child callback. No external
@@ -884,7 +884,7 @@ public:
         }
         // Snapshot before kill; later cancellation/actor destruction must not
         // repair an earlier failed observation and make history look bounded.
-        observation->callbacks_before_kill       = static_cast<int>(ctx.token().get_state()->callbacks.size());
+        observation->callbacks_before_kill       = static_cast<int>(ctx.token().get_state()->live_callbacks());
         observation->hooks_before_kill           = live_scope_hooks(ctx.token());
         observation->created_before_kill         = observation->markers_created.load(std::memory_order_relaxed);
         observation->destroyed_before_kill       = observation->markers_destroyed.load(std::memory_order_relaxed);
@@ -972,7 +972,7 @@ hooks(cancellation_token const &token) {
 }
 std::size_t
 callbacks(cancellation_token const &token) {
-    return token.get_state() ? token.get_state()->callbacks.size() : 0;
+    return token.get_state() ? token.get_state()->live_callbacks() : 0;
 }
 
 class TopologyActor
