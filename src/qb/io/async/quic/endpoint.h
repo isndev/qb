@@ -1594,19 +1594,24 @@ public:
     extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
         if (!_backend || !_backend_started || bytes == 0)
             return; // nothing to credit, or no start returned: no connection to credit
+        if (_draining_events) {
+            // Under a dispatch -- a handler's credit, the registry's after each event it fed --: the drain on the stack
+            // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound, and asks for the events
+            // again after that drain of packets (drain_events_under()). No call's scope: every event drain runs under one
+            // already. No frame: no code of the program runs under a backend's own method, and what act_on_backend()'s
+            // catch drains of the backend's refusal runs under frames of its own, which share the drain's mark and read it
+            // as the program's code returns (Huly QB-1284).
+            act_on_backend([&] { _backend->extend_stream_credit(connection_for(connection_id), stream_id, bytes); });
+            _credit_packets_pending = true;
+            return;
+        }
         // Its scope first, as every call's: at the top level the drain of act_on_backend()'s catch opened the outermost
         // one, whose end let a handler's held exception go on in place of the backend's refusal (Huly
         // QB-1283).
         own_call call{*this};
         act_on_backend([&] { _backend->extend_stream_credit(connection_for(connection_id), stream_id, bytes); });
         _credit_packets_pending = true;
-        if (_draining_events) {
-            _drain_events_again = true;
-            call.finish();
-            return;
-        }
-        // Outside dispatch credit still flushes immediately; inside, the outer event drain
-        // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound.
+        // Outside a dispatch the credit flushes at once.
         drain_under(call.frame());
         call.finish();
     }

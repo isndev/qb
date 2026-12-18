@@ -47,9 +47,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <new>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -2180,4 +2182,141 @@ TEST(QuicNativeAllocFailure, ThePeersAServersCloseEndsAreToldInTheOrderOfTheirId
         // The first allocation refuses before any connection's events moved: a second refusal leaves some behind.
         EXPECT_GE(refused, close_first ? 1u : 2u) << "too few refusals of the drain: the sweep proves nothing";
     }
+}
+
+namespace quic_native_alloc_failure_credit_test {
+
+using quic_native_alloc_failure_test::arm;
+using quic_native_alloc_failure_test::disarm;
+
+/// The one line the refusal writes (`detail::refuse_endpoint_destroyed_under_its_frames()`), the part a death test matches.
+constexpr char const *refused = "a QUIC endpoint was destroyed from inside one of its own handlers or calls";
+
+/// The child's stderr holds the refusal's line and no sanitizer report: the frame the endpoint was destroyed under stopped
+/// the process when control returned to it, before it read anything freed.
+class refused_before_any_report : public ::testing::MatcherInterface<const std::string &> {
+public:
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        return err.find(refused) != std::string::npos && err.find("Sanitizer") == std::string::npos
+               && err.find("runtime error:") == std::string::npos;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds \"" << refused << "\" and no sanitizer report";
+    }
+};
+
+/// A client whose `connected` handler gives a credit its backend refuses, the `nth` allocation from the credit on made to
+/// fail: under the dispatch, the refusal's drain runs at once (`act_on_backend()`), and a datagram the system refuses
+/// waits for its flush, which fails the transport. The closes told while the credit is on the stack are counted -- the
+/// failed transport's own close is told there, in place, when the allocation that queues it fails -- and their handler
+/// runs what the case armed.
+class CreditsAtItsConnected final : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    qb::io::test::FakeQuicBackend *raw            = nullptr;
+    std::size_t                    nth            = 0;     ///< the allocation from the credit on that fails
+    bool                           fired          = false; ///< it was reached, and failed
+    std::size_t                    told_in_credit = 0;     ///< closes told while the credit is on the stack
+    std::function<void()>          at_close_in_credit;     ///< run by such a close's handler
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        qb::io::quic::packet oversized; // a datagram the UDP socket refuses at once (EMSGSIZE): its flush fails the transport
+        oversized.remote = raw->last_remote;
+        oversized.local  = raw->last_local;
+        oversized.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+        raw->queued_packets.push_back(std::move(oversized));
+        raw->throw_on_next_credit = true;
+        _in_credit                = true;
+        arm(nth);
+        try {
+            extend_stream_credit(0, 0, 1);
+        } catch (...) {
+            // the backend's refusal, or an allocation's: the credit's own word, not the case's
+        }
+        fired      = disarm();
+        _in_credit = false;
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        if (!_in_credit)
+            return;
+        ++told_in_credit;
+        if (auto act = std::exchange(at_close_in_credit, nullptr)) // out of the endpoint first: it may destroy the endpoint
+            act();
+    }
+
+private:
+    bool _in_credit = false;
+};
+
+/// One pass: a client connected, its `connected` handler's credit made with the `nth` allocation failing. Returns the
+/// client, for the case to read; `at_close` runs in the handler of a close told under the credit.
+inline std::unique_ptr<CreditsAtItsConnected>
+a_pass(std::size_t nth, std::function<void(std::unique_ptr<CreditsAtItsConnected> &)> const &at_close) {
+    auto  fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+    auto *raw  = fake.get();
+    auto  ep   = std::make_unique<CreditsAtItsConnected>(std::unique_ptr<qb::io::quic::backend>(std::move(fake)));
+    ep->raw    = raw;
+    ep->nth    = nth;
+    if (!ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+        return nullptr;
+    if (at_close)
+        ep->at_close_in_credit = [&ep, &at_close] {
+            at_close(ep);
+        };
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "h3", {}});
+    try {
+        ep->poll();
+    } catch (std::bad_alloc const &) {
+        // an allocation the drains held, let go at the poll's end: the pass's own outcome
+    }
+    if (ep)
+        ep->at_close_in_credit = nullptr;
+    return ep;
+}
+
+} // namespace quic_native_alloc_failure_credit_test
+
+/**
+ * @test An endpoint destroyed by the handler of the close its failed transport tells in place, under a credit given under
+ *       a dispatch, is refused
+ * @brief Huly QB-1284: a credit a handler gives under a dispatch runs under no frame of its own and no call's scope --
+ *        no code of the program runs under its backend's own method; what the backend's refusal drains at once
+ *        (`act_on_backend()`) runs under frames of its own, which share the mark of the dispatch's drain. One code of the
+ *        program runs there: a failed transport's own close, told in place when the allocation that queues it fails
+ *        (every other close a failure under a dispatch makes waits for the drain on the stack). Every allocation from the
+ *        credit on failed in turn: the one that tells that close under the credit is found, and the endpoint destroyed by
+ *        its handler -- refused as the handler returns, before anything of the endpoint is read.
+ */
+TEST(QuicNativeAllocFailureDeathTest, AnEndpointDestroyedByTheCloseItsFailedTransportTellsInPlaceUnderACreditIsRefused) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_native_alloc_failure_credit_test;
+    qb::io::async::init();
+    std::size_t in_place = 0, fired = 0;
+    for (std::size_t n = 1; n < kBound; ++n) {
+        const auto ep = t::a_pass(n, nullptr);
+        ASSERT_NE(ep, nullptr) << "the client did not connect";
+        if (!ep->fired)
+            break; // the credit made fewer allocations: every one was failed in turn
+        ++fired;
+        if (ep->told_in_credit == 1 && in_place == 0)
+            in_place = n;
+        EXPECT_LE(ep->told_in_credit, 1u) << "allocation " << n << ": the failed transport's close was told twice under the credit";
+    }
+    std::cout << "[  ALLOC   ] a credit under a dispatch: " << fired << " allocation(s) failed in turn; the close told in place at " << in_place
+              << '\n';
+    ASSERT_GE(fired, 1u) << "the credit made no allocation: the sweep proves nothing";
+    ASSERT_NE(in_place, 0u) << "no failure told the failed transport's close under the credit: the case proves nothing";
+    const auto destroyed = [in_place] {
+        static_cast<void>(t::a_pass(in_place, [](std::unique_ptr<t::CreditsAtItsConnected> &ep) { ep.reset(); }));
+        std::fprintf(stderr, "PRECONDITION NOT HELD: the close's handler destroyed nothing, or the process went on\n");
+        std::_Exit(3);
+    };
+    EXPECT_DEATH(destroyed(), ::testing::MakeMatcher(new t::refused_before_any_report)) << "allocation " << in_place;
 }

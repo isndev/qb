@@ -1334,7 +1334,7 @@ policy.
   `quic::server`) no frame is linked any more -- it takes the endpoint's own --, a data event's hand-over with nothing
   to deliver is answered in line, its session is held across the hand-over only when it has something to hand over, its
   protocol is asked first whether it goes on, and no call of the endpoint is opened under the drain's own: a session's
-  flush costs 540 against 950 before, a stream's data fed to its session 960 against 1 300; 3.3.0 spent 220 and 809
+  flush costs 540 against 950 before, a stream's data fed to its session 929 against 1 300; 3.3.0 spent 220 and 809
   there, and what remains above it is the endpoint's, as above, and the registry's own work of this cycle -- its frames,
   the hold of a session across a hand-over that runs the program's code, its checks of a stream's end, of the sessions
   taken out of it and of the transport, and the server's settlement after each drain. `sizeof(endpoint)` is unchanged;
