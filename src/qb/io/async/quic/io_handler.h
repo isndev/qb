@@ -817,11 +817,21 @@ private:
             case fed::gone:
                 return false; // a hand-over reset or finished it, or the stream is no longer its own
         }
+        if (later == 0) [[likely]] {
+            // The registry's session of the stream -- the one fed, or one a handler under the read registered in its
+            // place --, held across its hand-over, whose sends run the program's code. With nothing to hand over nothing
+            // runs (nothing_to_hand_over()): looked up, not held, and the transport is the one checked after the read.
+            const auto at = _sessions.find(stream_key{ev.connection_id, ev.id});
+            if (at == _sessions.end())
+                return true;
+            if (nothing_to_hand_over(*at->second)) [[likely]]
+                return true;
+            const auto session = at->second;
+            // A hand-over that ended the transport -- its send's drain failed, the close's handler connected again --:
+            // the old connection's data is not told.
+            return hand_over_what_it_holds(ep, *session, server_role) == stream_end::open && same();
+        }
         auto session = session_handle(ev.connection_id, ev.id);
-        // A hand-over that ended the transport -- its send's drain failed, the close's handler connected again --: the
-        // old connection's data is not told.
-        if (later == 0) [[likely]]
-            return !session || (hand_over(ep, *session, server_role) == stream_end::open && same());
         // It ended under the read: what the read consumed is given back after its hand-over's reset or FIN -- and given
         // back when that hand-over throws.
         auto end = stream_end::open;

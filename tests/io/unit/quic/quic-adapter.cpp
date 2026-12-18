@@ -13625,6 +13625,7 @@ public:
         std::string text;
     };
     static inline std::function<void(Session &, std::string const &)> at_frame;
+    static inline std::function<void(Session &)>                      at_end; ///< run by its on(event::disconnected)
     static inline int                                                 ends = 0, eos = 0;
 
     void
@@ -13635,6 +13636,8 @@ public:
     void
     on(qb::io::async::event::disconnected &&) {
         ++ends;
+        if (at_end)
+            at_end(*this);
     }
     void
     on(qb::io::async::event::eos &&)
@@ -13840,4 +13843,34 @@ TEST(QuicAdapterConnector, ASessionOfOnesOwnTypeWhoseReadsMayThrowIsHandedOverTh
     EXPECT_FALSE(t::ReadsThatMayThrow::throw_at_next_read) << "the session's read was not followed by its hand-over: the case "
                                                               "proves nothing";
     EXPECT_EQ(raw->send_stream_data_calls, 0);
+}
+
+/**
+ * @test A session its own end lets go from the registry, told by its hand-over after a data event, is held across that
+ *       hand-over
+ * @brief Huly QB-1283: after each data event the registry hands the session's output over, the session held across it:
+ *        the hand-over runs the program's code -- the session's on(event::disconnected) when its protocol ended it --,
+ *        which may let it go. A session with nothing to hand over runs none, and is not held. Unheld, the session the
+ *        handler let go was freed under its own end, and the hand-over read it after: a heap-use-after-free under ASan.
+ */
+TEST(QuicAdapterConnector, ASessionItsOwnEndLetsGoAtItsHandOverIsHeldAcrossIt) {
+    namespace t             = quic_adapter_hand_over_test;
+    using quiet             = t::Session<false>;
+    FakeQuicBackend    *raw = nullptr;
+    t::Connector<false> client{make_fake(raw)};
+    client.end_at_creation = true; // its protocol ended as it is created: its first read's hand-over delivers and ends it
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    quiet::ends     = 0;
+    quiet::at_frame = nullptr;
+    bool let_go     = false;
+    quiet::at_end   = [&client, &let_go](quiet &session) {
+        client.unregisterSession(session.connection_id(), session.id());
+        let_go = true;
+    };
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "end!");
+    client.poll();
+    quiet::at_end = nullptr;
+    ASSERT_TRUE(let_go) << "the session's end was not told at its hand-over: the case proves nothing";
+    EXPECT_EQ(quiet::ends, 1);
+    EXPECT_EQ(client.stream_session(0, 1), nullptr) << "the session its own end let go is still registered";
 }
