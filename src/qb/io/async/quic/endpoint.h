@@ -968,12 +968,14 @@ private:
     }
 
     /// `drain_backend_events()`, under the frame of the function that drains. Each pass that tells something -- kept
-    /// closes, a batch -- is followed by ONE packet drain, whether or not a handler sent, and the events are drained
-    /// again, until a pass tells nothing: what the handlers left the backend to write -- an acknowledgement due by
-    /// then, a credit -- leaves once they have all run, and what writing it queued is told before the hooks. Packets
-    /// still owed when it begins (`_credit_packets_pending`: a credit, or a read's own -- `handle_io()` drains none
-    /// before its events) are drained after its first pass, told or not. Not under close(), which writes what it left
-    /// itself: a backend a close's handler put in place holds nothing of the socket being closed.
+    /// closes, a batch -- is followed by ONE packet drain, whether or not a handler sent: what the handlers left the
+    /// backend to write -- an acknowledgement due by then, a credit -- leaves once they have all run. The events are
+    /// then drained once more -- what the writing queued is told before the hooks --, and after that a pass repeats
+    /// only when a handler or a credit asked, as before: a backend that never runs dry is told one batch more in the
+    /// call, and the call returns. Packets still owed when it begins (`_credit_packets_pending`: a credit, or a
+    /// read's own -- `handle_io()` drains none before its events) are drained after its first pass, told or not, and
+    /// ask for the events again as a credit's do. Not under close(), which writes what it left itself: a backend a
+    /// close's handler put in place holds nothing of the socket being closed.
     void
     drain_events_under(detail::endpoint_own_frame &frame) {
         if (!_backend && !closes_pending())
@@ -999,6 +1001,7 @@ private:
         // it is done (`call_scope`).
         bool packets_failed = false;
         bool left_to_outer  = false;
+        bool once_more      = true; // the one pass a packet drain made for what a pass told may ask for
         for (;;) {
             _draining_events = true;
             do {
@@ -1041,8 +1044,11 @@ private:
                 }
                 // ONE packet drain after what this pass told, whether or not a handler sent; the packets owed -- a
                 // read's own, a credit's --, as before. Then the events again: writing can itself queue a close, told
-                // under this same guard, before the outermost reap -- until a pass tells nothing.
+                // under this same guard, before the outermost reap. Owed packets ask for them at each of their drains,
+                // as a credit's always did; a drain made for what a pass told alone asks once in a call -- asking at
+                // each, a backend that had events at every drain kept the call from ever returning.
                 if (((told && _closing_depth == 0) || _credit_packets_pending) && _backend && !packets_failed) {
+                    const bool owed = _credit_packets_pending; // read before the drain takes it
                     try {
                         drain_packets_under(frame);
                     } catch (...) {
@@ -1053,7 +1059,8 @@ private:
                         hold("a QUIC endpoint's packet drain after its events");
                         packets_failed = true;
                     }
-                    _drain_events_again = true;
+                    if (owed || std::exchange(once_more, false))
+                        _drain_events_again = true;
                 }
                 if (events_failed)
                     break;

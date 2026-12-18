@@ -13411,6 +13411,13 @@ TEST(QuicAdapterEndpoint, OnePacketDrainFollowsABatchWhetherOrNotAHandlerSent) {
     before = raw->drain_packets_calls;
     endpoint.poll(); // a handler that sends: its send drains at once, as it did
     EXPECT_EQ(raw->drain_packets_calls, before + 3) << "the call's drain, the send's, one after the batch";
+
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'c'));
+    endpoint.on_data = [raw](t::HeldEndpoint &, qb::io::async::quic::event::stream_data const &) {
+        raw->close_on_next_packet_drain = true; // what the drain after this batch writes ends the connection
+    };
+    endpoint.poll();
+    EXPECT_EQ(endpoint.closes, 1) << "the close the drain after the batch queued waited for another call";
 }
 
 /**
@@ -13482,4 +13489,38 @@ TEST(QuicAdapterEndpoint, ACloseFromAHandlerOfAReadsEventsDrainsTheReadsPacketsF
         endpoint.poll();
         EXPECT_EQ(at_the_close() - before, 1) << "a close under a call drained packets of its own before the backend closed";
     }
+}
+
+/**
+ * @test A backend that has events at every drain is told one batch more in a call, two more in a read, and the call
+ *       returns
+ * @brief Huly QB-1284: the packet drain that follows a pass of events asked for the events again each time, until a
+ *        pass told nothing -- with a backend that never runs dry, never: the call did not return, where one batch a
+ *        call was told. It asks once in a call; from there a pass repeats only when a handler or a credit asked, as
+ *        before. The backend here is refilled by its handler, which asks nothing of the endpoint, and gives up after a
+ *        thousand events: a call that had not returned by then fails here instead of hanging.
+ */
+TEST(QuicAdapterEndpoint, ABackendThatNeverRunsDryIsToldOneBatchMoreInACallAndTheCallReturns) {
+    namespace t          = quic_adapter_read_order_test;
+    FakeQuicBackend *raw = nullptr;
+    t::HeldEndpoint  endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    int  told        = 0;
+    bool gave_up     = false;
+    endpoint.on_data = [&](t::HeldEndpoint &, qb::io::async::quic::event::stream_data const &) {
+        if (++told < 1000)
+            raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'n')); // never dry: one more at each event
+        else
+            gave_up = true;
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+    endpoint.poll();
+    EXPECT_FALSE(gave_up) << "the call returned only once its backend ran dry";
+    EXPECT_EQ(told, 2) << "a call's batch, and the one the drain after it asked for";
+
+    told = 0;
+    t::a_read(endpoint); // the event left queued, then the same
+    EXPECT_FALSE(gave_up) << "the read returned only once its backend ran dry";
+    EXPECT_EQ(told, 3) << "a read's batch, the one its own packets' drain asked for, and the one the drain after that asked for";
+    raw->queued_events.clear();
 }
