@@ -791,8 +791,8 @@ once.
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:48-52` |
-| `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:66-194` |
-| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:219-240` |
+| `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:67-211` |
+| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:236-257` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
@@ -803,10 +803,10 @@ request (added to your `Request<Resp>` subtype) and let the responder de-duplica
   before cache lookup, effect or reply, (2) for a non-default key already in
   the cache, replies the cached response **without** running `fn`, otherwise (3) runs `fn`, caches
   the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`
-  (`idempotency.h:196-240`).
+  (`idempotency.h:213-257`).
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
-  member (`idempotency.h:54-194`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies only once the map is whole again -- evicted (its node reused for the new entry), replaced, cleared, moved over or destroyed with the map -- so a value whose destructor calls `find()` or `put()` meets a consistent map, and what it puts while `clear()` runs stays (`idempotency.h:103-117`, `:135-153`, `:173-180`).
+  member (`idempotency.h:54-211`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it, the list unlinking each node before it destroys the entry -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:104-118`, `:136-155`, `:175-190`).
 
 ### Example
 
@@ -1000,7 +1000,7 @@ qb::io::async::task<bool> onInit() override {
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:144`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
-| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:221,67`) |
+| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:238,68`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:66`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 

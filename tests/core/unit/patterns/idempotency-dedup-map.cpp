@@ -23,16 +23,33 @@
  *   - copies own their index and remain independent through source mutation/destruction;
  *   - failed copy assignment leaves the destination unchanged; moves keep a valid LRU.
  *   - a hash with throwing swap keeps copy construction but cannot use copy assignment.
- *   - a value whose destructor reaches back into its map dies once the map is whole again: cleared, evicted,
- *     replaced, destroyed with the map or moved over.
+ *   - a value whose destructor reaches back into its map dies with the map whole: evicted or replaced once the new
+ *     value is in, cleared, destroyed with the map or moved over once nothing names it; clear() and the destructor
+ *     allocate nothing; a key that cannot be assigned still evicts.
  */
 
+#include <atomic>
+#include <cstddef>
+#include <optional>
 #include <gtest/gtest.h>
 #include <qb/core/patterns.h>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts each
+
+// This binary's allocations, counted: what clear() and the destructor allocate is read as the count's difference.
+namespace dedup_map_alloc {
+std::atomic<std::size_t> made{0};
+} // namespace dedup_map_alloc
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    dedup_map_alloc::made.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 
 namespace throwing_swap_test {
 struct Key {
@@ -222,8 +239,10 @@ TEST(DedupMap, MoveConstructionAndAssignmentRetainLru) {
 
 // ---------------------------------------------------------------------------------------------
 // A cached value whose destructor reaches back into its map -- a response holding a handle that tells the responder
-// it is gone -- dies only once the map is whole again. A Tattler, as it dies, looks a key up in its map and records
-// what it saw (the map's size, whether the key is there and the key field of what it found); some also put an entry.
+// it is gone -- dies with the map whole. A Tattler, as it dies, looks a key up in its map and records what it saw (the
+// map's size, whether the key is there and the key field of what it found); some also put an entry. A sticky one keeps
+// its map when it is moved from, so the moved-from value an eviction leaves in its node reaches back too, from inside
+// the list's pop_front(): which unlinks the node before it destroys the entry (libstdc++, libc++ and the MSVC STL).
 // Until 3.4 clear() destroyed the values while the index still named them, an eviction destroyed the evicted value
 // before the new entry was in, a replacement released the old value inside the assignment, the destructor destroyed
 // the values after the index, and a move assignment destroyed the old values while the old index named them: a value
@@ -235,38 +254,47 @@ struct Tattler;
 using Map = qb::dedup_map<int, Tattler>;
 
 struct Seen {
-    int         who;            ///< the key field of the value that died
-    std::size_t size;           ///< the map's size as it died
-    bool        found;          ///< its probe key was in the map
-    int         found_who = -1; ///< the key field of what the probe found
+    int         who;               ///< the key field of the value that died
+    bool        moved_from;        ///< it was a moved-from value
+    std::size_t size;              ///< the map's size as it died
+    bool        found     = false; ///< its probe key was in the map
+    int         found_who = -1;    ///< the key field of what the probe found
 };
 std::vector<Seen> g_seen;
 
 struct Tattler {
-    int  who     = 0;
-    Map *map     = nullptr; ///< armed while set: it reaches back into this map as it dies
-    int  probe   = 0;       ///< the key it looks up as it dies
-    int  put_key = 0;       ///< a key it puts (a disarmed value) as it dies; 0: none
+    int  who        = 0;
+    Map *map        = nullptr; ///< armed while set: it reaches back into this map as it dies
+    int  probe      = 0;       ///< the key it looks up as it dies
+    int  put_key    = 0;       ///< a key it puts (a disarmed value) as it dies; 0: none
+    bool sticky     = false;   ///< a moved-from value keeps the map, and reaches back too
+    bool moved_from = false;
 
     Tattler() = default;
-    Tattler(int const w, Map &m, int const p, int const k = 0)
+    Tattler(int const w, Map &m, int const p, int const k = 0, bool const s = false)
         : who(w)
         , map(&m)
         , probe(p)
-        , put_key(k) {}
+        , put_key(k)
+        , sticky(s) {}
     Tattler(Tattler &&other) noexcept
         : who(other.who)
-        , map(std::exchange(other.map, nullptr))
+        , map(other.sticky ? other.map : std::exchange(other.map, nullptr))
         , probe(other.probe)
-        , put_key(other.put_key) {}
+        , put_key(other.put_key)
+        , sticky(other.sticky) {
+        other.moved_from = true;
+    }
     Tattler &
     operator=(Tattler &&other) noexcept {
         if (this != &other) {
             die(); // what this value held goes, as it would for a handle
-            who     = other.who;
-            map     = std::exchange(other.map, nullptr);
-            probe   = other.probe;
-            put_key = other.put_key;
+            who              = other.who;
+            map              = other.sticky ? other.map : std::exchange(other.map, nullptr);
+            probe            = other.probe;
+            put_key          = other.put_key;
+            sticky           = other.sticky;
+            other.moved_from = true;
         }
         return *this;
     }
@@ -283,7 +311,7 @@ Tattler::die() noexcept {
     Map *const m = std::exchange(map, nullptr);
     if (m == nullptr)
         return;
-    Seen seen{who, m->size(), false};
+    Seen seen{who, moved_from, m->size()};
     if (Tattler const *const found = m->find(probe)) {
         seen.found     = true;
         seen.found_who = found->who;
@@ -295,22 +323,23 @@ Tattler::die() noexcept {
 
 } // namespace dedup_map_reentry_test
 
-TEST(DedupMap, AValueDyingInClearFindsTheMapEmptyAndWhatItPutsStays) {
+TEST(DedupMap, AValueDyingInClearMeetsAConsistentMapAndWhatItPutsGoesToo) {
     using namespace dedup_map_reentry_test;
     g_seen.clear();
     Map m(8);
-    m.put(1, Tattler{1, m, 2, 101});
-    m.put(2, Tattler{2, m, 1, 102});
-    m.put(3, Tattler{3, m, 1, 103});
+    m.put(1, Tattler{1, m, 2, 101});   // 2 is being cleared: not found
+    m.put(2, Tattler{2, m, 101, 102}); // 101, put by 1 as it died: found
+    m.put(3, Tattler{3, m, 102});      // 102, put by 2: found
     m.clear();
     ASSERT_EQ(g_seen.size(), 3u);
-    for (Seen const &seen : g_seen)
-        EXPECT_FALSE(seen.found) << seen.who << " died while the map still named the values being cleared";
-    EXPECT_EQ(m.size(), 3u) << "what the dying values put stays";
-    for (int const key : {101, 102, 103})
-        EXPECT_TRUE(m.contains(key)) << key;
-    for (int const key : {1, 2, 3})
+    EXPECT_FALSE(g_seen[0].found) << "an entry being cleared is found by no lookup";
+    EXPECT_TRUE(g_seen[1].found) << "what a dying value put is in the map, whole";
+    EXPECT_TRUE(g_seen[2].found);
+    EXPECT_EQ(m.size(), 0u) << "what the dying values put goes too";
+    for (int const key : {1, 2, 3, 101, 102})
         EXPECT_FALSE(m.contains(key)) << key;
+    m.put(4, Tattler{});
+    EXPECT_TRUE(m.contains(4)) << "the map works on";
 }
 
 TEST(DedupMap, AnEvictedValueDiesOnceTheNewEntryIsIn) {
@@ -329,6 +358,25 @@ TEST(DedupMap, AnEvictedValueDiesOnceTheNewEntryIsIn) {
     EXPECT_TRUE(m.contains(3));
 }
 
+TEST(DedupMap, WhatAnEvictionLeavesInTheNodeDiesUnlinkedAndUnlisted) {
+    using namespace dedup_map_reentry_test;
+    g_seen.clear();
+    Map m(2);
+    m.put(1, Tattler{1, m, 1, 0, true}); // sticky: its moved-from self reaches back from inside pop_front()
+    m.put(2, Tattler{});
+    g_seen.clear();      // put()'s own argument, moved from into the node, reached back as it died
+    m.put(3, Tattler{}); // evicts 1
+    ASSERT_EQ(g_seen.size(), 2u);
+    EXPECT_TRUE(g_seen[0].moved_from) << "first the moved-from value, in the node the list destroys";
+    EXPECT_EQ(g_seen[0].size, 1u) << "the node is out of the list as what is in it dies";
+    EXPECT_FALSE(g_seen[0].found) << "and out of the index";
+    EXPECT_FALSE(g_seen[1].moved_from) << "then the evicted value, at the end of put()";
+    EXPECT_EQ(g_seen[1].size, 2u);
+    EXPECT_FALSE(g_seen[1].found);
+    EXPECT_TRUE(m.contains(2));
+    EXPECT_TRUE(m.contains(3));
+}
+
 TEST(DedupMap, AReplacedValueDiesOnceItsSuccessorIsIn) {
     using namespace dedup_map_reentry_test;
     g_seen.clear();
@@ -340,25 +388,25 @@ TEST(DedupMap, AReplacedValueDiesOnceItsSuccessorIsIn) {
     EXPECT_TRUE(g_seen[0].found);
     EXPECT_EQ(g_seen[0].found_who, 11) << "the replaced value saw its successor in the map";
     g_seen.clear();
-    m.clear(); // 11 dies: an empty map
+    m.clear(); // 11 dies: a map being cleared
     ASSERT_EQ(g_seen.size(), 1u);
     EXPECT_FALSE(g_seen[0].found);
 }
 
-TEST(DedupMap, AValueDyingWithTheMapFindsItWholeAndWhatItPutsDiesToo) {
+TEST(DedupMap, AValueDyingWithTheMapMeetsItConsistentAndWhatItPutsGoesToo) {
     using namespace dedup_map_reentry_test;
     g_seen.clear();
     {
         Map m(4);
         m.put(1, Tattler{1, m, 2, 5});
-        m.put(2, Tattler{2, m, 1});
+        m.put(2, Tattler{2, m, 5});
     }
     ASSERT_EQ(g_seen.size(), 2u);
-    for (Seen const &seen : g_seen)
-        EXPECT_FALSE(seen.found) << seen.who << " died while the map's index named the values, or was gone";
+    EXPECT_FALSE(g_seen[0].found) << "an entry being destroyed is found by no lookup";
+    EXPECT_TRUE(g_seen[1].found) << "what a dying value put is in the map, whole, until it goes too";
 }
 
-TEST(DedupMap, AValueMovedOverDiesOnceTheMapHoldsWhatReplacedIt) {
+TEST(DedupMap, AValueMovedOverDiesFirstMeetingAnEmptyMap) {
     using namespace dedup_map_reentry_test;
     g_seen.clear();
     Map a(4);
@@ -368,8 +416,65 @@ TEST(DedupMap, AValueMovedOverDiesOnceTheMapHoldsWhatReplacedIt) {
     a = std::move(b);
     ASSERT_EQ(g_seen.size(), 1u);
     EXPECT_EQ(g_seen[0].who, 1);
-    EXPECT_EQ(g_seen[0].size, 1u);
-    EXPECT_TRUE(g_seen[0].found) << "the map held what was moved into it";
+    EXPECT_EQ(g_seen[0].size, 0u) << "the map's own entries go first";
+    EXPECT_FALSE(g_seen[0].found);
     EXPECT_TRUE(a.contains(7));
     EXPECT_FALSE(a.contains(1));
+}
+
+// A key type that cannot be assigned -- a const member -- keys a dedup_map as it did in 3.3.0: an eviction never
+// assigns a key.
+namespace const_key_test {
+struct Key {
+    const int v;
+    bool      operator==(const Key &) const = default;
+};
+} // namespace const_key_test
+
+template <>
+struct std::hash<const_key_test::Key> {
+    std::size_t
+    operator()(const_key_test::Key const &key) const noexcept {
+        return std::hash<int>{}(key.v);
+    }
+};
+
+static_assert(!std::is_copy_assignable_v<const_key_test::Key>);
+
+TEST(DedupMap, AKeyThatCannotBeAssignedStillEvicts) {
+    using const_key_test::Key;
+    qb::dedup_map<Key, int> m(2);
+    m.put(Key{1}, 10);
+    m.put(Key{2}, 20);
+    m.put(Key{3}, 30); // evicts 1
+    EXPECT_FALSE(m.contains(Key{1}));
+    EXPECT_TRUE(m.contains(Key{2}));
+    ASSERT_NE(m.find(Key{3}), nullptr);
+    EXPECT_EQ(*m.find(Key{3}), 30);
+    m.clear();
+    EXPECT_EQ(m.size(), 0u);
+}
+
+/**
+ * @test clear() and the destructor allocate nothing: they drop the entries where they are, the index first. Counted by
+ *       the replaced global allocation functions (qb_test_global_allocation.h), which first see what put() allocates;
+ *       skipped where a sanitizer's runtime defines every allocation form and none can be replaced.
+ */
+TEST(DedupMap, ClearAndTheDestructorAllocateNothing) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none counted";
+    std::optional<qb::dedup_map<int, int>> m(std::in_place, 8);
+    const auto                             shown = dedup_map_alloc::made.load();
+    for (int k = 1; k <= 5; ++k)
+        m->put(k, k);
+    ASSERT_GT(dedup_map_alloc::made.load(), shown) << "the count did not see the entries put() allocates";
+    auto before = dedup_map_alloc::made.load();
+    m->clear();
+    EXPECT_EQ(dedup_map_alloc::made.load() - before, 0u) << "clear() allocated";
+    EXPECT_EQ(m->size(), 0u);
+    for (int k = 1; k <= 5; ++k)
+        m->put(k, k);
+    before = dedup_map_alloc::made.load();
+    m.reset();
+    EXPECT_EQ(dedup_map_alloc::made.load() - before, 0u) << "the destructor allocated";
 }
