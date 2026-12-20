@@ -127,8 +127,9 @@ arms its timer: what a handler sends leaves with them (3.4). Its statistics are 
 `stats()` read in a handler of a read's events counts what the read received, not yet what it writes. A handler
 that closes the endpoint or a connection, fails its transport (a class's own `fail_transport()`), starts it again
 (`connect()`, `listen()` after a close) or puts another backend in place has the read's packets written first --
-over a backend `set_backend()` handed over too: nothing closes the socket or takes the backend away before them --,
-and a `connected` the read completes is told once what the backend gives of them is written: the handshake's last
+over a backend `set_backend()` handed over too: nothing closes the socket or takes the backend away before them; on
+a live endpoint that write is the old backend's last, a datagram the system refuses there dropped and the transport
+the new backend starts on not failed for it --, and a `connected` the read completes is told once what the backend gives of them is written: the handshake's last
 flight when the library gives it in that pass -- its pacer may hold it for a later pass of the endpoint (its timer),
 as in 3.3.0 --, whatever the handler then asks of the backend.
 A handler that calls the backend itself (`backend()`) acts before the rest of the read's packets: a
