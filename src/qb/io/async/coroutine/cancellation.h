@@ -157,8 +157,8 @@ public:
      *          the address it was registered at until it is destroyed: the slots grow by segments that never move --
      *          one, then one as large as all before it each time -- so the token runs no user code (a callable's
      *          call or destructor) while it rewrites its books, and none to grow them. `cancel()` and the destruction
-     *          of an uncancelled token visit every slot the token ever used -- at most the number of callbacks it
-     *          ever held at once --, and a cancelled token's destruction visits none.
+     *          of an uncancelled token visit every slot the token ever used -- a freed slot is taken again before
+     *          a new one --, and the destruction after a `cancel()` that ran every callback visits none.
      */
     class callback_slots {
     public:
@@ -498,9 +498,9 @@ public:
      *          first and is destroyed after its call, so a `remove_on_cancel(id)` issued while they run
      *          (by an awaiter a previous callback tore down) still finds the ones not reached: *a callback
      *          is never invoked after `remove_on_cancel` returned*, even mid-`cancel()`, which every awaiter
-     *          registered by `on_cancel` relies on. It visits every slot the token ever used -- at most the
-     *          number of callbacks it ever held at once --, and leaves none for the state's destruction to
-     *          visit. Before this held, each awaiter carried a
+     *          registered by `on_cancel` relies on. It visits every slot the token ever used -- a freed slot
+     *          is taken again before a new one --, and once it has run every callback it leaves none for the
+     *          state's destruction to visit. Before this held, each awaiter carried a
      *          `std::shared_ptr<bool>` liveness flag captured into its callback -- a heap control
      *          block and a closure on EVERY `qb::ask`, semaphore park and `check_cancelled`.
      */

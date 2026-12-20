@@ -605,8 +605,8 @@ policy.
   Fixed). They sit now in slots that never move, in segments of 1, 1, 2, 4... slots: as many allocations as 3.3.0's
   vector at every count. An id names its slot under a generation; a removal frees the slot and the next registration
   takes it before a new one; an id is still issued once in a token's life, and a removed id never removes another
-  registration. `cancel()` and the destruction of an uncancelled token visit every slot the token ever used -- at
-  most the number of callbacks it ever held at once --, and a cancelled token's destruction visits none. Instructions per operation, here against 3.3.0, with AppleClang 21 / libc++ then g++ 16 / libstdc++
+  registration. `cancel()` and the destruction of an uncancelled token visit every slot the token ever used -- a
+  freed slot is taken again before a new one --, and the destruction after a `cancel()` that ran every callback visits none. Instructions per operation, here against 3.3.0, with AppleClang 21 / libc++ then g++ 16 / libstdc++
   (macOS arm64): a registration and its removal on a long-lived token 123 / 130, 88 / 92; a token made with one
   callback, which is removed, then dropped 1078 / 1133, 1042 / 1073; with eight 3503 / 3837, 3171 / 3253; with 1000
   removed oldest first 142 340 / 1 665 283, 118 061 / 1 602 922. What an observer sees: `cancel()` runs the
