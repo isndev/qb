@@ -203,7 +203,7 @@ TEST(CancellationToken, CallbacksDoNotAccumulateAcrossRegisterRemoveLoop) {
         EXPECT_EQ(token.get_state()->live_callbacks(), 1u);
         token.remove_on_cancel(id);
         EXPECT_EQ(token.get_state()->live_callbacks(), 0u);
-        EXPECT_EQ(token.get_state()->callbacks.size(), 1u) << "a registration reuses the entry a removal freed";
+        EXPECT_EQ(token.get_state()->callbacks.taken(), 1u) << "a registration reuses the slot a removal freed";
     }
 
     std::atomic<int> fired{0};
@@ -250,8 +250,8 @@ struct registration {
 
 TEST(CancellationToken, RegistrationsAndRemovalsInAnyOrderMatchAModel) {
     // A seeded mix of registrations, removals of live ids in any order, removals of ids already removed, of 0 and of
-    // ids never issued. After each step the token holds exactly the live registrations, in as many entries as were
-    // ever live at once (a registration takes a freed entry first); at cancel() each fires once, and nothing else does.
+    // ids never issued. After each step the token holds exactly the live registrations, in as many slots as were
+    // ever live at once (a registration takes a freed slot first); at cancel() each fires once, and nothing else does.
     using cancellation_token_test::registration;
     std::mt19937_64           rng(20261215u);
     cancellation_token        token;
@@ -290,31 +290,31 @@ TEST(CancellationToken, RegistrationsAndRemovalsInAnyOrderMatchAModel) {
         }
         ASSERT_EQ(token.get_state()->live_callbacks(), live.size()) << "at step " << step;
         most = std::max(most, live.size());
-        ASSERT_EQ(token.get_state()->callbacks.size(), most) << "at step " << step << ": an entry appended, one free";
+        ASSERT_EQ(token.get_state()->callbacks.taken(), most) << "at step " << step << ": a slot taken, one free";
     }
     token.cancel();
     for (std::size_t i = 0; i < all.size(); ++i)
         ASSERT_EQ(fired[i], all[i].live ? 1 : 0) << "registration " << i << (all[i].live ? " (live)" : " (removed)");
 }
 
-// An entry's last generation retires it: removed under generation 2^32 - 1, it never goes back to the free list, so
-// none of its ids comes back. The case writes the entry's word (documented on `state::callbacks`) to reach that
+// A slot's last generation retires it: removed under generation 2^32 - 1, it never goes back to the free list, so
+// none of its ids comes back. The case writes the slot's word (documented on `callback_slots::slot`) to reach that
 // generation without 2^32 registrations.
-TEST(CancellationToken, AnEntrysLastGenerationRetiresIt) {
+TEST(CancellationToken, ASlotsLastGenerationRetiresIt) {
     cancellation_token token;
     auto *const        state = token.get_state();
-    token.remove_on_cancel(token.on_cancel([] {})); // entry 0, free under generation 2
-    ASSERT_EQ(state->callbacks.size(), 1u);
-    auto &word      = state->callbacks[0].first;
+    token.remove_on_cancel(token.on_cancel([] {})); // slot 0, free under generation 2
+    ASSERT_EQ(state->callbacks.taken(), 1u);
+    auto &word      = state->callbacks.at(0).word;
     word            = (std::uint64_t{0xffffffffu} << 32) | (word & 0xffffffffu); // free under the last generation
     const auto last = token.on_cancel([] {});
-    ASSERT_EQ(last, std::uint64_t{0xffffffffu} << 32) << "entry 0 under its last generation";
+    ASSERT_EQ(last, std::uint64_t{0xffffffffu} << 32) << "slot 0 under its last generation";
     token.remove_on_cancel(last);
     EXPECT_EQ(state->live_callbacks(), 0u);
     int        fired = 0;
     const auto next  = token.on_cancel([&fired] { ++fired; });
-    EXPECT_EQ(next, (std::uint64_t{1} << 32) | 1u) << "the retired entry was taken again";
-    EXPECT_EQ(state->callbacks.size(), 2u);
+    EXPECT_EQ(next, (std::uint64_t{1} << 32) | 1u) << "the retired slot was taken again";
+    EXPECT_EQ(state->callbacks.taken(), 2u);
     token.remove_on_cancel(last); // retired: nothing
     EXPECT_EQ(state->live_callbacks(), 1u);
     token.cancel();
@@ -338,9 +338,9 @@ struct registers_when_destroyed {
 };
 } // namespace cancellation_token_test
 
-// The callable a removal takes out dies after the token is done with its entry: a destructor that registers on the same
-// token (same thread, legal) grows `callbacks` while nothing of the removal is left to write there, and every one of its
-// registrations stays. The token's only callback, then the first of two.
+// The callable a removal destroys dies where it is, its slot out of the token's books: a destructor that registers on
+// the same token (same thread, legal) takes other slots and grows `callbacks`, which moves no slot, and every one of
+// its registrations stays. The token's only callback, then the first of two.
 TEST(CancellationToken, ACallableThatRegistersWhenItsRemovalDestroysItLosesNothing) {
     for (int others = 0; others < 2; ++others) {
         cancellation_token token;
@@ -606,34 +606,34 @@ TEST(CancellationToken, AfterACallbackThrowsTheRegistrationsLeftStayRemovable) {
     EXPECT_THROW(token.cancel(), std::runtime_error);
     EXPECT_TRUE(token.is_cancelled());
     EXPECT_EQ(fired, 0) << "the walk ends where the callback threw";
-    EXPECT_EQ(token.get_state()->live_callbacks(), 2u);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 1u) << "the one that threw ran: it is out, the second is left";
     token.remove_on_cancel(second);
-    EXPECT_EQ(token.get_state()->live_callbacks(), 1u);
-    token.remove_on_cancel(first);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 0u);
+    token.remove_on_cancel(first);  // ran already
     token.remove_on_cancel(second); // removed already
     EXPECT_EQ(token.get_state()->live_callbacks(), 0u);
     token.cancel(); // cancelled already: nothing runs
     EXPECT_EQ(fired, 0);
 }
 
-// A registration takes the entry the last removal freed: registering one callback at a time -- a wait that registers
-// and removes -- keeps one entry, however often it repeats, and the callbacks run in the order of their entries.
-TEST(CancellationToken, OneCallbackAtATimeKeepsOneEntryAndAReusedEntryRunsInItsPlace) {
+// A registration takes the slot the last removal freed: registering one callback at a time -- a wait that registers
+// and removes -- keeps one slot, however often it repeats, and the callbacks run in the order of their slots.
+TEST(CancellationToken, OneCallbackAtATimeKeepsOneSlotAndAReusedSlotRunsInItsPlace) {
     cancellation_token token;
     for (int round = 0; round < 3; ++round) {
         auto const id = token.on_cancel([] {});
         EXPECT_NE(id, 0u);
-        EXPECT_EQ(token.get_state()->callbacks.size(), 1u) << "round " << round << ": a registration appended an entry";
+        EXPECT_EQ(token.get_state()->callbacks.taken(), 1u) << "round " << round << ": a registration took a new slot";
         token.remove_on_cancel(id);
     }
     std::vector<int> order;
     auto const       first  = token.on_cancel([&order] { order.push_back(1); });
     auto const       second = token.on_cancel([&order] { order.push_back(2); });
-    EXPECT_EQ(token.get_state()->callbacks.size(), 2u) << "a second live callback appends the second entry";
+    EXPECT_EQ(token.get_state()->callbacks.taken(), 2u) << "a second live callback takes the second slot";
     EXPECT_NE(first, second);
     token.remove_on_cancel(first);
-    token.on_cancel([&order] { order.push_back(3); }); // the first entry, freed: it runs before the second
-    EXPECT_EQ(token.get_state()->callbacks.size(), 2u);
+    token.on_cancel([&order] { order.push_back(3); }); // the first slot, freed: it runs before the second
+    EXPECT_EQ(token.get_state()->callbacks.taken(), 2u);
     token.cancel();
     EXPECT_EQ(order, (std::vector<int>{3, 2}));
 }
