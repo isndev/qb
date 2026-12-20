@@ -58,6 +58,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <random>
 #include <set>
@@ -545,6 +546,138 @@ TEST(CancellationToken, ADeathThatDropsTheTokensLastCopyWhileCancelRunsLeavesThe
     EXPECT_EQ(ran, 1);
     EXPECT_EQ(other, 1) << "the walk stopped where the token's last copy went";
     EXPECT_EQ(destroyed, 1);
+}
+
+namespace cancellation_token_test {
+// What a callable holds whose destruction, by its state's own destruction, reaches the token: `action` runs when it dies.
+struct on_death {
+    std::function<void()> action;
+    ~on_death() {
+        if (action)
+            action();
+    }
+};
+
+// What the state's destruction let a dying callable do through a live token being reassigned.
+enum class through_reassigned { copy, remove, reg, cancel, grow };
+
+// A live token, a sibling callback and a callback holding the only owner of an `on_death` whose action reaches the token;
+// the token is reassigned (`token = cancellation_token{}`): its old state goes, and with it the callable. Returns the
+// reassigned token.
+inline cancellation_token
+reassign_under_a_dying_callable(through_reassigned what, cancellation_token &token, cancellation_token &seen) {
+    const auto sibling = token.on_cancel([] {});
+    auto       death   = std::make_shared<on_death>();
+    switch (what) {
+        case through_reassigned::copy:
+            death->action = [&token, &seen] {
+                seen = token;
+            };
+            break;
+        case through_reassigned::remove:
+            death->action = [&token, sibling] {
+                token.remove_on_cancel(sibling);
+            };
+            break;
+        case through_reassigned::reg:
+            death->action = [&token] {
+                (void) token.on_cancel([] {});
+            };
+            break;
+        case through_reassigned::cancel:
+            death->action = [&token] {
+                token.cancel();
+            };
+            break;
+        case through_reassigned::grow:
+            for (int i = 0; i < 14; ++i)
+                (void) token.on_cancel([] {});
+            death->action = [&token] { // 3 more, past slot 15, where the slots' table changes
+                for (int i = 0; i < 3; ++i)
+                    (void) token.on_cancel([] {});
+            };
+            break;
+    }
+    (void) token.on_cancel([death] {}); // 16 bytes: small, as in libc++'s buffer; the only owner
+    death.reset();
+    token = cancellation_token{}; // the old state goes, and the dying callable reaches `token`
+    return token;
+}
+} // namespace cancellation_token_test
+
+// A live token reassigned: the old state's destruction destroys the callables still registered, and one that reaches the
+// token through the object being reassigned finds it naming its new state, never the dying one. At 3549be2f the token
+// still named the old state while it died: a copy, a removal, a registration or a cancel() through it raised its count
+// from 0 and dropped it again, deleting the state a second time inside its own destructor; registrations past slot 15
+// swapped the table the destructor was walking. One case per shape.
+TEST(CancellationToken, AReassignedTokenCopiedByADyingCallableIsTheNewOne) {
+    cancellation_token token, seen{qb::io::async::null_token};
+    (void) cancellation_token_test::reassign_under_a_dying_callable(cancellation_token_test::through_reassigned::copy, token, seen);
+    EXPECT_EQ(seen.get_state(), token.get_state()) << "the dying callable copied the new token";
+}
+
+TEST(CancellationToken, AReassignedTokenADyingCallableRemovesFromIsTheNewOne) {
+    cancellation_token token, seen{qb::io::async::null_token};
+    (void) cancellation_token_test::reassign_under_a_dying_callable(cancellation_token_test::through_reassigned::remove, token, seen);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 0u);
+}
+
+TEST(CancellationToken, AReassignedTokenADyingCallableRegistersOnIsTheNewOne) {
+    cancellation_token token, seen{qb::io::async::null_token};
+    (void) cancellation_token_test::reassign_under_a_dying_callable(cancellation_token_test::through_reassigned::reg, token, seen);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 1u) << "the registration went to the new token";
+}
+
+TEST(CancellationToken, AReassignedTokenADyingCallableCancelsIsTheNewOne) {
+    cancellation_token token, seen{qb::io::async::null_token};
+    (void) cancellation_token_test::reassign_under_a_dying_callable(cancellation_token_test::through_reassigned::cancel, token, seen);
+    EXPECT_TRUE(token.is_cancelled()) << "the dying callable cancelled the new token";
+}
+
+TEST(CancellationToken, AReassignedTokenADyingCallableGrowsPastSlot15IsTheNewOne) {
+    cancellation_token token, seen{qb::io::async::null_token};
+    (void) cancellation_token_test::reassign_under_a_dying_callable(cancellation_token_test::through_reassigned::grow, token, seen);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 3u) << "the registrations went to the new token";
+}
+
+namespace cancellation_token_test {
+// The last copy of a token, a sibling callback and a callback holding the only owner of an `on_death` whose action
+// reaches the token being destroyed: copies it into `seen` (`copy`) or removes the sibling through it.
+inline bool
+drop_under_a_dying_callable(bool copy, cancellation_token &seen) {
+    auto *const token   = new cancellation_token;
+    const auto  sibling = token->on_cancel([] {});
+    bool        ran     = false;
+    auto        death   = std::make_shared<on_death>();
+    if (copy)
+        death->action = [token, &seen, &ran] {
+            seen = *token;
+            ran  = true;
+        };
+    else
+        death->action = [token, sibling, &ran] {
+            token->remove_on_cancel(sibling);
+            ran = true;
+        };
+    (void) token->on_cancel([death] {});
+    death.reset();
+    delete token; // the last copy: its state goes, and the dying callable reaches the token being destroyed
+    return ran;
+}
+} // namespace cancellation_token_test
+
+// The last copy dropped: the state's destruction destroys the callables still registered, and one that reaches the token
+// through the object being destroyed finds it empty -- its copy is empty, its removal does nothing. At 3549be2f the
+// dying object still named the dying state, which was deleted a second time.
+TEST(CancellationToken, ADroppedTokenCopiedByADyingCallableIsEmpty) {
+    cancellation_token seen{qb::io::async::null_token};
+    EXPECT_TRUE(cancellation_token_test::drop_under_a_dying_callable(true, seen));
+    EXPECT_FALSE(static_cast<bool>(seen)) << "the dying callable copied a token naming the dying state";
+}
+
+TEST(CancellationToken, ADroppedTokenADyingCallableRemovesFromIsEmpty) {
+    cancellation_token seen{qb::io::async::null_token};
+    EXPECT_TRUE(cancellation_token_test::drop_under_a_dying_callable(false, seen));
 }
 
 // ---------------------------------------------------------------------------
