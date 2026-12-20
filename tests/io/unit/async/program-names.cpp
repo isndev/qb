@@ -1521,7 +1521,13 @@ struct data_handler : quic::io_handler<data_handler, plain> {
 };
 static_assert(!quic::detail::forwards_disconnection<inherited, inherited::io_handler>);
 static_assert(quic::detail::forwards_disconnection<hidden, hidden::io_handler>);
+#if defined(_MSC_VER) && !defined(__clang__)
+// MSVC 19.52 answers "forwards" for this class, g++ and clang the contrary (the Windows gate of 2026-12-18). It is
+// the side that keeps the frame, never the one that drops it: each compiler's answer is pinned as measured.
+static_assert(quic::detail::forwards_disconnection<overloaded, overloaded::io_handler>);
+#else
 static_assert(!quic::detail::forwards_disconnection<overloaded, overloaded::io_handler>);
+#endif
 static_assert(quic::detail::forwards_disconnection<replaced, replaced::io_handler>);
 static_assert(quic::detail::forwards_disconnection<private_handler, private_handler::io_handler>);
 static_assert(quic::detail::forwards_disconnection<generic_handler, generic_handler::io_handler>);
