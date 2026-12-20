@@ -72,6 +72,9 @@ private:
     // only such a backend -- closed after a start that did not start, a fresh native one reported the close of a
     // connection it never had (Huly QB-1283).
     bool _backend_started = false;
+    // A batch being told: what a handler's work did that the rest of the batch must read -- the epoch moved, the
+    // transport failed, the endpoint closed (`tell_batch()`, Huly QB-1284). Set by each of those, read once an event.
+    bool _dispatch_moved = false;
     // The packet drains that failed since one last completed: a failure that follows a failure leaves its retry to the
     // timer -- asked of the writable event, a drain failing again before anything moved spun (Huly QB-1283) --,
     // armed no later than a backoff this count lengthens (`packet_drain_retry()`): left to the backend's expiry
@@ -595,6 +598,7 @@ protected:
     void
     replaced_backend() noexcept {
         ++_transport_epoch;
+        _dispatch_moved        = true;  // the batch being told, if any, ends
         _packet_drain_failures = 0;     // a new backend's first failure is a first
         _client_close_told     = false; // nor is it the backend whose close was told
         _timer_failures        = 0;
@@ -764,6 +768,7 @@ protected:
         // the socket refuses there is that failure, told as before.
         let_go(its_socket::failed);
         const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start succeeds
+        _dispatch_moved          = true;                                   // the batch being told, if any, reads it
         if (!failed_before)
             ++_transport_epoch;
         // Released, and nothing told again: a client whose close was told, a transport that failed before (QB-1284).
@@ -1298,19 +1303,25 @@ private:
     /// while its handlers run (`_batch`, `_batch_at`): a start after a close under one of them takes from the rest the
     /// closes it keeps. Its bound is read once -- no handler adds to a batch, and one that moves the epoch ends it.
     /// Nothing leaves it -- what a handler throws is held here --, so the endpoint never names a batch that is gone.
+    /// One test an event while nothing moved (`_dispatch_moved`): the epoch, the failed transport and the closed endpoint
+    /// are read only after a handler's work moved one of them, or for a batch that begins on a failed or closed endpoint.
     void
     tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch) noexcept {
         const auto epoch = _transport_epoch;
         const auto count = batch.size();
         _batch           = batch;
+        _dispatch_moved  = _transport_failed || _state == state::closed;
         for (std::size_t at = 0; at < count; ++at) {
-            if (_transport_epoch != epoch) [[unlikely]]
-                break; // the transport failed, or a start began another generation, under this batch: the
-                       // rest is of connections that are gone -- a start kept from it the closes
-                       // it tells
+            if (_dispatch_moved) [[unlikely]] {
+                if (_transport_epoch != epoch)
+                    break; // the transport failed, or a start began another generation, under this batch: the rest is of
+                           // connections that are gone -- a start kept from it the closes it tells
+                if (!told_after_an_end(batch[at]))
+                    continue;
+            }
             _batch_at = at;
             try {
-                tell_backend_event(frame, batch[at]);
+                tell_event(frame, batch[at]);
             } catch (...) {
                 hold("a QUIC endpoint's event handler");
             }
@@ -1319,90 +1330,112 @@ private:
     }
 
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
-    QB_GNU_ALWAYS_INLINE void
+    void
     tell_backend_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
-        // A failed transport told its close (fail_transport()): what the backend reports after it is of a connection
-        // that is gone -- its close again, the rest of a batch's data, which admitted a session
-        // mid-stream on the dead connection --, and is dropped.
-        if (_transport_failed) [[unlikely]]
-            return;
-        // A server whose listener closed, or an endpoint whose own close() ran: what its batch still carries after that
-        // close is of the connections that ended with it -- each one's close is told, and nothing else (Huly
-        // QB-1283). A client's too: its close() from a handler left the rest of the batch -- the closed
-        // connection's data, a `connected` -- told after it.
-        if (_state == state::closed && event.type != qb::io::quic::backend_event::kind::connection_closed) [[unlikely]]
-            return;
-        if (event.type == qb::io::quic::backend_event::kind::connected) {
-            // A read that completes a handshake writes what the library gives before `connected` is told -- its last
-            // flight, unless the pacer holds it for a later pass, as in 3.3.0: one datagram more a connection.
-            if (_read_packets_owed) {
-                const auto epoch = _transport_epoch;
-                write_what_the_backend_owes();
-                if (_transport_epoch != epoch) [[unlikely]]
-                    return; // that write failed the transport: its close is told, not this connection's start
-            }
-            _state = state::connected;
-            // A server's peer, listed once (Huly QB-1284).
-            if (_server_role && event.connection_id != 0)
-                list_connected_peer(event.connection_id);
-            tell(frame, qb::io::async::quic::event::connected{event.connection_id, event.text});
-        } else if (event.type == qb::io::quic::backend_event::kind::connection_closed) {
-            if (!_server_role || event.connection_id == 0) {
-                _state = state::closed;
-                _open  = false;
-                if (!_server_role) {
-                    _connected_peers.clear();
-                    ++_transport_epoch; // the rest of the batch is of the connection that closed
-                    _client_close_told = true;
-                    _socket_close_told = true;
-                } else {
-                    // a server keeps its connected peers -- each one's close follows its listener's in the batch --,
-                    // and what its listener's close was: a close made for a connection carries it
-                    _listener_close_reason = event.connection_reason;
-                    _listener_close_told   = true; // told below, in this dispatch
-                    keep_the_listeners_close_code(event);
+        if (told_after_an_end(event)) [[likely]]
+            tell_event(frame, event);
+    }
+
+    /// Whether an event is told after an end: a failed transport told its close (fail_transport()), and what the backend
+    /// reports after it is of a connection that is gone -- its close again, the rest of a batch's data, which admitted a
+    /// session mid-stream on the dead connection --: dropped. A server whose listener closed, or an endpoint whose own
+    /// close() ran: what its batch still carries after that close is of the connections that ended with it -- each one's
+    /// close is told, and nothing else (Huly QB-1283). A client's too: its close() from a handler left the rest of the
+    /// batch -- the closed connection's data, a `connected` -- told after it.
+    [[nodiscard]] bool
+    told_after_an_end(qb::io::quic::backend_event const &event) const noexcept {
+        return !_transport_failed && (_state != state::closed || event.type == qb::io::quic::backend_event::kind::connection_closed);
+    }
+
+    /// An event told, its filters read (`told_after_an_end()`): its kind's case, one jump.
+    QB_GNU_ALWAYS_INLINE void
+    tell_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
+        using kind = qb::io::quic::backend_event::kind;
+        switch (event.type) {
+            case kind::connected: {
+                // A read that completes a handshake writes what the library gives before `connected` is told -- its
+                // last flight, unless the pacer holds it for a later pass, as in 3.3.0: one datagram more a connection.
+                if (_read_packets_owed) {
+                    const auto epoch = _transport_epoch;
+                    write_what_the_backend_owes();
+                    if (_transport_epoch != epoch) [[unlikely]]
+                        return; // that write failed the transport: its close is told, not this connection's start
                 }
-            } else {
-                const bool told_connected = forget_connected_peer(event.connection_id);
-                if (_state == state::closed) { // a server whose listener closed stays closed
-                    if (!told_connected) [[unlikely]]
-                        return; // nor told the close of a connection it was never told connected
-                } else {
-                    _state = _backend->current_stats().active_connections > 0 ? state::connected : state::listening;
-                    _open  = true;
-                }
+                _state = state::connected;
+                // A server's peer, listed once (Huly QB-1284).
+                if (_server_role && event.connection_id != 0)
+                    list_connected_peer(event.connection_id);
+                tell(frame, qb::io::async::quic::event::connected{event.connection_id, event.text});
+                return;
             }
-            tell_a_close(frame,
-                         qb::io::async::quic::event::connection_closed{
-                             event.connection_id,
-                             event.connection_reason == qb::io::quic::disconnect_reason::none ? qb::io::quic::disconnect_reason::transport_error
-                                                                                              : event.connection_reason,
-                             event.error_code, event.text, event.code_space
-                         });
-        } else if (event.type == qb::io::quic::backend_event::kind::stream_started) {
-            tell(frame, qb::io::async::quic::event::stream_started{
-                            event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
-                        });
-        } else if (event.type == qb::io::quic::backend_event::kind::stream_data) {
-            tell(frame, qb::io::async::quic::event::stream_data{
-                            event.connection_id, event.stream_id,
-                            std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}, event.error_code != 0
-                        });
-        } else if (event.type == qb::io::quic::backend_event::kind::stream_data_acked) {
-            tell(frame, qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
-        } else if (event.type == qb::io::quic::backend_event::kind::stream_closed) {
-            tell(frame, qb::io::async::quic::event::stream_closed{
-                            event.connection_id, event.stream_id,
-                            event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset
-                                                                                           : event.stream_reason,
-                            event.error_code, event.one_half
-                        });
-        } else if (event.type == qb::io::quic::backend_event::kind::datagram) {
-            tell(frame, qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
-        } else if (event.type == qb::io::quic::backend_event::kind::stream_limit_raised) {
-            tell(frame, qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
-        } else if (event.type == qb::io::quic::backend_event::kind::peer_stop_sending) {
-            tell(frame, qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
+            case kind::connection_closed: {
+                if (!_server_role || event.connection_id == 0) {
+                    _state          = state::closed;
+                    _open           = false;
+                    _dispatch_moved = true; // the rest of the batch: its closes alone, or nothing (the epoch moves)
+                    if (!_server_role) {
+                        _connected_peers.clear();
+                        ++_transport_epoch; // the rest of the batch is of the connection that closed
+                        _client_close_told = true;
+                        _socket_close_told = true;
+                    } else {
+                        // a server keeps its connected peers -- each one's close follows its listener's in the batch --,
+                        // and what its listener's close was: a close made for a connection carries it
+                        _listener_close_reason = event.connection_reason;
+                        _listener_close_told   = true; // told below, in this dispatch
+                        keep_the_listeners_close_code(event);
+                    }
+                } else {
+                    const bool told_connected = forget_connected_peer(event.connection_id);
+                    if (_state == state::closed) { // a server whose listener closed stays closed
+                        if (!told_connected) [[unlikely]]
+                            return; // nor told the close of a connection it was never told connected
+                    } else {
+                        _state = _backend->current_stats().active_connections > 0 ? state::connected : state::listening;
+                        _open  = true;
+                    }
+                }
+                tell_a_close(frame, qb::io::async::quic::event::connection_closed{
+                                        event.connection_id,
+                                        event.connection_reason == qb::io::quic::disconnect_reason::none
+                                            ? qb::io::quic::disconnect_reason::transport_error
+                                            : event.connection_reason,
+                                        event.error_code, event.text, event.code_space
+                                    });
+                return;
+            }
+            case kind::stream_started:
+                tell(frame, qb::io::async::quic::event::stream_started{
+                                event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
+                            });
+                return;
+            case kind::stream_data:
+                tell(frame,
+                     qb::io::async::quic::event::stream_data{
+                         event.connection_id, event.stream_id,
+                         std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}, event.error_code != 0
+                     });
+                return;
+            case kind::stream_data_acked:
+                tell(frame, qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
+                return;
+            case kind::stream_closed:
+                tell(frame, qb::io::async::quic::event::stream_closed{
+                                event.connection_id, event.stream_id,
+                                event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset
+                                                                                               : event.stream_reason,
+                                event.error_code, event.one_half
+                            });
+                return;
+            case kind::datagram:
+                tell(frame, qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
+                return;
+            case kind::stream_limit_raised:
+                tell(frame, qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
+                return;
+            case kind::peer_stop_sending:
+                tell(frame, qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
+                return;
         }
     }
 
@@ -2009,8 +2042,9 @@ private:
     void
     end_close() noexcept {
         let_go(its_socket::closed); // what a read owes first: a backend no start of the endpoint's own returned on too
-        _state = state::closed;
-        _open  = false;
+        _state          = state::closed;
+        _dispatch_moved = true; // the batch being told, if any: its closes alone
+        _open           = false;
         --_closing_depth;
     }
 
