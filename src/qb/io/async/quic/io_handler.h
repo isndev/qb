@@ -525,8 +525,8 @@ protected:
      *          disposed of, its stream to be finished; an `on(event::eos)` that throws there ends it with
      *          `handler_error` and its stream is reset -- the protocol_error qb-io set is not the handler's own reason.
      *          A session already in its `on(event::eos)` -- a finish of itself from there -- is not
-     *          told again (it recursed). A session disposed of already is left alone: told nothing twice, its stream
-     *          not reset twice. What the input of a session that ends here still held is given back (`credit`): it was
+     *          told again (it recursed). A session disposed of is left alone, whatever its `is_connected()` says:
+     *          nothing leaves, nothing is told twice. What the input of a session that ends here still held is given back (`credit`): it was
      *          received. Nothing is sent of a session whose stream is gone or whose FIN went out: what its output holds
      *          is dropped, for every facade. Each chunk leaves the output before its send: a
      *          hand-over of the same session that a handler under the send makes finds it already out, and sends it
@@ -546,8 +546,8 @@ protected:
             detail::session_part(s).dispose();
         };
         if constexpr (ends) {
-            if (!detail::session_part(session).is_connected()) [[unlikely]] {
-                if (detail::session_part(session).is_disposed())
+            if (!detail::session_part(session).is_connected() || detail::session_part(session).is_disposed()) [[unlikely]] {
+                if (detail::session_part(session).is_disposed()) // whatever its is_connected() says: nothing of it leaves
                     return stream_end::gone;
                 if (!ended_by_its_protocol(session)) {
                     end_session(session, ended_stream::reset, credit);
@@ -1170,18 +1170,18 @@ private:
                 ep.reset_stream(connection_id, stream_id, 1);
             else if (end == stream_end::delivered && halves_of(stream_id, server_role).send && !fin_already_sent(session))
                 send_fin(ep, session, connection_id, stream_id); // its output delivered: FIN
-            else if constexpr (tracks_stream()) {
-                if (end == stream_end::gone) [[unlikely]] {
-                    // A direct dispose(), including one in on(eos), can leave the session registered.
-                    // A read on the stack gives back its own input. Claim the rest before credit can reenter.
-                    auto &stream = tracked(session);
-                    if (stream._input_returned || !held(session))
-                        return end;
-                    if (const auto unread = unread_of(session)) {
-                        stream._input_returned = true;
-                        give(connection_id, stream_id, unread);
-                    }
-                }
+            else if (end == stream_end::gone) [[unlikely]] {
+                // A direct dispose(), including one in on(eos), can leave the session registered, its stream unended:
+                // a session with no server hands nothing back at its dispose(), and a type of one's own may still say
+                // it is connected once disposed of. Nothing of its output left (drain_stream_output()); its stream is
+                // ended here as every stream a disposal left unended -- at a data event (feed_session()), after a drain
+                // for one taken out (abandon_taken_out()) --: the session forgotten, the stream remembered as ended and
+                // reset with code 1, finished instead when its FIN left. A session its end disposed of had its stream
+                // marked first: nothing more. A read on the stack gives back its own input; the rest is given back
+                // after the reset, claimed first so that a credit that reenters gives none twice. The answer is `ended`
+                // when it reset the stream -- nothing more to reset here --, `gone` when its FIN left: a finished
+                // stream, which the peer's next data stops (dropped_at_finished()).
+                return end_what_a_disposal_left(ep, session, connection_id, stream_id, give);
             }
             return end;
         } catch (...) {
@@ -2452,6 +2452,44 @@ private:
         std::shared_ptr<StreamSession> last = std::move(at->second);
         static_cast<void>(erase_indexed_(at));
         last.reset();
+    }
+
+    // What a disposal left at a hand-over (Huly QB-1283). At the end of the class: the lines other repositories cite
+    // above it do not move.
+
+    /// A session its hand-over found disposed of (`stream_end::gone`), still the registry's, its stream not remembered
+    /// as ended: disposed of outside its end -- a `dispose()` the registry was not told of: a session with no server
+    /// hands nothing back, a type of one's own --, its stream left unended. It is ended as every stream a disposal left
+    /// unended (`feed_session()`, `abandon_taken_out()`): the session forgotten, the stream remembered as ended --
+    /// `finished` when its FIN left, else `reset` and reset with code 1 --, and what its input held given back after
+    /// the reset, unless a read on the stack gives it back or it was given back already. A session its end disposed of
+    /// had its stream marked first, and one the registry let go is not its to end: `gone`, nothing done. Returns
+    /// `ended` when it reset the stream, else `gone`. The caller holds the session.
+    template <typename Endpoint, typename Credit>
+    stream_end
+    end_what_a_disposal_left(Endpoint &ep, StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id, Credit &credit) {
+        const stream_key key{connection_id, stream_id};
+        const auto       at = _sessions.find(key);
+        if (at == _sessions.end() || at->second.get() != std::addressof(session) || is_ended_stream(connection_id, stream_id))
+            return stream_end::gone;
+        std::size_t unread = unread_of(session); // none while a read of it is on the stack
+        if constexpr (tracks_stream()) {
+            if (std::exchange(tracked(session)._input_returned, true))
+                unread = 0; // given back already, at a hand-over before
+        }
+        const bool finished = fin_left(session);
+        static_cast<void>(let_go(at));
+        mark_ended(key, finished ? ended_stream::finished : ended_stream::reset);
+        end_then_give(
+            [&] {
+                if (!finished)
+                    ep.reset_stream(connection_id, stream_id, 1);
+            },
+            [&] {
+                if (unread > 0)
+                    credit(connection_id, stream_id, unread);
+            });
+        return finished ? stream_end::gone : stream_end::ended;
     }
 };
 

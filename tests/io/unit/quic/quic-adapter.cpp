@@ -14395,6 +14395,7 @@ public:
 
     static inline Connector *owner                = nullptr;
     static inline bool       replace_at_next_read = false;
+    static inline bool       replaced             = false; ///< a session was registered in its place and disposed of
 
 private:
     std::uint64_t             _connection_id = 0;
@@ -14420,8 +14421,10 @@ SaysConnected::process() {
     if (std::exchange(replace_at_next_read, false)) {
         const auto connection_id = _connection_id, stream_id = _stream_id;
         owner->unregisterSession(connection_id, stream_id); // this session leaves the registry: the read holds it
-        if (auto *const fresh = owner->registerSession(connection_id, stream_id))
+        if (auto *const fresh = owner->registerSession(connection_id, stream_id)) {
             fresh->dispose(); // another one takes its stream, disposed of at once
+            replaced = fresh->is_disposed();
+        }
     }
     return true;
 }
@@ -14448,8 +14451,165 @@ TEST(QuicAdapterConnector, ADataEventWhoseStreamsSessionWasDisposedOfUnderItsRea
     client.poll();
     t::SaysConnected::owner = nullptr;
     ASSERT_FALSE(t::SaysConnected::replace_at_next_read) << "the session was not read: the case proves nothing";
-    auto *const held = client.stream_session(0, 0);
-    ASSERT_NE(held, nullptr) << "the registry holds no session for the stream: the case proves nothing";
-    ASSERT_TRUE(held->is_disposed()) << "the session the registry holds was not disposed of: the case proves nothing";
+    ASSERT_TRUE(t::SaysConnected::replaced) << "no session was registered in its place and disposed of: the case proves nothing";
+    EXPECT_EQ(client.stream_session(0, 0), nullptr) << "the registry still holds the session disposed of";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its disposal left unended was not reset";
     EXPECT_EQ(client.told, 0) << "the facade was told the data of a stream whose session the registry holds disposed of";
+}
+
+// =============================================================================
+// QB-1283: A SESSION DISPOSED OF IS LEFT ALONE AT ITS HAND-OVER -- NOTHING OF ITS OUTPUT LEAVES -- AND ITS STREAM, LEFT
+// UNENDED, IS ENDED AS EVERY STREAM A DISPOSAL LEFT UNENDED: REMEMBERED AS ENDED, RESET
+// =============================================================================
+
+namespace quic_adapter_disposed_output_test {
+
+class Connector;
+
+/// A stream session of a type of one's own whose `is_connected()` reads its stream's state, not its disposal: it still
+/// says it is connected once disposed of. Its read, once armed, takes it out of the registry, registers another session
+/// for its stream, which writes nine bytes, and disposes of that one at once.
+class SaysConnected {
+public:
+    explicit SaysConnected(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] bool
+    is_connected() const noexcept {
+        return true; // its stream is never closed here
+    }
+    [[nodiscard]] bool
+    is_disposed() const noexcept {
+        return _disposed;
+    }
+    void
+    dispose() noexcept {
+        _disposed = true;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    bool
+    append(std::string_view data) {
+        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
+        return true;
+    }
+    bool process();
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+
+    static inline Connector *owner                = nullptr;
+    static inline bool       replace_at_next_read = false;
+    static inline bool       replaced             = false; ///< a session was registered in its place and disposed of
+
+private:
+    std::uint64_t             _connection_id = 0;
+    std::uint64_t             _stream_id     = 0;
+    bool                      _disposed      = false;
+    qb::allocator::pipe<char> _in;
+    qb::allocator::pipe<char> _out;
+};
+
+class Connector : public qb::io::async::quic::connector<Connector, SaysConnected> {
+public:
+    using connector::connector;
+    int told = 0;
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        ++told;
+    }
+};
+
+inline bool
+SaysConnected::process() {
+    _in.reset();
+    if (std::exchange(replace_at_next_read, false)) {
+        const auto connection_id = _connection_id, stream_id = _stream_id;
+        owner->unregisterSession(connection_id, stream_id); // this session leaves the registry: the read holds it
+        if (auto *const fresh = owner->registerSession(connection_id, stream_id)) {
+            constexpr std::string_view left = "disposed!"; // what it had written when it ended
+            std::memcpy(fresh->out().allocate_back(left.size()), left.data(), left.size());
+            fresh->dispose();
+            replaced = fresh->is_disposed() && fresh->pendingWrite() == left.size();
+        }
+    }
+    return true;
+}
+
+} // namespace quic_adapter_disposed_output_test
+
+/**
+ * @test The hand-over of a session disposed of that says it is connected sends nothing of its output, and ends its stream
+ *       as a disposal outside its end leaves it: forgotten, reset
+ * @brief Huly QB-1283: a data event's hand-over sends the session the registry holds for the stream the full way when it
+ *        was disposed of. That way read the disposal behind `!is_connected()` alone: a type of one's own that still says
+ *        it is connected once disposed of had its output written on the stream, answered `gone`, and its stream left
+ *        neither reset nor finished -- open on both sides until a datagram more came for it. A session disposed of is
+ *        left alone, whatever its `is_connected()` says, and a stream its disposal left unended is ended as the registry
+ *        ends every such stream: remembered as ended, the session forgotten, the stream reset with code 1.
+ */
+TEST(QuicAdapterConnector, AHandOverOfASessionDisposedOfThatSaysConnectedSendsNothingAndResetsItsStream) {
+    namespace t          = quic_adapter_disposed_output_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Connector     client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    t::SaysConnected::owner                = &client;
+    t::SaysConnected::replace_at_next_read = true;
+    t::SaysConnected::replaced             = false;
+    quic_adapter_test::queue_stream_data(*raw, 0, 0, "data"); // a bidirectional stream: both halves ours
+    client.poll();
+    t::SaysConnected::owner = nullptr;
+    ASSERT_TRUE(t::SaysConnected::replaced) << "no session with output was disposed of in place: the case proves nothing";
+    EXPECT_EQ(raw->sent_stream_bytes, 0u) << "the output of a session disposed of reached its stream";
+    EXPECT_EQ(raw->send_stream_data_calls, 0);
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its disposal left unended was not reset";
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    EXPECT_EQ(client.stream_session(0, 0), nullptr) << "the registry still holds the session disposed of";
+    EXPECT_EQ(client.told, 0) << "the facade was told the data of a stream whose session was disposed of";
+}
+
+/**
+ * @test The flush of a session of qb's own disposed of directly, its output queued, sends nothing and ends its stream
+ *       as a disposal outside its end leaves it
+ * @brief Huly QB-1283: a session with no server hands nothing back at its `dispose()`, and stays registered. Its flush
+ *        answered `gone` and gave its input back, and its stream stayed open -- reset only at a datagram more for it,
+ *        where a session with a server has it reset after the endpoint's next drain. One rule for every stream a
+ *        disposal left unended: remembered as ended, the session forgotten, the stream reset with code 1.
+ */
+TEST(QuicAdapterConnector, AFlushOfASessionDisposedOfDirectlyEndsItsStreamAsADisposalLeavesIt) {
+    FakeQuicBackend  *raw = nullptr;
+    SessionQuicClient client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    auto *const session = client.open_bidirectional_stream_session();
+    ASSERT_NE(session, nullptr);
+    const auto stream_id = session->id();
+    session->publish("left!", std::size_t{5});
+    session->dispose(); // its own, with no server to hand it back: it stays registered
+    ASSERT_EQ(client.stream_session(0, stream_id), session) << "the session disposed of left the registry: the case proves nothing";
+    EXPECT_FALSE(client.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 0u) << "the output of a session disposed of reached its stream";
+    EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream its disposal left unended was not reset";
+    EXPECT_EQ(raw->reset_stream_code, 1u);
+    EXPECT_EQ(raw->reset_stream_id, stream_id);
+    EXPECT_EQ(client.stream_session(0, stream_id), nullptr) << "the registry still holds the session disposed of";
 }
