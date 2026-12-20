@@ -107,10 +107,12 @@ check_array_storage() {
     EXPECT_EQ(Map::convert_key("A\0B"), expected);
     for (int path = 0; path != 3; ++path) {
         Map map;
-        if (path == 0)
+        if (path == 0) {
             EXPECT_TRUE(map.emplace("A\0B", 7).second);
-        if (path == 1)
+        }
+        if (path == 1) {
             EXPECT_TRUE(map.try_emplace("A\0B", 7).second);
+        }
         if (path == 2)
             map["A\0B"] = 7;
         EXPECT_EQ(map.begin()->first, expected);
@@ -141,10 +143,12 @@ check_prefix_storage() {
     EXPECT_EQ(Map::convert_key("A\0B"), "a");
     for (int path = 0; path != 3; ++path) {
         Map map;
-        if (path == 0)
+        if (path == 0) {
             EXPECT_TRUE(map.emplace("A\0B", 7).second);
-        if (path == 1)
+        }
+        if (path == 1) {
             EXPECT_TRUE(map.try_emplace("A\0B", 7).second);
+        }
         if (path == 2)
             map["A\0B"] = 7;
         EXPECT_EQ(map.begin()->first, "a");
