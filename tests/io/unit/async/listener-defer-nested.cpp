@@ -1308,6 +1308,53 @@ a_callback_ends_the_process() {
     std::_Exit(0); // not reached
 }
 
+/// A coroutine of the thread's scheduler: what `is_draining_deferred()` says while it runs.
+async::task<void>
+what_a_coroutine_reads(bool &read, bool &ran) {
+    read = async::listener::current.is_draining_deferred();
+    ran  = true;
+    co_return;
+}
+
+// `is_draining_deferred()`: true exactly while a deferred callback of the listener is on the stack -- drained at the tail
+// of a non-blocking run, by the in-loop drain of a blocking one, and in a turn such a callback opens by pumping the loop
+// --; false in the program's own code, in a watcher's handler and in a coroutine the scheduler drains (Huly QB-1283).
+TEST_F(ListenerDeferNested, IsDrainingDeferredSaysWhetherADeferredCallbackIsOnTheStack) {
+    auto &loop = async::listener::current;
+    EXPECT_FALSE(loop.is_draining_deferred()) << "the program's own code";
+
+    int  tail = -1, blocking = -1, handler = -1, nested_handler = -1, after_nested = -1;
+    bool timer_fired = false;
+    async::defer([&] { tail = loop.is_draining_deferred(); });
+    loop.run(EVRUN_NOWAIT);
+    EXPECT_EQ(tail, 1) << "a deferred callback drained at the tail of a non-blocking run";
+
+    async::callback([&] { handler = loop.is_draining_deferred(), timer_fired = true; }, 1ms);
+    EXPECT_TRUE(pump([&] { return timer_fired; }));
+    EXPECT_EQ(handler, 0) << "a watcher's handler, no deferred callback on the stack";
+
+    async::callback([] {}, 1h); // a watcher, so the loop can block
+    async::defer([&] { blocking = loop.is_draining_deferred(); });
+    loop.run(EVRUN_ONCE);
+    EXPECT_EQ(blocking, 1) << "a deferred callback drained inside a blocking run";
+
+    bool nested_fired = false;
+    async::defer([&] {
+        async::callback([&] { nested_handler = loop.is_draining_deferred(), nested_fired = true; }, 1ms);
+        (void) pump([&] { return nested_fired; });
+        after_nested = loop.is_draining_deferred();
+    });
+    EXPECT_TRUE(pump([&] { return after_nested != -1; }));
+    EXPECT_EQ(nested_handler, 1) << "a handler run by a loop a deferred callback pumps: that callback is on the stack";
+    EXPECT_EQ(after_nested, 1);
+
+    bool read = true, ran = false;
+    async::coro_scheduler().spawn(what_a_coroutine_reads(read, ran));
+    EXPECT_TRUE(pump([&] { return ran; }));
+    EXPECT_FALSE(read) << "a coroutine the scheduler drains";
+    EXPECT_FALSE(loop.is_draining_deferred()) << "every drain returned";
+}
+
 TEST(ListenerDeferNestedDeathTest, AListenerDestroyedByACallbackItIsDrainingStopsOnALineThatSaysSo) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_DEATH(a_callback_destroys_its_listener_and_returns(), "a listener was destroyed by one of its own deferred callbacks");

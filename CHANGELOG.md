@@ -589,6 +589,17 @@ policy.
   stream, `peer_stop_sending` 0x77 at the receipt and no close, 5 x 4000 bytes sent after it reaching nothing, the
   connection intact, never told again; `OnAStreamThePeerStoppedWhatThePeerSendsStillArrives`) and in
   `qb-io-test-unit-quic-adapter` (`APeersStopSendingReachesTheProgramAndTheStreamsSessionGoesOnReading`).
+- **`listener::is_draining_deferred()` says whether a deferred callback is on the stack (Huly QB-1283).** A read-only
+  query, owner thread only: true while a callback `defer()` queued runs -- drained at the tail of a `run()`, by the
+  drain a blocking run makes inside the loop, or in a turn such a callback opens by running the loop --, false in the
+  program's own code, in a watcher's handler and in a coroutine the scheduler drains, and on `listener::current` after
+  its destructor. The drain at a run's tail runs after libev's run has returned and before the coroutines: the loop's
+  depth and `CoroutineScheduler::is_draining_ready()` do not see it, and `total_events_processed()` is raised after it.
+  With the three, a library tells code the loop runs from the program's own call: qbm-pgsql's `await()` reports the
+  failure of the program's own call it is chained on and leaves one written by a deferred callback to that callback's
+  caller. Nothing else reads it; no member, layout or count changes. Case: `qb-io-test-unit-listener-defer-nested`,
+  `IsDrainingDeferredSaysWhetherADeferredCallbackIsOnTheStack` (the tail of a non-blocking run, a blocking run, a
+  handler a callback's pump runs, against a watcher's handler, a coroutine and the program's own code).
 
 ### Changed
 

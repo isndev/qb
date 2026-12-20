@@ -1704,14 +1704,11 @@ public:
     }
 
     /**
-     * @brief How often a NON-BLOCKING `run()` over a loop that owns an fd polls the backend
-     *        while nothing was delivered on the previous pass (see the io cadence). Owner
-     *        thread only.
-     * @param interval Zero or less polls on every pass -- the listener's own default, so a
-     *        program that drives `run(EVRUN_NOWAIT)` itself keeps the 3.1 contract (one call,
-     *        one poll); a `VirtualCore` sets its core's interval from
-     *        `CoreInitializer::setIoPollInterval` (1 µs by default). Takes effect on the next
-     *        `run()`.
+     * @brief How often a NON-BLOCKING `run()` over a loop that owns an fd polls the backend while nothing was delivered on
+     *        the previous pass (see the io cadence). Owner thread only.
+     * @param interval Zero or less polls on every pass -- the listener's own default, so a program that drives
+     *        `run(EVRUN_NOWAIT)` itself keeps the 3.1 contract (one call, one poll); a `VirtualCore` sets its core's
+     *        interval from `CoreInitializer::setIoPollInterval` (1 µs by default). Takes effect on the next `run()`.
      */
     inline void
     set_io_poll_interval(qb::duration const interval) noexcept {
@@ -1730,6 +1727,9 @@ public:
             return 0;
         return _poll_every_tsc;
     }
+
+    /// Whether a deferred callback (`defer()`) of this listener is on the stack now: defined at this header's tail.
+    [[nodiscard]] bool is_draining_deferred() const noexcept;
 
     /// The calibration's one reader outside the listener: a `VirtualCore`'s idle floors (Huly QB-251). Internal.
     friend double detail::tsc_per_ns(listener const &loop) noexcept;
@@ -2381,6 +2381,20 @@ set_killed_error_of(Component &component) noexcept {
     return set_killed_error(static_cast<unsigned long long>(component.transport().native_handle()));
 }
 } // namespace detail
+
+/**
+ * @brief Whether a deferred callback of this listener (`defer()`) is on the stack now: run by the drain at the tail of a
+ *        `run()`, by the one a blocking run makes inside the loop, or in a turn such a callback opens by running the loop.
+ * @details Read-only, owner thread only (Huly QB-1283). The drain at a run's tail runs after libev's run has returned and
+ *          before the scheduler resumes a coroutine: neither the loop's depth (`loop().depth()`) nor
+ *          `CoroutineScheduler::is_draining_ready()` sees it, and the run's event count (`total_events_processed()`) is
+ *          raised only after it. With those two, this tells code that the loop runs from the program's own call -- what
+ *          a library may tell the caller of that call. False on `listener::current` after its destructor.
+ */
+inline bool
+listener::is_draining_deferred() const noexcept {
+    return !detail::is_gone_thread_listener(this) && _drain_top != nullptr;
+}
 
 } // namespace qb::io::async
 
