@@ -193,6 +193,7 @@ qb_add_test(MODULE qb-io TIER unit NAME loop-destroy-detaches   SOURCES async/lo
 # registered under every sanitizer, that case skips where the runtime defines every form.
 qb_add_test(MODULE qb-io TIER unit NAME session-registry        SOURCES async/session-registry.cpp        DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp          DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+qb_add_test(MODULE qb-io TIER unit NAME quic-disposal-credit   SOURCES quic/quic-disposal-credit.cpp  DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 # quic-close-alloc (Huly QB-1284): a QUIC registry's walking closes, their list of keys refused by the allocator, hold no
 # place in the table across a session's release and let go what is theirs. Alone in its binary: it replaces the global
 # allocation functions (tests/shared/qb_test_global_allocation.h), registered where a program can replace them and not
