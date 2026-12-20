@@ -5086,6 +5086,7 @@ private:
 
         _on_message = true;
         while ((ret = this->_protocol->getMessageSize()) > 0) {
+            // Reject an oversized frame before asking the transport how many bytes are available.
             const auto frame_exceeds_pending = [&]() noexcept {
                 if (!this->_protocol->should_flush())
                     return false;
@@ -5096,8 +5097,8 @@ private:
                     return ret > Derived.pendingRead();
                 else
                     return false;
-            }();
-            if (unlikely(ret > _max_message_size || frame_exceeds_pending)) {
+            };
+            if (unlikely(ret > _max_message_size || frame_exceeds_pending())) {
                 this->_protocol->not_ok();
                 _system_error = 0;
                 _reason       = -2;
@@ -5268,11 +5269,35 @@ private:
         return false;
     }
 
+    /// The output queue emptied on a live connection. Restore the read watch before telling the handler.
+    bool
+    drained(int interest) noexcept {
+        this->_async_event.set(interest);
+        if constexpr (qb::has_on<_Derived, event::eos>) {
+            // A throw ends a connection, a datagram object goes on (Huly QB-1283).
+            detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
+                auto evt__eos = event::eos{};
+                Derived.on(std::move(evt__eos));
+            });
+        }
+        return true;
+    }
+
+    /// A reason, an ended protocol or a change in read state. Keep the distinction off the ordinary drain path.
+    QB_NOINLINE QB_COLD bool
+    interrupted_drain() noexcept {
+        if (_reason || !_protocol->ok())
+            return drained_to_an_end();
+        return drained(read_interest());
+    }
+
     /**
      * @brief Handles write operations and post-write events.
      * @return true if write succeeded, false if an error occurred.
+     * @details Inlined at the one call in on(event::io). A separate frame for the write costs a second
+     *          set of register saves on a write-only wakeup (measured on clang and g++ on x86-64).
      */
-    bool
+    QB_GNU_ALWAYS_INLINE bool
     handle_write() noexcept {
         auto raw_ret = Derived.write();
         if constexpr (detail::resets_input_per_read<_Derived>) {
@@ -5320,19 +5345,12 @@ private:
         _bytes_written += ret;
 
         if (!Derived.pendingWrite()) {
-            // An empty arm made before or while a TLS read waited to write (Huly QB-1270): the eos below answers it.
+            // An empty arm made before or while a TLS read waited to write (Huly QB-1270): drained() answers it.
             if constexpr (detail::tls_io<_Derived>)
                 _tls_arm = false;
-            if (unlikely(_reason || !_protocol->ok())) // ok()==false also covers the NoProtocol sentinel
-                return drained_to_an_end();            // out of line: the drain's success path falls through
-            this->_async_event.set(read_interest());   // readability alone again -- none under a suspension
-            if constexpr (qb::has_on<_Derived, event::eos>) {
-                // A throw ends a connection, a datagram object goes on (Huly QB-1283).
-                detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::eos)", [this] {
-                    auto evt__eos = event::eos{};
-                    Derived.on(std::move(evt__eos));
-                });
-            }
+            if ((_reason | _read_paused) != 0 || !_protocol->ok()) [[unlikely]]
+                return interrupted_drain();
+            return drained(EV_READ);
         } else {
             // Output left queued: writability is watched for it, on EVERY transport -- and readability with it, but
             // under a suspension of the reading. A TLS write that waited for the peer dropped writability, and so did a
@@ -5393,11 +5411,11 @@ private:
         // onMessage() / Derived.eof() / handle_post_read() finish executing.
         // Stored as shared_ptr<void> so it works when _Derived inherits from
         // enable_shared_from_this<Base> where Base != _Derived (e.g. HTTP CRTP sessions).
-        // Declaration is at function scope (above all goto targets) to satisfy
-        // C++ goto-past-initialization rules.
-        std::shared_ptr<void> _self_guard;
-        bool                  ok      = false; // Declare early to avoid goto bypassing initialization
-        bool                  returns = false; // an exit that returns, through `dispatched:` (the loop's error tested there)
+        // For an object with no shared owner, use a scalar as in frame_for(). Even an empty shared_ptr
+        // made clang reserve and clear a slot on every dispatch.
+        constexpr bool has_owner = qb::has_shared_from_this<_Derived> || requires { Derived.shared(); };
+        [[maybe_unused]] std::conditional_t<has_owner, std::shared_ptr<void>, int> _self_guard{};
+        bool ok = false; // Declare early to avoid goto bypassing initialization
         // An object its handlers may destroy (`destructible_in_handlers`): every return of a handler below -- or of a
         // function that ran one -- is tested against this frame's mark before anything of the object, its protocol or
         // `event` is read. Nothing for any other object. At function scope too, above every goto target.
@@ -5427,6 +5445,10 @@ private:
         if (_reason) [[unlikely]]
             goto error;
 
+        // An isolated write has neither a read to serve nor an error to process before writing.
+        // It still goes through the handshake, the handlers and the final check of the watcher's live flags.
+        if (event._revents == EV_WRITE)
+            goto write_ready;
         if (event._revents & EV_READ && _protocol->ok()) [[likely]] { // sentinel ok()==false → skip read when unset
             constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
 
@@ -5436,16 +5458,13 @@ private:
                     const detail::suspended_dispatch outcome = suspended_read();
                     if (frame.destroyed()) [[unlikely]]
                         return;
-                    if (outcome == detail::suspended_dispatch::returned) {
-                        returns = true;
+                    if (outcome == detail::suspended_dispatch::returned)
                         goto dispatched;
-                    }
                     if (outcome == detail::suspended_dispatch::failed)
                         goto error;
                 } else {
                     switch (suspended_read()) {
                         case detail::suspended_dispatch::returned:
-                            returns = true;
                             goto dispatched;
                         case detail::suspended_dispatch::failed:
                             goto error;
@@ -5460,7 +5479,6 @@ private:
             auto ret = static_cast<std::size_t>(Derived.read());
             if (unlikely(ret == invalid_ret)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
-                    returns = true;
                     if constexpr (detail::tls_io<_Derived>) {
                         if (Derived.transport().read_wants_write()) {
                             watch_write_for_read();
@@ -5551,8 +5569,9 @@ private:
             // kill's own exit. A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
             if (event._revents & EV_ERROR) [[unlikely]] {
                 if (detail::killed_with_nothing_queued(event._revents, Derived.pendingWrite())) // out of line
-                    goto dispatched;
+                    goto killed;
             }
+        write_ready:
             if constexpr (detail::tls_io<_Derived>) {
                 // Output queued during a TLS handshake after the first: the read drives it, the output waits for its end
                 // (Huly QB-1270) -- not during a close_after_deliver() drain, whose read pass is off (ok() false). The
@@ -5563,7 +5582,6 @@ private:
                         if (frame.destroyed()) [[unlikely]]
                             return;
                     }
-                    returns = true;
                     goto dispatched;
                 }
             }
@@ -5575,20 +5593,23 @@ private:
                     return;
             } else if (!handle_write())
                 goto error;
-            ok = true;
+        } else if (!ok) {
+            if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
+                goto killed;
+            goto unserved;
         }
 
     dispatched:
-        // Every exit of a dispatch comes here: an error the loop reported for a watcher it stopped ends the object --
+        // Recheck after the last handler. An error the loop reported for a watcher it stopped ends the object --
         // what the dispatch read served and its answers written first --, whatever the read found. Only a read that
         // would block ended it, and only here: the watcher stayed stopped on every other exit, the object deaf for
         // good and never told (Huly QB-1284).
-        if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
-            _system_error = detail::set_killed_error_of(Derived); // the socket refused for good
-            goto error;
-        }
-        if (ok || returns)
+        if (!detail::killed_by_its_loop(event._revents)) [[likely]]
             return;
+    killed:
+        _system_error = detail::set_killed_error_of(Derived);
+        goto error;
+    unserved:
         // Nothing was read or written: the not-ok path, the one place a lingering close is served -- the ok
         // paths returned above and never test it (Huly QB-1089).
         if (_lingering) {
@@ -5607,8 +5628,14 @@ private:
             return;
         }
     error:
+        end_failed_dispatch(event);
+    }
+
+    /// Finish an error under the dispatch frame and its strong reference, when present.
+    QB_NOINLINE QB_COLD void
+    end_failed_dispatch(event::io const &event) {
         // No Windows would-block exemption here (Huly QB-294): a genuine would-block never reaches this
-        // label -- the read and write paths return on not_recv_error() / not_send_error() first, against
+        // function -- the read and write paths return on not_recv_error() / not_send_error() first, against
         // the same last error, and a watcher its loop killed sets its own (`set_killed_error()`) --
         // so the only path that arrived here with no reason and a WSAEWOULDBLOCK
         // in the thread's last error was the graceful close of close_after_deliver(), reading a STALE
