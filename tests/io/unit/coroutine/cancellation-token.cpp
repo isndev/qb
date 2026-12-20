@@ -35,6 +35,10 @@
  *   - inside `cancel()`'s walk, a callback removing itself, one already fired or a later one, and a
  *     registration (run inline, id 0), each with the outcome it has always had; after a callback
  *     throws, the registrations left stay removable.
+ *   - a callable's destructor may register, remove or drop the token's last copy -- in a removal, while the
+ *     callbacks grow, inside `cancel()`'s walk -- with SMALL callables too (libc++ copies one when its
+ *     std::function moves): every registration is kept under an id of its own, nothing `cancel()` ran is
+ *     destroyed or read again, and the state goes only once the token is done with it.
  *   - the empty/null token (`null_token`) owns no state: never cancels, allocates nothing,
  *     `on_cancel` returns 0 and drops the callback.
  *   - the refcount: copy = +1, move = transfer, self-assignment is safe, the state lives exactly as
@@ -354,6 +358,193 @@ TEST(CancellationToken, ACallableThatRegistersWhenItsRemovalDestroysItLosesNothi
         EXPECT_EQ(other, others);
         EXPECT_EQ(removed, 0);
     }
+}
+
+namespace cancellation_token_test {
+// What a SMALL callable holds -- two pointers: alone in a closure, 16 bytes, nothrow copyable, so libc++ keeps it in the
+// std::function's own buffer and copies it when that std::function moves. Every copy that dies while `armed` registers
+// `per_death` callbacks on `token`, each counting into `fired`, and records their ids. Its copy constructor uses no
+// token (on_cancel's precondition); its destructor may.
+struct registers_on_every_death {
+    cancellation_token                                     *token;
+    int                                                    *fired;
+    static inline bool                                      armed     = false;
+    static inline int                                       per_death = 0;
+    static inline int                                       deaths    = 0;
+    static inline int                                       calls     = 0; // calls of a callable holding one
+    static inline std::vector<cancellation_token::id_type> *ids       = nullptr;
+
+    registers_on_every_death(cancellation_token *t, int *f) noexcept
+        : token(t)
+        , fired(f) {}
+    registers_on_every_death(const registers_on_every_death &) noexcept            = default;
+    registers_on_every_death &operator=(const registers_on_every_death &) noexcept = default;
+    ~registers_on_every_death() {
+        if (!armed)
+            return;
+        ++deaths;
+        for (int i = 0; i < per_death; ++i) {
+            const auto id = token->on_cancel([f = fired] { ++*f; });
+            if (ids)
+                ids->push_back(id);
+        }
+    }
+    static void
+    arm(int registrations, std::vector<cancellation_token::id_type> *into) {
+        armed     = true;
+        per_death = registrations;
+        deaths    = 0;
+        calls     = 0;
+        ids       = into;
+    }
+    static void
+    disarm() {
+        armed = false;
+        ids   = nullptr;
+    }
+};
+} // namespace cancellation_token_test
+
+// A small callable whose every copy registers 8 callbacks when it dies, removed: whatever dies -- the callable, and
+// any copy a std::function move left behind -- dies where nothing of the token is half written, and every
+// registration its death makes is kept under an id of its own. At e17431a3, libc++ left a copy in the entry the
+// removal had already freed; its death's first registration rebuilt that very entry under it, and the next ones
+// reallocated the storage it ran in.
+TEST(CancellationToken, ASmallCallableWhoseEveryCopyRegistersWhenItDiesKeepsThemAllWhenRemoved) {
+    using cancellation_token_test::registers_on_every_death;
+    cancellation_token                       token;
+    int                                      fired = 0;
+    std::vector<cancellation_token::id_type> made;
+    auto                                     callable = [r = registers_on_every_death{&token, &fired}] {
+        ++registers_on_every_death::calls;
+    };
+    static_assert(sizeof(callable) == 16 && std::is_nothrow_copy_constructible_v<decltype(callable)>);
+    const auto id = token.on_cancel(callable);
+    registers_on_every_death::arm(8, &made);
+    token.remove_on_cancel(id);
+    registers_on_every_death::disarm();
+    ASSERT_GE(registers_on_every_death::deaths, 1) << "the removal destroyed the callable";
+    ASSERT_EQ(made.size(), 8u * static_cast<std::size_t>(registers_on_every_death::deaths));
+    std::set<cancellation_token::id_type> distinct(made.begin(), made.end());
+    EXPECT_EQ(distinct.size(), made.size()) << "an id was issued twice";
+    EXPECT_EQ(distinct.count(0), 0u) << "a registration on a live token was not made";
+    EXPECT_EQ(token.get_state()->live_callbacks(), made.size()) << "a registration made by a death was lost";
+    token.remove_on_cancel(id); // removed already
+    token.cancel();
+    EXPECT_EQ(fired, static_cast<int>(made.size()));
+    EXPECT_EQ(registers_on_every_death::calls, 0) << "the removed callable ran";
+}
+
+// The same small callable, then 40 more registrations: the callbacks grow through several segments, and every id the
+// token returned -- the 40 and the ones a death of a copy got -- names one registration; removing each of the latter
+// removes that one alone, and cancel() runs every other once. At e17431a3, libc++'s vector moved the small callable by
+// copying it at each growth: the death of the old copy registered in the middle of the growth, that registration was
+// lost, and its id was the id of the next registration.
+TEST(CancellationToken, RegistrationsMadeByADeathWhileTheCallbacksGrowKeepIdsOfTheirOwn) {
+    using cancellation_token_test::registers_on_every_death;
+    cancellation_token                       token;
+    int                                      fired = 0, plain = 0;
+    std::vector<cancellation_token::id_type> nested, outer;
+    (void) token.on_cancel([r = registers_on_every_death{&token, &fired}] { ++registers_on_every_death::calls; });
+    registers_on_every_death::arm(1, &nested);
+    for (int i = 0; i < 40; ++i)
+        outer.push_back(token.on_cancel([&plain] { ++plain; }));
+    registers_on_every_death::disarm();
+    std::set<cancellation_token::id_type> distinct(outer.begin(), outer.end());
+    distinct.insert(nested.begin(), nested.end());
+    EXPECT_EQ(distinct.size(), outer.size() + nested.size()) << "an id was issued twice";
+    EXPECT_EQ(distinct.count(0), 0u) << "a registration on a live token was not made";
+    ASSERT_EQ(token.get_state()->live_callbacks(), 1 + outer.size() + nested.size()) << "a registration made during a growth was lost";
+    for (const auto id : nested) {
+        const auto before = token.get_state()->live_callbacks();
+        token.remove_on_cancel(id);
+        EXPECT_EQ(token.get_state()->live_callbacks(), before - 1) << "removing one id removed another registration";
+    }
+    token.cancel();
+    EXPECT_EQ(plain, 40) << "a removal of a nested id removed one of the 40";
+    EXPECT_EQ(fired, 0);
+    EXPECT_EQ(registers_on_every_death::calls, 1);
+}
+
+namespace cancellation_token_test {
+// A small callable's state whose death, while `armed`, removes the registration `*target` names.
+struct removes_on_death {
+    cancellation_token                *token;
+    const cancellation_token::id_type *target;
+    static inline bool                 armed = false;
+    ~removes_on_death() {
+        if (armed)
+            token->remove_on_cancel(*target); // same thread, the token alive: legal
+    }
+};
+} // namespace cancellation_token_test
+
+// Two small callables: the first's death removes the second, the second arms that death and holds a shared_ptr. No
+// callable cancel() has run is destroyed or read again after its run: the shared_ptr is released once. At e17431a3,
+// libc++ left a copy of each in its entry, cancel()'s final clear() destroyed them from the last, and the first's death
+// found the second's destroyed entry still under its id: it copied it and destroyed it again (a heap-use-after-free).
+TEST(CancellationToken, ADeathRemovingALaterCallbackAfterCancelRanItTouchesNothing) {
+    using cancellation_token_test::removes_on_death;
+    cancellation_token          token;
+    cancellation_token::id_type second  = 0;
+    auto                        payload = std::make_shared<int>(42);
+    (void) token.on_cancel([r = removes_on_death{&token, &second}] {});
+    second = token.on_cancel([p = payload] { removes_on_death::armed = true; });
+    ASSERT_EQ(payload.use_count(), 2);
+    token.cancel();
+    removes_on_death::armed = false;
+    EXPECT_EQ(payload.use_count(), 1) << "a callable cancel() ran was destroyed twice";
+    EXPECT_EQ(*payload, 42);
+}
+
+namespace cancellation_token_test {
+// An object that owns a token, held only by a callback registered on that token: the callback's death destroys the
+// owner, so the token's last copy goes while the token is in the middle of something.
+struct token_owner {
+    cancellation_token          token;
+    cancellation_token::id_type id        = 0;
+    int                        *destroyed = nullptr;
+    int                        *ran       = nullptr;
+    ~token_owner() {
+        ++*destroyed;
+    }
+};
+} // namespace cancellation_token_test
+
+// remove_on_cancel() on a callback that holds the last owner of the token: its destructor drops the token's last copy
+// from inside the removal; the state goes once the removal is done with it, with the other callback still registered.
+TEST(CancellationToken, ADeathThatDropsTheTokensLastCopyDuringItsRemovalIsDefined) {
+    using cancellation_token_test::token_owner;
+    int         destroyed = 0, other = 0, ran = 0;
+    auto        owner = std::make_shared<token_owner>();
+    auto *const raw   = owner.get();
+    raw->destroyed    = &destroyed;
+    raw->ran          = &ran;
+    raw->id           = raw->token.on_cancel([owner] { ++*owner->ran; }); // 16 bytes: small, as in libc++'s buffer
+    (void) raw->token.on_cancel([&other] { ++other; });
+    owner.reset(); // the first callback holds the owner: a cycle
+    raw->token.remove_on_cancel(raw->id);
+    EXPECT_EQ(destroyed, 1) << "the removal destroyed the callable, the owner, the token and its state";
+    EXPECT_EQ(other, 0);
+    EXPECT_EQ(ran, 0);
+}
+
+// cancel() through the token a callback's owner holds: that callback's death, after its run, drops the token's last
+// copy from inside the walk; the walk goes on to the next callback, and the state goes once cancel() is done.
+TEST(CancellationToken, ADeathThatDropsTheTokensLastCopyWhileCancelRunsLeavesTheRestToRun) {
+    using cancellation_token_test::token_owner;
+    int         destroyed = 0, other = 0, ran = 0;
+    auto        owner = std::make_shared<token_owner>();
+    auto *const raw   = owner.get();
+    raw->destroyed    = &destroyed;
+    raw->ran          = &ran;
+    raw->id           = raw->token.on_cancel([owner] { ++*owner->ran; });
+    (void) raw->token.on_cancel([&other] { ++other; });
+    owner.reset();
+    raw->token.cancel();
+    EXPECT_EQ(ran, 1);
+    EXPECT_EQ(other, 1) << "the walk stopped where the token's last copy went";
+    EXPECT_EQ(destroyed, 1);
 }
 
 // ---------------------------------------------------------------------------
