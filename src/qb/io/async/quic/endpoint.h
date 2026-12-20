@@ -176,31 +176,31 @@ private:
     };
     std::vector<pending_close> _pending_closes;
     std::size_t                _pending_told = 0;
-    // A start made from the handler of a close the endpoint tells, whose transport fails at once -- its first datagram
-    // refused by the system: an address it cannot reach --, has its close told at a later pass of the loop, never by
-    // the telling under way (Huly QB-1284): a client that started again from each such close was told every close
-    // inside the call that told the first -- recursing in 3.3.0, until the stack overflowed; looping since, its first
-    // `connect()` never returned. Those closes are the last `_deferred_closes` of `_pending_closes`, left out of
-    // `closes_pending()` until the endpoint's timer -- armed at once for them -- a start or a `close()` lets them go.
-    // That start is marked (`_first_flush_under_a_close`): any other close -- a class's own `fail_transport()` from a
-    // close's handler among them -- is told by the telling under way, as before. A `close()` lets them go and its drain
-    // tells them before it returns; a start lets them go with what its take-out keeps, told once its outcome is known
-    // -- the endpoint's own superseded by a backend start that returns, as every own close untold. A program that, from
-    // each such close's handler, starts again and then closes lets each go with that `close()`: the telling under way
-    // tells them one after another, in the call that told the first, for as long as the program goes on -- iteration,
-    // where 3.3.0 recursed.
-    std::size_t   _deferred_closes           = 0;
-    std::uint32_t _closes_being_told         = 0;     ///< `connection_closed` handlers of this endpoint on the stack
-    bool          _first_flush_under_a_close = false; ///< a start from one of them is flushing its first datagrams
-    /// A `connection_closed` being told: its handler's start whose transport fails at once is told at a later pass.
+    // A start made from the handler of a close the endpoint tells, whose transport fails before that handler returns --
+    // its first datagram, or a send right after, refused: an address it cannot reach --, has its close told at a later
+    // pass of the loop, never by the telling under way (Huly QB-1284): a client that started again from each such close
+    // was told every close inside the call that told the first -- recursing in 3.3.0, until the stack overflowed. They
+    // are the last `_deferred_closes` of `_pending_closes`, left out of `closes_pending()` until the endpoint's timer --
+    // armed at once for them --, a start or a `close()` lets them go (`begin_a_generation()`). Any other close is told by
+    // the telling under way. A `close()` lets them go and its drain tells them; a start once its outcome is known. A
+    // program that, from each such close's handler, starts again and then closes lets each go with that `close()`, told
+    // one after another in the call that told the first, for as long as the program goes on, where 3.3.0 recursed.
+    // A class's own `fail_transport()` from a close's handler, with no start made there, is told as before.
+    std::size_t   _deferred_closes       = 0;
+    std::uint32_t _closes_being_told     = 0; ///< `connection_closed` handlers of this endpoint on the stack
+    std::uint32_t _started_under_a_close = 0; ///< the depth of the one of them that began the generation in place; 0: none
+    /// A `connection_closed` being told: the generation its handler starts is that handler's until it returns.
     struct telling_a_close {
-        std::uint32_t &depth;
-        explicit telling_a_close(std::uint32_t &told) noexcept
-            : depth(++told) {}
+        endpoint &owner;
+        explicit telling_a_close(endpoint &ep) noexcept
+            : owner(ep) {
+            ++ep._closes_being_told;
+        }
         telling_a_close(telling_a_close const &)            = delete;
         telling_a_close &operator=(telling_a_close const &) = delete;
         ~telling_a_close() noexcept {
-            --depth;
+            if (owner._started_under_a_close > --owner._closes_being_told) // the handler that began it returned
+                owner._started_under_a_close = 0;
         }
     };
     // The batch the outermost drain is telling -- the drain's own, named here while its handlers run and no longer --
@@ -556,7 +556,7 @@ private:
     /// later pass): out of line, where the batch's other events are told in line.
     QB_NOINLINE void
     tell_a_close(detail::endpoint_own_frame &frame, qb::io::async::quic::event::connection_closed const &ev) {
-        const telling_a_close telling{_closes_being_told};
+        const telling_a_close telling{*this};
         tell(frame, ev);
     }
 
@@ -797,7 +797,7 @@ protected:
             } catch (...) {
                 _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
             }
-            if (queued && _first_flush_under_a_close) [[unlikely]] {
+            if (queued && _started_under_a_close != 0 && _closing_depth == 0) [[unlikely]] {
                 // A start from a close's handler whose transport failed at once: its closes are told at a later pass,
                 // by the timer armed now -- the call that told the close returns, and the loop runs in between.
                 _deferred_closes += _pending_closes.size() - before;
@@ -1891,20 +1891,20 @@ public:
     }
 
 private:
-    /// A start's first flush: under a close's handler (`_closes_being_told`), its transport failing at once leaves its
-    /// close to a later pass (`fail_transport()`). The mark of a start that encloses this one comes back after it.
-    struct first_flush {
-        endpoint  &owner;
-        const bool before;
-        explicit first_flush(endpoint &ep) noexcept
-            : owner(ep)
-            , before(std::exchange(ep._first_flush_under_a_close, ep._closes_being_told > 0)) {}
-        first_flush(first_flush const &)            = delete;
-        first_flush &operator=(first_flush const &) = delete;
-        ~first_flush() noexcept {
-            owner._first_flush_under_a_close = before;
-        }
-    };
+    /// A start whose backend started, before its first flush: made under a close's handler (`_closes_being_told`), the
+    /// generation it begins is that handler's until the handler returns (`telling_a_close`). Its transport failing
+    /// meanwhile -- at that first flush, at a send made right after, whatever fails first -- leaves its close to a later
+    /// pass (`fail_transport()`): a client that starts again from each close is told one close a pass. Only the first
+    /// flush was marked once, and a start whose send right after was refused had its closes told one after another in
+    /// the call that told the first. Outside every close's handler no generation is a handler's: 0. A close's handler
+    /// nested in another marks the innermost, the one that returns first. Not under `close()`, which refuses a start;
+    /// a failure under a `close()` the handler makes is told by that close's drain (`_closing_depth`): its timer is
+    /// set aside there, and a close left to it was told by nothing. A start that returns false or throws marks nothing:
+    /// it began no generation.
+    void
+    begin_a_generation() noexcept {
+        _started_under_a_close = _closes_being_told;
+    }
 
     /// The later pass the closes a start under a close's handler left wait for (`_deferred_closes`): let go, and told
     /// here when the timer serves nothing else -- a transport that failed --: true, the pass is done; else by the
@@ -1953,7 +1953,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
-        const first_flush flush{*this};
+        begin_a_generation();
         drain_backend_packets();
         return true;
     }
@@ -1998,7 +1998,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         _stats = _backend->current_stats();
-        const first_flush flush{*this};
+        begin_a_generation();
         drain_backend_packets(); // its first flush may fail the transport: that close's handler is held (Huly QB-1283)
         return true;
     }

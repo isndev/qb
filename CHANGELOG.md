@@ -1539,18 +1539,21 @@ policy.
   constructor and a registry never assigned do what they did. Witnessed in `qb-io-test-unit-session-registry`
   (`ARegistryAssignedLetsItsOldSessionsGoOutsideItsTable`).
 
-- **A QUIC client that starts again from each close is told the close of a start the system refused at once at a later
-  pass of the loop (Huly QB-1284).** A `connect()` made from the handler of a close the endpoint tells, to an address
-  the system refuses at the first datagram -- no route (`ENETUNREACH`); a broadcast address (`EACCES`), now that the
-  socket no longer asks for broadcast --, failed its transport inside that `connect()`, and its close was told by the
+- **A QUIC client that starts again from each close is told the close of a start whose transport failed under that
+  close's handler at a later pass of the loop (Huly QB-1284).** A `connect()` made from the handler of a close the
+  endpoint tells, to an address the system refuses at the first datagram -- no route (`ENETUNREACH`); a broadcast
+  address (`EACCES`), now that the socket no longer asks for broadcast --, failed its transport inside that
+  `connect()` -- or at a send the handler made right after it --, and its close was told by the
   telling under way: in 3.3.0 by recursion, each redial nested in the handler of the close before it, until the stack
   overflowed (a redialer with no limit crashed); later by iteration, and the first `connect()` -- or the loop's pass
   that told the first close -- never returned, every other watcher of the loop waiting, the memory growing. Such a close
   is told at the loop's next pass, by the endpoint's timer armed at once for it: one redial a pass, the loop's other
-  watchers served between two, and the program can stop there. Only that start's close waits: the close of a
-  `connect()` the program makes itself is still told inside it, as in 3.3.0, and so is any other close a close's
-  handler causes -- a class's own `fail_transport()` among them --; a start that is not refused at once, a server and a
-  program that does not start again from a close see nothing change. A `close()` or a start made before that pass tells
+  watchers served between two, and the program can stop there. The generation such a start begins is that handler's
+  until the handler returns: whatever fails first -- the start's first flush, a send made right after --, its close
+  waits. The close of a `connect()` the program makes itself is still told inside it, as in 3.3.0, and so is any other
+  close a close's handler causes with no start made there -- a class's own `fail_transport()` among them -- or under a
+  `close()` it makes, whose timer is set aside; a start whose transport outlives the handler, a server and a program
+  that does not start again from a close see nothing change. A `close()` or a start made before that pass tells
   the close that waits: `close()` before it returns, a start once its outcome is known -- the endpoint's own close
   superseded by a backend start that returns, as every own close not yet told. A program that, from each such close's
   handler, starts again and then calls `close()` lets each close go with it, and the telling under way tells them one
