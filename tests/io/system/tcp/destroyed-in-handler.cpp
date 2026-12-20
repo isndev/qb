@@ -342,6 +342,11 @@ public:
 static_assert(io_detail::destructible_object<VirtualBase> && io_detail::opt_in_of<VirtualBase>() == io_detail::opt_in::honoured,
               "the base written virtual: honoured");
 
+// A further derived class would have to construct the virtual base itself. Only VirtualBase may do so.
+class AfterVirtual : public VirtualBase {};
+static_assert(std::is_default_constructible_v<VirtualBase> && !std::is_default_constructible_v<AfterVirtual>);
+static_assert(std::is_default_constructible_v<FurtherDerived>, "a non-virtual opt-in permits further derivation");
+
 // ---- the code of the program qb runs for an object outside its handlers: its protocols' destructors -----------------
 
 /// What a protocol's destructor runs (`HookedText`): set by a case, taken by the first destructor that runs. Not a
@@ -403,6 +408,13 @@ public:
     void
     switch_again() {
         ASSERT_NE(this->switch_protocol<Protocol>(*this), nullptr);
+    }
+
+    /// Return a pass made under a frame that ends as this function returns. The bad nesting must be caught there.
+    [[nodiscard]] auto
+    pass_past_its_frame() {
+        const frame outer{*this};
+        return this->protocol_pass();
     }
 
     /// A pass held across `disconnect_now()`, whose `dispose()` runs `on(event::disconnected&&)`. Nothing of the object
@@ -1568,6 +1580,16 @@ TEST_F(DestroyedInHandler, InTheDestructorOfAProtocolItsResetForReconnectEnds) {
 }
 
 // ---- a pass: the call it is held across, and the protocols its end ends ------------------------------------------------
+
+#if !defined(NDEBUG) && !defined(_WIN32)
+// A pass kept when its enclosing frame ends loses its place in the chain. Check the diagnostic while the client
+// is still alive. No destruction of the client under the pass is needed to tell the two cases apart.
+TEST_F(DestroyedInHandler, APassKeptPastItsEnclosingFrameStopsWhereThatFrameEnds) {
+    auto client = connected<Retiring>();
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_DEATH(static_cast<void>(client->pass_past_its_frame()), "outlived its enclosing frame");
+}
+#endif
 
 TEST_F(DestroyedInHandler, InOnDisconnectedOfADisconnectNowAPassIsHeldAcross) {
     auto client                = connected<Retiring>();

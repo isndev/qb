@@ -96,8 +96,11 @@ public:
         /// The frame's end: the object holds again what it held before this frame -- unless it was destroyed under it,
         /// and is not read.
         ~frame() noexcept {
-            if (!_record.destroyed)
+            if (!_record.destroyed) {
+                // A frame still above this one would lose the mark of a later destruction and restore a dead record.
+                assert(_object._frame == &_record && "a frame or protocol_pass() outlived its enclosing frame");
                 _object._frame = _record.outer;
+            }
         }
 
         /// Whether the object was destroyed under this frame. Read before the object, never after: set, the object is
@@ -220,9 +223,13 @@ opt_in_of() noexcept {
  *          `reset()` and `not_ok()` destroy nothing: qb reads the object after them -- the first runs in its
  *          `switch_protocol()`, also from the constructor of qb's client templates, where the object is not yet made.
  *
- *          The spelling honoured -- `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`,
- *          the base virtual or not -- is the one that compiles; every other is refused where the class is compiled,
- *          never ignored. The refusals, each a `static_assert` of this base's destructor, read where `T` is complete:
+ *          A TLS context's callbacks (`on_verify`, `on_keylog`, `on_sni`) run inside the TLS library. They must keep
+ *          the object alive until the library returns, even when it opted in.
+ *
+ *          Write `class T : public <qb's io base, naming T>, public destructible_in_handlers<T>`. A class derived from
+ *          `T` inherits that opt-in. The base may also be virtual for `T` itself. Only `T` can construct it, so a
+ *          further derived class cannot initialize that virtual base. Use the non-virtual form for further derivation.
+ *          The refusals, each a `static_assert` of this base's destructor, read where `T` is complete:
  *          - the base is private, protected or ambiguous (`class T : ..., destructible_in_handlers<T>` is private);
  *          - `T` is no io object this covers: an `input<>` (an acceptor), an `output<>`, a `buffered_io<>` (a QUIC
  *            stream session), a file or directory watcher, a mixin -- those must not be destroyed inside their handlers;
@@ -233,8 +240,8 @@ opt_in_of() noexcept {
  *          only `T` constructs `destructible_in_handlers<T>` -- the compiler's own access error, at the constructor of
  *          `A`. For the same reason the base is a direct base of `T`: a class template of the program's that derives
  *          from it for its parameter is refused too. So is a class that derives from `detail::handler_destructible`, the
- *          base of this one, directly: only `destructible_in_handlers<T>` constructs it. And a `T` that declares no
- *          constructor is not list-initialized from outside itself -- `T t{};` makes the caller construct the base --:
+ *          base of this one, directly: only `destructible_in_handlers<T>` constructs it. When `T` is an aggregate,
+ *          `T t{};` outside the class would require the caller to construct the base. For such a `T`,
  *          write `T t;`, `new T()`, `std::make_unique<T>()`, or declare a constructor.
  *
  *          How: every function of qb that runs a handler of the object, or code of the program for it, is under a
@@ -303,7 +310,7 @@ protected:
                       "their own handlers: remove the base");
         static_assert(detail::opt_in_of<T>() != detail::opt_in::not_the_class_named,
                       "destructible_in_handlers<T>: T is not the class named to the io template of qb, whose handlers qb "
-                      "calls, but a class derived from it: derive THAT class from destructible_in_handlers<that class>");
+                      "calls: remove this base from T and use the named class's non-virtual opt-in, adding it there if absent");
         static_assert(detail::opt_in_of<T>() != detail::opt_in::a_server_session,
                       "destructible_in_handlers<T>: T is a session of a server, which is shared-owned and whose io "
                       "dispatch holds a reference to it -- only a standalone io object opts in: remove the base");

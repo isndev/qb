@@ -662,7 +662,8 @@ public:
      * @details What the call a pass is held across runs -- a protocol's member function, the handler it reaches, a loop
      *          run -- may destroy the component: its frame says so as the pass ends, which then reads nothing of it. The
      *          protocols the pass ends at its end are ended under that frame, its mark read after each destructor. The
-     *          frame is made before the pass counts, and ends after it: one call's scope, as a pass and a frame are.
+     *          frame is made before the pass counts, and ends after it. A pass may survive its component, but must
+     *          end before its enclosing frame. A build with assertions checks this as that frame returns.
      */
     template <auto List, auto Flag, typename Owner, typename Frame>
     class [[nodiscard]] framed_pass {
