@@ -640,6 +640,21 @@ TEST(CancellationToken, AReassignedTokenADyingCallableGrowsPastSlot15IsTheNewOne
     EXPECT_EQ(token.get_state()->live_callbacks(), 3u) << "the registrations went to the new token";
 }
 
+// The same by a copy assignment (`token = other`): the token names the other's state before its old one goes.
+TEST(CancellationToken, ATokenCopyAssignedNamesItsNewStateWhenTheOldOnesCallablesDie) {
+    using cancellation_token_test::on_death;
+    cancellation_token token, other, seen{qb::io::async::null_token};
+    auto               death = std::make_shared<on_death>();
+    death->action            = [&token, &seen] {
+        seen = token;
+    };
+    (void) token.on_cancel([death] {});
+    death.reset();
+    token = other; // the old state goes, and the dying callable copies `token`
+    EXPECT_EQ(token.get_state(), other.get_state());
+    EXPECT_EQ(seen.get_state(), other.get_state()) << "the dying callable copied a token naming the dying state";
+}
+
 namespace cancellation_token_test {
 // The last copy of a token, a sibling callback and a callback holding the only owner of an `on_death` whose action
 // reaches the token being destroyed: copies it into `seen` (`copy`) or removes the sibling through it.
@@ -729,6 +744,18 @@ TEST(CancellationToken, ACallbackRegisteringWhileCancelWalksRunsItInlineWithIdZe
     EXPECT_EQ(inline_fired, 1);
     EXPECT_EQ(other, 1);
     EXPECT_TRUE(token.get_state()->callbacks.empty());
+}
+
+// cancel() runs every callback: once its walk is done no slot is taken, so the state's destruction visits none.
+TEST(CancellationToken, ACancelledTokenKeepsNoSlotTaken) {
+    cancellation_token token;
+    int                fired = 0;
+    for (int i = 0; i < 20; ++i)
+        (void) token.on_cancel([&fired] { ++fired; });
+    token.cancel();
+    EXPECT_EQ(fired, 20);
+    EXPECT_EQ(token.get_state()->callbacks.taken(), 0u);
+    EXPECT_EQ(token.get_state()->live_callbacks(), 0u);
 }
 
 TEST(CancellationToken, AfterACallbackThrowsTheRegistrationsLeftStayRemovable) {

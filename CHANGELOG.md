@@ -605,10 +605,11 @@ policy.
   Fixed). They sit now in slots that never move, in segments of 1, 1, 2, 4... slots: as many allocations as 3.3.0's
   vector at every count. An id names its slot under a generation; a removal frees the slot and the next registration
   takes it before a new one; an id is still issued once in a token's life, and a removed id never removes another
-  registration. Instructions per operation, here against 3.3.0, with AppleClang 21 / libc++ then g++ 16 / libstdc++
+  registration. `cancel()` and the destruction of an uncancelled token visit every slot the token ever used -- at
+  most the number of callbacks it ever held at once --, and a cancelled token's destruction visits none. Instructions per operation, here against 3.3.0, with AppleClang 21 / libc++ then g++ 16 / libstdc++
   (macOS arm64): a registration and its removal on a long-lived token 123 / 130, 88 / 92; a token made with one
-  callback, which is removed, then dropped 1079 / 1133, 1045 / 1071; with eight 3500 / 3837, 3176 / 3256; with 1000
-  removed oldest first 142 264 / 1 665 519, 118 313 / 1 602 292. What an observer sees: `cancel()` runs the
+  callback, which is removed, then dropped 1078 / 1133, 1042 / 1073; with eight 3503 / 3837, 3171 / 3253; with 1000
+  removed oldest first 142 340 / 1 665 283, 118 061 / 1 602 922. What an observer sees: `cancel()` runs the
   callbacks in the order of their slots, so after removals a callback may run before one registered earlier (3.3.0
   moved the last callback into the removed one's place; no order was promised either way), and a callback `cancel()`
   ran is out of the token, also when it threw. `state::callbacks` is a `callback_slots` now, no `std::vector`: its
