@@ -102,6 +102,9 @@ std::uint64_t server_children_visited(backend &server);
 // The write attempts a native connection was given since it started -- a server's connection named by its id, a client's
 // own; no value when the server holds no such connection.
 std::optional<std::uint64_t> write_attempts(backend &peer, std::uint64_t connection_id);
+
+/// Deadline samples taken for the listener, excluding the independent checks of its heaps.
+std::optional<std::uint64_t> expiry_reads(backend &server, std::uint64_t connection_id);
 // The time a native server's drain reads instead of the clock's -- no value: the clock again. It is compared with the
 // connections' kept deadlines only, never given to ngtcp2.
 void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);
