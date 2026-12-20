@@ -154,24 +154,24 @@ log_handler_destroyed_its_object(char const *handler) noexcept {
 }
 
 /**
- * @brief The hook of an object whose hooks may destroy it (`destructible_in_handlers`), as `run_teardown_hook()` runs it:
- *        `mark` -- `dispose()`'s frame, read before the hook -- is read in this `catch`.
- * @details A hook that destroyed its object, then threw, is logged as every handler of such an object is
- *          (`log_handler_destroyed_its_object()`), and nothing of the teardown follows it -- `dispose()` reads the same
- *          mark. What a hook throws without destroying its object goes on to `run_teardown_hook()`'s own `catch`:
- *          contained, the teardown completes. Called inside the lambda `run_teardown_hook()` is given, so that
- *          `dispose()` calls `run_teardown_hook()` as it does for any object: a third argument at that call made g++ lay
- *          out the io dispatch otherwise -- its read loop out of line, for a class that declares every handler.
+ * @brief Run a teardown hook of an object its handlers may destroy (`destructible_in_handlers`).
+ * @details The mark belongs to the caller's frame. It can still be read when the object is gone. A hook that
+ *          destroys its object and throws is logged as such. Otherwise the teardown continues after the log,
+ *          just as for the two-argument overload. The caller checks the same mark before touching the object again.
+ *
+ *          Keep the marked hook and its exception handling in one cold call. Wrapping one hook in the other
+ *          changed how g++ inlined the read loop of unrelated clients in the same translation unit.
  */
 template <typename Mark, typename Run>
-void
-run_marked_hook(char const *hook, Mark const &mark, Run &&run) {
+QB_NOINLINE QB_COLD void
+run_teardown_hook(char const *hook, Mark const &mark, Run &&run) noexcept {
     try {
         std::forward<Run>(run)();
     } catch (...) {
-        if (!mark.destroyed())
-            throw; // a living object's: run_teardown_hook() contains it
-        log_handler_destroyed_its_object(hook);
+        if (mark.destroyed())
+            log_handler_destroyed_its_object(hook);
+        else
+            log_handler_exception(hook, "the teardown completes");
     }
 }
 

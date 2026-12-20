@@ -496,7 +496,7 @@ class protocol_list {
     /// frame of it (`mark`), read after each destructor: false once the component is gone -- nothing of it, its list or
     /// its flag is read after that.
     template <auto List, auto Flag, typename Owner, typename Mark>
-    QB_NOINLINE static bool
+    QB_NOINLINE QB_COLD static bool
     end_retired(Owner &owner, Mark const &mark) noexcept {
         protocol_list &list = owner.*List;
         if (list._passes != 0u)

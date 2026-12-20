@@ -5718,12 +5718,9 @@ protected:
         detail::end_cut_stream(Derived.transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             if constexpr (detail::destructible_object<_Derived>) {
-                // The hook reads its frame's mark in its own catch: a hook that destroyed it, then threw, is logged as that.
-                detail::run_teardown_hook("on(event::disconnected)", [this, &frame] {
-                    detail::run_marked_hook("on(event::disconnected)", frame, [this] {
-                        auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
-                        Derived.on(std::move(evt));
-                    });
+                detail::run_teardown_hook("on(event::disconnected)", frame, [this] {
+                    auto evt = detail::disconnected_of(Derived.transport(), _reason, _system_error);
+                    Derived.on(std::move(evt));
                 });
                 if (frame.destroyed()) [[unlikely]]
                     return; // its destructor stopped the watcher and closed the transport, as any destruction does
@@ -5779,11 +5776,9 @@ protected:
                                   std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
                 if constexpr (detail::destructible_object<_Derived>)
-                    detail::run_teardown_hook("on(event::dispose)", [this, &frame] { // its frame's mark read in its own catch
-                        detail::run_marked_hook("on(event::dispose)", frame, [this] {
-                            auto evt__dispose = event::dispose{};
-                            Derived.on(std::move(evt__dispose));
-                        });
+                    detail::run_teardown_hook("on(event::dispose)", frame, [this] {
+                        auto evt__dispose = event::dispose{};
+                        Derived.on(std::move(evt__dispose));
                     });
                 else
                     detail::run_teardown_hook("on(event::dispose)", [this] {
