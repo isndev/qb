@@ -14703,3 +14703,65 @@ TEST(QuicAdapterEndpoint, ABackendPutInPlaceOnALiveEndpointIsNotFailedByTheOldGe
     EXPECT_EQ(client.told, "data datagram closed{0} ") << "the new generation's own failure was not told";
     EXPECT_FALSE(client.is_open());
 }
+
+// =============================================================================
+// QB-1284: A CLIENT THAT STARTS AGAIN FROM EACH CLOSE IS TOLD ONE CLOSE A PASS, WHATEVER FAILS FIRST
+// =============================================================================
+
+namespace quic_adapter_redial_test {
+
+/// A client that, from each close's handler, starts again and sends at once -- the start's own first flush accepted,
+/// the send's datagram refused by the system (EMSGSIZE): its transport fails inside the handler. At most `cap` times.
+struct Redialer : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    FakeQuicBackend *raw    = nullptr;
+    int              closes = 0;
+    int              cap    = 50;
+
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        if (++closes > cap)
+            return;
+        if (!connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+            return;
+        qb::io::quic::packet refused;
+        refused.remote = raw->last_remote;
+        refused.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+        raw->queued_packets.push_back(std::move(refused));
+        send_stream_data(0, 0, std::string_view{"hello"});
+    }
+};
+
+} // namespace quic_adapter_redial_test
+
+/**
+ * @test A client that starts again from each close and whose send right after is refused is told one close a pass
+ * @brief Huly QB-1284: a start made from the handler of a close the endpoint tells, whose transport fails at once, has
+ *        its close told at a later pass of the loop -- one redial a pass, the loop's other watchers served between two.
+ *        Only a failure at the start's first flush waited: a start whose first flush was accepted and whose send made
+ *        right after was refused had its close told by the telling under way, and so did the next, in the call that
+ *        told the first -- a `poll()` that never returned while the program went on. The generation a close's handler
+ *        starts is that handler's until it returns: whatever fails first, its close waits for a later pass.
+ */
+TEST(QuicAdapterEndpoint, AClientThatStartsAgainFromEachCloseAndSendsIsToldOneCloseAPass) {
+    namespace t          = quic_adapter_redial_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Redialer      client{make_fake(raw)};
+    client.raw = raw;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.poll();
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "peer closed", {}});
+    client.poll();
+    EXPECT_EQ(client.closes, 1) << "closes of starts made from a close's handler were told inside the call that told the first";
+    const auto passes = [] {
+        for (int i = 0; i < 3; ++i) {
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    passes();
+    EXPECT_GE(client.closes, 2) << "the close left to a later pass was never told";
+    EXPECT_LE(client.closes, 4) << "more than one close a pass";
+    client.cap = 0;
+    client.close();
+}
