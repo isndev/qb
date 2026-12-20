@@ -465,11 +465,11 @@ TEST_F(DeadlineCombinator, WithDeadlineAndRepeatWhileWithoutATokenAllocateNoToke
     using deadline_alloc_probe::ready_value;
     if (!qb::test::global_allocation::replaced)
         GTEST_SKIP() << "the sanitizer's runtime defines every allocation function: none is counted";
-    const auto far = std::chrono::steady_clock::now() + 1h;
+    const auto deadline = std::chrono::steady_clock::now() + 1h;
 
-    const auto deadline_without = allocations_of([far] { return with_deadline(ready_value(), far); });
-    const auto deadline_empty   = allocations_of([far] { return with_deadline(ready_value(), far, cancellation_token{null_token}); });
-    const auto deadline_new     = allocations_of([far] { return with_deadline(ready_value(), far, cancellation_token{}); });
+    const auto deadline_without = allocations_of([deadline] { return with_deadline(ready_value(), deadline); });
+    const auto deadline_empty   = allocations_of([deadline] { return with_deadline(ready_value(), deadline, cancellation_token{null_token}); });
+    const auto deadline_new     = allocations_of([deadline] { return with_deadline(ready_value(), deadline, cancellation_token{}); });
     EXPECT_EQ(deadline_without, deadline_empty) << "with_deadline() without a token allocated a token";
     EXPECT_EQ(deadline_new, deadline_empty + 1) << "a new token is one allocation";
 
