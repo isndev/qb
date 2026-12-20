@@ -1333,9 +1333,21 @@ TEST_F(ListenerDeferNested, IsDrainingDeferredSaysWhetherADeferredCallbackIsOnTh
     EXPECT_TRUE(pump([&] { return timer_fired; }));
     EXPECT_EQ(handler, 0) << "a watcher's handler, no deferred callback on the stack";
 
-    async::callback([] {}, 1h); // a watcher, so the loop can block
-    async::defer([&] { blocking = loop.is_draining_deferred(); });
-    loop.run(EVRUN_ONCE);
+    // The in-loop drain runs before the first poll. EVRUN_ONCE can still wait for the next watcher after
+    // draining the callback (timerfd). Have the callback end the blocking run itself, ahead of the watchdog.
+    bool watchdog_fired = false;
+    async::callback(
+        [&] {
+            watchdog_fired = true;
+            async::break_parent();
+        },
+        3s);
+    async::defer([&] {
+        blocking = loop.is_draining_deferred();
+        async::break_parent();
+    });
+    loop.run();
+    EXPECT_FALSE(watchdog_fired) << "the in-loop drain must end the run before the watchdog";
     EXPECT_EQ(blocking, 1) << "a deferred callback drained inside a blocking run";
 
     bool nested_fired = false;
