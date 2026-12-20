@@ -14765,3 +14765,47 @@ TEST(QuicAdapterEndpoint, AClientThatStartsAgainFromEachCloseAndSendsIsToldOneCl
     client.cap = 0;
     client.close();
 }
+
+namespace quic_adapter_redial_test {
+
+/// A client that, from the first close's handler, starts again -- its first flush accepted -- then closes, the close's
+/// own datagram refused by the system: its transport fails under that `close()`.
+struct StartsThenCloses : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    FakeQuicBackend *raw    = nullptr;
+    int              closes = 0;
+
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        if (++closes > 1)
+            return;
+        if (!connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+            return;
+        qb::io::quic::packet refused;
+        refused.remote = raw->last_remote;
+        refused.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+        raw->queued_packets.push_back(std::move(refused));
+        close();
+    }
+};
+
+} // namespace quic_adapter_redial_test
+
+/**
+ * @test A failure under a `close()` that a close's handler makes after starting again is told by the call under way
+ * @brief Huly QB-1284: the generation a close's handler starts is that handler's until it returns, and its failure waits
+ *        for a later pass -- not a failure under a `close()` the handler makes: that close sets its timer aside, and a
+ *        close left to the timer was told by nothing. It is told by the call that told the first close.
+ */
+TEST(QuicAdapterEndpoint, AFailureUnderACloseMadeAfterAStartFromACloseHandlerIsToldInTheCallUnderWay) {
+    namespace t             = quic_adapter_redial_test;
+    FakeQuicBackend    *raw = nullptr;
+    t::StartsThenCloses client{make_fake(raw)};
+    client.raw = raw;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.poll();
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 0, 0, 0, "peer closed", {}});
+    client.poll();
+    EXPECT_EQ(client.closes, 2) << "the failure under the handler's close() was not told by the call under way";
+    EXPECT_FALSE(client.is_open());
+}
