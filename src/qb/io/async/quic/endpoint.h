@@ -2393,11 +2393,14 @@ private:
     /// automatic object of a function of the endpoint.
     class own_call {
     public:
+        /// A call made under another of the endpoint's is that call's: it counts nothing, holds nothing and reads
+        /// nothing at its end -- the outermost call does, once for both (a flush and its send are one operation).
         explicit own_call(endpoint &owner) noexcept
             : _owner(owner)
             , _outermost(owner._call_depth == 0)
             , _frame(owner._own_frames) {
-            ++owner._call_depth;
+            if (_outermost)
+                ++owner._call_depth;
         }
         own_call(own_call const &)            = delete;
         own_call &operator=(own_call const &) = delete;
@@ -2405,9 +2408,13 @@ private:
         ~own_call() noexcept {
             if (!_open)
                 return;
+            if (!_outermost) {
+                _frame.leave_under_a_call();
+                return;
+            }
             _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             --_owner._call_depth;
-            if (_outermost && _owner._held) [[unlikely]]
+            if (_owner._held) [[unlikely]]
                 _owner.drop_held("logged: the call it was held for ended without it");
         }
 
@@ -2417,10 +2424,14 @@ private:
         finish() {
             if (!_open)
                 return;
-            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             _open = false;
+            if (!_outermost) {
+                _frame.leave_under_a_call();
+                return;
+            }
+            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             --_owner._call_depth;
-            if (_outermost && _owner._held) [[unlikely]]
+            if (_owner._held) [[unlikely]]
                 _owner.let_go_on_what_a_call_held();
         }
 
