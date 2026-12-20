@@ -79,14 +79,16 @@ public:
     }
 };
 
-// Only the registry's own two-id overload matches this pointer, even in an overload set.
-template <typename Registry>
-void accepts_disconnection(void (Registry::*)(std::uint64_t, std::uint64_t));
-
+// A using-declaration beside another overload can make the implicit conversion to the registry's
+// member pointer fail on MSVC. An explicit cast alone also accepts a replacement declared by the
+// server. Compare the types naming the two members instead. They agree only for the same member,
+// without evaluating pointer equality (unspecified for a virtual member).
 template <typename Server, typename Registry>
 inline constexpr bool forwards_disconnection = [] {
     static_assert(qb::detail::complete_class<Server>, "qb::detail::part: a class is asked for its bases where it is complete");
-    return !requires { quic::detail::accepts_disconnection<Registry>(&Server::disconnected); };
+    using signature = void (Registry::*)(std::uint64_t, std::uint64_t);
+    using inherited = std::integral_constant<signature, &Registry::disconnected>;
+    return !requires { requires std::is_same_v<inherited, std::integral_constant<signature, static_cast<signature>(&Server::disconnected)>>; };
 }();
 } // namespace detail
 } // namespace quic
