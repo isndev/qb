@@ -156,7 +156,9 @@ public:
      * @details Introspection, as `state` is: `size()` and `empty()` count the callbacks registered. A callable stays at
      *          the address it was registered at until it is destroyed: the slots grow by segments that never move --
      *          one, then one as large as all before it each time -- so the token runs no user code (a callable's
-     *          call or destructor) while it rewrites its books, and none to grow them.
+     *          call or destructor) while it rewrites its books, and none to grow them. `cancel()` and the destruction
+     *          of an uncancelled token visit every slot the token ever used -- at most the number of callbacks it
+     *          ever held at once --, and a cancelled token's destruction visits none.
      */
     class callback_slots {
     public:
@@ -188,7 +190,7 @@ public:
         empty() const noexcept {
             return size() == 0;
         }
-        /// The slots ever taken: the most callbacks registered at once, plus the ones a cancellation ran.
+        /// The slots taken: the most callbacks registered at once; none once `cancel()` has run them all.
         [[nodiscard]] std::uint32_t
         taken() const noexcept {
             return _taken;
@@ -213,21 +215,24 @@ public:
             slot *segments[31];
             slot  five[16];
         };
+        static small_table *
+        small_of(slot **segments) noexcept { // segment 1 sits in the small table, which stays when the large takes over
+            return reinterpret_cast<small_table *>(reinterpret_cast<char *>(segments[0]) - offsetof(small_table, one));
+        }
         slot &grow(std::uint32_t index); // the slot after the last taken, its segment allocated if it starts one
         void  release() noexcept;        // the destructor's work, unless slot 0 alone was taken and is not registered
         /// Every slot taken, in order, segment by segment; `visit` may run user code: nothing it can do moves a slot.
         template <typename Visit>
         void
         for_each_taken(Visit &&visit) const {
-            if (_taken == 0)
+            const std::uint32_t taken = _taken; // no slot is taken while `cancel()` walks: the token is cancelled
+            if (taken == 0)
                 return;
             visit(_first->zero);
-            for (std::uint32_t top = 0; (std::uint32_t{1} << top) < _taken; ++top) {
-                slot *const         segment = _first->later[top];
-                const std::uint32_t count   = std::min(std::uint32_t{1} << top, _taken - (std::uint32_t{1} << top));
-                for (std::uint32_t i = 0; i < count; ++i)
-                    visit(segment[i]);
-            }
+            slot *const *segment = _first->later;
+            for (std::uint32_t start = 1; start < taken; start <<= 1, ++segment)
+                for (slot *s = *segment, *const end = s + std::min(start, taken - start); s != end; ++s)
+                    visit(*s);
         }
         static bool
         registered(const slot &s) noexcept {
@@ -307,7 +312,7 @@ private:
     }
     static void
     release(state *s) noexcept {
-        if (s && --s->refs == 0) [[unlikely]] {
+        if (s && --s->refs == 0) {
             if (s->_child_links)
                 delete static_cast<child_state *>(s);
             else
@@ -427,6 +432,7 @@ private:
             if (callback_slots::registered(slot))
                 run_unregistered(slot); // out of the books first: removing it from here on does nothing
         });
+        slots._taken = 0; // every callback ran: none is left for the state's destruction to visit
         // On exception, restore firing and detach all pending descendants before
         // the local sentinel dies; the keep outlives all cleanup and user callbacks.
     }
@@ -469,7 +475,7 @@ public:
             release(std::exchange(_state, std::exchange(other._state, nullptr)));
         return *this;
     }
-    ~cancellation_token() {
+    QB_GNU_ALWAYS_INLINE ~cancellation_token() {
         release(std::exchange(_state, nullptr));
     }
 
@@ -492,7 +498,9 @@ public:
      *          first and is destroyed after its call, so a `remove_on_cancel(id)` issued while they run
      *          (by an awaiter a previous callback tore down) still finds the ones not reached: *a callback
      *          is never invoked after `remove_on_cancel` returned*, even mid-`cancel()`, which every awaiter
-     *          registered by `on_cancel` relies on. Before this held, each awaiter carried a
+     *          registered by `on_cancel` relies on. It visits every slot the token ever used -- at most the
+     *          number of callbacks it ever held at once --, and leaves none for the state's destruction to
+     *          visit. Before this held, each awaiter carried a
      *          `std::shared_ptr<bool>` liveness flag captured into its callback -- a heap control
      *          block and a closure on EVERY `qb::ask`, semaphore park and `check_cancelled`.
      */
@@ -1452,10 +1460,11 @@ cancellation_token::callback_slots::at(std::uint32_t index) const noexcept {
 // line: once per segment. Throws with nothing changed.
 QB_NOINLINE inline cancellation_token::callback_slots::slot &
 cancellation_token::callback_slots::grow(std::uint32_t index) {
-    if (index == 1) { // the small table, segment 1 in it
+    if (index == 1) { // the small table, segment 1 in it, its other entries null until their segments come
         auto *const table  = new small_table;
         table->segments[0] = &table->one;
-        _first->later      = table->segments;
+        std::fill(table->segments + 1, table->segments + 4, nullptr);
+        _first->later = table->segments;
         return table->one;
     }
     if (index >= free_bit) // an index stays below the free bit: 2^31 slots at most
@@ -1465,7 +1474,8 @@ cancellation_token::callback_slots::grow(std::uint32_t index) {
         auto *const table = new large_table;
         std::copy_n(_first->later, 4, table->segments);
         table->segments[4] = table->five;
-        _first->later      = table->segments;
+        std::fill(table->segments + 5, table->segments + 31, nullptr);
+        _first->later = table->segments;
         return table->five[0];
     }
     slot *&segment = _first->later[top];
@@ -1476,21 +1486,18 @@ cancellation_token::callback_slots::grow(std::uint32_t index) {
 
 QB_NOINLINE inline void
 cancellation_token::callback_slots::release() noexcept {
-    const auto destroy = [](slot &s) {
+    for_each_taken([](slot &s) { // none once cancel() has run them all
         if (registered(s))
             std::launder(reinterpret_cast<std::function<void()> *>(s.callable))->~function();
-    };
-    destroy(_first->zero);
-    if (slot **const segments = _first->later) { // each segment a slot was taken in, then the tables
-        for (std::uint32_t top = 0, start = 1; start < _taken; ++top, start <<= 1) {
-            slot *const segment = segments[top];
-            for (std::uint32_t i = 0, end = std::min(start, _taken - start); i < end; ++i)
-                destroy(segment[i]);
-            if (top != 0 && top != 4) // segments 1 and 5 are in a table
-                delete[] segment;
-        }
-        auto *const small = reinterpret_cast<small_table *>(reinterpret_cast<char *>(segments[0]) - offsetof(small_table, one));
-        if (_taken > 16)
+    });
+    if (slot **const segments = _first->later) {
+        // The segments allocated, in order until a null entry, then the tables: segments 1 and 5 are in them.
+        small_table *const small    = small_of(segments);
+        const bool         is_large = segments != small->segments;
+        for (std::uint32_t top = 1; top < (is_large ? 31u : 4u) && segments[top]; ++top)
+            if (top != 4)
+                delete[] segments[top];
+        if (is_large)
             delete reinterpret_cast<large_table *>(segments); // `segments` is its first member
         delete small;
     }
