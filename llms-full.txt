@@ -1135,7 +1135,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   it (the opt-in is per type): it costs the object a pointer, a dispatch one frame, a message one test, a notification
   handler the class declares one more, and where protocols end a test after each destructor. A QUIC endpoint destroyed
   under its own frames STOPS the process instead.
-  _(destructible.h:293-318, :72-116; io.h:336, :5404, :5707)_
+  _(destructible.h:293-318, :72-116; io.h:336, :5422, :5734)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
