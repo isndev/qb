@@ -616,6 +616,19 @@ policy.
   into its slot, and a move may run them (libc++ copies a small callable); 3.3.0 broke there too. Its call and its
   destructor may do all of that. qb-io's own awaiters register no callback: each links a `cancel_hook` it embeds, which
   `cancel()` fires before the callbacks.
+
+- **A QUIC endpoint's `stats()` reads the backend's figures when it is called (Huly QB-1284).** 3.3.0 copied the
+  backend's statistics after every drain -- twice a send -- and `stats()` returned the copy of the last drain: a reading
+  was as old as that drain. `stats()` now asks the backend when it is called: a reading is never older than the call
+  that makes it, and the drains copy nothing (a send costs 28 instructions less on Apple clang 21, arm64). A failed
+  transport's connections and streams are still counted as none, and with no backend in place -- a start that threw --
+  the last figures read are returned. What a program sees change: a reading taken between drains counts what the
+  backend has done by then -- a credit-only handler's reading still precedes the credit's encoding, which the batch's
+  packet drain makes after the handlers, and a read's handler still reads what the read received, not yet what it
+  writes; qbm-http's HTTP/3 shutdown notice, whose wait falls back on the aggregate round trip when the backend gives no
+  per-connection estimate, reads the backend's current one. The reference `stats()` returns is the same object, read
+  again at each call. Witnessed in `qb-io-test-unit-quic-adapter` (`StatsReadsTheBackendsFiguresAtTheCall`).
+
 - **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
   `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
   the largest round-trip time as each connection changes. Its `next_timeout()` costs O(1), and a timer pass serves the

@@ -45,7 +45,7 @@ public:
 
 private:
     qb::io::quic::settings                 _settings;
-    qb::io::quic::stats                    _stats;
+    mutable qb::io::quic::stats            _stats; ///< the last reading of the backend's figures (`stats()`)
     std::unique_ptr<qb::io::quic::backend> _backend;
     std::deque<qb::io::quic::packet>       _pending_udp_packets;
     qb::io::udp::socket                    _socket;
@@ -818,10 +818,10 @@ protected:
         tell_what_a_failed_transport_queued();
     }
 
-    /// The backend's statistics, sampled for `stats()`. A failed transport's backend never learnt of the failure: its
-    /// connections are gone, and none is counted (Huly QB-1283).
+    /// The backend's statistics, read for `stats()` when it is asked. A failed transport's backend never learnt of the
+    /// failure: its connections are gone, and none is counted (Huly QB-1283).
     void
-    sample_stats() noexcept {
+    sample_stats() const noexcept {
         _stats = _backend->current_stats();
         if (_transport_failed) [[unlikely]] {
             _stats.active_connections = 0;
@@ -957,7 +957,6 @@ private:
                 return;
             }
         }
-        sample_stats();
         if (!_socket.is_open()) {
             // The flush failed the transport, or a handler under it closed the endpoint (a close() from the close's own
             // handler): its watchers stay stopped and its timer unarmed, and nothing is left to credit. Re-armed, the
@@ -1119,8 +1118,6 @@ private:
             // no reentrant re-drain remains pending — so after_dispatch_events() (the HTTP/3 connection
             // reap) never frees a connection while a dispatch is still on the stack. It performs no
             // sends, so running it with the guard cleared cannot re-enter a nested dispatch.
-            if (_backend)
-                sample_stats();
             try { // also after a drain whose backend a start that threw dropped (Huly QB-1283)
                 tell_after_dispatch_events(frame);
             } catch (...) {
@@ -1455,8 +1452,12 @@ public:
         return _transport_epoch;
     }
 
+    /// The backend's figures as they are at the call -- a failed transport's connections and streams counted as none --,
+    /// or, with no backend in place, the last ones read. Read when asked, never copied by a drain (Huly QB-1284).
     [[nodiscard]] qb::io::quic::stats const &
     stats() const noexcept {
+        if (_backend) [[likely]]
+            sample_stats();
         return _stats;
     }
     /// Per-peer RTT estimate; id zero names a client's connection or a server's sole connected peer.
@@ -1952,7 +1953,6 @@ private:
         _listener_close_told = false;
         register_io_watcher();
         register_timer_watcher();
-        _stats = _backend->current_stats();
         begin_a_generation();
         drain_backend_packets();
         return true;
@@ -1997,7 +1997,6 @@ private:
         _listener_close_told = false;
         register_io_watcher();
         register_timer_watcher();
-        _stats = _backend->current_stats();
         begin_a_generation();
         drain_backend_packets(); // its first flush may fail the transport: that close's handler is held (Huly QB-1283)
         return true;
@@ -2174,8 +2173,7 @@ private:
             // The packets are owed from here (`_credit_packets_pending`): the first packet drain takes them -- a
             // handler's send; a close, a start or a backend put in place from a handler, and a `connected` the read
             // completes (`write_what_the_backend_owes()`); or the one that follows the first pass of the events, told
-            // or not. The statistics are sampled before the handlers, as the packet drain that came first sampled them.
-            sample_stats();
+            // or not. A handler's `stats()` reads the backend: what the read received, not yet what it writes.
             struct owing {
                 bool &owed;
                 ~owing() noexcept {
@@ -2209,7 +2207,6 @@ private:
         if (_server_role && !is_connected_peer(target))
             throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
         const auto id = _backend->open_stream(target, direction);
-        sample_stats();
         return {target, id, direction, qb::io::quic::stream_origin::local};
     }
 

@@ -141,9 +141,10 @@ read declared lost --, all of which the connection's close makes moot; the endpo
 
 Receive counters and read callbacks update immediately. Sent-byte and sent-packet counters describe
 encoded packets and advance during packet generation, before the endpoint attempts UDP transmission.
-A `current_stats()` snapshot between receiving and draining can therefore precede generation of the
-pending output. During a credit-only endpoint handler, `stats().packets_sent` and `bytes_sent`
-also precede deferred credit encoding; the final packet drain refreshes that snapshot (`sample_stats()`).
+A `current_stats()` reading between receiving and draining can therefore precede generation of the
+pending output. The endpoint's `stats()` reads the backend when it is called (3.4; 3.3.0 returned the copy of the
+last drain): during a credit-only handler, `stats().packets_sent` and `bytes_sent` precede the deferred credit
+encoding, which the batch's packet drain makes after the handlers.
 <!-- src: qb/src/qb/io/quic/types.h:93-109; qb/src/qb/io/async/quic/endpoint.h:748-757,813-887,989-1015 -->
 
 A **stream session** (`qb::io::async::quic::client` / `detail::session_base`) is a logical, per-stream buffered session with its own protocol and in/out pipes. Unlike a TCP session, it is not a movable kernel socket. A TCP session owns one file descriptor and can be extracted and moved to another `io_handler`; a QUIC connection owns one UDP descriptor plus shared congestion, ACK/loss recovery, TLS, timer, and connection-id state for every stream it carries. Moving a single stream to another thread would split that shared state, so streams stay on the endpoint owner.

@@ -14809,3 +14809,38 @@ TEST(QuicAdapterEndpoint, AFailureUnderACloseMadeAfterAStartFromACloseHandlerIsT
     EXPECT_EQ(client.closes, 2) << "the failure under the handler's close() was not told by the call under way";
     EXPECT_FALSE(client.is_open());
 }
+
+// =============================================================================
+// QB-1284: A QUIC ENDPOINT'S stats() READS THE BACKEND'S CURRENT FIGURES
+// =============================================================================
+
+/**
+ * @test `stats()` reads the backend's figures as they are at the call -- a failed transport's connections and streams
+ *       still counted as none
+ * @brief Huly QB-1284: the endpoint copied the backend's statistics after every drain, twice a send, for a `stats()` that
+ *        returned the copy of the last drain: a reading was as old as that drain. The copy cost every send and every
+ *        flush (about 60 instructions on arm64). `stats()` now reads the backend when it is asked: a reading is never
+ *        older than the call that makes it. A failed transport's backend never learnt of the failure: its connections
+ *        and streams are counted as none, as before.
+ */
+TEST(QuicAdapterEndpoint, StatsReadsTheBackendsFiguresAtTheCall) {
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    endpoint.poll();
+    raw->stats.bytes_sent     = 4242;
+    raw->stats.active_streams = 3;
+    EXPECT_EQ(endpoint.stats().bytes_sent, 4242u) << "stats() read a copy older than the call";
+    EXPECT_EQ(endpoint.stats().active_streams, 3u);
+    qb::io::quic::packet refused; // the client's write the system refuses: its transport fails
+    refused.remote = raw->last_remote;
+    refused.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+    raw->queued_packets.push_back(std::move(refused));
+    endpoint.poll();
+    ASSERT_FALSE(endpoint.is_open()) << "the transport did not fail: the case proves nothing";
+    raw->stats.bytes_sent         = 5000;
+    raw->stats.active_connections = 1;
+    EXPECT_EQ(endpoint.stats().bytes_sent, 5000u) << "stats() read a copy older than the call";
+    EXPECT_EQ(endpoint.stats().active_connections, 0u) << "a failed transport's connections were counted";
+    EXPECT_EQ(endpoint.stats().active_streams, 0u) << "a failed transport's streams were counted";
+}
