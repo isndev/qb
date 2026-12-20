@@ -17,7 +17,7 @@ policy.
   contains what a handler throws. That stays the rule for every type that does not opt in. The opt-in has one spelling:
   the class named to qb's io template derives publicly from the new base (`<qb/io/async/destructible.h>`) and names
   itself to it, as a class names itself to `std::enable_shared_from_this<T>` -- `class Client : public
-  qb::io::use<Client>::tcp::client<>, public qb::io::async::destructible_in_handlers<Client>`, the base virtual or not.
+  qb::io::use<Client>::tcp::client<>, public qb::io::async::destructible_in_handlers<Client>`.
   It covers a STANDALONE object: the class named to `io<T>`, `tcp::client<T, Transport>`, `tcp::ssl::client<T>`,
   `udp::client<T>` or `udp::server<T>`. Such an object may be destroyed -- `delete`, the `reset()` of the `unique_ptr`
   that owns it -- in `on(message)` (through qb's stream and datagram protocols -- a TLS client's
@@ -33,8 +33,8 @@ policy.
   -- the first runs in `switch_protocol()`, also from the constructor of qb's client templates, where no frame can be
   made of an object not yet constructed. What a handler throws after it destroyed its object is logged as that -- "its
   object was destroyed by it" --, for a connection and for a datagram object alike, `on(event::disconnected&&)` and
-  `on(event::dispose&&)` included, and nothing of the object is read. No other way of writing the opt-in compiles -- the
-  base written virtual is the same spelling, honoured --, so none is ignored. Four are refused with a message of the
+  `on(event::dispose&&)` included, and nothing of the object is read. TLS context callbacks (`on_verify`, `on_keylog`
+  and `on_sni`) must keep the object alive until the TLS library returns. Four forms are refused with a message of the
   base's that says what to write: a base that is not public; a class that is no io object the opt-in covers (an
   `input<>`, an `output<>`, a `buffered_io<>`, a file or directory watcher, a mixin -- those are still destroyed in
   `on(event::dispose&&)` only); a class derived from the one named to qb's template that names itself (qb calls the
@@ -43,9 +43,11 @@ policy.
   another class's base, or reaches the base through a class template of the program's, has no constructor -- only `T`
   constructs `destructible_in_handlers<T>` --, nor has a class derived from the base's own base,
   `detail::handler_destructible`, directly -- only `destructible_in_handlers<T>` constructs it. For the same reason a
-  class that opted in and declares no constructor is not list-initialized from outside itself (`Client c{};`): `Client
-  c;` is. A class further derived from one that opted in is covered by its base's opt-in. How: the functions of qb that
-  run the handlers, or code of the program for the object -- the io dispatch, `dispose()` (outside a dispatch, from
+  class that opted in and is an aggregate is default-initialized with `Client c;`. A subclass inherits the non-virtual opt-in
+  shown above. A virtual base also works for `Client` itself. A subclass cannot initialize that virtual base because
+  only `Client` can construct it. A debug build checks that a pass or frame ends before its enclosing frame while
+  the object is alive. The functions of qb that run the handlers, or code of the program for the object -- the io
+  dispatch, `dispose()` (outside a dispatch, from
   `disconnect_now()`), the timer, `clear_protocols()`, `reset_for_reconnect()`, a `protocol_pass()` -- hold a frame of
   the object: a record on the frame's own stack, which the object points at and the base's destructor marks, for every
   frame the object is under; every place that reads the object after a handler returns, after a function that ran one,

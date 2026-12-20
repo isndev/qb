@@ -291,7 +291,7 @@ registry, or as a member — never relocate them.
   — which still sees it as the connection left it — and before
   `on(event::dispose)`, the one hook that may free the object -- but an
   object derived from `destructible_in_handlers<T>`, which may be freed in
-  any of its handlers (3.4, `src/qb/io/async/destructible.h:286-311`)
+  any of its handlers (3.4, `src/qb/io/async/destructible.h:293-318`)
   (`src/qb/io/async/teardown.h:325-370`). Who ended the connection is read
   before the hooks run (`src/qb/io/async/io.h:4388`): no reason of the
   object's and a protocol still ok mean the peer's EOF or a socket error did,
