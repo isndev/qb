@@ -14844,3 +14844,112 @@ TEST(QuicAdapterEndpoint, StatsReadsTheBackendsFiguresAtTheCall) {
     EXPECT_EQ(endpoint.stats().active_connections, 0u) << "a failed transport's connections were counted";
     EXPECT_EQ(endpoint.stats().active_streams, 0u) << "a failed transport's streams were counted";
 }
+
+// =============================================================================
+// QB-1283, QB-1284: WHAT A HANDLER'S WORK MOVES ENDS OR FILTERS THE REST OF ITS BATCH; A CALL UNDER A PROGRAM'S SCOPE
+// ENDS THE OWN FRAMES IT BEGAN
+// =============================================================================
+
+namespace quic_adapter_batch_moves_test {
+
+/// An endpoint that writes down the events it is told, in order, and runs what the case armed at its first data.
+struct Told : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    std::function<void(Told &)> at_first_data;
+    std::string                 told;
+
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        told += "data" + std::string(ev.payload) + " ";
+        if (at_first_data)
+            std::exchange(at_first_data, nullptr)(*this);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += "closed{" + std::to_string(ev.connection_id) + "} ";
+    }
+    void
+    fail_now() {
+        fail_transport(9, "a class's own failure");
+    }
+};
+
+/// The endpoint's pointer to the mark of the outermost own frame on the stack, read through qb_test_private_member.h's
+/// door, opened below.
+struct own_frames_pointer {
+    using type = bool *qb::io::async::quic::endpoint::*;
+};
+
+} // namespace quic_adapter_batch_moves_test
+template struct qb::io::test::private_member_door<quic_adapter_batch_moves_test::own_frames_pointer,
+                                                  &qb::io::async::quic::endpoint::_own_frames>;
+
+/**
+ * @test A handler that fails the transport ends its batch: the rest of it is not told
+ * @brief Huly QB-1283: what the backend reports after a failed transport's close is of a connection that is gone; a
+ *        batch whose handler failed the transport stops there. Each event read the epoch; since one flag reads what a
+ *        handler's work moved, the failure sets it -- a failure that set nothing told the rest of the batch.
+ */
+TEST(QuicAdapterEndpoint, AHandlerThatFailsTheTransportEndsItsBatch) {
+    namespace t          = quic_adapter_batch_moves_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Told          client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.poll();
+    client.at_first_data = [](t::Told &ep) {
+        ep.fail_now();
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, '1'));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, '2'));
+    client.poll();
+    EXPECT_EQ(client.told, "data1 closed{0} ") << "the rest of a batch was told after a handler failed the transport";
+}
+
+/**
+ * @test A handler that puts another backend in place ends the old backend's batch: the rest of it is not told
+ * @brief Huly QB-1283: what named the old connections is over once the backend is replaced -- the epoch moves -- and
+ *        the rest of the old batch is of connections that are gone. Each event read the epoch; since one flag reads
+ *        what a handler's work moved, the replacement sets it -- a replacement that set nothing told the rest.
+ */
+TEST(QuicAdapterEndpoint, AHandlerThatPutsAnotherBackendInPlaceEndsTheOldBatch) {
+    namespace t          = quic_adapter_batch_moves_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Told          client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.poll();
+    FakeQuicBackend *second = nullptr;
+    auto             next   = make_fake(second);
+    client.at_first_data    = [&next](t::Told &ep) {
+        ep.set_backend(std::move(next));
+    };
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, '1'));
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, '2'));
+    raw = nullptr; // the first backend goes with set_backend(): never read after
+    client.poll();
+    ASSERT_EQ(client.backend(), second) << "the second backend was not put in place: the case proves nothing";
+    EXPECT_EQ(client.told, "data1 ") << "the rest of the old backend's batch was told after the backend was replaced";
+}
+
+/**
+ * @test A send made under a call scope the program opened ends the own frames it began
+ * @brief Huly QB-1284: a call made under another call of the endpoint counts nothing and reads nothing at its end;
+ *        under a `call_scope` the program opened -- a call of its own, a frame with a node -- the send's frame is the
+ *        outermost own frame of its stack, and the send ends it: left set, the endpoint pointed at a mark on a stack
+ *        that is gone, which the next frame read and the destructor wrote.
+ */
+TEST(QuicAdapterEndpoint, ASendUnderAProgramsCallScopeEndsTheOwnFramesItBegan) {
+    namespace t          = quic_adapter_batch_moves_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Told          client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.poll();
+    auto &endpoint = static_cast<qb::io::async::quic::endpoint &>(client);
+    {
+        qb::io::async::quic::endpoint::call_scope scope{endpoint};
+        client.send_stream_data(0, 0, std::string_view{"under a scope"});
+        EXPECT_EQ(endpoint.*qb::io::test::private_member<t::own_frames_pointer>::pointer, nullptr)
+            << "the send left the endpoint pointing at the mark of a frame that ended";
+        scope.finish();
+    }
+    EXPECT_EQ(raw->send_stream_data_calls, 1) << "the send was not made: the case proves nothing";
+}
