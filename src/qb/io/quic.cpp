@@ -483,8 +483,8 @@ public:
                                  reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_), datagram.remote.len(), nullptr);
         ngtcp2_pkt_info pi{};
         const auto      now = timestamp(std::chrono::steady_clock::now());
-        auto            rv  = ngtcp2_conn_read_pkt(_conn, &ps.path, &pi, reinterpret_cast<const uint8_t *>(datagram.payload.data()),
-                                                   datagram.payload.size(), now);
+        auto rv = ngtcp2_conn_read_pkt(connection_for_update(), &ps.path, &pi, reinterpret_cast<const uint8_t *>(datagram.payload.data()),
+                                       datagram.payload.size(), now);
         if (rv == 0) {
             ++_stats.packets_received;
             _stats.bytes_received += datagram.payload.size();
@@ -532,7 +532,7 @@ public:
         }
         if (!_conn)
             return;
-        auto rv = ngtcp2_conn_handle_expiry(_conn, timestamp(now));
+        auto rv = ngtcp2_conn_handle_expiry(connection_for_update(), timestamp(now));
         if (rv == NGTCP2_ERR_IDLE_CLOSE) {
             queue_close_event(disconnect_reason::idle_timeout, 0, "QUIC idle timeout");
         } else if (rv < 0) {
@@ -603,12 +603,24 @@ public:
             for (native_backend *child = _ready_head; child;) {
                 native_backend *const next = child->_ready_next; // its settle() may unlink it, never another one
                 QB_IO_QUIC_VISITED();
+                std::vector<packet> packets;
+                if (!child->_packets.empty() && !child->_transport_pending && !child->_attempt_owed) {
+                    // A send already ran the writer to its stopping point. A read or credit sets _transport_pending,
+                    // a reset, stop or expiry sets _attempt_owed (above). Until then only the packets move, leaving
+                    // the library, statistics and both heap keys untouched (QB-1284).
+                    packets.swap(child->_packets);
+                    settle_work(*child);
+                } else {
 #ifdef QB_IO_QUIC_SERVER_ORACLE
-                child->_oracle_attempted_in = _oracle_drains;
+                    child->_oracle_attempted_in = _oracle_drains;
 #endif
-                auto packets = access(*child)->drain_packets();
+                    packets = access(*child)->drain_packets();
+                }
                 try {
-                    _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
+                    if (_packets.empty())
+                        _packets.swap(packets);
+                    else
+                        _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
                 } catch (...) {
                     // Not taken -- the insert's allocation, before any packet moved: a packet's move cannot throw
                     // (asserted above) --: given back whole for the next drain, never lost -- a
@@ -745,8 +757,9 @@ public:
         if (!_conn)
             throw std::runtime_error("Cannot open a QUIC stream before a connection exists");
         int64_t    stream_id = -1;
-        const auto rv        = direction == stream_direction::bidirectional ? ngtcp2_conn_open_bidi_stream(_conn, &stream_id, nullptr)
-                                                                            : ngtcp2_conn_open_uni_stream(_conn, &stream_id, nullptr);
+        const auto rv        = direction == stream_direction::bidirectional
+                                   ? ngtcp2_conn_open_bidi_stream(connection_for_update(), &stream_id, nullptr)
+                                   : ngtcp2_conn_open_uni_stream(connection_for_update(), &stream_id, nullptr);
         if (rv != 0)
             throw std::runtime_error("ngtcp2 stream open failed with " + std::to_string(rv));
         return static_cast<std::uint64_t>(stream_id);
@@ -822,7 +835,7 @@ public:
         if (!_conn || bytes == 0)
             return;
         const auto id = static_cast<int64_t>(stream_id);
-        const auto rv = ngtcp2_conn_extend_max_stream_offset(_conn, id, bytes);
+        const auto rv = ngtcp2_conn_extend_max_stream_offset(connection_for_update(), id, bytes);
         // A stream this side opened one-way receives nothing: no credit, its own or the connection's, and no write due
         // (Huly QB-1283: ngtcp2's INVALID_ARGUMENT closed the whole connection; a stream gone, which ngtcp2 answers 0,
         // gets both).
@@ -854,7 +867,7 @@ public:
         if (_conn && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id), nullptr) == 0)
             _reset_here.insert(stream_id);
         if (_conn)
-            (void) ngtcp2_conn_shutdown_stream(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
+            (void) ngtcp2_conn_shutdown_stream(connection_for_update(), 0, static_cast<int64_t>(stream_id), application_error_code);
         _attempt_owed = true; // its RESET_STREAM and STOP_SENDING wait in the library for a write (Huly QB-1284)
         erase_queued_stream_data(stream_id);
         queue_stream_close_event(stream_id, stream_close_reason::reset, application_error_code, "stream reset");
@@ -870,7 +883,7 @@ public:
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
         if (_conn)
-            (void) ngtcp2_conn_shutdown_stream_read(_conn, 0, static_cast<int64_t>(stream_id), application_error_code);
+            (void) ngtcp2_conn_shutdown_stream_read(connection_for_update(), 0, static_cast<int64_t>(stream_id), application_error_code);
         _attempt_owed = true; // its STOP_SENDING waits in the library for a write (Huly QB-1284)
         queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
                                  true); // our read stopped: our sending half goes on
@@ -1046,6 +1059,15 @@ private:
     [[nodiscard]] bool
     names_another_connection(std::uint64_t connection_id) const noexcept {
         return connection_id != 0 && connection_id != _connection_id;
+    }
+
+    /// Mark before entering ngtcp2. A read (including its callbacks), a write batch, a stream operation,
+    /// returned credit or a timer can change the expiry even if a later step throws. The listener samples
+    /// it once when the call returns or unwinds, after the last packet and its transmit time (QB-1284).
+    [[nodiscard]] ngtcp2_conn *
+    connection_for_update() noexcept {
+        _expiry_dirty = true;
+        return _conn;
     }
 
     /// Whether a call of ours reset stream `id` -- its whole close told at the call: nothing more is told of it (Huly QB-1284).
@@ -1690,11 +1712,12 @@ private:
 #else
             const auto now = timestamp(std::chrono::steady_clock::now());
 #endif
-            const auto written = injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
-                                 : datagram ? ngtcp2_conn_writev_datagram(_conn, &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
-                                                                          NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
-                                            : ngtcp2_conn_writev_stream(_conn, &ps.path, &pi, buf.data(), buf.size(), &datalen, flags,
-                                                                        stream_id, vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
+            const auto written =
+                injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
+                : datagram ? ngtcp2_conn_writev_datagram(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
+                                                         NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
+                           : ngtcp2_conn_writev_stream(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &datalen, flags,
+                                                       stream_id, vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
 
             if (written == 0) {
                 // Congestion, pacing or nothing left: nothing else fits either. A stream refused by the
@@ -1804,7 +1827,7 @@ private:
         ngtcp2_path_storage                              ps;
         ngtcp2_path_storage_zero(&ps);
         ngtcp2_pkt_info pi{};
-        const auto      written = ngtcp2_conn_write_connection_close(_conn, &ps.path, &pi, buf.data(), buf.size(), &ccerr,
+        const auto      written = ngtcp2_conn_write_connection_close(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &ccerr,
                                                                      timestamp(std::chrono::steady_clock::now()));
         _closing                = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283)
         if (written > 0) {
@@ -2506,6 +2529,7 @@ private:
     /// A child's: a write attempt is owed it -- by a call that left something for the library to write and nothing that
     /// says so (a reset, a stop), or by a drain that found it due --; its drain_packets() pays it.
     bool _attempt_owed = false;
+    bool _expiry_dirty = false; ///< ngtcp2 has been called through connection_for_update() since the last settle().
     /// A child's: whether it is in its listener's list of the connections that have work, and its links there.
     bool            _ready      = false;
     native_backend *_ready_prev = nullptr;
@@ -2588,10 +2612,7 @@ private:
     }
 
     void
-    settle(native_backend &child) noexcept {
-        remove_counted(_children_counted, child._counted);
-        child._counted = child._close_listed ? stats{} : child._stats;
-        add_counted(_children_counted, child._counted);
+    settle_work(native_backend &child) noexcept {
         // Its work and its write test, whether listed or not: a listed connection's last packets -- its close -- still go.
         if (const bool wants = child.wants_write(); wants != child._counted_wants) {
             child._counted_wants = wants;
@@ -2599,6 +2620,15 @@ private:
         }
         if (const bool work = child.has_work(); work != child._ready)
             work ? ready_link(child) : ready_unlink(child);
+    }
+
+    void
+    settle(native_backend &child) noexcept {
+        const auto previous_rtt = rtt_of(&child);
+        remove_counted(_children_counted, child._counted);
+        child._counted = child._close_listed ? stats{} : child._stats;
+        add_counted(_children_counted, child._counted);
+        settle_work(child);
         if (child._close_listed) {
             rtt_heap_remove(child);
             deadline_heap_remove(child); // told closed: no deadline of its own until the drain after erases it
@@ -2606,17 +2636,23 @@ private:
         }
         if (child._rtt_slot == no_slot)
             rtt_heap_push(child); // at accept, its room made there
-        else
+        else if (previous_rtt != rtt_of(&child))
             rtt_heap_sift(child._rtt_slot);
-        // The library's own reading after the call: no reasoning about which call moves it (Huly QB-1284).
+
+        // A close has its own deadline, which also changes when its event leaves or goes back. Otherwise
+        // moving events or packets alone cannot change ngtcp2's expiry. A timer pass still needs its slot
+        // back even when the key did not move (QB-1284).
+        const auto previous_deadline = child._deadline;
+        if (std::exchange(child._expiry_dirty, false) || child.close_told_last()) {
 #ifdef QB_IO_QUIC_TEST_HOOKS
-        if (!oracle_attempting && child._conn && !child.close_told_last())
-            ++child._expiry_reads;
+            if (!oracle_attempting && child._conn && !child.close_told_last())
+                ++child._expiry_reads;
 #endif
-        child._deadline = child.next_timeout();
+            child._deadline = child.next_timeout();
+        }
         if (child._deadline_slot == no_slot)
-            deadline_heap_push(child); // at accept, or after a timer pass took it out; its room made at accept
-        else
+            deadline_heap_push(child);
+        else if (previous_deadline != child._deadline)
             deadline_heap_sift(child._deadline_slot);
     }
 
