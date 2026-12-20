@@ -156,7 +156,9 @@ public:
         auto attempts = _attempts;
         spawn([t, attempts](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                auto r = co_await qb::ask_retry(ctx, t, Ping{7}, kAskTimeout, make_policy(attempts));
+                // MSVC 19.51 with /O2 and ASan needs the policy made before the transfer (C4737).
+                const auto policy = make_policy(attempts);
+                auto       r      = co_await qb::ask_retry(ctx, t, Ping{7}, kAskTimeout, policy);
                 g_retry_result.store(r.response);
             } catch (const qb::io::async::timeout_error &) {
                 g_retry_timed_out.store(true);
@@ -297,7 +299,8 @@ public:
         spawn([t, attempts](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto started = qb::mono_now();
             try {
-                co_await qb::ask_retry(ctx, t, Ping{1}, kAskTimeout, make_policy(attempts));
+                const auto policy = make_policy(attempts);
+                co_await qb::ask_retry(ctx, t, Ping{1}, kAskTimeout, policy);
             } catch (const qb::io::async::timeout_error &) {
                 // expected: the target never answers within the budget
             }
@@ -360,7 +363,8 @@ public:
         spawn([t](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 // A long per-attempt timeout + many attempts: we are killed long before it exhausts.
-                co_await qb::ask_retry(ctx, t, Ping{1}, 100ms, make_policy(50));
+                const auto policy = make_policy(50);
+                co_await qb::ask_retry(ctx, t, Ping{1}, 100ms, policy);
             } catch (const qb::io::async::cancelled_error &) {
                 g_retry_cancelled.store(true);
             }

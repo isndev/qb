@@ -517,7 +517,7 @@ spawn([b = breaker, t, n](qb::ScopedCoroContext ctx) -> qb::io::async::task<void
     }
 });
 ```
-<!-- src: qb/tests/core/system/coroutine/coroutine-resilience.cpp:150-165 (ask_retry); qb/tests/core/system/coroutine/coroutine-resilience.cpp:424-438,473 (ask_guarded) -->
+<!-- src: qb/tests/core/system/coroutine/coroutine-resilience.cpp:157-168 (ask_retry); qb/tests/core/system/coroutine/coroutine-resilience.cpp:429-448,477 (ask_guarded) -->
 
 ### Example — rate limiter and bulkhead
 
