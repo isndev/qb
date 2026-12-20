@@ -504,6 +504,9 @@ template class qb::VirtualCore::WatchControlResolver<qb::detail::WatchRequest>;
 template class qb::io::async::detail::protocol_list::pass<&qb::io::async::io<qb_abi_reach::io_stub>::_protocol_list,
                                                           &qb::io::async::io<qb_abi_reach::io_stub>::_on_message,
                                                           qb::io::async::io<qb_abi_reach::io_stub>>;
+template class qb::io::async::detail::protocol_list::framed_pass<
+    &qb::io::async::io<qb_abi_reach::io_stub>::_protocol_list, &qb::io::async::io<qb_abi_reach::io_stub>::_on_message,
+    qb::io::async::io<qb_abi_reach::io_stub>, qb::io::async::detail::handler_destructible::frame>;
 
 template void qb::router::semh<qb_abi_reach::owning_router_event_stub, qb_abi_reach::router_handler_stub>::route<true>(
     qb_abi_reach::owning_router_event_stub &);
