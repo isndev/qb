@@ -592,6 +592,18 @@ policy.
 
 ### Changed
 
+- **A plain standalone client's io dispatch runs no cold call on its read path, and costs no more than in 3.3.0 on
+  Apple clang (Huly QB-1284).** The hint on the read test (`[[likely]]` on `EV_READ && ok()`) also weighted the edge
+  `!ok()` takes into the merge after the read, and clang's hot/cold splitting took that merge for cold: `eof()` and
+  `handle_post_read()` of a class that declares `on(event::eof&&)` or `on(event::pending_read&&)` were moved into a
+  cold function the dispatch called on every read. `ok()` is now tested first, the readiness after it, neither with a
+  hint: nothing is split, and the read block is entered without a taken branch, on arm64 and on x86-64. Instructions
+  per dispatch, the io watcher's `invoke()` with its callees (Apple clang 21, arm64, the Release flags), 3.3.0 /
+  before / now: a client declaring every notification handler 263 / 277 / 259 to read one message, 612 / 629 / 611 to
+  read four, 118 / 111 / 111 for a drained write; a client declaring `on(message)` alone 260 / 258 / 256, 609 / 610 /
+  608, 115 / 108 / 108; a server session 1 303 / 323 / 321, 1 652 / 675 / 673, 1 158 / 175 / 175. Behaviour is
+  unchanged.
+
 - **`with_deadline()` and `repeat_while()` called without a token allocate no token (Huly QB-1283).** Their default
   token was a new `cancellation_token`, a state allocated at each call that nothing could cancel: neither function
   cancels it, and no caller, operation, factory or predicate can reach it. It is the empty token now (`null_token`):
