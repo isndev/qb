@@ -727,7 +727,7 @@ public:
 
         /// The frame goes: so does its suspension record, when this thread tracks (Huly QB-71; coroutine/tracking.h),
         /// and the link of a coroutine still waiting on it that does not own it (Huly QB-1243).
-        QB_MSVC_FORCEINLINE ~promise_type() {
+        QB_CORO_PROMISE_DTOR_INLINE ~promise_type() {
             detail::track_frame_destroyed(detail::handle_from_promise(*this).address());
             if (borrower_) [[unlikely]]
                 *borrower_ = nullptr;
@@ -1053,7 +1053,7 @@ public:
 
         /// The frame goes: so does its suspension record, when this thread tracks (Huly QB-71; coroutine/tracking.h),
         /// and the link of a coroutine still waiting on it that does not own it (Huly QB-1243).
-        QB_MSVC_FORCEINLINE ~promise_type() {
+        QB_CORO_PROMISE_DTOR_INLINE ~promise_type() {
             detail::track_frame_destroyed(detail::handle_from_promise(*this).address());
             if (borrower_) [[unlikely]]
                 *borrower_ = nullptr;
