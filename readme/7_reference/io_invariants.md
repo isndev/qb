@@ -381,7 +381,7 @@ registry, or as a member — never relocate them.
 - A session a server accepted **closes after its peer** when its
   `close_after_deliver()` has delivered everything (Huly QB-1089): after
   `event::eos` the write path begins a lingering close
-  (`src/qb/io/async/io.h:4125`) instead of disposing — the sending side is shut
+  (`src/qb/io/async/io.h:3759-3761`) instead of disposing — the sending side is shut
   down, the input is reset and only reads are watched
   (`src/qb/io/async/io.h:2735-2759`); every later dispatch that reads or
   writes nothing drops what arrived (`src/qb/io/async/io.h:4284-4288`,
@@ -483,9 +483,9 @@ The protocol base class `IProtocol` / `AProtocol<_IO_>` lives in
   snapshots the **old** protocol pointer and its `should_flush()` before calling
   `onMessage()`, because `onMessage()` may `switch_protocol()` (handshake or
   upgrade) or `clear_protocols()` — the flush must use the old protocol's policy
-  (`src/qb/io/async/io.h:1641-1642`). A protocol cleared there is destroyed once
+  (`src/qb/io/async/io.h:2404-2405`). A protocol cleared there is destroyed once
   the read pass has returned, never under its own `onMessage()`
-  (`src/qb/io/async/io.h:1844`; since 3.4, Huly QB-1278).
+  (`src/qb/io/async/io.h:2614`; since 3.4, Huly QB-1278).
 - **A protocol is not destroyed under a pass**: the read loop's dispatch, or
   one the component opened with `protocol_pass()` around a protocol member
   function it runs outside the read loop
