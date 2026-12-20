@@ -5445,11 +5445,11 @@ private:
         if (_reason) [[unlikely]]
             goto error;
 
-        // An isolated write has neither a read to serve nor an error to process before writing.
-        // It still goes through the handshake, the handlers and the final check of the watcher's live flags.
-        if (event._revents == EV_WRITE)
+        if (event._revents == EV_WRITE) // an isolated write: no read to serve nor error to process; handshake, handlers follow
             goto write_ready;
-        if (event._revents & EV_READ && _protocol->ok()) [[likely]] { // sentinel ok()==false → skip read when unset
+        if (!_protocol->ok()) // the sentinel's too: no read. Unhinted: `[[likely]]` on `EV_READ && ok()` made `read_served:` cold
+            goto read_served;
+        if (event._revents & EV_READ) {
             constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
 
             // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
