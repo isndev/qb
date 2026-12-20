@@ -365,7 +365,7 @@ registry, or as a member — never relocate them.
   resumes (`src/qb/io/tcp/ssl/socket.cpp:1199-1233`).
 - A **server session** is released by its server whoever ended the
   connection, its watcher stopped first
-  (`src/qb/io/async/io.h:4410-4429`): a disposed session somebody
+  (`src/qb/io/async/io.h:5748-5769`): a disposed session somebody
   still holds — `server.session(id)` is a `shared_ptr` — was dispatched on
   every loop pass until it was let go. One that ended its own connection
   (`disconnect()`, a framing error) with everything it had queued written
@@ -381,20 +381,20 @@ registry, or as a member — never relocate them.
 - A session a server accepted **closes after its peer** when its
   `close_after_deliver()` has delivered everything (Huly QB-1089): after
   `event::eos` the write path begins a lingering close
-  (`src/qb/io/async/io.h:4125`) instead of disposing — the sending side is shut
+  (`src/qb/io/async/io.h:3759-3761`) instead of disposing — the sending side is shut
   down, the input is reset and only reads are watched
-  (`src/qb/io/async/io.h:2735-2759`); every later dispatch that reads or
-  writes nothing drops what arrived (`src/qb/io/async/io.h:4284-4288`,
-  `:2772-2782`) until the peer's EOF, a socket error or the bound —
+  (`src/qb/io/async/io.h:3684-3708`); every later dispatch that reads or
+  writes nothing drops what arrived (`src/qb/io/async/io.h:5594-5598`,
+  `:3775-3790`) until the peer's EOF, a socket error or the bound —
   `linger()`, 2 s by default, `set_linger()` — ends it at the error label,
   which disposes as for any graceful close. A session whose read cap is 0
   can drain nothing: its linger ends at the first octet that arrives. The bound's timer only flags the
-  expiry and feeds the watcher (`src/qb/io/async/io.h:2786-2789`): the
+  expiry and feeds the watcher (`src/qb/io/async/io.h:3794-3797`): the
   session, which owns the timer, is never disposed from under it. `dispose()`
-  releases the timer whatever ended the linger (`src/qb/io/async/io.h:4391`),
+  releases the timer whatever ended the linger (`src/qb/io/async/io.h:5717`),
   `disconnect()` still aborts at once, a server's teardown destroys a lingering
   session with no wait, and `extractSession()` takes one out of it
-  (`src/qb/io/async/io_handler.h:375-376`). Closing at once closed a socket
+  (`src/qb/io/async/io_handler.h:376-377`). Closing at once closed a socket
   with unread input: the reset failed the peer's send, and on Windows dropped
   the answer it had received and not read.
 - `dispose()` **completes even when a hook throws.** Both hooks run inside
@@ -483,9 +483,9 @@ The protocol base class `IProtocol` / `AProtocol<_IO_>` lives in
   snapshots the **old** protocol pointer and its `should_flush()` before calling
   `onMessage()`, because `onMessage()` may `switch_protocol()` (handshake or
   upgrade) or `clear_protocols()` — the flush must use the old protocol's policy
-  (`src/qb/io/async/io.h:1641-1642`). A protocol cleared there is destroyed once
+  (`src/qb/io/async/io.h:2404-2405`). A protocol cleared there is destroyed once
   the read pass has returned, never under its own `onMessage()`
-  (`src/qb/io/async/io.h:1844`; since 3.4, Huly QB-1278).
+  (`src/qb/io/async/io.h:2614`; since 3.4, Huly QB-1278).
 - **A protocol is not destroyed under a pass**: the read loop's dispatch, or
   one the component opened with `protocol_pass()` around a protocol member
   function it runs outside the read loop
