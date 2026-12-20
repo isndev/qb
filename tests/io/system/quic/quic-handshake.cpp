@@ -5128,8 +5128,8 @@ protected:
     }
 
     void
-    expect_due(std::uint64_t before) {
-        ASSERT_GT(reads(), before);
+    expect_due(std::uint64_t before, std::size_t operations = 1) {
+        ASSERT_EQ(reads(), before + operations);
         const auto deadline = h::kept_deadline(*p.server, id);
         ASSERT_TRUE(deadline);
         ASSERT_NE(*deadline, clock::time_point::max());
@@ -5155,10 +5155,14 @@ protected:
 TEST_F(QuicServerExpiry, Read) {
     auto &client = *p.clients.front();
     client.send_stream_data(0, stream, bytes, false);
-    const auto before = reads();
-    stale();
-    qb::io::test::deliver_quic_packets(client, *p.server);
-    expect_due(before);
+    const auto before  = reads();
+    const auto packets = client.drain_packets();
+    ASSERT_FALSE(packets.empty());
+    for (auto const &packet : packets) {
+        stale();
+        p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+    }
+    expect_due(before, packets.size());
 }
 
 /**
@@ -5252,6 +5256,22 @@ TEST_F(QuicServerExpiry, EventsKeepTheReadDeadline) {
     ASSERT_TRUE(
         std::any_of(events.begin(), events.end(), [](auto const &e) { return e.type == qb::io::quic::backend_event::kind::stream_data; }));
     EXPECT_EQ(h::kept_deadline(*p.server, id), deadline);
+    EXPECT_EQ(reads(), before);
+}
+
+/**
+ * @test Collecting a server send before its next deadline needs no second write or expiry sample
+ * @brief QB-1284: the send already drained the writer. Its packet still has to reach the listener.
+ */
+TEST_F(QuicServerExpiry, CollectWrittenPackets) {
+    p.server->send_stream_data(id, stream, bytes, false);
+    const auto before = reads();
+    const auto writes = h::write_attempts(*p.server, id);
+    h::give_drain_time(clock::time_point::min());
+    const auto packets = p.server->drain_packets();
+    h::give_drain_time(std::nullopt);
+    EXPECT_FALSE(packets.empty());
+    EXPECT_EQ(h::write_attempts(*p.server, id), writes);
     EXPECT_EQ(reads(), before);
 }
 
@@ -5378,9 +5398,11 @@ TEST(QuicNativeServerTurn, OneConnectionWithWorkAmongIdleOnesIsTheOnlyOneATurnVi
     }
     ASSERT_GT(p.server->next_timeout(), at) << "a connection is still due: the connections are not idle";
     h::give_drain_time(at); // the turn's drains at a time no idle connection is due at, whatever the clock reads meanwhile
-    std::vector<std::uint64_t> attempts;
-    for (const auto id : ids)
+    std::vector<std::uint64_t> attempts, reads;
+    for (const auto id : ids) {
         attempts.push_back(h::write_attempts(*p.server, id).value_or(0));
+        reads.push_back(h::expiry_reads(*p.server, id).value());
+    }
     constexpr std::size_t k      = 100; // the active one
     auto                 &client = *p.clients[k];
     const auto            stream = client.open_stream(qb::io::quic::stream_direction::bidirectional);
@@ -5403,6 +5425,11 @@ TEST(QuicNativeServerTurn, OneConnectionWithWorkAmongIdleOnesIsTheOnlyOneATurnVi
             ++others_written;
     EXPECT_EQ(others_written, 0u) << "connections with nothing due were given a write attempt";
     EXPECT_GT(h::write_attempts(*p.server, ids[k]).value_or(0), attempts[k]) << "the connection with work was not written to";
+
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        if (i != k) {
+            EXPECT_EQ(h::expiry_reads(*p.server, ids[i]), reads[i]) << "a turn sampled an idle peer's expiry";
+        }
 
     const auto before_send = h::server_children_visited(*p.server);
     p.server->send_stream_data(ids[k], stream, bytes, false); // outside any dispatch: the endpoint flushes after it
