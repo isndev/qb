@@ -590,19 +590,32 @@ policy.
 
 ### Changed
 
-- **`with_deadline()` and `repeat_while()` called without a token allocate none (Huly QB-1283).** Their default token
-  was a new `cancellation_token`, a state allocated at each call that nothing could cancel: neither function cancels it,
-  and no caller, operation, factory or predicate can reach it. It is the empty token now (`null_token`): no allocation,
-  and the same behaviour -- it reads not cancelled, and `with_deadline()`'s link to it links nothing.
-- **`cancellation_token::remove_on_cancel()` costs the same whatever the number of callbacks, and the token's state
-  is the size it was in 3.3.0 (Huly QB-1284).** In 3.3.0 a removal scanned the callbacks from the first registered: N
-  waits parked on one token -- an actor's scope -- and ending in the order they began stepped over N^2/4 entries in
-  all. An id now names its entry: a removal empties the entry where it is, and the next registration takes it before
-  it appends one; an id is still issued once in a token's life, and a removed id never removes a later registration.
-  What an observer sees: `cancel()` runs the callbacks in the order of their entries, so after removals a callback may
-  run before one registered earlier (3.3.0 moved the last callback into the removed one's place; no order was promised
-  either way). qb-io's own awaiters register no callback: each links a `cancel_hook` it embeds, which `cancel()` fires
-  before the callbacks.
+- **`with_deadline()` and `repeat_while()` called without a token allocate no token (Huly QB-1283).** Their default
+  token was a new `cancellation_token`, a state allocated at each call that nothing could cancel: neither function
+  cancels it, and no caller, operation, factory or predicate can reach it. It is the empty token now (`null_token`):
+  one allocation less per call -- measured on macOS arm64, a `with_deadline()` awaited to its value allocates 2 times
+  (3 before), a `repeat_while()` of one round once (2 before) -- and the same behaviour: it reads not cancelled, and
+  `with_deadline()`'s link to it links nothing (`WithDeadlineAndRepeatWhileWithoutATokenAllocateNoToken`).
+- **`cancellation_token::on_cancel()` and `remove_on_cancel()` cost the same whatever the number of callbacks, and a
+  callable stays where it was registered (Huly QB-1284).** In 3.3.0 a removal scanned the callbacks from the first
+  registered: N waits parked on one token -- an actor's scope -- and ending in the order they began stepped over N^2/4
+  entries in all; and the callbacks sat in a `std::vector`, whose growth, removals and `clear()` moved them (under
+  Fixed). They sit now in slots that never move, in segments of 1, 1, 2, 4... slots: as many allocations as 3.3.0's
+  vector at every count. An id names its slot under a generation; a removal frees the slot and the next registration
+  takes it before a new one; an id is still issued once in a token's life, and a removed id never removes another
+  registration. Instructions per operation, here against 3.3.0, with AppleClang 21 / libc++ then g++ 16 / libstdc++
+  (macOS arm64): a registration and its removal on a long-lived token 123 / 130, 88 / 92; a token made with one
+  callback, which is removed, then dropped 1079 / 1133, 1045 / 1071; with eight 3500 / 3837, 3176 / 3256; with 1000
+  removed oldest first 142 264 / 1 665 519, 118 313 / 1 602 292. What an observer sees: `cancel()` runs the
+  callbacks in the order of their slots, so after removals a callback may run before one registered earlier (3.3.0
+  moved the last callback into the removed one's place; no order was promised either way), and a callback `cancel()`
+  ran is out of the token, also when it threw. `state::callbacks` is a `callback_slots` now, no `std::vector`: its
+  `size()` and `empty()` count the callbacks registered as the vector's did, and `state::live_callbacks()` is that
+  count; `state::next_id` is the id the last registration got. A callable's copy and move constructors must not use its
+  token (`on_cancel()`, `remove_on_cancel()`, `cancel()`) nor drop the token's last copy: the token moves the callable
+  into its slot, and a move may run them (libc++ copies a small callable); 3.3.0 broke there too. Its call and its
+  destructor may do all of that. qb-io's own awaiters register no callback: each links a `cancel_hook` it embeds, which
+  `cancel()` fires before the callbacks.
 - **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
   `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
   the largest round-trip time as each connection changes. Its `next_timeout()` costs O(1), and a timer pass serves the
@@ -1584,12 +1597,19 @@ policy.
   after another in the call that told the first, for as long as the program goes on, as before this release -- where
   3.3.0 recursed; one redial a pass needs the `close()` left out, or made from a later pass.
 
-- **A callback whose destruction by `remove_on_cancel()` registers on the same token keeps those registrations (Huly
-  QB-1284).** In 3.3.0 the removal moved the last callback into the removed one's place, which destroyed the removed
-  callable, then dropped the last entry: when that callable's destructor had registered on the token (legal -- same
-  thread, the token alive), the entry dropped was its last registration, and that callback never ran. The removal now
-  writes the token first, then takes the callable out of its entry; it dies outside the token's storage, and every
-  registration its destructor makes stays (`ACallableThatRegistersWhenItsRemovalDestroysItLosesNothing`).
+- **A callable's destructor may register on its token, remove from it or drop its last copy, a small callable's too
+  (Huly QB-1284).** In 3.3.0 the callbacks sat in a `std::vector` and a removal moved the last one into the removed
+  one's place. On libc++, moving a `std::function` whose callable is small (a closure of 16 bytes or less, nothrow
+  copyable) copies the callable and leaves the original to die where it is: the vector's growth, a removal and
+  `cancel()`'s final `clear()` ran destructors inside the token while it was half rewritten. A destructor that
+  registered on the token lost the registration (a removal on libstdc++: the last one made; a growth) or wrote into the
+  storage it ran in (a removal on libc++); one that removed a callback during `cancel()` destroyed an already
+  destroyed callable again, a heap-use-after-free. A callable now stays in its slot until it is destroyed there, the
+  slot out of the token's books; the token runs no user code to grow, and keeps itself alive across a destructor that
+  drops its last copy (`ASmallCallableWhoseEveryCopyRegistersWhenItDiesKeepsThemAllWhenRemoved`,
+  `RegistrationsMadeByADeathWhileTheCallbacksGrowKeepIdsOfTheirOwn`,
+  `ADeathRemovingALaterCallbackAfterCancelRanItTouchesNothing`,
+  `ADeathThatDropsTheTokensLastCopyDuringItsRemovalIsDefined`).
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
   holds a session's last owner where a program erases or clears through `sessions()` (the readme's handler of a
