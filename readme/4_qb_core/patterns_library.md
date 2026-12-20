@@ -797,16 +797,16 @@ once.
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
 request (added to your `Request<Resp>` subtype) and let the responder de-duplicate by it
-(`idempotency.h:1-9`, `:40-52`).
+(`idempotency.h:1-9`, `:41-53`).
 
 - `answer_idempotent` (1) consumes live or obsolete own responses via `resolve_ask(e)`, returning
   before cache lookup, effect or reply, (2) for a non-default key already in
   the cache, replies the cached response **without** running `fn`, otherwise (3) runs `fn`, caches
   the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`
-  (`idempotency.h:213-257`).
+  (`idempotency.h:214-258`).
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
-  member (`idempotency.h:54-211`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it, the list unlinking each node before it destroys the entry -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:104-118`, `:136-155`, `:175-190`).
+  member (`idempotency.h:55-212`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it, the list unlinking each node before it destroys the entry -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:105-119`, `:137-156`, `:176-191`).
 
 ### Example
 
