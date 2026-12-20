@@ -1631,6 +1631,21 @@ policy.
   own id) and `qb-core-test-unit-unordered-map-contract` (`AnEraseTakesTheEntryOutBeforeItDestroysTheValue` and two
   more).
 
+- **A QUIC stream session disposed of sends nothing at its hand-over, whatever its `is_connected()` says, and the
+  stream its disposal left unended is ended there (Huly QB-1283).** A hand-over -- the `stream_data` dispatch, a flush,
+  a finish -- read a session's disposal behind `!is_connected()` alone: a session type of one's own that still says it
+  is connected once disposed of had its whole output written on its stream, and the stream was then left neither reset
+  nor finished -- in 3.3.0 every session's output was written, disposed of or not. And a session disposed of outside its
+  end that the registry still holds -- one with no server, which hands nothing back at its `dispose()`, a type of one's
+  own -- was answered "gone" with its stream left open until a datagram more came for it, where a session with a server
+  has that stream reset after the endpoint's next drain. A session disposed of is now left alone at every hand-over --
+  nothing of its output leaves, nothing is told twice --, and a stream its disposal left unended is ended there as
+  every such stream: the session forgotten, the stream remembered as ended and reset with code 1 -- finished instead
+  when its FIN left --, what its input held given back after the reset. A session its end disposed of had its stream
+  ended already: nothing more is done. Witnessed in `qb-io-test-unit-quic-adapter`
+  (`AHandOverOfASessionDisposedOfThatSaysConnectedSendsNothingAndResetsItsStream`,
+  `AFlushOfASessionDisposedOfDirectlyEndsItsStreamAsADisposalLeavesIt`).
+
 - **A QUIC registry's walking close holds no place in its table across the release of a session (Huly QB-1284).**
   `quic::io_handler::clearSessions()`, and `clearSessions(connection_id)` when its index does not know every session (a
   session put in or taken out through `sessions()`, a key it could not list), walked the table and let each session go

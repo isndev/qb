@@ -1157,8 +1157,8 @@ TEST(ProgramNames, AQuicSessionWithAnIsConnectedOfItsOwnIsEndedAtItsHandOver) {
  * @test A QUIC session whose class declares an `is_disposed()` of its own, which says no, is left alone once disposed
  *       of
  * @brief Huly QB-1284: the registry read `is_disposed()` in the program's class -- whether the player's record was
- *        archived: a session disposed of was taken for a live one, ended again at its hand-over -- its stream reset
- *        --, and kept as taken out when the application let it go.
+ *        archived: a session disposed of was taken for a live one, ended again at its hand-over -- kept registered,
+ *        where the hand-over forgets one disposed of (QB-1283) --, and kept as taken out when the application let it go.
  */
 TEST(ProgramNames, AQuicSessionWithAnIsDisposedOfItsOwnIsLeftAloneOnceDisposedOf) {
     namespace n = program_names_test;
@@ -1169,7 +1169,7 @@ TEST(ProgramNames, AQuicSessionWithAnIsDisposedOfItsOwnIsLeftAloneOnceDisposedOf
     session->dispose();
     ASSERT_FALSE(session->is_disposed()) << "the class's own is_disposed() is not the one its name finds: the case proves nothing";
     EXPECT_FALSE(rig.host.flush_stream_session(*session));
-    EXPECT_EQ(rig.raw->reset_stream_calls, 0) << "a session disposed of was ended again, its stream reset";
+    EXPECT_EQ(rig.host.stream_session(5, 0), nullptr) << "a session disposed of was ended again -- kept, its stream reset as an end's";
 
     rig.data(4, "ping");
     const auto other = rig.session(4);
