@@ -212,4 +212,12 @@ track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 
 } // namespace qb::io::async
 
+// MSVC with AddressSanitizer can reject forced inlining of the promise destructor at
+// coroutine destroy sites (C4714). Keep the hint for ordinary builds (QB-71).
+#if defined(_MSC_VER) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#define QB_CORO_PROMISE_DTOR_INLINE inline
+#else
+#define QB_CORO_PROMISE_DTOR_INLINE QB_MSVC_FORCEINLINE
+#endif
+
 #endif // QB_IO_ASYNC_COROUTINE_TRACKING_H
