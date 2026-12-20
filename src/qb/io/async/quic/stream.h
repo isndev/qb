@@ -417,6 +417,15 @@ public:
             *_set = nullptr;
     }
 
+    /// The end of a call's frame under another call of the endpoint (`endpoint::own_call`): it reads nothing -- every
+    /// return of the program's code under it was read where it returned, and the outer call reads the mark at its end --
+    /// unless it is the outermost frame of its stack, under a `call_scope` the program opened, which it then ends.
+    void
+    leave_under_a_call() noexcept {
+        if (_set)
+            leave();
+    }
+
 private:
     bool  *_mark;            ///< the outermost frame's mark: its own when it is the outermost
     bool **_set   = nullptr; ///< the endpoint's pointer, when this frame set it
