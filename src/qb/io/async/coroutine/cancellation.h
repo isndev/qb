@@ -455,23 +455,22 @@ public:
     }
     cancellation_token(cancellation_token &&other) noexcept
         : _state(std::exchange(other._state, nullptr)) {}
+    // The token names its new state, or none, before the old one goes: a callable that the old state's destruction
+    // destroys and that reaches this token finds it so, never naming a state being destroyed.
     cancellation_token &
     operator=(const cancellation_token &other) noexcept {
         acquire(other._state); // before the release, so self-assignment cannot free the state
-        release(_state);
-        _state = other._state;
+        release(std::exchange(_state, other._state));
         return *this;
     }
     cancellation_token &
     operator=(cancellation_token &&other) noexcept {
-        if (this != &other) {
-            release(_state);
-            _state = std::exchange(other._state, nullptr);
-        }
+        if (this != &other)
+            release(std::exchange(_state, std::exchange(other._state, nullptr)));
         return *this;
     }
     ~cancellation_token() {
-        release(_state);
+        release(std::exchange(_state, nullptr));
     }
 
     /** @brief True iff this token owns shared state (i.e. is **not** empty). */
@@ -516,9 +515,11 @@ public:
      * number of callbacks registered on the token: a free slot, or a new one, never moved after.
      * @return A registration id for `remove_on_cancel`, or `0` if the token is empty or was
      *         already cancelled (callback ran inline / was dropped — nothing to deregister).
-     * @pre The callable's copy and move constructors do not use this token (`on_cancel`, `remove_on_cancel`,
-     *      `cancel`) nor drop its last copy: the token moves the callable into its slot, and a move may run them
-     *      (libc++ copies a small callable; 3.3.0 broke there too). Its call and its destructor may do all of that.
+     * @pre During the registration the token moves the callable into its slot and may allocate: the callable's
+     *      copy and move constructors, the destructor of what a move leaves behind (MSVC's STL destroys it inside
+     *      the move) and an allocation function or new_handler the registration calls do not use this token
+     *      (`on_cancel`, `remove_on_cancel`, `cancel`) nor drop its last copy (3.3.0 broke there too). A registered
+     *      callable's call and destructor may do all of that, also when the state's own destruction destroys it.
      * @note Awaiters that complete **normally** (without cancellation) should deregister via
      *       `remove_on_cancel(id)` in their teardown, otherwise a long-lived token accumulates
      *       dead callbacks without bound (e.g. a `co_await ctx.sleep(...)` loop on the actor scope).
