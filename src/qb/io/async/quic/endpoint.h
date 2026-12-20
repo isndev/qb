@@ -2018,11 +2018,11 @@ private:
     /// A call's own operation of the backend: what the backend queued before it failed -- a queue limit's close, a
     /// credit's failure closing the connection -- is drained before the failure goes on to the caller, whose refusal it
     /// still is: its packets at once, under a dispatch too (a credit's among them, whose own packets wait for the
-    /// batch's end); its events told at once, or under a dispatch once the handler has returned (Huly
-    /// QB-1283: it skipped the drains, and that close waited for the next datagram, call or the idle
-    /// expiry).
+    /// batch's end); its events told at once, or under a dispatch once the handler has returned (Huly QB-1283: it
+    /// skipped the drains, and that close waited for the next datagram, call or the idle expiry). In line: clang left
+    /// it out of line, a call and a frame more on every send (27 instructions on arm64); its catch stays out of the path.
     template <typename Op>
-    void
+    QB_GNU_ALWAYS_INLINE void
     act_on_backend(Op &&op) {
         try {
             std::forward<Op>(op)();
