@@ -34,6 +34,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <stdexcept>
 #include <type_traits>
 
@@ -41,6 +42,22 @@
 #include <qb/io/async/coroutine.h>
 
 #include "../../shared/coroutine_test_support.h"
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts them
+
+// The allocations the program makes while `deadline_alloc_probe::counting` is set (QB-1283's case below). Where a
+// sanitizer's runtime defines every form (clang's Thread-, Memory- or DataFlowSanitizer off Apple), none is replaced:
+// that case skips.
+namespace deadline_alloc_probe {
+std::atomic<bool>        counting{false};
+std::atomic<std::size_t> allocations{0};
+} // namespace deadline_alloc_probe
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    if (deadline_alloc_probe::counting.load(std::memory_order_relaxed))
+        deadline_alloc_probe::allocations.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 
 using namespace qb::io::async;
 using namespace std::chrono_literals;
@@ -409,4 +426,62 @@ TEST_F(DeadlineCombinator, TokenCancelReclaimsTimerAndOperationNoLeak) {
     const long after = detail::CoroutineFrameAllocator::live_frames;
     EXPECT_EQ(after, baseline) << "with_deadline leaked " << (after - baseline)
                                << " frame(s) — token cancel must reclaim the deadline timer + operation";
+}
+
+// ---------------------------------------------------------------------------
+// The default token (Huly QB-1283)
+// ---------------------------------------------------------------------------
+
+namespace deadline_alloc_probe {
+task<int>
+ready_value() {
+    co_return 1;
+}
+task<void>
+ready_round() {
+    co_return;
+}
+
+// The allocations of one `make()`: the task it returns is made and destroyed, never awaited. A first call is made
+// before, so a pool its frames fill is not counted.
+template <typename Make>
+std::size_t
+allocations_of(Make make) {
+    (void) make();
+    allocations = 0;
+    counting    = true;
+    (void) make();
+    counting = false;
+    return allocations;
+}
+} // namespace deadline_alloc_probe
+
+// Called without a token, with_deadline() and repeat_while() take the empty one: the call allocates what it allocates
+// given `cancellation_token{null_token}`, one allocation less than given a new `cancellation_token{}` -- the state that
+// was the default until QB-1283, which nothing could cancel.
+TEST_F(DeadlineCombinator, WithDeadlineAndRepeatWhileWithoutATokenAllocateNoToken) {
+    using deadline_alloc_probe::allocations_of;
+    using deadline_alloc_probe::ready_round;
+    using deadline_alloc_probe::ready_value;
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "the sanitizer's runtime defines every allocation function: none is counted";
+    const auto far = std::chrono::steady_clock::now() + 1h;
+
+    const auto deadline_without = allocations_of([far] { return with_deadline(ready_value(), far); });
+    const auto deadline_empty   = allocations_of([far] { return with_deadline(ready_value(), far, cancellation_token{null_token}); });
+    const auto deadline_new     = allocations_of([far] { return with_deadline(ready_value(), far, cancellation_token{}); });
+    EXPECT_EQ(deadline_without, deadline_empty) << "with_deadline() without a token allocated a token";
+    EXPECT_EQ(deadline_new, deadline_empty + 1) << "a new token is one allocation";
+
+    auto round = [] {
+        return ready_round();
+    };
+    auto never = [] {
+        return false;
+    };
+    const auto repeat_without = allocations_of([&] { return repeat_while(round, never); });
+    const auto repeat_empty   = allocations_of([&] { return repeat_while(round, never, cancellation_token{null_token}); });
+    const auto repeat_new     = allocations_of([&] { return repeat_while(round, never, cancellation_token{}); });
+    EXPECT_EQ(repeat_without, repeat_empty) << "repeat_while() without a token allocated a token";
+    EXPECT_EQ(repeat_new, repeat_empty + 1) << "a new token is one allocation";
 }
