@@ -5091,6 +5091,182 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
     EXPECT_EQ(moves, 0u) << "a list in order was moved";
     EXPECT_LE(comparisons, 2u * 1001u) << "a list in order cost more than a comparison or two a close";
 }
+namespace quic_server_expiry_test {
+namespace h     = qb::io::quic::test;
+using direction = qb::io::quic::stream_direction;
+using clock     = std::chrono::steady_clock;
+
+class QuicServerExpiry : public ::testing::Test {
+protected:
+    quic_handshake_order_test::peers p;
+    std::uint64_t                    id = 0, stream = 0;
+    const std::array<std::byte, 1>   bytes{std::byte{1}};
+
+    void
+    SetUp() override {
+        ASSERT_TRUE(require_ssl_files());
+        const auto ids = p.connect(1);
+        ASSERT_EQ(ids.size(), 1u);
+        id           = ids.front();
+        auto &client = *p.clients.front();
+        stream       = client.open_stream(direction::bidirectional);
+        client.send_stream_data(0, stream, bytes, false);
+        qb::io::test::deliver_quic_packets(client, *p.server);
+        ASSERT_TRUE(h::kept_deadline(*p.server, id));
+    }
+
+    // One slot, so changing its key cannot change the heap order. Even when the library happens to
+    // return exactly the same deadline, a missing refresh now leaves a different key for the oracle.
+    void
+    stale() {
+        ASSERT_TRUE(h::plant_kept_state_error(*p.server, id, h::kept_state_family::deadline));
+    }
+
+    std::uint64_t
+    reads() const {
+        return h::expiry_reads(*p.server, id).value();
+    }
+
+    void
+    expect_due(std::uint64_t before) {
+        ASSERT_GT(reads(), before);
+        const auto deadline = h::kept_deadline(*p.server, id);
+        ASSERT_TRUE(deadline);
+        ASSERT_NE(*deadline, clock::time_point::max());
+        EXPECT_EQ(p.server->next_timeout(), *deadline);
+        // Only the listener sees this instant. Its child writes at the real clock, never a future time.
+        const auto writes = h::write_attempts(*p.server, id).value();
+        h::give_drain_time(*deadline);
+        static_cast<void>(p.server->drain_packets());
+        h::give_drain_time(std::nullopt);
+        EXPECT_GT(h::write_attempts(*p.server, id).value(), writes);
+    }
+
+    void
+    TearDown() override {
+        h::give_drain_time(std::nullopt);
+    }
+};
+
+/**
+ * @test A read refreshes the deadline of the connection the packet reached
+ * @brief QB-1284: a second packet for the established connection, with its stored deadline displaced.
+ */
+TEST_F(QuicServerExpiry, Read) {
+    auto &client = *p.clients.front();
+    client.send_stream_data(0, stream, bytes, false);
+    const auto before = reads();
+    stale();
+    qb::io::test::deliver_quic_packets(client, *p.server);
+    expect_due(before);
+}
+
+/**
+ * @test The write made by a send refreshes the server deadline
+ * @brief QB-1284: the server sends on a stream its peer opened.
+ */
+TEST_F(QuicServerExpiry, Write) {
+    const auto before = reads();
+    stale();
+    p.server->send_stream_data(id, stream, bytes, false);
+    expect_due(before);
+}
+
+/**
+ * @test A packet drain that attempts a write refreshes the deadline
+ * @brief QB-1284: the read in setup left an attempt due.
+ */
+TEST_F(QuicServerExpiry, PacketDrain) {
+    const auto before = reads();
+    stale();
+    static_cast<void>(p.server->drain_packets());
+    expect_due(before);
+}
+
+/**
+ * @test Returning credit refreshes the server deadline before the next drain
+ * @brief QB-1284: return the one byte the peer sent.
+ */
+TEST_F(QuicServerExpiry, Credit) {
+    const auto before = reads();
+    stale();
+    p.server->extend_stream_credit(id, stream, 1);
+    expect_due(before);
+}
+
+/**
+ * @test Opening a stream refreshes the server deadline
+ * @brief QB-1284: a server-initiated stream on an established connection.
+ */
+TEST_F(QuicServerExpiry, Open) {
+    const auto before = reads();
+    stale();
+    static_cast<void>(p.server->open_stream(id, direction::unidirectional));
+    expect_due(before);
+}
+
+/**
+ * @test Resetting a stream refreshes the server deadline
+ * @brief QB-1284: the reset's write is still owed when the server reads its deadline.
+ */
+TEST_F(QuicServerExpiry, Reset) {
+    const auto before = reads();
+    stale();
+    p.server->reset_stream(id, stream, 1);
+    expect_due(before);
+}
+
+/**
+ * @test Stopping a stream refreshes the server deadline
+ * @brief QB-1284: the server stops the half its peer writes.
+ */
+TEST_F(QuicServerExpiry, Stop) {
+    const auto before = reads();
+    stale();
+    p.server->stop_stream(id, stream, 1);
+    expect_due(before);
+}
+
+/**
+ * @test An expired connection re-enters the heap with the deadline after its timer call
+ * @brief QB-1284: make the stored deadline due without advancing the library clock.
+ */
+TEST_F(QuicServerExpiry, Timeout) {
+    const auto before = reads();
+    const auto now    = clock::now();
+    for (int i = 0; i < 64 && *h::kept_deadline(*p.server, id) > now; ++i)
+        stale();
+    ASSERT_LE(*h::kept_deadline(*p.server, id), now);
+    p.server->on_timeout(now);
+    expect_due(before);
+}
+
+/**
+ * @test Draining data events does not sample the library's expiry again
+ * @brief QB-1284: a stream event kept the child on the ready list, its delivery makes no library call.
+ */
+TEST_F(QuicServerExpiry, EventsKeepTheReadDeadline) {
+    const auto before   = reads();
+    const auto deadline = h::kept_deadline(*p.server, id);
+    const auto events   = p.server->drain_events();
+    ASSERT_TRUE(
+        std::any_of(events.begin(), events.end(), [](auto const &e) { return e.type == qb::io::quic::backend_event::kind::stream_data; }));
+    EXPECT_EQ(h::kept_deadline(*p.server, id), deadline);
+    EXPECT_EQ(reads(), before);
+}
+
+/**
+ * @test Returning zero bytes does not read the library deadline
+ * @brief QB-1284: the credit call returned before entering the library.
+ */
+TEST_F(QuicServerExpiry, ZeroCredit) {
+    const auto before = reads();
+    p.server->extend_stream_credit(id, stream, 0);
+    EXPECT_EQ(reads(), before);
+}
+
+} // namespace quic_server_expiry_test
+
 /**
  * @test A turn that tells the close of every connection of a native server visits each connection a few times, not once
  *       a close

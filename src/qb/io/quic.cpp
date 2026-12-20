@@ -2609,6 +2609,10 @@ private:
         else
             rtt_heap_sift(child._rtt_slot);
         // The library's own reading after the call: no reasoning about which call moves it (Huly QB-1284).
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        if (!oracle_attempting && child._conn && !child.close_told_last())
+            ++child._expiry_reads;
+#endif
         child._deadline = child.next_timeout();
         if (child._deadline_slot == no_slot)
             deadline_heap_push(child); // at accept, or after a timer pass took it out; its room made at accept
@@ -2888,12 +2892,14 @@ public:
             }
             child._oracle_write_time.reset();
 #ifdef QB_IO_QUIC_TEST_HOOKS
-            oracle_attempting     = false;
             child._write_attempts = counted;
 #endif
             if (!child._packets.empty() || !child._events.empty() || child._lost_close.pending)
                 oracle_broken("a connection not in the list of the connections that have work had something to write", entry.first);
             settle(child);
+#ifdef QB_IO_QUIC_TEST_HOOKS
+            oracle_attempting = false;
+#endif
         }
     }
 
@@ -2956,6 +2962,13 @@ public:
         return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_write_attempts};
     }
     std::uint64_t _write_attempts = 0;
+
+    std::optional<std::uint64_t>
+    expiry_reads_for_test(std::uint64_t connection_id) const noexcept {
+        const auto it = _server_connections.find(connection_id);
+        return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_expiry_reads};
+    }
+    std::uint64_t _expiry_reads = 0;
     // The deadline a listener keeps for its child `connection_id` (the library's reading after the child's last call); no
     // value when it holds no such child, or keeps it in no heap -- its close listed (Huly QB-1284).
     [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
@@ -3263,6 +3276,11 @@ server_children_visited(backend &server) {
 std::optional<std::uint64_t>
 write_attempts(backend &peer, std::uint64_t connection_id) {
     return native(peer).write_attempts_for_test(connection_id);
+}
+
+std::optional<std::uint64_t>
+expiry_reads(backend &server, std::uint64_t connection_id) {
+    return native(server).expiry_reads_for_test(connection_id);
 }
 
 void
