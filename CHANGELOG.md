@@ -1442,18 +1442,25 @@ policy.
   `after_dispatch_events()` is called after every drain, an empty one included, as in 3.3.0. A send made under a handler
   costs 207 against 170; an acknowledgement told by `poll()` 85 against 65, a stream's data told 520 against 503 -- of
   which 2.6 an event are the packet drain that follows a batch and the events asked once more after it (the read order,
-  below). Those are g++ 14 x86-64 figures, and the gap is not the same on another toolchain: counted on arm64 (macOS,
-  retired instructions, the batch's construction left out) a send costs 397 against 3.3.0's 246 on Apple clang 21 and
-  325 against 231 on g++ 16, a send made under a handler 268 against 187 and 208 against 167, an acknowledgement told
-  62 against 42 and 64 against 44 an event, a stream's data told 203 against 179 and 205 against 186. Through qb's registry of stream sessions (`io_handler`, under `quic::server`) no frame is linked any more --
+  below). Those are g++ 14 x86-64 figures, counted before the four changes this paragraph ends with, and the gap is
+  not the same on another toolchain. On arm64 (macOS, retired instructions, the batch's construction left out) four
+  more changes pay each rule once: the call's own operation of the backend is in line (`act_on_backend()`, which
+  clang left out of line), `stats()` reads the backend when it is called instead of a copy every drain took (Changed,
+  above), an event of a batch reads one flag for what a handler's work can move -- the epoch, a failed transport, a
+  closed endpoint -- where it read the three, its kind one switch, and a call made under another call of the endpoint
+  -- a flush's send, a handler's send -- counts nothing, holds nothing and reads nothing at its end: the outermost
+  call does, once. A send costs 301 against 3.3.0's 247 on Apple clang 21 (397 before them) and 274 against 232 on
+  g++ 16 (325), a send made under a handler 198 against 187 and 177 against 168, an acknowledgement told 53 against 42
+  and 47 against 44 an event, a stream's data told 195 against 179 and 196 against 186. Through qb's registry of stream
+  sessions (`io_handler`, under `quic::server`) no frame is linked any more --
   it takes the endpoint's own --, a data event's hand-over with nothing to deliver is answered in line -- a session
   disposed of is handed over the full way, whatever its `is_connected()` says --, its session is held across the
   hand-over only when it has something to hand over, its protocol is asked first whether it goes on, and neither a data
   event's admission nor a credit opens a call of the endpoint under the drain's own -- a credit there still asks the
   drain for its events again, as it always did --: a session's flush costs 507 against 950 before, a stream's data fed
   to its session 930 against 1 300; 3.3.0 spent 219 and 809 there (g++ 14, x86-64; on arm64 a session's publish and
-  flush 612 against 320 on Apple clang 21 and 538 against 266 on g++ 16, a stream's data fed to its session 586 against
-  477 and 660 against 516), and what remains above it is the endpoint's, as
+  flush 507 against 321 on Apple clang 21 and 479 against 267 on g++ 16, a stream's data fed to its session 579 against
+  479 and 652 against 517), and what remains above it is the endpoint's, as
   above, and the registry's own work of this cycle -- its frames, the hold of a session across a hand-over that runs the
   program's code, its checks of a stream's end, of the sessions taken out of it and of the transport, and the server's
   settlement after each drain. `sizeof(endpoint)` is 712 bytes where 3.3.0's was 520 (Apple clang 21, arm64) -- the
