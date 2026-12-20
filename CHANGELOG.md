@@ -1418,7 +1418,9 @@ policy.
     reset, a stop or a DATAGRAM a handler makes --, at the latest the one after the batch's handlers, and nothing
     closes the socket or takes the backend away before them: a close, a class's own failure of its transport
     (`fail_transport()`), a start (`connect()`, `listen()` after a close) or a backend put in place (`set_backend()`)
-    made from one of them writes them first, over a backend `set_backend()` handed over too; a `connected` the read
+    made from one of them writes them first, over a backend `set_backend()` handed over too -- on a live endpoint as
+    the old backend's last write: a datagram the system refuses there is dropped, never a failure of the transport the
+    new backend starts on, and the old generation's end is not told --; a `connected` the read
     completes is told once what the library gives of them is written, in both roles -- the handshake's last flight,
     unless the library's pacer holds it for a later pass, as in 3.3.0 --: one datagram more a connection than at the
     batch's end;

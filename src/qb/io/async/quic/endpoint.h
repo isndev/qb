@@ -1499,13 +1499,13 @@ public:
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
         const bool closed = _state == state::closed;
-        // What the told close left on its socket -- its last datagrams -- written once, a refusal dropped, and that
-        // socket's told rules end there: the socket serves the backend put in place under the rules of any
-        // transport, a refused write or a failed read failing it, told as that backend's. Kept, the rules silenced
-        // the new backend -- its refused writes dropped, its failed read never told, nor its close after it (Huly
-        // QB-1283); released, the socket left it no transport, and its deadlines went unserved. From here `backend`
-        // holds the old one.
-        let_go(closed && _socket_close_told ? its_socket::handed_over : its_socket::kept, &backend);
+        // What the told close left on its socket written once, a refusal dropped, its told rules ended there: the
+        // socket serves the backend put in place under the rules of any transport, its refused write or failed read
+        // told as that backend's (kept, they silenced it; released, its deadlines went unserved: Huly QB-1283). On a
+        // live endpoint what a read owes the old backend is that generation's last write, a refusal dropped -- never
+        // a failure of the transport the new backend starts on, nor told: the old generation's end is not told
+        // (hand_the_socket_on(), Huly QB-1284). From here `backend` holds the old one.
+        closed ? let_go(_socket_close_told ? its_socket::handed_over : its_socket::kept, &backend) : hand_the_socket_on(backend);
         if (closed) {
             try {
                 take_out_previous_generation(backend.get());
@@ -2612,6 +2612,22 @@ private:
 
     template <typename>
     friend struct endpoint_test_peer;
+
+    // A backend put in place on a live endpoint (Huly QB-1284). At the end of the class: the lines other repositories
+    // cite above it do not move.
+
+    /// `set_backend()` on a live endpoint: what a read left the old backend to write is that generation's last write,
+    /// made under the rules of a told close's last write -- a datagram the system refuses is dropped, the transport not
+    /// failed for it --, and the old generation's end is not told, as the method says. The socket is kept and serves the
+    /// next backend under the rules of any transport: a socket that cannot serve it fails at that backend's own first
+    /// write, told as its failure. Before, a client whose read's datagram the system refused there failed its transport
+    /// under the new backend: the endpoint closed, the new backend never served, the old failure told after it.
+    QB_NOINLINE QB_COLD void
+    hand_the_socket_on(std::unique_ptr<qb::io::quic::backend> &next) noexcept {
+        const bool told = std::exchange(_socket_close_told, true); // false on a live endpoint: a told close closed it
+        let_go(its_socket::kept, &next);
+        _socket_close_told = told;
+    }
 };
 
 /// A door into an endpoint for qb's own tests, declared here and defined by them alone -- a specialisation on a type of

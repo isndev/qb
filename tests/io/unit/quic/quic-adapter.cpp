@@ -14613,3 +14613,93 @@ TEST(QuicAdapterConnector, AFlushOfASessionDisposedOfDirectlyEndsItsStreamAsADis
     EXPECT_EQ(raw->reset_stream_id, stream_id);
     EXPECT_EQ(client.stream_session(0, stream_id), nullptr) << "the registry still holds the session disposed of";
 }
+
+// =============================================================================
+// QB-1284: A BACKEND PUT IN PLACE ON A LIVE ENDPOINT STARTS ON A TRANSPORT THE OLD GENERATION'S LAST WRITE DID NOT FAIL
+// =============================================================================
+
+namespace quic_adapter_live_replace_test {
+
+using quic_adapter_kill_test::counting_peer;
+using quic_adapter_read_order_test::a_read;
+
+/// A datagram for `to` of `size` bytes: one the system refuses when `size` passes what a UDP datagram carries.
+inline qb::io::quic::packet
+datagram_for(qb::io::endpoint const &to, std::size_t size) {
+    qb::io::quic::packet packet;
+    packet.remote = to;
+    packet.payload.assign(size, std::byte{'w'});
+    return packet;
+}
+
+/// An endpoint that writes down what it is told, in order, and runs what the case armed at a stream's data.
+struct Told : qb::io::async::quic::endpoint {
+    using qb::io::async::quic::endpoint::endpoint;
+    std::function<void(Told &)> on_data;
+    std::string                 told;
+
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        told += "data ";
+        if (on_data)
+            std::exchange(on_data, nullptr)(*this);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += "closed{" + std::to_string(ev.connection_id) + "} ";
+    }
+    void
+    dispatch(qb::io::async::quic::event::datagram const &) override {
+        told += "datagram ";
+    }
+};
+
+} // namespace quic_adapter_live_replace_test
+
+/**
+ * @test A backend put in place on a live endpoint from a read's handler, the old generation's last write refused, is
+ *       told nothing of that refusal and starts on a transport that serves it -- whose own failure is then its own
+ * @brief Huly QB-1284: `set_backend()` writes what the read owes its old backend before that backend goes. A client
+ *        whose write the system refused there failed its transport: the endpoint closed, the new backend sat on the
+ *        closed socket, never served, and the program was told the old generation's failure as the endpoint's own close
+ *        after it had put the new backend in place -- where the method says the old generation's end is not told. That
+ *        write is the old generation's last: a refusal drops what it refuses, as a told close's last write does, and the
+ *        socket serves the new backend under the rules of any transport.
+ */
+TEST(QuicAdapterEndpoint, ABackendPutInPlaceOnALiveEndpointIsNotFailedByTheOldGenerationsRefusedLastWrite) {
+    namespace t = quic_adapter_live_replace_test;
+    t::counting_peer peer;
+    ASSERT_TRUE(peer.bound);
+    FakeQuicBackend *raw = nullptr;
+    t::Told          client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(peer.socket.local_endpoint().port())}));
+    client.poll();
+    const auto       state  = client.current_state();
+    FakeQuicBackend *second = nullptr;
+    auto             next   = make_fake(second);
+    raw->queued_packets.push_back(t::datagram_for(peer.at(), qb::io::udp::socket::MaxDatagramSize + 8192)); // refused
+    raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'x'));
+    client.on_data = [&next](t::Told &ep) {
+        ep.set_backend(std::move(next));
+    };
+    const int before = peer.after_a_quiet_wait();
+    t::a_read(client);
+    ASSERT_EQ(client.backend(), second) << "the second backend was not put in place: the case proves nothing";
+    EXPECT_EQ(client.told, "data ") << "the old generation's refused write was told after the backend was replaced";
+    EXPECT_TRUE(client.is_open());
+    EXPECT_EQ(client.current_state(), state);
+    // The socket serves the new backend: what it reports is told, what it writes leaves.
+    qb::io::quic::backend_event dg;
+    dg.type = qb::io::quic::backend_event::kind::datagram;
+    dg.payload.push_back(std::byte{'d'});
+    second->queued_events.push_back(std::move(dg));
+    second->queued_packets.push_back(t::datagram_for(peer.at(), 24));
+    client.poll();
+    EXPECT_EQ(client.told, "data datagram ") << "the backend put in place was not served";
+    EXPECT_EQ(peer.after_a_quiet_wait() - before, 1) << "what the backend put in place writes did not leave";
+    // Its own refused write is its own transport's failure, told as such.
+    second->queued_packets.push_back(t::datagram_for(peer.at(), qb::io::udp::socket::MaxDatagramSize + 8192));
+    client.poll();
+    EXPECT_EQ(client.told, "data datagram closed{0} ") << "the new generation's own failure was not told";
+    EXPECT_FALSE(client.is_open());
+}
