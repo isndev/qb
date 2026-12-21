@@ -77,7 +77,7 @@ same way, with the same remedy, naming the angle includes it did not follow: Bor
 BoringSSL's or AWS-LC's marker in a file read refuses whatever version it says. A file of that chain that cannot be
 read decides nothing, and a warning names it.
 
-<!-- src: qb/cmake/qbOpenSSL.cmake:226-382, :782-924 (_qb_openssl_carries_version, _qb_openssl_read_version) -->
+<!-- src: qb/cmake/qbOpenSSL.cmake:226-382, :763-905 (_qb_openssl_carries_version, _qb_openssl_read_version) -->
 
 | Symbol | Meaning |
 | --- | --- |
@@ -261,7 +261,7 @@ Key behaviors verified in the header:
   asynchronous equivalent of calling `set_insecure()` yourself. The `qbm`
   PostgreSQL (`ssl_root_cert`/`ssl_cert`/`ssl_key`) and Redis (`set_ssl_root_cert` /
   `set_ssl_client_certificate`) clients drive exactly this path.
-  <!-- src: qb/src/qb/io/async/tcp/connector.h:888-891 (starttls_connect, Negotiator_ not deducible), :774 (connect verify_peer), :798 (connect with existing socket), :532-535 (verify_peer applies set_insecure) -->
+  <!-- src: qb/src/qb/io/async/tcp/connector.h:1067-1072 (starttls_connect, Negotiator_ not deducible), :973 (connect verify_peer), :997 (connect with existing socket), :694-696 (verify_peer applies set_insecure) -->
 - **Return convention.** `connect*` and `n_connect*` return `int`: `0` on success — the
   value of `qb::io::SocketStatus::Done` — and non-zero on failure, generically
   `SocketStatus::Error` (`-1`). `n_connect*` returns the underlying non-blocking TCP
@@ -272,7 +272,7 @@ Key behaviors verified in the header:
   `SocketStatus::CertificateError` (`1`), is part of the public surface but is returned by
   nothing in qb; to tell a verification failure apart, read `SSL_get_verify_result()` or
   the OpenSSL error queue.
-  <!-- src: qb/src/qb/io/system/sys__socket.h:1639-1643 (SocketStatus enumerators) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.h:1657-1661 (SocketStatus enumerators) -->
   <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:957-980 (connect return gate), :1100-1120 (n_connect), :835-877 (handCheck) -->
 - **Handshake progress.** `handshake_status()` returns `1` when the TLS handshake is
   complete, `0` when OpenSSL needs more socket readiness (`WANT_READ`/`WANT_WRITE`, or since
@@ -288,7 +288,7 @@ Key behaviors verified in the header:
   do exactly that on all three paths (a direct connect, the turn that completes an
   in-progress one, a STARTTLS upgrade); until 3.3 they watched both, and every client
   handshake spun the loop for a round trip (Huly QB-301).
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1134-1138 (handshake_wants_write); qb/src/qb/io/async/tcp/connector.h:326-333 (pending_handshake_events), :429, :593, :735 (the three paths) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1144-1148 (handshake_wants_write); qb/src/qb/io/async/tcp/connector.h:470-477 (pending_handshake_events), :581, :764, :930 (the three paths) -->
 - **`read()`'s return convention is not the plain socket's.** It returns the number of
   decrypted bytes on success; **`-1` on an orderly peer shutdown** (OpenSSL's
   `SSL_ERROR_ZERO_RETURN` — the peer sent `close_notify`), so the framework's error path
@@ -338,7 +338,7 @@ Key behaviors verified in the header:
   the protocol decides — RFC 9112 section 9.8 makes a close-delimited HTTP response complete only
   after a closure alert. An application that sets it on its context gets the clean end it asked
   for once the handshake has completed.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1735-1773 (record_failure_), :1781-1794 (handshake_failed_: the error read before the close, set after), :872 (a handshake that did not complete), :1329-1350 (a TLS error of a read; the read's last arm), :1406-1434 (a write's TLS error, the peer's end, the write's last arm), :1846 (tls_failure), :1897 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :87 (openssl_category); qb/src/qb/io/async/teardown.h:411-428 (failure_told), :445 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1058 (tls_failure); qb/src/qb/io/async/tcp/connector.h:348 (deliver_failed), :1123 (connect_failure), :1288 (error) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1782-1825 (record_failure_), :1828-1844 (handshake_failed_: the error read before the close, set after), :872 (a handshake that did not complete), :1329-1350 (a TLS error of a read; the read's last arm), :1406-1434 (a write's TLS error, the peer's end, the write's last arm), :1847 (tls_failure), :1898 (tls_failure_message, built when asked); qb/src/qb/io/tcp/ssl/error.h:51-70 (error), :77 (failure_marker), :80 (stream_category), :87 (openssl_category); qb/src/qb/io/async/teardown.h:462-478 (failure_told), :495-500 (disconnected_of); qb/src/qb/io/tcp/ssl/socket.h:1058 (tls_failure); qb/src/qb/io/async/tcp/connector.h:355 (deliver_failed), :1130 (connect_failure), :1295 (error) -->
 - **Read drains less than requested.** Because OpenSSL can hold already-decrypted
   application data internally, generic streaming code should use `transport::stcp`, which
   counts it for the async bases to read (see [The stcp transport](#the-stcp-transport)).
@@ -388,7 +388,7 @@ Key behaviors verified in the header:
   error reported). Not a read's write: a TLS 1.3 KeyUpdate the peer requests is answered by this
   side's next write, never by its read (OpenSSL's choice, measured with OpenSSL 3.5, 3.6 and 4.1),
   and nothing waits for it.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1290-1291 (WANT_WRITE: the read must write first), :1292-1317 (a socket error OpenSSL lets the session go on after, kept), :1335-1346 (-1, a would-block, read_wants_write()), :1371-1375 (WANT_READ: write() 0, write_wants_read()), :847-858 (a handshake step's error kept), :959-966 (a blocking connect fails on it); qb/src/qb/io/tcp/ssl/socket.h:732-735 (read_wants_write), :748-751 (write_wants_read), :764-767 (rehandshaking); qb/src/qb/io/async/io.h:4224-4225 (io<>: the read that waits to write), :2810-2817 (writability alone), :3049-3073 (the read made again, the empty arm's eos, readability for a write that waits for the peer), :4077 (the write pass), :3406-3407 (an empty arm while the read waits), :4270-4273, :2853-2864 (a handshake after the first: the read drives it), :4070-4071, :2877-2881 (a record OpenSSL held has left: a read follows), :1826-1827, :1895-1898 (input<>), :2528-2531, :2601-2603 (output<>) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1301-1302 (WANT_WRITE: the read must write first), :1303-1328 (a socket error OpenSSL lets the session go on after, kept), :1352-1364 (-1, a would-block, read_wants_write()), :1388-1392 (WANT_READ: write() 0, write_wants_read()), :847-858 (a handshake step's error kept), :959-966 (a blocking connect fails on it); qb/src/qb/io/tcp/ssl/socket.h:762-764 (read_wants_write), :776-778 (write_wants_read), :792-794 (rehandshaking); qb/src/qb/io/async/io.h:5483-5484 (io<>: the read that waits to write), :3818-3825 (writability alone), :4076-4100 (the read made again, the empty arm's eos, readability for a write that waits for the peer), :5322 (the write pass), :4487-4488 (an empty arm while the read waits), :5579-5586, :3861-3872 (a handshake after the first: the read drives it), :5315-5316, :3885-3889 (a record OpenSSL held has left: a read follows), :2589-2590, :2665-2668 (input<>), :3445-3448, :3540-3542 (output<>) -->
 - **`disconnect()` ends the TLS stream before it closes the socket (3.4, Huly QB-1270).** TLS has
   its own end of stream, the `close_notify` alert: a peer that reads the TCP FIN without it cannot
   tell a stream its sender ended from one something cut, and OpenSSL 3 reports it as an error
@@ -438,7 +438,7 @@ Key behaviors verified in the header:
   the octets are missing from the middle of the stream, so whoever ends it sends no
   `close_notify`. Reads and writes go on; the mark travels with the socket and ends with the
   session.
-  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1253-1255 (mark_cut); qb/src/qb/io/async/io_handler.h:412-442 (take_transport_) -->
+  <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1253-1255 (mark_cut); qb/src/qb/io/async/io_handler.h:413-443 (take_transport_) -->
 - **A saved session resumes after its connection was closed (3.4).** Every close tells OpenSSL that
   this side's end of the session is recorded (`SSL_SENT_SHUTDOWN`), with the alert or without it —
   and so does a socket destroyed, assigned or re-`init()`ed while still connected, which writes
@@ -470,7 +470,7 @@ Key behaviors verified in the header:
   the FIN leaves after the peer's own too (3.4): XNU refuses a shutdown of both directions once
   its receiving side is shut, and `qb::io::socket::shutdown()` then shuts the sending side alone —
   until 3.4 a socket that answered its peer's `close_notify` sent nothing more until it was closed.
-  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1191-1203 (shutdown) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1271-1290 (shutdown) -->
 
 #### Secure by default
 
@@ -494,7 +494,7 @@ qb::io::tcp::ssl::socket c;
 c.set_insecure();                            // disables MITM protection — use deliberately
 int rc = c.connect_v4("127.0.0.1", 64388);
 ```
-<!-- src: qb/tests/io/system/tls/tls-peer-verification.cpp:205-210 -->
+<!-- src: qb/tests/io/system/tls/tls-peer-verification.cpp:219-224 -->
 
 **Supplying your own `SSL` handle through `init(SSL*)` does not opt you out of that policy** — and this is the one place on the page where getting it wrong is a security bug rather than a compile error. `setup_client_ssl()` calls `apply_client_verification_()` unconditionally, and that function branches on whether an `ssl::Context` was supplied, not on whether *you* built the handle. An `init(SSL*)` socket has no `Context`, so it takes the auto-context branch: `SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr)` plus hostname checking. A `SSL_VERIFY_NONE` mode you set is therefore changed to `SSL_VERIFY_PEER`; OpenSSL keeps an already-installed verification callback when the callback argument is null. `SSL_set_connect_state` is applied to your handle too. Its quiet-shutdown mode is left as you set it: until 3.4 qb turned it on, and a handle in that mode is one whose `disconnect()` sends no `close_notify`.
 
@@ -665,7 +665,7 @@ what the transport holds: the read made when writability comes takes it. A read 
 a fed dispatch that meets the peer's handshake message waits for writability as one the socket's
 readiness dispatched (3.4, Huly QB-1270).
 
-<!-- src: qb/src/qb/io/async/io.h:4224-4227 (async::io: the read that must write first returns before the feed), :3268-3269 (its start() keeps the wait), :3285-3291 (its ready_to_read() too), :1824-1829 (async::input: the same read), :1200-1201 (its start()), :1218-1225 (its ready_to_read()) -->
+<!-- src: qb/src/qb/io/async/io.h:5483-5486 (async::io: the read that must write first returns before the feed), :4311-4312 (its start() keeps the wait), :4332-4338 (its ready_to_read() too), :2587-2593 (async::input: the same read), :1963-1964 (its start()), :1981-1988 (its ready_to_read()) -->
 
 A component whose reading is suspended (`pause_reading()`, see
 [Protocols](./protocols.md#suspending-and-resuming-the-reading)) is not dispatched for what its
@@ -681,13 +681,13 @@ component watches for an empty write arm: the io layer tells the two apart by
 answers -- a read that brought data used to leave it raised, and it was meaningful right
 after a -1 only (3.4, Huly QB-1270).
 
-<!-- src: qb/src/qb/io/async/io.h:4564 (async::io: nothing fed under a suspension), :4532 (async::input), :2945-2959 (the resume asks for what was retained), :2913-2920 (the transport's own reads), :3027-3028 (a handshake a suspended read began), :3055-3056 (a read that waits to write, or a suspended component's empty arm); qb/src/qb/io/tcp/ssl/socket.h:776-778 (handshaking); qb/src/qb/io/tcp/ssl/socket.cpp:1266-1270 (read_wants_write lowered by every read) -->
+<!-- src: qb/src/qb/io/async/io.h:5941 (async::io: nothing fed under a suspension), :5909 (async::input), :3953-3967 (the resume asks for what was retained), :3921-3928 (the transport's own reads), :4054-4055 (a handshake a suspended read began), :4082-4083 (a read that waits to write, or a suspended component's empty arm); qb/src/qb/io/tcp/ssl/socket.h:803-805 (handshaking); qb/src/qb/io/tcp/ssl/socket.cpp:1278-1283 (read_wants_write lowered by every read) -->
 
 Until 3.4 a read asked for a whole 64 KiB bucket, larger than any record, or was refused:
 nothing could be left behind -- the second read `stcp::read()` then made of `SSL_pending()`
 never ran, and is gone -- and a cap below the bucket read nothing at all (Huly QB-86).
 
-<!-- src: qb/src/qb/io/transport/stcp.h:44-76 (the transport, its read), :86-90 (held_input), :100-103 (last_read_filled); qb/src/qb/io/async/io.h:4528-4535 (the dispatch it asks for), :4547-4557 (after a read), :1201, :3270 (start() asks once), :1226, :3293 (ready_to_read() too) -->
+<!-- src: qb/src/qb/io/transport/stcp.h:44-76 (the transport, its read), :86-90 (held_input), :100-103 (last_read_filled); qb/src/qb/io/async/io.h:5905-5912 (the dispatch it asks for), :5924-5934 (after a read), :1964, :4313 (start() asks once), :1989, :4340 (ready_to_read() too) -->
 
 ### SSL context helpers
 
@@ -916,7 +916,7 @@ command (RSA-2048, `CN=localhost`, 365-day validity, with a `subjectAltName` so 
 verification can pass for `localhost`) is:
 
 ```bash
-# src: qb/tests/io/system/CMakeLists.txt:146-148
+# src: qb/tests/io/system/CMakeLists.txt:321-323
 openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem \
     -days 365 -nodes \
     -subj "/CN=localhost/O=QB Tests/C=US" \
