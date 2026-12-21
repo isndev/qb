@@ -41,7 +41,7 @@ The patterns also use two timing tools from `qb-io`:
   `scoped_callback` held as an actor member when you want a cancellable handle.
 - `Actor::time()` returns a per-iteration cached nanosecond timestamp — uniform within one handler.
   For a fresh reading use `qb::unix_nanos(qb::wall_now())` (`qb/system/time.h`).
-<!-- src: qb/src/qb/core/Actor.h:1532,2344-2346, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, qb/src/qb/io/async/io.h:1232-1240,1267 -->
+<!-- src: qb/src/qb/core/Actor.h:1532,2344-2346, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, qb/src/qb/io/async/io.h:1240-1248,1275 -->
 
 ## The patterns library (`<qb/core/patterns.h>`)
 
@@ -715,7 +715,7 @@ specific: `spawn` increments the very counter this handler is polling
 member-owned `scoped_callback` gives the same lifetime binding without touching the count. A bare
 `qb::io::async::callback` would give neither — its timer is owned by the loop, so it can fire after
 the actor is gone, and the `is_alive()` guard above is only valid because the *handle* is a member.
-<!-- src: qb/src/qb/core/VirtualCore.h:1712-1723, qb/src/qb/io/async/io.h:1425-1433 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1712-1723, qb/src/qb/io/async/io.h:1433-1441 -->
 
 The full coroutine contract — the dangling-closure rule, the `task<void>` type, the scheduler, and
 the safety requirements — lives on the [Coroutines](../3_qb_io/coroutines.md) page. The footgun to
