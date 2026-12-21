@@ -56,13 +56,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: e18022dd9cba98e3fac4a4b6c3adbdcda8567ad7
-          path: rel330
+          ref: f857113af562b8ee4760b98fa39046a9b610da35
+          path: before
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: f7c22994186ca16054cb7677342bf52d77c3c04c
-          path: x48
+          ref: 50da523df09910cb82da897fa4ef0d9c4fe1b227
+          path: after
       - name: Build identical release configurations and count instructions
         run: |
           set -euo pipefail
@@ -77,7 +77,7 @@ jobs:
           fi
           "g++-$COMPILER" --version
           test "$("g++-$COMPILER" -dumpversion)" = "$COMPILER"
-          for tag in rel330 x48; do
+          for tag in before after; do
             (
               cd "$tag"
               cmake --preset release -B out -G Ninja -DCMAKE_C_COMPILER="gcc-$COMPILER" \
@@ -88,4 +88,4 @@ jobs:
               cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback
             )
           done
-          python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x48/out
+          python3 probe/.github/ci/tcp-instructions/measure.py before/out after/out
