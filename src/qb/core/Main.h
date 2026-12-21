@@ -1193,7 +1193,7 @@ using engine = Main;
 //   * NOT VirtualCore.h. Main.tpp used to pull it, and nothing here needs it: `Main::addActor`
 //     goes through `core(cid)`, a `CoreInitializer` declared above. Adding it would also make
 //     `<qb/core/Main.h>` alone drag <windows.h>/WIN32_LEAN_AND_MEAN/NOMINMAX into every TU,
-//     and it would close a cycle (VirtualCore.h:66 includes this header).
+//     and it would close a cycle (VirtualCore.h:67 includes this header).
 //
 // TEMPLATES ONLY, and the reason outlives the extension: this header is reached both by
 // libqb-core's single amalgamated TU and by every consumer TU, and the include guard stops
