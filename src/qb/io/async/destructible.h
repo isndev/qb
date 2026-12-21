@@ -29,6 +29,7 @@
 #include <type_traits>
 #include <utility>
 #include <qb/io/async/teardown.h>   /* detail::handler_mark_of, which this header specializes for io<D> */
+#include <qb/utility/part.h>        /* qb::detail::part_t */
 #include <qb/utility/type_traits.h> /* qb::has_on */
 
 namespace qb::io::async {
@@ -189,7 +190,7 @@ opt_in_of() noexcept {
         return opt_in::not_an_io_object;
     else if constexpr (!std::is_same_v<typename class_named_to_io<T>::type, T>)
         return opt_in::not_the_class_named;
-    else if constexpr (T::has_server)
+    else if constexpr (component_t<T>::has_server)
         return opt_in::a_server_session;
     else
         return opt_in::honoured;

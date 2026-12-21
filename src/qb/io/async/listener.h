@@ -24,7 +24,6 @@
 
 #ifndef QB_IO_ASYNC_LISTENER_H_
 #define QB_IO_ASYNC_LISTENER_H_
-
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -36,6 +35,7 @@
 #include <qb/io.h> /* QB_LOG_INFO and qb logging conventions */
 #include <qb/system/time.h>
 #include <qb/utility/branch_hints.h>
+#include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
 #include <thread>
 #include <utility>
@@ -2378,7 +2378,7 @@ killed_with_nothing_queued(int const revents, std::size_t const pending) noexcep
 template <typename Component>
 QB_NOINLINE QB_COLD int
 set_killed_error_of(Component &component) noexcept {
-    return set_killed_error(static_cast<unsigned long long>(component.transport().native_handle()));
+    return set_killed_error(static_cast<unsigned long long>(component_of(component).transport().native_handle()));
 }
 } // namespace detail
 

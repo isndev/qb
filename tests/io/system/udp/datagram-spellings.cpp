@@ -136,8 +136,14 @@ public:
 
 /// The same for an `async::udp::client`.
 class Client : public qb::io::async::udp::client<Client> {
+    // The program has its own names for a queue. The datagram builder and the write pass
+    // must use the transport's queue even when these members are private.
+    struct out {};
+    struct head_writes_on {};
+
 public:
-    using Protocol = WholeDatagram<Client>;
+    static constexpr bool has_reset_on_pending_read = false;
+    using Protocol                                  = WholeDatagram<Client>;
 
     void
     on(Protocol::message &&) {}
@@ -152,6 +158,10 @@ public:
         datagram << std::string_view("e") << std::string_view("f"); // "ef", at the end of this member
     }
 };
+
+static_assert(qb::io::async::detail::resets_input_per_read<Client>);
+static_assert(qb::io::async::detail::answers_what_it_took<Client>);
+static_assert(qb::io::async::detail::asks_write_passes<Client> == qb::io::async::detail::asks_write_passes<qb::io::async::udp::client<Client>>);
 
 /// A server of LINES (`qb::protocol::text::command`, whose `end` is a `char`): the line `publish("PONG",
 /// Protocol::end)`, in a member -- one datagram, the text and its end byte.

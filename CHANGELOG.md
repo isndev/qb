@@ -1579,6 +1579,15 @@ policy.
   `AProtocol` no longer befriends `_IO_::base_io_t`, so a program that names its own class through that alias
   for access to a protocol's protected members now needs another way to reach them.
   Asked of the base:
+  - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `pendingRead()`,
+    `held_input()`, `last_read_filled()` and `out()` through the component that supplies them. The datagram write
+    pass checks the transport's `head_writes_on()`. A name in the application could hide buffered input on resume,
+    leave part of a TLS record unread or direct a write to the application's own queue. The component's
+    `has_reset_on_pending_read` and `accepts_connections` determine how the loop treats a datagram and whether
+    a handler exception ends a connection. A timer uses the io base for `disconnection_reason()`, `disconnect(int)`
+    and `is_connected()` even when the class declares its own `base_io_t`. A server session cannot opt into
+    `destructible_in_handlers` by declaring `has_server` false. The component's `has_server`, `server()` and
+    `id()` determine which server receives notice when a TCP session ends.
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,

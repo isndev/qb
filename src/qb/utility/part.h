@@ -57,7 +57,17 @@ template <typename _Derived>
 class io;
 template <typename _Derived>
 class buffered_io;
+template <typename _Derived>
+class file;
+namespace udp {
+template <typename _Derived>
+class client;
+template <typename _Derived>
+class server;
+} // namespace udp
 namespace tcp {
+template <typename _Derived, typename _Prot>
+class acceptor;
 template <typename _Derived, typename _Transport, typename _Server>
 class client;
 } // namespace tcp
@@ -175,6 +185,13 @@ inline constexpr class_part_fn<Base> class_part{};
 } // namespace qb::detail
 
 namespace qb::io::async::detail {
+
+/// The component that supplies the transport. A program may use its names for its own members.
+/// A class built directly on input, output or io supplies the component contract itself.
+template <typename T>
+using component_t = qb::detail::part_t<T, tcp::client, tcp::acceptor, udp::client, udp::server, file>;
+
+inline constexpr auto component_of = qb::detail::part<tcp::client, tcp::acceptor, udp::client, udp::server, file>;
 
 /// Whether a class is built on one of qb's async io bases. Like `qb::detail::has_part`, this variable template
 /// keeps the result of its first instantiation. Completing the class after an early query cannot change it.

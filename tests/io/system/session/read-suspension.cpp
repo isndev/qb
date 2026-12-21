@@ -173,6 +173,13 @@ template <typename Transport, typename Accept>
 class Session : public async::tcp::client<Session<Transport, Accept>, Transport, Server<Transport, Accept>> {
     using base_t = async::tcp::client<Session<Transport, Accept>, Transport, Server<Transport, Accept>>;
 
+    // These are the program's names. The session must still find its buffered lines at a resume,
+    // feed the rest of a decrypted record and write the acknowledgements to the socket.
+    struct pendingRead {};
+    struct held_input {};
+    struct last_read_filled {};
+    struct out {};
+
 public:
     using Protocol = qb::protocol::text::command<Session>;
 

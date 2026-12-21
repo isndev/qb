@@ -137,6 +137,14 @@ class TimedSession
 public:
     using Protocol = qb::protocol::text::command<TimedSession>;
 
+    // Neither this name nor the reason the program reports can divert the timer's
+    // exception from the io base. Its connection must end with handler_error.
+    using base_io_t = TimedSession;
+    [[nodiscard]] int
+    disconnection_reason() const noexcept {
+        return 73;
+    }
+
     explicit TimedSession(IOServer &server)
         : client(server)
         , with_timeout(std::chrono::milliseconds(50)) {}
@@ -144,7 +152,7 @@ public:
     void on(Protocol::message &&message);
     void on(qb::io::async::event::timer &);
     void on(qb::io::async::event::disconnected &&event);
-    void disconnect() noexcept; ///< of its own, hiding the io's: what its timer's containment ends it with is the io's
+    void disconnect(int = 0) noexcept; ///< of its own, hiding the io's: what its timer's containment ends it with is the io's
 };
 
 class TimedServer : public qb::io::use<TimedServer>::tcp::server<TimedSession> {
@@ -169,7 +177,7 @@ TimedSession::on(qb::io::async::event::disconnected &&event) {
 }
 
 void
-TimedSession::disconnect() noexcept {
+TimedSession::disconnect(int) noexcept {
     ++server().own_disconnects;
 }
 
@@ -178,8 +186,11 @@ TimedSession::disconnect() noexcept {
 class TickingAcceptor
     : public qb::io::use<TickingAcceptor>::tcp::acceptor
     , public qb::io::use<TickingAcceptor>::timeout {
+    struct base_io_t {};
+
 public:
-    std::size_t                      ticks = 0;
+    static constexpr bool            accepts_connections = false;
+    std::size_t                      ticks               = 0;
     std::vector<qb::io::tcp::socket> kept;
     std::vector<int>                 reasons;
 
@@ -240,6 +251,50 @@ OwnReasonSession::on(qb::io::async::event::disconnected &&event) {
 
 /// A type with a member named as an acceptor's, which serves ONE peer: never taken for an object that serves every
 /// peer -- only a transport that declares `accepts_connections` makes one.
+// The timer and the disconnection path must both see a connection, whatever the
+// program calls its own acceptor or server. A standalone client alone can opt in.
+class Independent
+    : public qb::io::use<Independent>::tcp::client<>
+    , public qb::io::async::destructible_in_handlers<Independent> {
+    struct transport {};
+
+public:
+    static constexpr bool has_server          = true;
+    static constexpr bool accepts_connections = true;
+    using client::disconnect_now;
+    Independent() = default;
+};
+
+static_assert(!qb::io::async::detail::serves_every_peer<Independent>);
+static_assert(qb::io::async::detail::has_socket_transport<Independent>);
+static_assert(qb::io::async::detail::opt_in_of<Independent>() == qb::io::async::detail::opt_in::honoured);
+
+#ifdef QB_HAS_SSL
+struct Encrypted : qb::io::use<Encrypted>::tcp::ssl::client<> {
+    int transport = 0;
+};
+static_assert(qb::io::async::detail::tls_io<Encrypted>);
+static_assert(qb::io::async::detail::says_handshaking<Encrypted>);
+#endif
+
+class Registry;
+struct NamedSession : qb::io::use<NamedSession>::tcp::client<Registry> {
+    using client::client;
+    using client::dispose;
+    static constexpr bool has_server = false;
+    int                   server     = 0;
+    int                   id         = 0;
+};
+
+class Registry : public qb::io::use<Registry>::tcp::io_handler<NamedSession> {
+public:
+    std::vector<qb::uuid> ended;
+    void
+    disconnected(qb::uuid ident) {
+        ended.push_back(ident);
+    }
+};
+
 struct HasAnAcceptorsMember {
     qb::io::tcp::socket &getAccepted();
 };
@@ -302,6 +357,20 @@ static_assert(qb::io::transport::saccept::accepts_connections, "a TLS acceptor's
 static_assert(qb::io::async::detail::serves_every_peer<FlakyAcceptor>, "an acceptor serves every peer");
 static_assert(!qb::io::async::detail::serves_every_peer<HasAnAcceptorsMember>, "a member's name does not make an acceptor");
 static_assert(!qb::io::async::detail::serves_every_peer<EchoSession>, "a connection serves one peer");
+
+TEST_F(HandlerThrows, DisposalUsesTheServerAndIdOfTheTcpClient) {
+    Registry     registry;
+    NamedSession session{registry};
+    const auto   ident = session.client::id();
+    session.dispose();
+    EXPECT_EQ(registry.ended, (std::vector<qb::uuid>{ident}));
+}
+
+TEST_F(HandlerThrows, AStandaloneClientCanOptInAndDisconnectEvenWithItsOwnServerFlag) {
+    Independent client;
+    client.disconnect_now();
+    EXPECT_FALSE(client.is_connected());
+}
 
 TEST_F(HandlerThrows, ASessionWhoseMessageHandlerThrowsEndsWithHandlerErrorAndItsServerGoesOn) {
     EchoServer server;
