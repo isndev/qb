@@ -186,7 +186,8 @@ refused_for(int const revents) noexcept {
 enum class suspended_dispatch : std::uint8_t {
     served,   ///< nothing more to read in this dispatch: it counts as served, and the write pass follows
     returned, ///< the dispatch is over (a read that would block)
-    failed    ///< the read failed, or a handler ended the connection: dispose
+    failed,   ///< the read failed, or a handler ended the connection: dispose
+    resumed   ///< slice retained bytes without reading the socket
 };
 } // namespace detail
 
@@ -4007,31 +4008,8 @@ class io : public base<io<_Derived>, event::io> {
     suspended_read() noexcept -> detail::suspended_dispatch {
         if (_read_paused == detail::read_resumed) {
             _read_paused = detail::read_flowing;
-            if constexpr (detail::destructible_object<_Derived>) {
-                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
-                // slice's handlers run; set, this returns at once and its caller tests the mark too.
-                const detail::frame_mark mark{Derived};
-                const bool               alive = process_messages();
-                if (mark.destroyed()) [[unlikely]]
-                    return detail::suspended_dispatch::served;
-                // The protocols it retired end under the mark: false for an object one of their destructors destroyed,
-                // whose caller reads its own frame's mark before this answer.
-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this))
-                    return detail::suspended_dispatch::failed;
-                Derived.eof();
-                handle_post_read();
-                if (mark.destroyed()) [[unlikely]]
-                    return detail::suspended_dispatch::served;
-                feed_held_input();
-                return detail::suspended_dispatch::served;
-            } else {
-                if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
-                    return detail::suspended_dispatch::failed;
-                Derived.eof();
-                handle_post_read();
-                feed_held_input();
-                return detail::suspended_dispatch::served;
-            }
+            // The dispatch owns the lifetime mark and the only framing loop. Retained bytes precede any new read.
+            return detail::suspended_dispatch::resumed;
         }
         if constexpr (detail::tls_io<_Derived>) {
             const auto ret = static_cast<std::size_t>(Derived.read());
@@ -5293,12 +5271,13 @@ private:
 
     /**
      * @brief Handles write operations and post-write events.
+     * @param restore_read Set when the caller can restore readability after checking for a stopped watcher.
      * @return true if write succeeded, false if an error occurred.
      * @details Inlined at the one call in on(event::io). A separate frame for the write costs a second
      *          set of register saves on a write-only wakeup (measured on clang and g++ on x86-64).
      */
     QB_GNU_ALWAYS_INLINE bool
-    handle_write() noexcept {
+    handle_write(bool &restore_read) noexcept {
         auto raw_ret = Derived.write();
         if constexpr (detail::resets_input_per_read<_Derived>) {
             // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
@@ -5350,7 +5329,11 @@ private:
                 _tls_arm = false;
             if ((_reason | _read_paused) != 0 || !_protocol->ok()) [[unlikely]]
                 return interrupted_drain();
-            return drained(EV_READ);
+            if constexpr (!qb::has_on<_Derived, event::eos>) {
+                restore_read = true;
+                return true;
+            } else
+                return drained(EV_READ);
         } else {
             // Output left queued: writability is watched for it, on EVERY transport -- and readability with it, but
             // under a suspension of the reading. A TLS write that waited for the peer dropped writability, and so did a
@@ -5404,7 +5387,7 @@ private:
      * for the peer (`write_wants_read()`) watches readability alone, and the read pass makes the write again; a write
      * pass that leaves output queued watches both. A plain transport compiles none of it.
      */
-    void
+    QB_GNU_ALWAYS_INLINE void
     on(event::io const &event) {
         // Keep a strong reference to prevent UAF when process_messages() triggers
         // extractSession() (e.g. WebSocket upgrade), which can destroy *this before
@@ -5452,31 +5435,28 @@ private:
         if (event._revents & EV_READ) [[likely]] {
             constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
 
-            // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
+            // A resumed pass processes what the suspension retained, without a second transport read.
+            std::size_t ret = invalid_ret;
             if (_read_paused != detail::read_flowing) [[unlikely]] {
+                const auto outcome = suspended_read();
                 if constexpr (detail::destructible_object<_Derived>) {
-                    const detail::suspended_dispatch outcome = suspended_read();
                     if (frame.destroyed()) [[unlikely]]
                         return;
-                    if (outcome == detail::suspended_dispatch::returned)
-                        goto dispatched;
-                    if (outcome == detail::suspended_dispatch::failed)
-                        goto error;
-                } else {
-                    switch (suspended_read()) {
-                        case detail::suspended_dispatch::returned:
-                            goto dispatched;
-                        case detail::suspended_dispatch::failed:
-                            goto error;
-                        case detail::suspended_dispatch::served:
-                            break;
-                    }
                 }
-                ok = true; // served: a dispatch that read nothing for the application is not one that did nothing
-                goto read_served;
+                switch (outcome) {
+                    case detail::suspended_dispatch::returned:
+                        goto dispatched;
+                    case detail::suspended_dispatch::failed:
+                        goto error;
+                    case detail::suspended_dispatch::served:
+                        ok = true;
+                        goto read_served;
+                    case detail::suspended_dispatch::resumed:
+                        goto slice_input;
+                }
             }
 
-            auto ret = static_cast<std::size_t>(Derived.read());
+            ret = static_cast<std::size_t>(Derived.read());
             if (unlikely(ret == invalid_ret)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>) {
@@ -5517,6 +5497,7 @@ private:
             // Update statistics
             _bytes_read += ret;
             // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
+        slice_input:
             if constexpr (detail::destructible_object<_Derived>) {
                 const bool alive = process_messages(); // false for an object its handler destroyed: the mark is read then
                 if (!alive && frame.destroyed()) [[unlikely]]
@@ -5544,7 +5525,13 @@ private:
                     }
                 }
             }
-            feed_held_input(ret);
+            if constexpr (requires { Derived.held_input(); }) {
+                // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
+                if (ret == invalid_ret) [[unlikely]]
+                    feed_held_input();
+                else
+                    feed_held_input(ret);
+            }
             ok = true;
         }
     read_served:
@@ -5572,6 +5559,7 @@ private:
                     goto killed;
             }
         write_ready:
+            bool restore_read = false;
             if constexpr (detail::tls_io<_Derived>) {
                 // Output queued during a TLS handshake after the first: the read drives it, the output waits for its end
                 // (Huly QB-1270) -- not during a close_after_deliver() drain, whose read pass is off (ok() false). The
@@ -5587,12 +5575,22 @@ private:
             }
             if constexpr (detail::destructible_object<_Derived> && detail::declares_one_of<_Derived, event::eos, event::pending_write>) {
                 // False is never the answer for an object its handler destroyed: after a handler, handle_write() returns true.
-                if (!handle_write()) [[unlikely]]
+                if (!handle_write(restore_read)) [[unlikely]]
                     goto error;
                 if (frame.destroyed()) [[unlikely]]
                     return;
-            } else if (!handle_write())
+            } else if (!handle_write(restore_read))
                 goto error;
+            if (restore_read) {
+                // There is no eos handler. The last user call is behind us, and changing
+                // the interest mask leaves the readiness of this dispatch untouched.
+                if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
+                    this->_async_event.set(EV_READ);
+                    goto killed;
+                }
+                this->_async_event.set(EV_READ);
+                return;
+            }
         } else if (!ok) {
             if (detail::killed_by_its_loop(event._revents)) [[unlikely]]
                 goto killed;
