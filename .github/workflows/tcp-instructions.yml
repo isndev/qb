@@ -30,7 +30,7 @@ jobs:
           test "$(uname -m)" = aarch64
           apt-get update -qq
           apt-get install -y --no-install-recommends git ca-certificates build-essential g++-14 \
-            cmake ninja-build python3 pkg-config valgrind libc6-dbg libgtest-dev libgmock-dev \
+            cmake ninja-build python3 pkg-config gdb valgrind libc6-dbg libgtest-dev libgmock-dev \
             libssl-dev openssl libargon2-dev libbrotli-dev zlib1g-dev libzstd-dev uuid-dev
           echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list
           apt-get update -qq
@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           ref: f7c22994186ca16054cb7677342bf52d77c3c04c
           path: x48
-      - name: Build identical release configurations and count instructions
+      - name: Count instructions from callback entry to the caller in the loopback test
         run: |
           set -euo pipefail
           if [[ "$COMPILER" == 16 ]]; then
@@ -88,24 +88,14 @@ jobs:
               cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback
             )
           done
-          python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x48/out
           probes="$PWD/probe/.github/ci/tcp-instructions"
-          for variant in v171 v175; do
-            (
-              cd x48
-              git apply --unidiff-zero "$probes/$variant.patch"
-              sha256sum -c "$probes/$variant.sha256"
-              cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback \
-                qb-io-test-system-read-suspension qb-io-test-system-text-session-loopback \
-                qb-io-test-system-tls-read-wants-write qb-io-test-system-handler-throws \
-                qb-io-test-system-udp-datagram qb-io-test-unit-protocol-handler-throws qb-io-test-unit-stream-limits \
-                qb-io-test-unit-protocol-base-framing qb-io-test-unit-stream-templates qb-io-test-unit-stream-drain-cost \
-                qb-io-test-system-raw-output-drains qb-io-test-system-text-protocol-roundtrip
-              ctest --test-dir out -j1 --no-tests=error --output-on-failure \
-                -R '^qb-io-test-(system-(tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram|raw-output-drains|text-protocol-roundtrip)|unit-(protocol-base-framing|protocol-handler-throws|stream-drain-cost|stream-templates|stream-limits))$'
-            )
-            echo "TCP_VARIANT $variant"
-            VARIANT="$variant" python3 "$probes/measure.py" rel330/out x48/out
-            git -C x48 apply --unidiff-zero --reverse "$probes/$variant.patch"
-            git -C x48 diff --exit-code -- src/
+          for tag in rel330 x48 v171; do
+            build="$tag"
+            if [[ "$tag" == v171 ]]; then
+              build=x48
+              git -C x48 apply --unidiff-zero "$probes/$tag.patch"
+              (cd x48 && sha256sum -c "$probes/$tag.sha256")
+              cmake --build x48/out -j3 --target qb-io-test-system-tcp-socket-loopback
+            fi
+            python3 "$probes/step_client.py" "$build/out" "$tag"
           done
