@@ -204,8 +204,8 @@ Every `qb-io` stream holds two `pipe<char>`s — `input_buffer_type` and `output
 | a read is about to happen | `allocate_back(read_size)` reserves the landing zone (`src/qb/io/stream.h:184`) |
 | the read returned fewer bytes than reserved | `free_back(unused)` retracts the tail (`src/qb/io/stream.h:186`) |
 | the protocol consumed one framed message | `free_front(size)` retires it (`src/qb/io/stream.h:201`) |
-| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:352`) |
-| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:354`) |
+| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:351`) |
+| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:353`) |
 
 The partial-write case is where the cursor model pays for itself, and the alternative was measured rather than reasoned about. `free_front` is O(1), and `begin()`/`size()` stay correct at the new offset, so the next `write()` resumes exactly where the socket stopped. Compacting on every partial write instead would `memmove` every byte still pending on **every** turn, making one large payload quadratic: a 64 MB body flushed 64 KiB at a time moves 32 GB and burns 728 ms of loop time — all of it stolen from the actors sharing that core (`src/qb/io/stream.h:341-349`).
 
