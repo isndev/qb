@@ -131,7 +131,7 @@ Two safe patterns:
 
 - **Send events, not pointer calls.** Once the child handle is valid, capture its `id()` and `push<Event>(child_id)`.
   Events to a dead actor are dropped by the router, so this never dereferences freed memory. (`src/qb/core/Actor.h:2479-2481`)
-- **Hold the phase-aware handle.** `addRefActor<T>()` (and its alias `addRefHandle<T>()`) returns a `qb::ActorHandle<T>` you can keep across event-handler boundaries. Its `get()` re-queries the owning `VirtualCore` (via `findActor`) and returns `nullptr` if the child is still Activating, failed init, or has died — never a dangling pointer; `operator->()` / `operator*()` call `get()` and assert non-null in debug builds. (`src/qb/core/VirtualCore.h:1461-1472`)
+- **Hold the phase-aware handle.** `addRefActor<T>()` (and its alias `addRefHandle<T>()`) returns a `qb::ActorHandle<T>` you can keep across event-handler boundaries. Its `get()` re-queries the owning `VirtualCore` (via `findActor`) and returns `nullptr` if the child is still Activating, failed init, or has died — never a dangling pointer; `operator->()` / `operator*()` call `get()` and assert non-null in debug builds. (`src/qb/core/VirtualCore.h:1466-1477`)
 
 ```cpp
 // src: src/qb/core/Actor.h (addRefHandle / RefActorHandle)
@@ -201,7 +201,7 @@ Two further facts shape correct TLS lifetime management:
 
 ### `qb::io::use<>` ties transport lifetime to the actor
 
-When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:1582-1583,3688-3730,4094-4125`)
+When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:2345-2346,4803-4816,5347-5353,5288-5291,3728-3763`)
 
 See [Networking with qb-io](../3_qb_io/README.md) for the transport hierarchy.
 

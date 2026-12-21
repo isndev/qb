@@ -233,7 +233,7 @@ For an embedded consumer, qb also exports the **resolved** `QB_HAS_ZSTD` and
 `QB_HAS_BROTLI` flags to the parent (`CMakeLists.txt:530-534`). Thus a parent
 `qb_add_executable(... REQUIRES zstd)` or `REQUIRES brotli` is registered when
 the corresponding codec was built, and omitted when it was not
-(`cmake/qbFunctions.cmake:417-427`).
+(`cmake/qbFunctions.cmake:425-435`).
 The installed `qbConfig.cmake`, generated from the
 [feature template](../../cmake/qbConfig.cmake.in) (`CMakeLists.txt:407-411`),
 supplies the same feature answers to `find_package(qb)` consumers.
@@ -389,7 +389,7 @@ the tail of `<qb/core/VirtualCore.h>` (they were `Actor.tpp` through 2.6.0), bec
 complete `qb::VirtualCore`. Including `VirtualCore.h` directly supplies those bodies and is
 covered by an installed-entry-point link test. The umbrellas remain the usual entry points:
 `VirtualCore.h` also brings `<windows.h>`, `WIN32_LEAN_AND_MEAN` and `NOMINMAX` into a TU.
-<!-- src: qb/src/qb/core/VirtualCore.h:1475-1479; qb/scripts/installed-entry-points/qb_core_VirtualCore_h.cpp:21-42 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1480-1484; qb/scripts/installed-entry-points/qb_core_VirtualCore_h.cpp:21-42 -->
 
 `<qb/main.h>` was on the wrong side of that table until 3.0.0.
 

@@ -51,7 +51,7 @@ this page only states what the patterns depend on.
 - **Single-writer actors.** Each actor runs on one `VirtualCore` thread; its handlers and the
   coroutines it spawns execute cooperatively on that thread, so the per-core state these patterns
   hold (quorum tallies, dedup caches, breaker state) needs no locking
-  (`qb/src/qb/core/patterns/scatter.h:155-157`, `qb/src/qb/core/patterns/idempotency.h:60-62`).
+  (`qb/src/qb/core/patterns/scatter.h:155-157`, `qb/src/qb/core/patterns/idempotency.h:61-63`).
 - **`ScopedCoroContext` carries the actor's id and cancellation scope.** A coroutine launched with
   `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1508-1510`);
   inside `onInit()` or any handler you obtain the same context from `Actor::context()`
@@ -189,7 +189,7 @@ it (Huly QB-1100). Its request and its reply then carry the same correlation id 
 tells them apart while the exchange is live: the first arrival is the request and reaches the handler — also when the handler calls
 `resolve_ask` before `answer` calls it again — and the next one is the answer, whatever its form: `reply()`,
 `push_reply()`, a copy of the request, a freshly built event, or the answer of an actor the request was forwarded
-to (`qb/src/qb/core/Actor.cpp:625-644`). The plain ask pays one compare for it at send time. Not from `onInit()`:
+to (see `ask_self_arrival` in `qb/src/qb/core/Actor.cpp:625-644`). The plain ask pays one compare for it at send time. Not from `onInit()`:
 a self-ask before `onInit()` completes could never be answered — the handlers run only afterwards — and throws
 `std::logic_error` at once (`qb/tests/core/system/coroutine/ask-self.cpp`).
 
@@ -416,9 +416,9 @@ fails, the registered compensations run in reverse order before the failure prop
 
 - `run_saga` runs `body(ctx, saga)`. On success it returns with nothing to compensate. On a
   **non-cancellation** failure it captures the exception, runs `saga.compensate()` (the registered
-  compensations in LIFO order), then re-throws the original failure (`saga.h:132-149`).
+  compensations in LIFO order), then re-throws the original failure (`saga.h:133-150`).
 - A **`cancelled_error`** (the actor is being killed) is re-thrown **without** compensation — abort
-  hard (`saga.h:140-141`).
+  hard (`saga.h:141-142`).
 - `compensate()` is best-effort: an exception thrown by one compensation is contained -- logged at WARN with its `what()` since 3.4 -- so the rest
   still run; but if a compensation throws `cancelled_error` (kill mid-rollback) the remaining
   compensations are skipped (`saga.h:66-90`). A compensation is any callable returning
@@ -790,9 +790,9 @@ once.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:48-52` |
+| `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:49-53` |
 | `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:67-211` |
-| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:236-257` |
+| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:237-258` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
@@ -936,7 +936,7 @@ Whatever `timeout` says, the target core bounds an `onInit()` that suspends by i
 deadline (`qb::VirtualCore::activation_deadline_ns`, 5 s by default, as for every actor; 0 disables
 it): an init that outlasts it is failed by the core and answered `not_ready`.
 
-<!-- src: qb/src/qb/core/patterns/spawn.h:61-581; qb/tests/core/system/patterns/spawn-on.cpp:787-1873 -->
+<!-- src: qb/src/qb/core/patterns/spawn.h:61-581; qb/tests/core/system/patterns/spawn-on.cpp:791-1877 -->
 
 ### Example
 
@@ -956,7 +956,7 @@ public:
 };
 // main: engine.addActor<qb::Spawner>(2); before start()
 ```
-<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:787-810 -->
+<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:791-814 -->
 
 ---
 
@@ -991,7 +991,7 @@ qb::io::async::task<bool> onInit() override {
 | Ask many, need a majority / first `k` | scatter-gather | `qb::ask_quorum` (`scatter.h:258`) |
 | Is an actor alive? | discovery | `qb::ping` (`discovery.h:178`) |
 | Find all live actors of a type | discovery | `qb::require<T>` (`discovery.h:209`) |
-| Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:134,45`) |
+| Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:135,45`) |
 | Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:467`) |
 | Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:559,124`) |
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
@@ -1000,7 +1000,7 @@ qb::io::async::task<bool> onInit() override {
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:144`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
-| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:238,68`) |
+| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:239,69`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:66`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 

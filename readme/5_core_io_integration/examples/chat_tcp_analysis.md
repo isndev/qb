@@ -264,7 +264,7 @@ void ServerActor::on(NewSessionEvent& evt) {
 }
 ```
 
-`registerSession()` checks the session cap first, then constructs the `ChatSession`, inserts it into the map keyed by the session's `qb::uuid`, moves the socket into it, calls the session's `start()`, and returns a `ChatSession*`. It returns `nullptr` when a configured session cap is hit (default: unlimited — `QB_DEFAULT_MAX_SESSIONS` is `0`) or on an ID collision, closing the incoming socket in either case; the caller must null-check. <!-- src: qb/src/qb/io/async/io_handler.h:164,289-335 -->
+`registerSession()` checks the session cap first, then constructs the `ChatSession`, inserts it into the map keyed by the session's `qb::uuid`, moves the socket into it, calls the session's `start()`, and returns a `ChatSession*`. It returns `nullptr` when a configured session cap is hit (default: unlimited — `QB_DEFAULT_MAX_SESSIONS` is `0`) or on an ID collision, closing the incoming socket in either case; the caller must null-check. <!-- src: qb/src/qb/io/async/io_handler.h:165,290-336 -->
 
 > **Always null-check.** The return type is `ChatSession*`, not a reference, so the null-checked pointer form above is the pattern to follow — the checked-in example does exactly this, returning early when `registerSession()` hands back `nullptr`. See `qb/src/qb/io/async/io_handler.h`.
 
@@ -548,7 +548,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > `qb::io::async::callback([this]{ … connect(); }, RECONNECT_DELAY)`. The timed
 > `qb::io::async::callback` overload heap-allocates a `Timeout` owned by the **listener**, not by any
 > actor: it fires when the loop says so, whatever happened to the actor meanwhile.
-> <!-- src: qb/src/qb/io/async/io.h:562 -->
+> <!-- src: qb/src/qb/io/async/io.h:1323 -->
 > The precondition is present in this program: `_should_reconnect` is cleared only by
 > `ClientActor::disconnect()`, which nothing here ever calls — when `InputActor` sends
 > `qb::KillEvent`, the framework's default kill handling tears the actor down with the flag still
