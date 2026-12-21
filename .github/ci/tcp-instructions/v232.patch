@@ -1,0 +1,199 @@
+--- a/src/qb/io/async/io.h
++++ b/src/qb/io/async/io.h
+@@ -189 +189,2 @@
+-    failed    ///< the read failed, or a handler ended the connection: dispose
++    failed,   ///< the read failed, or a handler ended the connection: dispose
++    resumed   ///< slice retained bytes without reading the socket
+@@ -4010,25 +4011,2 @@
+-            if constexpr (detail::destructible_object<_Derived>) {
+-                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+-                // slice's handlers run; set, this returns at once and its caller tests the mark too.
+-                const detail::frame_mark mark{Derived};
+-                const bool               alive = process_messages();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                // The protocols it retired end under the mark: false for an object one of their destructors destroyed,
+-                // whose caller reads its own frame's mark before this answer.
+-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            } else {
+-                if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            }
++            // The dispatch owns the lifetime mark and the only framing loop. Retained bytes precede any new read.
++            return detail::suspended_dispatch::resumed;
+@@ -5295,0 +5274 @@
++     * @param restore_read Set when the caller can restore readability after checking for a stopped watcher.
+@@ -5301 +5280 @@
+-    handle_write() noexcept {
++    handle_write(bool &restore_read) noexcept {
+@@ -5353 +5332,5 @@
+-            return drained(EV_READ);
++            if constexpr (!qb::has_on<_Derived, event::eos>) {
++                restore_read = true;
++                return true;
++            } else
++                return drained(EV_READ);
+@@ -5407 +5390 @@
+-    void
++    QB_GNU_ALWAYS_INLINE void
+@@ -5455 +5438,2 @@
+-            // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
++            // A resumed pass processes what the suspension retained, without a second transport read.
++            std::size_t ret = invalid_ret;
+@@ -5456,0 +5441 @@
++                const auto outcome = suspended_read();
+@@ -5458 +5442,0 @@
+-                    const detail::suspended_dispatch outcome = suspended_read();
+@@ -5461 +5445,3 @@
+-                    if (outcome == detail::suspended_dispatch::returned)
++                }
++                switch (outcome) {
++                    case detail::suspended_dispatch::returned:
+@@ -5463 +5449 @@
+-                    if (outcome == detail::suspended_dispatch::failed)
++                    case detail::suspended_dispatch::failed:
+@@ -5465,9 +5451,5 @@
+-                } else {
+-                    switch (suspended_read()) {
+-                        case detail::suspended_dispatch::returned:
+-                            goto dispatched;
+-                        case detail::suspended_dispatch::failed:
+-                            goto error;
+-                        case detail::suspended_dispatch::served:
+-                            break;
+-                    }
++                    case detail::suspended_dispatch::served:
++                        ok = true;
++                        goto read_served;
++                    case detail::suspended_dispatch::resumed:
++                        goto slice_input;
+@@ -5475,2 +5456,0 @@
+-                ok = true; // served: a dispatch that read nothing for the application is not one that did nothing
+-                goto read_served;
+@@ -5479 +5459 @@
+-            auto ret = static_cast<std::size_t>(Derived.read());
++            ret = static_cast<std::size_t>(Derived.read());
+@@ -5519,0 +5500 @@
++        slice_input:
+@@ -5547 +5528,7 @@
+-            feed_held_input(ret);
++            if constexpr (requires { Derived.held_input(); }) {
++                // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
++                if (ret == invalid_ret) [[unlikely]]
++                    feed_held_input();
++                else
++                    feed_held_input(ret);
++            }
+@@ -5574,0 +5562 @@
++            bool restore_read = false;
+@@ -5590 +5578 @@
+-                if (!handle_write()) [[unlikely]]
++                if (!handle_write(restore_read)) [[unlikely]]
+@@ -5594 +5582 @@
+-            } else if (!handle_write())
++            } else if (!handle_write(restore_read))
+@@ -5595,0 +5584,10 @@
++            if (restore_read) {
++                // There is no eos handler. The last user call is behind us, and changing
++                // the interest mask leaves the readiness of this dispatch untouched.
++                if (detail::killed_by_its_loop(event._revents)) [[unlikely]] {
++                    this->_async_event.set(EV_READ);
++                    goto killed;
++                }
++                this->_async_event.set(EV_READ);
++                return;
++            }
+--- a/src/qb/io/protocol/base.h
++++ b/src/qb/io/protocol/base.h
+@@ -56,0 +57,12 @@
++    // Search only the unexamined tail. Isolate the library call so tiny frames need no call frame.
++    QB_NOINLINE std::size_t
++                find_delimiter(const char *first, const char *last, std::size_t i) noexcept {
++        auto const *const hit = static_cast<const char *>(std::memchr(first + i, _EndByte, static_cast<std::size_t>(last - (first + i))));
++        if (hit) {
++            _offset = 0;
++            return static_cast<std::size_t>(hit - first) + delimiter_size;
++        }
++        _offset = static_cast<std::size_t>(last - first);
++        return 0;
++    }
++
+@@ -100,5 +112,23 @@
+-        auto        it     = buffer.begin() + _offset;
+-        while (it != buffer.end()) {
+-            if (*it == _EndByte) {
+-                _offset = 0;
+-                return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
++        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
++            // A short prefix handles tiny frames inline. memchr scans longer payloads in the contiguous pipe.
++            auto *const first = buffer.begin();
++            auto *const last  = buffer.end();
++            auto        i     = _offset;
++            while (first + i != last) {
++                if (*(first + i++) == _EndByte) {
++                    _offset = 0;
++                    return i;
++                }
++                if (i - _offset == 2)
++                    return find_delimiter(first, last, i);
++            }
++            _offset = i;
++        } else {
++            // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
++            auto it = buffer.begin() + _offset;
++            while (it != buffer.end()) {
++                if (*it == _EndByte) {
++                    _offset = 0;
++                    return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
++                }
++                ++it;
+@@ -106 +136 @@
+-            ++it;
++            _offset = it - buffer.begin();
+@@ -108 +137,0 @@
+-        _offset = it - buffer.begin();
+--- a/src/qb/io/stream.h
++++ b/src/qb/io/stream.h
+@@ -351,3 +351,2 @@
+-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
+-                _out_buffer.free_front(ret);
+-            else
++            _out_buffer.free_front(static_cast<std::size_t>(ret));
++            if (!_out_buffer.size()) [[likely]]
+@@ -518,3 +517,2 @@
+-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
+-                _out_buffer.free_front(ret);
+-            else
++            _out_buffer.free_front(static_cast<std::size_t>(ret));
++            if (!_out_buffer.size()) [[likely]]
+--- a/src/qb/ev/ev.c
++++ b/src/qb/ev/ev.c
+@@ -3289,0 +3290,8 @@
++/* Growing the change list is the only allocation in fd_change. Keep both the
++ * resize and the first store in the new space off the ordinary watcher path. */
++ecb_noinline ecb_cold static void
++fd_change_grow(EV_P_ int fd) {
++    fdchanges = (int *) array_realloc(sizeof(int), fdchanges, &fdchangemax, fdchangecnt);
++    fdchanges[fdchangecnt - 1] = fd;
++}
++
+@@ -3297,3 +3305,5 @@
+-        ++fdchangecnt;
+-        array_needsize(int, fdchanges, fdchangemax, fdchangecnt, array_needsize_noinit);
+-        fdchanges[fdchangecnt - 1] = fd;
++        int const slot = fdchangecnt++;
++        if (ecb_expect_false(slot >= fdchangemax))
++            fd_change_grow(EV_A_ fd);
++        else
++            fdchanges[slot] = fd;
