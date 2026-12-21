@@ -274,7 +274,7 @@ public:
      *       socket can be moved into it:
      *         1. `std::make_shared<_Session>(...)` — the session **constructor** runs here,
      *            against a default-constructed transport whose descriptor is `-1`;
-     *         2. `session->transport() = std::move(new_io)` — the real socket arrives;
+     *         2. `client->transport() = std::move(new_io)` — the real socket arrives;
      *         3. `registered.start()` — the session is wired into the event loop;
      *         4. `_Derived::on(_Session&)` — called if the server defines it.
      *       So **anything that touches the descriptor must not go in the session's
@@ -305,9 +305,9 @@ public:
             new_io.close();
             return nullptr;
         }
-
-        session->transport() = std::move(new_io);
-        auto &registered     = *session;
+        auto *const client  = static_cast<qb::detail::part_t<_Session, tcp::client> *>(session.get());
+        client->transport() = std::move(new_io);
+        auto &registered    = *session;
         registered.start();
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
@@ -328,7 +328,7 @@ public:
             }
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
             // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
-            const auto still = _sessions.find(registered.id());
+            const auto still = _sessions.find(client->id());
             if (still == _sessions.cend() || still->second != session)
                 return nullptr;
         }
@@ -438,8 +438,8 @@ private:
         } else if constexpr (requires { stop_timer_(session); }) {
             stop_timer_(session);
         }
-        detail::mark_cut_stream(session.transport(), queued || output_queued_(session));
-        return std::move(session.transport());
+        detail::mark_cut_stream(qb::detail::part<tcp::client>(session).transport(), queued || output_queued_(session));
+        return std::move(qb::detail::part<tcp::client>(session).transport());
     }
 
     /// The inactivity timer a session has through a base template (a `with_timeout<B>` base for a B other than the
@@ -571,7 +571,7 @@ private:
 
     std::pair<typename session_map_t::iterator, bool>
     emplace_session_(std::shared_ptr<_Session> const &session) {
-        auto placed = _sessions.emplace(session->id(), session);
+        auto placed = _sessions.emplace(static_cast<qb::detail::part_t<_Session, tcp::client> *>(session.get())->id(), session);
         if (placed.second && _listed_kept) {
             if (table_dense_())
                 forget_listed_();

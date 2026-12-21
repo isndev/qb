@@ -586,6 +586,76 @@ TEST(IoHandler, ExtractSessionFromItsOwnHookHandsTheTransportOverOnce) {
 
 // The registration hook extracts the session it was handed: registerSession() then returned a pointer
 // to a session that died as it returned.
+namespace {
+
+class NamedRegistry;
+
+// A session can have a second socket and a program-level identity. Neither belongs to the TCP registry.
+class NamedConnection : public qb::io::use<NamedConnection>::tcp::client<NamedRegistry> {
+    qb::io::tcp::socket _other;
+
+public:
+    using client::client;
+    using Protocol = qb::protocol::text::command<NamedConnection>;
+
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return {};
+    }
+    [[nodiscard]] qb::io::tcp::socket &
+    transport() noexcept {
+        return _other;
+    }
+    void
+    on(Protocol::message &&) {}
+};
+
+class NamedRegistry : public qb::io::use<NamedRegistry>::tcp::io_handler<NamedConnection> {
+public:
+    int admissions = 0;
+    void
+    on(NamedConnection &) {
+        ++admissions;
+    }
+};
+
+} // namespace
+
+TEST(IoHandler, ATcpSessionKeepsItsRegistryKeyAndSocketWhenItNamesItsOwn) {
+    qb::io::async::init();
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    NamedRegistry registry;
+    for (bool extract : {false, true}) {
+        SCOPED_TRACE(extract ? "extract" : "disconnect");
+        qb::io::tcp::socket peer, accepted;
+        ASSERT_EQ(peer.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+        ASSERT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+        const auto  handle  = accepted.native_handle();
+        auto *const session = registry.registerSession(std::move(accepted));
+        ASSERT_NE(session, nullptr) << "the session must still be found after the registration hook";
+        const auto ident = session->client::id();
+        ASSERT_NE(ident, session->id());
+        EXPECT_EQ(session->client::transport().native_handle(), handle);
+        EXPECT_FALSE(session->transport().is_open());
+        EXPECT_FALSE(registry.session(session->id()));
+        ASSERT_EQ(registry.session(ident).get(), session);
+
+        if (extract) {
+            auto [socket, taken] = registry.extractSession(ident);
+            ASSERT_TRUE(taken);
+            EXPECT_EQ(socket.native_handle(), handle);
+        } else {
+            registry.unregisterSession(ident);
+            ASSERT_TRUE(pump_until([&] { return registry.session_count() == 0u; }, 3s));
+        }
+        EXPECT_EQ(registry.session_count(), 0u);
+        EXPECT_FALSE(registry.session(ident));
+    }
+    EXPECT_EQ(registry.admissions, 2);
+    drain_after_clients();
+}
+
 TEST(IoHandler, RegisterSessionReportsASessionItsHookTookAway) {
     qb::io::async::init();
     HookServer server; // never listens: the test registers a connected socket itself

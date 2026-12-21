@@ -1608,6 +1608,7 @@ policy.
     `max_message_size()` its class declares.
   - **`out()` of a TCP session**, of its `tcp::client`, where `io_handler::extractSession()` reads whether output is
     still queued: the transport's queue, whatever `out()` the session's class declares.
+    The registry uses the TCP client's `id()` as its key and its `transport()` to install and extract the socket.
   - **`connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`, `append()`, `process()`, `is_connected()`,
     `is_disposed()` and `dispose()` of a QUIC session**, of its `quic::client` or, for a session written directly
     on `detail::session_base`, of that base, where the QUIC registry
