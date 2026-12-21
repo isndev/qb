@@ -310,7 +310,7 @@ The primitive you may have expected here, `qb::io::async::callback(func, delay)`
 
 For inactivity timeouts, coroutine-based async flows, and the full event-loop surface available to actors, see [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md).
 
-<!-- src: qb/src/qb/io/async/io.h:1282-1323, qb/src/qb/io/async/io.h:1232-1240,1267,1425-1433, qb/src/qb/core/Actor.h:1532,2344-2346, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, examples/01-actors/06-doing-things-later.cpp, examples/01-actors/06-doing-things-later.cpp:249-252 -->
+<!-- src: qb/src/qb/io/async/io.h:1290-1331, qb/src/qb/io/async/io.h:1240-1248,1275,1433-1441, qb/src/qb/core/Actor.h:1532,2344-2346, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:823-834, examples/01-actors/06-doing-things-later.cpp, examples/01-actors/06-doing-things-later.cpp:249-252 -->
 
 ## 6. Build and run
 

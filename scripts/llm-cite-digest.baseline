@@ -85,7 +85,7 @@ llm/qb.llm.api.md	crypto.h:1120-1124	b836147352c8	static std::vector<unsigned ch
 llm/qb.llm.api.md	crypto.h:817-825	8e21780c7681	* @brief Operation modes for elliptic curve encryption.
 llm/qb.llm.api.md	crypto.h:828-828	9e7269fef498	enum class EnvelopeFormat {
 llm/qb.llm.api.md	crypto_asymmetric.cpp:450-450	0ac40dcef3d3	return std::make_pair(ephemeral_pub_key, encrypted_data);
-llm/qb.llm.api.md	destructible.h:293-318	ecdf5298240e	template <typename T>
+llm/qb.llm.api.md	destructible.h:294-319	ecdf5298240e	template <typename T>
 llm/qb.llm.api.md	generator.h:114-114	3afa8eb31568	promise_type() noexcept = default;
 llm/qb.llm.api.md	generator.h:145-145	882d0e02a5aa	yield_value(std::type_identity_t<U> value) {
 llm/qb.llm.api.md	generator.h:348-348	cb8ff1e26552	QB_CORO_PROMISE_POOLED_NEW_DELETE()
@@ -263,9 +263,9 @@ llm/qb.llm.md	VirtualCore.h:1210-1232	4f679e59b3c4	_ServiceActor *
 llm/qb.llm.md	VirtualCore.h:1648-1657	1de53ea4e457	actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counte...
 llm/qb.llm.md	VirtualCore.h:1669-1679	987a5a9d759b	actor_scoped_coro_wrapper(Func func, Ctx ctx, coro_census_ref counter) {
 llm/qb.llm.md	VirtualCore.h:1696-1707	095ce8f5dddd	template <typename Func>
-llm/qb.llm.md	async/io.h:204-209	18d9d27368e4	* @note **Thread Safety:** Instances of classes derived from `base` a...
-llm/qb.llm.md	async/io.h:224-225	bc5b8adc7b00	base()
-llm/qb.llm.md	async/io.h:233-237	d6470b3638a4	~base() {
+llm/qb.llm.md	async/io.h:207-212	18d9d27368e4	* @note **Thread Safety:** Instances of classes derived from `base` a...
+llm/qb.llm.md	async/io.h:227-228	bc5b8adc7b00	base()
+llm/qb.llm.md	async/io.h:236-240	d6470b3638a4	~base() {
 llm/qb.llm.md	async/listener.h:87-99	04faa0f1d4e6	* Each thread has its own listener instance accessible via the thread...
 llm/qb.llm.md	base.h:306-306	b16b009d8fe5	this->not_ok();
 llm/qb.llm.md	buffered_io.h:181-183	9e81b04033ae	protocol_pass() noexcept {
@@ -294,8 +294,8 @@ llm/qb.llm.md	crypto.h:122-127	d1e0d208ae9b	inline int
 llm/qb.llm.md	crypto.h:33-44	0e90de8e08fe	// This header used to `#error "missing OpenSSL Library"` when QB_HAS...
 llm/qb.llm.md	crypto.h:666-668	951a022022dd	* @return Vector containing the decrypted data or empty if authentica...
 llm/qb.llm.md	crypto.h:908-914	225ca9a0d77c	* Returns an empty string if the token is invalid or expired.
-llm/qb.llm.md	destructible.h:293-318	ecdf5298240e	template <typename T>
-llm/qb.llm.md	destructible.h:72-116	a43cd5c622da	class frame {
+llm/qb.llm.md	destructible.h:294-319	ecdf5298240e	template <typename T>
+llm/qb.llm.md	destructible.h:73-117	a43cd5c622da	class frame {
 llm/qb.llm.md	ev++.h:785-785	ff2366882bf0	set(const char *path, ev_tstamp interval = 0.) EV_NOEXCEPT {
 llm/qb.llm.md	event/disconnected.h:51-57	0358393b19c7	handler_error     = -4, /**< An exception escaped one of the connecti...
 llm/qb.llm.md	file.h:115-115	b1f6c4d76864	explicit file(std::filesystem::path const &fname, int flags = O_RDWR)...
@@ -303,49 +303,49 @@ llm/qb.llm.md	file.h:139-139	a820f6e858fb	int open(std::filesystem::path const &
 llm/qb.llm.md	file.h:368-368	5a73f68df7e0	[[nodiscard]] std::filesystem::path self_path();
 llm/qb.llm.md	generator.h:348-348	cb8ff1e26552	QB_CORO_PROMISE_POOLED_NEW_DELETE()
 llm/qb.llm.md	generator.h:98-98	cbf342ea7cd4	operator new(std::size_t size) {
-llm/qb.llm.md	io.h:1272-1308	e202a9e7e165	* @brief Run a callable INLINE, right now (no scheduling).
-llm/qb.llm.md	io.h:1277-1317	0e2027553895	* @warning Despite the name, this overload does **not** defer: it sim...
-llm/qb.llm.md	io.h:1530-1533	91f115a44f84	start(const std::filesystem::path &fpath, qb::duration interval = std...
-llm/qb.llm.md	io.h:1894-1896	fabdaff1412d	protocol_pass() noexcept {
-llm/qb.llm.md	io.h:2412-2425	c1ac5a11d94c	try {
-llm/qb.llm.md	io.h:337-337	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:337-366	a1a8333458e6	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:3685-3709	d340160ee45f	begin_linger() noexcept {
-llm/qb.llm.md	io.h:3691-3695	0b9aa9bbb8f7	if (_linger <= qb::duration::zero())
-llm/qb.llm.md	io.h:3760-3762	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
-llm/qb.llm.md	io.h:3776-3791	0741cfe7042e	linger_read(event::io const &event) noexcept {
-llm/qb.llm.md	io.h:3819-3826	9ee103cf0118	watch_write_for_read() noexcept {
-llm/qb.llm.md	io.h:3840-3846	6e4521682e17	start_events() noexcept {
-llm/qb.llm.md	io.h:3886-3890	126c1772ad87	tls_held_flushed() noexcept {
-llm/qb.llm.md	io.h:3914-3916	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
-llm/qb.llm.md	io.h:3954-3968	4996c7b53e26	resume_read_interest() noexcept {
-llm/qb.llm.md	io.h:4008-4037	125641f9c2b3	suspended_read() noexcept -> detail::suspended_dispatch {
-llm/qb.llm.md	io.h:4054-4078	bed4fe66027e	tls_took_nothing() noexcept {
-llm/qb.llm.md	io.h:4153-4161	257ebebc97ff	clear_protocols() {
-llm/qb.llm.md	io.h:4182-4188	f96e57154d89	protocol_pass() noexcept {
-llm/qb.llm.md	io.h:4253-4300	2aef007b70e0	start() noexcept {
-llm/qb.llm.md	io.h:4289-4290	798b36a6a7a1	// A TLS read that waited to write when the object was stopped waits ...
-llm/qb.llm.md	io.h:4308-4309	bce72901ad51	if (_read_paused == detail::read_suspended)
-llm/qb.llm.md	io.h:4310-4316	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
-llm/qb.llm.md	io.h:4363-4368	45a70f0c7416	pause_reading() noexcept
-llm/qb.llm.md	io.h:4380-4387	734a5733aeac	resume_reading() noexcept
-llm/qb.llm.md	io.h:4465-4466	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
-llm/qb.llm.md	io.h:5042-5049	ceb8704b7ca9	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
-llm/qb.llm.md	io.h:5147-5152	023932d17383	if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
-llm/qb.llm.md	io.h:5405-5405	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:5440-5457	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
-llm/qb.llm.md	io.h:5463-5464	19c4b3ea1877	if (Derived.transport().read_wants_write()) {
-llm/qb.llm.md	io.h:5501-5537	bd7c723d3c1a	if constexpr (detail::destructible_object<_Derived>) {
-llm/qb.llm.md	io.h:5567-5572	440108fd76ba	if (Derived.pendingWrite() && Derived.transport().rehandshaking() && ...
-llm/qb.llm.md	io.h:5613-5617	7125e5014727	if (_lingering) {
-llm/qb.llm.md	io.h:5732-5732	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:5737-5741	2c34bd1fed07	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
-llm/qb.llm.md	io.h:5741-5741	2bdabcec9298	[[maybe_unused]] const bool lingered = _lingering, complete = Derived...
-llm/qb.llm.md	io.h:5763-5766	0d747210f25f	// The connection has ended, and the suspension of its reading with i...
-llm/qb.llm.md	io.h:5770-5791	dfed7302def4	if constexpr (_Derived::has_server) {
-llm/qb.llm.md	io.h:5795-5801	287973199e68	this->_async_event.stop(); // Stop the watcher to prevent further events
-llm/qb.llm.md	io.h:5862-5863	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
-llm/qb.llm.md	io.h:5871-5883	6d9a81085d3b	reset_for_reconnect() {
+llm/qb.llm.md	io.h:1280-1316	e202a9e7e165	* @brief Run a callable INLINE, right now (no scheduling).
+llm/qb.llm.md	io.h:1285-1325	0e2027553895	* @warning Despite the name, this overload does **not** defer: it sim...
+llm/qb.llm.md	io.h:1538-1541	91f115a44f84	start(const std::filesystem::path &fpath, qb::duration interval = std...
+llm/qb.llm.md	io.h:1903-1905	fabdaff1412d	protocol_pass() noexcept {
+llm/qb.llm.md	io.h:2422-2435	c1ac5a11d94c	try {
+llm/qb.llm.md	io.h:340-340	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:340-369	33b7f612184a	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:3696-3721	1ae9b811a74e	begin_linger() noexcept {
+llm/qb.llm.md	io.h:3703-3707	f78db72c8af9	if (_linger <= qb::duration::zero())
+llm/qb.llm.md	io.h:3772-3774	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
+llm/qb.llm.md	io.h:3788-3803	0741cfe7042e	linger_read(event::io const &event) noexcept {
+llm/qb.llm.md	io.h:3831-3838	9ee103cf0118	watch_write_for_read() noexcept {
+llm/qb.llm.md	io.h:3852-3858	d4c750033492	start_events() noexcept {
+llm/qb.llm.md	io.h:3898-3902	126c1772ad87	tls_held_flushed() noexcept {
+llm/qb.llm.md	io.h:3926-3928	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
+llm/qb.llm.md	io.h:3966-3981	acfb27c51688	resume_read_interest() noexcept {
+llm/qb.llm.md	io.h:4021-4050	9c9ec20df5a4	suspended_read() noexcept -> detail::suspended_dispatch {
+llm/qb.llm.md	io.h:4067-4091	bdcac314ff16	tls_took_nothing() noexcept {
+llm/qb.llm.md	io.h:4166-4174	257ebebc97ff	clear_protocols() {
+llm/qb.llm.md	io.h:4195-4201	f96e57154d89	protocol_pass() noexcept {
+llm/qb.llm.md	io.h:4266-4314	27cd8b45225e	start() noexcept {
+llm/qb.llm.md	io.h:4302-4303	0928be57f433	// A TLS read that waited to write when the object was stopped waits ...
+llm/qb.llm.md	io.h:4322-4323	bce72901ad51	if (_read_paused == detail::read_suspended)
+llm/qb.llm.md	io.h:4324-4330	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
+llm/qb.llm.md	io.h:4377-4382	45a70f0c7416	pause_reading() noexcept
+llm/qb.llm.md	io.h:4394-4401	734a5733aeac	resume_reading() noexcept
+llm/qb.llm.md	io.h:4479-4480	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
+llm/qb.llm.md	io.h:5057-5065	dbb8976fafdf	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
+llm/qb.llm.md	io.h:5163-5168	023932d17383	if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
+llm/qb.llm.md	io.h:5421-5421	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:5456-5473	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
+llm/qb.llm.md	io.h:5479-5480	a4fba2a3038d	if (detail::component_of(Derived).transport().read_wants_write()) {
+llm/qb.llm.md	io.h:5517-5553	8e007f7c3e65	if constexpr (detail::destructible_object<_Derived>) {
+llm/qb.llm.md	io.h:5583-5588	b464c522d03c	if (Derived.pendingWrite() && detail::component_of(Derived).transport...
+llm/qb.llm.md	io.h:5629-5633	7125e5014727	if (_lingering) {
+llm/qb.llm.md	io.h:5748-5748	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:5753-5757	2c34bd1fed07	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
+llm/qb.llm.md	io.h:5757-5757	2bdabcec9298	[[maybe_unused]] const bool lingered = _lingering, complete = Derived...
+llm/qb.llm.md	io.h:5779-5782	0d747210f25f	// The connection has ended, and the suspension of its reading with i...
+llm/qb.llm.md	io.h:5786-5808	a0548ee62548	if constexpr (detail::component_t<_Derived>::has_server) {
+llm/qb.llm.md	io.h:5812-5818	458f8ff3d536	this->_async_event.stop(); // Stop the watcher to prevent further events
+llm/qb.llm.md	io.h:5879-5880	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
+llm/qb.llm.md	io.h:5888-5900	1066587a286a	reset_for_reconnect() {
 llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t sockets_cap = 64;
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
 llm/qb.llm.md	lingering_close.h:59-59	e5bda16cdb06	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
