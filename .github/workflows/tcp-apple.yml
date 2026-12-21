@@ -10,7 +10,7 @@ permissions:
 jobs:
   compare:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 48
     defaults:
       run:
         shell: bash
@@ -69,6 +69,7 @@ jobs:
           get_target_property(options qb-io-test-system-tcp-socket-loopback LINK_OPTIONS)
           list(FILTER options EXCLUDE REGEX "-Wl,(-x|--strip-all)>")
           set_property(TARGET qb-io-test-system-tcp-socket-loopback PROPERTY LINK_OPTIONS "${options}")
+          target_compile_options(qb-io-test-system-tcp-socket-loopback PRIVATE ${PROBE_FLAGS})
           CMAKE
               cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
                 -DCMAKE_CXX_COMPILER=clang++ -DQB_CXX_STANDARD=20 -DQB_BUILD_TESTS=ON \
@@ -84,19 +85,32 @@ jobs:
                 P31_CLASS=oneplain P31_PHASE=read4 ctest --test-dir out --output-on-failure \
                   --no-tests=error -R "^$test_name$"
               done
-              cd out/bin/tests
-              export TAG="$tag"
-              for kind in OnePlain AllPlain; do
-                export PROBE_CLASS="$kind"
-                export P31_CLASS="$(tr '[:upper:]' '[:lower:]' <<< "$kind")"
-                for phase in read1 read4 write; do
-                  export P31_PHASE="$phase"
-                  xcrun lldb -b "./$target" -o "script exec(open('$steps').read())" > trace.log 2>&1 || {
-                    tail -30 trace.log
-                    exit 1
-                  }
-                  grep -F "TCP_STEPS $tag $kind $phase " trace.log || { tail -30 trace.log; exit 1; }
-                done
+              for mode in debug-info o2 native; do
+                case "$mode" in
+                  debug-info) opts='-g' ;;
+                  o2) opts='-g;-O2' ;;
+                  native) opts='-g;-mcpu=native' ;;
+                esac
+                cmake -S . -B out "-DPROBE_FLAGS=$opts" > out/configure.log
+                cmake --build out -j3 --target "$target"
+                python3 -c 'import json; print(next(r["command"] for r in json.load(open("out/compile_commands.json")) if r["file"].endswith("/tcp-instructions/client.cpp")))'
+                (
+                  cd out/bin/tests
+                  echo "TCP_PROFILE $tag $mode"
+                  export TAG="$tag"
+                  for kind in OnePlain AllPlain; do
+                    export PROBE_CLASS="$kind"
+                    export P31_CLASS="$(tr '[:upper:]' '[:lower:]' <<< "$kind")"
+                    for phase in read1 read4 write; do
+                      export P31_PHASE="$phase"
+                      xcrun lldb -b "./$target" -o "script exec(open('$steps').read())" > trace.log 2>&1 || {
+                        tail -30 trace.log
+                        exit 1
+                      }
+                      grep -F "TCP_STEPS $tag $kind $phase " trace.log || { tail -30 trace.log; exit 1; }
+                    done
+                  done
+                )
               done
             )
           done
