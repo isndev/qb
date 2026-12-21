@@ -614,14 +614,14 @@ TEST(SessionRegistry, ACopyCarriesTheSessionsAndNoIndex) {
         original->set_max_sessions(64);
         ASSERT_TRUE(walk_door::kept(*original)) << "the original keeps no index: the case proves nothing";
         std::optional<walk_server> copied;
-        walk_server                target;
         if (assign) {
+            auto &target = copied.emplace();
             target.registerSession(tio{}); // what the assignment replaces
             target = *original;
         } else {
             copied.emplace(*original);
         }
-        walk_server &copy = assign ? target : *copied;
+        walk_server &copy = *copied;
         EXPECT_FALSE(walk_door::kept(copy)) << (assign ? "assigned" : "copied") << ": the index came along";
         EXPECT_TRUE(walk_door::order_whole(copy));
         EXPECT_EQ(copy.session_count(), 5u);
@@ -655,14 +655,14 @@ TEST(SessionRegistry, AMoveCopiesTheSourceKeepsItsSessionsAndItsIndexTheDestinat
         source->set_max_sessions(64);
         ASSERT_TRUE(walk_door::kept(*source)) << "the source keeps no index: the case proves nothing";
         std::optional<walk_server> moved_into;
-        walk_server                target;
         if (assign) {
+            auto &target = moved_into.emplace();
             target.registerSession(tio{}); // what the assignment replaces
             target = std::move(*source);
         } else {
             moved_into.emplace(std::move(*source));
         }
-        walk_server &moved = assign ? target : *moved_into;
+        walk_server &moved = *moved_into;
         EXPECT_FALSE(walk_door::kept(moved)) << how << ": the index came along";
         EXPECT_TRUE(walk_door::order_whole(moved)) << how;
         EXPECT_EQ(moved.session_count(), 5u) << how;
