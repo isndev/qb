@@ -97,7 +97,7 @@ jobs:
           for tag in rel330 x48; do
             step_clients "$tag/out" "$tag"
           done
-          for variant in v190 v191; do
+          for variant in v214 v215; do
             (
               cd x48
               git apply --unidiff-zero "$probes/$variant.patch"
