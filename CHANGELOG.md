@@ -603,6 +603,13 @@ policy.
 
 ### Changed
 
+- **TCP resumes a suspended read through the ordinary framing loop (Huly QB-1284).** The client consumes retained
+  bytes before reading the socket again. For single-byte delimiters the input pipe checks a short prefix inline
+  and searches the remaining bytes with `memchr`, remembering where to resume after a short read. A successful
+  write advances the queue cursor once and a full drain resets the buffer. With no end-of-stream handler, the
+  dispatch can restore readability as its last operation after checking whether the loop stopped the watcher.
+  The bundled event loop keeps change-list allocation out of the usual watcher update path.
+
 - **A plain standalone client's io dispatch runs no cold call on its read path, and costs no more than in 3.3.0 on
   Apple clang (Huly QB-1284).** The hint on the read test (`[[likely]]` on `EV_READ && ok()`) also weighted the edge
   `!ok()` takes into the merge after the read, and clang's hot/cold splitting took that merge for cold: `eof()` and

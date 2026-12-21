@@ -348,9 +348,8 @@ public:
             // grows otherwise, and it only grows when the bytes that stay live already fill half of
             // it. A stream published into while it drains (a permanent backlog, so every round
             // lands here) settles at ~4x the bytes in flight — and settles, it does not creep up.
-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
-                _out_buffer.free_front(ret);
-            else
+            _out_buffer.free_front(static_cast<std::size_t>(ret));
+            if (!_out_buffer.size()) [[likely]]
                 _out_buffer.reset();
         }
 
@@ -515,9 +514,8 @@ public:
         if (ret > 0) {
             // Advance the cursor, never relocate the tail — see the identical comment on
             // `ostream::write()` for why compacting here is quadratic and unnecessary.
-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
-                _out_buffer.free_front(ret);
-            else
+            _out_buffer.free_front(static_cast<std::size_t>(ret));
+            if (!_out_buffer.size()) [[likely]]
                 _out_buffer.reset();
         }
         return ret;

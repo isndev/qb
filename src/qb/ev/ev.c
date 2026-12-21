@@ -3287,6 +3287,14 @@ fd_reify(EV_P) {
     fdchangecnt -= changecnt;
 }
 
+/* Growing the change list is the only allocation in fd_change. Keep both the
+ * resize and the first store in the new space off the ordinary watcher path. */
+ecb_noinline ecb_cold static void
+fd_change_grow(EV_P_ int fd) {
+    fdchanges = (int *) array_realloc(sizeof(int), fdchanges, &fdchangemax, fdchangecnt);
+    fdchanges[fdchangecnt - 1] = fd;
+}
+
 /* something about the given fd changed */
 inline_size void
 fd_change(EV_P_ int fd, int flags) {
@@ -3294,9 +3302,11 @@ fd_change(EV_P_ int fd, int flags) {
     anfds[fd].reify     = (unsigned char) (reify | flags);
 
     if (ecb_expect_true(!reify)) {
-        ++fdchangecnt;
-        array_needsize(int, fdchanges, fdchangemax, fdchangecnt, array_needsize_noinit);
-        fdchanges[fdchangecnt - 1] = fd;
+        int const slot = fdchangecnt++;
+        if (ecb_expect_false(slot >= fdchangemax))
+            fd_change_grow(EV_A_ fd);
+        else
+            fdchanges[slot] = fd;
     }
 }
 
