@@ -133,11 +133,11 @@ public:
  * the order they subscribed, whatever was removed; after an unsubscribe it tests each slot until the
  * next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
  * @code
- * // subscriber onInit (same core as the bus), once its awaits are done:
- * registerEvent<PriceTick>(*this);
- * getService<qb::PubSub<PriceTick>>()->subscribe(id());
- * // publisher (same core):
- * getService<qb::PubSub<PriceTick>>()->publish(symbol, price);   // builds PriceTick{symbol, price}
+ * struct PriceTick : qb::Event { explicit PriceTick(int p) : price(p) {} int price; };
+ * struct Feed : qb::Actor { // The bus and the actors using it share a core.
+ *     void on(PriceTick const &tick) { (void) tick.price; }
+ *     void subscribe() { registerEvent<PriceTick>(*this); getService<qb::PubSub<PriceTick>>()->subscribe(id()); }
+ *     void publish(int price) { getService<qb::PubSub<PriceTick>>()->publish(price); } };
  * @endcode
  */
 template <class Topic>

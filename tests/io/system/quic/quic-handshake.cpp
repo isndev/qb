@@ -2428,7 +2428,7 @@ TEST(QuicHandshakeLoopback, AServerThatListensAgainFromItsListenersCloseIsToldTh
 // and observes its own synthetic events) but never pumps the resulting wire
 // frames to the peer, so the receiving-side ngtcp2 callbacks — recv_datagram_cb,
 // acked_stream_data_offset_cb / stream_data_acked, ack_datagram_cb /
-// release_inflight_datagram, stream_reset_cb, stream_stop_sending_cb — stayed
+// release_inflight_datagram and stream_reset_cb — stayed
 // uncovered. These tests hand-deliver packets in BOTH directions until those
 // peer callbacks fire (or a loud deadline trips), exercising src/quic.cpp's
 // receive-and-acknowledge machinery deterministically without an event loop.
@@ -2797,7 +2797,7 @@ TEST_P(QuicPacedExchangeTest, APeersResetClosesOneHalfThenTheStreamClosesWhole) 
  * @brief After a direct handshake the server sends a bidirectional stream payload; pumping in both
  *        directions delivers the bytes to the client (recv_stream_data_cb -> stream_data event) and
  *        carries the client's ACK back so the server fires acked_stream_data_offset_cb, emitting a
- *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:1953-1979.
+ *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:2146-2172.
  */
 TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -2858,7 +2858,7 @@ TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
  * @brief With DATAGRAM enabled on both ends, the server sends a datagram after the handshake; pumping
  *        delivers it to the client (recv_datagram_cb increments datagrams_received) and carries the
  *        ACK back so the server's ack_datagram_cb runs release_inflight_datagram(acked=true),
- *        incrementing datagrams_acked. Covers quic.cpp:1922-1935 (the acked branch), reached from ack_datagram_cb().
+ *        incrementing datagrams_acked. Covers quic.cpp:2115-2128 (the acked branch), reached from ack_datagram_cb().
  */
 TEST_P(QuicPacedExchangeTest, ServerDatagramIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -3317,20 +3317,11 @@ TEST(QuicHandshakeNativeBackend, MalformedInitialDatagramIsRejectedByServer) {
 }
 
 /**
- * @test The server observes its own STOP_SENDING when it stops reading a stream (stream_stop_sending_cb).
- * @brief The client opens a bidi stream and writes; the server stops reading it via stop_stream()
- *        (ngtcp2_conn_shutdown_stream_read). Covers quic.cpp:749-760 (the synchronous stop_sending
- *        event queued by stop_stream) AND quic.cpp:2051-2058 (stream_stop_sending_cb, fired by
- *        ngtcp2 when the local endpoint drains its transport after shutting down the read side).
- *
- * QUIC/ngtcp2 SEMANTICS — important correction over the prior version of this test, which expected
- * the CLIENT (the peer that RECEIVES the STOP_SENDING frame) to observe it via stream_stop_sending_cb:
- * that is impossible. Per the ngtcp2 docs, ngtcp2_stream_stop_sending "is invoked when a stream is no
- * longer read by a LOCAL endpoint before it receives all stream data" — i.e. it fires on the endpoint
- * that CALLS shutdown_stream_read (here the SERVER), NOT on the peer. The peer that receives a
- * STOP_SENDING frame gets no stream_stop_sending callback at all (verified empirically: the client
- * only ever sees stream_data_acked). So we assert the stop_sending observation on the SERVER side,
- * which is the only side where it can occur. Pumps are bounded; no unbounded waits.
+ * @test The server observes its own STOP_SENDING when it stops reading a stream.
+ * @brief The client opens a bidirectional stream and writes. The server stops reading it via stop_stream()
+ *        (quic.cpp:877-890). The backend queues the local close event synchronously with the application error.
+ *        The callback table (quic.cpp:1512-1516) leaves the local notification to that call. Where available,
+ *        recv_stop_sending reports the peer's receipt separately. This test checks the server's event.
  */
 TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -3380,10 +3371,8 @@ TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
     constexpr std::uint64_t app_error = 0x9;
     server->stop_stream(server_connection_id, server_stream_id, app_error);
 
-    // stop_stream() synchronously queues a stop_sending stream_closed event (quic.cpp:758-759) and arms
-    // ngtcp2 to send STOP_SENDING; the next transport drain fires stream_stop_sending_cb (quic.cpp:2052)
-    // for the SAME stream/reason. Pump a bounded number of times and collect every stop_sending event
-    // the server observes.
+    // stop_stream() queues the server's event (quic.cpp:888-889). The local callback is deliberately
+    // absent (quic.cpp:1512). Bound the wait for the server to report the application error.
     int                               server_stop_sending_count = 0;
     qb::io::quic::stream_close_reason observed_reason           = qb::io::quic::stream_close_reason::none;
     std::uint64_t                     observed_error            = 0;
@@ -3402,7 +3391,7 @@ TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
         (void) client->drain_events();
     }
 
-    ASSERT_GT(server_stop_sending_count, 0) << "server never observed its own STOP_SENDING (stop_stream queue + stream_stop_sending_cb)";
+    ASSERT_GT(server_stop_sending_count, 0) << "server never observed its own STOP_SENDING";
     EXPECT_EQ(observed_reason, qb::io::quic::stream_close_reason::stop_sending);
     EXPECT_EQ(observed_error, app_error) << "stop_sending must carry the application error code passed to stop_stream";
     EXPECT_EQ(server_stream_id, stream);

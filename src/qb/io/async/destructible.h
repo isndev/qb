@@ -273,8 +273,8 @@ opt_in_of() noexcept {
  *          A function of the derived class's own that calls something that may destroy the object --
  *          `disconnect_now()`, whose `dispose()` runs `on(event::disconnected&&)` -- holds a `frame` and reads it:
  * @code
- * class Client
- *     : public qb::io::use<Client>::tcp::client<>
+ * #include <qb/io/async.h>
+ * class Client : public qb::io::use<Client>::tcp::client<>
  *     , public qb::io::async::destructible_in_handlers<Client> {
  * public:
  *     std::unique_ptr<Client> *owner = nullptr; // what owns it: its handlers may reset it

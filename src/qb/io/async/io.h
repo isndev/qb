@@ -2312,15 +2312,15 @@ public:
      *
      * @note **Example Usage:**
      * @code
-     * class MyClient : public qb::Actor, public qb::io::use<MyClient>::tcp::client<> {
+     * #include <qb/io/async.h>
+     * class MyClient : public qb::io::use<MyClient>::tcp::client<> {
      * public:
-     *   void on(MyProtocol::message &&msg) {
-     *     if (msg.type == "quit") {
-     *       // Gracefully disconnect with reason code 0 (normal shutdown)
-     *       this->disconnect(0);
-     *     }
+     *   void finish() {
+     *     // Ask for a graceful disconnect after writing the queued data.
+     *     this->disconnect(0);
      *   }
      *
+     *   // The handler receives both the reason and any transport error.
      *   void on(qb::io::async::event::disconnected const& event) {
      *     if (event.reason == 0 && !event.error_code) { // a reset, a TLS failure: reason 0 and their error
      *       QB_LOG_INFO("Disconnected normally");
