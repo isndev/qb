@@ -26,13 +26,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: f7c22994186ca16054cb7677342bf52d77c3c04c
-          path: x48
+          ref: f17608a930787f1dcf8dbe4bb6749ae4fdacf394
+          path: x49
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: 649bb4d3418bc48ed133ffb7960e4f908ef78737
-          path: v232
+          ref: f1bf12e301a8700462ae63dfa8981a9458318a95
+          path: n258
           persist-credentials: false
       - name: Identify the Apple toolchain and install the normal build dependencies
         run: |
@@ -41,7 +41,7 @@ jobs:
           test "$(uname -m)" = arm64
           xcrun clang++ --version
           xcrun lldb --version
-          cd v232
+          cd n258
           ./scripts/ci-install-macos-dependencies.sh --profile build
       - name: Compare ordinary clients from the third invocation to its return
         run: |
@@ -49,19 +49,10 @@ jobs:
           inputs="$PWD/probe/.github/ci/tcp-instructions"
           steps="$PWD/probe/.github/ci/tcp-apple/step.py"
           export P31_N=4
-          for tag in rel330 x48 v232 v214 v233 v244; do
-            case "$tag" in
-              v214|v233|v244)
-                git -C x48 worktree add --quiet --detach "$PWD/$tag" HEAD
-                git -C "$tag" apply --unidiff-zero "$inputs/$tag.patch"
-                ;;
-            esac
+          for tag in rel330 x49 n258; do
             (
               cd "$tag"
               echo "TCP_VARIANT $tag $(git rev-parse HEAD)"
-              if [[ "$tag" == v* ]]; then
-                shasum -a 256 -c "$inputs/$tag.sha256"
-              fi
               target=qb-io-test-system-tcp-socket-loopback
               printf '\ntarget_sources(%s PRIVATE "%s/client.cpp")\n' "$target" "$inputs" >> CMakeLists.txt
               # Preserve symbol names in this optimized test executable for LLDB.
@@ -80,13 +71,17 @@ jobs:
               if [[ "$tag" != rel330 ]]; then
                 tests+=(qb-io-test-system-read-suspension qb-io-test-system-text-session-loopback)
               fi
+              if [[ "$tag" == n258 ]]; then
+                tests+=(qb-io-test-system-transport-accept-loopback qb-io-test-unit-session-registry)
+              fi
               cmake --build out -j3 --target "${tests[@]}"
               for test_name in "${tests[@]}"; do
                 P31_CLASS=oneplain P31_PHASE=read4 ctest --test-dir out --output-on-failure \
                   --no-tests=error -R "^$test_name$"
               done
-              for mode in debug-info o2 native; do
+              for mode in release debug-info o2 native; do
                 case "$mode" in
+                  release) opts='' ;;
                   debug-info) opts='-g' ;;
                   o2) opts='-g;-O2' ;;
                   native) opts='-g;-mcpu=native' ;;
