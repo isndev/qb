@@ -1,0 +1,180 @@
+--- a/src/qb/io/async/io.h
++++ b/src/qb/io/async/io.h
+@@ -186,0 +187 @@
++    resumed,  ///< slice retained bytes without reading the socket
+@@ -4010,25 +4011,2 @@
+-            if constexpr (detail::destructible_object<_Derived>) {
+-                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+-                // slice's handlers run; set, this returns at once and its caller tests the mark too.
+-                const detail::frame_mark mark{Derived};
+-                const bool               alive = process_messages();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                // The protocols it retired end under the mark: false for an object one of their destructors destroyed,
+-                // whose caller reads its own frame's mark before this answer.
+-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            } else {
+-                if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            }
++            // The dispatch owns the lifetime mark and the only framing loop. Retained bytes precede any new read.
++            return detail::suspended_dispatch::resumed;
+@@ -5152,39 +5130,2 @@
+-            // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
+-            // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
+-            if ((_reason | _read_paused) != 0) [[unlikely]] {
+-                if (_reason) {
+-                    if (likely(old_should_flush))
+-                        Derived.flush(ret);
+-                    if (Derived.pendingWrite()) {
+-                        this->ready_to_write();
+-                        _on_message = false;
+-                        return true;
+-                    }
+-                    _on_message = false;
+-                    return false;
+-                }
+-                // The handler of this message suspended reading (`pause_reading()`): it is the last of the pass,
+-                // consumed whole, and what follows it stays in the buffer for the resume. Neither an error nor an
+-                // end. A message that suspends AND ends the protocol ends it: the test below, as before.
+-                if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
+-                    if (likely(old_should_flush))
+-                        Derived.flush(ret);
+-                    _on_message = false;
+-                    return true;
+-                }
+-            }
+-            // !ok() OR _protocol dropped entirely by onMessage() (clear_protocols() → the NoProtocol
+-            // sentinel, whose ok() is false). Caught by ok() alone — no per-message null check.
+-            if (unlikely(!this->_protocol->ok())) {
+-                if (likely(old_should_flush))
+-                    Derived.flush(ret);
+-                if (Derived.pendingWrite()) {
+-                    this->ready_to_write();
+-                    _on_message = false;
+-                    return true;
+-                }
+-                _system_error = 0;
+-                _reason       = -1;
+-                _on_message   = false;
+-                return false;
+-            }
++            if (_reason || _read_paused == detail::read_suspended || !this->_protocol->ok()) [[unlikely]]
++                return finish_message(ret, old_should_flush);
+@@ -5211,0 +5153,22 @@
++    // A handler stopped this pass. A disconnect takes precedence over suspension, as does a
++    // protocol error. Consume the message before testing for output, with the dispatch flag raised.
++    bool
++    finish_message(std::size_t size, bool flush) noexcept {
++        const bool ended = _reason != 0;
++        const bool suspended = !ended && _protocol->ok();
++        if (flush)
++            Derived.flush(size);
++        bool alive = suspended;
++        if (!suspended) {
++            if (Derived.pendingWrite()) {
++                this->ready_to_write();
++                alive = true;
++            } else if (!ended) {
++                _system_error = 0;
++                _reason = -1;
++            }
++        }
++        _on_message = false;
++        return alive;
++    }
++
+@@ -5407 +5370 @@
+-    void
++    QB_GNU_ALWAYS_INLINE void
+@@ -5455 +5418,2 @@
+-            // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
++            // A resumed pass processes what the suspension retained, without a second transport read.
++            std::size_t ret = invalid_ret;
+@@ -5456,0 +5421 @@
++                const auto outcome = suspended_read();
+@@ -5458 +5422,0 @@
+-                    const detail::suspended_dispatch outcome = suspended_read();
+@@ -5461 +5425,3 @@
+-                    if (outcome == detail::suspended_dispatch::returned)
++                }
++                switch (outcome) {
++                    case detail::suspended_dispatch::returned:
+@@ -5463 +5429 @@
+-                    if (outcome == detail::suspended_dispatch::failed)
++                    case detail::suspended_dispatch::failed:
+@@ -5465,9 +5431,5 @@
+-                } else {
+-                    switch (suspended_read()) {
+-                        case detail::suspended_dispatch::returned:
+-                            goto dispatched;
+-                        case detail::suspended_dispatch::failed:
+-                            goto error;
+-                        case detail::suspended_dispatch::served:
+-                            break;
+-                    }
++                    case detail::suspended_dispatch::served:
++                        ok = true;
++                        goto read_served;
++                    case detail::suspended_dispatch::resumed:
++                        goto slice_input;
+@@ -5475,2 +5436,0 @@
+-                ok = true; // served: a dispatch that read nothing for the application is not one that did nothing
+-                goto read_served;
+@@ -5479 +5439 @@
+-            auto ret = static_cast<std::size_t>(Derived.read());
++            ret = static_cast<std::size_t>(Derived.read());
+@@ -5519,0 +5480 @@
++        slice_input:
+@@ -5547 +5508,7 @@
+-            feed_held_input(ret);
++            if constexpr (requires { Derived.held_input(); }) {
++                // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
++                if (ret == invalid_ret) [[unlikely]]
++                    feed_held_input();
++                else
++                    feed_held_input(ret);
++            }
+--- a/src/qb/io/protocol/base.h
++++ b/src/qb/io/protocol/base.h
+@@ -100,3 +100,4 @@
+-        auto        it     = buffer.begin() + _offset;
+-        while (it != buffer.end()) {
+-            if (*it == _EndByte) {
++        const auto first  = buffer.begin();
++        const auto length = static_cast<std::size_t>(buffer.end() - first);
++        for (auto i = _offset; i < length; ++i) {
++            if (*(first + i) == _EndByte) {
+@@ -104 +105 @@
+-                return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
++                return i + delimiter_size;
+@@ -106 +106,0 @@
+-            ++it;
+@@ -108 +108 @@
+-        _offset = it - buffer.begin();
++        _offset = length;
+--- a/src/qb/io/stream.h
++++ b/src/qb/io/stream.h
+@@ -351,3 +351,2 @@
+-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
+-                _out_buffer.free_front(ret);
+-            else
++            _out_buffer.free_front(static_cast<std::size_t>(ret));
++            if (!_out_buffer.size()) [[likely]]
+@@ -518,3 +517,2 @@
+-            if (static_cast<std::size_t>(ret) != _out_buffer.size())
+-                _out_buffer.free_front(ret);
+-            else
++            _out_buffer.free_front(static_cast<std::size_t>(ret));
++            if (!_out_buffer.size()) [[likely]]

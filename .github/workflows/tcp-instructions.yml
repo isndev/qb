@@ -90,7 +90,7 @@ jobs:
           done
           python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x48/out
           probes="$PWD/probe/.github/ci/tcp-instructions"
-          for variant in v141 v142 v143; do
+          for variant in v171 v175; do
             (
               cd x48
               git apply --unidiff-zero "$probes/$variant.patch"
@@ -98,9 +98,11 @@ jobs:
               cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback \
                 qb-io-test-system-read-suspension qb-io-test-system-text-session-loopback \
                 qb-io-test-system-tls-read-wants-write qb-io-test-system-handler-throws \
-                qb-io-test-system-udp-datagram qb-io-test-unit-protocol-handler-throws qb-io-test-unit-stream-limits
+                qb-io-test-system-udp-datagram qb-io-test-unit-protocol-handler-throws qb-io-test-unit-stream-limits \
+                qb-io-test-unit-protocol-base-framing qb-io-test-unit-stream-templates qb-io-test-unit-stream-drain-cost \
+                qb-io-test-system-raw-output-drains qb-io-test-system-text-protocol-roundtrip
               ctest --test-dir out -j1 --no-tests=error --output-on-failure \
-                -R '^qb-io-test-(system-(tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram)|unit-(protocol-handler-throws|stream-limits))$'
+                -R '^qb-io-test-(system-(tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram|raw-output-drains|text-protocol-roundtrip)|unit-(protocol-base-framing|protocol-handler-throws|stream-drain-cost|stream-templates|stream-limits))$'
             )
             echo "TCP_VARIANT $variant"
             VARIANT="$variant" python3 "$probes/measure.py" rel330/out x48/out
