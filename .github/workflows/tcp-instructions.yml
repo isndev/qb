@@ -90,7 +90,7 @@ jobs:
           done
           python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x48/out
           probes="$PWD/probe/.github/ci/tcp-instructions"
-          for variant in v117 v123; do
+          for variant in v141 v142 v143; do
             (
               cd x48
               git apply --unidiff-zero "$probes/$variant.patch"
@@ -103,7 +103,7 @@ jobs:
                 -R '^qb-io-test-(system-(tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram)|unit-(protocol-handler-throws|stream-limits))$'
             )
             echo "TCP_VARIANT $variant"
-            python3 "$probes/measure.py" rel330/out x48/out
+            VARIANT="$variant" python3 "$probes/measure.py" rel330/out x48/out
             git -C x48 apply --unidiff-zero --reverse "$probes/$variant.patch"
             git -C x48 diff --exit-code -- src/
           done

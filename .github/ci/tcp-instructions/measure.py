@@ -30,6 +30,9 @@ def compile_client(build, level):
            cwd=build, check=True)
 
 
+from write_path import show_write_path
+
+
 def count(build, kind, op, n):
     symbol = ('qb::io::async::listener::RegisteredKernelEvent<qb::io::async::event::io, '
               'qb::io::async::io<p31_hot_test::' + kind + '> >::invoke()')
@@ -57,17 +60,30 @@ def count(build, kind, op, n):
     assert actual == n, (symbol, actual, n)
     total = sum(cost for _, cost in calls)
     assert total > n * 100
+    if kind == 'OnePlain' and op == 'write' and n == 2000:
+        show_write_path(raw, build, level, build.parent.name if build == builds[0] else os.environ.get('VARIANT', 'x48'), n)
     return total
 
 
 for level in ['-O2', '-O3']:
-    for build in builds:
+    saved = here / ('base-' + level + '.json')
+    cached = 'VARIANT' in os.environ
+    values_330 = json.loads(saved.read_text()) if cached else {}
+    for build in builds[1 if cached else 0:]:
         compile_client(build, level)
     for client in ('OnePlain', 'AllPlain'):
         for op in ('read1', 'read4', 'write'):
             values = []
             for build in builds:
+                if build == builds[0] and cached:
+                    values.append(values_330[client + op])
+                    continue
                 a, b = [count(build, client, op, n) for n in (1000, 2000)]
                 assert b > a and (b - a) % 1000 == 0, (a, b)
                 values.append((b - a) // 1000)
+            values_330[client + op] = values[0]
             print('TCP_IR', level, client, op, *values, values[1] - values[0], flush=True)
+
+
+    if not cached:
+        saved.write_text(json.dumps(values_330))
