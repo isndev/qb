@@ -32,6 +32,6 @@ for level in ['-O2', '-O3']:
     compile_client(build, level)
     for client in ('OnePlain', 'AllPlain'):
         env = dict(os.environ, P31_CLASS=client.lower(), PROBE_CLASS=client, TAG=sys.argv[2] + level,
-                   P31_PHASE='write', P31_N='4')
+                   P31_PHASE=os.environ.get('PROBE_PHASE', 'write'), P31_N='4')
         sp.run(['gdb', '-batch', '-nx', '-x', str(here / 'step.py'), str(build / 'client')],
                cwd=build / 'bin/tests', env=env, check=True, timeout=100)
