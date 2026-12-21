@@ -45,7 +45,8 @@ jobs:
           mkdir -p /tmp/compiler /tmp/debs
           cd /tmp/debs
           apt-get download gcc-16-base gcc-16 g++-16 cpp-16 gcc-16-aarch64-linux-gnu \
-            g++-16-aarch64-linux-gnu cpp-16-aarch64-linux-gnu libstdc++-16-dev libgcc-16-dev libstdc++6 libgcc-s1
+            g++-16-aarch64-linux-gnu cpp-16-aarch64-linux-gnu libstdc++-16-dev libgcc-16-dev libstdc++6 libgcc-s1 \
+            binutils binutils-aarch64-linux-gnu binutils-common libbinutils libctf0 libctf-nobfd0 libsframe3
           sha256sum ./*.deb
           for pkg in ./*.deb; do dpkg-deb -x "$pkg" /tmp/compiler; done
       - uses: actions/checkout@v6
@@ -68,6 +69,11 @@ jobs:
           if [[ "$COMPILER" == 16 ]]; then
             export PATH=/tmp/compiler/usr/bin:$PATH
             export LD_LIBRARY_PATH=/tmp/compiler/usr/lib/aarch64-linux-gnu
+            # GCC 16 emits .aeabi_subsection directives newer than the stable assembler.
+            export CFLAGS=-B/tmp/compiler/usr/bin/
+            export CXXFLAGS="$CFLAGS"
+            as --version
+            gcc-16 "$CFLAGS" -print-prog-name=as
           fi
           "g++-$COMPILER" --version
           test "$("g++-$COMPILER" -dumpversion)" = "$COMPILER"

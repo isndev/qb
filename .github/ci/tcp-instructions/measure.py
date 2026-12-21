@@ -37,17 +37,25 @@ def count(build, kind, op, n):
     out.unlink(missing_ok=True)
     env = dict(os.environ, P31_CLASS=kind.lower(), P31_PHASE=op, P31_N=str(n))
     proc = sp.run(['valgrind', '--tool=callgrind', '--error-exitcode=98', '--dump-instr=yes',
-                   '--toggle-collect=' + symbol, '--callgrind-out-file=' + str(out),
+                   '--compress-pos=no', '--compress-strings=no', '--callgrind-out-file=' + str(out),
                    str(build / 'client'), '--gtest_filter=P31Hot.Phase'],
                   cwd=build / 'bin/tests', env=env, text=True, capture_output=True, timeout=160)
     if proc.returncode or '[  PASSED  ] 1 test.' not in proc.stdout:
         raise RuntimeError(proc.stdout[-1600:] + proc.stderr[-1600:])
     raw = out.read_text()
-    ids = set(re.findall(r'^c?fn=\((\d+)\) ' + re.escape(symbol) + r'$', raw, re.M))
-    actual = sum(int(k) for i in ids for k in re.findall(
-        r'^cfn=\(' + i + r'\)(?: .*)?\ncalls=(\d+)', raw, re.M))
+    # A branch to a basic block inside invoke may also be attributed to
+    # invoke. Only a call to the symbol's first instruction is a dispatch.
+    nm = sp.check_output(['nm', '-C', '--defined-only', build / 'client'], text=True)
+    [address] = re.findall(r'^([0-9a-f]+) \w ' + re.escape(symbol) + r'$', nm, re.M)
+    entry = int(address, 16)
+    edges = re.findall(r'^cfn=' + re.escape(symbol) +
+                       r'\ncalls=(\d+) (0x[\da-f]+) [^\n]*\n\S+ \S+ (\d+)', raw, re.M)
+    calls = [(int(k), int(cost)) for k, addr, cost in edges if int(addr, 16) == entry]
+    actual = sum(k for k, _ in calls)
+    if len(calls) != len(edges) or actual != n:
+        print('ENTRY', build, kind, op, n, hex(entry), edges, flush=True)
     assert actual == n, (symbol, actual, n)
-    total = int(re.search(r'^summary: (\d+)', raw, re.M)[1])
+    total = sum(cost for _, cost in calls)
     assert total > n * 100
     return total
 
