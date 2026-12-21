@@ -5449,7 +5449,7 @@ private:
             goto write_ready;
         if (!_protocol->ok()) // the sentinel's too: no read. Unhinted: `[[likely]]` on `EV_READ && ok()` made `read_served:` cold
             goto read_served;
-        if (event._revents & EV_READ) {
+        if (event._revents & EV_READ) [[likely]] {
             constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
 
             // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
