@@ -1579,6 +1579,13 @@ public:
     QB__DECL static void traverse_local_address(std::function<bool(const ip::endpoint &)> handler);
 
 protected:
+    // The exported send() and a TCP write share this leaf. A call through the exported symbol can cost
+    // a second frame even when its definition is visible in the same translation unit.
+    int
+    send_native(const void *data, int length, int flags) const {
+        return static_cast<int>(::send(fd, static_cast<const char *>(data), length, flags));
+    }
+
     QB__DECL static void reregister_descriptor(socket_type s, fd_set *fds);
 
 private:

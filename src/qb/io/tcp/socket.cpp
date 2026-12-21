@@ -353,9 +353,10 @@ socket::read(void *dest, std::size_t len) const noexcept {
 
 int
 socket::write(const void *data, std::size_t size) const noexcept {
-    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        size = static_cast<std::size_t>(std::numeric_limits<int>::max());
-    return send(data, static_cast<int>(size));
+    // Keep the clamp on the oversized path. Ordinary writes go straight to the same native send.
+    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max())) [[unlikely]]
+        return send(data, std::numeric_limits<int>::max());
+    return send_native(data, static_cast<int>(size), MSG_NOSIGNAL);
 }
 
 int

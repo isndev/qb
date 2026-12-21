@@ -999,7 +999,7 @@ socket::recv_n(socket_type s, void *buf, int len, qb::duration wtimeout, int fla
 
 int
 socket::send(const void *buf, int len, int flags) const {
-    return static_cast<int>(::send(this->fd, (const char *) buf, len, flags));
+    return send_native(buf, len, flags);
 }
 int
 socket::send(socket_type s, const void *buf, int len, int flags) {
