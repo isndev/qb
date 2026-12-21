@@ -272,7 +272,7 @@ Key behaviors verified in the header:
   `SocketStatus::CertificateError` (`1`), is part of the public surface but is returned by
   nothing in qb; to tell a verification failure apart, read `SSL_get_verify_result()` or
   the OpenSSL error queue.
-  <!-- src: qb/src/qb/io/system/sys__socket.h:1657-1661 (SocketStatus enumerators) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.h:1664-1668 (SocketStatus enumerators) -->
   <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:957-980 (connect return gate), :1100-1120 (n_connect), :835-877 (handCheck) -->
 - **Handshake progress.** `handshake_status()` returns `1` when the TLS handshake is
   complete, `0` when OpenSSL needs more socket readiness (`WANT_READ`/`WANT_WRITE`, or since
