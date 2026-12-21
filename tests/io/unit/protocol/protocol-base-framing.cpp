@@ -265,3 +265,84 @@ TEST(ProtocolBaseFraming, SizeHeaderEightByteWidthFramesViaRawPath) {
     EXPECT_EQ(protocol.getMessageSize(), 6u);
     EXPECT_TRUE(protocol.ok());
 }
+
+namespace {
+// A custom buffer can end in a sentinel. It need not expose a size or support end() - begin().
+struct SentinelProbe {
+    using base_io_t = qb::io::async::buffered_io<SentinelProbe>;
+    struct End {
+        const char *limit;
+        bool
+        operator==(const char *it) const noexcept {
+            return it == limit;
+        }
+    };
+    struct Input {
+        std::string_view data;
+        const char *
+        begin() const noexcept {
+            return data.data();
+        }
+        End
+        end() const noexcept {
+            return {data.data() + data.size()};
+        }
+    } input;
+    Input &
+    in() noexcept {
+        return input;
+    }
+};
+
+class SentinelLine : public qb::protocol::base::byte_terminated<SentinelProbe, '\n'> {
+public:
+    using byte_terminated::byte_terminated;
+    void
+    onMessage(std::size_t) noexcept final {}
+};
+
+} // namespace
+
+/**
+ * @test Resuming a short frame must also work when a custom buffer ends in an unsized sentinel.
+ */
+TEST(ProtocolBaseFraming, ByteTerminatorWorksWithAnUnsizedSentinel) {
+    SentinelProbe probe;
+    SentinelLine  line{probe};
+    probe.in().data = "abc";
+    EXPECT_EQ(line.getMessageSize(), 0u);
+    probe.in().data = "abc\nnext";
+    EXPECT_EQ(line.getMessageSize(), 4u);
+    probe.in().data = "\n";
+    EXPECT_EQ(line.getMessageSize(), 1u);
+    probe.in().data = "left";
+    EXPECT_EQ(line.getMessageSize(), 0u);
+    line.reset();
+    probe.in().data = "x\n";
+    EXPECT_EQ(line.getMessageSize(), 2u);
+}
+
+/**
+ * @test A scan across the inline prefix and a longer tail must count the delimiter once, even
+ *       when every split in a frame is tried or a previous frame was consumed at a nonzero offset.
+ */
+TEST(ProtocolBaseFraming, AByteTerminatorCanArriveAtAnySplitAfterAPreviousFrame) {
+    for (std::size_t length = 0; length <= 32; ++length) {
+        const auto text = std::string(length, 'x') + "\n";
+        for (std::size_t split = 0; split < text.size(); ++split) {
+            ProtocolProbe          probe;
+            LineTerminatedProtocol line{probe};
+            probe.append("a\n");
+            probe.append(std::string_view(text).substr(0, split));
+            ASSERT_EQ(line.getMessageSize(), 2u);
+            probe.in().free_front(2u);
+            ASSERT_EQ(line.getMessageSize(), 0u);
+            ASSERT_EQ(line.getMessageSize(), 0u);
+            probe.append(std::string_view(text).substr(split));
+            probe.append("b\n");
+            ASSERT_EQ(line.getMessageSize(), text.size());
+            probe.in().free_front(text.size());
+            EXPECT_EQ(line.getMessageSize(), 2u);
+        }
+    }
+}

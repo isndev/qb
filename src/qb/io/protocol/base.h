@@ -54,6 +54,18 @@ template <typename _IO_, char _EndByte = '\0'>
 class byte_terminated : public io::async::AProtocol<_IO_> {
     std::size_t _offset = 0u; /**< Position to resume delimiter search */
 
+    // Search only the unexamined tail. Isolate the library call so tiny frames need no call frame.
+    QB_NOINLINE std::size_t
+                find_delimiter(const char *first, const char *last, std::size_t i) noexcept {
+        auto const *const hit = static_cast<const char *>(std::memchr(first + i, _EndByte, static_cast<std::size_t>(last - (first + i))));
+        if (hit) {
+            _offset = 0;
+            return static_cast<std::size_t>(hit - first) + delimiter_size;
+        }
+        _offset = static_cast<std::size_t>(last - first);
+        return 0;
+    }
+
 public:
     static constexpr std::size_t delimiter_size = 1;        /**< Delimiter size (1 byte) */
     static constexpr char        end            = _EndByte; /**< End character */
@@ -97,15 +109,32 @@ public:
     std::size_t
     getMessageSize() noexcept final {
         const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
-        auto        it     = buffer.begin() + _offset;
-        while (it != buffer.end()) {
-            if (*it == _EndByte) {
-                _offset = 0;
-                return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
+            // A short prefix handles tiny frames inline. memchr scans longer payloads in the contiguous pipe.
+            auto *const first = buffer.begin();
+            auto *const last  = buffer.end();
+            auto        i     = _offset;
+            while (first + i != last) {
+                if (*(first + i++) == _EndByte) {
+                    _offset = 0;
+                    return i;
+                }
+                if (i - _offset == 2)
+                    return find_delimiter(first, last, i);
             }
-            ++it;
+            _offset = i;
+        } else {
+            // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
+            auto it = buffer.begin() + _offset;
+            while (it != buffer.end()) {
+                if (*it == _EndByte) {
+                    _offset = 0;
+                    return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
+                }
+                ++it;
+            }
+            _offset = it - buffer.begin();
         }
-        _offset = it - buffer.begin();
         return 0;
     }
 
