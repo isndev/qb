@@ -8,6 +8,49 @@ permissions:
   contents: read
 
 jobs:
+  abi-layout-floors:
+    # The layout oracle's floors (tests/core/unit/build-contracts/abi-layout/floors.txt) are MEASURES of this tree, one
+    # row a configuration: the command measures every configuration CMake makes here (the standard by SSL by
+    # compression by logging), and the committed file must hold those rows and no other, figure for figure -- a stale
+    # row, a missing one, a row of a key no configuration makes is red here, the file to commit (the measured file)
+    # printed in the log between two marker lines and kept, the same file, as the artifact. The entry of every clang
+    # row holds the floor of its own configuration (Huly QB-1284). Its verdict is an equality with what a toolchain
+    # measures: it runs on a named image, never a floating one. The control: one row, changed in a copy of the file,
+    # must turn the comparison red by its words. Measured on a hosted runner: about 30 minutes.
+    name: Measure registry ABI layouts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LLVM_VERSION: "22"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 94518e951e14cf662512f7f7eaf99edb2b3a9be5
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          ./scripts/ci-install-linux-dependencies.sh --profile build
+          "clang-${LLVM_VERSION}" --version
+
+      - name: The floors command's own refusals and its compare
+        run: python3 scripts/abi-layout-floors.py --self-test
+
+      - name: Measure the floors in every configuration
+        run: |
+          set -euo pipefail
+          CMAKE_GENERATOR=Ninja python3 scripts/abi-layout-floors.py --work "$RUNNER_TEMP/floors-work" -- \
+            -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
+            -DQB_USE_SYSTEM_GTEST=ON -DQB_ENABLE_NATIVE_ARCH=OFF | tee "$RUNNER_TEMP/floors-measured.txt"
+
+      - name: Preserve the measured table
+        uses: actions/upload-artifact@v6
+        with:
+          name: registry-abi-layout-floors
+          path: ${{ runner.temp }}/floors-measured.txt
+          if-no-files-found: error
+
   compare:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -61,8 +104,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: f7c22994186ca16054cb7677342bf52d77c3c04c
-          path: x48
+          ref: f17608a930787f1dcf8dbe4bb6749ae4fdacf394
+          path: x49
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 94518e951e14cf662512f7f7eaf99edb2b3a9be5
+          path: n258
       - name: Build identical release configurations and count instructions
         run: |
           set -euo pipefail
@@ -77,7 +125,7 @@ jobs:
           fi
           "g++-$COMPILER" --version
           test "$("g++-$COMPILER" -dumpversion)" = "$COMPILER"
-          for tag in rel330 x48; do
+          for tag in rel330 x49 n258; do
             (
               cd "$tag"
               cmake --preset release -B out -G Ninja -DCMAKE_C_COMPILER="gcc-$COMPILER" \
@@ -88,32 +136,29 @@ jobs:
               cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback
             )
           done
-          python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x48/out
+          echo "TCP_VARIANT x49"
+          python3 probe/.github/ci/tcp-instructions/measure.py rel330/out x49/out
           probes="$PWD/probe/.github/ci/tcp-instructions"
           step_clients() {
             python3 "$probes/step_client.py" "$1" "$2"
             PROBE_PHASE=read4 python3 "$probes/step_client.py" "$1" "$2-read4"
           }
-          for tag in rel330 x48; do
+          for tag in rel330 x49; do
             step_clients "$tag/out" "$tag"
           done
-          for variant in v241 v244; do
-            (
-              cd x48
-              git apply --unidiff-zero "$probes/$variant.patch"
-              sha256sum -c "$probes/$variant.sha256"
-              cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback \
-                qb-io-test-system-read-suspension qb-io-test-system-text-session-loopback \
-                qb-io-test-system-tls-read-wants-write qb-io-test-system-handler-throws \
-                qb-io-test-system-udp-datagram qb-io-test-unit-protocol-handler-throws qb-io-test-unit-stream-limits \
-                qb-io-test-unit-protocol-base-framing qb-io-test-unit-stream-templates qb-io-test-unit-stream-drain-cost \
-                qb-io-test-system-raw-output-drains qb-io-test-system-text-protocol-roundtrip
-              ctest --test-dir out -j1 --no-tests=error --output-on-failure \
-                -R '^qb-io-test-(system-(tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram|raw-output-drains|text-protocol-roundtrip)|unit-(protocol-base-framing|protocol-handler-throws|stream-drain-cost|stream-templates|stream-limits))$'
-            )
-            echo "TCP_VARIANT $variant"
-            VARIANT="$variant" python3 "$probes/measure.py" rel330/out x48/out
-            step_clients x48/out "$variant"
-            git -C x48 apply --unidiff-zero --reverse "$probes/$variant.patch"
-            git -C x48 diff --exit-code -- src/
-          done
+          (
+            cd n258
+            cmake --build out -j3 --target qb-io-test-system-tcp-socket-loopback \
+              qb-io-test-system-transport-accept-loopback qb-io-test-unit-session-registry \
+              qb-io-test-system-tls-close-notify qb-io-test-system-datagram-spellings \
+              qb-io-test-system-read-suspension qb-io-test-system-text-session-loopback \
+              qb-io-test-system-tls-read-wants-write qb-io-test-system-handler-throws \
+              qb-io-test-system-udp-datagram qb-io-test-unit-protocol-handler-throws qb-io-test-unit-stream-limits \
+              qb-io-test-unit-protocol-base-framing qb-io-test-unit-stream-templates qb-io-test-unit-stream-drain-cost \
+              qb-io-test-system-raw-output-drains qb-io-test-system-text-protocol-roundtrip
+            ctest --test-dir out -j1 --no-tests=error --output-on-failure \
+              -R '^qb-io-test-(system-(transport-accept-loopback|tls-close-notify|datagram-spellings|tcp-socket-loopback|read-suspension|text-session-loopback|tls-read-wants-write|handler-throws|udp-datagram|raw-output-drains|text-protocol-roundtrip)|unit-(session-registry|protocol-base-framing|protocol-handler-throws|stream-drain-cost|stream-templates|stream-limits))$'
+          )
+          echo "TCP_VARIANT n258"
+          VARIANT=n258 python3 "$probes/measure.py" rel330/out n258/out
+          step_clients n258/out n258
