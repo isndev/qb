@@ -1,0 +1,315 @@
+--- a/src/qb/io/async/io.h
++++ b/src/qb/io/async/io.h
+@@ -186,0 +187,3 @@
++    received, ///< successful transport read
++    writable, ///< the read would block; serve the write alone
++    resumed,  ///< slice retained bytes without reading the socket
+@@ -4010,25 +4013,2 @@
+-            if constexpr (detail::destructible_object<_Derived>) {
+-                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+-                // slice's handlers run; set, this returns at once and its caller tests the mark too.
+-                const detail::frame_mark mark{Derived};
+-                const bool               alive = process_messages();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                // The protocols it retired end under the mark: false for an object one of their destructors destroyed,
+-                // whose caller reads its own frame's mark before this answer.
+-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                if (mark.destroyed()) [[unlikely]]
+-                    return detail::suspended_dispatch::served;
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            } else {
+-                if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+-                    return detail::suspended_dispatch::failed;
+-                Derived.eof();
+-                handle_post_read();
+-                feed_held_input();
+-                return detail::suspended_dispatch::served;
+-            }
++            // The dispatch owns the lifetime mark and the only framing loop. Retained bytes precede any new read.
++            return detail::suspended_dispatch::resumed;
+@@ -5076,0 +5057,93 @@
++    detail::suspended_dispatch
++    read_into_buffer(event::io const &event, std::size_t &ret) noexcept {
++        if (_read_paused != detail::read_flowing) [[unlikely]]
++            return suspended_read();
++        constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
++        ret = static_cast<std::size_t>(Derived.read());
++        if (unlikely(ret == invalid_ret)) {
++            if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
++                if constexpr (detail::tls_io<_Derived>) {
++                    if (Derived.transport().read_wants_write()) {
++                        watch_write_for_read();
++                        return detail::suspended_dispatch::returned;
++                    }
++                }
++                // A writability reported with it is served, as if it had come alone -- a socket the application shut
++                // for receiving (Linux, every backend: readable for good, its read would block) or for sending
++                // (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back for ever (Huly
++                // QB-1284; 3.3.0 the same). A stream object there now writes, meets EPIPE and ends.
++                if (event._revents & EV_WRITE)
++                    return detail::suspended_dispatch::writable;
++                return detail::suspended_dispatch::returned;
++            }
++            return detail::suspended_dispatch::failed;
++        }
++        if constexpr (detail::resets_input_per_read<_Derived>) {
++            // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
++            // for itself (Huly QB-1284): never the end of an object that serves every peer. A served dispatch, as a
++            // suspended read's: its write half runs -- returned from here, a run of datagrams it drops kept every answer
++            // queued, the socket readable again at each pass and the read first. The next datagram
++            // comes at the next readiness.
++            if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped))) {
++                return detail::suspended_dispatch::served;
++            }
++        }
++
++        // Check for buffer size limit exceeded (DoS protection)
++        if (unlikely(ret == static_cast<std::size_t>(-2))) {
++            _system_error = 0;
++            _reason       = -3; // Buffer size limit exceeded (DoS protection)
++            return detail::suspended_dispatch::failed;
++        }
++
++        // Update statistics
++        _bytes_read += ret;
++        return detail::suspended_dispatch::received;
++    }
++
++    template <class Frame>
++    detail::suspended_dispatch
++    serve_read(event::io const &event, [[maybe_unused]] const Frame &frame) noexcept {
++        constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
++        std::size_t ret = invalid_ret;
++        const auto result = read_into_buffer(event, ret);
++        if (result != detail::suspended_dispatch::received && result != detail::suspended_dispatch::resumed)
++            return result;
++        // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
++        if constexpr (detail::destructible_object<_Derived>) {
++            const bool alive = process_messages(); // false for an object its handler destroyed: the mark is read then
++            if (!alive && frame.destroyed()) [[unlikely]]
++                return detail::suspended_dispatch::returned;
++            // The protocols it retired end under the frame: false for an object one of their destructors destroyed.
++            if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this)) {
++                if (frame.destroyed()) [[unlikely]]
++                    return detail::suspended_dispatch::returned;
++                return detail::suspended_dispatch::failed;
++            }
++        } else if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
++            return detail::suspended_dispatch::failed;
++
++        Derived.eof();
++        handle_post_read();
++        if constexpr (detail::destructible_object<_Derived>) {
++            if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
++                if (frame.destroyed()) [[unlikely]] // by the handler handle_post_read() ran
++                    return detail::suspended_dispatch::returned;
++            }
++            if constexpr (detail::resets_input_per_read<_Derived>) {
++                if (Derived.pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
++                    Derived.in().reset();
++                    this->_protocol->reset();
++                }
++            }
++        }
++        if constexpr (requires { Derived.held_input(); }) {
++            // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
++            if (ret == invalid_ret) [[unlikely]]
++                feed_held_input();
++            else
++                feed_held_input(ret);
++        }
++        return detail::suspended_dispatch::served;
++    }
++
+@@ -5152,39 +5225,2 @@
+-            // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
+-            // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
+-            if ((_reason | _read_paused) != 0) [[unlikely]] {
+-                if (_reason) {
+-                    if (likely(old_should_flush))
+-                        Derived.flush(ret);
+-                    if (Derived.pendingWrite()) {
+-                        this->ready_to_write();
+-                        _on_message = false;
+-                        return true;
+-                    }
+-                    _on_message = false;
+-                    return false;
+-                }
+-                // The handler of this message suspended reading (`pause_reading()`): it is the last of the pass,
+-                // consumed whole, and what follows it stays in the buffer for the resume. Neither an error nor an
+-                // end. A message that suspends AND ends the protocol ends it: the test below, as before.
+-                if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
+-                    if (likely(old_should_flush))
+-                        Derived.flush(ret);
+-                    _on_message = false;
+-                    return true;
+-                }
+-            }
+-            // !ok() OR _protocol dropped entirely by onMessage() (clear_protocols() → the NoProtocol
+-            // sentinel, whose ok() is false). Caught by ok() alone — no per-message null check.
+-            if (unlikely(!this->_protocol->ok())) {
+-                if (likely(old_should_flush))
+-                    Derived.flush(ret);
+-                if (Derived.pendingWrite()) {
+-                    this->ready_to_write();
+-                    _on_message = false;
+-                    return true;
+-                }
+-                _system_error = 0;
+-                _reason       = -1;
+-                _on_message   = false;
+-                return false;
+-            }
++            if (_reason || _read_paused == detail::read_suspended || !this->_protocol->ok()) [[unlikely]]
++                return finish_message(ret, old_should_flush);
+@@ -5211,0 +5248,22 @@
++    // A handler stopped this pass. A disconnect takes precedence over suspension, as does a
++    // protocol error. Consume the message before testing for output, with the dispatch flag raised.
++    bool
++    finish_message(std::size_t size, bool flush) noexcept {
++        const bool ended = _reason != 0;
++        const bool suspended = !ended && _protocol->ok();
++        if (flush)
++            Derived.flush(size);
++        bool alive = suspended;
++        if (!suspended) {
++            if (Derived.pendingWrite()) {
++                this->ready_to_write();
++                alive = true;
++            } else if (!ended) {
++                _system_error = 0;
++                _reason = -1;
++            }
++        }
++        _on_message = false;
++        return alive;
++    }
++
+@@ -5453,67 +5511 @@
+-            constexpr const std::size_t invalid_ret = static_cast<std::size_t>(-1);
+-
+-            // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
+-            if (_read_paused != detail::read_flowing) [[unlikely]] {
+-                if constexpr (detail::destructible_object<_Derived>) {
+-                    const detail::suspended_dispatch outcome = suspended_read();
+-                    if (frame.destroyed()) [[unlikely]]
+-                        return;
+-                    if (outcome == detail::suspended_dispatch::returned)
+-                        goto dispatched;
+-                    if (outcome == detail::suspended_dispatch::failed)
+-                        goto error;
+-                } else {
+-                    switch (suspended_read()) {
+-                        case detail::suspended_dispatch::returned:
+-                            goto dispatched;
+-                        case detail::suspended_dispatch::failed:
+-                            goto error;
+-                        case detail::suspended_dispatch::served:
+-                            break;
+-                    }
+-                }
+-                ok = true; // served: a dispatch that read nothing for the application is not one that did nothing
+-                goto read_served;
+-            }
+-
+-            auto ret = static_cast<std::size_t>(Derived.read());
+-            if (unlikely(ret == invalid_ret)) {
+-                if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
+-                    if constexpr (detail::tls_io<_Derived>) {
+-                        if (Derived.transport().read_wants_write()) {
+-                            watch_write_for_read();
+-                            goto dispatched;
+-                        }
+-                    }
+-                    // A writability reported with it is served, as if it had come alone -- a socket the application shut
+-                    // for receiving (Linux, every backend: readable for good, its read would block) or for sending
+-                    // (macOS, poll: POLLHUP alone, handed as both) wrote nothing, the loop coming back for ever (Huly
+-                    // QB-1284; 3.3.0 the same). A stream object there now writes, meets EPIPE and ends.
+-                    if (event._revents & EV_WRITE)
+-                        goto read_served;
+-                    goto dispatched;
+-                }
+-                goto error;
+-            }
+-            if constexpr (detail::resets_input_per_read<_Derived>) {
+-                // One datagram taken off the socket and dropped -- longer than what a read keeps, or refused by the system
+-                // for itself (Huly QB-1284): never the end of an object that serves every peer. A served dispatch, as a
+-                // suspended read's: its write half runs -- returned from here, a run of datagrams it drops kept every answer
+-                // queued, the socket readable again at each pass and the read first. The next datagram
+-                // comes at the next readiness.
+-                if (unlikely(ret == static_cast<std::size_t>(qb::io::ErrDatagramDropped))) {
+-                    ok = true;
+-                    goto read_served;
+-                }
+-            }
+-
+-            // Check for buffer size limit exceeded (DoS protection)
+-            if (unlikely(ret == static_cast<std::size_t>(-2))) {
+-                _system_error = 0;
+-                _reason       = -3; // Buffer size limit exceeded (DoS protection)
+-                goto error;
+-            }
+-
+-            // Update statistics
+-            _bytes_read += ret;
+-            // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
++            const auto outcome = serve_read(event, frame);
+@@ -5521,2 +5513 @@
+-                const bool alive = process_messages(); // false for an object its handler destroyed: the mark is read then
+-                if (!alive && frame.destroyed()) [[unlikely]]
++                if (frame.destroyed()) [[unlikely]]
+@@ -5524,22 +5514,0 @@
+-                // The protocols it retired end under the frame: false for an object one of their destructors destroyed.
+-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this)) {
+-                    if (frame.destroyed()) [[unlikely]]
+-                        return;
+-                    goto error;
+-                }
+-            } else if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
+-                goto error;
+-
+-            Derived.eof();
+-            handle_post_read();
+-            if constexpr (detail::destructible_object<_Derived>) {
+-                if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
+-                    if (frame.destroyed()) [[unlikely]] // by the handler handle_post_read() ran
+-                        return;
+-                }
+-                if constexpr (detail::resets_input_per_read<_Derived>) {
+-                    if (Derived.pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
+-                        Derived.in().reset();
+-                        this->_protocol->reset();
+-                    }
+-                }
+@@ -5547,2 +5516,5 @@
+-            feed_held_input(ret);
+-            ok = true;
++            if (outcome == detail::suspended_dispatch::returned)
++                goto dispatched;
++            if (outcome == detail::suspended_dispatch::failed)
++                goto error;
++            ok = outcome == detail::suspended_dispatch::served;
+--- a/src/qb/io/protocol/base.h
++++ b/src/qb/io/protocol/base.h
+@@ -100,3 +100,4 @@
+-        auto        it     = buffer.begin() + _offset;
+-        while (it != buffer.end()) {
+-            if (*it == _EndByte) {
++        const auto first  = buffer.begin();
++        const auto length = static_cast<std::size_t>(buffer.end() - first);
++        for (auto i = _offset; i < length; ++i) {
++            if (*(first + i) == _EndByte) {
+@@ -104 +105 @@
+-                return static_cast<std::size_t>(it - buffer.begin()) + delimiter_size;
++                return i + delimiter_size;
+@@ -106 +106,0 @@
+-            ++it;
+@@ -108 +108 @@
+-        _offset = it - buffer.begin();
++        _offset = length;
