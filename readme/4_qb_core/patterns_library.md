@@ -440,7 +440,7 @@ co_await qb::run_saga(ctx, [ok, silent](qb::ScopedCoroContext c, qb::SagaScope &
     (void) co_await qb::ask(c, silent, SagaQ{5}, 30ms);           // step 3 TIMES OUT → rollback
 });
 ```
-<!-- src: qb/tests/core/system/patterns/saga-cancel.cpp:118-131 -->
+<!-- src: qb/tests/core/system/patterns/saga-cancel.cpp:118-136 -->
 
 ---
 
