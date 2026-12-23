@@ -25,13 +25,14 @@
  *   - a hash with throwing swap keeps copy construction but cannot use copy assignment.
  *   - a value whose destructor reaches back into its map dies with the map whole: evicted or replaced once the new
  *     value is in, cleared, destroyed with the map or moved over once nothing names it; clear() and the destructor
- *     allocate nothing; a key that cannot be assigned still evicts.
+ *     allocate nothing; a key that cannot be assigned still evicts; a put() out of memory leaves a map that works on.
  */
 
 #include <atomic>
 #include <cstddef>
 #include <optional>
 #include <gtest/gtest.h>
+#include <new>
 #include <qb/core/patterns.h>
 #include <stdexcept>
 #include <type_traits>
@@ -43,12 +44,16 @@
 // This binary's allocations, counted: what clear() and the destructor allocate is read as the count's difference.
 namespace dedup_map_alloc {
 std::atomic<std::size_t> made{0};
+std::atomic<std::size_t> refuse{0}; ///< n: the n-th allocation from now is refused; 0: none is, or it was
 } // namespace dedup_map_alloc
 
 bool
 qb::test::global_allocation::admit(std::size_t) noexcept {
     dedup_map_alloc::made.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    std::size_t const left = dedup_map_alloc::refuse.load(std::memory_order_relaxed);
+    if (left != 0)
+        dedup_map_alloc::refuse.store(left - 1, std::memory_order_relaxed);
+    return left != 1;
 }
 
 namespace throwing_swap_test {
@@ -241,8 +246,8 @@ TEST(DedupMap, MoveConstructionAndAssignmentRetainLru) {
 // A cached value whose destructor reaches back into its map -- a response holding a handle that tells the responder
 // it is gone -- dies with the map whole. A Tattler, as it dies, looks a key up in its map and records what it saw (the
 // map's size, whether the key is there and the key field of what it found); some also put an entry. A sticky one keeps
-// its map when it is moved from, so the moved-from value an eviction leaves in its node reaches back too, from inside
-// the list's pop_front(): which unlinks the node before it destroys the entry (libstdc++, libc++ and the MSVC STL).
+// its map when it is moved from: it would show an eviction that moved it out. An evicted value dies inside the list's
+// pop_front(), which unlinks the node before it destroys the entry (libstdc++, libc++ and the MSVC STL).
 // Until 3.4 clear() destroyed the values while the index still named them, an eviction destroyed the evicted value
 // before the new entry was in, a replacement released the old value inside the assignment, the destructor destroyed
 // the values after the index, and a move assignment destroyed the old values while the old index named them: a value
@@ -358,23 +363,50 @@ TEST(DedupMap, AnEvictedValueDiesOnceTheNewEntryIsIn) {
     EXPECT_TRUE(m.contains(3));
 }
 
-TEST(DedupMap, WhatAnEvictionLeavesInTheNodeDiesUnlinkedAndUnlisted) {
+TEST(DedupMap, AnEvictedValueDiesInItsNodeUnlinkedAndUnlistedTheNewEntryIn) {
     using namespace dedup_map_reentry_test;
     g_seen.clear();
     Map m(2);
-    m.put(1, Tattler{1, m, 1, 0, true}); // sticky: its moved-from self reaches back from inside pop_front()
+    m.put(1, Tattler{1, m, 1, 0, true}); // sticky: had the eviction moved it out, its moved-from self would reach back too
     m.put(2, Tattler{});
     g_seen.clear();      // put()'s own argument, moved from into the node, reached back as it died
     m.put(3, Tattler{}); // evicts 1
-    ASSERT_EQ(g_seen.size(), 2u);
-    EXPECT_TRUE(g_seen[0].moved_from) << "first the moved-from value, in the node the list destroys";
-    EXPECT_EQ(g_seen[0].size, 1u) << "the node is out of the list as what is in it dies";
+    ASSERT_EQ(g_seen.size(), 1u) << "the evicted value is not moved: it dies where it stood, once";
+    EXPECT_FALSE(g_seen[0].moved_from);
+    EXPECT_EQ(g_seen[0].size, 2u) << "the new entry is in, and the evicted one's node out of the list";
     EXPECT_FALSE(g_seen[0].found) << "and out of the index";
-    EXPECT_FALSE(g_seen[1].moved_from) << "then the evicted value, at the end of put()";
-    EXPECT_EQ(g_seen[1].size, 2u);
-    EXPECT_FALSE(g_seen[1].found);
     EXPECT_TRUE(m.contains(2));
     EXPECT_TRUE(m.contains(3));
+}
+
+// A response type that declares its copy and no move: a move of it copies, and leaves the value it came from as it was.
+// An eviction that moved the value out left one to die in the node, before the new entry was in: what it put brought
+// the map above its capacity.
+TEST(DedupMap, AnEvictedValueOfATypeThatOnlyCopiesDiesWithTheMapWholeToo) {
+    struct Copied {
+        qb::dedup_map<int, Copied> *map = nullptr; ///< the one object it is given to puts an entry in it as it dies
+        Copied()                        = default;
+        Copied(Copied const &) noexcept {}
+        Copied &
+        operator=(Copied const &) noexcept {
+            return *this;
+        }
+        ~Copied() {
+            if (auto *const m = std::exchange(map, nullptr))
+                m->put(9, Copied{});
+        }
+    };
+    qb::dedup_map<int, Copied> m(2);
+    m.put(1, Copied{});
+    m.put(2, Copied{});
+    const_cast<Copied *>(m.find(1))->map = &m;
+    ASSERT_NE(m.find(2), nullptr); // 1 is the least recently used again
+    m.put(3, Copied{});            // evicts 1, which puts 9, which evicts 2
+    EXPECT_EQ(m.size(), 2u) << "the map holds no more than its capacity";
+    EXPECT_FALSE(m.contains(1));
+    EXPECT_FALSE(m.contains(2));
+    EXPECT_TRUE(m.contains(3));
+    EXPECT_TRUE(m.contains(9));
 }
 
 TEST(DedupMap, AReplacedValueDiesOnceItsSuccessorIsIn) {
@@ -477,4 +509,47 @@ TEST(DedupMap, ClearAndTheDestructorAllocateNothing) {
     before = dedup_map_alloc::made.load();
     m.reset();
     EXPECT_EQ(dedup_map_alloc::made.load() - before, 0u) << "the destructor allocated";
+}
+
+/**
+ * @test A put() that runs out of memory, at each allocation it makes in turn: it throws, the key is not found, no other
+ *       entry of the map is lost but one it was evicting, and the puts that follow -- of the same key too -- are found,
+ *       within the capacity. An entry the index had no memory to name must not take another entry of its key out of the
+ *       index as it leaves.
+ */
+TEST(DedupMap, APutOutOfMemoryLeavesAMapThatWorksOn) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none refused";
+    for (bool const full : {false, true}) {
+        SCOPED_TRACE(full ? "the map full" : "room in the map");
+        int refused = 0;
+        for (std::size_t nth = 1;; ++nth) {
+            qb::dedup_map<int, int> m(3);
+            for (int k = 1; k <= (full ? 3 : 1); ++k)
+                m.put(k, 10 * k);
+            dedup_map_alloc::refuse.store(nth);
+            bool threw = false;
+            try {
+                m.put(7, 70);
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            bool const reached = dedup_map_alloc::refuse.exchange(0) == 0;
+            ASSERT_EQ(threw, reached) << "allocation " << nth;
+            if (!threw)
+                break;
+            ++refused;
+            EXPECT_FALSE(m.contains(7)) << "allocation " << nth;
+            EXPECT_LE(m.size(), 3u) << "allocation " << nth;
+            m.put(7, 71);
+            for (int k = 11; k <= 12; ++k) { // fills the map again: what the refused put left is evicted before 7
+                m.put(k, 10 * k);
+                EXPECT_LE(m.size(), 3u) << "allocation " << nth;
+            }
+            ASSERT_NE(m.find(7), nullptr) << "allocation " << nth;
+            EXPECT_EQ(*m.find(7), 71);
+            EXPECT_TRUE(m.contains(11) && m.contains(12)) << "allocation " << nth;
+        }
+        EXPECT_GE(refused, 1) << "no allocation was refused";
+    }
 }
