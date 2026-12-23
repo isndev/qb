@@ -183,10 +183,10 @@ dec_egen:
 
 /* Both paths of epoll_poll() inline the one wait below: a non-blocking pass is then upstream's and a test of its
  * timeout, the count of what it fed and the verdict dead code there. Written as one function with the wait made
- * again, the deadline and the whole wait kept across the system call, it cost the NOWAIT pass over a quiet socket 3 %
- * (qb Huly QB-1283: 98 ns against 101, g++-14, measured in a shuffled order). Forced for clang too: libecb's
+ * again, the deadline and the whole wait kept across the system call, it cost the NOWAIT pass over a quiet socket more
+ * (qb Huly QB-1283). Forced for clang too: libecb's
  * ECB_GCC_VERSION is 0 under clang, which made it a hint there; clang-cl, which defines _MSC_VER as
- * well, takes the attribute. The pass measured with g++-14 and clang 19: qev's CHANGELOG. */
+ * well, takes the attribute. */
 #if ECB_GCC_VERSION(3, 1) || ECB_CLANG_VERSION(2, 8)
 #define EV_EPOLL_WAIT_INLINE static inline __attribute__((__always_inline__))
 #elif defined(_MSC_VER)

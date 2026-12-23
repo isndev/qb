@@ -501,7 +501,7 @@ again:
                the wait is over, no time left. Written into `timeout`, where the block after the drains
                finds none and ends the pass; the test that enters that block needs no change, so a non-blocking pass
                runs no more code. A flag of its own, `blocking` cleared here, or that test reading `timeout` each
-               cost clang 19's NOWAIT pass about 0.3 ns (measured in an alignment family). */
+               made clang 19's NOWAIT pass slower. */
             if (ret == 0 && pms >= 0 && pms < INT_MAX)
                 timeout = EV_TS_CONST(0.);
         }
@@ -562,9 +562,9 @@ again:
                  * spent with the expiry -- submitted again here, since fd_reify, which the drain asked for, runs only
                  * with the next pass: one timerfd_settime and one io_uring_enter, on this path alone. With the poll
                  * the wait made again ends as a first wait does; on poll(2)'s timeout alone, whole milliseconds
-                 * rounded up, it ends later by up to that millisecond (measured, 300 such passes three times on Linux
-                 * 6.6: 0.28 ms late at the median with the poll, a first wait's own lateness there, and 0.74 to
-                 * 0.79 ms on the timeout alone). The watcher's mask is put back as the reify would compute it, so
+                 * rounded up, it ends later by up to that millisecond; with the poll it ends as late as a first wait
+                 * does.
+                 * The watcher's mask is put back as the reify would compute it, so
                  * that this reify finds nothing changed and submits no second poll. */
                 struct itimerspec its;
                 iouring_tfd_to = tfd_to;
