@@ -1304,7 +1304,10 @@ policy.
   75, and its ctest entry reads Skipped, where it read Passed (Huly QB-1284).** ctest counts an entry Passed when its
   binary exits 0, and a GoogleTest binary whose every case skipped itself exits 0: in 3.3.0 such an entry read Passed
   and proved nothing, unless it was registered `REQUIRES live` and its skip printed
-  `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION` reads as Skipped, as before. Every
+  `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION` read as Skipped. `qb_add_test()` sets
+  that expression on no entry now: CTest ranks a matched skip expression before the exit code, so a `REQUIRES live`
+  binary that printed the phrase read Skipped whatever its cases did, a failure among them too. Such an entry is now
+  Skipped when no case of it ran, Failed when one failed, Passed otherwise, by its exit code as every other. Every
   binary `qb_add_test()` builds -- qb's own, and a module's through `qb_register_module_test()` -- now links
   `qb-test-main`, an archive whose `main()` takes the place of `gtest_main`'s. It returns
   `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when no case ran and none failed -- every case the binary was asked to run
@@ -1318,7 +1321,13 @@ policy.
   `--gtest_list_tests` and `--help` exit 0 as before: a caller that selects cases or asks for a list reads GoogleTest's
   own answer. A test whose own unit defines `main()` keeps it, the archive's member never pulled, and can return
   `qb::test::no_case_ran_or(RUN_ALL_TESTS())` itself (`tests/shared/qb_test_no_case_ran.h`, on its include path through
-  `qb-test-main`). Witnessed in `qb-io-test-unit-no-case-ran`: every case skipped, none registered, every one disabled,
+  `qb-test-main`). One that returns `RUN_ALL_TESTS()` as it is exits 0 when every case skipped, under GoogleTest's
+  summary of a run of which no case passed (`[  PASSED  ] 0 tests.`): every entry appends that line to its
+  `FAIL_REGULAR_EXPRESSION`, so such an entry reads Failed, never Passed -- and Skipped when the binary exits 75 under
+  the same line, since CTest reads the skip code first. The expression matches any line an entry prints, its own as
+  well as GoogleTest's: a test that passes and prints that line reads Failed, and an entry registered with a filter
+  that matches no case would too; `WILL_FAIL` turns a match into Passed. `qb_add_test()` registers no filter and sets
+  no `WILL_FAIL`. Witnessed in `qb-io-test-unit-no-case-ran`: every case skipped, none registered, every one disabled,
   one case passed or failed, an exit code or an abort after the cases, a filter that matches none (given and from the
   environment), an empty shard and one shard of one, the list of the cases, the help, a binary with its own `main()`,
   and a qb entry's `SKIP_RETURN_CODE`.
