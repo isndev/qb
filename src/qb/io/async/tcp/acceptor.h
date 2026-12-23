@@ -50,7 +50,8 @@ namespace qb::io::async::tcp {
 template <typename _Derived, typename _Prot>
 class acceptor
     : public input<acceptor<_Derived, _Prot>>
-    , public _Prot {
+    , public _Prot
+    , public ::qb::io::async::detail::registry_lifetime {
     friend std::type_identity<acceptor>
     qb_part_found(qb::detail::part_tag<acceptor>, const volatile void *) {
         return {};
@@ -110,6 +111,7 @@ public:
      * would corrupt libev's per-fd bookkeeping. A no-op if already stopped.
      */
     ~acceptor() {
+        this->mark_destroyed();
         this->_async_event.stop();
     }
 

@@ -2681,7 +2681,8 @@ private:
      */
     bool
     process_messages() noexcept {
-        std::size_t ret = 0u;
+        std::size_t                 ret   = 0u;
+        [[maybe_unused]] const auto frame = detail::registry_frame_for(Derived);
 
         _on_message = true;
         while ((ret = this->_protocol->getMessageSize()) > 0) {
@@ -2721,6 +2722,10 @@ private:
             // unwinding).
             try {
                 protocol->onMessage(ret);
+                if constexpr (std::is_base_of_v<detail::registry_lifetime, _Derived>) {
+                    if (frame.destroyed()) [[unlikely]]
+                        return false;
+                }
                 ++_messages_processed; // Update statistics: message successfully processed
             } catch (...) {
                 if constexpr (detail::resets_input_per_read<_Derived>) {
@@ -2859,7 +2864,8 @@ private:
      */
     void
     on(event::io const &event) {
-        constexpr const auto invalid_ret = static_cast<std::size_t>(-1);
+        constexpr const auto        invalid_ret = static_cast<std::size_t>(-1);
+        [[maybe_unused]] const auto frame       = detail::registry_frame_for(Derived);
         // Keep a strong reference to prevent UAF for the entire duration of this handler:
         //   - When process_messages() triggers extractSession() (e.g. WebSocket upgrade), the io_handler drops the last shared_ptr to *this.
         //   - When dispose() invokes Derived.on(event::disconnected) and the
@@ -2942,7 +2948,12 @@ private:
             // Update statistics
             _bytes_read += ret;
             // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
-            if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this))
+            const bool alive = process_messages();
+            if constexpr (std::is_base_of_v<detail::registry_lifetime, _Derived>) {
+                if (frame.destroyed()) [[unlikely]]
+                    return;
+            }
+            if (!_protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this))
                 goto error;
 
             detail::asked<detail::operation::eof>(Derived).eof();
@@ -3146,6 +3157,14 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
+
+        detail::registry_lifetime *registry = nullptr;
+        if constexpr (detail::component_t<_Derived>::has_server) {
+            auto &server = detail::component_of(Derived).server();
+            if constexpr (requires { server.session_registry(); })
+                registry = &server.session_registry();
+        }
+        detail::registry_lifetime::frame registry_frame{registry};
         // Who ended the connection, read before the hooks run: a socket refused for good (an error: its loop's kill), or
         // no reason of this object's and a protocol still ok -- the peer's EOF or a read error.
         [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
@@ -3164,6 +3183,8 @@ protected:
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
+        if (registry_frame.destroyed()) [[unlikely]]
+            return;
         _read_paused = detail::read_flowing;
 
         if constexpr (detail::component_t<_Derived>::has_server) {
@@ -3922,6 +3943,14 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
+
+        detail::registry_lifetime *registry = nullptr;
+        if constexpr (detail::component_t<_Derived>::has_server) {
+            auto &server = detail::component_of(Derived).server();
+            if constexpr (requires { server.session_registry(); })
+                registry = &server.session_registry();
+        }
+        detail::registry_lifetime::frame registry_frame{registry};
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060; a kill, its socket
@@ -3941,6 +3970,8 @@ protected:
             });
         }
 
+        if (registry_frame.destroyed()) [[unlikely]]
+            return;
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
@@ -6297,6 +6328,14 @@ protected:
         if (_is_disposed)
             return;
         _is_disposed = true;
+
+        detail::registry_lifetime *registry = nullptr;
+        if constexpr (detail::component_t<_Derived>::has_server) {
+            auto &server = detail::component_of(Derived).server();
+            if constexpr (requires { server.session_registry(); })
+                registry = &server.session_registry();
+        }
+        detail::registry_lifetime::frame registry_frame{registry};
         // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the hooks below -- its
         // own when nothing of the object is on the stack (`disconnect_now()`), or the one of its stack it is under --,
         // whose mark is read as on(event::disconnected&&) returns. Nothing for any other object.
@@ -6334,6 +6373,8 @@ protected:
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
+        if (registry_frame.destroyed()) [[unlikely]]
+            return;
         _read_paused = detail::read_flowing;
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop

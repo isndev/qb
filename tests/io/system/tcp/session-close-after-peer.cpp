@@ -38,6 +38,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -66,20 +67,22 @@ using namespace qb::io::test::close_after_peer;
 // What the session under test saw and left: one session per case; the loop, the server and the peer share the
 // test's thread.
 struct State {
-    int                destroyed      = 0;
-    int                disconnected   = 0;
-    int                reason         = 0;
-    bool               lingering_seen = false;
-    int                commands       = 0; ///< commands the session has read
-    steady::time_point command_at{};
-    double             destroyed_ms           = -1; ///< since the last command
-    std::size_t        closing_at_destruction = 99;
-    ::socket_type      handle                 = qb::io::invalid_socket;
-    qb::uuid           id{};
-    qb::duration       linger           = 2s;
-    std::size_t        max_message_size = 0;
-    int                eos              = 0;  ///< `event::eos` told to the session
-    int                error            = -1; ///< what its end told as its error
+    std::function<void()> on_disconnect;
+    std::function<void()> on_registered;
+    int                   destroyed      = 0;
+    int                   disconnected   = 0;
+    int                   reason         = 0;
+    bool                  lingering_seen = false;
+    int                   commands       = 0; ///< commands the session has read
+    steady::time_point    command_at{};
+    double                destroyed_ms           = -1; ///< since the last command
+    std::size_t           closing_at_destruction = 99;
+    ::socket_type         handle                 = qb::io::invalid_socket;
+    qb::uuid              id{};
+    qb::duration          linger           = 2s;
+    std::size_t           max_message_size = 0;
+    int                   eos              = 0;  ///< `event::eos` told to the session
+    int                   error            = -1; ///< what its end told as its error
 };
 State *g_state = nullptr;
 
@@ -135,6 +138,8 @@ public:
         ++g_state->disconnected;
         g_state->reason = event.reason;
         g_state->error  = event.error_code.value();
+        if (g_state->on_disconnect)
+            g_state->on_disconnect();
     }
 
     /// What libev's fd_kill() does to the watcher of a descriptor its backend refused.
@@ -153,6 +158,8 @@ public:
             session.set_max_message_size(g_state->max_message_size);
         g_state->handle = session.transport().native_handle();
         g_state->id     = session.id();
+        if (g_state->on_registered)
+            g_state->on_registered();
     }
 };
 
@@ -647,6 +654,57 @@ TEST_F(SessionCloseAfterPeer, ASessionItsSizeGuardEndsClosesAtOnce) {
     EXPECT_EQ(state.reason, static_cast<int>(qb::io::async::event::disconnect_reason::message_too_large));
     EXPECT_EQ(state.closing_at_destruction, 0u) << "a flooder's session was handed to the loop";
     EXPECT_FALSE(descriptor_open(state.handle));
+}
+
+/**
+ * @test A peer closes and the session's disconnected handler releases its server.
+ * @brief The loop holds the active session through the callback. Its server is gone when the handler returns.
+ */
+TEST_F(SessionCloseAfterPeer, APeerCloseCanReleaseTheServerInTheDisconnectHandler) {
+    ASSERT_NO_FATAL_FAILURE(open());
+    state.on_disconnect = [&] {
+        server.reset();
+    };
+    peer.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return state.destroyed == 1; }));
+    EXPECT_FALSE(server);
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_FALSE(descriptor_open(state.handle));
+}
+
+/**
+ * @test An owner can keep a session alive past the server its disconnect handler releases.
+ */
+TEST_F(SessionCloseAfterPeer, ALocalDisconnectCanReleaseTheServerInTheDisconnectHandler) {
+    ASSERT_NO_FATAL_FAILURE(open());
+    auto held = server->session(state.id);
+    ASSERT_TRUE(held);
+    state.on_disconnect = [&] {
+        server.reset();
+    };
+    held->disconnect();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return !server; }));
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_EQ(state.destroyed, 0);
+    peer.close();
+    held.reset();
+    EXPECT_EQ(state.destroyed, 1);
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(state.handle); }));
+}
+
+TEST_F(SessionCloseAfterPeer, ARegistrationHookCanReleaseItsServer) {
+    server = std::make_unique<Server>();
+    ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const auto port = server->transport().local_endpoint().port();
+    server->start();
+    state.on_registered = [&] {
+        server.reset();
+    };
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return !server; }));
+    EXPECT_EQ(state.destroyed, 1);
+    peer.close();
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(state.handle); }));
 }
 
 // Somebody holds the session past its own-ended dispose. Its watcher was armed when it ended; a disposed session whose

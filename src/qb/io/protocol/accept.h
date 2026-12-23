@@ -26,6 +26,7 @@
 #define QB_IO_ASYNC_PROTOCOL_ACCEPT_H
 #include "../async/protocol.h"
 #include "../async/teardown.h" /* detail::log_handler_exception (Huly QB-1283) */
+#include "../async/destructible.h"
 
 namespace qb::io::transport {
 class accept;
@@ -111,10 +112,15 @@ public:
      */
     void
     onMessage(std::size_t /*size*/) noexcept final { // size is unused
+        [[maybe_unused]] const auto frame = async::detail::registry_frame_for(this->_io);
         try {
             this->_io.on(std::move(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted()));
         } catch (...) {
             async::detail::log_handler_exception("an acceptor's on(socket)", "the acceptor goes on");
+        }
+        if constexpr (std::is_base_of_v<async::detail::registry_lifetime, _IO_>) {
+            if (frame.destroyed()) [[unlikely]]
+                return;
         }
         if (auto &accepted = static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted(); accepted.is_open()) [[unlikely]]
             accepted.close();
