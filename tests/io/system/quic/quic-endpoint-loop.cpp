@@ -62,6 +62,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1820,6 +1821,7 @@ namespace quic_endpoint_loop_generation_test {
 /// A server that writes what it is told in one line: "+N" a connection N, "-N" its close (N 0: the endpoint's own).
 class GenerationServer : public qb::io::async::quic::endpoint {
 public:
+    using endpoint::endpoint;
     std::vector<std::string> told;
 
 protected:
@@ -1921,6 +1923,94 @@ TEST(QuicEndpointGeneration, EveryConnectedIsToldItsCloseBeforeItsIdIsGivenAgain
         c->close();
     for (auto &c : second)
         c->close();
+    qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_generation_test {
+
+/// A replacement hook may run user code, including another start of the endpoint.
+class StartInHook : public GenerationServer {
+public:
+    using GenerationServer::GenerationServer;
+    bool as_client = false;
+    bool called    = false;
+    bool accepted  = false;
+    bool threw     = false;
+
+    bool
+    start() {
+        if (as_client)
+            return connect(qb::io::uri{"quic://127.0.0.1:4433"});
+        return listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+    }
+
+protected:
+    void
+    backend_replaced() noexcept override {
+        if (std::exchange(called, true))
+            return;
+        try {
+            accepted = start();
+        } catch (...) {
+            threw = true;
+        }
+    }
+};
+
+} // namespace quic_endpoint_loop_generation_test
+
+/**
+ * @test During a restart a hook cannot start a second generation on the same backend.
+ * @brief Each outer start reaches the backend once. Only those two starts own a close.
+ */
+TEST(QuicEndpointGeneration, AStartFromTheReplacementHookIsRefusedDuringARestart) {
+    qb::io::async::init();
+    for (bool client : {false, true}) {
+        SCOPED_TRACE(client ? "connect" : "listen");
+        auto                                            backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+        auto                                           *raw     = backend.get();
+        quic_endpoint_loop_generation_test::StartInHook ep{std::move(backend)};
+        ep.as_client = client;
+        ASSERT_TRUE(ep.start());
+        ep.close();
+        ASSERT_FALSE(ep.called);
+        ASSERT_TRUE(ep.start());
+        ASSERT_TRUE(ep.called);
+        EXPECT_FALSE(ep.threw);
+        EXPECT_FALSE(ep.accepted);
+        EXPECT_EQ(raw->start_client_calls, client ? 2 : 0);
+        EXPECT_EQ(raw->start_server_calls, client ? 0 : 2);
+        ep.close();
+        EXPECT_EQ(raw->close_calls, 2);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A native listener whose replacement hook tried to start it still accepts and closes a real peer.
+ */
+TEST(QuicEndpointGeneration, ARefusedStartInTheHookLeavesAWorkingListener) {
+    namespace g = quic_endpoint_loop_generation_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::async::init();
+    g::StartInHook server;
+    ASSERT_TRUE(server.start());
+    server.close();
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(server.called);
+    EXPECT_FALSE(server.threw);
+    EXPECT_FALSE(server.accepted);
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    g::GenerationServer client;
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+    ASSERT_TRUE(pump_until([&] { return g::left_open(server.told) == 1 && g::left_open(client.told) == 1; }, std::chrono::seconds(5)));
+    server.close();
+    EXPECT_TRUE(pump_until([&] { return g::left_open(server.told) == 0; }, std::chrono::seconds(5)));
+    EXPECT_EQ(std::count(server.told.begin(), server.told.end(), "+1"), 1);
+    EXPECT_EQ(std::count(server.told.begin(), server.told.end(), "-1"), 1);
+    client.close();
     qb::io::async::listener::current.clear();
 }
 
