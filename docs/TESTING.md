@@ -50,11 +50,13 @@ are the two load-bearing lanes.
 
 ## Daemon policy: missing daemon SKIPS, never FAILS
 
-A `REQUIRES live` test derives from the module's shared skip-not-fail fixture
-(`qbm/redis/tests/shared/redis_integration_fixture.h`,
-`qbm/pgsql/tests/shared/pg_integration_fixture.hpp`). The endpoint is env-overridable
-(`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable the fixture `GTEST_SKIP`s with the
-sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE` and the client's own error. Every case of the
+A `REQUIRES live` test follows one skip-not-fail rule. Most derive from the module's shared
+fixture, which holds it (`qbm/redis/tests/shared/redis_integration_fixture.h`,
+`qbm/pgsql/tests/shared/pg_integration_fixture.hpp`); a suite built on `::testing::Test` or a
+static-exit binary applies the same rule, through the fixture's macro or written out in its own
+`SetUp`. The endpoint is env-overridable (`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable
+the `SetUp` `GTEST_SKIP`s with the sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE` and the
+client's own error. Every case of the
 binary skips: no case ran, qb's `main()` exits `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75), the entry's
 `SKIP_RETURN_CODE`, and the run reports **Skipped, not Failed** -- by the exit code. Never `throw` /
 `ASSERT` on a missing daemon. The sentinel decides no verdict: `REQUIRES live` sets no
@@ -66,9 +68,13 @@ fixture's connected (a failure with its own message), never for a condition of o
 not the daemon (a plain `GTEST_SKIP`).
 "Unreachable" is the PROCESS's: once a connection of the binary reached a DSN, a later fixture
 that cannot is a FAILURE with the client's error (the daemon went away mid-binary, or it refuses
-this connection), never the sentinel -- both fixtures keep a process-wide record per DSN
-(`QB_PG_DAEMON_UNREACHABLE`, `QB_REDIS_CONNECT_OR_SKIP`) -- and a Redis that answers but whose
+this connection), never the sentinel -- each fixture keeps a process-wide record of the
+endpoints a connection reached (`pg_reached_dsns()`, `redis_reached_uris()`), which its macro
+reads (`QB_PG_DAEMON_UNREACHABLE`, `QB_REDIS_CONNECT_OR_SKIP`) -- and a Redis that answers but whose
 FLUSHALL keeps failing (`-BUSY`, `-MISCONF`, `-LOADING`, `NOAUTH`) is reachable: a failure too.
+A PostgreSQL that answers is a failure as well, with one exception the pgsql fixture names: a
+build that cannot answer the authentication the server asks for (`pg_build_cannot_answer()`, a
+build without OpenSSL) skips with the sentinel.
 `FAIL()` returns from the base fixture's `SetUp` alone, so a derived `SetUp` that calls it returns
 on `IsSkipped() || HasFatalFailure()` -- never on `IsSkipped()` alone, which goes on with a client
 that is not connected and adds a second, misleading failure; a `TearDown` that issues a statement
@@ -76,9 +82,9 @@ skips it on the same condition. A Redis a whole budget was spent on -- one that 
 refusing FLUSHALL, whether or not this process had reached it, or one this process reached and that
 went away -- fails every later fixture at once with that budget's words: one budget per binary,
 never one per case left, which would overrun the tier's timeout.
-The module lanes (`qbm-pgsql` and `qbm-redis` `tests.yml`, the root `qbm-tests.yml`) fail on any
-ctest `Skipped`, so a sentinel that hides a failure turns them red all the same -- saying "the
-daemon was unreachable", which is why the sentinel must mean exactly that.
+Each module's own lane (`tests.yml` in `qbm-pgsql` and in `qbm-redis`) holds executed equal to
+registered and fails on any ctest `Skipped`, so a sentinel that hides a failure turns it red all
+the same -- saying "the daemon was unreachable", which is why the sentinel must mean exactly that.
 
 ## Adding a test
 
