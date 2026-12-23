@@ -673,7 +673,10 @@ policy.
   an allocation function or new_handler the registration calls must not use the token (`on_cancel()`,
   `remove_on_cancel()`, `cancel()`) nor drop its last copy; 3.3.0 broke there too. A registered callable's call and
   destructor may do all of that. qb-io's own awaiters register no callback: each links a `cancel_hook` it embeds, which
-  `cancel()` fires before the callbacks.
+  `cancel()` fires before the callbacks. So do three waits of qb-core now, which registered a callback in 3.3.0 --
+  `co_await qb::ping()`, `co_await qb::require()` and an ask stream's `next()`: nothing is built per wait, and on a
+  kill they are woken with the hooks, before the token's linked children and its `on_cancel` callbacks, where 3.3.0
+  woke them among the callbacks.
 
 - **A QUIC endpoint's `stats()` reads the backend's figures when it is called (Huly QB-1284).** 3.3.0 copied the
   backend's statistics after every drain -- twice a send -- and `stats()` returned the copy of the last drain: a reading
@@ -3578,6 +3581,27 @@ policy.
   into the buffer: a receiver parked behind the reclaimed one stayed parked -- a lost wake -- while a capacity-0
   channel held the value. It now goes through the one hand-off first (a waiting receiver, then a select or timed
   receiver) and into the buffer only when nobody can take it.
+
+- **`channel<T>`: a hand-off to a parked receiver whose copy or move throws leaves that receiver parked, first in
+  line (Huly QB-1284).** A hand-off -- `send()`'s fast path, `try_send()`, the wake of a parked sender -- assigns the
+  value into the first parked receiver's result, then takes that receiver out of the list: when the assignment throws,
+  the exception is told to the party whose value it was and the receiver is still parked, first, for the next value.
+  3.3.0 took the receiver out of the list before it assigned: after such a throw the receiver was parked in no list,
+  and neither a later value nor `close()` woke it. Witnessed in `qb-io-test-unit-channel-sync-ops`
+  (`AHandOffWhoseCopyThrowsLeavesTheReceiverParkedForTheNextValue`).
+
+- **`channel<T>`: a parked sender's hand-off that throws is told to that sender, and the receive that made the room
+  keeps its value (Huly QB-1284).** A receive that takes a value makes room, and the first parked sender's value is
+  moved into it. When that move throws, that sender is resumed and its `send()` or `send_for()` rethrows the
+  exception, the receive returns the value it took, and the room goes to the next parked sender. In 3.3.0 the
+  exception left through the receive: `try_recv()` lost the value it had taken, a `recv()` that had taken one put it
+  back at the end of the buffer, behind the values that followed it, and a receiver that had just parked was thrown an
+  exception for a value that was never its own. For a `T` whose move cannot throw nothing changes: a sender's node and
+  awaiter carry nothing more. One limit stays: a receive reclaimed before it resumed gives its value back from its
+  destructor, where a move that throws ends the program. Witnessed in `qb-io-test-unit-channel-sync-ops`
+  (`AParkedSendersThrowingHandOffIsToldToThatSenderAndTheReceiveKeepsItsValue`,
+  `ATryRecvBeforeAThrowingHandOffReturnsItsValue`,
+  `AReceiverThatParksAndWakesAThrowingSenderStaysParkedForTheNextValue`).
 
 - **A select hand-off whose copy or move throws leaves the select parked (Huly QB-273).** In 3.3.0 the select waiter
   was taken off the channel before its `std::any` was built, so a payload whose copy or move threw left a
