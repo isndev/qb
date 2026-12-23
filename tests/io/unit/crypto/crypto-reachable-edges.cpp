@@ -273,13 +273,10 @@ thrown_by(std::function<void()> const &operation) {
     return std::string();
 }
 
-// A hot primitive of qb::crypto (crypto_modern.cpp: the symmetric ciphers, hash(), hmac(), generate_random_bytes())
-// that OpenSSL fails names the newest entry of the thread's queue -- the reason it queued itself, the text it names
-// from an empty queue, when it queued one, as the decrypt does -- and takes nothing off the queue: the entries and the
-// marks it found stay, under what it queued, which stays too. It named the queue's FIRST entry, whoever queued it, and
-// took that entry off the queue -- here the application's own, its mark with it (Huly QB-1284). A call that queues
-// nothing is named by the newest entry another call left: what a reading made on the failure alone cannot tell.
-TEST(CryptoOpensslErrorQueue, AHotPrimitiveFailureNamesTheNewestEntryAndTakesNothingOffTheQueue) {
+// A rejected CBC decrypt names its own OpenSSL error but removes that error before returning. It leaves every earlier
+// entry and mark in the thread's queue, in order (Huly QB-1284). From an empty queue it leaves none. A successful
+// encrypt, decrypt or random draw leaves an earlier queue intact too.
+TEST(CryptoOpensslErrorQueue, ARejectedDecryptNamesItsOwnErrorAndPreservesOnlyEarlierQueueEntries) {
     using crypto   = qb::crypto;
     const auto cbc = crypto::SymmetricAlgorithm::AES_256_CBC;
     // A CBC final whose padding is bad.
@@ -289,17 +286,17 @@ TEST(CryptoOpensslErrorQueue, AHotPrimitiveFailureNamesTheNewestEntryAndTakesNot
     };
     ERR_clear_error();
     const std::string   own    = thrown_by(decrypt);
-    const unsigned long queued = ERR_peek_last_error(); // its own newest entry
+    const unsigned long queued = ERR_peek_last_error(); // no entry from the refused decrypt remains
     ERR_clear_error();
     ASSERT_FALSE(own.empty()) << "the decrypt did not fail: the case proves nothing";
     ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the decrypt named no OpenSSL reason: the case proves nothing";
-    EXPECT_NE(queued, 0ul) << "the decrypt took its own entry off the queue";
+    EXPECT_EQ(queued, 0ul) << "the refused decrypt left its own error in an empty queue";
     const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
     const std::string   after = thrown_by(decrypt);
     std::cout << "[  QUEUE   ] decrypt(), AES-256-CBC: from an empty queue \"" << own << "\"; after entries planted as a failed TLS "
               << "call leaves them \"" << after << "\"\n";
     EXPECT_EQ(after, own) << "the decrypt named an entry it did not queue";
-    EXPECT_EQ(ERR_peek_last_error(), queued) << "the queue's newest entry is not the decrypt's own: " << openssl_text(ERR_peek_last_error());
+    EXPECT_EQ(ERR_peek_last_error(), found) << "the refused decrypt changed the entries that preceded it";
     expect_the_entries_found(found);
     // A hot primitive that succeeds takes nothing off the queue either.
     const unsigned long kept = leave_entries_as_a_failed_tls_call_leaves();
