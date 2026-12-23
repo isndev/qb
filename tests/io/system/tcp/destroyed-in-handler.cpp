@@ -227,6 +227,28 @@ public:
         qb::io::test::plant_the_loops_kill(this->qb::io::async::io<TextClient>::_async_event); // the io's, not the timer's
     }
 
+    /// What the io watcher asks its loop for -- `EV_READ`, `EV_WRITE` or both.
+    [[nodiscard]] int
+    watched() noexcept {
+        return this->qb::io::async::io<TextClient>::_async_event.events & (EV_READ | EV_WRITE);
+    }
+
+    /// Whether the io watcher is started.
+    [[nodiscard]] bool
+    watching() noexcept {
+        return this->qb::io::async::io<TextClient>::_async_event.is_active();
+    }
+
+    /// The octets of its output queue, and of its input buffer.
+    [[nodiscard]] std::size_t
+    queued() noexcept {
+        return this->out().size();
+    }
+    [[nodiscard]] std::size_t
+    buffered() noexcept {
+        return this->in().size();
+    }
+
     /// The transport's write, or a part of the queue (`write_cap`): io<> calls this class's `write()`.
     [[nodiscard]] int
     write() noexcept {
@@ -1339,6 +1361,121 @@ TEST_F(DestroyedInHandler, NotDestroyedADispatchItsLoopKilledEndsItAfterItsWrite
     ASSERT_TRUE(run_until([&] { return tally.disposed == 1; })) << "the loop's kill never ended the object";
     EXPECT_EQ(tally.eoss, 1) << "the answer queued was not written first";
     EXPECT_EQ(tally.disconnected, 1);
+}
+
+// ---- the end of a drain, for a class that declares no on(event::eos&&) ---------------------------------------------
+// The write that drains the queue of such a class tells nobody: the dispatch itself watches readability alone again,
+// after its last handler, and takes the loop's kill for what it is when the loop stopped the watcher under it. Two
+// classes, one for each way the dispatch is compiled: no notification handler at all, and `on(event::pending_write&&)`
+// alone, of a class its handlers may destroy.
+
+using NoNotification = TextClient<false, 0u>;
+static_assert(!qb::has_on<NoNotification, qb::io::async::event::eos> && !qb::has_on<NoNotification, qb::io::async::event::pending_write>
+                  && !io_detail::destructible_object<NoNotification>,
+              "a class that declares no notification handler, and is not destructible in its handlers");
+static_assert(!qb::has_on<OnlyPendingWrite, qb::io::async::event::eos> && io_detail::destructible_object<OnlyPendingWrite>,
+              "a destructible class that declares on(event::pending_write&&) declares no on(event::eos&&)");
+
+class DrainWithNoEosHandler : public DestroyedInHandler {
+protected:
+    std::string received; ///< what the peer read
+
+    /// What the peer's socket holds now, read without waiting.
+    [[nodiscard]] std::string const &
+    read_by_the_peer() {
+        char buffer[64];
+        for (int n = peer.sock.read(buffer, sizeof(buffer)); n > 0; n = peer.sock.read(buffer, sizeof(buffer)))
+            received.append(buffer, static_cast<std::size_t>(n));
+        return received;
+    }
+
+    /// A client whose first message suspended its reading, a second one retained in its buffer.
+    template <typename Client>
+    std::unique_ptr<Client>
+    suspended_with_a_message_retained() {
+        auto client                    = connected<Client>();
+        client->hooks.pause_on_message = true;
+        peer.send("one\ntwo\n");
+        EXPECT_TRUE(run_until([&] { return tally.messages == 1; })) << "the first message never came";
+        EXPECT_TRUE(client->reading_paused());
+        EXPECT_EQ(client->buffered(), 4u) << "the case proves nothing: the suspension retained no second message";
+        return client;
+    }
+
+    template <typename Client>
+    void
+    a_drained_write_watches_readability_alone() {
+        auto client = connected<Client>();
+        ASSERT_EQ(client->watched(), EV_READ);
+        *client << "out\n"; // queued, and writability watched for it
+        ASSERT_EQ(client->watched(), EV_READ | EV_WRITE) << "the case proves nothing: no writability was watched for the queued output";
+        ASSERT_TRUE(run_until([&] { return read_by_the_peer() == "out\n"; })) << "the queued output never reached the peer";
+        EXPECT_EQ(client->queued(), 0u);
+        EXPECT_TRUE(client->watching());
+        EXPECT_EQ(client->watched(), EV_READ) << "writability was still watched after the write that drained the queue";
+        peer.send("in\n"); // and it reads on
+        ASSERT_TRUE(run_until([&] { return tally.messages == 1; })) << "the object no longer read";
+        EXPECT_EQ(client->watched(), EV_READ);
+        EXPECT_EQ(tally.disconnected, 0);
+    }
+
+    template <typename Client>
+    void
+    a_dispatch_its_loop_killed_ends_it_after_the_write_that_drained() {
+        auto client = connected<Client>();
+        *client << "out\n";               // queued: the killed dispatch writes it, the socket takes it, the queue is empty
+        client->killed_as_fd_kill_does(); // the watcher stopped, an error fed with a readability and a writability
+        ASSERT_TRUE(run_until([&] { return tally.disposed == 1; }))
+            << "the loop's kill never ended an object with no on(event::eos&&) whose write drained its queue";
+        EXPECT_EQ(tally.disconnected, 1);
+        EXPECT_TRUE(run_until([&] { return read_by_the_peer() == "out\n"; })) << "the output queued was not written first";
+        EXPECT_EQ(tally.pending_writes, 0) << "a queue the write drained was told as left";
+    }
+};
+
+TEST_F(DrainWithNoEosHandler, ADrainedWriteWatchesReadabilityAlone) {
+    a_drained_write_watches_readability_alone<NoNotification>();
+}
+
+TEST_F(DrainWithNoEosHandler, ADrainedWriteOfADestructibleClassWatchesReadabilityAlone) {
+    a_drained_write_watches_readability_alone<OnlyPendingWrite>();
+}
+
+TEST_F(DrainWithNoEosHandler, ADispatchItsLoopKilledEndsItAfterTheWriteThatDrained) {
+    a_dispatch_its_loop_killed_ends_it_after_the_write_that_drained<NoNotification>();
+}
+
+TEST_F(DrainWithNoEosHandler, ADispatchItsLoopKilledEndsADestructibleClassAfterTheWriteThatDrained) {
+    a_dispatch_its_loop_killed_ends_it_after_the_write_that_drained<OnlyPendingWrite>();
+}
+
+// A resume from outside every dispatch owes the slice of what the suspension retained to a dispatch asked of the
+// loop: that dispatch slices, then writes what is queued, and the end of its drain is the same one.
+TEST_F(DrainWithNoEosHandler, ADrainedWriteOfTheDispatchThatSlicesWhatASuspensionRetainedWatchesReadabilityAlone) {
+    auto client = suspended_with_a_message_retained<NoNotification>();
+    ASSERT_FALSE(HasFailure());
+    *client << "out\n";
+    ASSERT_EQ(client->watched() & EV_WRITE, EV_WRITE) << "the case proves nothing: no writability was watched for the queued output";
+    client->resume_reading(); // the slice is owed from here
+    ASSERT_TRUE(run_until([&] { return tally.messages == 2; })) << "the retained message never came";
+    ASSERT_TRUE(run_until([&] { return read_by_the_peer() == "out\n"; })) << "the queued output never reached the peer";
+    EXPECT_EQ(client->queued(), 0u);
+    EXPECT_TRUE(client->watching());
+    EXPECT_EQ(client->watched(), EV_READ) << "writability was still watched after the write that drained the queue";
+    EXPECT_EQ(tally.disconnected, 0);
+}
+
+TEST_F(DrainWithNoEosHandler, ADispatchItsLoopKilledWithASliceOwedSlicesWritesAndEndsIt) {
+    auto client = suspended_with_a_message_retained<NoNotification>();
+    ASSERT_FALSE(HasFailure());
+    *client << "out\n";
+    client->resume_reading();         // the slice is owed from here
+    client->killed_as_fd_kill_does(); // stops the watcher -- what the resume asked of the loop is dropped --, then the kill
+    ASSERT_TRUE(run_until([&] { return tally.disposed == 1; }))
+        << "the loop's kill never ended an object with no on(event::eos&&) whose write drained its queue";
+    EXPECT_EQ(tally.messages, 2) << "the message the suspension retained was not sliced first";
+    EXPECT_EQ(tally.disconnected, 1);
+    EXPECT_TRUE(run_until([&] { return read_by_the_peer() == "out\n"; })) << "the output queued was not written first";
 }
 
 // ---- the frames themselves: every handler runs under one, and none stays in the object --------------------------------

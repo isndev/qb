@@ -178,3 +178,53 @@ TEST(StreamDrainCost, ASteadilyStreamedOutputBufferStaysBounded) {
     for (std::size_t i = 0; i < kRounds; ++i)
         ASSERT_EQ(wire.substr(i * kChunk, kChunk), chunk) << "the wire image diverged at chunk " << i;
 }
+
+namespace {
+
+/// Rounds of "publish, then a write the socket takes whole" on an output buffer, its capacity read after each.
+template <typename Stream>
+void
+rounds_of_write_and_full_drain_keep_the_capacity() {
+    constexpr std::size_t kRounds = 256u;
+
+    Stream            output; // the scripted transport takes every write whole
+    const std::size_t capacity = output.out().capacity();
+    ASSERT_GT(capacity, 0u);
+    // Past half the capacity, so that two rounds do not fit one behind the other, and under it, so that one fits.
+    const auto round_bytes = make_payload(capacity - capacity / 4u);
+
+    for (std::size_t round = 0; round < kRounds; ++round) {
+        ASSERT_NE(output.publish(round_bytes.data(), round_bytes.size()), nullptr);
+        ASSERT_EQ(output.write(), static_cast<int>(round_bytes.size()));
+        ASSERT_EQ(output.pendingWrite(), 0u) << "the case proves nothing: round " << round << " was not drained whole";
+        ASSERT_EQ(output.out().capacity(), capacity)
+            << "round " << round << ": an output buffer drained whole at every round grew from " << capacity << " to "
+            << output.out().capacity() << " octets for a round of " << round_bytes.size()
+            << ": a drain that empties the buffer no longer gives its front back";
+    }
+
+    ASSERT_EQ(output.transport().written.size(), kRounds * round_bytes.size());
+    const std::string_view wire{output.transport().written};
+    for (std::size_t i = 0; i < kRounds; ++i)
+        ASSERT_EQ(wire.substr(i * round_bytes.size(), round_bytes.size()), round_bytes) << "the wire image diverged at round " << i;
+}
+
+} // namespace
+
+/**
+ * @test A drain that empties the buffer gives the whole of it back: rounds of write-and-drain never grow it.
+ *
+ * A write the socket takes whole leaves nothing live, and `write()` resets the buffer: the next round starts at its
+ * front. Left where the cursor stood, an EMPTY buffer is grown by the first round that does not fit behind the cursor
+ * and is half the capacity or more -- `allocate_back()` compacts only for a request under half of it --: storage twice
+ * the size, with not one octet live. What a program sees of it is the capacity of its output buffer, which a round
+ * that fits must leave as it found it, at every round. Deterministic: no socket, no clock.
+ */
+TEST(StreamDrainCost, RoundsOfWriteAndFullDrainNeverGrowAnOutputStream) {
+    rounds_of_write_and_full_drain_keep_the_capacity<qb::io::ostream<ScriptedStreamTransport>>();
+}
+
+/// The same statement for `stream::write()`, the write of a transport that reads too: its own copy of the drain.
+TEST(StreamDrainCost, RoundsOfWriteAndFullDrainNeverGrowAStream) {
+    rounds_of_write_and_full_drain_keep_the_capacity<qb::io::stream<ScriptedStreamTransport>>();
+}
