@@ -13,6 +13,8 @@
 # Run by ctest as qb-io-test-unit-multiconfig-layout (registered only for a multi-config generator):
 #   cmake -DEXE=$<TARGET_FILE:qb-io-test-unit-cpu-topology> -DEXPECT_DIR=<build>/bin/tests/$<CONFIG> -P <this file>
 #
+cmake_minimum_required(VERSION 3.24)
+
 if(NOT EXE OR NOT EXPECT_DIR)
     message(FATAL_ERROR "multiconfig-layout: EXE and EXPECT_DIR are required")
 endif()

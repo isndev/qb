@@ -42,6 +42,8 @@
 # part asked for, a list or a help for a binary with no case to run, a link that lost the binary's own main(), or an
 # expression that a colour code defeats, fails a line here. Every GTEST_ variable and Bazel's TESTBRIDGE_TEST_ONLY of
 # whoever runs this file is cleared first, for its own runs and for the CTest it runs: a row sets what it needs.
+cmake_minimum_required(VERSION 3.24)
+
 foreach(_v FIXTURE OWN_MAIN NONE_REGISTERED ALL_DISABLED OWN_MAIN_GTEST CODE ENTRY_CODES LIVE LIVE_SKIP_CODE CTEST WORK_DIR)
     if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
         message(FATAL_ERROR "no-case-ran: ${_v} is required")

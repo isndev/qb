@@ -4,6 +4,8 @@
 # unsets it). check.cmake runs it in its output directory to read the path the outputs were written through -- written
 # to a file, not printed, so that no console code page, colour or other output of the child can alter it.
 #   cmake -DFILE=<file> -P cwd.cmake     (in the directory to read)
+cmake_minimum_required(VERSION 3.24)
+
 if(NOT FILE)
     message(FATAL_ERROR "cwd.cmake: FILE is required")
 endif()

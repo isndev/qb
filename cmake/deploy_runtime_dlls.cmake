@@ -28,6 +28,8 @@
 #   and ctest did not fail — it HUNG on the loader's modal dialog. DLL_DIRS is what actually
 #   carries the payload; DLL_LIST stays for genuinely-SHARED imported targets.
 
+cmake_minimum_required(VERSION 3.24)
+
 if(NOT DEST_DIR)
     message(FATAL_ERROR "deploy_runtime_dlls: DEST_DIR is required")
 endif()
