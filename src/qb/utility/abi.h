@@ -93,9 +93,9 @@
  *   specialization no TU lays out. A Debug consumer of a Release archive is *supported, CI-tested*: `.github/workflows/install-consume.yml`
  *   builds Release, Debug **and** an unset `CMAKE_BUILD_TYPE`, CMake's **default**; `NDEBUG` in the fingerprint would make it a link failure.
  *
- *   The residual is **open, not fixed** — say so here rather than describing a remedy as though it had been applied. 39 `assert(` sites and 7
- *   `#if*NDEBUG` blocks still sit inside `inline` and template bodies in shipped headers, so two translation units that disagree about `NDEBUG`
- *   emit two bodies under one vague-linkage symbol and **object order alone** decides which survives. Measured with the same two objects on
+ *   The residual is **open, not fixed** — say so here rather than describing a remedy as though it had been applied. `assert(` sites and
+ *   `#if*NDEBUG` blocks still sit inside `inline` and template bodies in shipped headers (readme/7_reference/building.md counts them): two
+ *   TUs that disagree on `NDEBUG` emit two bodies under one vague-linkage symbol; **object order alone** decides which survives. Measured on
  *   macOS/ld-prime and Linux/GNU ld 2.44: `main.o tu_dbg.o` -> `exit=0` (no assert), `tu_dbg.o main.o` -> `exit=134` (`async_mutex::unlock`,
  *   `qb/io/async/coroutine/sync.h`).
  *

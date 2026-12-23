@@ -266,8 +266,20 @@ This is the one configuration hazard qb does **not** turn into a link error, and
 turning it into one would break the supported case above. It is written down here because it is
 live, not theoretical.
 
-qb's public headers contain 39 `assert(` sites and 7 `#if`/`#ifndef NDEBUG` blocks inside `inline`
-and template bodies. An `inline` function has *vague linkage*: every translation unit that uses it
+qb's public headers contain `assert(` sites and conditionals on `NDEBUG` inside `inline` and template
+bodies. At 3.4 they are 55 lines of code with an `assert(` in 18 headers and 8 conditionals that name
+`NDEBUG` in 5 headers. No guard holds those two figures; these two commands count them again:
+
+```sh
+git grep -h -E '(^|[^_[:alnum:]])assert[[:space:]]*\(' -- 'src/*.h' | grep -c -v -E '^[[:space:]]*(//|/?\*)'
+git grep -h -E '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)[^_[:alnum:]].*NDEBUG' -- 'src/*.h' | wc -l
+```
+
+What a guard does hold is their shape: `scripts/check-abi-macro-split.py`, run on `src` by the
+`format-check` workflow, refuses a conditional on a build-mode macro, and an `assert` whose argument
+writes, unless a reason is pinned to its lines.
+
+An `inline` function has *vague linkage*: every translation unit that uses it
 emits its own copy and the linker keeps exactly one. When two translation units in the same program
 disagree about `NDEBUG`, they emit **two different bodies under one symbol**, and which one survives
 is decided by the order the objects reach the linker. Measured, on macOS/ld-prime and on
@@ -303,7 +315,7 @@ re-litigated from scratch:
 | candidate | why not |
 |---|---|
 | Add `NDEBUG` to the fingerprint | Makes a Debug-or-default consumer against a Release archive a hard link failure. An unset `CMAKE_BUILD_TYPE` is CMake's **default**, so this would break the most common consumer configuration to fix a rarer one. |
-| Compile the 39 asserts unconditionally (`if (…) [[unlikely]]`) | Removes the divergence, but puts a branch in `schedule_via_current`, `generator<T>::iterator::operator*` and the mpsc ring buffer — per-resume and per-element paths — and silently changes what `-DNDEBUG` means for every qb user. |
+| Compile the asserts unconditionally (`if (…) [[unlikely]]`) | Removes the divergence, but puts a branch in `schedule_via_current`, `generator<T>::iterator::operator*` and the mpsc ring buffer — per-resume and per-element paths — and silently changes what `-DNDEBUG` means for every qb user. |
 | An `inline namespace` ABI tag keyed on `NDEBUG` | Correct in isolation, and exactly what makes the two bodies distinct symbols — but it re-mangles every qb symbol per build mode, which is the supported Debug-consumer/Release-archive case broken again, more thoroughly. |
 
 The remaining option — keying the header asserts off the *archive's* build mode via a generated,
