@@ -13,6 +13,7 @@
 #include <list>
 #include <exception>
 #include <initializer_list>
+#include <iterator>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -52,17 +53,20 @@ private:
     // keep two empty nodes for subsequent batches and drains that return nothing.
     struct packet_queue {
         using batch = std::vector<qb::io::quic::packet>;
-        batch            current;
-        std::size_t      next = 0;
+        batch       current;
+        std::size_t next = 0;
+        // Live backlog first, then at most two empty nodes for the next drain.
         std::list<batch> waiting;
-        std::list<batch> spare;
+        std::uint8_t     spare = 0;
 
         void
         recycle(std::list<batch>::iterator node) noexcept {
-            if (spare.size() < 2)
-                spare.splice(spare.end(), waiting, node);
-            else
+            if (spare == 2) {
                 waiting.erase(node);
+            } else {
+                waiting.splice(waiting.end(), waiting, node);
+                ++spare;
+            }
         }
 
         [[nodiscard]] bool
@@ -79,21 +83,21 @@ private:
                 current = source.drain_packets();
                 return;
             }
-            if (spare.empty())
+            if (spare == 0) {
                 waiting.emplace_back();
-            else
-                waiting.splice(waiting.end(), spare, spare.begin());
+            } else {
+                --spare;
+            }
+            auto slot = waiting.end();
+            std::advance(slot, -static_cast<std::ptrdiff_t>(spare) - 1);
             try {
-                waiting.back() = source.drain_packets();
+                *slot = source.drain_packets();
             } catch (...) {
-                auto last = waiting.end();
-                recycle(--last);
+                recycle(slot);
                 throw;
             }
-            if (waiting.back().empty()) {
-                auto last = waiting.end();
-                recycle(--last);
-            }
+            if (slot->empty())
+                recycle(slot);
         }
         void
         pop_front() noexcept {
@@ -103,7 +107,7 @@ private:
                 return;
             }
             next = 0;
-            if (waiting.empty()) {
+            if (waiting.size() == spare) {
                 current.clear();
             } else {
                 current = std::move(waiting.front());
@@ -114,8 +118,8 @@ private:
         clear() noexcept {
             current.clear();
             waiting.clear();
-            spare.clear();
-            next = 0;
+            spare = 0;
+            next  = 0;
         }
     } _pending_udp_packets;
     qb::io::udp::socket          _socket;
@@ -186,6 +190,9 @@ private:
     // under it (end_close() closes its socket) (Huly QB-1283). A start telling the closes it kept
     // refuses nothing: it tells them once its outcome is known, as a drain does.
     std::uint32_t _closing_depth = 0;
+    // The last listener close told (`{0}` of a server): what a close made for a connection whose own close its backend
+    // never reported carries.
+    qb::io::quic::disconnect_reason _listener_close_reason = qb::io::quic::disconnect_reason::application_close;
     // Server role: the connections that reported `connected` and have not closed, so connection id 0
     // -- what the single-argument forms pass -- can address the sole one by its real id. Kept past the endpoint's own
     // close until each one's close is told -- by the close's drain, or by the next start (restart_after_close()).
@@ -277,14 +284,13 @@ private:
                 owner._started_under_a_close = 0;
         }
     };
-    // The undelivered suffix belongs to the endpoint. Advance before invoking a handler: a start inside it takes
-    // pending closes from that suffix. A peer insertion that failed before dispatch leaves its event at the front.
-    std::vector<qb::io::quic::backend_event> _batch;
-    std::size_t                              _batch_at = 0;
-    // The last listener close told (`{0}` of a server): what a close made for a connection whose own close its backend
-    // never reported carries.
-    qb::io::quic::disconnect_reason _listener_close_reason = qb::io::quic::disconnect_reason::application_close;
-    std::uint64_t                   _listener_close_code   = 0;
+    // The ordinary batch stays in its drain's frame. A nested close or start finds its suffix through _active_batch.
+    // On a failed peer insertion the endpoint takes that batch into _batch for the next drain to retry. Advance before
+    // invoking a handler: a start inside it takes pending closes from the suffix.
+    std::vector<qb::io::quic::backend_event>  _batch;
+    std::size_t                               _batch_at            = 0;
+    std::vector<qb::io::quic::backend_event> *_active_batch        = nullptr;
+    std::uint64_t                             _listener_close_code = 0;
     // Drains of this endpoint on the stack, their reap and drained()
     // included: what a start from those hooks keeps, or a start under a drain
     // run from them, is the outermost drain's, which passes again after them.
@@ -554,8 +560,10 @@ protected:
             kept[peer] = true;
             _pending_closes.push_back(pending_close{std::move(event), false});
         };
-        for (auto i = _batch_at; i < _batch.size(); ++i)
-            take(_batch[i]);
+        if (_active_batch) {
+            for (auto i = _batch_at; i < _active_batch->size(); ++i)
+                take((*_active_batch)[i]);
+        }
         for (auto &event : held)
             take(event);
         for (std::size_t i = 0; i < peers.size(); ++i) {
@@ -672,8 +680,17 @@ protected:
         _packet_drain_failures = 0;     // a new backend's first failure is a first
         _client_close_told     = false; // nor is it the backend whose close was told
         _timer_failures        = 0;
-        _batch_at              = _batch.size(); // never retry the previous backend's batch on its successor
-        _event_drain_failures  = 0;
+        if (_active_batch == &_batch) {
+            _batch_at = _batch.size(); // a handler may still be reading its event
+            if (!_draining_events) {
+                _batch.clear();
+                _active_batch = nullptr;
+                _batch_at     = 0;
+            }
+        } else {
+            _batch_at = _active_batch ? _active_batch->size() : 0; // the current drain stops after this event
+        }
+        _event_drain_failures = 0;
         tell_backend_replaced();
     }
 
@@ -1144,13 +1161,15 @@ private:
                 if (!_backend)
                     break; // a start that threw dropped it: the reap below still runs
                 try {
-                    if (_batch_at == _batch.size()) {
-                        _batch    = _backend->drain_events();
-                        _batch_at = 0;
-                    }
-                    if (!_batch.empty()) {
+                    if (_active_batch) [[unlikely]] {
                         told = true;
-                        tell_batch(frame);
+                        tell_batch(frame, *_active_batch);
+                    } else {
+                        auto batch = _backend->drain_events();
+                        if (!batch.empty()) {
+                            told = true;
+                            tell_batch(frame, batch);
+                        }
                     }
                     _event_drain_failures = 0;
                 } catch (...) {
@@ -1377,11 +1396,13 @@ private:
     /// During close(), an unlisted peer cannot be retried after the backend ends: omit its connected event so the
     /// already-announced peers' closes and the listener's close can still be told.
     void
-    tell_batch(detail::endpoint_own_frame &frame) {
+    tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch) {
         const auto epoch = _transport_epoch;
+        const auto count = batch.size();
+        _active_batch    = &batch;
         _dispatch_moved  = _transport_failed || _state == state::closed;
-        while (_batch_at < _batch.size()) {
-            auto &event = _batch[_batch_at++];
+        while (_batch_at < count) {
+            auto &event = batch[_batch_at++];
             if (_dispatch_moved) [[unlikely]] {
                 if (_transport_epoch != epoch)
                     break;
@@ -1399,12 +1420,17 @@ private:
                     if (_closing_depth != 0)
                         continue;
                     --_batch_at;
+                    if (&batch != &_batch)
+                        _batch = std::move(batch);
+                    _active_batch = &_batch;
                     throw;
                 }
                 hold("a QUIC endpoint's event handler");
             }
         }
-        _batch.clear();
+        _active_batch = nullptr;
+        if (&batch == &_batch)
+            _batch.clear();
         _batch_at = 0;
     }
 
@@ -1963,7 +1989,8 @@ public:
             if (_backend && !_transport_failed && _backend_started) {
                 timer_aside const aside{*this};
                 write_what_the_backend_owes();
-                const bool had_kept_batch = _batch_at < _batch.size();
+                const auto &active_batch   = _active_batch ? *_active_batch : _batch;
+                const bool  had_kept_batch = _batch_at < active_batch.size();
                 try {
                     _backend->close(application_error_code, reason);
                 } catch (...) {
@@ -2599,9 +2626,11 @@ private:
         backend_replaced();
     }
 
-    bool                    _native_backend_owned = false;
-    detail::endpoint_frame *_frames               = nullptr; ///< the chain of the frames the program built, the latest first
-    bool                   *_own_frames           = nullptr; ///< the mark of its outermost own frame on the stack, if any
+    bool _native_backend_owned = false;
+    // The listener's close's code space, beside its other remembered fields.
+    qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
+    detail::endpoint_frame        *_frames               = nullptr; ///< the chain of the frames the program built, the latest first
+    bool                          *_own_frames           = nullptr; ///< the mark of its outermost own frame on the stack, if any
 
     /// This side's socket failed -- a failed read or write, the loop's kill: the transport fails with the system's error,
     /// its space told (`close_code_space::system`, Huly QB-1284).
@@ -2609,10 +2638,6 @@ private:
     fail_its_socket(std::uint64_t error, std::string_view words) {
         fail_transport(error, words, qb::io::quic::close_code_space::system);
     }
-
-    // What the listener's close carried -- its code's space beside `_listener_close_code` (Huly QB-1284): a close made for
-    // a connection at a restart's take-out carries it.
-    qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
 
     /// A close's code and the space it is a code of (Huly QB-1284).
     static void
