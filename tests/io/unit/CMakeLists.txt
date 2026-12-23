@@ -209,6 +209,13 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
     qb_add_test(MODULE qb-io TIER unit NAME quic-close-alloc SOURCES quic/quic-close-alloc.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 endif ()
 
+# quic-registry-positions (Huly QB-1284): a QUIC registry asks its sessions' table for no position it does not read. It
+# counts them through an explicit specialisation of a member class private to the table: built with GCC and Clang,
+# clang-cl included, and not registered with MSVC's own compiler, on which it was not tried.
+if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    qb_add_test(MODULE qb-io TIER unit NAME quic-registry-positions SOURCES quic/quic-registry-positions.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+endif ()
+
 # --- coroutine (pure: scheduler/awaiter/generator/channel/sync/combinator/scope/etc.) ---
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)
