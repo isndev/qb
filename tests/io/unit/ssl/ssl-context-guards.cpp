@@ -29,6 +29,7 @@
  * @ingroup Tests
  */
 
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -40,6 +41,7 @@
 #include <openssl/err.h>
 #include <openssl/sslerr.h>
 
+#include <qb/io/crypto.h>
 #include <qb/io/tcp/ssl/context.h>
 
 #include "../../shared/ssl_fixtures.h"
@@ -48,6 +50,36 @@ using qb::io::ssl::Context;
 using qb::io::ssl::VerifyContext;
 using qb::io::test::require_ssl_files;
 using qb::io::test::ssl_resource_path;
+
+static void
+raise_reused_error_data(char *detail) {
+    ERR_raise(ERR_LIB_USER, 41);
+    ERR_set_error_data(detail, ERR_TXT_STRING);
+}
+
+TEST(SslContextGuards, ErrorScopeRecognizesAReplacementAtTheSameAddress) {
+    char detail[32] = "before";
+    ERR_clear_error();
+    raise_reused_error_data(detail);
+    const unsigned long planted  = ERR_peek_last_error();
+    const char         *old_data = nullptr;
+    int                 old_line = 0, old_flags = 0;
+    ERR_peek_last_error_all(nullptr, &old_line, nullptr, &old_data, &old_flags);
+    {
+        const qb::detail::openssl_error_scope scope;
+        ERR_clear_error();
+        std::strcpy(detail, "after");
+        raise_reused_error_data(detail);
+        const char *data = nullptr;
+        int         line = 0, flags = 0;
+        EXPECT_EQ(ERR_peek_last_error_all(nullptr, &line, nullptr, &data, &flags), planted);
+        EXPECT_EQ(data, old_data);
+        EXPECT_EQ(line, old_line);
+        EXPECT_EQ(flags, old_flags);
+        EXPECT_EQ(scope.code(), planted) << "the replacement has the same addresses but different data text";
+    }
+    ERR_clear_error();
+}
 
 // A Context that failed to build (nonexistent cert+key) is !ok(); every fluent setter must be a
 // no-op that leaves ok()/error() untouched (the `!usable()` early-return in each setter body).

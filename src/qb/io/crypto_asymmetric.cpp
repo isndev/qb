@@ -599,16 +599,31 @@ crypto::ec_verify(const std::vector<unsigned char> &data, const std::vector<unsi
 // queues apart from it. Defined here, after every other function, so that adding it moved none of the lines the
 // documentation cites.
 
+namespace {
+unsigned long long
+error_text_fingerprint(const char *text) noexcept {
+    if (!text)
+        return 0;
+    unsigned long long hash = 14695981039346656037ull;
+    for (auto *byte = reinterpret_cast<const unsigned char *>(text); *byte; ++byte) {
+        hash ^= *byte;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+} // namespace
+
 detail::openssl_error_scope::openssl_error_scope() noexcept {
     // Read BEFORE the mark is set: the read drops what OpenSSL leaves to be cleared later (its constant-time paths flag
     // an entry so), which would take a mark set on it along.
     const char *file = nullptr, *func = nullptr, *data = nullptr;
     _code = ERR_peek_last_error_all(&file, &_line, &func, &data, &_flags);
-    _file = reinterpret_cast<std::uintptr_t>(file);
-    _func = reinterpret_cast<std::uintptr_t>(func);
-    _data = reinterpret_cast<std::uintptr_t>(data);
-    if (_code != 0)
+    if (_code != 0) {
+        _file = error_text_fingerprint(file);
+        _func = error_text_fingerprint(func);
+        _data = (_flags & ERR_TXT_STRING) ? error_text_fingerprint(data) : 0;
         ERR_set_mark(); // on the entry just read: what is queued from here is the call's
+    }
 }
 
 detail::openssl_error_scope::~openssl_error_scope() {
@@ -621,8 +636,10 @@ detail::openssl_error_scope::code() const noexcept {
     const char         *file = nullptr, *func = nullptr, *data = nullptr;
     int                 line = 0, flags = 0;
     const unsigned long newest = ERR_peek_last_error_all(&file, &line, &func, &data, &flags);
-    const bool          found  = newest == _code && line == _line && flags == _flags && reinterpret_cast<std::uintptr_t>(file) == _file
-                                 && reinterpret_cast<std::uintptr_t>(func) == _func && reinterpret_cast<std::uintptr_t>(data) == _data;
+    if (newest == 0 || _code == 0)
+        return newest;
+    const bool found = newest == _code && line == _line && flags == _flags && error_text_fingerprint(file) == _file
+                       && error_text_fingerprint(func) == _func && ((flags & ERR_TXT_STRING) ? error_text_fingerprint(data) : 0) == _data;
     return found ? 0 : newest; // the entry the scope found is the newest: nothing was queued since
 }
 

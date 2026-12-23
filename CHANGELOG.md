@@ -4511,7 +4511,10 @@ policy.
   source (no case holds it), once it loaded, so `trust_system()` and `Context::client()` leave it empty when they
   succeed. Witnessed in `qb-io-test-unit-ssl-context-guards`
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2;
-  `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`).
+  `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`). When a loader clears an older entry, OpenSSL
+  can reuse its file, function and data addresses for a new refusal. The scope now compares their text values so that
+  replacement still has a reason. `ErrorScopeRecognizesAReplacementAtTheSameAddress` was red before under the Linux
+  coverage build with the same addresses reused, and passes after the correction.
 
 - **`ssl::Context::client()` and `ssl::Context::server()` free their `SSL_CTX` when an allocation is refused (Huly
   QB-1284).** Each made the context with OpenSSL, asked for the state qb keeps on it, and only then handed it to the
