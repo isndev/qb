@@ -26,9 +26,10 @@ gpg reads, a stale pin: refused, the fingerprints named; no signed-by: a warning
 judged once the base packages bring it), then the suite's index fetched through a copy of them, its failures told by
 their class -- never by the general update's three generic attempts. The source's index is fetched by apt; a refusal
 of the host (the suite not published -- "does not have", or "no longer has", a Release file --, a 4xx but 408 and 429
-on its InRelease, apt refusing the entries together) and a key error (gpgv's NO_PUBKEY / EXPKEYSIG, apt 3.0's "Missing
-key", their W:-only form when the lists of an earlier fetch are there) are told at once with apt's line, the key's
-naming the keyring that did not verify; a suite served unsigned ("is not signed", "is no longer signed") and every
+on its InRelease, apt refusing the entries together) and a key error (gpgv's NO_PUBKEY / EXPKEYSIG / BADSIG, apt
+3.0's "Missing key", their W:-only form when the lists of an earlier fetch are there) are told at once with apt's line,
+the key's naming the keyring that did not verify; a suite served unsigned ("is not signed", "is no longer signed") and
+every
 other failure are asked again, three fetches at most, apt's line its status (a 5xx with or without a body, a publish
 under way, "not valid yet", a 429, nothing answering, apt's lock, a time-out). Each package is installed only when its
 candidate is the suite's of the source. The general update is asked three times at most, 15 s then 30 s apart, apt's
@@ -68,9 +69,10 @@ for each case: apt 2.8.4 on the hosted ubuntu-24.04 (QB-1283, qb runs 4760247110
 EXPKEYSIG, the W:-only form of a key error once the lists are there, a 404 / 403 / 5xx / 408 / 429 with and without a
 body, a size mismatch, "not valid yet", the Signed-By conflicts, its lists lock; qb run 47636627390: "no
 longer has a Release file", an unsigned Release that "is not signed" or "is no longer signed", the Trusted conflict, a
-source trusted unverified) and apt 3.0 on this project's Debian
-(measured: sqv's "Missing key", the lock). apt's words follow the locale: the stubs answer in French unless LC_ALL
-is C, as the script sets it where it reads them.
+source trusted unverified), apt 2.8.4 in an Ubuntu 24.04 container on a repository signed there, one byte of its
+signed text then changed (gpgv's BADSIG behind "GPG error", with the lists of an earlier fetch and without) and apt 3.0
+on this project's Debian (measured: sqv's "Missing key", the lock). apt's words follow the locale: the stubs answer in
+French unless LC_ALL is C, as the script sets it where it reads them.
 """
 
 import argparse
@@ -99,7 +101,8 @@ VERSION = "22"
 # Signed-By and Trusted merge, then a counter file (timeout, lock, index-race,
 # index-not-yet, index-failing, index-throttled, index-failing-body, index-unanswered, index-unsigned-n,
 # index-unsigned-503-n) fails that many
-# fetches, a flag file (index-refused, index-forbidden, index-unsigned, key-missing, key-expired, key-sqv) every one --
+# fetches, a flag file (index-refused, index-forbidden, index-unsigned, key-missing, key-expired, key-tampered, key-sqv)
+# every one --
 # candidate-other-uri and candidate-other-uri-lldb hold the candidate under another source of apt.llvm.org -- and a keyring that
 # does not verify is NO_PUBKEY -- in W: lines alone, exit 0, once the source's lists of an earlier fetch are there
 # (`release`), where a refusal says "no longer has a Release file" and an unsigned Release "is no longer signed"; a
@@ -535,11 +538,13 @@ def fetch(entries):
         print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Ign:1 {u} {SUITE} InRelease")
         say(f"W: GPG error: {u} {SUITE} InRelease: The following signatures couldn't be verified because the public key is not "
             "available: NO_PUBKEY 15CF4D18AF4F7421", f"W: Erreur de GPG : {u} {SUITE} InRelease : NO_PUBKEY 15CF4D18AF4F7421")
-    elif flag("key-missing") or flag("key-expired") or flag("key-sqv") or not verifies(key):
+    elif flag("key-missing") or flag("key-expired") or flag("key-tampered") or flag("key-sqv") or not verifies(key):
         # with the lists of an earlier fetch there, trusted=yes or not: the W: lines and the old index (measured)
         print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Err:1 {u} {SUITE} InRelease")
         if flag("key-expired"):
             why = "The following signatures were invalid: EXPKEYSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
+        elif flag("key-tampered"):  # the signed text is not the one the key signed: gpgv's BADSIG, the key's id and name
+            why = "The following signatures were invalid: BADSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
         elif flag("key-sqv"):
             why = (f"Sub-process /usr/bin/sqv returned an error code (1), error message is: Missing key {PIN}, which is "
                    "needed to verify signature.")
@@ -1121,6 +1126,11 @@ def main() -> int:
                                                         never=[r"refused it"]))
     check("an expired key (gpgv's EXPKEYSIG): the vendored file and the pin named, asked once",
           run(script, state_file("key-expired")), **dict(refused, says=[key_error.format("W: GPG error: .*EXPKEYSIG")]))
+    check("a signed text that is not the one the key signed (gpgv's BADSIG): the vendored file and the pin named, asked "
+          "once",
+          run(script, state_file("key-tampered")),
+          **dict(refused, says=[key_error.format("W: GPG error: .*The following signatures were invalid: BADSIG")],
+                 never=[r"refused it"]))
     check("a key apt does not hold (apt 3.0's sqv, 'Missing key'): told at once by its W: line",
           run(script, state_file("key-sqv")),
           **dict(refused, says=[key_error.format(r"W: OpenPGP signature verification failed: .*Missing key")]))
@@ -1128,6 +1138,10 @@ def main() -> int:
           "still a key error, never the old index",
           run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-missing"))),
           **dict(refused, says=[key_error.format("W: An error occurred during the signature verification.*NO_PUBKEY")]))
+    check("the suite's lists of an earlier fetch there, the signed text then not the one the key signed: apt 2.8.4's W: "
+          "lines alone and exit 0 -- a key error, never the old index",
+          run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-tampered"))),
+          **dict(refused, says=[key_error.format("W: An error occurred during the signature verification.*GPG error: .*BADSIG")]))
     check("the suite's lists of an earlier fetch there, the key then failing under sqv (apt 3.0's W:-only form): a key "
           "error, never the old index",
           run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file("key-sqv"))),
