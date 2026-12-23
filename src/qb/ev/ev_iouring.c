@@ -78,8 +78,8 @@
  * persistently-ready fd (e.g. a writable socket) delivers completions
  * continuously, which violates libev's "one event per loop iteration, re-arm
  * only if still wanted" contract that qb-io depends on (it broke partial-write/
- * EOS accounting and hung TCP sessions in testing). The one-shot + fd_reify
- * re-arm path below matches the epoll backend's semantics exactly. */
+ * EOS accounting and hung TCP sessions in testing). The one-shot + fd_reify re-arm path below keeps
+ * that contract. Unlike epoll it does not poll the file again at a wake: an event may be spurious. */
 
 #ifndef ECANCELED
 #define ECANCELED 125 /* Linux asm-generic/errno.h */
