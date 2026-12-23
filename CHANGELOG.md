@@ -1585,13 +1585,24 @@ policy.
   where the group still holds it. It is not added where clang refuses it. For a target of the MSVC ABI: clang-cl takes
   qb's MSVC branch, and `clang++` with that target is told by `CMAKE_CXX_SIMULATE_ID`. And beside `-fno-rtti`, where
   clang refuses the check by name ("invalid argument '-fsanitize=vptr' not allowed with '-fno-rtti'") while it only
-  dropped it from the group: `-fno-rtti` is read in `CMAKE_CXX_FLAGS`, in its per-configuration variants and in the
-  directory's compile options, and the configure then warns that vptr is not covered -- qb-io compiles without RTTI,
-  qb-core does not (`Event.h` uses `typeid`). A target that sets `-fno-rtti` on itself after qb's configuration and
-  takes qb's sanitizer options is not seen: it adds `-fno-sanitize=vptr`, which clang accepts beside both. g++ keeps
-  `vptr` in its group, and nothing is added there. qb's sanitize lane holds it: the step that proves the instrumentation
-  on the compile lines counts `-fsanitize=vptr` as it counts `-fsanitize=address,undefined`, each a word of its own on
-  at least 100 lines, and fails on a tree or a compiler that loses it.
+  dropped it from the group -- a sanitizer build of a project compiled without RTTI, which 3.3.0 compiled, is not to be
+  stopped by an option qb adds. `-fno-rtti` is read as text, anywhere in what CMake shows when qb is configured: the
+  directory's `COMPILE_OPTIONS` (`add_compile_options()`), `CMAKE_CXX_COMPILER_ARG1`, `CMAKE_CXX_FLAGS`, and
+  `CMAKE_CXX_FLAGS_<CONFIG>` for the configuration built, each one under a multi-config generator -- a word, an element
+  of a list, part of a `SHELL:` group, or inside a generator expression whatever its condition
+  (`$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>`, as a project that has C sources writes it). The check is then left out and
+  the configure warns that vptr is not covered. The reading is wide on purpose: an expression whose condition is false
+  for the configuration built, or a `-frtti` after the option, loses the check with that warning, and stops no build.
+  Not read, CMake showing none of it there: a flag given to `add_definitions()`, a usage requirement of a library qb's
+  targets link, an option a target or a source file is given after qb's configuration, a compiler wrapper's own. Such a
+  unit is refused by clang, which names both options: the option goes where it is read, or its target adds
+  `-fno-sanitize=vptr` after qb's options, which clang accepts beside both. qb-io compiles without RTTI, qb-core does
+  not (`Event.h` uses `typeid`). g++ keeps `vptr` in its group, and nothing is added there. Witnessed in
+  `tests/core/unit/build-contracts/sanitize-vptr-rtti`, which qb's sanitize lane runs: a fixture over the module,
+  configured once a way of giving the option, compiles a unit with each line, and a line clang refuses is its control.
+  The lane holds the option too: the step that proves the instrumentation on the compile lines counts
+  `-fsanitize=vptr` as it counts `-fsanitize=address,undefined`, each a word of its own on at least 100 lines, and
+  fails on a tree or a compiler that loses it.
 
 - **A QUIC send costs 279 instructions where 3.3.0 spent 201 (g++ 14, x86-64), and what it pays above 3.3.0 is what
   the rules of this cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside
