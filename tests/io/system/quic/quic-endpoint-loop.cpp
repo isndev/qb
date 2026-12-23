@@ -2009,3 +2009,185 @@ TEST(QuicEndpointKill, ANativeClientKilledIsToldItsCloseOnce) {
     }
     qb::io::async::listener::current.clear();
 }
+
+// =============================================================================
+// A FACADE DESTROYED WITH SESSIONS REGISTERED TELLS ITS CLASS NOTHING, OVER THE NATIVE BACKEND (Huly QB-1284)
+// =============================================================================
+
+namespace quic_endpoint_loop_facade_end_test {
+
+/// What a case reads once the facade is destroyed.
+struct seen {
+    std::string told_after;                 ///< one letter a handler of the facade's class, once its destructor had run
+    unsigned    read               = 0;     ///< what the handlers read of the class's own member
+    bool        destroyed          = false; ///< the class's destructor ran
+    int         sessions_made      = 0;
+    int         sessions_destroyed = 0;
+};
+
+inline seen &
+the() {
+    static seen one;
+    return one;
+}
+
+/// A stream session whose destructor resets its stream: the native backend reports that stream's close, and the reset,
+/// made outside every dispatch, drains it at once.
+template <typename Facade>
+class ResettingSession : public qb::io::async::quic::client<ResettingSession<Facade>, Facade> {
+public:
+    using Base = qb::io::async::quic::client<ResettingSession<Facade>, Facade>;
+
+    ResettingSession(Facade &facade, std::uint64_t stream_id)
+        : Base(facade, stream_id) {
+        ++the().sessions_made;
+    }
+    ~ResettingSession() {
+        ++the().sessions_destroyed;
+        this->server().reset_stream(this->connection_id(), this->id(), 1);
+    }
+
+    void
+    on(qb::io::async::event::eos &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+
+/// What the facade's class has of its own, destroyed before the facade -- a base named after it: a member on the heap
+/// that each of its handlers reads, and the moment its destructor ran.
+struct own_state {
+    std::string name = std::string(64, 'n');
+
+    ~own_state() {
+        the().destroyed = true;
+    }
+    void
+    heard(char letter) {
+        if (the().destroyed)
+            the().told_after += letter;
+        the().read += static_cast<unsigned char>(name[0]);
+    }
+};
+
+/// A class on one of qb's two facades that hears every event kind the facade dispatches, and its two hooks of a drain.
+template <template <typename, typename> class Of>
+class Hearing
+    : public Of<Hearing<Of>, ResettingSession<Hearing<Of>>>
+    , public own_state {
+public:
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        heard('x');
+    }
+    void
+    on(qb::io::async::quic::event::stream_started const &) {
+        heard('s');
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        heard('d');
+    }
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        heard('a');
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &) {
+        heard('z');
+    }
+    void
+    on(qb::io::async::quic::event::datagram const &) {
+        heard('g');
+    }
+    void
+    on(qb::io::async::quic::event::stream_limit_raised const &) {
+        heard('l');
+    }
+    void
+    on(qb::io::async::quic::event::peer_stop_sending const &) {
+        heard('p');
+    }
+
+protected:
+    void
+    after_dispatch_events() override {
+        heard('b');
+    }
+    void
+    settled() override {
+        heard('t');
+    }
+};
+
+} // namespace quic_endpoint_loop_facade_end_test
+
+/**
+ * @test A server destroyed with sessions registered tells its class nothing over the native backend, and its peer hears
+ *       the connection's close
+ * @brief Huly QB-1284 (in 3.3.0 too): the registry lets its sessions go as the facade is destroyed, after the destructor
+ *        of the program's class. Each session's destructor resets its stream: ngtcp2 reports the stream's close, the
+ *        reset drains it, and the facade told it to the program's class -- `on(stream_closed)`, then the class's hooks
+ *        of a drain, run on an object whose members are destroyed. Nothing is told from the registry's end on; each
+ *        session is destroyed once; the endpoint closes as it is destroyed, and the client hears that close.
+ */
+TEST(QuicEndpointFacadeEnd, ANativeServerDestroyedWithSessionsTellsItsClassNothingAndItsPeerHearsTheClose) {
+    namespace t = quic_endpoint_loop_facade_end_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    t::the() = {};
+    {
+        CallbackQuicClient client;
+        auto               server = std::make_unique<t::Hearing<qb::io::async::quic::server>>();
+        establish_loopback(*server, client);
+        for (int stream = 0; stream < 2; ++stream)
+            client.send_stream_data(client.open_bidirectional_stream().id(), std::string_view{"data"});
+        ASSERT_TRUE(pump_until([&] { return server->session_count() == 2; }, std::chrono::seconds(5)))
+            << "the server holds no session for the client's two streams";
+        server.reset(); // from outside every handler
+        EXPECT_EQ(t::the().told_after, "") << "the server's class was told once its destructor had run";
+        EXPECT_EQ(t::the().sessions_made, 2);
+        EXPECT_EQ(t::the().sessions_destroyed, 2) << "a session was destroyed twice, or never";
+        EXPECT_TRUE(pump_until([&] { return client.closed >= 1; }, std::chrono::seconds(5)))
+            << "the client never heard the close of the connection its server was destroyed with";
+        client.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A connector destroyed with sessions registered tells its class nothing over the native backend, and its peer
+ *       hears the connection's close
+ * @brief Huly QB-1284 (in 3.3.0 too): the same through `quic::connector`, whose sessions are those of the streams it
+ *        opened.
+ */
+TEST(QuicEndpointFacadeEnd, ANativeConnectorDestroyedWithSessionsTellsItsClassNothingAndItsPeerHearsTheClose) {
+    namespace t = quic_endpoint_loop_facade_end_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    t::the() = {};
+    {
+        CallbackQuicServer server;
+        auto               client = std::make_unique<t::Hearing<qb::io::async::quic::connector>>();
+        establish_loopback(server, *client);
+        for (int stream = 0; stream < 2; ++stream) {
+            auto *const session = client->open_bidirectional_stream_session();
+            ASSERT_NE(session, nullptr);
+            client->send_stream_data(session->id(), std::string_view{"data"});
+        }
+        ASSERT_TRUE(pump_until([&] { return server.received.size() == 8; }, std::chrono::seconds(5)))
+            << "the server never read the client's two streams";
+        ASSERT_EQ(client->session_count(), 2u);
+        client.reset(); // from outside every handler
+        EXPECT_EQ(t::the().told_after, "") << "the connector's class was told once its destructor had run";
+        EXPECT_EQ(t::the().sessions_made, 2);
+        EXPECT_EQ(t::the().sessions_destroyed, 2) << "a session was destroyed twice, or never";
+        EXPECT_TRUE(pump_until([&] { return server.closed >= 1; }, std::chrono::seconds(5)))
+            << "the server never heard the close of the connection its client was destroyed with";
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+}
