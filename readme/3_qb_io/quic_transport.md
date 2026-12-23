@@ -297,6 +297,28 @@ implementations and consumers for the extended vtable under the existing
 [binary compatibility policy](../../VERSIONING.md#binary-compatibility).
 <!-- src: qb/src/qb/io/quic/backend.h:103-123 (optional capabilities); qb/src/qb/io/quic.cpp:3187-3205 (default implementations); qb/src/qb/io/async/quic/endpoint.h:1496-1505 (no-backend defaults) -->
 
+### The stream limit this side opens to
+
+QUIC's stream limit is cumulative: the peer sets how many streams of each direction this side may open over the
+connection's life, and raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6).
+`endpoint::bidirectional_streams_left(connection_id = 0)` and `unidirectional_streams_left(connection_id = 0)` read what
+is left, as a `std::optional<std::uint64_t>` (3.4, Huly QB-1284). They read 0 when the credit is spent, and 0 for a
+connection that is not up: an endpoint with no backend, not started or whose transport failed, a connection this side
+is closing, one whose peer's close was read, one that ended with no CONNECTION_CLOSE, an id that names no connection of
+the endpoint, and a connection whose peer's transport parameters have not arrived. The value cannot tell those apart; 1
+and more always come from a live connection. They read no value when the backend does not tell its credit, which is
+the default of `backend::local_streams_left(connection_id, direction)`; qb's native backend always tells one, ngtcp2's
+count.
+
+`event::stream_limit_raised { connection_id; direction; limit; }` tells each raise with the new cumulative limit. A
+backend that tells its credit tells it -- qb's native one: the limit the peer's transport parameters set, after
+`connected`, then once per MAX_STREAMS that raises it -- and a backend that tells no credit tells no raise. It is queued
+with the other events and told by the endpoint's drain, never from inside ngtcp2's callback. An
+`open_bidirectional_stream()` past the limit throws `std::runtime_error` ("ngtcp2 stream open failed with -206",
+ngtcp2's NGTCP2_ERR_STREAM_ID_BLOCKED) and opens nothing; the connection stays connected. A caller that may open past
+the limit reads the credit first and waits for the raise when it reads 0, never when it reads no value.
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:2264-2286 (the credit), :1433-1434 (the raise told), :1640-1651 (the open's doc); qb/src/qb/io/async/quic/events.h:130-138 (stream_limit_raised); qb/src/qb/io/quic/backend.h:109-114 (local_streams_left); qb/src/qb/io/quic.cpp:2462-2482 (the native count), :2505-2511 (the raise queued), :3196-3199 (the default); qb/tests/io/system/quic/quic-endpoint-loop.cpp:739 (read, refused, raised), :832 (not up) -->
+
 ### Connection migration
 
 QUIC connection migration is supported within the owning endpoint: a peer that changes its network path — a client whose NAT rebinds it to a new source port, or one that deliberately migrates — keeps its connection instead of being dropped. Two mechanisms cooperate:
