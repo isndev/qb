@@ -1191,16 +1191,14 @@ public:
     [[nodiscard]] std::string reason() const;
 
 private:
-    // The newest entry the scope found -- code 0: the queue was empty --, told from an entry queued after it by every
-    // field OpenSSL returns of an entry: each slot of OpenSSL's ring holds its own copy of an entry's file and function
-    // (one with neither reads OpenSSL's one empty string for both), so two entries alive at once that carry them never
-    // share their addresses. The addresses are compared as numbers, never read.
-    unsigned long  _code  = 0;
-    std::uintptr_t _file  = 0;
-    std::uintptr_t _func  = 0;
-    std::uintptr_t _data  = 0;
-    int            _line  = 0;
-    int            _flags = 0;
+    // The newest entry the scope found -- code 0: the queue was empty. OpenSSL may clear it and reuse the same
+    // addresses for a later entry, so remember the text values rather than the pointers it returned.
+    unsigned long      _code  = 0;
+    unsigned long long _file  = 0;
+    unsigned long long _func  = 0;
+    unsigned long long _data  = 0;
+    int                _line  = 0;
+    int                _flags = 0;
 };
 
 } // namespace detail
