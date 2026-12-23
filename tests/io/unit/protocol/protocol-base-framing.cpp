@@ -346,3 +346,119 @@ TEST(ProtocolBaseFraming, AByteTerminatorCanArriveAtAnySplitAfterAPreviousFrame)
         }
     }
 }
+
+namespace {
+
+// What a delimiter search answers, one octet at a time: the size of the first message, delimiter included, or 0.
+std::size_t
+first_message(std::string_view input, char delimiter) {
+    for (std::size_t i = 0; i < input.size(); ++i)
+        if (input[i] == delimiter)
+            return i + 1;
+    return 0;
+}
+
+template <char Delimiter>
+class DelimitedProtocol : public qb::protocol::base::byte_terminated<ProtocolProbe, Delimiter> {
+public:
+    using qb::protocol::base::byte_terminated<ProtocolProbe, Delimiter>::byte_terminated;
+    void
+    onMessage(std::size_t) noexcept final {}
+};
+
+// The octets a delimiter differs from by one bit, the highest among them, and others that are none.
+template <char Delimiter>
+char
+filler(std::size_t i) {
+    constexpr char other[] = {
+        static_cast<char>(Delimiter ^ 1), static_cast<char>(Delimiter ^ '\x80'), static_cast<char>(Delimiter ^ '\x7f'), 'x'
+    };
+    return other[i % 4];
+}
+
+// `length` octets with a delimiter at `at` and another at `behind` (none where a place is past the end), read whole and
+// then message by message. The input ends where the pipe's storage does, so an octet read past it is past the allocation.
+template <char Delimiter>
+void
+read_whole(std::size_t length, std::size_t at, std::size_t behind) {
+    std::string text(length, '\0');
+    for (std::size_t i = 0; i < length; ++i)
+        text[i] = i == at || i == behind ? Delimiter : filler<Delimiter>(i);
+    ProtocolProbe                probe;
+    DelimitedProtocol<Delimiter> protocol{probe};
+    auto                        &pipe = probe.in();
+    static_cast<void>(pipe.allocate_back(length + 1)); // the storage
+    pipe.reset();
+    const std::size_t before = pipe.capacity() - length;
+    static_cast<void>(pipe.allocate_back(before));
+    pipe.free_front(before);
+    probe.append(text);
+    ASSERT_EQ(pipe.end(), pipe.data() + pipe.capacity());
+    std::string_view rest = text;
+    for (;;) {
+        const auto expected = first_message(rest, Delimiter);
+        ASSERT_EQ(protocol.getMessageSize(), expected) << length << " octets, delimiters at " << at << " and " << behind;
+        if (expected == 0)
+            break;
+        pipe.free_front(expected);
+        rest.remove_prefix(expected);
+    }
+    ASSERT_EQ(protocol.getMessageSize(), 0u) << length << " octets asked again, delimiters at " << at << " and " << behind;
+}
+
+template <char Delimiter>
+void
+read_every_place(std::size_t longest) {
+    for (std::size_t length = 0; length <= longest; ++length)
+        for (std::size_t at = 0; at <= length; ++at)
+            for (const std::size_t distance : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{16}, std::size_t{65}})
+                ASSERT_NO_FATAL_FAILURE(read_whole<Delimiter>(length, at, at + distance));
+}
+
+} // namespace
+
+/**
+ * @test The first delimiter is found at every place of every read of up to 160 octets, whatever its value, and no octet
+ *       past the read is looked at.
+ */
+TEST(ProtocolBaseFraming, AByteTerminatorIsFoundAtEveryPlaceOfAReadOfAnyLength) {
+    read_every_place<'\n'>(160);
+    read_every_place<'\0'>(160);
+    read_every_place<'\xff'>(160);
+    read_every_place<'\x80'>(80);
+}
+
+/**
+ * @test The same in reads of kilobytes, about the lengths where a search by blocks leaves for the C library's.
+ */
+TEST(ProtocolBaseFraming, AByteTerminatorIsFoundAtEveryPlaceOfALongRead) {
+    for (const std::size_t length :
+         {std::size_t{1024}, std::size_t{4096}, std::size_t{4180}, std::size_t{4181}, std::size_t{4300}, std::size_t{70000}}) {
+        for (std::size_t at = 0; at <= length; at += at + 200 < length && at > 200 ? 61 : 1)
+            ASSERT_NO_FATAL_FAILURE(read_whole<'\n'>(length, at, at + 3));
+        for (std::size_t at = 4096 - 80; at < length && at < 4096 + 200; ++at)
+            ASSERT_NO_FATAL_FAILURE(read_whole<'\xff'>(length, at, at));
+    }
+}
+
+/**
+ * @test A message whose octets arrive in two reads, cut at every place, is found with the search resumed: each octet of
+ *       the first read is known to hold no delimiter, and the protocol starts afresh for the message behind.
+ */
+TEST(ProtocolBaseFraming, AByteTerminatorIsFoundWhereverTheReadsCutALongerMessage) {
+    for (const std::string &behind : {std::string("b\n"), "b\n" + std::string(300, 'y') + "\n"})
+        for (std::size_t length = 33; length <= 150; ++length) {
+            const auto text = std::string(length, 'x') + "\n";
+            for (std::size_t split = 0; split <= length; ++split) {
+                ProtocolProbe          probe;
+                LineTerminatedProtocol line{probe};
+                probe.append(std::string_view(text).substr(0, split));
+                ASSERT_EQ(line.getMessageSize(), 0u);
+                probe.append(std::string_view(text).substr(split));
+                probe.append(behind);
+                ASSERT_EQ(line.getMessageSize(), text.size()) << length << " octets cut at " << split;
+                probe.in().free_front(text.size());
+                ASSERT_EQ(line.getMessageSize(), 2u) << length << " octets cut at " << split;
+            }
+        }
+}
