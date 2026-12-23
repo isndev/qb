@@ -3625,11 +3625,13 @@ policy.
   evicted value before the new entry was in, a replacement released the old value inside the assignment, the
   destructor destroyed the values after the index, and a move assignment destroyed the old values while the old index
   named them: a value whose destructor reached back into its map -- a response holding a handle that tells the
-  responder it is gone -- read a list mid-clear, a freed node or a destroyed index. An evicted or a replaced value is
-  now moved out and dies at the end of `put()`, the new value in. `clear()`, the destructor and a move assignment
-  empty the index first, then the list one entry at a time -- each unlinked before it is destroyed -- so a dying value
-  meets a consistent map; what it puts goes too, and `clear()` returns an empty map. Nothing allocates that did not,
-  and the key and value types need nothing they did not.
+  responder it is gone -- read a list mid-clear, a freed node or a destroyed index. An evicted or a replaced value now
+  dies at the end of `put()`, the new value in and the map within its capacity, whether its type moves or only copies.
+  `clear()`, the destructor and a move assignment take every entry out of the map before the first of them dies, so a
+  dying value meets a consistent map; what it puts goes too, and `clear()` returns an empty map. Nothing allocates that
+  did not, and the key and value types need nothing they did not. A `put()` that memory was refused to leaves a map that
+  works on: in 3.3.0 it could leave an entry the index did not name, whose eviction took the entry of a later `put()` of
+  the same key out of the index -- never found again, its effect run a second time.
 
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0 a

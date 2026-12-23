@@ -137,22 +137,15 @@ public:
     void
     put(const Key &key, Resp value) {
         if (auto it = _index.find(key); it != _index.end()) {
-            [[maybe_unused]] Resp replaced = std::exchange(it->second->second, std::move(value)); // dies at the return
-            _order.splice(_order.end(), _order, it->second);
+            auto const entry = it->second;
+            _order.splice(_order.end(), _order, entry);
+            [[maybe_unused]] Resp replaced = std::exchange(entry->second, std::move(value)); // dies at the return
             return;
         }
-        if (_order.size() < _cap) {
-            _order.emplace_back(key, std::move(value));
-            _index.emplace(key, std::prev(_order.end()));
-            return;
-        }
-        // Evict the LRU entry: it leaves the index (a throwing hash changes nothing), its value is moved out -- to die at
-        // the return, the new entry in -- and the list unlinks its node before it destroys what is left in it.
-        [[maybe_unused]] auto unlisted = unlist_front();
-        [[maybe_unused]] Resp evicted  = std::move(_order.front().second);
-        _order.pop_front();
+        if (_order.size() >= _cap)
+            return put_over_oldest(key, value);
         _order.emplace_back(key, std::move(value));
-        _index.emplace(key, std::prev(_order.end()));
+        _index.emplace(key, std::prev(_order.end())); // out of memory here: an entry never found, evicted in its turn
     }
 
     /** @brief True if `key` is cached (does not promote it). */
@@ -175,27 +168,52 @@ public:
 
     /**
      * @brief Drop all cached entries, and what their values put as they die: the map ends empty.
-     * @details Allocates nothing. The index goes first (no lookup finds an entry any more), then the list, one node
-     *          at a time: the list unlinks a node before it destroys the entry, so a dying value meets a whole map.
-     *          An entry that value puts is named by the index, and leaves it with its node.
+     * @details Allocates nothing. No entry is in the map any more when the first of them dies: a dying value meets a
+     *          whole map, empty but for what the ones before it put, which goes next. Where an empty list allocates
+     *          (the MSVC STL), the entries leave one at a time instead, the index first.
      */
     void
     clear() noexcept {
-        _index.clear();
-        while (!_order.empty()) {
-            [[maybe_unused]] typename index_t::node_type unlisted;
-            if (!_index.empty()) [[unlikely]]
-                unlisted = unlist_front();
-            _order.pop_front();
+        if constexpr (std::is_nothrow_default_constructible_v<list_t>) {
+            do {
+                _index.clear();
+                list_t dying;
+                dying.swap(_order);
+            } while (!_order.empty());
+        } else { // an empty list allocates
+            _index.clear();
+            while (!_order.empty()) {
+                if (!_index.empty())
+                    _index.erase(_order.front().first);
+                _order.pop_front();
+            }
         }
     }
 
 private:
-    /// The index's entry for the front node, out of the index (an empty handle if the index does not name it).
-    typename index_t::node_type
-    unlist_front() {
-        auto const it = _index.find(_order.front().first);
-        return it != _index.end() && it->second == _order.begin() ? _index.extract(it) : typename index_t::node_type{};
+    /// `put()` of a new key in a full map: the LRU entry's node of the index names the new one, then the LRU entry goes.
+    QB_NOINLINE void
+    put_over_oldest(const Key &key, Resp &value) {
+        auto node = _index.extract(_order.front().first);
+        if (!node.empty() && node.mapped() != _order.begin()) [[unlikely]]
+            _index.insert(std::move(node)); // it names another entry: the LRU one is never found
+        if constexpr (std::is_copy_assignable_v<Key>)
+            if (!node.empty()) [[likely]] {
+                node.key() = key;
+                _order.emplace_back(key, std::move(value));
+                node.mapped() = std::prev(_order.end());
+                _index.insert(std::move(node));
+                _order.pop_front();
+                return;
+            }
+        _order.emplace_back(key, std::move(value));
+        try {
+            _index.emplace(key, std::prev(_order.end()));
+        } catch (...) {
+            _order.pop_back();
+            throw;
+        }
+        _order.pop_front();
     }
 
     void
