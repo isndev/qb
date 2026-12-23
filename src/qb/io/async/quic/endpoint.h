@@ -102,14 +102,14 @@ private:
     // never ran -- ngtcp2's expiry, its idle close and its retransmissions with it.
     std::uint32_t                         _timer_failures = 0;
     std::chrono::steady_clock::time_point _timer_retry_at{};
-    // Moved by each end of what connection 0, or a server's connection ids, name -- the transport's failure
-    // (fail_transport()), the dispatched close of a client's connection, a backend replaced or started again after its
-    // close (set_backend(), a connect() or listen() on a closed endpoint) --: a drain stops dispatching the batch it
-    // holds once it moved -- a connect() from the close's own handler started another connection, and the rest of the
-    // old batch went into its registry (Huly QB-1283) --, and an
-    // operation that began on the old connection acts on nothing of the new one (`transport_epoch()`). A server's
-    // listener close does not move it: its batch carries the close of every connection that ended
-    // with it.
+    // Moved by each end of what connection 0, or a server's connection ids, name -- the
+    // transport's failure (fail_transport()), the dispatched close of a client's connection, a
+    // backend replaced or started again after its close (set_backend(), a connect() or listen()
+    // on a closed endpoint) --: a drain stops dispatching the batch it holds once it moved -- a
+    // connect() from the close's own handler started another connection, and the rest of the old
+    // batch went into its registry (Huly QB-1283) --, and an operation that began on the old
+    // connection acts on nothing of the new one (`transport_epoch()`). A server's listener close
+    // does not move it: its batch carries the close of every connection that ended with it.
     std::uint64_t _transport_epoch = 0;
     // close() running: a connect() or a listen() from a handler it tells is refused -- close() ends what was started
     // under it (end_close() closes its socket) (Huly QB-1283). A start telling the closes it kept
@@ -167,12 +167,12 @@ private:
             return sorted;
         }
     } _connected_peers;
-    // The closes left to tell (Huly QB-1283): kept by a start after
-    // a close, or by a set_backend() after one -- each connection of a server told connected and not told closed,
-    // always told --, and the endpoint's own (`own`): a client's connection, a server's listener, a failed transport's
-    // close queued behind kept ones. A backend start that returns supersedes the own ones and removes them. Told in
-    // order, in place -- `_pending_told` counts those the telling under way took --, by the outermost drain first, or
-    // by a start at the top level once its outcome is known.
+    // The closes left to tell (Huly QB-1283): kept by a start after a close, or by a set_backend()
+    // after one -- each connection of a server told connected and not told closed, always told --, and
+    // the endpoint's own (`own`): a client's connection, a server's listener, a failed transport's
+    // close queued behind kept ones. A backend start that returns supersedes the own ones and removes
+    // them. Told in order, in place -- `_pending_told` counts those the telling under way took --, by
+    // the outermost drain first, or by a start at the top level once its outcome is known.
     struct pending_close {
         qb::io::quic::backend_event event;
         bool                        own = false;
@@ -214,9 +214,9 @@ private:
     // never reported carries.
     qb::io::quic::disconnect_reason _listener_close_reason = qb::io::quic::disconnect_reason::application_close;
     std::uint64_t                   _listener_close_code   = 0;
-    // Drains of this endpoint on the stack, their reap and drained() included: what a start from those hooks keeps, or
-    // a start under a drain run from them, is the outermost drain's, which passes again after
-    // them.
+    // Drains of this endpoint on the stack, their reap and drained()
+    // included: what a start from those hooks keeps, or a start under a drain
+    // run from them, is the outermost drain's, which passes again after them.
     std::uint32_t _drain_depth = 0;
     // What a dispatch threw, held until the outermost call of this endpoint is done (`call_scope`, Huly QB-1283): the
     // exception, the label of what threw it, and the number of calls open on the endpoint.
@@ -1516,20 +1516,20 @@ public:
         return _backend.get();
     }
 
-    /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced
-    /// -- their closes are not told. On a closed one -- `close()` first -- what the old backend still holds is taken
-    /// out as a start after a close takes it out: a server's connections keep their close, told by the next drain or
-    /// start (`restart_after_close()`); the endpoint's own close goes with the replacement (Huly QB-1283:
-    /// a close() under a dispatch, then set_backend() from the same handler, destroyed its closes). A client whose
-    /// close the backend reported and the endpoint told hands its socket over: what that close left on it is written
-    /// once, a refusal dropped, and the socket serves the new backend as any transport -- its failure told as that
-    /// backend's. What named the old
-    /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember
-    /// as ended (`backend_replaced()`); an endpoint of one's own clears there what it
-    /// built on them. The calls that address a connection -- a send, a credit, a reset, a stop, a connection's close,
-    /// close()'s close of the backend -- act only on a backend a start of its own returned on: one handed over started
-    /// is the caller's to close; reads, timeouts and drains serve whatever backend is in
-    /// place.
+    /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
+    /// close is told -- its hook, `backend_replaced()`, is their end (`event::connection_closed` lists every end). The
+    /// endpoint stands as it was, its state and its bound socket, and serves the backend put in place: one handed over
+    /// started is served, the caller's to close; one not started serves nobody -- `listen()` answers false, `close()` tells
+    /// nothing, a `close()` then a `listen()` start it. On a closed one -- `close()` first -- what the old backend still
+    /// holds is taken out as a start after a close takes it out: a server's connections keep their close, told by the next
+    /// drain or start (`restart_after_close()`); the endpoint's own close goes with the replacement (Huly QB-1283: a close()
+    /// under a dispatch, then set_backend() from the same handler, destroyed its closes). A client whose close the backend
+    /// reported and the endpoint told hands its socket over: what that close left on it is written once, a refusal dropped,
+    /// and the socket serves the new backend as any transport -- its failure told as that backend's. What named the old
+    /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember as
+    /// ended (`backend_replaced()`); an endpoint of one's own clears there what it built on them. The calls that address a
+    /// connection -- a send, a credit, a reset, a stop, a connection's close, close()'s close of the backend -- act only on a
+    /// backend a start of its own returned on; reads, timeouts and drains serve whatever backend is in place.
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
         const bool closed = _state == state::closed;
