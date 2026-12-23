@@ -51,6 +51,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/event/all.h>
 #include <qb/io/async/listener.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/system/file.h>
 #include <qb/utility/build_macros.h>
 #include <stdexcept>
@@ -539,6 +540,49 @@ TEST(KernelEvents, ReadAllEndsWhenTheInputBufferHoldsItsCap) {
 // skips the read of the change that came with it.
 
 namespace kernel_events_test {
+
+// Every name below belongs to the application, not to the file component the watcher must use.
+class SpelledFileReader : public qb::io::use<SpelledFileReader>::file {
+public:
+    using Protocol = qb::protocol::text::command<SpelledFileReader>;
+
+    int                   lines   = 0;
+    int                   read    = 0;
+    int                   flush   = 0;
+    bool                  eof     = false;
+    int                   close   = 0;
+    static constexpr bool do_read = false;
+
+    void
+    on(Protocol::message &&) {
+        ++lines;
+    }
+};
+
+TEST(KernelEvents, AFileWatchReadsThroughItsComponentWhenTheApplicationNamesItsOwnOperations) {
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("spelled.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "one\n";
+        }
+
+        SpelledFileReader reader;
+        ASSERT_GE(reader.transport().open(path), 0);
+        reader.start(path, std::chrono::milliseconds(10));
+        {
+            std::ofstream append(path, std::ios::binary | std::ios::app);
+            append << "two\nthree\n";
+        }
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return reader.lines == 3; }, std::chrono::seconds(5)))
+            << "the file watcher did not deliver all three lines";
+        EXPECT_EQ(reader.lines, 3);
+        reader.disconnect();
+    }
+    qb::io::async::listener::current.clear();
+}
 
 /// A line framer whose reset() is counted: the reader's state after a handler that threw.
 template <typename Reader>
