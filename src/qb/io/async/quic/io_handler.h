@@ -308,10 +308,10 @@ public:
         // session registered for a closed stream.
         std::uint64_t owed = 0;
         if constexpr (detail::has_an_endpoint<Derived>) {
-            auto               call  = call_on(static_cast<Derived &>(*this));
-            const auto         epoch = epoch_of(static_cast<Derived &>(*this));
+            auto               call  = call_on(endpoint_carrying(*this));
+            const auto         epoch = epoch_of(endpoint_carrying(*this));
             const kept_session admitted{*this, admit_session(connection_id, stream_id, owed)}; // released framed
-            if (epoch_of(static_cast<Derived &>(*this)) == epoch) // its hook ended no transport: still this connection's
+            if (epoch_of(endpoint_carrying(*this)) == epoch) // its hook ended no transport: still this connection's
                 give_back_through_facade(connection_id, stream_id, owed);
             call.finish();
             // A close that credit delivered may have forgotten it: what the registry still holds is returned, never a
@@ -2085,7 +2085,7 @@ private:
     [[nodiscard]] auto
     frame_of_the_endpoint() noexcept {
         if constexpr (detail::on_qbs_endpoint<Derived>)
-            return typename detail::endpoint_of<Derived>::own_frame{static_cast<detail::endpoint_of<Derived> &>(static_cast<Derived &>(*this))};
+            return typename detail::endpoint_of<Derived>::own_frame{endpoint_carrying(*this)}; // declared after the class
         else if constexpr (requires { typename Derived::handler_frame; })
             return typename Derived::handler_frame{static_cast<Derived &>(*this)};
         else
@@ -2195,7 +2195,7 @@ private:
     /// The facade told that a session it served was disposed of: its own form, or an override of the program's.
     void
     tell_disconnected(stream_key const &key) {
-        under_a_frame([&] { static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id); });
+        under_a_frame([&] { told_disposed(key); }); // the override, until the registry ends
     }
 
     /// A session kept alive across the program's code, its owner released at the end of its scope under a frame of the
@@ -2409,8 +2409,8 @@ private:
         return left;
     }
 
-    /// The registry's end, from its destructor's body (Huly QB-1284): every session let go while every member of the
-    /// registry lives, and nothing taken in from then on. The members are destroyed after the body, `_sessions` -- the
+    /// The registry's end, from a destructor's body -- `endpoint_with_sessions`'s, else its own (Huly QB-1284): every
+    /// session let go while its members live, nothing taken in after. They die after its own body, `_sessions` -- the
     /// first declared -- last: a session the table let go there ran its destructor, the program's code, after the
     /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a
     /// session read them freed. The sessions go in the order the table's own destruction let them go, 3.3.0's -- its
@@ -2492,8 +2492,8 @@ private:
         return finished ? stream_end::gone : stream_end::ended;
     }
 
-    // A session held across its hand-over (Huly QB-1284). At the end of the class: the lines other repositories cite
-    // above it do not move.
+    // A session held across its hand-over, and the class that ends the registry before its endpoint (Huly QB-1284). At
+    // the end of the class: the lines other repositories cite above it do not move.
 
     /// `hand_over_what_it_holds()` of a session held across it: its owner is released under a frame of the endpoint as
     /// the hand-over returns or throws (`kept_session`). The last owner's release runs the session's destructor, the
@@ -2505,7 +2505,58 @@ private:
         const kept_session held{*this, std::move(session)};
         return hand_over_what_it_holds(ep, *held.shared(), server_role);
     }
+
+    /// A session's disposal told to the facade: the form the program's class declares, if any -- and the registry's
+    /// own once the registry ends, the program's class being destroyed by then.
+    void
+    told_disposed(stream_key const &key) {
+        if (_ending)
+            disconnected(key.connection_id, key.stream_id);
+        else
+            static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id);
+    }
+
+    template <typename, typename, typename>
+    friend class endpoint_with_sessions; // ends the registry from its own destructor
 };
+
+/**
+ * @brief An endpoint and the registry of its stream sessions through one base, as qb's two facades are built: the
+ *        registry ends in this class's destructor, before either of them is destroyed.
+ * @details The sessions the registry still holds are let go there (`io_handler::end_()`), and their destructors are the
+ *          program's code: they may reset or finish a stream, send, credit, close the endpoint, unregister a sibling --
+ *          calls of the endpoint, which drain its events. While this destructor runs the object is of this class: what
+ *          the endpoint tells -- an event of any kind, a drain's hooks, a replaced backend -- reaches the endpoint's own
+ *          handlers, which do nothing, and no override of a class derived from this one. A facade overrides those
+ *          handlers to call the program's class, whose destructor has run by then and whose members are destroyed: it
+ *          derives from this class, never from the endpoint and the registry side by side -- the registry's own
+ *          destructor runs while the endpoint is still the facade's, overrides included. The endpoint goes on to its
+ *          own end after the registry's: it closes as it is destroyed, its handlers its own.
+ */
+template <typename Endpoint, typename Derived, typename StreamSession>
+class endpoint_with_sessions
+    : public Endpoint
+    , public io_handler<Derived, StreamSession> {
+public:
+    using Endpoint::Endpoint;
+    ~endpoint_with_sessions() {
+        this->end_(); // the sessions let go while the object is of this class: nothing of theirs is told above it
+    }
+};
+
+/// The endpoint that carries a registry, for the registry's own frames and calls: reached through
+/// `endpoint_with_sessions` where the class the registry serves derives from it -- the class the object is of while the
+/// registry ends, the program's class being destroyed by then --, else through that class itself. Declared after the
+/// registry, which calls it unqualified: found by the registry's own type, where each of its functions is used.
+template <typename Derived, typename StreamSession>
+[[nodiscard]] detail::endpoint_of<Derived> &
+endpoint_carrying(io_handler<Derived, StreamSession> &registry) noexcept {
+    using carrier = endpoint_with_sessions<detail::endpoint_of<Derived>, Derived, StreamSession>;
+    if constexpr (std::is_base_of_v<carrier, Derived>)
+        return static_cast<carrier &>(registry);
+    else
+        return static_cast<Derived &>(registry);
+}
 
 /// A door into a QUIC registry for qb's own tests, declared here and defined by them alone; the product has no
 /// definition of it.

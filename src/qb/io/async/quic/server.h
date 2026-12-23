@@ -12,9 +12,9 @@
 namespace qb::io::async::quic {
 
 template <typename Derived, typename StreamSession>
-class server
-    : public endpoint
-    , public io_handler<Derived, StreamSession> {
+class server : public endpoint_with_sessions<endpoint, Derived, StreamSession> {
+    // Its endpoint and its registry through one base, whose destructor ends the registry: what a session's destructor
+    // brings there reaches no handler of this class, and so nothing of the program's class (io_handler.h, Huly QB-1284).
     using handler_type = io_handler<Derived, StreamSession>;
 
     /// The endpoint the shared handling calls (`io_handler`), with its role -- `endpoint::server_role()`, the
@@ -51,7 +51,7 @@ protected:
 
 public:
     using stream_session_type = StreamSession;
-    using endpoint::endpoint;
+    using endpoint_with_sessions<endpoint, Derived, StreamSession>::endpoint_with_sessions;
 
     bool
     listen(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,
