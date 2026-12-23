@@ -4092,6 +4092,14 @@ policy.
   that opens with a number (`12:30`, `3.2`, `3/4`, `64-bit`, `30_seconds`), a range after `:N` or `/N`, a label
   outside the backticks.
 
+- **`THIRD-PARTY-NOTICES` says that the vendored stduuid and nanolog are modified, and stduuid's header marks each
+  change (Huly QB-1284).** The file shipped with 3.3.0 gave neither entry a `Modified` line, while both vendored
+  sources already carried qb's changes: in `src/qb/vendor/uuid/include/uuid.h`, the canonical text written whatever
+  a stream's state (Huly QB-382) and the SHA-1 message length on 64 bits (Huly QB-383). Each entry now has the line
+  and lists the changes; every one in `uuid.h` carries a `qb local modification` comment, and nanolog's are
+  commented with their Huly issue. The notice changes no code; the one change this release makes to `uuid.h` is the
+  hash, under Changed.
+
 - **The digest members' Doxygen says what they return: raw bytes, not hex (Huly QB-1148).** `md5`, `sha1`, `sha256`
   and `sha512`, in their string and stream forms, and `evp` said "as a hexadecimal string", while each returns, as in
   3.3.0, the digest's bytes in a `std::string` -- 32 for SHA-256, not 64 characters. `to_hex_string` encodes them,
