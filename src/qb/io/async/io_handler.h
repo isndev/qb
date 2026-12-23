@@ -31,6 +31,7 @@
 #include <qb/utility/part.h>        // qb::detail::part and detail::session_io_base_t
 #include <qb/utility/type_traits.h> // qb::has_on — the two dispatch if-constexpr below test it
 #include <qb/uuid.h>
+#include <qb/utility/branch_hints.h>
 #include <qb/io/async/event/extracted.h>
 #include <qb/io/async/teardown.h>
 #include <qb/io/async/destructible.h>
@@ -204,6 +205,20 @@ public:
     [[nodiscard]] session_map_t &
     sessions() {
         return _sessions;
+    }
+
+    /// Drop the current sessions outside the registry's table. A destructor may register
+    /// successors while the old table is released; those successors remain registered.
+    /// Use this instead of sessions().clear() when a session destructor can reach its server.
+    void
+    clear_sessions() {
+        session_map_t old;
+        forget_listed_();
+        _sessions.swap(old);
+        detail::registry_lifetime::frame lifetime{this};
+        old.clear(); // session destructors act on the registry's now-empty table
+        if (!lifetime.destroyed())
+            forget_listed_(); // a destructor may have broadcast while the old table was released
     }
 
     /**
@@ -465,6 +480,32 @@ private:
         timer.setTimeout(qb::duration::zero());
     }
 
+private:
+    /// Releases the snapshot outside the member vector: a session's destructor may end this registry.
+    /// Reattach the empty allocation only when the registry survived that release.
+    struct broadcast_scope {
+        io_handler                            *owner;
+        detail::registry_lifetime::frame       lifetime;
+        std::vector<std::shared_ptr<_Session>> snapshot;
+
+        explicit broadcast_scope(io_handler &registry) noexcept
+            : owner(&registry)
+            , lifetime(&registry) {
+            snapshot.swap(owner->_broadcast_scratch);
+            owner->_broadcast_in_progress = true;
+        }
+        broadcast_scope(broadcast_scope const &)            = delete;
+        broadcast_scope &operator=(broadcast_scope const &) = delete;
+        QB_GNU_ALWAYS_INLINE ~broadcast_scope() noexcept {
+            if (lifetime.destroyed())
+                return;
+            owner->_broadcast_in_progress = false;
+            snapshot.clear(); // may destroy owner; no member read before checking the frame
+            if (!lifetime.destroyed())
+                owner->_broadcast_scratch.swap(snapshot);
+        }
+    };
+
 public:
     /**
      * @brief Broadcast data to all sessions
@@ -478,30 +519,20 @@ public:
     template <typename... _Args>
     _Derived &
     stream(_Args &&...args) {
+        auto *const self = static_cast<_Derived *>(this);
         if (_broadcast_in_progress) {
             std::vector<std::shared_ptr<_Session>> local_snapshot;
-            snapshot_sessions_(local_snapshot);
+            snapshot_sessions_for_broadcast_(local_snapshot);
             for (auto &session : local_snapshot)
                 (*session << ... << args);
-            return static_cast<_Derived &>(*this);
+            return *self;
         }
 
-        _broadcast_in_progress = true;
-        // Reuse the member scratch vector to amortise the allocation across broadcasts.
-        // The snapshot is still mandatory to keep session shared-ptrs alive if a
-        // handler disconnects the broadcaster's peers mid-iteration.
-        try {
-            snapshot_sessions_(_broadcast_scratch);
-            for (auto &session : _broadcast_scratch)
-                (*session << ... << args);
-            _broadcast_scratch.clear();
-            _broadcast_in_progress = false;
-        } catch (...) {
-            _broadcast_scratch.clear();
-            _broadcast_in_progress = false;
-            throw;
-        }
-        return static_cast<_Derived &>(*this);
+        broadcast_scope scope{*this};
+        snapshot_sessions_for_broadcast_(scope.snapshot);
+        for (auto &session : scope.snapshot)
+            (*session << ... << args);
+        return *self;
     }
 
     /**
@@ -518,29 +549,37 @@ public:
     template <typename _Func, typename... _Args>
     _Derived &
     stream_if(_Func const &func, _Args &&...args) {
+        auto *const self = static_cast<_Derived *>(this);
         if (_broadcast_in_progress) {
+            detail::registry_lifetime::frame       lifetime{this};
             std::vector<std::shared_ptr<_Session>> local_snapshot;
-            snapshot_sessions_(local_snapshot);
-            for (auto &session : local_snapshot)
-                if (func(*session))
+            snapshot_sessions_for_broadcast_(local_snapshot);
+            for (auto &session : local_snapshot) {
+                const bool selected = func(*session);
+                if (lifetime.destroyed())
+                    return *self;
+                if (selected) {
                     (*session << ... << args);
-            return static_cast<_Derived &>(*this);
+                    if (lifetime.destroyed())
+                        return *self;
+                }
+            }
+            return *self;
         }
 
-        _broadcast_in_progress = true;
-        try {
-            snapshot_sessions_(_broadcast_scratch);
-            for (auto &session : _broadcast_scratch)
-                if (func(*session))
-                    (*session << ... << args);
-            _broadcast_scratch.clear();
-            _broadcast_in_progress = false;
-        } catch (...) {
-            _broadcast_scratch.clear();
-            _broadcast_in_progress = false;
-            throw;
+        broadcast_scope scope{*this};
+        snapshot_sessions_for_broadcast_(scope.snapshot);
+        for (auto &session : scope.snapshot) {
+            const bool selected = func(*session);
+            if (scope.lifetime.destroyed())
+                return *self;
+            if (selected) {
+                (*session << ... << args);
+                if (scope.lifetime.destroyed())
+                    return *self;
+            }
         }
-        return static_cast<_Derived &>(*this);
+        return *self;
     }
 
 private:
@@ -597,18 +636,20 @@ private:
     /// The registry's own erase: the id unlisted first, then the table's entry -- whose session's destructor may run there.
     void
     erase_session_(uuid const &ident) {
-        if (_listed_kept)
+        if (_listed_kept) {
             unlist_(ident);
-        if (_sessions.erase(ident))
             trim_listed_();
+        }
+        _sessions.erase(ident); // a dying session may destroy this registry
     }
 
     void
     erase_session_(typename session_map_t::iterator at) {
-        if (_listed_kept)
+        if (_listed_kept) {
             unlist_(at->first);
+            trim_listed_();
+        }
         _sessions.erase(at); // the position it returns is not read: a destructor may have changed the table
-        trim_listed_();
     }
 
     /// An id listed after the others, unless it is listed already (a session taken out through sessions() under it
@@ -671,6 +712,20 @@ private:
         _listed_kept = false;
     }
 
+    /// Keep the common dense-table walk small enough to inline into a broadcast. The indexed and sparse cases live
+    /// in snapshot_sessions_(), whose larger body stays off this path.
+    QB_GNU_ALWAYS_INLINE void
+    snapshot_sessions_for_broadcast_(std::vector<std::shared_ptr<_Session>> &out) {
+        if (!_listed_kept && !table_sparse_()) {
+            out.clear();
+            out.reserve(_sessions.size());
+            for (auto &[key, session] : _sessions)
+                out.push_back(session);
+        } else {
+            snapshot_sessions_(out);
+        }
+    }
+
     /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
     /// to, one registered during it is not. Through the index: the ids in their order -- those the walk that started it
     /// met, in that walk's order, then in the order they came --, each looked up, an id the table lacks dropped; as many
@@ -700,6 +755,11 @@ private:
         out.reserve(_sessions.size());
         const bool listing = table_sparse_();
         _listed_kept       = listing;
+        if (!listing) {
+            for (auto &[key, session] : _sessions)
+                out.push_back(session);
+            return;
+        }
         for (auto &[key, session] : _sessions) {
             out.push_back(session);
             if (_listed_kept)

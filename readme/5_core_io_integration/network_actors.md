@@ -162,6 +162,7 @@ For a single-actor server, inherit from `use<Self>::tcp::server<Session>`. This 
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <qb/io/uri.h>
+#include <vector>
 #include "MyClientSession.h"   // a use<MyClientSession>::tcp::client<MyServer>
 
 class MyServer : public qb::Actor,
@@ -190,15 +191,19 @@ public:
     }
 
     void on(const qb::KillEvent &) {
-        for (auto &[id, session] : this->sessions())
-            if (session) session->disconnect();
-        this->sessions().clear();
+        std::vector<qb::uuid> ids;
+        ids.reserve(this->session_count());
+        for (auto const &[id, session] : this->sessions())
+            ids.push_back(id);
+        for (auto const &id : ids)
+            if (auto session = this->session(id)) session->disconnect();
+        this->clear_sessions();
         this->kill();
     }
 };
 ```
 
-The session pool is reachable through `sessions()` (a `qb::unordered_map<qb::uuid, std::shared_ptr<Session>>`), `session(uuid)`, and `session_count()`, all declared in `qb/io/async/io_handler.h`. To cap concurrency, call `set_max_sessions(n)`; once the cap is reached, `registerSession()` closes the incoming socket and returns `nullptr` rather than allocating.
+The session pool is reachable through `sessions()` (a `qb::unordered_map<qb::uuid, std::shared_ptr<Session>>`), `session(uuid)`, and `session_count()`, all declared in `qb/io/async/io_handler.h`. Use `clear_sessions()` to release the current sessions: a session destructor that registers a successor acts on the empty registry, and that successor remains registered. To cap concurrency, call `set_max_sessions(n)`; once the cap is reached, `registerSession()` closes the incoming socket and returns `nullptr` rather than allocating.
 
 > **Two `listen` methods.** The raw transport's `transport().listen(uri)` returns `int` (`0` = success) and does **not** start the accept watcher, so you call `start()` yourself. The acceptor base also exposes a separate `[[nodiscard]] bool listen(uri, cert_file, key_file, alpn)` convenience that returns `true` on success and auto-starts; for SSL acceptors it also installs the server certificate. Pick one; do not mix them.
 
