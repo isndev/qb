@@ -52,6 +52,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -71,6 +72,118 @@
 using namespace qb::io;
 
 namespace {
+
+// The application feeds the session directly, without the registry's keep-alive. The last external
+// owner goes away in the first handler. The same process() must still deliver the second frame.
+struct SessionHost {};
+template <typename S>
+using Standalone = typename use<S>::quic::session;
+template <typename S>
+using Hosted = async::quic::client<S, SessionHost>;
+
+template <template <typename> class Base>
+struct OwnedStream : Base<OwnedStream<Base>> {
+    using Base<OwnedStream<Base>>::Base;
+    using Protocol                          = qb::protocol::text::command<OwnedStream>;
+    std::shared_ptr<OwnedStream> *owner     = nullptr;
+    std::string                  *delivered = nullptr;
+
+    std::shared_ptr<OwnedStream>
+    shared() const {
+        return *owner;
+    }
+    void
+    on(typename Protocol::message &&message) {
+        delivered->append(message.text);
+        owner->reset();
+    }
+};
+
+template <template <typename> class Base, typename... Args>
+void
+check_dispatch_lifetime(Args &...args) {
+    std::string delivered;
+    auto        owner                         = std::make_shared<OwnedStream<Base>>(args..., std::uint64_t{4});
+    owner->owner                              = &owner;
+    owner->delivered                          = &delivered;
+    std::weak_ptr<OwnedStream<Base>> lifetime = owner;
+    ASSERT_TRUE(owner->append("first\nsecond\n"));
+    EXPECT_TRUE(owner->process());
+    EXPECT_EQ(delivered, "firstsecond");
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(QuicProtocolStateMachine, StandaloneKeepsOwnerDuringDispatch) {
+    check_dispatch_lifetime<Standalone>();
+}
+
+TEST(QuicProtocolStateMachine, HostedKeepsOwnerDuringDispatch) {
+    SessionHost host;
+    check_dispatch_lifetime<Hosted>(host);
+}
+
+TEST(QuicProtocolStateMachine, SessionBaseKeepsOwnerDuringDispatch) {
+    check_dispatch_lifetime<async::quic::detail::session_base>();
+}
+
+struct InheritedOwner {
+    std::shared_ptr<InheritedOwner> *owner = nullptr;
+    std::shared_ptr<InheritedOwner>
+    shared() const {
+        return *owner;
+    }
+};
+
+struct InheritedQuicStream
+    : Standalone<InheritedQuicStream>
+    , InheritedOwner {
+    using client::client;
+    using Protocol                                  = qb::protocol::text::command<InheritedQuicStream>;
+    std::shared_ptr<InheritedQuicStream> *external  = nullptr;
+    std::string                          *delivered = nullptr;
+    void
+    on(Protocol::message &&message) {
+        delivered->append(message.text);
+        external->reset();
+        owner->reset();
+    }
+};
+
+TEST(QuicProtocolStateMachine, InheritedOwnerKeepsOwnerDuringDispatch) {
+    std::string                     delivered;
+    auto                            external    = std::make_shared<InheritedQuicStream>(std::uint64_t{4});
+    std::shared_ptr<InheritedOwner> inherited   = external;
+    external->external                          = &external;
+    external->owner                             = &inherited;
+    external->delivered                         = &delivered;
+    std::weak_ptr<InheritedQuicStream> lifetime = external;
+    ASSERT_TRUE(external->append("first\nsecond\n"));
+    EXPECT_TRUE(external->process());
+    EXPECT_EQ(delivered, "firstsecond");
+    EXPECT_TRUE(lifetime.expired());
+}
+
+struct UnrelatedShare : use<UnrelatedShare>::quic::session {
+    using client::client;
+    using Protocol = qb::protocol::text::command<UnrelatedShare>;
+    std::shared_ptr<int>
+    shared() {
+        ADD_FAILURE() << "an unrelated shared pointer is not a session owner";
+        return {};
+    }
+    void
+    on(Protocol::message &&) {
+        ++messages;
+    }
+    unsigned messages = 0;
+};
+
+TEST(QuicProtocolStateMachine, UnrelatedSharedPointerIsNotAnOwnerHook) {
+    UnrelatedShare session{std::uint64_t{4}};
+    ASSERT_TRUE(session.append("first\n"));
+    EXPECT_TRUE(session.process());
+    EXPECT_EQ(session.messages, 1u);
+}
 
 // ---------------------------------------------------------------------------
 // Stream-session types under test (one per framing protocol).
