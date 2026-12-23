@@ -160,6 +160,9 @@ qb_add_test(MODULE qb-core TIER system NAME init-deadline      SOURCES init/init
 qb_add_test(MODULE qb-core TIER system NAME init-stress        SOURCES init/init-stress.cpp        DEPENDS ${PROJECT_NAME} LABELS init coroutine slow)
 qb_add_test(MODULE qb-core TIER system NAME init-handle        SOURCES init/init-handle.cpp        DEPENDS ${PROJECT_NAME} LABELS init coroutine)
 qb_add_test(MODULE qb-core TIER system NAME init-ready-async   SOURCES init/init-ready-async.cpp   DEPENDS ${PROJECT_NAME} LABELS init coroutine)
+# A wait on an activation that ends while the core ends that activation. Under AddressSanitizer it runs with every
+# coroutine frame given back to the allocator (unpooled-frames below).
+qb_add_test(MODULE qb-core TIER system NAME init-waiter-lifetime SOURCES init/init-waiter-lifetime.cpp DEPENDS ${PROJECT_NAME} LABELS init coroutine)
 qb_add_test(MODULE qb-core TIER system NAME init-gate-edges    SOURCES init/init-gate-edges.cpp    DEPENDS ${PROJECT_NAME} LABELS init coroutine)
 qb_add_test(MODULE qb-core TIER system NAME init-gate-disposal SOURCES init/init-gate-disposal.cpp DEPENDS ${PROJECT_NAME} LABELS init coroutine)
 # The OTHER awaiter family in onInit: qb-io awaiters that cache their scheduler at SUSPEND time
@@ -277,5 +280,6 @@ endif()
 # of a dead coroutine frame on a core's thread is a heap-use-after-free the sanitizer reports. AddressSanitizer builds only.
 if(QB_SANITIZE MATCHES "address" AND NOT WIN32)
     qb_add_test(MODULE qb-core TIER system NAME unpooled-frames SOURCES coroutine/unpooled-frames.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
-    set_tests_properties(qb-core-test-system-unpooled-frames PROPERTIES ENVIRONMENT "QB_TEST_UNPOOLED_FRAMES=1")
+    set_tests_properties(qb-core-test-system-unpooled-frames qb-core-test-system-init-waiter-lifetime
+                         PROPERTIES ENVIRONMENT "QB_TEST_UNPOOLED_FRAMES=1")
 endif()
