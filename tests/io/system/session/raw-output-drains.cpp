@@ -225,21 +225,11 @@ public:
     }
 };
 
-/// A session whose `write()` hands its socket a BOUNDED part of what is queued (`g_probe.cap` octets a call): what
-/// `stream<>::write()` does, of that part -- a transport that takes part of what it is given, on every system. It
-/// counts its writes, and those that left output queued.
-template <typename Transport, typename Accept>
-class Throttled final : public Answers<Throttled<Transport, Accept>, Transport, Accept> {
+/// A transport whose write hands its socket at most g_probe.cap octets. Count attempts and partial
+/// writes at that boundary, where the component sends, even if the application has its own write.
+template <typename Transport>
+class ThrottledTransport : public Transport {
 public:
-    using Protocol = qb::protocol::text::command<Throttled>;
-    using Answers<Throttled<Transport, Accept>, Transport, Accept>::Answers;
-    using Answers<Throttled<Transport, Accept>, Transport, Accept>::on;
-
-    void
-    on(typename Protocol::message &&msg) {
-        this->answer(msg.text);
-    }
-
     [[nodiscard]] int
     write() noexcept {
         auto &queue = this->out();
@@ -257,6 +247,19 @@ public:
                 ++g_probe.partial_writes;
         }
         return ret;
+    }
+};
+
+template <typename Transport, typename Accept>
+class Throttled final : public Answers<Throttled<Transport, Accept>, ThrottledTransport<Transport>, Accept> {
+public:
+    using Protocol = qb::protocol::text::command<Throttled>;
+    using Answers<Throttled<Transport, Accept>, ThrottledTransport<Transport>, Accept>::Answers;
+    using Answers<Throttled<Transport, Accept>, ThrottledTransport<Transport>, Accept>::on;
+
+    void
+    on(typename Protocol::message &&msg) {
+        this->answer(msg.text);
     }
 };
 

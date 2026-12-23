@@ -1126,6 +1126,19 @@ withdraw_write_pass(Component &component) noexcept {
 /// The most datagrams one write pass of a datagram object writes: its first, then what `write_on()` writes after it.
 inline constexpr int datagrams_a_pass = 64;
 
+/// A test can count every attempt, including a refusal and each retry in a pass, without replacing
+/// the application's transport. The test binary supplies the specialization for its own class.
+template <typename Object>
+struct write_test_peer;
+
+template <typename Object>
+QB_GNU_ALWAYS_INLINE auto &
+component_for_write(Object &object) noexcept {
+    if constexpr (requires { write_test_peer<Object>::count(object); })
+        write_test_peer<Object>::count(object);
+    return component_of(object);
+}
+
 /**
  * @brief What a write pass of a datagram object writes after its first datagram: the datagrams queued behind it, in
  *        the same pass, whatever their destinations (Huly QB-1284). A pass wrote ONE datagram to an IP destination:
@@ -1156,7 +1169,7 @@ write_on(Component &component, event::io &watcher, int written, std::size_t &byt
     auto queued = component_of(component).pendingWrite();
     for (int left = datagrams_a_pass - 1; written >= 0 && queued != 0 && (left > 0 || to_the_end); --left) {
         bytes += static_cast<std::size_t>(written);
-        written = component_of(component).write();
+        written = component_for_write(component).write();
         if (written == qb::io::ErrDatagramDropped)
             written = 0;
         const auto now = component_of(component).pendingWrite();
@@ -3504,7 +3517,7 @@ private:
                 [[unlikely]]
                 goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it
             {
-                auto ret = detail::component_of(Derived).write();
+                auto ret = detail::component_for_write(Derived).write();
                 if constexpr (detail::resets_input_per_read<_Derived>) {
                     // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as nothing, the queue goes on.
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
@@ -5431,7 +5444,7 @@ private:
      */
     QB_GNU_ALWAYS_INLINE bool
     handle_write(bool &restore_read) noexcept {
-        auto raw_ret = detail::component_of(Derived).write();
+        auto raw_ret = detail::component_for_write(Derived).write();
         if constexpr (detail::resets_input_per_read<_Derived>) {
             // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
             // transport (Huly QB-1284): written as nothing, and the queue goes on. It ended the object, deaf to every

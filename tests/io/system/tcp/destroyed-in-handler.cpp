@@ -151,11 +151,30 @@ enum handlers : unsigned {
     h_all           = 15u,
 };
 
+/// Limit a single send on the test socket so the real stream transport has to keep a tail,
+/// even on systems that normally take the entire write.
+class LimitedSocket : public qb::io::tcp::socket {
+public:
+    std::size_t write_cap = 0;
+    int
+    write(const void *data, std::size_t size) const noexcept {
+        return qb::io::tcp::socket::write(data, write_cap ? std::min(size, write_cap) : size);
+    }
+};
+
+class LimitedTransport : public qb::io::stream<LimitedSocket> {
+public:
+    static constexpr bool
+    is_secure() noexcept {
+        return false;
+    }
+};
+
 /// A standalone text client over TCP, with an inactivity timer (disarmed until a case arms it): derived from
 /// `destructible_in_handlers<TextClient>` when `Destructible`, and declaring the handlers of `Handlers`.
 template <bool Destructible, unsigned Handlers = h_all>
 class TextClient
-    : public qb::io::async::tcp::client<TextClient<Destructible, Handlers>, qb::io::transport::tcp>
+    : public qb::io::async::tcp::client<TextClient<Destructible, Handlers>, LimitedTransport>
     , public qb::io::async::with_timeout<TextClient<Destructible, Handlers>>
     , public std::conditional_t<Destructible, qb::io::async::destructible_in_handlers<TextClient<Destructible, Handlers>>, not_destructible> {
 public:
@@ -211,8 +230,6 @@ public:
         call(tally->timers, hooks.timer, hooks.throw_after_timer);
     }
 
-    std::size_t write_cap = 0; ///< non-zero: a write hands the socket this much of the queue at most
-
     /// `disconnect_now()` -- protected -- with no frame of this class's own: called from outside every dispatch,
     /// `dispose()` is the outermost frame of the object.
     void
@@ -247,23 +264,6 @@ public:
     [[nodiscard]] std::size_t
     buffered() noexcept {
         return this->in().size();
-    }
-
-    /// The transport's write, or a part of the queue (`write_cap`): io<> calls this class's `write()`.
-    [[nodiscard]] int
-    write() noexcept {
-        auto &queue = this->out();
-        if (!queue.size())
-            return 0;
-        const std::size_t part = write_cap != 0 ? std::min(queue.size(), write_cap) : queue.size();
-        const int         ret  = this->transport().write(queue.begin(), part);
-        if (ret > 0) {
-            if (static_cast<std::size_t>(ret) != queue.size())
-                queue.free_front(static_cast<std::size_t>(ret));
-            else
-                queue.reset();
-        }
-        return ret;
     }
 
     /// A function of its own that may destroy the object (`disconnect_now()` runs `on(event::disconnected&&)`): it
@@ -651,7 +651,7 @@ TEST_F(DestroyedInHandler, InOnPendingWriteOfAWriteThatLeftOutputQueued) {
     client->hooks.pending_write = [&] {
         client.reset();
     };
-    client->write_cap = 4096; // a write hands the socket part of the queue: Windows takes a send whole, or none of it
+    client->transport().write_cap = 4096; // a write hands the socket part of the queue: Windows takes a send whole, or none of it
     client->publish(std::string(std::size_t{64} << 10, 'x'));
     ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending write never came";
     settle();
@@ -722,7 +722,7 @@ TEST_F(DestroyedInHandler, InOnPendingWriteTheOneNotificationItsClassDeclaresOfA
         client.reset();
     };
     settle();
-    client->write_cap = 4096; // a write hands the socket part of the queue
+    client->transport().write_cap = 4096; // a write hands the socket part of the queue
     client->publish(std::string(std::size_t{64} << 10, 'x'));
     client->killed_as_fd_kill_does(); // the killed dispatch writes a part, and tells what is left
     ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending write never came";
@@ -926,7 +926,7 @@ TEST_F(DestroyedInHandler, InOnPendingWriteThatThenThrows) {
         client.reset();
     };
     client->hooks.throw_after_pending_write = true;
-    client->write_cap                       = 4096;
+    client->transport().write_cap           = 4096;
     client->publish(std::string(std::size_t{64} << 10, 'x'));
     ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "the pending write never came";
     settle();
@@ -1505,7 +1505,7 @@ TEST_F(DestroyedInHandler, EveryHandlerRunsUnderAFrameAndNoneStaysInTheObject) {
     EXPECT_FALSE(framed(*raw)) << "the timer's dispatch left its frame in the object";
     EXPECT_TRUE(client->a_frame_of_its_own_saw_nothing());
     EXPECT_FALSE(framed(*raw)) << "a frame of its own function stayed in the object";
-    client->write_cap = 4096;
+    client->transport().write_cap = 4096;
     client->publish(std::string(std::size_t{64} << 10, 'x'));
     ASSERT_TRUE(run_until([&] { return tally.pending_writes >= 1; })) << "the pending write never came";
     EXPECT_FALSE(framed(*raw)) << "the write's dispatch left its frame in the object";

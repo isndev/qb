@@ -77,6 +77,18 @@ reset_counters() {
     g_disconnected    = 0;
 }
 
+class Sender;
+} // namespace actor_udp_datagrams_test
+
+template <>
+struct qb::io::async::detail::write_test_peer<actor_udp_datagrams_test::Sender> {
+    static void
+    count(actor_udp_datagrams_test::Sender &) noexcept {
+        ++actor_udp_datagrams_test::g_writes;
+    }
+};
+
+namespace actor_udp_datagrams_test {
 /// An actor that IS a UDP object (`qb::io::use<Sender>::udp::client`), its destination the case's peer: its `Start`
 /// pushes `kEvents` `Publish` events to itself, which the next pass of its core delivers together; each publishes ONE
 /// message, `*this << message`. It counts the writes the async layer makes and the `event::eos` it is handed, and
@@ -97,11 +109,8 @@ public:
     void
     on(Protocol::message &&) {}
 
-    int
-    write() noexcept {
-        ++g_writes;
-        return qb::io::transport::udp::write();
-    }
+    // A program member, never the loop's transport operation.
+    int write = 0;
 
     qb::io::async::task<bool>
     onInit() override {

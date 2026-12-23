@@ -161,6 +161,26 @@
 using namespace std::chrono_literals;
 
 namespace datagram_own_errors_test {
+class Server;
+class LeavesAtTheReadsEnd;
+class Client;
+} // namespace datagram_own_errors_test
+
+// The IP cases expect one attempt per datagram. The local-socket cases also count attempts that
+// meet a full buffer and the retries in a single pass, which a count of the completions would miss.
+// The test classes also count an explicit call to their own write(). A loop calling that wrapper
+// would be counted twice, exposing the lookup error.
+template <typename Object>
+requires(std::is_same_v<Object, datagram_own_errors_test::Server> || std::is_same_v<Object, datagram_own_errors_test::LeavesAtTheReadsEnd>
+         || std::is_same_v<Object, datagram_own_errors_test::Client>)
+struct qb::io::async::detail::write_test_peer<Object> {
+    static void
+    count(Object &object) noexcept {
+        ++object.writes;
+    }
+};
+
+namespace datagram_own_errors_test {
 
 using steady = std::chrono::steady_clock;
 
