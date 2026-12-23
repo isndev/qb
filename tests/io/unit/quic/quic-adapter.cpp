@@ -116,6 +116,9 @@ using backend_event = qb::io::quic::backend_event;
 struct kept_batch {
     using type = std::vector<backend_event> endpoint::*;
 };
+struct active_batch {
+    using type = std::vector<backend_event> *endpoint::*;
+};
 
 struct Server : endpoint {
     using endpoint::endpoint;
@@ -133,6 +136,7 @@ struct Server : endpoint {
 };
 } // namespace quic_adapter_kept_close_test
 template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::kept_batch, &qb::io::async::quic::endpoint::_batch>;
+template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::active_batch, &qb::io::async::quic::endpoint::_active_batch>;
 
 namespace {
 
@@ -447,6 +451,7 @@ TEST(QuicAdapterEndpoint, CloseDrainsBackendClosesAfterAKeptConnectedBatch) {
     // its close() adds the listener's. No callback has been told 7 yet.
     auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
     kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    server.*qb::io::test::private_member<t::active_batch>::pointer = &kept;
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}});
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 6, 0, 0, "closed", {}});
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 7, 0, 0, "closed", {}});
