@@ -3495,6 +3495,11 @@ policy.
   `qb-io-test-system-channel-async` (no entry left after hundreds of timeouts and lost selects; no timer left armed
   after 128 waits won early against a 30 s deadline) and measured by `qb-io-bench-channel-timed`.
 
+- **`channel<T>` instantiates whole for a `T` that only moves (Huly QB-1284).** `template class
+  qb::io::async::channel<std::unique_ptr<int>>;` did not compile in 3.3.0: the copying `try_send(const T &)` and
+  `register_select_waiter()`, whose state holds a `std::any`, were members of every channel. They now take part only
+  where `T` copies. Nothing changes for a `T` that does: the same symbols and the same code.
+
 - **`send_for()` on a move-only channel keeps its deadline beside a parked `recv_for()` (Huly QB-273).** A parked
   `recv_for()` registers as a select waiter for any `T`, and no send can hand a move-only value to one; in 3.3.0
   `send_for()`'s fast path counted it as a taker all the same, and the plain `send()` it took parked with no watchdog:
