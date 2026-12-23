@@ -14953,3 +14953,888 @@ TEST(QuicAdapterEndpoint, ASendUnderAProgramsCallScopeEndsTheOwnFramesItBegan) {
     }
     EXPECT_EQ(raw->send_stream_data_calls, 1) << "the send was not made: the case proves nothing";
 }
+
+// =============================================================================
+// HULY QB-1284: A SESSION'S LAST OWNER IS RELEASED UNDER A FRAME AT EVERY PLACE OF THE REGISTRY, AND A FACADE TELLS
+// NOTHING TO A CLASS WHOSE DESTRUCTOR HAS RUN
+// =============================================================================
+
+namespace quic_adapter_last_owner_test {
+
+namespace lifetime = quic_adapter_lifetime_test;
+using kind         = qb::io::quic::backend_event::kind;
+using lifetime::step;
+
+/// What a case reads, kept outside the facade and its backend: either may be destroyed by then.
+struct trace {
+    std::vector<qb::io::quic::backend_event> events;                     ///< what the backend hands at its next drain
+    std::string                              told;                       ///< one letter a handler of the facade's class, in order
+    std::string                              calls;                      ///< one letter a call the backend received, in order
+    std::string                              told_after;                 ///< the same, once the class's destructor had run
+    unsigned                                 read               = 0;     ///< what the handlers read of the class's own member
+    bool                                     facade_destroyed   = false; ///< the class's destructor ran
+    bool                                     say                = false; ///< each handler says so on stderr, for a death statement
+    bool                                     framed             = false; ///< a new session gets the 4-byte protocol
+    bool                                     answers_at_frame   = false; ///< its frame answers
+    bool                                     ends_at_frame      = false; ///< its protocol ends it at its frame
+    int                                      sessions_made      = 0;
+    int                                      sessions_destroyed = 0;
+    std::uint64_t                            dying              = 0; ///< the stream of the session being destroyed
+    step                                     at_destruction;         ///< run once, from the next session's destructor
+    step                                     at_frame;               ///< run once, from the next frame a session's protocol reads
+    step                                     at_told;                ///< run once, from the next handler of the facade's class
+};
+
+inline trace &
+the() {
+    static trace one;
+    return one;
+}
+
+/// A backend that does what it is asked and says so in the trace. As the native one, a reset and a stop report their
+/// stream closed, a close its connection's.
+class Backend final : public qb::io::quic::backend {
+public:
+    void
+    configure(qb::io::quic::settings const &) override {}
+    void
+    start_server(qb::io::endpoint const &, std::vector<std::string> const &, qb::io::quic::tls_config const &) override {
+        the().calls += 'L';
+        _connections = 0;
+    }
+    void
+    start_client(qb::io::endpoint const &, qb::io::endpoint const &, std::vector<std::string> const &,
+                 qb::io::quic::tls_config const &) override {
+        the().calls += 'O';
+        _connections = 1;
+    }
+    void
+    on_udp_datagram(qb::io::quic::packet_view) override {}
+    void
+    on_timeout(std::chrono::steady_clock::time_point) override {}
+    std::chrono::steady_clock::time_point
+    next_timeout() const override {
+        return std::chrono::steady_clock::time_point::max();
+    }
+    bool
+    wants_write() const noexcept override {
+        return false;
+    }
+    std::vector<qb::io::quic::packet>
+    drain_packets() override {
+        return {};
+    }
+    std::vector<qb::io::quic::backend_event>
+    drain_events() override {
+        auto out = std::move(the().events);
+        the().events.clear();
+        for (auto const &event : out)
+            if (event.type == kind::connected && event.connection_id != 0)
+                ++_connections;
+        return out;
+    }
+    std::uint64_t
+    open_stream(qb::io::quic::stream_direction direction) override {
+        return open_stream(0, direction);
+    }
+    std::uint64_t
+    open_stream(std::uint64_t, qb::io::quic::stream_direction) override {
+        the().calls += 'o';
+        return 0;
+    }
+    void
+    send_stream_data(std::uint64_t, std::uint64_t, std::span<const std::byte>, bool fin) override {
+        the().calls += fin ? 'F' : 'S';
+    }
+    void
+    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t) override {
+        the().calls += 'C';
+    }
+    void
+    reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
+        the().calls += 'R';
+        the().events.push_back(
+            {kind::stream_closed,
+             connection_id,
+             stream_id,
+             code,
+             "reset",
+             {},
+             qb::io::quic::disconnect_reason::none,
+             qb::io::quic::stream_close_reason::reset});
+    }
+    void
+    stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t code) override {
+        the().calls += 'T';
+        the().events.push_back(
+            {kind::stream_closed,
+             connection_id,
+             stream_id,
+             code,
+             "stopped",
+             {},
+             qb::io::quic::disconnect_reason::none,
+             qb::io::quic::stream_close_reason::stop_sending,
+             true});
+    }
+    void
+    send_datagram(std::uint64_t, std::span<const std::byte>) override {
+        the().calls += 'G';
+    }
+    void
+    close_connection(std::uint64_t connection_id, std::uint64_t, std::string_view) override {
+        the().calls += 'K';
+        the().events.push_back(lifetime::closed(connection_id));
+    }
+    void
+    close(std::uint64_t, std::string_view) override {
+        the().calls += 'X';
+        _connections = 0;
+        the().events.push_back(lifetime::closed(0));
+    }
+    qb::io::quic::stats
+    current_stats() const noexcept override {
+        qb::io::quic::stats stats{};
+        stats.active_connections = _connections;
+        return stats;
+    }
+
+private:
+    std::size_t _connections = 0;
+};
+
+/// A stream session of either facade: its destructor, its on(eos) and its protocol's frame run steps a case arms.
+template <typename Facade>
+class Session : public qb::io::async::quic::client<Session<Facade>, Facade> {
+public:
+    using Base = qb::io::async::quic::client<Session<Facade>, Facade>;
+
+    Session(Facade &facade, std::uint64_t stream_id)
+        : Base(facade, stream_id) {
+        ++the().sessions_made;
+    }
+    ~Session() {
+        ++the().sessions_destroyed;
+        the().dying = this->id();
+        lifetime::run_once(the().at_destruction);
+    }
+
+    step at_eos;
+
+    void
+    on(qb::io::async::event::eos &&) {
+        lifetime::run_once(at_eos);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {}
+    /// Its state as before any end: what a session that goes on past the end its read gave it sets first.
+    void
+    as_before_its_end() noexcept {
+        this->reset_buffered_io_state();
+    }
+    /// A frame its protocol read.
+    void
+    frame() {
+        lifetime::run_once(the().at_frame);
+        if (the().answers_at_frame)
+            this->publish("ack!", std::size_t{4});
+        if (the().ends_at_frame)
+            this->close_after_deliver();
+    }
+};
+
+/// Frames of 4 bytes.
+template <typename Facade>
+class Framed : public qb::io::async::AProtocol<Session<Facade>> {
+public:
+    explicit Framed(Session<Facade> &session) noexcept
+        : qb::io::async::AProtocol<Session<Facade>>(session) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.pendingRead() >= 4 ? 4 : 0;
+    }
+    void
+    onMessage(std::size_t) final {
+        this->_io.frame();
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// What a facade's class has of its own, destroyed before the facade -- a base named after it: a member on the heap
+/// that each of its handlers reads, and the moment its destructor ran.
+struct own_state {
+    std::string name = std::string(64, 'n');
+
+    ~own_state() {
+        the().facade_destroyed = true;
+    }
+    void
+    heard(char letter) {
+        passed(letter);
+        the().told += letter;
+        if (the().say) {
+            std::fprintf(stderr, "TOLD %c\n", letter);
+            std::fflush(stderr);
+        }
+        lifetime::run_once(the().at_told);
+    }
+    /// A hook of the class that runs at every drain: noted only once the class's destructor has run.
+    void
+    passed(char letter) {
+        if (the().facade_destroyed)
+            the().told_after += letter;
+        the().read += static_cast<unsigned char>(name[0]);
+    }
+};
+
+/// A class on one of qb's two facades that hears every event kind the facade dispatches.
+template <template <typename, typename> class Of>
+class Facade
+    : public Of<Facade<Of>, Session<Facade<Of>>>
+    , public own_state {
+public:
+    using Base = Of<Facade<Of>, Session<Facade<Of>>>;
+    using Base::Base;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        heard('x');
+    }
+    void
+    on(qb::io::async::quic::event::stream_started const &) {
+        heard('s');
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        heard('d');
+    }
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        heard('a');
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &) {
+        heard('z');
+    }
+    void
+    on(qb::io::async::quic::event::datagram const &) {
+        heard('g');
+    }
+    void
+    on(qb::io::async::quic::event::stream_limit_raised const &) {
+        heard('l');
+    }
+    void
+    on(qb::io::async::quic::event::peer_stop_sending const &) {
+        heard('p');
+    }
+    void
+    on(Session<Facade> &session) {
+        if (the().framed)
+            session.template switch_protocol<Framed<Facade>>(session);
+    }
+
+protected:
+    /// The class's own work after each batch of events, and after each drain.
+    void
+    after_dispatch_events() override {
+        passed('b');
+    }
+    void
+    settled() override {
+        passed('t');
+    }
+
+public:
+    /// A stream's close its class tells itself, from its own code: the facade's handler, called outside every drain.
+    void
+    closed_from_its_own_code(qb::io::async::quic::event::stream_closed const &event) {
+        this->dispatch(event);
+    }
+};
+
+using Server = Facade<qb::io::async::quic::server>;
+using Client = Facade<qb::io::async::quic::connector>;
+
+/// A class on one of qb's two facades with its own form of a session's disposal, which forwards to the registry's.
+template <template <typename, typename> class Of>
+class Disposing
+    : public Of<Disposing<Of>, Session<Disposing<Of>>>
+    , public own_state {
+public:
+    using Base = Of<Disposing<Of>, Session<Disposing<Of>>>;
+    using Base::Base;
+    using Base::disconnected;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    disconnected(std::uint64_t connection_id, std::uint64_t stream_id) {
+        heard('q');
+        qb::io::async::quic::io_handler<Disposing, Session<Disposing>>::disconnected(connection_id, stream_id);
+    }
+};
+
+using DisposingServer = Disposing<qb::io::async::quic::server>;
+using DisposingClient = Disposing<qb::io::async::quic::connector>;
+
+template <typename F>
+inline constexpr bool listens = std::is_base_of_v<qb::io::async::quic::server<F, Session<F>>, F>;
+
+template <typename F>
+bool
+again(F &facade) {
+    if constexpr (listens<F>)
+        return facade.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "");
+    else
+        return facade.connect(qb::io::uri{"quic://127.0.0.1:4433"});
+}
+
+/// A facade over the backend above with one connection up -- a server's peer 5, a client's own --, the trace empty.
+/// Returns the connection its sessions are on.
+template <typename F>
+std::uint64_t
+start(std::unique_ptr<F> &owner) {
+    the()                        = trace{};
+    owner                        = std::make_unique<F>(std::unique_ptr<qb::io::quic::backend>(new Backend));
+    const std::uint64_t its_peer = listens<F> ? 5 : 0;
+    lifetime::require(again(*owner), "the facade starts");
+    the().events.push_back(lifetime::connected(its_peer));
+    owner->poll();
+    lifetime::require(the().told == "c", "its connection is told");
+    the().told.clear();
+    the().calls.clear();
+    return its_peer;
+}
+
+inline qb::io::quic::backend_event
+data(std::uint64_t connection_id, std::uint64_t stream_id, std::string_view bytes) {
+    qb::io::quic::backend_event event;
+    event.type          = kind::stream_data;
+    event.connection_id = connection_id;
+    event.stream_id     = stream_id;
+    for (const char byte : bytes)
+        event.payload.push_back(static_cast<std::byte>(byte));
+    return event;
+}
+
+inline qb::io::quic::backend_event
+whole_close(std::uint64_t connection_id, std::uint64_t stream_id) {
+    return {
+        kind::stream_closed,
+        connection_id,
+        stream_id,
+        0,
+        "finished",
+        {},
+        qb::io::quic::disconnect_reason::none,
+        qb::io::quic::stream_close_reason::finished
+    };
+}
+
+/// Where the registry releases the last owner of a session.
+enum class place {
+    hand_over,          ///< the data dispatch's hand-over of a session whose on(eos) took it out of the registry
+    revived,            ///< the same of a session its protocol ended as it answered, whose on(eos) gave it a protocol again
+    ended_read,         ///< the hand-over of a session its protocol ended under the read, taken out at its on(eos)
+    ended_read_goes_on, ///< the same of a session whose on(eos) set it as before its end, with a protocol again
+    read,               ///< the read of a session whose protocol's handler took it out of the registry
+    unregister,         ///< unregisterSession(connection, stream)
+    clear,              ///< clearSessions()
+    clear_connection,   ///< clearSessions(connection)
+    stream_closed,      ///< its stream's close, told by a drain
+    connection_closed,  ///< its connection's close, told by a drain
+};
+
+inline constexpr place       every_place[] = {place::hand_over,     place::revived,          place::ended_read, place::ended_read_goes_on,
+                                              place::read,          place::unregister,       place::clear,      place::clear_connection,
+                                              place::stream_closed, place::connection_closed};
+inline constexpr char const *place_name[]  = {
+    "the data dispatch's hand-over",
+    "the hand-over of a session that goes on past its protocol's end",
+    "the hand-over of a session its read ended",
+    "the hand-over of a session that goes on past the end its read gave it",
+    "the read",
+    "unregisterSession()",
+    "clearSessions()",
+    "clearSessions(connection)",
+    "its stream's close",
+    "its connection's close"
+};
+
+/// Whether the session goes on past its hand-over at `where`: its on(eos) is the last of the program's code there, and
+/// the release follows it with nothing of the stream ended in between -- what the destructor does is compared with the
+/// same act made from that handler. A session its read ended for good has its stream finished after its on(eos).
+constexpr bool
+goes_on_past_its_hand_over(place where) noexcept {
+    return where == place::hand_over || where == place::revived || where == place::ended_read_goes_on;
+}
+
+/// What a session's destructor does there.
+enum class act { destroy, close, other, send, restart };
+
+inline constexpr act         every_served_act[] = {act::close, act::other, act::send, act::restart};
+inline constexpr char const *act_name[]         = {
+    "destroys the facade", "closes the endpoint", "unregisters another session", "sends", "closes the endpoint and starts it again"
+};
+
+template <typename F>
+step
+doing(act what, std::unique_ptr<F> &facade, std::uint64_t connection_id) {
+    switch (what) {
+        case act::destroy:
+            return [&facade] {
+                facade.reset();
+            };
+        case act::close:
+            return [&facade] {
+                facade->close();
+            };
+        case act::other:
+            return [&facade, connection_id] {
+                facade->unregisterSession(connection_id, 4);
+            };
+        case act::send:
+            return [&facade, connection_id] {
+                facade->send_stream_data(connection_id, 8, std::string_view{"sent"});
+            };
+        case act::restart:
+            return [&facade] {
+                facade->close();
+                lifetime::require(again(*facade), "the facade starts again");
+            };
+    }
+    return nullptr;
+}
+
+/// The registry made to release the last owner of a session at `where`: stream 0's, with stream 4's session registered
+/// beside it. `in_eos`: what the session's on(eos) does once it took the session out, where the place tells one.
+template <typename F>
+void
+reach(place where, std::unique_ptr<F> &facade, std::uint64_t connection_id, step in_eos = nullptr) {
+    F         &f                 = *facade;
+    const bool ended_by_its_read = where == place::ended_read || where == place::ended_read_goes_on;
+    the().framed                 = where == place::revived || ended_by_its_read || where == place::read;
+    the().answers_at_frame       = where == place::revived;
+    the().ends_at_frame          = where == place::revived || ended_by_its_read;
+    auto *const doomed           = f.register_stream_session(connection_id, 0);
+    lifetime::require(doomed != nullptr && f.register_stream_session(connection_id, 4) != nullptr, "two sessions are registered");
+    switch (where) {
+        case place::hand_over:
+            doomed->at_eos = [&f, connection_id, in_eos] {
+                f.unregisterSession(connection_id, 0);
+                if (in_eos)
+                    in_eos();
+            };
+            the().events.push_back(data(connection_id, 0, "abcd"));
+            f.poll();
+            return;
+        case place::revived:
+            doomed->at_eos = [&f, doomed, connection_id, in_eos] {
+                doomed->template switch_protocol<Framed<F>>(*doomed); // its protocol ended it: it goes on with another
+                f.unregisterSession(connection_id, 0);
+                if (in_eos)
+                    in_eos();
+            };
+            the().events.push_back(data(connection_id, 0, "bye!"));
+            f.poll();
+            return;
+        case place::ended_read:
+            doomed->at_eos = [&f, connection_id, in_eos] {
+                f.unregisterSession(connection_id, 0);
+                if (in_eos)
+                    in_eos();
+            };
+            the().events.push_back(data(connection_id, 0, "bye!"));
+            f.poll();
+            return;
+        case place::ended_read_goes_on:
+            doomed->at_eos = [&f, doomed, connection_id, in_eos] {
+                doomed->as_before_its_end();
+                doomed->template switch_protocol<Framed<F>>(*doomed);
+                f.unregisterSession(connection_id, 0);
+                if (in_eos)
+                    in_eos();
+            };
+            the().events.push_back(data(connection_id, 0, "bye!"));
+            f.poll();
+            return;
+        case place::read:
+            the().at_frame = [&f, connection_id] {
+                f.unregisterSession(connection_id, 0);
+            };
+            the().events.push_back(data(connection_id, 0, "abcd"));
+            f.poll();
+            return;
+        case place::unregister:
+            f.unregisterSession(connection_id, 0);
+            return;
+        case place::clear:
+            f.clearSessions();
+            return;
+        case place::clear_connection:
+            f.clearSessions(connection_id);
+            return;
+        case place::stream_closed:
+            the().events.push_back(whole_close(connection_id, 0));
+            f.poll();
+            return;
+        case place::connection_closed:
+            the().events.push_back(lifetime::closed(connection_id));
+            f.poll();
+            return;
+    }
+}
+
+/// A death statement: the facade destroyed by the destructor of the session the registry releases at `where`.
+template <typename F>
+void
+destroyed_at(place where) {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    the().say                        = true;
+    the().at_destruction             = doing(act::destroy, facade, connection_id);
+    reach(where, facade, connection_id);
+    lifetime::require(false, "the destruction stopped the process");
+}
+
+/// The child's stderr holds the refusal's line, no sanitizer report, and no line of a handler of the facade's class:
+/// the frame the session was released under stopped the process before the facade told its class anything.
+class refused_before_anything_is_told : public ::testing::MatcherInterface<const std::string &> {
+public:
+    bool
+    MatchAndExplain(const std::string &err, ::testing::MatchResultListener *) const override {
+        return err.find(lifetime::refused) != std::string::npos && err.find("Sanitizer") == std::string::npos
+               && err.find("runtime error:") == std::string::npos && err.find("TOLD") == std::string::npos;
+    }
+    void
+    DescribeTo(std::ostream *os) const override {
+        *os << "holds \"" << lifetime::refused << "\", no sanitizer report and no handler's line";
+    }
+};
+
+inline ::testing::Matcher<const std::string &>
+refused_with_nothing_told() {
+    return ::testing::MakeMatcher(new refused_before_anything_is_told);
+}
+
+/// What the facade's class was told and what the backend was asked, for an act made at `where` -- from the destructor of
+/// the session released there, or from that session's on(eos), a handler.
+template <typename F>
+std::pair<std::string, std::string>
+told_and_asked(place where, act what, bool from_its_destructor) {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    auto               made          = doing(what, facade, connection_id);
+    if (from_its_destructor) {
+        the().at_destruction = std::move(made);
+        reach(where, facade, connection_id);
+    } else
+        reach(where, facade, connection_id, std::move(made));
+    facade->poll(); // what the act left to a later pass
+    std::pair<std::string, std::string> out{the().told, the().calls};
+    facade.reset();
+    return out;
+}
+
+/// An act the destructor of the session released at `where` makes, served: the registry holds the sessions that live,
+/// the endpoint answers, and each session is destroyed once.
+template <typename F>
+void
+served_at(place where, act what) {
+    SCOPED_TRACE(std::string{"a session released at "} + place_name[static_cast<int>(where)] + ", whose destructor "
+                 + act_name[static_cast<int>(what)]);
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    the().at_destruction             = doing(what, facade, connection_id);
+    reach(where, facade, connection_id);
+    ASSERT_NE(facade, nullptr);
+    ASSERT_FALSE(the().at_destruction) << "no session was destroyed there: the case proves nothing";
+    facade->poll(); // what the act left to a later pass
+    EXPECT_EQ(facade->session_count(), static_cast<std::size_t>(the().sessions_made - the().sessions_destroyed))
+        << "the registry holds a session that was destroyed, or lost one that lives";
+    if (what == act::close) {
+        EXPECT_EQ(facade->current_state(), State::closed);
+        EXPECT_EQ(std::count(the().calls.begin(), the().calls.end(), 'X'), 1) << "the backend was not closed once: " << the().calls;
+    } else if (what == act::restart) {
+        EXPECT_NE(facade->current_state(), State::closed) << "the endpoint did not start again";
+    }
+    facade.reset();
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
+}
+
+/// One backend event of `of` for the facade's connection, on `stream_id` where it names one.
+template <typename F>
+qb::io::quic::backend_event
+an_event(kind of, std::uint64_t connection_id, std::uint64_t stream_id) {
+    qb::io::quic::backend_event event;
+    event.type          = of;
+    event.connection_id = of == kind::connected && listens<F> ? 6 : connection_id; // a server's next peer
+    event.stream_id     = of == kind::stream_started ? stream_id + 8 : stream_id;  // a stream that begins
+    event.text          = "h3";
+    if (of == kind::stream_data || of == kind::datagram)
+        event.payload = {std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'}};
+    if (of == kind::stream_data_acked || of == kind::stream_limit_raised || of == kind::peer_stop_sending)
+        event.error_code = 4;
+    if (of == kind::connection_closed)
+        event.connection_reason = qb::io::quic::disconnect_reason::application_close;
+    if (of == kind::stream_closed)
+        event.stream_reason = qb::io::quic::stream_close_reason::finished;
+    return event;
+}
+
+/// The calls a session's destructor makes of its facade at the registry's end: a reset, a send, a credit, the
+/// endpoint's close, a sibling unregistered whose own destructor resets, and a session registered -- refused.
+inline constexpr char every_call[] = {'R', 'S', 'C', 'X', 'U', 'N'};
+
+inline char const *
+call_name(char call) {
+    switch (call) {
+        case 'R':
+            return "reset_stream()";
+        case 'S':
+            return "send_stream_data()";
+        case 'C':
+            return "extend_stream_credit()";
+        case 'X':
+            return "close()";
+        case 'N':
+            return "registerSession(), refused";
+        default:
+            return "unregisterSession() of a sibling, whose destructor resets";
+    }
+}
+
+/// A facade destroyed with two sessions registered: the first one destroyed calls its facade (`call`) while the backend
+/// holds an event of `of` for each stream -- that call's drain brings them. Nothing of it reaches the facade's class,
+/// whose destructor has run; each session is destroyed once; the backend is closed once, by the endpoint's own end.
+template <typename F>
+void
+nothing_told_at_its_end(kind of, char call) {
+    SCOPED_TRACE(std::string{"a session's destructor calls "} + call_name(call));
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    F *const           ending        = facade.get();
+    ASSERT_TRUE(ending->register_stream_session(connection_id, 0) != nullptr && ending->register_stream_session(connection_id, 4) != nullptr);
+    the().at_destruction = [ending, connection_id, of, call] {
+        const std::uint64_t live = 4 - the().dying; // the stream of the session the registry still holds
+        for (const std::uint64_t stream_id : {live, 4 - live})
+            the().events.push_back(an_event<F>(of, connection_id, stream_id));
+        switch (call) {
+            case 'R':
+                ending->reset_stream(connection_id, 4 - live, 1);
+                break;
+            case 'S':
+                ending->send_stream_data(connection_id, 4 - live, std::string_view{"sent"});
+                break;
+            case 'C':
+                ending->extend_stream_credit(connection_id, 4 - live, 16);
+                break;
+            case 'X':
+                ending->close();
+                break;
+            case 'N':
+                lifetime::require(ending->registerSession(connection_id, 8) == nullptr, "a registry that ends admits no session");
+                break;
+            default:
+                the().at_destruction = [ending, connection_id, live] {
+                    ending->reset_stream(connection_id, live, 1);
+                };
+                ending->unregisterSession(connection_id, live);
+                break;
+        }
+    };
+    facade.reset();
+    ASSERT_FALSE(the().at_destruction) << "no session's destructor ran its call: the case proves nothing";
+    EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    EXPECT_EQ(the().sessions_made, 2);
+    // The endpoint's own end closes the backend, last; before it, only a destructor's own close() did.
+    const auto closes = std::count(the().calls.begin(), the().calls.end(), 'X');
+    EXPECT_TRUE(call == 'X' ? closes >= 1 : closes == 1) << "the backend's closes: " << the().calls;
+    EXPECT_EQ(the().calls.back(), 'X') << "the backend was asked something after the endpoint's own close: " << the().calls;
+}
+
+/// A facade whose class has its own form of a session's disposal, destroyed with two sessions registered: the first
+/// one destroyed disposes of the other, which the registry still holds. The registry forgets it by its own form: the
+/// program's is a member of a class whose destructor has run.
+template <typename F>
+void
+a_disposal_at_its_end_is_not_told() {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    Session<F> *const  sessions[]    = {facade->register_stream_session(connection_id, 0), facade->register_stream_session(connection_id, 4)};
+    Session<F> *const  third         = facade->register_stream_session(connection_id, 8);
+    ASSERT_TRUE(sessions[0] != nullptr && sessions[1] != nullptr && third != nullptr);
+    third->dispose(); // while the class lives: it is told, by its own form
+    ASSERT_EQ(the().told, "q") << "the class's own form of a disposal is not told while it lives: the case proves nothing";
+    the().at_destruction = [&sessions] {
+        sessions[the().dying == 0 ? 1 : 0]->dispose();
+    };
+    facade.reset();
+    ASSERT_FALSE(the().at_destruction) << "no session's destructor ran its call: the case proves nothing";
+    EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+}
+
+/// A death statement: the facade destroyed by the destructor of a session taken out of the registry, where its stream's
+/// close settles it -- told by the class from its own code, outside every drain: the credit of what the session left
+/// unread drains the endpoint's events at once, and a handler under it drops the program's owner.
+template <typename F>
+void
+destroyed_where_a_close_settles_a_session_taken_out() {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    the().framed                     = true;
+    lifetime::require(facade->register_stream_session(connection_id, 0) != nullptr, "a session is registered");
+    the().events.push_back(data(connection_id, 0, "ab")); // two bytes its protocol leaves unread: owed to the peer
+    facade->poll();
+    auto owner = facade->session_handle(connection_id, 0);
+    facade->unregisterSession(connection_id, 0);
+    lifetime::require(owner != nullptr && facade->taken_out_count() == 1, "the session is taken out, the program's alone");
+    the().events.push_back(an_event<F>(kind::datagram, connection_id, 0)); // told by the drain of that credit
+    the().at_told = [&owner] {
+        owner.reset();
+    };
+    the().at_destruction = doing(act::destroy, facade, connection_id);
+    qb::io::async::quic::event::stream_closed whole;
+    whole.connection_id = connection_id;
+    whole.reason        = qb::io::quic::stream_close_reason::finished;
+    facade->closed_from_its_own_code(whole);
+    lifetime::require(false, "the destruction stopped the process");
+}
+
+inline std::string
+name_of(::testing::TestParamInfo<kind> const &info) {
+    static constexpr char const *names[] = {"Connected",    "ConnectionClosed", "StreamStarted",     "StreamData",     "StreamDataAcked",
+                                            "StreamClosed", "Datagram",         "StreamLimitRaised", "PeerStopSending"};
+    return names[static_cast<int>(info.param)];
+}
+
+} // namespace quic_adapter_last_owner_test
+
+/**
+ * @test A facade destroyed by the destructor of a session the registry releases, at each place it releases one, is refused
+ *       before its class is told anything
+ * @brief Huly QB-1284: every owner of a session the registry itself holds across the program's code is released under a
+ *        frame of the endpoint -- the last one's release runs the session's destructor, the program's code. The data
+ *        dispatch held the session across its hand-over by a plain owner, released as the dispatch returned: the
+ *        session's on(eos) took it out of the registry, its destructor destroyed the facade, and the facade then told
+ *        its class the data -- `on(stream_data)` run on a destroyed object, a heap-use-after-free under ASan, its line
+ *        printed before the refusal in Release -- at its two hand-overs, of a session that goes on and of one its read
+ *        ended. One statement per place and per facade.
+ */
+TEST(QuicAdapterLastOwnerDeathTest, AFacadeDestroyedByASessionsDestructorAtEachPlaceItsLastOwnerIsReleasedIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_last_owner_test;
+    for (const auto where : t::every_place) {
+        EXPECT_DEATH(t::destroyed_at<t::Server>(where), t::refused_with_nothing_told())
+            << "quic::server, a session released at " << t::place_name[static_cast<int>(where)];
+        EXPECT_DEATH(t::destroyed_at<t::Client>(where), t::refused_with_nothing_told())
+            << "quic::connector, a session released at " << t::place_name[static_cast<int>(where)];
+    }
+}
+
+/**
+ * @test What a session's destructor does where the registry releases its last owner is served as from a handler
+ * @brief Huly QB-1284: a destructor that closes the endpoint, unregisters another session, sends, or closes the
+ *        endpoint and starts it again runs under the frame its owner is released under, as a handler runs: the
+ *        registry holds the sessions that live and no other, the endpoint is in the state the act left, each session is
+ *        destroyed once. The owner the data dispatch holds across its hand-over is released before the dispatch reads
+ *        the transport again: what the destructor did there is read as what the session's on(eos) did -- the facade's
+ *        class is told the same events and the backend asked the same calls, in the same order. A destructor that
+ *        closed the endpoint and started it again: the data is the old connection's, and the class is not told it -- it
+ *        was, the transport having been read before the release.
+ */
+TEST(QuicAdapterLastOwner, WhatASessionsDestructorDoesWhereItsLastOwnerIsReleasedIsServedAsFromAHandler) {
+    namespace t = quic_adapter_last_owner_test;
+    for (const auto where : t::every_place) {
+        for (const auto what : t::every_served_act) {
+            t::served_at<t::Server>(where, what);
+            t::served_at<t::Client>(where, what);
+            if (!t::goes_on_past_its_hand_over(where))
+                continue; // no handler of the session is the last of the program's code at the other places
+            SCOPED_TRACE(std::string{"a session released at "} + t::place_name[static_cast<int>(where)] + ", which "
+                         + t::act_name[static_cast<int>(what)]);
+            EXPECT_EQ(t::told_and_asked<t::Server>(where, what, true), t::told_and_asked<t::Server>(where, what, false)) << "quic::server";
+            EXPECT_EQ(t::told_and_asked<t::Client>(where, what, true), t::told_and_asked<t::Client>(where, what, false)) << "quic::connector";
+        }
+        if (!t::goes_on_past_its_hand_over(where))
+            continue;
+        const auto restarted = t::told_and_asked<t::Server>(where, t::act::restart, true);
+        EXPECT_EQ(restarted.first.find('d'), std::string::npos)
+            << "the data of a connection the destructor closed was told to the class: " << restarted.first;
+    }
+}
+
+/**
+ * @test A facade destroyed where a stream's close settles a session taken out is refused before the registry is read
+ * @brief Huly QB-1284: the registry settles a session taken out when its stream closes whole -- told its stream is
+ *        gone, what it left unread given back. It kept an owner of the session across that credit: outside a drain the
+ *        credit drains the endpoint's events, a handler under it dropped the program's owner, and the registry's became
+ *        the last one, released under no frame of its own -- the session's destructor destroyed the facade, and the
+ *        registry read its ended streams next, freed (a heap-use-after-free under ASan; in Release the read shows
+ *        nothing). It keeps no owner across the credit: the session dies where the program dropped it, under the frame
+ *        of that handler.
+ */
+TEST(QuicAdapterLastOwnerDeathTest, AFacadeDestroyedWhereACloseSettlesASessionTakenOutIsRefusedBeforeTheRegistryIsRead) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_last_owner_test;
+    EXPECT_DEATH(t::destroyed_where_a_close_settles_a_session_taken_out<t::Server>(), quic_adapter_lifetime_test::refused_cleanly());
+    EXPECT_DEATH(t::destroyed_where_a_close_settles_a_session_taken_out<t::Client>(), quic_adapter_lifetime_test::refused_cleanly());
+}
+
+/**
+ * @test A facade destroyed with sessions registered tells its class nothing of what their destructors bring
+ * @brief Huly QB-1284 (in 3.3.0 too): the registry lets its sessions go as the facade is destroyed, after the
+ *        destructor of the program's class; a session's destructor that calls its facade -- a reset, a send, a credit,
+ *        the endpoint's close, a sibling unregistered -- drains the endpoint's events, and the facade told them to the
+ *        program's class: `on(...)` run on an object whose members are destroyed (a heap-use-after-free under ASan at
+ *        the read of a member; a handler counted after the destructor in every build). The registry ends in a class
+ *        between the endpoint and the facade: nothing it brings is told above the endpoint. One case per event kind
+ *        the facades dispatch and per facade, each for the six calls.
+ */
+class QuicAdapterFacadeEndByKind : public ::testing::TestWithParam<qb::io::quic::backend_event::kind> {};
+
+TEST_P(QuicAdapterFacadeEndByKind, AServerDestroyedWithSessionsTellsItsClassNothingOfThisKind) {
+    namespace t = quic_adapter_last_owner_test;
+    for (const char call : t::every_call)
+        t::nothing_told_at_its_end<t::Server>(GetParam(), call);
+}
+
+TEST_P(QuicAdapterFacadeEndByKind, AConnectorDestroyedWithSessionsTellsItsClassNothingOfThisKind) {
+    namespace t = quic_adapter_last_owner_test;
+    for (const char call : t::every_call)
+        t::nothing_told_at_its_end<t::Client>(GetParam(), call);
+}
+
+INSTANTIATE_TEST_SUITE_P(EveryKind, QuicAdapterFacadeEndByKind,
+                         ::testing::Values(qb::io::quic::backend_event::kind::connected, qb::io::quic::backend_event::kind::connection_closed,
+                                           qb::io::quic::backend_event::kind::stream_started, qb::io::quic::backend_event::kind::stream_data,
+                                           qb::io::quic::backend_event::kind::stream_data_acked,
+                                           qb::io::quic::backend_event::kind::stream_closed, qb::io::quic::backend_event::kind::datagram,
+                                           qb::io::quic::backend_event::kind::stream_limit_raised,
+                                           qb::io::quic::backend_event::kind::peer_stop_sending),
+                         quic_adapter_last_owner_test::name_of);
+
+/**
+ * @test A facade destroyed with sessions registered tells its class no disposal of one by another's destructor
+ * @brief Huly QB-1284 (in 3.3.0 too): a class that declares its own `disconnected(connection, stream)` is told each
+ *        disposal of a session the registry holds. A session's destructor that disposed of another at the facade's end
+ *        reached that function after the class's destructor. The registry forgets the session by its own form from its
+ *        end on.
+ */
+TEST(QuicAdapterFacadeEnd, ADisposalByASessionsDestructorAtTheFacadesEndIsNotToldToItsClass) {
+    namespace t = quic_adapter_last_owner_test;
+    t::a_disposal_at_its_end_is_not_told<t::DisposingServer>();
+    t::a_disposal_at_its_end_is_not_told<t::DisposingClient>();
+}
