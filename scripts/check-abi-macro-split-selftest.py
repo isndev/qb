@@ -1044,8 +1044,10 @@ def own_tree(r: Control, root: str) -> None:
     res = r.run(os.path.dirname(os.path.abspath(root)), os.path.basename(os.path.abspath(root)))
     detail = "%s; counted here: %d header(s), %d annotation(s), %d link(s)" % (res.last or res.brief(), headers,
                                                                               comments, links)
-    if links:
-        r.skip("the headers the guard scanned are the headers counted here", "%d link(s) under the root" % links)
+    if links:  # never a skip: a floor that steps aside on the day a link appears holds nothing from that day on
+        r.verdict(False, "CONFIRMED", "the headers the guard scanned are the headers counted here",
+                  "%d link(s) under the root, which the count made here does not follow: it is to learn the link "
+                  "before this case can hold; %s" % (links, detail))
         return
     r.verdict(res.rc in (0, 1) and headers > 0 and res.number("headers") == headers, "CONFIRMED",
               "the headers the guard scanned are the headers counted here (%d)" % headers, detail)
