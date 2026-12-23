@@ -103,6 +103,18 @@ policy.
   is not ok, a deadline, a STARTTLS refusal: the completion's code equals the awaiter's `error()` on each) and
   `TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged`.
 
+- **`<qb/io/tcp/ssl/error.h>`: the error codes a TLS connection ends with, and a TLS socket's record of its failure
+  (Huly QB-1284).** A new header, with no OpenSSL in it, whose two categories are compiled into qb-io with or without
+  TLS. It declares the scoped enumeration `qb::io::ssl::error` -- `stream_truncated`, `unspecified_system_error`,
+  `unexpected_result`, `handshake_not_completed`, `setup_failed` --, an error-code enumeration
+  (`std::is_error_code_enum`, `make_error_code()`), so `event.error_code == qb::io::ssl::error::stream_truncated`
+  compiles and an `int` does not compare with it; its category `qb::io::ssl::stream_category()`, named
+  "qb.ssl.stream"; `qb::io::ssl::openssl_category()`, named "qb.ssl", whose value is OpenSSL's packed error code; and
+  `qb::io::ssl::failure_marker`, the value a TLS call leaves in the thread's last socket error when it records a
+  failure. `qb::io::tcp::ssl::socket` gains the two readers of that record, `tls_failure()` and
+  `tls_failure_message()`. What tells these codes and what each means is under Changed (a TLS failure told in
+  `event::disconnected`), `setup_failed` under Fixed.
+
 - **The QUIC streams this side may still open are readable, and a raise of their limit is told (Huly QB-1284).**
   QUIC's stream limit is cumulative -- the peer raises it with MAX_STREAMS as streams end (RFC 9000 section 4.6) --
   and in 3.3.0 nothing said how much of it was left or when it rose: an open past it threw, and the only way to wait
