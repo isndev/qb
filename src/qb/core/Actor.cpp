@@ -982,35 +982,14 @@ activation_wait(qb::ActorId const id, activation_waiter &w, void (*fire)(void *,
         return activation_state::gone; // alive, not active, not Activating: a failed init awaiting its reap
     // Link at the head: order among waiters is immaterial (each is resumed through the scheduler).
     auto &head = entry->waiters;
-    w.prev     = nullptr;
+    w.link     = &head;
     w.next     = head;
     w.fire     = fire;
     w.ctx      = ctx;
     if (head)
-        head->prev = &w;
+        head->link = &w.next;
     head = &w;
     return activation_state::activating;
-}
-
-void
-activation_unwait(qb::ActorId const id, activation_waiter &w) noexcept {
-    if (!w.linked())
-        return; // fired, detached, or never linked: the common case on every exit path
-    // Still linked, so the entry still exists on this core: an activation fires or detaches its waiters
-    // before it dies, and leaves the table alone just before (Huly QB-1284). A gone core has no entry.
-    if (VirtualCore *const core = VirtualCore::_handler; core) {
-        if (auto *const entry = core->_activating.find(id); entry != nullptr) {
-            if (w.prev)
-                w.prev->next = w.next;
-            else
-                entry->waiters = w.next;
-            if (w.next)
-                w.next->prev = w.prev;
-        }
-    }
-    w.prev = w.next = nullptr;
-    w.fire          = nullptr;
-    w.ctx           = nullptr;
 }
 
 } // namespace detail

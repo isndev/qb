@@ -153,11 +153,10 @@ private:
     friend void          detail::deadline_disarm_armed(detail::request_deadline &) noexcept;
     friend bool          detail::deadlines_armed() noexcept;
     friend std::uint64_t detail::pass_mono_nanos() noexcept;
-    // The activation waiters (`ActorHandle::ready_async`) are linked into `_activating` through the thread's core (QB-62).
+    // An activation waiter (`ActorHandle::ready_async`) is linked into `_activating` through the thread's core (QB-62).
     friend std::size_t              detail::activation_slots() noexcept; // what a pass walks of `_activating` (QB-1284, tests)
     friend detail::activation_state detail::activation_wait(qb::ActorId, detail::activation_waiter &, void (*)(void *, bool) noexcept,
                                                             void *) noexcept;
-    friend void                     detail::activation_unwait(qb::ActorId, detail::activation_waiter &) noexcept;
     friend std::ptrdiff_t           detail::activation_waiters(qb::ActorId) noexcept; // an entry's waiters, -1 for none (tests)
     // A self-ask is refused in its actor's onInit(), and tells its request from its answer by the dispatch count (QB-1100).
     friend bool detail::ask_self_begin(std::uint64_t, detail::ask_slot &) noexcept;
@@ -459,9 +458,10 @@ private:
         bool                                  cancelling  = false; ///< deadline fired → scope cancelled, awaiting unwind
         std::vector<std::vector<EventBucket>> stash;               ///< FIFO of byte-copied inbound unicast events
         /// The `ready_async` waiters on this activation (Huly QB-62): intrusive nodes living in the waiting coroutines'
-        /// frames, fired -- unlinked first -- by whichever path ends the activation (`__fire_activation_waiters__`). An
-        /// activation never dies with a waiter still linked: the destructor detaches what a fire did not reach, and the
-        /// pump and the teardown take each one out of `_activating` alone, just before it dies (Huly QB-1284).
+        /// frames, fired -- unlinked first -- by whichever path ends the activation (`__fire_activation_waiters__`), else
+        /// unlinked by the destructor. A node names what points at it, and a move re-names the first one's: a frame that
+        /// dies takes its node out of the list at any instant, while the activation is in `_activating` as while the pass
+        /// or the teardown that ends it holds it apart and runs user code (Huly QB-1284).
         detail::activation_waiter *waiters = nullptr;
         [[nodiscard]] bool
         overflowed() const noexcept {
@@ -473,9 +473,8 @@ private:
             : init(std::move(rhs.init))
             , deadline_ns(rhs.deadline_ns)
             , cancelling(rhs.cancelling)
-            , stash(std::move(rhs.stash))
-            , waiters(rhs.waiters) {
-            rhs.waiters = nullptr; // the list has one owner; the map moves entries on rehash
+            , stash(std::move(rhs.stash)) {
+            take_waiters(rhs);
         }
         Activation &
         operator=(Activation &&rhs) noexcept {
@@ -485,8 +484,7 @@ private:
                 deadline_ns = rhs.deadline_ns;
                 cancelling  = rhs.cancelling;
                 stash       = std::move(rhs.stash);
-                waiters     = rhs.waiters;
-                rhs.waiters = nullptr;
+                take_waiters(rhs);
             }
             return *this;
         }
@@ -498,14 +496,16 @@ private:
         /// Unlink every waiter WITHOUT firing it (a teardown that resumes nothing).
         void
         detach_waiters() noexcept {
-            for (detail::activation_waiter *w = waiters; w;) {
-                detail::activation_waiter *const next = w->next;
-                w->prev = w->next = nullptr;
-                w->fire           = nullptr;
-                w->ctx            = nullptr;
-                w                 = next;
-            }
-            waiters = nullptr;
+            while (waiters != nullptr)
+                waiters->unlink();
+        }
+        /// The list has one owner, and follows it: the first node hangs from this head now.
+        void
+        take_waiters(Activation &rhs) noexcept {
+            waiters     = rhs.waiters;
+            rhs.waiters = nullptr;
+            if (waiters != nullptr)
+                waiters->link = &waiters;
         }
     };
     detail::ordered_table<ActorId, Activation> _activating;       ///< in the order the activations began (Huly QB-1284)

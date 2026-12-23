@@ -906,7 +906,7 @@ TEST(InitReadyAsync, ATeardownTakesEachActivationOutAloneInTheOrderTheyBegan) {
 }
 
 // The same teardown with memory the case owns, for AddressSanitizer: A's frame holds a waiter node on the heap, linked
-// on B's activation through detail::activation_wait() and unlinked by detail::activation_unwait() as the frame dies,
+// on B's activation through detail::activation_wait() and unlinked, as the awaiter unlinks its own, as the frame dies,
 // then freed. A's activation began first; a handler that throws tears the core down with both suspended. B's activation
 // must not reach the node after that: under a whole-table swap the unlink missed B, and B's destructor wrote into it.
 namespace teardown_heap_test {
@@ -916,10 +916,9 @@ using namespace std::chrono_literals;
 int g_waiting = 0; // core 0 only
 
 struct HeapWaiter {
-    qb::ActorId                    target;
     qb::detail::activation_waiter *node = new qb::detail::activation_waiter{};
     ~HeapWaiter() {
-        qb::detail::activation_unwait(target, *node);
+        node->unlink();
         delete node;
     }
 };
@@ -942,7 +941,7 @@ public:
     onInit() override {
         co_await context().sleep(1ms); // its activation began before B's
         auto       b = addRefActor<Awaited>();
-        HeapWaiter waiter{b.id()};
+        HeapWaiter waiter;
         EXPECT_EQ(qb::detail::activation_wait(b.id(), *waiter.node, &on_fire, nullptr), qb::detail::activation_state::activating);
         ++g_waiting;
         co_await context().sleep(30s);

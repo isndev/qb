@@ -1942,19 +1942,36 @@ void deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept;
  *          `activation_wait` when the target's `onInit()` is still in flight, and fired EXACTLY
  *          ONCE -- unlinked first -- by the pass that completes that activation, with its
  *          outcome: `true` when the actor is now active, `false` when its init failed, threw,
- *          hit the activation deadline or was killed on the way. `ready_async` used to poll
+ *          hit the activation deadline or was killed on the way. The node names what points at it, so
+ *          `unlink()` takes it out of the list with no lookup, wherever the head is: in the core's
+ *          table, or in the activation a pass took out of it and is ending, whose steps run user code
+ *          that may destroy this frame (Huly QB-1284). `ready_async` used to poll
  *          `ready()` every millisecond through a cancellable sleep: a timer armed and disarmed a
  *          thousand times a second for a wait the core could answer the instant it flipped the
  *          actor active, and a failed init that was only ever reported by the timeout.
  */
 struct activation_waiter {
-    activation_waiter *prev                   = nullptr;
-    activation_waiter *next                   = nullptr;
-    void (*fire)(void *ctx, bool ok) noexcept = nullptr; ///< non-null while linked
+    activation_waiter **link                  = nullptr; ///< what points at this node -- the head, or the `next` before it; null: unlinked
+    activation_waiter  *next                  = nullptr;
+    void (*fire)(void *ctx, bool ok) noexcept = nullptr;
     void *ctx                                 = nullptr;
     [[nodiscard]] bool
     linked() const noexcept {
-        return fire != nullptr;
+        return link != nullptr;
+    }
+    /// Leaves the list it is in, O(1), and reads nothing else: idempotent, and safe once the core is gone, whose
+    /// teardown unlinked what it held.
+    void
+    unlink() noexcept {
+        if (link == nullptr)
+            return; // fired, detached, or never linked: the common case on every exit path
+        *link = next;
+        if (next != nullptr)
+            next->link = link;
+        link = nullptr;
+        next = nullptr;
+        fire = nullptr;
+        ctx  = nullptr;
     }
 };
 
@@ -1966,11 +1983,9 @@ enum class activation_state : std::uint8_t {
 };
 
 /// Link `w` to the activation of `id` on the calling thread's core, unless there is nothing to
-/// wait for -- see `activation_state`. `w` is fired once, unlinked first, with the outcome.
+/// wait for -- see `activation_state`. `fire` (not null) is called once, `w` unlinked first, with the
+/// outcome; `w.unlink()` before that ends the wait, and the core reads nothing of `w` any more.
 [[nodiscard]] activation_state activation_wait(qb::ActorId id, activation_waiter &w, void (*fire)(void *, bool) noexcept, void *ctx) noexcept;
-/// Unlink `w` from `id`'s waiters if it is still linked. Idempotent, O(1), and safe after the
-/// entry -- or the core -- is gone.
-void activation_unwait(qb::ActorId id, activation_waiter &w) noexcept;
 
 /// The outcome of an `ask_awaiter` (`ask_awaiter<E>::kind`), declared out of the class template so that a
 /// specialization keyed by an event type a function declares holds an enumeration a probe can name (Huly QB-1284).
@@ -2170,8 +2185,9 @@ private:
  *          The timeout is a `request_deadline` in the core's own clock -- no `ev_timer`, no
  *          `ev_run` for it -- and the scope hook is the same embedded node `qb::ask` uses. Every
  *          exit path (resume, timeout, cancel, a frame destroyed without resuming) goes through
- *          `finish()`, which unlinks all three, so nothing in the core ever points at a frame
- *          that is gone. The three wake paths resume through the scheduler: they run from the
+ *          `finish()`, which unlinks all three -- the waiter whatever step the core is at with that
+ *          activation -- so nothing in the core points at a frame that is gone. The three wake paths
+ *          resume through the scheduler: they run from the
  *          pass or from a token callback, never from a handler that owns this frame.
  */
 struct activation_awaiter {
@@ -2246,7 +2262,7 @@ private:
         if (finished)
             return;
         finished = true;
-        activation_unwait(target, waiter);
+        waiter.unlink();
         hook.unlink();
         deadline_disarm(deadline);
     }
