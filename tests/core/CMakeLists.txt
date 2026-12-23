@@ -31,6 +31,24 @@ if (QB_BUILD_TESTS)
 
     # Add unit tests for specific components
     add_subdirectory(unit)
+
+    # QB_TEST_UNPOOLED_FRAMES=1 in the environment of an AddressSanitizer build's test: every coroutine frame goes back
+    # to the allocator as it dies, so that a use of a dead one is reported instead of read on the pool's free list
+    # (shared/UnpooledFrames.cpp, Huly QB-1284). One object in every test of the suite, the same binaries with the
+    # variable and without it: `QB_TEST_UNPOOLED_FRAMES=1 ctest --preset sanitize -L module:qb-core` is the whole suite
+    # with the pool off. system/ registers the tests that always run so. The hook is the sanitizer runtime's, the guard
+    # a pthread key: not on Windows.
+    if (QB_SANITIZE MATCHES "address" AND NOT WIN32)
+        add_library(qb-core-test-unpooled-frames OBJECT shared/UnpooledFrames.cpp)
+        _qb_apply_target_properties(qb-core-test-unpooled-frames)
+        target_link_libraries(qb-core-test-unpooled-frames PRIVATE ${PROJECT_NAME} qb-test-main)
+        qb_apply_test_werror(qb-core-test-unpooled-frames)
+        get_property(_qb_core_tests GLOBAL PROPERTY QB_TEST_TARGETS)
+        list(FILTER _qb_core_tests INCLUDE REGEX "^qb-core-test-")
+        foreach (_qb_core_test IN LISTS _qb_core_tests)
+            target_sources(${_qb_core_test} PRIVATE $<TARGET_OBJECTS:qb-core-test-unpooled-frames>)
+        endforeach ()
+    endif ()
 endif ()
 
 # Add performance benchmarks if benchmarking is enabled
