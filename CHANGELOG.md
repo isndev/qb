@@ -269,6 +269,18 @@ policy.
   for a deadline never met, an instant before the clock's epoch for one already past. Why `at_ns` is no longer a date:
   under Changed.
 
+- **Where qb's own CI runs qb-io's QUIC cases: the macOS row of the `cmake` workflow, and on Linux the
+  `quic-static-vcpkg` workflow alone (Huly QB-1284).** What this release says of QUIC is witnessed where QUIC is
+  built. The macOS row of `cmake` builds it, with Homebrew's libngtcp2, and runs the QUIC suites; since this release
+  it also runs the per-backend matrix, under `select` and `poll` -- kqueue is its default --, whose members include
+  `quic-endpoint-loop` and `quic-native-alloc-failure`. The Ubuntu rows of `cmake` and the ASan, TSan and coverage
+  workflows run on an image whose libngtcp2 has no OpenSSL helper: QUIC stays off there, and of the QUIC binaries
+  they run `quic-handshake` alone, for its two cases of a build without QUIC. On Linux the QUIC cases run in
+  `quic-static-vcpkg`, one x64 row that links them against pinned static archives: every entry the `quic` label
+  selects but two configure-time contracts, at least eight, each executed and none skipped, where 3.3.0 linked one
+  test. No workflow of this repository runs on Windows: a QUIC case's verdict under a sanitizer, or on Windows, is
+  held by no lane of this repository.
+
 - **An installed qb built with QUIC is consumed on Linux in CI, its OpenSSL-major comparison read on real ELF
   libraries in both senses (Huly QB-1219).** An installed qb built with QUIC compares, at its consumer, the OpenSSL
   that `libngtcp2_crypto_ossl` links with the one the consumer links, read from the libraries' dependency lists, and
