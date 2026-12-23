@@ -220,12 +220,13 @@ public:
     [[nodiscard]] std::optional<Value>
     take(Key const &key) noexcept {
         std::optional<Value> taken;
-        if (const auto it = _at.find(key); it != _at.end()) {
-            const std::size_t at = it->second;
-            taken                = std::move(_values[at]);
-            _at.erase(it);
-            release(at);
-        }
+        const auto           it = _at.find(key);
+        if (it == _at.end())
+            return taken;
+        const std::size_t at = it->second;
+        taken.emplace(std::move(*_values[at]));
+        _at.erase(it);
+        release(at);
         return taken;
     }
     /// Removes every entry for which `pred(key, value)` holds, the others keeping their order: one walk, which packs.
