@@ -76,8 +76,8 @@ public:
     /// nothing packed, nothing hashed. The callback changes nothing of the list it walks.
     template <typename F>
     void
-    for_each(F &&f) const {
-        _ids.for_each([&f](Id const &id, no_value const &) { f(id); });
+    for_each(F f) const {
+        _ids.for_each([f = std::move(f)](Id const &id, no_value const &) { f(id); });
     }
     /// Removes @p who, the others keeping their order. False when @p who is not in the list.
     bool
@@ -147,10 +147,10 @@ class PubSub : public qb::ServiceActor<PubSub<Topic>> {
     static constexpr std::size_t kPruneEveryPublishes = 1024;
 
     detail::subscriber_list<qb::ActorId> _subscribers;
-    std::size_t                          _publishes_since_prune = 0;
+    std::size_t                          _publishes_to_prune = kPruneEveryPublishes;
 
     /// Drop ids that name no live actor of this core (one still in its `onInit()` is kept).
-    void
+    QB_NOINLINE QB_COLD void
     prune_dead() {
         _subscribers.prune([this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
     }
@@ -230,8 +230,8 @@ public:
         // hash lookup per subscriber per publish — unmeasurable — while still guaranteeing the
         // list converges to the live set. Pinned by
         // `PubSubDeadSubscribers.KilledSubscribersAreNeitherCountedNorPublishedTo`.
-        if (++_publishes_since_prune >= kPruneEveryPublishes) {
-            _publishes_since_prune = 0;
+        if (--_publishes_to_prune == 0) [[unlikely]] {
+            _publishes_to_prune = kPruneEveryPublishes;
             prune_dead();
         }
         _subscribers.for_each([&](qb::ActorId const s) { this->template push<Topic>(s, args...); });
