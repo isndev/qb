@@ -38,8 +38,11 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic/io_handler.h>
 #include <qb/io/async/quic/server.h>
+#include <qb/io/async/quic/endpoint.h>
 
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
+#include "qb_test_private_member.h"
+#include "../../shared/quic_test_doubles.h"
 
 // Registered only where a program can replace the forms (tests/io/unit/CMakeLists.txt, uri-alloc's gate): the header
 // replaces them all there, and none where a sanitizer's runtime defines them strong.
@@ -149,6 +152,57 @@ struct Session {
 struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
 
 } // namespace quic_close_alloc_count_test
+
+namespace quic_close_kept_test {
+using endpoint      = qb::io::async::quic::endpoint;
+using backend_event = qb::io::quic::backend_event;
+struct kept_batch {
+    using type = std::vector<backend_event> endpoint::*;
+};
+
+struct Server : endpoint {
+    using endpoint::endpoint;
+    std::vector<std::uint64_t> connected;
+    std::vector<std::uint64_t> closed;
+    void
+    dispatch(qb::io::async::quic::event::connected const &event) override {
+        connected.push_back(event.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &event) override {
+        closed.push_back(event.connection_id);
+    }
+};
+} // namespace quic_close_kept_test
+template struct qb::io::test::private_member_door<quic_close_kept_test::kept_batch, &qb::io::async::quic::endpoint::_batch>;
+
+TEST(QuicCloseAlloc, PersistentPeerRegistrationFailureDoesNotHideTheListenersClose) {
+    namespace t = quic_close_kept_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto     *raw = new qb::io::test::FakeQuicBackend;
+    t::Server server{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.connected.reserve(2);
+    server.closed.reserve(2);
+    auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
+    kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 0, 0, 0, {}, {}});
+
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true;
+    bool threw                              = false;
+    try {
+        server.close();
+    } catch (...) {
+        threw = true;
+    }
+    quic_close_alloc_test::injection::every = false;
+    EXPECT_TRUE(quic_close_alloc_test::injection::fired) << "the peer registration did not try to allocate";
+    EXPECT_FALSE(threw) << "close() propagated a persistent peer-registration allocation failure";
+    EXPECT_TRUE(server.connected.empty());
+    EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{0}));
+}
 
 /**
  * @test A registry of few slots asks for the memory of its sessions and of its table, no more
