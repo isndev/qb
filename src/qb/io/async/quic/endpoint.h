@@ -1357,6 +1357,8 @@ private:
     /// A handler can start another generation. The drain then ends this batch, including any interrupted prefix.
     /// Keep a handler's exception and continue. If registering a peer fails, no handler has run for that event:
     /// retry it and its suffix before fetching any more events. The drain arms its usual retry on the way out.
+    /// During close(), an unlisted peer cannot be retried after the backend ends: omit its connected event so the
+    /// already-announced peers' closes and the listener's close can still be told.
     void
     tell_batch(detail::endpoint_own_frame &frame) {
         const auto epoch = _transport_epoch;
@@ -1374,6 +1376,11 @@ private:
                 tell_event(frame, event, event.text, registering_peer);
             } catch (...) {
                 if (registering_peer) {
+                    // A close cannot retry a peer it never announced: its backend has already
+                    // queued the closes of the announced peers. Drop this connected event and
+                    // carry on to those closes, as the pre-retained-batch close did.
+                    if (_closing_depth != 0)
+                        continue;
                     --_batch_at;
                     throw;
                 }
@@ -1939,6 +1946,7 @@ public:
             if (_backend && !_transport_failed && _backend_started) {
                 timer_aside const aside{*this};
                 write_what_the_backend_owes();
+                const bool had_kept_batch = _batch_at < _batch.size();
                 try {
                     _backend->close(application_error_code, reason);
                 } catch (...) {
@@ -1958,11 +1966,13 @@ public:
                         hold("a QUIC endpoint's packet drain");
                     }
                 }
-                // Its event drain failed: drained once more -- the timer set aside, nothing else would before the end.
-                // One allocation failing in a server's drain left every close it held untold until the program's next
-                // close(), poll() or start (Huly QB-1283); a failure that lasts through this one is told
-                // by the next close().
-                if (_event_drain_failures > 0 && _backend)
+                // An event drain that failed, or one spent on an earlier retained batch: drain once more -- the timer
+                // is set aside, so nothing else would before the end.
+                // A failed backend event drain gets one retry here. A peer that cannot be listed while closing is
+                // skipped instead, so it cannot hide the closes of peers already announced or of the listener.
+                // The first pass may have spent itself on a batch retained from an earlier
+                // drain. Fetch the closes queued by this close in a second pass in that case.
+                if ((had_kept_batch || _event_drain_failures > 0) && _backend)
                     drain_events_under(call.frame());
             } else if (closes_pending()) {
                 timer_aside const aside{*this};
