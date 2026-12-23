@@ -133,8 +133,11 @@ no case ran exits 75, the entry's `SKIP_RETURN_CODE` -- Skipped --; and GoogleTe
 of a run of which no case passed, `[  PASSED  ] 0 tests.`, is APPENDED to the entry's
 `FAIL_REGULAR_EXPRESSION`. A test that defines its own `main()` returns
 `qb::test::no_case_ran_or(RUN_ALL_TESTS())`: returned as it is, `RUN_ALL_TESTS()` exits 0 when
-every case skipped, and the entry reads Failed on that line, never Passed. It is the one printed
-line that decides a verdict, toward Failed only; the exit code is read before it.
+every case skipped, and the entry reads Failed on that line, never Passed. The expression decides
+toward Failed only, and after the skip code: a binary that exits 75 under the same line reads
+Skipped. It matches ANY line the entry prints, its own as well as GoogleTest's: a test that passes
+and prints that line reads Failed. `WILL_FAIL` would turn a match into Passed; `qb_add_test` sets
+it on no entry.
 
 ### Naming
 
