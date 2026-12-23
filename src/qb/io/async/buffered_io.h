@@ -395,17 +395,9 @@ public:
             } catch (std::bad_weak_ptr const &) {
             }
         } else if constexpr (requires { self_guard = derived().shared(); }) {
-            // A program can also name an unrelated object shared(). Keep only a pointer to this session or one
-            // of its bases, including a shared() inherited from the program's own base.
-            using owner_t = std::remove_cvref_t<decltype(derived().shared())>;
-            if constexpr (requires { typename owner_t::element_type; }) {
-                using element_t = typename owner_t::element_type;
-                if constexpr (std::is_void_v<element_t> || std::is_base_of_v<std::remove_cv_t<element_t>, _Derived>) {
-                    auto owner = derived().shared();
-                    if (owner.get() == static_cast<element_t *>(std::addressof(derived())))
-                        self_guard = std::move(owner);
-                }
-            }
+            // The session may be a member of its owner or return an alias of that owner.
+            // Retain every shared pointer convertible to void, as before the names conversion.
+            self_guard = derived().shared();
         }
 
         _on_message     = true;

@@ -163,26 +163,95 @@ TEST(QuicProtocolStateMachine, InheritedOwnerKeepsOwnerDuringDispatch) {
     EXPECT_TRUE(lifetime.expired());
 }
 
+template <bool Alias>
+struct EnclosingExchange;
+
+template <bool Alias>
+struct MemberOwnedStream : Standalone<MemberOwnedStream<Alias>> {
+    using Base     = Standalone<MemberOwnedStream<Alias>>;
+    using Protocol = qb::protocol::text::command<MemberOwnedStream<Alias>>;
+    using Base::Base;
+    std::shared_ptr<EnclosingExchange<Alias>> *owner        = nullptr;
+    std::string                               *delivered    = nullptr;
+    unsigned                                  *shared_calls = nullptr;
+
+    auto shared();
+    void
+    on(typename Protocol::message &&message) {
+        delivered->append(message.text);
+        owner->reset();
+    }
+};
+
+template <bool Alias>
+struct EnclosingExchange {
+    MemberOwnedStream<Alias> session{std::uint64_t{4}};
+    std::string              name = "alias target";
+};
+
+template <bool Alias>
+auto
+MemberOwnedStream<Alias>::shared() {
+    ++*shared_calls;
+    if constexpr (Alias)
+        return std::shared_ptr<std::string>{*owner, &(*owner)->name};
+    else
+        return *owner;
+}
+
+template <bool Alias>
+void
+check_enclosing_owner() {
+    std::string delivered;
+    unsigned    shared_calls                         = 0;
+    auto        owner                                = std::make_shared<EnclosingExchange<Alias>>();
+    owner->session.owner                             = &owner;
+    owner->session.delivered                         = &delivered;
+    owner->session.shared_calls                      = &shared_calls;
+    std::weak_ptr<EnclosingExchange<Alias>> lifetime = owner;
+    auto                                   *session  = &owner->session;
+    ASSERT_TRUE(session->append("first\nsecond\n"));
+    EXPECT_TRUE(session->process());
+    EXPECT_EQ(delivered, "firstsecond");
+    EXPECT_EQ(shared_calls, 1u);
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(QuicProtocolStateMachine, EnclosingOwnerKeepsMemberSessionDuringDispatch) {
+    check_enclosing_owner<false>();
+}
+
+TEST(QuicProtocolStateMachine, AliasedEnclosingOwnerKeepsMemberSessionDuringDispatch) {
+    check_enclosing_owner<true>();
+}
+
 struct UnrelatedShare : use<UnrelatedShare>::quic::session {
     using client::client;
     using Protocol = qb::protocol::text::command<UnrelatedShare>;
     std::shared_ptr<int>
     shared() {
-        ADD_FAILURE() << "an unrelated shared pointer is not a session owner";
-        return {};
+        ++shared_calls;
+        return unrelated;
     }
     void
     on(Protocol::message &&) {
         ++messages;
+        owners_during_dispatch = unrelated.use_count();
     }
-    unsigned messages = 0;
+    std::shared_ptr<int> unrelated              = std::make_shared<int>(42);
+    long                 owners_during_dispatch = 0;
+    unsigned             shared_calls           = 0;
+    unsigned             messages               = 0;
 };
 
-TEST(QuicProtocolStateMachine, UnrelatedSharedPointerIsNotAnOwnerHook) {
+TEST(QuicProtocolStateMachine, UnrelatedSharedPointerIsHeldThroughOneRead) {
     UnrelatedShare session{std::uint64_t{4}};
-    ASSERT_TRUE(session.append("first\n"));
+    ASSERT_TRUE(session.append("first\nsecond\n"));
     EXPECT_TRUE(session.process());
-    EXPECT_EQ(session.messages, 1u);
+    EXPECT_EQ(session.messages, 2u);
+    EXPECT_EQ(session.shared_calls, 1u);
+    EXPECT_EQ(session.owners_during_dispatch, 2);
+    EXPECT_EQ(session.unrelated.use_count(), 1);
 }
 
 // ---------------------------------------------------------------------------
