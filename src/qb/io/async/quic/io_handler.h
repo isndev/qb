@@ -2518,6 +2518,8 @@ private:
 
     template <typename, typename, typename>
     friend class endpoint_with_sessions; // ends the registry from its own destructor
+    template <typename>
+    friend class qb::io::async::buffered_io; // a session's dispose() asks whether the registry ends
 };
 
 /**
