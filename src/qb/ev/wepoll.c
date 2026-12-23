@@ -1155,7 +1155,7 @@ port__poll(port_state_t *port_state, struct epoll_event *events, OVERLAPPED_ENTR
 /* qev (qb Huly QB-1283): a timed wait is measured on the performance counter, the clock the loop judges its timers on
  * (ev_win32.c), and ends at its deadline, never before. Upstream measured the wait made again after a completion that
  * brought no event on GetTickCount64(), whose steps are the system tick's, and took GetQueuedCompletionStatusEx()'s own
- * time-out for the deadline -- and that call can return before its time-out (seen up to 9.3 ms early on a 100 ms one;
+ * time-out for the deadline -- and that call can return before its time-out (seen returning early on a 100 ms one;
  * the mechanism is not established): the loop's pass ended with its timer not due, having invoked nothing.
  * port_wait() now waits again after ANY return that brought no event, its own time-out included, for what the counter
  * leaves of the wait, until it reaches the deadline -- one wait of the loop's still. The deadline is the time-out in
