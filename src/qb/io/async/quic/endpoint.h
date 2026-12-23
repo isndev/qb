@@ -72,6 +72,7 @@ private:
     // only such a backend -- closed after a start that did not start, a fresh native one reported the close of a
     // connection it never had (Huly QB-1283).
     bool _backend_started = false;
+    bool _starting        = false; ///< A start owns the transport until its outcome is known, including under backend_replaced().
     // A batch being told: what a handler's work did that the rest of the batch must read -- the epoch moved, the
     // transport failed, the endpoint closed (`tell_batch()`, Huly QB-1284). Set by each of those, read once an event.
     bool _dispatch_moved = false;
@@ -428,8 +429,8 @@ protected:
             return;
         release_closed_transport(); // what a read owes written, then what the close left: before the take-out
         take_out_previous_generation(_backend.get());
-        replaced_backend();
         _backend_started = false;
+        replaced_backend();
         if (_native_backend_owned) {
             auto fresh = qb::io::quic::make_native_backend();
             let_go(its_socket::kept, &fresh); // the old one, in `fresh` from here, goes with it
@@ -1559,6 +1560,21 @@ public:
         replaced_backend(); // the hook it tells runs under a frame of its own (tell_backend_replaced(), Huly QB-1284)
     }
 
+private:
+    struct starting {
+        bool &active;
+        explicit starting(bool &flag) noexcept
+            : active(flag) {
+            active = true;
+        }
+        starting(starting const &)            = delete;
+        starting &operator=(starting const &) = delete;
+        ~starting() noexcept {
+            active = false;
+        }
+    };
+
+public:
     void
     set_settings(qb::io::quic::settings settings) noexcept {
         _settings = settings;
@@ -1574,13 +1590,14 @@ public:
     bool
     listen(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,
            std::vector<std::string> const &alpn_protocols = {std::string(qb::io::quic::alpn::h3)}) {
-        if (_closing_depth > 0) [[unlikely]]
-            return false; // from a handler its own close() tells: listen once that close returned (Huly QB-1283)
+        if (_closing_depth > 0 || _starting) [[unlikely]]
+            return false; // Retry after the enclosing close or start returns.
         // The call's own scope, first: what a handler told during the start throws goes on once the start is done,
         // never from its middle -- the owned backend not replaced, the socket not bound (Huly QB-1283).
         own_call call{*this};
         bool     started = false;
         try {
+            const starting guard{_starting};
             restart_after_close(); // a native backend whose creation throws: what the take-out kept is told all the same
             started = start_listening(bind_uri, cert_file, key_file, alpn_protocols);
         } catch (...) {
@@ -1620,12 +1637,13 @@ public:
     bool
     connect(qb::io::uri const &remote_uri, qb::io::quic::tls_config tls,
             std::vector<std::string> const &alpn_protocols = {std::string(qb::io::quic::alpn::h3)}) {
-        if (_closing_depth > 0) [[unlikely]]
-            return false; // from a handler its own close() tells: connect once that close returned (Huly QB-1283)
+        if (_closing_depth > 0 || _starting) [[unlikely]]
+            return false; // Retry after the enclosing close or start returns.
         // The call's own scope, first: its first flush may fail the transport too.
         own_call call{*this};
         bool     started = false;
         try {
+            const starting guard{_starting};
             restart_after_close();
             started = start_connecting(remote_uri, std::move(tls), alpn_protocols);
         } catch (...) {
