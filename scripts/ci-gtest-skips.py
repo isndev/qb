@@ -57,6 +57,9 @@ Each an `::error::` line that says why and what to change; the step exits 1:
   line, once, nothing else -- no blank, no reason (a reason is the run's, on its `[skip]` line), no byte-order mark,
   UTF-8; each message about a list names its path and what to do;
 - a row with no list (its folder absent too): the list to commit, this run's skips, is printed under its path;
+- a workflow with a single suite and no matrix uses `--single-row DIR`, where GoogleTest wrote its XML
+  reports. For each binary announcing disabled cases, the report must give exactly that many distinct
+  suppressed case names. Each name is held in the single list, including its binary and parameters. A module suite with no readable GoogleTest output cannot establish that it skipped no cases.
 - a list no row reads: `--workflow` names the workflow, whose rows are the `- name:` items under the build-test job's
   `include:`, read as text; the step's own row must be among them, and every `<name>.txt` beside its list must be a
   row's. The form the matrix keeps: each row's name its first key, nothing after the name on its line, a comment on
@@ -270,7 +273,23 @@ def junit_entries(junit_path):
     return entries
 
 
-def read_suite(entries):
+def disabled_cases(directory, entry, count):
+    """Match the binary's disabled count to its GoogleTest XML. CTest only prints the count."""
+    if os.path.basename(entry) != entry:
+        return {}, [f"{entry}: expected a binary name for its GoogleTest report"]
+    path = os.path.join(directory, entry + ".xml")
+    try:
+        cases = ET.parse(path).iterfind("./testsuite/testcase[@result='suppressed']")
+        names = {f"disabled-case:{entry}:{case.attrib['classname']}.{case.attrib['name']}"
+                 for case in cases if case.get("status") == "notrun"}
+    except (OSError, ET.ParseError, KeyError) as error:
+        return {}, [f"{entry}: cannot read disabled case names from {path} ({error})"]
+    if len(names) != int(count):
+        return {}, [f"{entry}: {len(names)} disabled names in {path}, expected {count}"]
+    return {name: "disabled by name" for name in names}, []
+
+
+def read_suite(entries, reports=None):
     """What the entries say: {name: message} skipped, the problems of reading, the entries ctest failed (not read)."""
     skipped, problems, failed = {}, [], []
     for entry, status, message, output in entries:
@@ -315,7 +334,11 @@ def read_suite(entries):
         reasons = case_reasons(lines[:end])
         for name in names:
             skipped.setdefault(name, reasons.get(name, "(no message of the case's own before its skip line)"))
-        if disabled:
+        if disabled and reports:
+            named, errors = disabled_cases(reports, entry, disabled)
+            skipped.update(named)
+            problems.extend(errors)
+        elif disabled:
             skipped[f"disabled:{entry}:{disabled}"] = (f"GoogleTest counts {disabled} case(s) of it disabled by their "
                                                        "name (DISABLED_), which it does not run")
     return skipped, problems, failed
@@ -453,7 +476,7 @@ def run(args):
         print(f"::error::{args.row}: {args.junit} is no JUnit document ctest wrote ({error}) -- no skip of this row is "
               "read")
         return 1
-    skipped, problems, failed = read_suite(entries)
+    skipped, problems, failed = read_suite(entries, args.single_row)
     gtest_entries = sum(1 for _, _, _, output in entries if is_gtest(output))
     # The count is of the entries read: a failed entry's skips are in no count, and the line says so.
     unread_failed = f"; {len(failed)} failed entr{'y' if len(failed) == 1 else 'ies'} not read" if failed else ""
@@ -470,7 +493,18 @@ def run(args):
     for entry in failed:
         print(f"== {args.row}: {entry}: failed: not read")
     unread = bool(problems or failed)  # a listed name not seen skipped may be one of an unread entry's skips
-    problems += unread_lists(args.workflow, args.row, args.list)
+    if args.single_row:
+        folder = os.path.dirname(args.list) or "."
+        if os.path.basename(args.list) != args.row + ".txt":
+            problems.append(f"expected the single list {args.row}.txt in {folder}")
+        if os.path.isdir(folder):
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".txt") and name != args.row + ".txt":
+                    problems.append(f"{os.path.join(folder, name)}: no other row reads this list")
+        if not gtest_entries:
+            problems.append("no GoogleTest entry in this suite")
+    else:
+        problems += unread_lists(args.workflow, args.row, args.list)
     if not os.path.exists(args.list):
         problems.append(f"no list at {args.list} -- a row's skips are held against its own list: commit the one "
                         "printed below, this run's skips, at that path")
@@ -565,6 +599,8 @@ def self_test(script=__file__):
         return [(name, status, message, text)]
 
     good = ["Planted.Skips"]
+    report = ('<testsuites><testsuite><testcase classname="Suite" name="DISABLED_One/RESP2" '
+              'result="suppressed" status="notrun"/></testsuite></testsuites>')
     marked = "a line holding GoogleTest's skip marker or its disabled count's words"
     flow = ("jobs:\n  other:\n    strategy:\n      matrix:\n        include:\n          - name: not-a-row\n"
             "  build-test:\n    strategy:\n      matrix:\n        include:\n          - name: row\n            os: x\n\n"
@@ -573,6 +609,27 @@ def self_test(script=__file__):
         # (what, entries, the list (names; a str is the file's whole text, bytes its bytes; None, no list), row, exit,
         #  words said, words never said[, what else the plant lays: files beside the list, no lists folder, a workflow
         #  of its own -- None, none])
+        ("single suite with a named disabled case", gtest(off.format(1).replace("TESTS", "TEST")),
+         ["disabled-case:planted:Suite.DISABLED_One/RESP2"], "module", 0, ["disabled by name"], [],
+         {"single": True, "report": report}),
+        ("single suite disabled another case instead", gtest(off.format(1).replace("TESTS", "TEST")),
+         ["disabled-case:planted:Suite.DISABLED_Two/RESP2"], "module", 1,
+         ["skipped and not listed", "listed and not skipped"], [], {"single": True, "report": report}),
+        ("single suite missing a disabled name", gtest(off.format(2)), [], "module", 1, ["expected 2"], [],
+         {"single": True, "report": report}),
+        ("single suite missing a report", gtest(off.format(2)), [], "module", 1,
+         ["cannot read disabled case names"], [], {"single": True}),
+        ("single suite with listed skips", gtest(output), good, "module", 0, ["[skip] Planted.Skips"], [],
+         {"single": True}),
+        ("single suite with no skips", gtest(runs), [], "module", 0, ["0 skipped"], [], {"single": True}),
+        ("single suite skipped before an assertion", gtest(output), [], "module", 1,
+         ["skipped and not listed: Planted.Skips"], [], {"single": True}),
+        ("single suite ran a listed case", gtest(runs), good, "module", 1,
+         ["listed and not skipped: Planted.Skips"], [], {"single": True}),
+        ("single suite with a stale list", gtest(runs), [], "module", 1, ["no other row reads this list"], [],
+         {"single": True, "files": {"gone.txt": "# gone: stale\n"}}),
+        ("single suite without GoogleTest output", gtest("empty"), [], "module", 1,
+         ["no GoogleTest entry"], [], {"single": True}),
         # -- green wrongly: each must fail the row, by its words
         ("a skip not listed", gtest(output), [], "row", 1,
          ["skipped and not listed: Planted.Skips -- a new skip of this row: add the name to {list}"], []),
@@ -896,8 +953,12 @@ def self_test(script=__file__):
             # The paths the words name, built as the step builds them.
             paths = {"{list}": os.path.join(lists, f"{row}.txt"), "{gone}": os.path.join(lists, "gone.txt"),
                      "{quoted}": os.path.join(lists, "quoted.txt"), "{workflow}": workflow}
+            if "report" in lays:
+                with open(os.path.join(here, "planted.xml"), "w", encoding="utf-8") as handle:
+                    handle.write(lays["report"])
+            source = ["--single-row", here] if lays.get("single") else ["--workflow", workflow]
             result = subprocess.run([sys.executable, "-I", os.path.abspath(script), "--junit", junit, "--row", row,
-                                     "--list", paths["{list}"], "--workflow", workflow], capture_output=True, text=True)
+                                     "--list", paths["{list}"], *source], capture_output=True, text=True)
             said = result.stdout + result.stderr
             errors = "\n".join(line for line in said.splitlines() if line.startswith("::error::"))
 
@@ -932,12 +993,14 @@ def main():
     parser.add_argument("--junit")
     parser.add_argument("--row")
     parser.add_argument("--list")
-    parser.add_argument("--workflow")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--workflow")
+    source.add_argument("--single-row", metavar="DIR", help="directory of GoogleTest XML reports for a single suite")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if not (args.junit and args.row and args.list and args.workflow):
-        parser.error("--junit, --row, --list and --workflow are needed")
+    if not (args.junit and args.row and args.list and (args.workflow or args.single_row)):
+        parser.error("--junit, --row, --list and either --workflow or --single-row are needed")
     return run(args)
 
 
