@@ -72,9 +72,12 @@
  *    taken again after each erase, lets the values go in the order clear() destroys them, allocating nothing.
  */
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
@@ -1553,6 +1556,90 @@ empty_after_erase(char const *family) {
 TEST(UnorderedMapContract, AnEmptiedTableBeginsAtItsEndAndClearsAtOnceItsSlotsKept) {
     unordered_map_empty_test::empty_after_erase<qb::unordered_map<int, int>>("qb::unordered_map");
     unordered_map_empty_test::empty_after_erase<qb::unordered_flat_map<int, int>>("qb::unordered_flat_map");
+}
+
+// The same table answers without reading a slot, which no result above shows: it would read 4 096 empty ones and answer
+// the same, a pass of the core for a table that once held a burst. So each slot of an emptied table is written over, in
+// the storage its allocator gave, with what a held entry reads as: a begin() that looks for the first entry finds one,
+// a clear() that looks for the entries to destroy writes their slots.
+namespace unordered_map_slots_test {
+
+struct Block { ///< the slots' storage: the last array an allocator of this test gave
+    unsigned char *at    = nullptr;
+    std::size_t    count = 0;
+    std::size_t    width = 0;
+};
+Block g_block;
+alignas(std::max_align_t) unsigned char g_decoy[64]; ///< an entry of the node family no allocator gave: no next, a zero pair
+
+template <typename T>
+struct Allocator {
+    using value_type = T;
+    Allocator()      = default;
+    template <typename U>
+    Allocator(Allocator<U> const &) noexcept {}
+    T *
+    allocate(std::size_t const n) {
+        T *const p = std::allocator<T>{}.allocate(n);
+        if (n > 1)
+            g_block = {reinterpret_cast<unsigned char *>(p), n, sizeof(T)};
+        return p;
+    }
+    void
+    deallocate(T *const p, std::size_t const n) noexcept {
+        if (static_cast<void *>(p) != static_cast<void *>(g_decoy))
+            std::allocator<T>{}.deallocate(p, n);
+    }
+    template <typename U>
+    bool
+    operator==(Allocator<U> const &) const noexcept {
+        return true;
+    }
+};
+
+/// @p held is what a slot that holds an entry starts with; the slots are the block's but one, the end's: its first or its last.
+template <typename Map>
+void
+no_slot_is_read(char const *family, std::vector<unsigned char> const &held, bool const end_first) {
+    SCOPED_TRACE(family);
+    Map m;
+    for (int k = 0; k < 64; ++k)
+        m.emplace(k, k);
+    for (int k = 0; k < 64; ++k)
+        ASSERT_EQ(m.erase(k), 1u);
+    Block const block = g_block;
+    ASSERT_GT(block.count, 64u);
+    ASSERT_GE(block.width, held.size());
+    unsigned char *const slots = block.at + (end_first ? block.width : 0);
+    std::size_t const    count = block.count - 1;
+    const auto           bytes = [&] {
+        return std::vector<unsigned char>(slots, slots + count * block.width);
+    };
+    const auto empty = bytes();
+    for (std::size_t n = 0; n < count; ++n)
+        std::copy(held.begin(), held.end(), slots + n * block.width);
+    const auto written = bytes();
+    EXPECT_TRUE(m.begin() == m.end()) << "begin() read a slot";
+    EXPECT_TRUE(std::as_const(m).begin() == std::as_const(m).end()) << "begin() const read a slot";
+    EXPECT_TRUE(m.cbegin() == m.cend()) << "cbegin() read a slot";
+    m.clear();
+    EXPECT_EQ(m.size(), 0u) << "clear() counted out an entry";
+    EXPECT_TRUE(bytes() == written) << "clear() wrote a slot";
+    std::copy(empty.begin(), empty.end(), slots);
+}
+
+} // namespace unordered_map_slots_test
+
+TEST(UnorderedMapContract, AnEmptiedTableBeginsAndClearsWithoutReadingASlot) {
+    using namespace unordered_map_slots_test;
+    using Pairs = Allocator<std::pair<int const, int>>;
+    // qb::unordered_map: a slot is the pointer to its first entry.
+    std::vector<unsigned char> to_decoy(sizeof(void *));
+    void *const                decoy = g_decoy;
+    std::memcpy(to_decoy.data(), &decoy, sizeof decoy);
+    no_slot_is_read<qb::unordered_map<int, int, std::hash<int>, std::equal_to<int>, Pairs>>("qb::unordered_map", to_decoy, true);
+    // qb::unordered_flat_map: a slot starts with its entry's distance from its first choice, negative in an empty one.
+    no_slot_is_read<qb::unordered_flat_map<int, int, std::hash<int>, std::equal_to<int>, Pairs>>("qb::unordered_flat_map", {0}, false);
 }
 
 // A value whose destructor reaches its table (Huly QB-1284). The node map's erase takes the entry out of the table --
