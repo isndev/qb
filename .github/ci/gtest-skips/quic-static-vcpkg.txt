@@ -1,0 +1,1 @@
+# quic-static-vcpkg: the cases this row skips, measured from a run (each reason: the run's [skip] lines)

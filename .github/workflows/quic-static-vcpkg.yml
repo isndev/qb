@@ -110,7 +110,11 @@ jobs:
       # skipped, failed or not run, a result of no registered entry, ctest's failing exit and a registered set under
       # the floor each fail it.
       - name: Build and run qb-io's QUIC cases
+        env:
+          GTEST_COLOR: 'no'
+          GTEST_OUTPUT: 'xml:${{ runner.temp }}/quic-static-cases/'
         run: |
+          mkdir -p "$RUNNER_TEMP/quic-static-cases"
           start=$(date +%s)
           floor=8
           contracts='^qb-io-test-unit-(quic-openssl-verdict|installed-quic-openssl)$'
@@ -124,6 +128,7 @@ jobs:
           cmake --build build-quic-static --parallel 2 --target "${entries[@]}"
           set +e
           ctest --test-dir build-quic-static --no-tests=error --output-on-failure -L '^quic$' -E "$contracts" \
+            --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
             --output-junit "$RUNNER_TEMP/quic-cases.xml"
           rc=$?
           set -e
@@ -226,3 +231,9 @@ jobs:
           PY
           python3 "$RUNNER_TEMP/quic-count.py" "$RUNNER_TEMP/quic-cases.xml" "$rc" "$(( $(date +%s) - start ))" \
             "$floor" "${entries[@]}"
+
+      - name: Check skipped QUIC cases by name
+        run: |
+          python3 scripts/ci-gtest-skips.py --single-row "$RUNNER_TEMP/quic-static-cases" \
+            --row quic-static-vcpkg --junit "$RUNNER_TEMP/quic-cases.xml" \
+            --list .github/ci/gtest-skips/quic-static-vcpkg.txt
