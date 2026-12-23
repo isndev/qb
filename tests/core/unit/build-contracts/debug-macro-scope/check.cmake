@@ -203,6 +203,20 @@ if(NOT _rc EQUAL 0 OR NOT _want_c_compiler OR NOT _c_compiler STREQUAL _want_c_c
 endif()
 message("debug-macro-scope: as it is -- C unit ${_c_compiler} ${_c_syntax}, C++ unit ${_cxx_compiler} ${_cxx_syntax}")
 _units(plain _plain_units)
+# A module checks its own sources and a consumer, even when its tests also define other libraries.
+set(_selected_file "${WORK_DIR}/plain/scope-test-unit-selected/units.txt")
+if(EXISTS "${_selected_file}")
+    file(STRINGS "${_selected_file}" _selected ENCODING UTF-8)
+    set(_expected "${_plain_units}")
+    list(FILTER _expected INCLUDE REGEX "^[^|]+[|]scope_(objs|cxx)[|]")
+    list(SORT _expected)
+    list(SORT _selected)
+    if(NOT _selected STREQUAL _expected OR NOT _selected MATCHES "[|]scope_objs[|]" OR NOT _selected MATCHES "[|]scope_cxx[|]")
+        list(APPEND _failures "TARGETS selected '${_selected}', expected '${_expected}'")
+    endif()
+else()
+    list(APPEND _failures "TARGETS did not record its units")
+endif()
 if(NOT _plain_units MATCHES "CXX\\|scope_cxx\\|[^|;]*/lang_cxx\\.c\\|" OR _plain_units MATCHES "parts\\.cpp"
    OR NOT _plain_units MATCHES "C\\|scope_c\\|[^|;]*/lang_c\\.cpp\\|")
     list(APPEND _failures "as it is: the .c given LANGUAGE CXX is not a C++ unit, the .cpp given LANGUAGE C not a C "

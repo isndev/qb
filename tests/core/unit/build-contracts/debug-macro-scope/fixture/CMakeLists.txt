@@ -63,5 +63,8 @@ elseif(PLANT STREQUAL "abi-require-alone")
     qb_add_abi_layout_test(MODULE scope NAME al TARGET scope_cxx HEADERS agg.h FLOOR 1 REQUIRE_FLOORS ON)
 endif()
 qb_add_debug_macro_build_test(MODULE scope NAME dm LIBRARIES_UNDER "${CMAKE_CURRENT_SOURCE_DIR}")
+if(PLANT STREQUAL "plain")
+    qb_add_debug_macro_build_test(MODULE scope NAME selected TARGETS scope_objs scope_cxx)
+endif()
 file(WRITE "${CMAKE_BINARY_DIR}/kind-CXX.txt"
      "${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")

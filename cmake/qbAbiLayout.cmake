@@ -635,14 +635,18 @@ function(_qb_abi_compile_flags _af_target _af_lang _af_out)
     set(${_af_out} "${_af_arg1}$<$<BOOL:${_af_inc}>:-I$<JOIN:${_af_inc},\n-I>\n>$<$<BOOL:${_af_def}>:-D$<JOIN:${_af_def},\n-D>\n>${_af_export}${_af_config_flags}$<$<BOOL:${_af_opt}>:$<JOIN:${_af_opt},\n>\n>${_af_std_option}${_af_toolchain}\n" PARENT_SCOPE)
 endfunction()
 
-#   qb_add_debug_macro_build_test(MODULE <module> NAME <name> LIBRARIES_UNDER <dir> [LABELS <label>...])
+#   qb_add_debug_macro_build_test(MODULE <module> NAME <name>
+#                                 (LIBRARIES_UNDER <dir> | TARGETS <library>...) [LABELS <label>...])
+#
+# TARGETS checks the named libraries only. A module defines its library at its root, alongside tests that may
+# intentionally fail to compile. Select its library and a consumer of its headers without those negative fixtures.
 #
 # The entry <module>-test-unit-<name>: every C and C++ unit of every library target the build defines under <dir>
 # (qb's call: src/qb -- the loop, qb-io, qb-core and any library added there later), checked for syntax --
 # -fsyntax-only, -Zs where the unit's compiler is MSVC's or takes its options -- with its target's own flags of the
 # configuration tested, DEBUG=1 defined and NDEBUG undefined, as a parent that embeds the library with a
 # directory-scope DEBUG compiles it (Huly QB-1284: until 3.4, nanolog's LogLevel::DEBUG broke such a build). The
-# targets are DERIVED, not listed: at the end of the configure (cmake_language(DEFER) in the top-level directory, when
+# targets of LIBRARIES_UNDER are derived: at the end of the configure (cmake_language(DEFER) in the top-level directory, when
 # every target exists), every STATIC, SHARED, MODULE or OBJECT library whose SOURCE_DIR lies under <dir>, of every
 # directory of the build. A unit's language is its LANGUAGE property or its extension (the language's
 # CMAKE_<LANG>_SOURCE_FILE_EXTENSIONS); its compiler, the compiler's id and frontend variant -- hence -Zs or
@@ -672,17 +676,35 @@ endfunction()
 # unit, a shared library's export symbol, a compiler given with an argument; an IMPORTED library's objects (a stop);
 # a path beyond ASCII; a compiler that refuses any definition of NDEBUG, which the check takes off.
 function(qb_add_debug_macro_build_test)
-    cmake_parse_arguments(PARSE_ARGV 0 DM "" "MODULE;NAME;LIBRARIES_UNDER" "LABELS")
+    cmake_parse_arguments(PARSE_ARGV 0 DM "" "MODULE;NAME;LIBRARIES_UNDER" "LABELS;TARGETS")
     if(DEFINED DM_UNPARSED_ARGUMENTS)
         qb_error_message("qb_add_debug_macro_build_test: arguments that follow no keyword: '${DM_UNPARSED_ARGUMENTS}'")
     endif()
-    foreach(_dm_required MODULE NAME LIBRARIES_UNDER)
+    foreach(_dm_required MODULE NAME)
         if(NOT DM_${_dm_required})
             qb_error_message("qb_add_debug_macro_build_test: ${_dm_required} is required, with a value")
         endif()
     endforeach()
-    if(NOT IS_DIRECTORY "${DM_LIBRARIES_UNDER}")
-        qb_error_message("qb_add_debug_macro_build_test: LIBRARIES_UNDER '${DM_LIBRARIES_UNDER}' is no directory")
+    set(_dm_root "")
+    if(DM_TARGETS)
+        if(DEFINED DM_LIBRARIES_UNDER)
+            qb_error_message("qb_add_debug_macro_build_test: choose TARGETS or LIBRARIES_UNDER")
+        endif()
+        foreach(_dm_target IN LISTS DM_TARGETS)
+            if(NOT TARGET "${_dm_target}")
+                qb_error_message("qb_add_debug_macro_build_test: no target '${_dm_target}'")
+            endif()
+            get_target_property(_dm_type ${_dm_target} TYPE)
+            get_target_property(_dm_imported ${_dm_target} IMPORTED)
+            if(_dm_imported OR NOT _dm_type MATCHES "^(STATIC|SHARED|MODULE|OBJECT)_LIBRARY$")
+                qb_error_message("qb_add_debug_macro_build_test: '${_dm_target}' must be a library built here")
+            endif()
+        endforeach()
+        list(REMOVE_DUPLICATES DM_TARGETS)
+    elseif(IS_DIRECTORY "${DM_LIBRARIES_UNDER}")
+        cmake_path(ABSOLUTE_PATH DM_LIBRARIES_UNDER NORMALIZE OUTPUT_VARIABLE _dm_root)
+    else()
+        qb_error_message("qb_add_debug_macro_build_test: supply TARGETS or a directory in LIBRARIES_UNDER")
     endif()
     if(NOT QB_BUILD_TESTS)
         return()
@@ -694,12 +716,10 @@ function(qb_add_debug_macro_build_test)
                      "-DQB_DEBUG_MACRO_CONFIG=$<CONFIG>" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/qbAbiLayout.cmake")
     set(_dm_labels tier:unit module:${DM_MODULE} ${DM_LABELS})
     set_tests_properties(${_dm_test} PROPERTIES LABELS "${_dm_labels}" TIMEOUT 300)
-    # The units, once every target of the build exists.
-    cmake_path(ABSOLUTE_PATH DM_LIBRARIES_UNDER NORMALIZE OUTPUT_VARIABLE _dm_root)
     # (A deferred call reads its arguments when it runs, in the top-level directory's scope: written in now.)
     cmake_language(EVAL CODE "cmake_language(DEFER DIRECTORY [==[${CMAKE_SOURCE_DIR}]==]
                               CALL _qb_debug_macro_build_units
-                              [==[${_dm_dir}]==] [==[${_dm_root}]==] [==[${_dm_test}]==])")
+                              [==[${_dm_dir}]==] [==[${_dm_root}]==] [==[${_dm_test}]==] [==[${DM_TARGETS}]==])")
 endfunction()
 
 # Every directory of the build, depth first.
@@ -713,9 +733,8 @@ function(_qb_debug_macro_directories _dd_dir _dd_out)
     set(${_dd_out} "${_dd_all}" PARENT_SCOPE)
 endfunction()
 
-# Deferred to the end of the configure: the library targets under <root>, their flags and their units.
-function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
-    get_property(_du_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+# Discover all libraries for LIBRARIES_UNDER after the last subdirectory has been configured.
+function(_qb_debug_macro_libraries _du_root _du_out)
     _qb_debug_macro_directories("${CMAKE_SOURCE_DIR}" _du_directories)
     set(_du_targets "")
     foreach(_du_directory IN LISTS _du_directories)
@@ -729,10 +748,17 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             endif()
         endforeach()
     endforeach()
-    if(NOT _du_targets)
-        string(CONCAT _du_message "${_du_test}: no library target is defined under ${_du_root}: the entry has nothing "
-                      "to check, and fails saying so")
-        qb_status_message("${_du_message}")
+    set(${_du_out} "${_du_targets}" PARENT_SCOPE)
+endfunction()
+
+# Both selections use each target's actual sources, compiler and flags.
+function(_qb_debug_macro_build_units _du_dir _du_root _du_test _du_targets)
+    get_property(_du_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+    if(_du_root)
+        _qb_debug_macro_libraries("${_du_root}" _du_targets)
+        if(NOT _du_targets)
+            qb_status_message("${_du_test}: no library target is defined under ${_du_root}: the check will fail")
+        endif()
     endif()
     set(_du_units "")
     set(_du_checked "")
@@ -885,12 +911,12 @@ function(_qb_debug_macro_build_units _du_dir _du_root _du_test)
             math(EXPR _du_count "${_du_count} + 1")
         endforeach()
         if(_du_count EQUAL 0)
-            qb_status_message("${_du_test}: ${_du_target} (under ${_du_root}) has no C or C++ unit of its own")
+            qb_status_message("${_du_test}: ${_du_target} has no C or C++ unit of its own")
         else()
             list(APPEND _du_checked ${_du_target})
         endif()
     endforeach()
     file(WRITE "${_du_dir}/units.txt" "${_du_units}")
     list(JOIN _du_checked ", " _du_named)
-    qb_status_message("${_du_test}: the units of ${_du_named} (every library under ${_du_root})")
+    qb_status_message("${_du_test}: the units of ${_du_named}")
 endfunction()
