@@ -99,7 +99,7 @@ leave() noexcept {
         return;
     g_run->left = true;
     auto &node  = g_run->waits[g_run->leaving].node;
-    qb::detail::activation_unwait(g_run->target, node);
+    node.unlink();
     node.fire = &reached;
     node.ctx  = g_run;
 }

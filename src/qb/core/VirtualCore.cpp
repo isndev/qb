@@ -81,8 +81,8 @@ VirtualCore::~VirtualCore() noexcept {
     // This runs while Main still keeps the owning-thread TLS context, router,
     // callback/kill/deadline tables and pipes alive. Member destruction alone
     // runs in the wrong order for an actor destructor that uses the core.
-    // Cancellation hooks run synchronously and may add referenced actors,
-    // growing _actors. Keep no vector iterator or slot reference over cancel().
+    // Cancellation hooks run user code, here and in every step below: none adds an
+    // actor to this core -- `_tearing_down`, set first, refuses it at both admissions.
     for (auto *bank : {&_service_actors, &_actors})
         for (std::size_t slot = 0; slot < bank->size(); ++slot)
             if (Actor *const actor = (*bank)[slot].get())
@@ -90,12 +90,12 @@ VirtualCore::~VirtualCore() noexcept {
 
     // A suspended onInit frame must die before its actor. Its stash owns raw
     // event bytes, whose payloads need the router's type-erased disposer.
-    // A payload destructor may itself add a child with suspended onInit,
-    // inserting into _activating, and a frame that dies unlinks its waiters from
-    // the activations it awaits, which it finds in _activating. So each activation
-    // leaves the table alone, in the order they began, just before it dies: every
-    // one not yet destroyed stays findable, and one a destructor adds is taken too. A swap of
-    // the whole table out first would leave a dying frame's lookup nothing to find.
+    // Each activation leaves the table alone, in the order they began, just before
+    // it dies, so that a destructor that asks the core about another finds it while
+    // it lives. A frame that waits on one of them leaves its list by itself: its node
+    // names its place there, in the table or in the activation taken out. Nothing is
+    // told: a waiter still linked to a dying activation is unlinked, not fired, since
+    // no coroutine of this core runs again.
     auto drain_activations = [this] {
         _activating.take_each([this](ActorId, Activation &activation) {
             for (auto &buckets : activation.stash)
@@ -113,11 +113,11 @@ VirtualCore::~VirtualCore() noexcept {
     listener.recycle_coro_scheduler();
     listener.clear();
 
-    // Destructors can kill peers or create a referenced child. Re-scan until
-    // every actor has passed through removeActor's cancellation and watch path.
+    // Destructors can kill peers. Re-scan until every actor has passed through
+    // removeActor's cancellation and watch path.
     while (_actor_count != 0 || !_activating.empty()) {
-        // A listener or actor destructor can create a suspended child after
-        // the first activation drain. Remove its frame before its actor.
+        // Empty since the first drain, no actor being added since; asked all the
+        // same: a frame left here would outlive its actor.
         drain_activations();
         if (_actor_count == 0)
             break;
@@ -923,7 +923,7 @@ VirtualCore::__pump_activations__() {
                 // The resolver disposed the faulting event before rethrowing.
                 for (++i; i < act.stash.size(); ++i)
                     _router.dispose(*reinterpret_cast<Event *>(act.stash[i].data()));
-                __fire_activation_waiters__(act, false);
+                __fire_activation_waiters__(act, true); // it is active: what the core does next is not its init's outcome
                 throw;
             }
         }
@@ -1672,21 +1672,14 @@ VirtualCore::time() const noexcept {
 // does not produce (measured, level).
 void
 VirtualCore::__fire_activation_waiters__(Activation &act, bool const ok) noexcept {
-    // Detach the whole list first, then fire: a `fire` resumes through the scheduler, never
-    // inline, but it must find its node unlinked whatever it does -- `finish()` on the awaiter
-    // reads `linked()` and would otherwise walk into a list that is being consumed.
-    detail::activation_waiter *w = act.waiters;
-    act.waiters                  = nullptr;
-    while (w) {
-        detail::activation_waiter *const next = w->next;
-        auto *const                      fire = w->fire;
-        void *const                      ctx  = w->ctx;
-        w->prev = w->next = nullptr;
-        w->fire           = nullptr;
-        w->ctx            = nullptr;
-        if (fire)
-            fire(ctx, ok);
-        w = next;
+    // One at a time, each unlinked before its `fire`: a `fire` resumes through the scheduler, never
+    // inline, but it finds its node unlinked whatever it does, and no pointer to another node is held
+    // across it -- what it ends leaves the list, as it does in every step before this one.
+    while (detail::activation_waiter *const w = act.waiters) {
+        auto *const fire = w->fire;
+        void *const ctx  = w->ctx;
+        w->unlink();
+        fire(ctx, ok);
     }
 }
 

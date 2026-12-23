@@ -3555,6 +3555,22 @@ policy.
   its own process (registered where it can: not on Windows, a shared qb-core on macOS or a statically linked standard
   library).
 
+- **A `ready_async()` that ends while the core ends the activation it waits for leaves nothing behind (Huly QB-1284).**
+  The core ends an activation in steps that run the program's code: it destroys what `onInit()` threw, tells the
+  dead-letter hook of the events held for the actor and destroys their payloads, cancels the actor's scope, destroys the
+  actor, or, the init a success, replays the held events to its handlers; its own teardown destroys payloads too. A
+  waiting coroutine destroyed in one of these steps -- a `cancellable()` wait whose scope ends there, a task that an
+  object dying there owns -- could not withdraw. In 3.3.0 the core then called through the freed frame and wrote to it:
+  a crash, another coroutine resumed by mistake -- a wait begun just after, on another actor, whose frame took the same
+  memory, answered with what this one did --, and the waits behind it on that actor told nothing before their timeout. A
+  wait now withdraws at any instant, and each one still there is told once: `true` when the actor activated, `false`
+  when its activation failed. When a handler throws while the held events are replayed, the wait is told `true` like the
+  others, the actor being active; it was told `false`. A core torn down tells nothing, as before. Withdrawing looks
+  nothing up any more.
+  Witnessed in `qb-core-test-system-init-waiter-lifetime`: one case a step, with each of three waits leaving in turn.
+  An AddressSanitizer build runs any test of the suite with every coroutine frame given back to the allocator when
+  `QB_TEST_UNPOOLED_FRAMES=1` is in its environment, and always runs that one so.
+
 - **An activation whose stash overflowed fails, even when its `onInit()` returns `true` before the core cancels it
   (Huly QB-1284).** An event that finds the stash of an Activating actor full (`VirtualCore::kActivationStashCap`) is a
   `stash_overflow` dead letter and fails the activation on the next pass, which cancels the `onInit()`. In 3.3.0 an
