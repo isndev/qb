@@ -1161,9 +1161,12 @@ namespace detail {
  * one measured (an EC signature, some 508 thousand instructions, the cheapest; the key-pair generations not). Its hot
  * primitives (crypto_modern.cpp: `encrypt()`, `decrypt()`, `decrypt_authenticated()`, `hash()`, `hmac()`,
  * `generate_random_bytes()`; a 64-octet AES-256-GCM some 6 thousand instructions, a 32-octet draw 3.7, where a scope
- * would cost 7 to 12 %, `hash()` and `hmac()` unmeasured) open none: a failure names the queue's newest entry -- its
- * own when it queued one, another call's when it queued none -- and the queue is left as it is, the call's own entries
- * in it. A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF (`hmac()`);
+ * would cost 7 to 12 %, `hash()` and `hmac()` unmeasured) open no full scope: most failures name the queue's newest
+ * entry -- their own when they queued one, another call's when they queued none -- and leave the queue as it is.
+ * `decrypt_authenticated()` makes a narrow exception around cipher finalisation: it marks an existing queue entry
+ * and removes errors added by a failed CBC or AEAD finalisation, preserving earlier entries and their marks. This
+ * leaves a later `SSL_get_error()` free of a failed decrypt's error. A member built on these keeps its callee's
+ * contract: `hkdf()` and `derive_key()`'s HKDF (`hmac()`);
  * `generate_iv()` and `generate_key()`; `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and
  * `decrypt_with_metadata()` (`encrypt()`, `decrypt()`); ECIES (its key pair and agreement key operations, its HKDF and
  * cipher hot primitives); `qb::jwt`'s signatures and checks. PBKDF2 and `hmac_sha256()` name no reason of OpenSSL's.
