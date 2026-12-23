@@ -359,7 +359,7 @@ public:
             if (!_ending && !stream_gone(*at->second) && !disposed(*at->second)) // none kept by a registry that ends
                 remember_taken_out(at->first, at->second, true, unread_of(*at->second));
         }
-        static_cast<void>(let_go(at));
+        let_go(at);
     }
 
     void
@@ -906,7 +906,7 @@ private:
                 if (!_ending && !disposed(*at->second))
                     remember_taken_out(key, at->second, false);
             }
-            static_cast<void>(let_go(at)); // under a frame of its own: its destructor is the program's (Huly QB-1284)
+            let_go(at); // under a frame of its own: its destructor is the program's (Huly QB-1284)
             give_back(ep, ev.connection_id, ev.id, unread, server_role);
         } else if (!_taken_out.empty()) [[unlikely]] {
             if (whole)
@@ -1017,7 +1017,7 @@ private:
             }
             const bool finished = fin_left(*session);
             if (const auto at = _sessions.find({ev.connection_id, ev.id}); at != _sessions.end() && at->second == keep_alive.shared())
-                static_cast<void>(erase_indexed_(at));
+                erase_indexed_(at);
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on
             mark_ended({ev.connection_id, ev.id}, finished ? ended_stream::finished : ended_stream::reset);
@@ -1977,7 +1977,7 @@ private:
         if constexpr (requires { detail::session_part(*held.shared()).dispose(); })
             under_a_frame([&held] { detail::session_part(*held.shared()).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
         if (it = _sessions.find(key); it != _sessions.end() && it->second == held.shared())
-            static_cast<void>(erase_indexed_(it));
+            erase_indexed_(it);
     }
 
     /// The session the registry holds for the key: the admitted one, else a new one, else nullptr when
@@ -2152,13 +2152,13 @@ private:
     }
 
     /// The registry lets a session go: out of the registry first, then its owner released under a frame of its own -- the
-    /// last owner's release runs the session's destructor, the program's code. Returns the entry after it.
-    typename session_map_t::iterator
+    /// last owner's release runs the session's destructor, the program's code. It answers no position: the entry after
+    /// this one is where the table would look for it, slot by slot, and where a destructor may no longer leave it.
+    void
     let_go(typename session_map_t::iterator at) noexcept {
-        std::shared_ptr<StreamSession>   session = std::move(at->second);
-        typename session_map_t::iterator next    = erase_indexed_(at);
+        std::shared_ptr<StreamSession> session = std::move(at->second);
+        erase_indexed_(at);
         release_under_a_frame(std::move(session));
-        return next;
     }
 
     /// Every session of the registry let go, one at a time (`let_go()`): the keys taken in one walk, then each session
@@ -2174,12 +2174,12 @@ private:
                 keys.push_back(key);
         } catch (...) {
             for (auto left = _sessions.size(); left > 0 && !_sessions.empty(); --left)
-                static_cast<void>(let_go(_sessions.begin()));
+                let_go(_sessions.begin());
             keys.clear();
         }
         for (auto const &key : keys)
             if (const auto it = _sessions.find(key); it != _sessions.end())
-                static_cast<void>(let_go(it));
+                let_go(it);
         _keys_of     = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
         _indexed     = 0;
         _index_whole = true;
@@ -2279,11 +2279,11 @@ private:
         return placed;
     }
 
-    typename session_map_t::iterator
+    void
     erase_indexed_(typename session_map_t::iterator at) noexcept {
         if (_indexed != 0) // a session put in through sessions() leaves through here too
             --_indexed;
-        return _sessions.erase(at);
+        static_cast<void>(_sessions.erase(at)); // its position dropped unread: turned into an iterator, it reads slots
     }
 
     /// clearSessions(std::uint64_t) through the index: the connection's ids, each looked up in the three tables, the
@@ -2302,7 +2302,7 @@ private:
         for (const auto stream_id : streams) {
             if (const auto it = _sessions.find({connection_id, stream_id}); it != _sessions.end()) {
                 set_stream_gone(*it->second);
-                static_cast<void>(let_go(it));
+                let_go(it);
             }
         }
         const auto                 again = _keys_of.find(connection_id); // listed by the destructors above
@@ -2353,14 +2353,14 @@ private:
                 if (it == _sessions.end())
                     return;
                 set_stream_gone(*it->second);
-                static_cast<void>(let_go(it));
+                let_go(it);
             }
             return;
         }
         for (const auto stream_id : streams) {
             if (const auto it = _sessions.find({connection_id, stream_id}); it != _sessions.end()) {
                 set_stream_gone(*it->second);
-                static_cast<void>(let_go(it));
+                let_go(it);
             }
         }
     }
@@ -2450,7 +2450,7 @@ private:
     void
     release_at_end_(typename session_map_t::iterator at) noexcept {
         std::shared_ptr<StreamSession> last = std::move(at->second);
-        static_cast<void>(erase_indexed_(at));
+        erase_indexed_(at);
         last.reset();
     }
 
@@ -2478,7 +2478,7 @@ private:
                 unread = 0; // given back already, at a hand-over before
         }
         const bool finished = fin_left(session);
-        static_cast<void>(let_go(at));
+        let_go(at);
         mark_ended(key, finished ? ended_stream::finished : ended_stream::reset);
         end_then_give(
             [&] {
