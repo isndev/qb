@@ -41,6 +41,7 @@
 
 #ifndef QB_UTILITY_PART_H
 #define QB_UTILITY_PART_H
+#include <qb/utility/branch_hints.h>
 #include <type_traits>
 
 // The bases asked for, declared for the headers that ask and stand below the ones that define them.
@@ -140,7 +141,8 @@ struct its_part<T, Bases...> {
 template <template <typename...> class... Bases>
 struct part_fn {
     template <typename T>
-    [[nodiscard]] constexpr typename its_part<T, Bases...>::type &
+    // The selector is only a cast; keep it in the caller even in unoptimized GNU/Clang builds.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr typename its_part<T, Bases...>::type &
     operator()(T &object) const noexcept {
         return static_cast<typename its_part<T, Bases...>::type &>(object);
     }
