@@ -484,8 +484,15 @@ On a server the defaulted `connection_id = 0` means the sole connected peer: the
 that peer's real connection id, so the later flush, FIN and single-argument sends reach it. Opening with `0` throws
 `std::runtime_error` when the server has no connected peer or several — name the connection then, from
 `event::connected::connection_id`. A send, reset, stop, credit or close addressed to `0` with no sole peer reaches no
-connection, exactly like one addressed to a connection that has closed.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:378-382 (connection_for), :2229-2245 (open_stream resolves, throws, or opens on the peer it names), :1355-1406 (the connected peers follow connected / connection_closed) -->
+connection, exactly like one addressed to a connection that has closed. An open names its connection the same way
+(3.4, Huly QB-1284): a server opens on a peer it told `connected` and has not told closed -- inert once that
+connection is closing or draining, nothing of the stream written --, and any other id throws "Cannot open a QUIC
+stream on an unknown connection"; the stream is opened on no other connection, where 3.3.0's native backend, holding
+one connection, opened it there. On a client an id is 0 or its connection's own: with qb's native backend any other
+names nothing -- the open throws the same; a send, a DATAGRAM, a reset, a stop, a credit and `close_connection()` act
+on nothing, where 3.3.0 acted on the client's one connection. The endpoint checks a server's ids only: a backend of
+your own checks a client's itself.
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:378-382 (connection_for), :2229-2245 (open_stream resolves, throws, or opens on the peer it names), :1355-1406 (the connected peers follow connected / connection_closed), :1640-1651 (which id an open takes); qb/src/qb/io/quic.cpp:747-756 (the native open), :1056-1062 (a client's id) -->
 
 A server's peer is one of its peers from its `connected` to its `connection_closed`. In one drain, qb's native backend
 tells a server's events in this order: connection `0`'s close first when the server's `close()` closed it, then every
