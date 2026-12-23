@@ -270,10 +270,10 @@ number), and the header-name, `<...>` or `"..."`, of `#include`, `#include_next`
 `__has_include_next` -- read only behind its keyword and blanks, inside its parenthesis for the last two, in any
 directive --, which ends at the next `>` or quote. A directive written `%:` is a directive; a trigraph is read as
 written. Where this reading and a compiler's can part, the file is refused whole (above); the reading is held by the
-forms of this script's negative control. The two rules that name MSVC were RUN on their texts under GCC 14.2, Clang 19.1
-and MSVC 19.51 (`/std:c++20`; under `/std:c++latest` it joins the lines as the two others do, and reads a quoted name as
-Clang does); MSVC's reading of any other text -- Ctrl+Z as an end of file, what it reads on a `#pragma` or an `#error`
-line -- is not verified.
+forms of this script's negative control, check-abi-macro-split-selftest.py beside it, which the workflow runs first. The
+two rules that name MSVC were RUN on their texts under GCC 14.2, Clang 19.1 and MSVC 19.51 (`/std:c++20`; under
+`/std:c++latest` it joins the lines as the two others do, and reads a quoted name as Clang does); MSVC's reading of any
+other text -- Ctrl+Z as an end of file, what it reads on a `#pragma` or an `#error` line -- is not verified.
 
 LIMITS
 ------

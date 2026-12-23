@@ -29,8 +29,16 @@ jobs:
       # Python read of the shipped headers. Scans the WHOLE tree rather than the diff -- the
       # defect it guards (a build-mode macro selecting a public type, member or alignment) can
       # be introduced by a header this PR does not touch but re-includes.
+      # Its negative control first (scripts/check-abi-macro-split-selftest.py): every rule the guard's head states is
+      # planted in a scratch tree and must be refused by its own words, the clean form beside it accepted; then the
+      # guard's count of `src` is held against a count the control makes itself, so a guard that reads fewer headers,
+      # or answers without reading, fails here before its verdict on `src` is asked.
       - name: ABI - no build-mode macro may select a type, member or alignment
-        run: ./scripts/check-abi-macro-split.py src
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/check-abi-macro-split-selftest.py
+          ./scripts/check-abi-macro-split.py src
 
       # Same reasoning, same phase: pure Python, no toolchain, whole tree rather than the diff.
       # 3.0 retired every .tpp/.inl and made `.h` the only header extension; these two keep that
