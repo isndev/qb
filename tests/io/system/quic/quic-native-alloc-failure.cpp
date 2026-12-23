@@ -691,6 +691,94 @@ TEST(QuicNativeAllocFailure, AQueuedDatagramThatAnAllocationRefusedCountsNothing
     EXPECT_GE(refused, 1u) << "no allocation of the send refused it: the sweep proves nothing";
 }
 
+/// Records the delivery order without allocating in a handler. A refusal by a handler
+/// is different from one before dispatch. That delivery has already happened.
+class BatchReceiver : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::array<int, 6> order{};
+    std::size_t        count      = 0;
+    bool               intact     = true;
+    bool               throw_once = false;
+
+    void
+    record(int id, std::string const &text, std::size_t size, char value) {
+        if (count < order.size())
+            order[count] = id;
+        ++count;
+        if (text.size() != size || text.find_first_not_of(value) != std::string::npos)
+            intact = false;
+    }
+
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        record(static_cast<int>(ev.connection_id), ev.negotiated_alpn, 40, 'a');
+        if (std::exchange(throw_once, false))
+            throw std::bad_alloc{};
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        record(-static_cast<int>(ev.connection_id), ev.reason_phrase, 200, 'r');
+    }
+};
+
+/**
+ * @test Every event in a batch reaches its handler once, with its text, across a refused allocation.
+ * @brief A server registers three peers and gets their closes in the same drain. A client gets its own close.
+ *        Retrying a failed registration must neither replay preceding events nor discard the tail.
+ */
+TEST(QuicNativeAllocFailure, ARefusedAllocationKeepsEveryEventOfTheBatch) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    using kind = qb::io::quic::backend_event::kind;
+    for (bool server : {false, true}) {
+        SCOPED_TRACE(server ? "server" : "client");
+        const std::array<int, 6> expected = server ? std::array<int, 6>{5, 6, 7, -5, -6, -7} : std::array<int, 6>{};
+        std::size_t              n        = 0;
+        for (; n < kBound; ++n) {
+            SCOPED_TRACE(n);
+            auto          fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+            auto         *raw  = fake.get();
+            BatchReceiver ep{std::move(fake)};
+            if (server) {
+                ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, {}, {}));
+            } else {
+                ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            }
+            const auto peers = server ? 3u : 1u;
+            for (unsigned i = 0; i < peers; ++i)
+                raw->queued_events.push_back({kind::connected, server ? 5u + i : 0u, 0, 0, std::string(40, 'a'), {}});
+            for (unsigned i = 0; i < peers; ++i)
+                raw->queued_events.push_back({kind::connection_closed, server ? 5u + i : 0u, 0, 7, std::string(200, 'r'), {}});
+            ep.throw_once = n == 0;
+            if (n)
+                arm(n);
+            bool threw = false;
+            try {
+                ep.poll();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            const bool hit = n && disarm();
+            if (!n) {
+                EXPECT_TRUE(threw);
+            }
+            ep.poll();
+            ep.poll();
+            EXPECT_EQ(ep.count, 2u * peers);
+            EXPECT_EQ(ep.order, expected);
+            EXPECT_TRUE(ep.intact);
+            EXPECT_EQ(ep.current_state(), server ? BatchReceiver::state::listening : BatchReceiver::state::closed);
+            if (n && !hit)
+                break;
+        }
+        EXPECT_LT(n, kBound);
+        if (server) {
+            EXPECT_GT(n, 1u) << "did not reach peer registration";
+        }
+    }
+}
+
 /**
  * @test Datagrams queued before a packet drain failed leave at the next writable event
  * @brief Huly QB-1283: an allocation refused in the queueing of a drain's packets -- a node of the
