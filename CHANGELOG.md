@@ -1827,6 +1827,27 @@ policy.
   `qb-io-test-system-quic-handshake` (`OurOwnStopIsToldOnceAndNothingFollowsTheWholeCloseOfOurReset`, and
   `QuicStreamResetTest`, which holds that the side that reset tells its whole close once).
 
+- **A QUIC server's stream open names its connection: an id it holds no connection for throws, and the stream is
+  opened on no other connection (Huly QB-1284).** On a server, `open_bidirectional_stream(id)` and
+  `open_unidirectional_stream(id)` open on the peer `id` names, and id 0 names the sole connected peer. A peer told
+  `connected` and not yet told closed takes the open -- inert once that connection is closing or draining: nothing of
+  the stream is written. Any other id throws `std::runtime_error`, "Cannot open a QUIC stream on an unknown
+  connection", whatever the number of peers, and the native backend's own `open_stream(id, direction)` throws the same
+  for an id it holds no connection for. In 3.3.0 the native backend answered such an id by its rule for id 0: holding
+  one connection, it opened the stream on that connection and spent one of its stream credits -- the handle returned
+  carried the id asked for, and nothing sent through it was written --; holding two or more, it threw. Witnessed in
+  `qb-io-test-system-quic-handshake` (`AnOpenForAConnectionTheListenerNoLongerHoldsIsRefusedNeverOpenedOnAnotherPeer`,
+  `APeerThatClosesInItsHandshakesBatchTakesAnOpenInertWhileTheListenerHoldsIt`).
+
+- **On a QUIC client, an id that is neither 0 nor its connection's own names nothing (Huly QB-1284).** A client has
+  one connection, named by 0 or by its own id. The native backend reads the id on a client too: an open for any other
+  id throws `std::runtime_error`, "Cannot open a QUIC stream on an unknown connection", and `send_stream_data()`,
+  `extend_stream_credit()`, `reset_stream()`, `stop_stream()`, `send_datagram()` and `close_connection()` for such an
+  id return having done nothing; an id the same object gave a peer while it was a server is such an id once it is a
+  client. In 3.3.0 the native client read no id: each of these calls acted on its one connection whatever id it was
+  given. The endpoint checks a server's ids only and hands a client's to its backend: a backend of your own checks
+  them itself. Witnessed in `qb-io-test-system-quic-endpoint-loop` (`AClientActsOnNoConnectionForAnIdThatIsNotItsOwn`).
+
 - **A QUIC endpoint whose UDP socket the event loop can no longer watch fails its transport and says so, where it went
   deaf until each connection's idle timeout (Huly QB-1284).** The loop kills such a watcher -- epoll's watch limit or
   ENOMEM, a kqueue registration error, select or poll out of memory, a socket found closed -- by stopping it and feeding
