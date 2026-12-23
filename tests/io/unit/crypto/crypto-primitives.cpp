@@ -55,6 +55,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <openssl/err.h>
 #include <qb/io/crypto.h>
 
 namespace {
@@ -462,6 +463,56 @@ TEST_F(CryptoPrimitivesTest, CbcDecryptThrowsOnFinalizationFailure) {
         threw = true;
     }
     EXPECT_TRUE(threw || recovered != test_data);
+}
+
+TEST_F(CryptoPrimitivesTest, CbcFailureDoesNotLeakAnOpenSSLError) {
+    ERR_clear_error();
+    const std::vector<unsigned char> key(32, 0x11);
+    const std::vector<unsigned char> iv(16, 0x22);
+    const std::vector<unsigned char> invalid_ciphertext(17, 0x5A);
+
+    EXPECT_THROW(qb::crypto::decrypt(invalid_ciphertext, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC), std::runtime_error);
+    const auto leaked_error = ERR_peek_error();
+    ERR_clear_error(); // keep the thread's queue clean even on the failing version
+    EXPECT_EQ(leaked_error, 0ul);
+}
+
+TEST_F(CryptoPrimitivesTest, CbcFailureKeepsTheCallersOpenSSLError) {
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 7);
+    const auto prior = ERR_peek_error();
+    ASSERT_NE(prior, 0ul);
+    ASSERT_EQ(ERR_set_mark(), 1);
+
+    const std::vector<unsigned char> key(32, 0x11);
+    const std::vector<unsigned char> iv(16, 0x22);
+    const std::vector<unsigned char> invalid_ciphertext(17, 0x5A);
+    EXPECT_THROW(qb::crypto::decrypt(invalid_ciphertext, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC), std::runtime_error);
+    const auto first = ERR_peek_error();
+    const auto last  = ERR_peek_last_error();
+    const auto caller_mark_survived = ERR_pop_to_mark();
+    ERR_clear_error();
+    EXPECT_EQ(first, prior);
+    EXPECT_EQ(last, prior);
+    EXPECT_EQ(caller_mark_survived, 1);
+}
+
+TEST_F(CryptoPrimitivesTest, CbcSuccessKeepsTheCallersOpenSSLError) {
+    ERR_clear_error();
+    const std::vector<unsigned char> key(32, 0x11);
+    const std::vector<unsigned char> iv(16, 0x22);
+    const auto                       ciphertext = qb::crypto::encrypt(test_data, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC);
+    ERR_raise(ERR_LIB_USER, 7);
+    const auto prior = ERR_peek_error();
+    ASSERT_NE(prior, 0ul);
+
+    const auto plaintext = qb::crypto::decrypt(ciphertext, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC);
+    const auto first     = ERR_peek_error();
+    const auto last      = ERR_peek_last_error();
+    ERR_clear_error();
+    EXPECT_EQ(plaintext, test_data);
+    EXPECT_EQ(first, prior);
+    EXPECT_EQ(last, prior);
 }
 
 // =============================================================================

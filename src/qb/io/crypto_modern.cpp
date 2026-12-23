@@ -363,13 +363,24 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
         throw std::runtime_error("Failed to decrypt data: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
+    // Keep an earlier OpenSSL error (possibly under the caller's mark) while removing
+    // the errors this finalisation adds on failure. With an empty queue, set_mark()
+    // returns 0 and the failure path clears only the call's own entries.
+    const bool had_queue_mark = ERR_set_mark() == 1;
     // For AEAD modes, finalisation is also where the tag is verified.
     int final_len = 0;
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + total, &final_len) != 1) {
+        const auto error = is_aead ? std::string{} : get_openssl_error();
+        if (had_queue_mark)
+            ERR_pop_to_mark();
+        else
+            ERR_clear_error();
         if (is_aead)
             return std::nullopt; // authentication failed
-        throw std::runtime_error("Failed to finalize decryption: " + get_openssl_error());
+        throw std::runtime_error("Failed to finalize decryption: " + error);
     }
+    if (had_queue_mark)
+        ERR_clear_last_mark();
     total += static_cast<std::size_t>(final_len);
 
     plaintext.resize(total);
