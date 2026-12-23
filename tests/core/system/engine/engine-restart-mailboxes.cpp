@@ -36,11 +36,17 @@
  * and their rings' lock and index lines written. On each core's thread, from before its first send to the moment it is
  * done: where a ring's slots are written, by the sender's flush. Every count is the thread's own (`RUSAGE_THREAD`), so
  * the threads' own starts and exits stay out of it. A second engine whose rings are faulted again takes at least one
- * fault per page of 240 rings of 16 pages, 3 840; one whose blocks changed cores, 16 per mailbox. A warm one faults what
- * an engine start faults however its rings are kept -- 24 to 28 pages measured on Linux with g++-14, a region per ring
- * and a block per mailbox alike -- plus what a core touches for the first time in a pass, a page or two at most. The
- * bound is three pages a core, 48 at 16 cores: above the warm count by half again, and crossed by two mailboxes that
- * swapped blocks (16 pages each) as by all of them. Only the second engine is judged: the first is cold by definition,
+ * fault per page of 240 rings of 16 pages, 3 840; one whose blocks changed cores, 16 per mailbox.
+ * Keep the two windows separate. The number of worker stacks glibc reuses changes both counts without changing
+ * a ring. On Linux with 4 KiB pages, a second 16-core engine with twelve fresh stacks faulted 36 pages at start
+ * and 13 during exchange with Clang 19 in Debug.
+ * Without stack reuse the counts were 48 and 17. With all stacks reused they were 0 and 1, and swapping two
+ * mailboxes on return raised the exchange to 31. A single bound of 48 rejects the first two healthy runs and
+ * accepts the swap.
+ *
+ * Allow three startup pages per core. During exchange allow one page per sender for the first deep call on
+ * a fresh stack plus half that budget for other first touches. This leaves 24 pages for the 16 senders.
+ * Only the second engine is judged: the first is cold by definition,
  * and the second is the one whose fate the eager mailbox's `malloc` decided the same way in every fresh process, which
  * is also why this case is a binary of its own.
  *
@@ -65,9 +71,9 @@ namespace engine_restart_mailboxes_test {
 
 using namespace std::chrono_literals;
 
-constexpr qb::CoreId kCores = 16; ///< 16 x 15 rings carry events, 16.7 MB of blocks once every pair has talked
-/// What a warm second engine may fault, in pages: three a core (the file note derives it).
-constexpr long long kWarmPagesPerCore = 3;
+constexpr qb::CoreId kCores             = 16; ///< 16 x 15 rings carry events, 16.7 MB of blocks once every pair has talked
+constexpr long long  kStartPageLimit    = 3 * kCores;
+constexpr long long  kExchangePageLimit = kCores + kCores / 2;
 
 /// A lap's worth of one event: 32 buckets of 64 bytes.
 struct Lap : qb::Event {
@@ -173,11 +179,7 @@ TEST(EngineRestartMailboxes, ASecondEngineWritesItsMailboxRingsInPagesTheFirstLe
     RecordProperty("faults_first_engine", static_cast<int>(cold.start + cold.windows));
     RecordProperty("faults_second_engine", static_cast<int>(warm.start + warm.windows));
 
-    long long const bound = kWarmPagesPerCore * kCores;
-    EXPECT_LE(warm.start + warm.windows, bound)
-        << "the second engine faulted " << warm.start << " pages in Main::start() and " << warm.windows
-        << " in its cores' exchange, against a bound of " << bound
-        << ": its mailbox rings were written into memory the OS "
-           "had taken back, or into blocks another core's mailbox had left, not into the block its own core's mailbox "
-           "left mapped (Huly QB-1012, QB-203)";
+    EXPECT_LE(warm.start, kStartPageLimit) << "the second engine faulted too many pages in Main::start() while rebuilding its mailboxes";
+    EXPECT_LE(warm.windows, kExchangePageLimit) << "the second engine faulted too many pages writing its mailbox rings during exchange"
+                                                << " (check which core receives each cached block)";
 }
