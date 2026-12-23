@@ -1041,17 +1041,20 @@ qb::detail::pass_mono_nanos() noexcept {
 
 // The phase-blind half of `is_actor_alive()` (Huly QB-1284), here at the tail so that it moves no line of this file:
 // an id of this core that names a live actor, or a logical service address whose current incarnation is one, whether
-// its `onInit()` has completed or still runs. What a registry of ids -- a `PubSub`'s among them -- keeps an entry by:
-// one that registered in its own `onInit()` and then awaits is Activating, and `is_actor_alive()` withholds it.
+// its `onInit()` has completed, still runs or is to come. What a registry of ids -- a `PubSub`'s among them -- keeps an
+// entry by: one that registered in its own `onInit()` and then awaits is Activating, and `is_actor_alive()` withholds
+// it. An actor added at run time is in no bank until its `onInit()` first returns: its admission answers for it.
 bool
 qb::Actor::is_actor_alive_or_activating(ActorId const id) const noexcept {
     if (!id.is_valid())
         return false;
-    VirtualCore const &core  = *VirtualCore::_handler;
-    Actor const       *actor = core.__actor_slot__(id);
+    VirtualCore &core  = *VirtualCore::_handler;
+    Actor const *actor = core.__actor_slot__(id);
     if (unlikely(actor == nullptr))
         actor = core.__service_slot__(id);
-    return actor != nullptr && actor->is_alive();
+    if (unlikely(actor == nullptr))
+        return core.__in_admission__(id);
+    return actor->_alive && (likely(actor->_activated) || core.__may_activate__(actor->id()));
 }
 
 // The slots of the calling core's table of activations that a pass walks (Huly QB-1284), for a case that counts them:

@@ -117,8 +117,9 @@ public:
  * before dying is what leaves nothing behind.
  *
  * **A subscriber whose `onInit()` still runs is kept, and what it is sent waits for it.** A prune
- * keeps every id that names a live actor of this core, Activating included (`is_actor_alive_or_activating`),
- * and `subscriber_count()` counts it. A publication to it is an event to an activating actor: the core
+ * keeps every id `is_actor_alive_or_activating()` accepts -- an actor that subscribes in its constructor
+ * or in its `onInit()`, whatever it adds there, one that is Activating, one that is active -- and
+ * `subscriber_count()` counts it. A publication to it is an event to an activating actor: the core
  * holds it and delivers what it holds, in order, once the `onInit()` completes -- up to
  * `VirtualCore::kActivationStashCap` events; the next one fails the activation, loudly (a CRIT line, a
  * `stash_overflow` dead letter, an `init_failed` one for each event held). Subscribe once `onInit()`'s
@@ -129,7 +130,7 @@ public:
  * 10-14% of dispatch throughput). The list holds at most twice what the last prune kept, plus one
  * (`detail::subscriber_list`; a subscribe and an unsubscribe find the subscriber by its id, O(1)
  * amortized, Huly QB-1284). `subscribe()` refuses an id that names no actor of this core -- another
- * core's, a broadcast one, an invalid one -- and returns `false`. A publication walks the subscribers in
+ * core's, a broadcast one, an invalid one, a dead actor's -- and returns `false`. A publication walks the subscribers in
  * the order they subscribed, whatever was removed; after an unsubscribe it tests each slot until the
  * next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
  * @code
@@ -148,7 +149,7 @@ class PubSub : public qb::ServiceActor<PubSub<Topic>> {
     detail::subscriber_list<qb::ActorId> _subscribers;
     std::size_t                          _publishes_since_prune = 0;
 
-    /// Drop ids that name no live actor of this core (an Activating one is kept).
+    /// Drop ids that name no live actor of this core (one still in its `onInit()` is kept).
     void
     prune_dead() {
         _subscribers.prune([this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
@@ -162,18 +163,20 @@ public:
 
     /**
      * @brief Subscribe an actor (idempotent). It must register a `Topic` handler to receive.
-     * @return false, and nothing changes, when @p who names no actor of this core -- another core's id, a broadcast
-     *         id, an invalid one: the bus reaches its own core only (add a bus on that core); true when subscribed, or
-     *         subscribed already. What it accepts is what publications are delivered to until it unsubscribes or dies.
+     * @return true when the next publication reaches @p who, now or once its `onInit()` completes: subscribed, or
+     *         subscribed already. false, and nothing changes, when it cannot: @p who names no actor of this core --
+     *         another core's id (the bus reaches its own core only: add a bus on that core), a broadcast id, an invalid
+     *         one -- or an actor that is dead, killed, or whose activation has failed. What it accepts is what
+     *         publications are delivered to until it unsubscribes or dies; an `onInit()` that fails later is a death.
      */
     bool
     subscribe(qb::ActorId who) {
-        if (!who.is_valid() || who.is_broadcast() || who.index() != this->getIndex())
-            return false; // one compare of cores, off the publication's path (Huly QB-1284)
+        if (!this->is_actor_alive_or_activating(who))
+            return false; // one lookup by the id, off the publication's path (Huly QB-1284)
         // A duplicate is found by its id; a new subscriber is appended, after a prune when the list
         // has doubled since the last one (Huly QB-1284): a prune of n ids follows n / 2 subscribes at
-        // least, so no subscribe walks the others unless it pays for itself. The prune keeps an id
-        // that names a live actor, Activating included; an exact instance id stops naming one at its
+        // least, so no subscribe walks the others unless it pays for itself. The prune keeps what
+        // this test accepts, its caller in its own onInit() included; an exact instance id stops naming one at its
         // death even when its slot is reused, and a logical service address follows the current
         // incarnation. This is the only place `_subscribers` can grow, so it is where the bound belongs.
         _subscribers.add(who, [this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
@@ -197,7 +200,7 @@ public:
         return _subscribers.size();
     }
 
-    /** @brief Number of subscribers a publication is delivered to: those alive, an Activating one included, as a prune keeps. */
+    /** @brief Number of subscribers a publication is delivered to: those a prune keeps, one still in its `onInit()` included. */
     [[nodiscard]] std::size_t
     subscriber_count() const noexcept {
         std::size_t alive = 0;

@@ -601,7 +601,29 @@ policy.
   `IsDrainingDeferredSaysWhetherADeferredCallbackIsOnTheStack` (the tail of a non-blocking run, a blocking run, a
   handler a callback's pump runs, against a watcher's handler, a coroutine and the program's own code).
 
+- **`Actor::is_actor_alive_or_activating(id)` says whether an actor of this core hears what is sent to it, now or once
+  its `onInit()` completes (Huly QB-1284).** `is_actor_alive(id)` is false for an actor whose `onInit()` still awaits,
+  so a registry of ids pruned with it drops an actor that registered itself in its `onInit()`. The new member is true
+  from an actor's constructor to its death -- of itself too, there and in its `onInit()`, whether it was added before
+  the engine started or at run time -- and false once the actor is killed or its activation has failed, and for an id
+  of another core. A service's logical address asks its current incarnation. `qb::PubSub` prunes with it.
+
 ### Changed
+
+- **`qb::PubSub::subscribe()` returns whether the subscriber hears the next publication (Huly QB-1284).** It returned
+  `void`, and took any id. It now returns `true` when publications reach the subscriber, now or once its `onInit()`
+  completes, and `false`, nothing added, for what they cannot reach: an id of another core, a broadcast or an invalid
+  one, an actor that is dead, killed or whose activation has failed. In 3.3.0 an id of another core was added, and heard
+  what was published until the next subscribe, or the 1 024th publication, dropped it: add a bus on that core.
+
+- **A `qb::PubSub` finds a subscriber by its id, and sweeps the dead less often (Huly QB-1284).** In 3.3.0 each
+  `subscribe()` asked every subscriber whether it was alive and compared them all with the new one, and each
+  `unsubscribe()` walked them all. Both are now one lookup, whatever the number of subscribers. The dead are swept by a
+  `subscribe()` that finds the list doubled since the last sweep, and by every 1 024th publication as before: a
+  subscriber that dies without `unsubscribe()` may stay longer, the list holding at most twice what the last sweep kept
+  plus one, and each publication meanwhile is one `not_found` dead letter for it. `subscriber_count()` leaves it out;
+  `unsubscribe()` before dying leaves nothing behind. A publication reaches the subscribers in the order they
+  subscribed, as before.
 
 - **TCP resumes a suspended read through the ordinary framing loop (Huly QB-1284).** The client consumes retained
   bytes before reading the socket again. For single-byte delimiters the input pipe checks a short prefix inline
@@ -3393,6 +3415,16 @@ policy.
   Witnessed in `qb-core-test-system-init-waiter-lifetime`: one case a step, with each of three waits leaving in turn.
   An AddressSanitizer build runs any test of the suite with every coroutine frame given back to the allocator when
   `QB_TEST_UNPOOLED_FRAMES=1` is in its environment, and always runs that one so.
+
+- **An actor that subscribes to a `qb::PubSub` in its `onInit()` hears what is published, whatever it does next there
+  (Huly QB-1284).** In 3.3.0 every `subscribe()`, and every 1 024th publication, dropped the subscribers whose
+  `onInit()` had not completed: an actor that subscribed and then awaited lost its subscription to the next subscriber,
+  and one added at run time lost it to a child it added there that subscribed too, its `onInit()` awaiting or not. It
+  was told nothing and heard nothing. Such a subscriber is now kept, one that subscribes in its constructor as well, and
+  `subscriber_count()` counts it. What is published while its `onInit()` runs is delivered, in order, once that
+  completes -- up to `VirtualCore::kActivationStashCap` events, past which its activation fails: subscribe once the
+  awaits are done, unless what is published meanwhile is wanted. Witnessed in
+  `qb-core-test-system-pubsub-subscriber-states`: 28 states of a subscriber, by its id and by a service's address.
 
 - **An activation whose stash overflowed fails, even when its `onInit()` returns `true` before the core cancels it
   (Huly QB-1284).** An event that finds the stash of an Activating actor full (`VirtualCore::kActivationStashCap`) is a

@@ -777,7 +777,13 @@ private:
     [[nodiscard]] bool __is_activating__(ActorId id) const noexcept;
     /// True iff `id`'s `onInit()` has not completed: it runs right now (driven by `__drive_init__`) or it is
     /// suspended (Activating). What refuses a self-ask (Huly QB-1100): its handlers cannot answer it before.
-    [[nodiscard]] bool                __in_init__(ActorId id) const noexcept;
+    [[nodiscard]] bool __in_init__(ActorId id) const noexcept;
+    /// What `is_actor_alive_or_activating()` asks of an actor that is not active yet (Huly QB-1284). An id, or a
+    /// service address, whose actor is being added -- under construction, or in the first run of its `onInit()`: it
+    /// is in no bank until that returns -- and was not killed there, nor failed.
+    [[nodiscard]] bool __in_admission__(ActorId id) const noexcept;
+    /// The same of a suspended `onInit()`: it runs still, or returned `true`, and nothing has failed the activation.
+    [[nodiscard]] bool                __may_activate__(ActorId id) noexcept;
     [[nodiscard]] QB_NOINLINE QB_COLD qb::duration __activation_park_cap__(qb::duration cap) const noexcept;
     /// Byte-copy a gated inbound unicast event into the destination actor's FIFO stash.
     /// @return true if the event was taken into the stash (ownership transferred — the caller must
