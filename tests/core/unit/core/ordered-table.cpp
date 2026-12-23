@@ -152,6 +152,12 @@ TEST_F(OrderedTableReentry, AReplacedValueMayEraseItsOwnKey) {
     EXPECT_EQ(walked(table), (std::vector<int>{0, 2, 3}));
 }
 
+// A walk that drops values as it goes has no such step: it takes only values with no destructor to run.
+template <typename Value>
+concept erases_if = requires(qb::detail::ordered_table<int, Value> &t, bool (*p)(int const &, Value const &) noexcept) { t.erase_if(p); };
+static_assert(erases_if<int> && erases_if<qb::detail::no_value>);
+static_assert(!erases_if<Caller> && !erases_if<std::shared_ptr<int>>, "erase_if() destroys values in the middle of its walk");
+
 /// A value that counts its moves.
 struct Moved {
     static inline std::uint64_t moves = 0;
