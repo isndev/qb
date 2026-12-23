@@ -15331,6 +15331,29 @@ public:
     }
 };
 
+/// A class whose own destructor lets its sessions go: their destructors run while the class and its members live.
+template <template <typename, typename> class Of>
+class LetsGoItself
+    : public Of<LetsGoItself<Of>, Session<LetsGoItself<Of>>>
+    , public own_state {
+public:
+    using Base = Of<LetsGoItself<Of>, Session<LetsGoItself<Of>>>;
+    using Base::Base;
+
+    ~LetsGoItself() {
+        this->clearSessions();
+    }
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    disconnected(std::uint64_t connection_id, std::uint64_t stream_id) {
+        heard('q');
+        this->unregisterSession(connection_id, stream_id);
+    }
+};
+
 template <typename F>
 inline constexpr bool listens = std::is_base_of_v<qb::io::async::quic::server<F, Session<F>>, F>;
 
@@ -15734,6 +15757,26 @@ a_disposal_at_its_end_is_not_told(bool of_itself = false) {
     EXPECT_EQ(the().sessions_made, 3);
 }
 
+/// A class whose destructor lets its sessions go itself, destroyed with two sessions registered: the first one
+/// destroyed disposes of itself, and the class's own form is told -- the class lives, its members too.
+template <typename F>
+void
+a_class_that_lets_its_sessions_go_itself_is_told() {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    Session<F> *const  sessions[]    = {facade->register_stream_session(connection_id, 0), facade->register_stream_session(connection_id, 4)};
+    ASSERT_TRUE(sessions[0] != nullptr && sessions[1] != nullptr);
+    the().at_destruction = [&sessions] {
+        sessions[the().dying == 0 ? 0 : 1]->dispose();
+    };
+    facade.reset();
+    ASSERT_FALSE(the().at_destruction) << "no session's destructor ran its call: the case proves nothing";
+    EXPECT_EQ(the().told, "q") << "the class's own form of a disposal, told while the class lives";
+    EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    EXPECT_EQ(the().sessions_made, 2);
+}
+
 /// A facade destroyed with two sessions registered: the first one destroyed calls, on its server, every member the
 /// facades give for a stream session -- for the sibling the registry still holds and for itself --, from its destructor
 /// or from its on(disconnected) under a dispose() its destructor makes. Each is a member of an object that still
@@ -15976,4 +16019,17 @@ TEST(QuicAdapterFacadeEnd, TheSessionMembersASessionCallsAtTheFacadesEndAreThose
     t::the_session_members_at_its_end<t::Client>(false, "yyyyyyynyyynynn", "oRoRFFX");
     t::the_session_members_at_its_end<t::Server>(true, "yyyyyynnyynnynn", "oRoRFX");
     t::the_session_members_at_its_end<t::Client>(true, "yyyyyynnyynnynn", "oRoRFX");
+}
+
+/**
+ * @test A class whose destructor lets its sessions go is told by them, while it lives
+ * @brief Huly QB-1284: what a session's destructor may call at the registry's end is what still lives there -- the
+ *        endpoint, the registry, the class that ends it --, not the members of the program's class. A program whose
+ *        sessions need those as they end calls `clearSessions()` in its own destructor: the sessions go while the
+ *        class and its members live, and its own form of a disposal is told.
+ */
+TEST(QuicAdapterFacadeEnd, AClassThatLetsItsSessionsGoInItsDestructorIsToldByThem) {
+    namespace t = quic_adapter_last_owner_test;
+    t::a_class_that_lets_its_sessions_go_itself_is_told<t::LetsGoItself<qb::io::async::quic::server>>();
+    t::a_class_that_lets_its_sessions_go_itself_is_told<t::LetsGoItself<qb::io::async::quic::connector>>();
 }

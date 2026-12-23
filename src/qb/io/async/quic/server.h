@@ -58,75 +58,9 @@ public:
            std::vector<std::string> const &alpn_protocols = {std::string(qb::io::quic::alpn::h3)}) {
         return endpoint::listen(bind_uri, cert_file, key_file, alpn_protocols);
     }
-    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
-    [[nodiscard]] StreamSession *
-    stream_session(std::uint64_t stream_id) noexcept {
-        return handler_type::session(stream_id);
-    }
-
-    [[nodiscard]] StreamSession *
-    stream_session(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
-        return handler_type::session(connection_id, stream_id);
-    }
-
-    /// Opens a stream and registers its session. @return nullptr when the session is refused -- the cap, its creation
-    /// hook removed it or threw --: the stream it opened is reset (code 1), never left open (`io_handler`).
-    [[nodiscard]] StreamSession *
-    open_bidirectional_stream_session(std::uint64_t connection_id = 0) {
-        const auto stream = this->open_bidirectional_stream(connection_id);
-        return handler_type::open_stream_session(as_endpoint(), stream.connection_id(), stream.id());
-    }
-
-    /// As `open_bidirectional_stream_session()`, for a unidirectional stream.
-    [[nodiscard]] StreamSession *
-    open_unidirectional_stream_session(std::uint64_t connection_id = 0) {
-        const auto stream = this->open_unidirectional_stream(connection_id);
-        return handler_type::open_stream_session(as_endpoint(), stream.connection_id(), stream.id());
-    }
-    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
-    bool
-    flush_stream_session(std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(stream_id);
-        return session && flush_stream_session(*session);
-    }
-
-    bool
-    flush_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(connection_id, stream_id);
-        return session && flush_stream_session(*session);
-    }
-
-    /// Hands the session's output over. @return Whether the session goes on: false when it had ended -- its stream
-    /// reset --, its protocol ended it -- its output delivered, its stream finished --, it had been disposed of
-    /// already, or its stream is gone -- closed whole, a close its own send delivered included, or its connection's
-    /// sessions cleared: nothing is reset or finished on it then; a close of one half leaves our sending half to it. A
-    /// session taken out of the registry goes on while its stream does (Huly QB-1283).
-    bool
-    flush_stream_session(StreamSession &session) {
-        return handler_type::flush_session(as_endpoint(), session, this->server_role());
-    }
-    /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
-    bool
-    finish_stream_session(std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(stream_id);
-        return session && finish_stream_session(*session);
-    }
-
-    bool
-    finish_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(connection_id, stream_id);
-        return session && finish_stream_session(*session);
-    }
-
-    /// Hands the session's output over, then finishes its stream (FIN). @return Whether a FIN was sent for it in this
-    /// call: false when the session had ended -- its stream reset -- or been disposed of already, when its stream is
-    /// gone, when it was finished already, and for a stream with no half of ours. One FIN, whoever sends it -- one the
-    /// backend refuses ends the session, its stream reset --, and nothing written after it leaves (Huly
-    /// QB-1283).
-    bool
-    finish_stream_session(StreamSession &session) {
-        return handler_type::finish_session(as_endpoint(), session, this->server_role());
-    }
+    // The session members -- `stream_session()`, `open_bidirectional_stream_session()`,
+    // `open_unidirectional_stream_session()`, `flush_stream_session()`, `finish_stream_session()` -- are those of the
+    // base (`endpoint_with_sessions`, io_handler.h): what a session may call on its server lives where the registry ends.
 
 protected:
     void
