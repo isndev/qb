@@ -2123,6 +2123,41 @@ protected:
     }
 };
 
+/// A stream session whose destructor disposes of itself.
+template <typename Facade>
+class DisposingSession : public qb::io::async::quic::client<DisposingSession<Facade>, Facade> {
+public:
+    using Base = qb::io::async::quic::client<DisposingSession<Facade>, Facade>;
+
+    DisposingSession(Facade &facade, std::uint64_t stream_id)
+        : Base(facade, stream_id) {
+        ++the().sessions_made;
+    }
+    ~DisposingSession() {
+        ++the().sessions_destroyed;
+        this->dispose();
+    }
+
+    void
+    on(qb::io::async::event::eos &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+
+/// A class on one of qb's two facades whose own form of a session's disposal, by the two ids, hides the registry's
+/// forms: a session's dispose() calls it directly.
+template <template <typename, typename> class Of>
+class ToldOfDisposals
+    : public Of<ToldOfDisposals<Of>, DisposingSession<ToldOfDisposals<Of>>>
+    , public own_state {
+public:
+    void
+    disconnected(std::uint64_t connection_id, std::uint64_t stream_id) {
+        heard('q');
+        this->unregisterSession(connection_id, stream_id);
+    }
+};
+
 } // namespace quic_endpoint_loop_facade_end_test
 
 /**
@@ -2172,6 +2207,60 @@ TEST(QuicEndpointFacadeEnd, ANativeConnectorDestroyedWithSessionsTellsItsClassNo
     {
         CallbackQuicServer server;
         auto               client = std::make_unique<t::Hearing<qb::io::async::quic::connector>>();
+        establish_loopback(server, *client);
+        for (int stream = 0; stream < 2; ++stream) {
+            auto *const session = client->open_bidirectional_stream_session();
+            ASSERT_NE(session, nullptr);
+            client->send_stream_data(session->id(), std::string_view{"data"});
+        }
+        ASSERT_TRUE(pump_until([&] { return server.received.size() == 8; }, std::chrono::seconds(5)))
+            << "the server never read the client's two streams";
+        ASSERT_EQ(client->session_count(), 2u);
+        client.reset(); // from outside every handler
+        EXPECT_EQ(t::the().told_after, "") << "the connector's class was told once its destructor had run";
+        EXPECT_EQ(t::the().sessions_made, 2);
+        EXPECT_EQ(t::the().sessions_destroyed, 2) << "a session was destroyed twice, or never";
+        EXPECT_TRUE(pump_until([&] { return server.closed >= 1; }, std::chrono::seconds(5)))
+            << "the server never heard the close of the connection its client was destroyed with";
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A server or a connector destroyed with sessions registered tells no disposal to a class whose own form hides
+ *       the registry's, over the native backend
+ * @brief Huly QB-1284 (in 3.3.0 too): a class that declares `disconnected(connection, stream)` and hides the
+ *        registry's forms is called by a session's `dispose()` directly. Each session's destructor disposes of itself:
+ *        at the facade's end that member was called after the class's destructor. From its end on the registry forgets
+ *        the session by its own form; each session is destroyed once, and the peer hears the connection's close.
+ */
+TEST(QuicEndpointFacadeEnd, ANativeFacadeDestroyedWithSessionsTellsNoDisposalToAClassWhoseOwnFormHidesTheRegistrys) {
+    namespace t = quic_endpoint_loop_facade_end_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    t::the() = {};
+    {
+        CallbackQuicClient client;
+        auto               server = std::make_unique<t::ToldOfDisposals<qb::io::async::quic::server>>();
+        establish_loopback(*server, client);
+        for (int stream = 0; stream < 2; ++stream)
+            client.send_stream_data(client.open_bidirectional_stream().id(), std::string_view{"data"});
+        ASSERT_TRUE(pump_until([&] { return server->session_count() == 2; }, std::chrono::seconds(5)))
+            << "the server holds no session for the client's two streams";
+        server.reset(); // from outside every handler
+        EXPECT_EQ(t::the().told_after, "") << "the server's class was told once its destructor had run";
+        EXPECT_EQ(t::the().sessions_made, 2);
+        EXPECT_EQ(t::the().sessions_destroyed, 2) << "a session was destroyed twice, or never";
+        EXPECT_TRUE(pump_until([&] { return client.closed >= 1; }, std::chrono::seconds(5)))
+            << "the client never heard the close of the connection its server was destroyed with";
+        client.close();
+    }
+    qb::io::async::listener::current.clear();
+    t::the() = {};
+    {
+        CallbackQuicServer server;
+        auto               client = std::make_unique<t::ToldOfDisposals<qb::io::async::quic::connector>>();
         establish_loopback(server, *client);
         for (int stream = 0; stream < 2; ++stream) {
             auto *const session = client->open_bidirectional_stream_session();

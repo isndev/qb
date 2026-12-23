@@ -15286,6 +15286,47 @@ public:
 using DisposingServer = Disposing<qb::io::async::quic::server>;
 using DisposingClient = Disposing<qb::io::async::quic::connector>;
 
+/// A class on one of qb's two facades whose own form of a session's disposal, by the two ids, hides the registry's
+/// forms: a session's dispose() calls it directly.
+template <template <typename, typename> class Of>
+class ToldByIds
+    : public Of<ToldByIds<Of>, Session<ToldByIds<Of>>>
+    , public own_state {
+public:
+    using Base = Of<ToldByIds<Of>, Session<ToldByIds<Of>>>;
+    using Base::Base;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    disconnected(std::uint64_t connection_id, std::uint64_t stream_id) {
+        heard('q');
+        this->unregisterSession(connection_id, stream_id);
+    }
+};
+
+/// The same with a form of its own that takes the session.
+template <template <typename, typename> class Of>
+class ToldBySession
+    : public Of<ToldBySession<Of>, Session<ToldBySession<Of>>>
+    , public own_state {
+public:
+    using Base = Of<ToldBySession<Of>, Session<ToldBySession<Of>>>;
+    using Base::Base;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    disconnected(Session<ToldBySession> &session) {
+        heard('q');
+        this->unregisterSession(session.connection_id(), session.id());
+    }
+};
+
 template <typename F>
 inline constexpr bool listens = std::is_base_of_v<qb::io::async::quic::server<F, Session<F>>, F>;
 
@@ -15665,11 +15706,12 @@ nothing_told_at_its_end(kind of, char call) {
 }
 
 /// A facade whose class has its own form of a session's disposal, destroyed with two sessions registered: the first
-/// one destroyed disposes of the other, which the registry still holds. The registry forgets it by its own form: the
-/// program's is a member of a class whose destructor has run.
+/// one destroyed disposes of the other, which the registry still holds -- or of itself. The registry forgets it by its
+/// own form: the program's is a member of a class whose destructor has run.
 template <typename F>
 void
-a_disposal_at_its_end_is_not_told() {
+a_disposal_at_its_end_is_not_told(bool of_itself = false) {
+    SCOPED_TRACE(of_itself ? "a session's destructor disposes of itself" : "a session's destructor disposes of the other");
     std::unique_ptr<F> facade;
     const auto         connection_id = start(facade);
     Session<F> *const  sessions[]    = {facade->register_stream_session(connection_id, 0), facade->register_stream_session(connection_id, 4)};
@@ -15677,13 +15719,15 @@ a_disposal_at_its_end_is_not_told() {
     ASSERT_TRUE(sessions[0] != nullptr && sessions[1] != nullptr && third != nullptr);
     third->dispose(); // while the class lives: it is told, by its own form
     ASSERT_EQ(the().told, "q") << "the class's own form of a disposal is not told while it lives: the case proves nothing";
-    the().at_destruction = [&sessions] {
-        sessions[the().dying == 0 ? 1 : 0]->dispose();
+    the().at_destruction = [&sessions, of_itself] {
+        const int dying = the().dying == 0 ? 0 : 1;
+        sessions[of_itself ? dying : 1 - dying]->dispose();
     };
     facade.reset();
     ASSERT_FALSE(the().at_destruction) << "no session's destructor ran its call: the case proves nothing";
     EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
     EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    EXPECT_EQ(the().sessions_made, 3);
 }
 
 /// A death statement: the facade destroyed by the destructor of a session taken out of the registry, where its stream's
@@ -15837,4 +15881,22 @@ TEST(QuicAdapterFacadeEnd, ADisposalByASessionsDestructorAtTheFacadesEndIsNotTol
     namespace t = quic_adapter_last_owner_test;
     t::a_disposal_at_its_end_is_not_told<t::DisposingServer>();
     t::a_disposal_at_its_end_is_not_told<t::DisposingClient>();
+}
+
+/**
+ * @test A facade destroyed with sessions registered tells no disposal to a class whose own form hides the registry's
+ * @brief Huly QB-1284 (in 3.3.0 too): a class that declares `disconnected()` and hides the registry's forms -- by the
+ *        two ids, or with a form of its own that takes the session -- is called by a session's `dispose()` directly.
+ *        A session's destructor that disposed of itself or of another at the facade's end called that member after the
+ *        class's destructor. From its end on the registry forgets the session by its own form, the object that asks
+ *        named, and the class is told nothing.
+ */
+TEST(QuicAdapterFacadeEnd, ADisposalAtTheFacadesEndIsNotToldToAClassWhoseOwnFormHidesTheRegistrys) {
+    namespace t = quic_adapter_last_owner_test;
+    for (const bool of_itself : {false, true}) {
+        t::a_disposal_at_its_end_is_not_told<t::ToldByIds<qb::io::async::quic::server>>(of_itself);
+        t::a_disposal_at_its_end_is_not_told<t::ToldByIds<qb::io::async::quic::connector>>(of_itself);
+        t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::server>>(of_itself);
+        t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::connector>>(of_itself);
+    }
 }
