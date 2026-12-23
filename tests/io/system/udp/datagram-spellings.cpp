@@ -428,6 +428,24 @@ TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTexts
     qb::io::async::listener::current.clear();
 }
 
+TEST(UdpDatagramSpellings, AStandalonePublishUsesTheTransportsPendingWrite) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        Server server; // its own pendingWrite() always says zero
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
+
+        server.publish(std::string_view{"outside"}); // no dispatch and no explicit ready_to_write()
+        EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(server).pendingWrite() == 0u; }, 500ms));
+        EXPECT_EQ(datagram_within(peer, 200ms), "outside");
+    }
+    qb::io::async::listener::current.clear();
+}
+
 // The server has its own pendingWrite() returning zero. Only the transport knows which replies still need a write.
 TEST(UdpDatagramSpellings, AnApplicationsEmptyQueueCannotSuppressAReply) {
     qb::io::async::init();
