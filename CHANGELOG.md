@@ -882,7 +882,9 @@ policy.
   for a handshake that failed, a refusal and a reset, and nothing of it was documented. A `co_await tcp::connect()`
   still resumes with an empty optional on every failure, and a named awaiter tells why: `error()` --
   the socket's record for a handshake that failed, the resolver's answer for a name with no address, else the system's
-  error above -- and `message()`, OpenSSL's reason (`auto op = connect<transport::stcp>(remote, 5s); auto socket =
+  error above -- and `message()`, OpenSSL's reason, or the resolver's sentence where its code has the resolver's own
+  category, on POSIX. `message()` is empty for a system code, which every resolver answer is on Windows:
+  `error().message()` reads one on every platform (`auto op = connect<transport::stcp>(remote, 5s); auto socket =
   co_await op; if (!socket) log(op.error().message());`).
   Witnessed in `qb-io-test-system-tls-close-notify` (`AHandshakeThatFailsIsToldWhatFailedItNeverACleanEnd`,
   `AStreamCutWithoutThePeersCloseNotifyIsToldATruncation`,
