@@ -1793,8 +1793,7 @@ policy.
   `IProtocol`, so a component can name its message type even while the component is incomplete.
   `AProtocol` no longer befriends `_IO_::base_io_t`, so a program that names its own class through that alias
   for access to a protocol's protected members now needs another way to reach them.
-  The trivial `part` selector is always inline on GNU/Clang, including `-O0`: a standalone Clang 19 probe loses
-  its extra selector call at `-O0`, while its `-O3` object is byte-identical before and after this change.
+  The trivial `part` selector is always inline on GNU/Clang, including `-O0`.
   Asked of the base:
   - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,
     `read()`, `write()`, `flush()`, `pendingRead()`, `pendingWrite()`, `max_write_buffer_size()`, `eof()`, `shared()`,
