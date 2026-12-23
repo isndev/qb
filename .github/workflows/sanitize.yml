@@ -103,6 +103,17 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
+      # The rule that asks for vptr never asks for it beside a `-fno-rtti` the configure can read (Huly
+      # QB-1284): clang refuses that line, and a project that compiles its C++ without RTTI built qb's
+      # units under this sanitizer list before the rule. The contract configures a fixture over the
+      # module once a way of giving `-fno-rtti` and compiles a unit with each line; this lane runs it
+      # because its compiler is the one the rule is for (REQUIRE_RULE: another compiler fails it).
+      - name: The vptr rule against a project built without RTTI
+        run: |
+          cmake "-DQB_CMAKE_MODULE_DIR=${PWD}/cmake" "-DWORK_DIR=${RUNNER_TEMP}/sanitize-vptr-rtti" \
+            -DGENERATOR=Ninja "-DCXX_COMPILER=clang++-${LLVM_VERSION}" -DREQUIRE_RULE=ON \
+            -P tests/core/unit/build-contracts/sanitize-vptr-rtti/check.cmake
+
       - name: Prove pinned GoogleTest is instrumented, with negative controls
         run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}" address,undefined
 
