@@ -15,6 +15,8 @@ process, `--root`), and requires its verdict:
     zero, a directory git does not know;
   * a CRLF file read exactly as its LF twin, a binary file skipped, a path printed with `/` on every platform, a
     revision's tree read with nothing checked out;
+  * a NUL in a file's first 8000 bytes making it binary and one past them leaving it a text whose plant is read; a
+    link and a submodule, as the index and a revision's tree hold them, never read as files;
   * the guard's own files -- its patterns, its docstring, this control and the workflow that runs both -- read clean;
   * a guard whose pattern no longer reads its own example, or reads a near-miss, refused before it reads a file.
 
@@ -343,6 +345,64 @@ def main() -> int:
         r.verdict(rc_wt == 0 and rc_rev == 1 and hit_lines(out_rev) == ["t.md:2: " + FIRST["machine"][2]], "CAUGHT",
                   "--rev reads the committed plant the working tree no longer holds",
                   f"working tree exit {rc_wt}, --rev exit {rc_rev} {hit_lines(out_rev)}")
+
+        print("a NUL makes a file binary in its first 8000 bytes, and no further:")
+        head = ("x\n" + FIRST["round-number"][1] + "\n").encode()
+        for label, at, binary in (("the last byte the test reads", 7999, True), ("the first it does not", 8000, False)):
+            data = head + b"y" * (at - len(head)) + b"\0 tail\n"
+            if data.index(b"\0") != at:
+                raise RuntimeError(f"the NUL did not land at byte {at}")
+            repo = r.repo({"padded.txt": data, "ok.txt": b"clean\n"})
+            rc, out = r.run("--root", repo)
+            if binary:
+                ok = rc == 0 and not hit_lines(out) and "1 text files" in out and "1 binary skipped" in out
+            else:
+                ok = (rc == 1 and hit_lines(out) == ["padded.txt:2: " + FIRST["round-number"][2]]
+                      and "2 text files" in out and "0 binary skipped" in out)
+            what = "binary, skipped" if binary else "a text, its plant read"
+            r.verdict(ok, "CONFIRMED" if binary else "CAUGHT", f"a NUL at offset {at}, {label}: the file is {what}",
+                      f"exit {rc}, hits {hit_lines(out)}, {out.strip()[-100:]!r}")
+
+        print("a link and a submodule are no text of the tree, in the index or in a revision:")
+        plant = (FIRST["pilot"][1] + "\n").encode()
+        # A link as git holds one -- mode 120000, its blob the path it names -- with a plant for that path, and at its
+        # place in the working tree a file that holds the plant too: read as a file, either way is a hit.
+        repo = r.repo({"ok.txt": b"clean\n"})
+        oid = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=plant, capture_output=True,
+                             check=True, env=r.env).stdout.decode().strip()
+        r.git(repo, "update-index", "--add", "--cacheinfo", f"120000,{oid},link.txt")
+        with open(os.path.join(repo, "link.txt"), "wb") as fh:
+            fh.write(plant)
+        r.git(repo, "commit", "-q", "-m", "a link")
+        modes = subprocess.run(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
+                               env=r.env).stdout.decode()
+        if "120000 " + oid not in modes:
+            raise RuntimeError(f"the link did not land: {modes!r}")
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
+                  "a link is not read through, in the working tree", f"exit {rc}, {out.strip()[-120:]!r}")
+        rc, out = r.run("--root", repo, "--rev", "HEAD")
+        r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
+                  "a link's blob, the path it names, is not read in a revision", f"exit {rc}, {out.strip()[-120:]!r}")
+        # A submodule as git holds one -- mode 160000, a commit of another repository -- over a directory.
+        repo = r.repo({"ok.txt": b"clean\n"})
+        os.makedirs(os.path.join(repo, "sub"))
+        with open(os.path.join(repo, "sub", "inner.txt"), "wb") as fh:
+            fh.write(plant)
+        r.git(repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",sub")
+        r.git(repo, "commit", "-q", "-m", "a submodule")
+        modes = subprocess.run(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
+                               env=r.env).stdout.decode()
+        if "160000 " + "1" * 40 not in modes:
+            raise RuntimeError(f"the submodule did not land: {modes!r}")
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
+                  "a submodule's directory is not opened as a file, in the working tree",
+                  f"exit {rc}, {out.strip()[-160:]!r}")
+        rc, out = r.run("--root", repo, "--rev", "HEAD")
+        r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
+                  "a submodule's commit is not asked of this repository, in a revision",
+                  f"exit {rc}, {out.strip()[-160:]!r}")
 
         print("the census:")
         repo = r.repo({"src/a.h": (FIRST["review-number"][1] + "\n" + FIRST["round-number"][1] + "\n").encode(),
