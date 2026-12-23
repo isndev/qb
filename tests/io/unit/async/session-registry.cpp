@@ -62,6 +62,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -160,15 +161,18 @@ enum class at_end { nothing, read_ids, stream, stream_if, copy_sessions, look_it
 
 /// What the sessions' destructors did: it outlives the server.
 struct ledger {
-    at_end      armed           = at_end::nothing;
-    std::size_t destroyed       = 0;     ///< destructor bodies run
-    std::size_t sent            = 0;     ///< what the armed destructor's broadcast delivered
-    std::size_t read            = 0;     ///< what the armed destructor read of the registry
-    bool        register_at_end = false; ///< every destructor of a session not itself late registers a late one
-    std::size_t late_made       = 0;
-    std::size_t late_refused    = 0;
-    std::size_t late_destroyed  = 0; ///< late sessions destroyed: each broadcasts as it goes
-    std::size_t closed          = 0; ///< transports a refused registration closed
+    at_end                armed                 = at_end::nothing;
+    std::size_t           destroyed             = 0;     ///< destructor bodies run
+    std::size_t           sent                  = 0;     ///< what the armed destructor's broadcast delivered
+    std::size_t           read                  = 0;     ///< what the armed destructor read of the registry
+    bool                  register_at_end       = false; ///< every destructor of a session not itself late registers a late one
+    std::size_t           registrations_per_end = 1;
+    std::function<void()> on_send;
+    std::function<void()> on_destroy;
+    std::size_t           late_made      = 0;
+    std::size_t           late_refused   = 0;
+    std::size_t           late_destroyed = 0; ///< late sessions destroyed: each broadcasts as it goes
+    std::size_t           closed         = 0; ///< transports a refused registration closed
 };
 
 /// A session that tells its server of its end as its last act, as io's dispose() does, and owns a buffer, as a
@@ -209,6 +213,8 @@ struct ending_session {
     ending_session &
     operator<<(T const &) noexcept {
         ++received;
+        if (auto callback = std::exchange(_book.on_send, {}))
+            callback();
         return *this;
     }
 
@@ -249,8 +255,10 @@ inline ending_session::~ending_session() {
         ++_book.late_destroyed;
         _handler.stream('L');
     } else if (_book.register_at_end) {
-        auto *made = _handler.registerSession(transport_io_type{&_book}, _book, qb::generate_random_uuid(), true);
-        ++(made ? _book.late_made : _book.late_refused);
+        for (std::size_t i = 0; i < _book.registrations_per_end; ++i) {
+            auto *made = _handler.registerSession(transport_io_type{&_book}, _book, qb::generate_random_uuid(), true);
+            ++(made ? _book.late_made : _book.late_refused);
+        }
     }
     switch (std::exchange(_book.armed, at_end::nothing)) {
         case at_end::nothing:
@@ -285,6 +293,8 @@ inline ending_session::~ending_session() {
             _book.read = _handler.registerSession(transport_io_type{}, _book, _id) ? 1 : 0;
             break;
     }
+    if (auto callback = std::exchange(_book.on_destroy, {}))
+        callback();
 }
 
 /// Three sessions -- or a table grown to 4 096 and left with three, so that the broadcast below lists them --, sent
@@ -465,6 +475,49 @@ TEST(SessionRegistry, ADestructorThatCopiesTheSessionsOutDuringTheRegistrysErase
 
 TEST(SessionRegistry, ADestructorThatLooksItselfUpDuringTheRegistrysEraseIsRunOnce) {
     expect_its_end_runs_once(at_end::look_itself_up, false, 0, 0);
+}
+
+TEST(SessionRegistry, ADestructorMayDestroyItsServerDuringTheRegistrysErase) {
+    session_registry_test::ledger book;
+    auto                          server = std::make_unique<session_registry_test::ending_server>();
+    const auto                    ids    = session_registry_test::three(*server, book, true);
+    book.on_destroy                      = [&] {
+        delete server.release();
+    };
+
+    server->unregisterSession(ids[0]);
+    EXPECT_EQ(server, nullptr);
+    EXPECT_EQ(book.destroyed, 3u);
+}
+
+TEST(SessionRegistry, ALastBroadcastSnapshotOwnerMayDestroyItsServer) {
+    session_registry_test::ledger book;
+    auto                          server = std::make_unique<session_registry_test::ending_server>();
+    const auto                    id     = server->registerSession(session_registry_test::ending_session::transport_io_type{}, book)->id();
+    book.on_send                         = [&] {
+        server->sessions().erase(id);
+    };
+    book.on_destroy = [&] {
+        delete server.release();
+    };
+
+    server->stream('x');
+    EXPECT_EQ(server, nullptr);
+    EXPECT_EQ(book.destroyed, 1u);
+}
+
+TEST(SessionRegistry, AClearedRegistryKeepsSessionsRegisteredByTheOldDestructors) {
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server server;
+    session_registry_test::three(server, book, false);
+    book.register_at_end       = true;
+    book.registrations_per_end = 2;
+
+    server.clear_sessions();
+    EXPECT_EQ(book.destroyed, 3u);
+    EXPECT_EQ(book.late_made, 6u);
+    EXPECT_EQ(book.late_refused, 0u);
+    EXPECT_EQ(server.session_count(), 6u);
 }
 
 // A program that takes its sessions out through sessions() -- the readme's handler of a KillEvent clears it after

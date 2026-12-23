@@ -1927,8 +1927,8 @@ policy.
   `ADroppedTokenCopiedByADyingCallableIsEmpty`).
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
-  holds a session's last owner where a program erases or clears through `sessions()` (the readme's handler of a
-  `KillEvent` clears it after `disconnect()`), where the server is destroyed with its sessions, and where
+  holds a session's last owner where a program erases or clears through `sessions()`, where the server is destroyed with
+  its sessions, and where
   `disconnected()` lets go a session nothing else holds. A destructor that ran there and broadcast on its server,
   walked `sessions()` and copied its sessions, or looked itself up met its own `shared_ptr` half destroyed in a node
   still linked, brought it back to life and destroyed the session a second time -- a buffer it owned freed twice, which
@@ -1938,7 +1938,9 @@ policy.
   destroys its value, as `std::unordered_map` does, in `erase()` and `clear()` and its destructor; `clear()` reads each
   bucket's head again after a destruction. A value's destructor finds the table whole and without its own entry, and
   may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --; not
-  during a range erase, and no insertion during a `clear()`. `~io_handler()` lets its sessions go first, while all of
+  during a range erase, and no insertion during a direct `sessions().clear()`. `io_handler::clear_sessions()` instead
+  swaps the old table out and releases it locally: sessions registered by an old session's destructor remain in the
+  registry. `~io_handler()` lets its sessions go first, while all of
   the registry lives, and registers nothing from then on: `registerSession()` refuses there as past the cap, `nullptr`
   and the transport closed -- a session a destructor registered would outlive that walk of the table, which must not
   grow under it, and die after what it reaches. `qb::unordered_flat_map` is not changed: a value's destructor must not reach it. Witnessed in
