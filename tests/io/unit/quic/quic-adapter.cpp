@@ -14971,6 +14971,7 @@ struct trace {
     std::string                              told;                       ///< one letter a handler of the facade's class, in order
     std::string                              calls;                      ///< one letter a call the backend received, in order
     std::string                              told_after;                 ///< the same, once the class's destructor had run
+    std::string                              answers;                    ///< one letter an answer a case asked for, in order
     unsigned                                 read               = 0;     ///< what the handlers read of the class's own member
     bool                                     facade_destroyed   = false; ///< the class's destructor ran
     bool                                     say                = false; ///< each handler says so on stderr, for a death statement
@@ -14983,6 +14984,7 @@ struct trace {
     step                                     at_destruction;         ///< run once, from the next session's destructor
     step                                     at_frame;               ///< run once, from the next frame a session's protocol reads
     step                                     at_told;                ///< run once, from the next handler of the facade's class
+    step                                     at_disconnected;        ///< run once, from the next on(disconnected) of a session
 };
 
 inline trace &
@@ -15126,7 +15128,9 @@ public:
         lifetime::run_once(at_eos);
     }
     void
-    on(qb::io::async::event::disconnected &&) {}
+    on(qb::io::async::event::disconnected &&) {
+        lifetime::run_once(the().at_disconnected);
+    }
     /// Its state as before any end: what a session that goes on past the end its read gave it sets first.
     void
     as_before_its_end() noexcept {
@@ -15730,6 +15734,59 @@ a_disposal_at_its_end_is_not_told(bool of_itself = false) {
     EXPECT_EQ(the().sessions_made, 3);
 }
 
+/// A facade destroyed with two sessions registered: the first one destroyed calls, on its server, every member the
+/// facades give for a stream session -- for the sibling the registry still holds and for itself --, from its destructor
+/// or from its on(disconnected) under a dispose() its destructor makes. Each is a member of an object that still
+/// lives; what they answer and ask of the backend is what they did when the registry ended in its own destructor.
+template <typename F>
+void
+the_session_members_at_its_end(bool from_its_disconnect, std::string_view answers, std::string_view asked) {
+    SCOPED_TRACE(from_its_disconnect ? "called from the session's on(disconnected)" : "called from the session's destructor");
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    Session<F> *const  sessions[]    = {facade->register_stream_session(connection_id, 4), facade->register_stream_session(connection_id, 8)};
+    ASSERT_TRUE(sessions[0] != nullptr && sessions[1] != nullptr);
+    const auto calls = [connection_id, &sessions] {
+        Session<F>         &dying = *sessions[the().dying / 4 - 1];
+        Session<F>         &other = *sessions[2 - the().dying / 4];
+        F                  &its   = dying.server();
+        const std::uint64_t live  = other.id();
+        const auto          say   = [](bool yes) {
+            the().answers += yes ? 'y' : 'n';
+        };
+        say(its.stream_session(connection_id, live) == &other);
+        say(its.stream_session(connection_id, dying.id()) == nullptr);
+        say(its.stream_session(live) == &other);
+        say(its.flush_stream_session(other));
+        say(its.flush_stream_session(connection_id, live));
+        say(its.flush_stream_session(live));
+        say(its.flush_stream_session(dying));
+        say(its.flush_stream_session(connection_id, dying.id()));
+        say(its.open_bidirectional_stream_session(connection_id) == nullptr);
+        say(its.open_unidirectional_stream_session(connection_id) == nullptr);
+        say(its.finish_stream_session(dying));
+        say(its.finish_stream_session(connection_id, dying.id()));
+        say(its.finish_stream_session(other));
+        say(its.finish_stream_session(connection_id, live));
+        say(its.finish_stream_session(live));
+    };
+    if (from_its_disconnect) {
+        the().at_disconnected = calls;
+        the().at_destruction  = [&sessions] {
+            sessions[the().dying / 4 - 1]->dispose();
+        };
+    } else
+        the().at_destruction = calls;
+    the().calls.clear();
+    facade.reset();
+    ASSERT_FALSE(the().at_destruction || the().at_disconnected) << "no session made its calls: the case proves nothing";
+    EXPECT_EQ(the().answers, answers) << "what the members answered at the facade's end";
+    EXPECT_EQ(the().calls, asked) << "what the backend was asked from the facade's end on";
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    if (the().told_after != "")
+        ADD_FAILURE() << "the facade's class was told once its destructor had run: " << the().told_after;
+}
+
 /// A death statement: the facade destroyed by the destructor of a session taken out of the registry, where its stream's
 /// close settles it -- told by the class from its own code, outside every drain: the credit of what the session left
 /// unread drains the endpoint's events at once, and a handler under it drops the program's owner.
@@ -15899,4 +15956,24 @@ TEST(QuicAdapterFacadeEnd, ADisposalAtTheFacadesEndIsNotToldToAClassWhoseOwnForm
         t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::server>>(of_itself);
         t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::connector>>(of_itself);
     }
+}
+
+/**
+ * @test A session's destructor at the facade's end calls the facade's session members on an object that still lives
+ * @brief Huly QB-1284: the registry ends in the class between the endpoint and the facade, and what a stream session
+ *        may call on its server or connector there -- `stream_session()`, `flush_stream_session()`,
+ *        `finish_stream_session()`, `open_bidirectional_stream_session()`, `open_unidirectional_stream_session()`, in
+ *        each of their forms -- is a member of that class, not of the facade above it, whose destructor has run: no
+ *        report of a member call on an object of another type, and the answers and the calls of the backend they made
+ *        when the registry ended in its own destructor.
+ */
+TEST(QuicAdapterFacadeEnd, TheSessionMembersASessionCallsAtTheFacadesEndAreThoseOfAnObjectThatLives) {
+    namespace t = quic_adapter_last_owner_test;
+    // From its destructor: the sibling is found, flushed and finished once, the dying session is not found, its own
+    // forms that take it finish its stream once, each stream opened is refused its session and reset; then the
+    // endpoint's own close. From its on(disconnected) the dying session is disposed of: nothing is handed over for it.
+    t::the_session_members_at_its_end<t::Server>(false, "yyyyyyynyyynynn", "oRoRFFX");
+    t::the_session_members_at_its_end<t::Client>(false, "yyyyyyynyyynynn", "oRoRFFX");
+    t::the_session_members_at_its_end<t::Server>(true, "yyyyyynnyynnynn", "oRoRFX");
+    t::the_session_members_at_its_end<t::Client>(true, "yyyyyynnyynnynn", "oRoRFX");
 }
