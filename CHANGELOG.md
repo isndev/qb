@@ -1600,9 +1600,11 @@ policy.
   not (`Event.h` uses `typeid`). g++ keeps `vptr` in its group, and nothing is added there. Witnessed in
   `tests/core/unit/build-contracts/sanitize-vptr-rtti`, which qb's sanitize lane runs: a fixture over the module,
   configured once a way of giving the option, compiles a unit with each line, and a line clang refuses is its control.
-  The lane holds the option too: the step that proves the instrumentation on the compile lines counts
-  `-fsanitize=vptr` as it counts `-fsanitize=address,undefined`, each a word of its own on at least 100 lines, and
-  fails on a tree or a compiler that loses it.
+  The lane holds the option too: the step that proves the instrumentation reads each compile line and each link line
+  as clang does -- the last option that names a check decides it, so `-fsanitize=vptr` with `-fno-sanitize=vptr` after
+  it asks for nothing --, fails on a line that names one of `address`, `undefined` and `vptr` and is left without the
+  three, or that carries `-fno-rtti`, and wants at least 100 lines of each kind left with the three; the thread lane's
+  step reads `thread` the same way.
 
 - **A QUIC send costs 279 instructions where 3.3.0 spent 201 (g++ 14, x86-64), and what it pays above 3.3.0 is what
   the rules of this cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside
