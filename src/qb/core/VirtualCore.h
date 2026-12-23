@@ -468,7 +468,9 @@ private:
             return deadline_ns == kStashOverflowed; // its stash overflowed: it fails, whatever its onInit() returns
         }
 
-        Activation() = default;
+        Activation(qb::io::async::task<bool> &&suspended, std::uint64_t const deadline) noexcept
+            : init(std::move(suspended))
+            , deadline_ns(deadline) {}
         Activation(Activation &&rhs) noexcept
             : init(std::move(rhs.init))
             , deadline_ns(rhs.deadline_ns)
@@ -646,6 +648,7 @@ private:
     allocator::region_vector<CallbackEntry> _callback_snapshot;
     mutable std::uint64_t                   _mono_sample      = 0;                 ///< `_nanotimer`'s monotonic twin (Huly QB-1199)
     mutable std::uint64_t                   _mono_sample_pass = ~std::uint64_t{0}; ///< its `_loop_count`; only an asking pass reads them
+    allocator::region_vector<ActorId>       _init_done; ///< the pump's: the activations it completes, no other core of the thread's
     // !Members
 
     VirtualCore(CoreId id, SharedCoreCommunication &engine) noexcept;
@@ -836,6 +839,8 @@ private:
     static void __fire_activation_waiters__(Activation &act, bool ok) noexcept;
     /// Per-iteration pump: complete finished inits, replay stashes, enforce deadlines.
     void __pump_activations__();
+    /// The pump's cold half: a deadline is reached, or a stash overflowed. Cancels those activations and collects again.
+    QB_NOINLINE QB_COLD void __expire_activations__(std::uint64_t now);
     /// Cold (the signal generation moved): one `SignalEvent` per signal raised since this core's last
     /// scan, in ascending signum order, and the cooperative stop's synthetic SIGINT once. Returns the
     /// generation scanned, for the pass's register copy.
