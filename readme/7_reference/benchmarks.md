@@ -15,7 +15,7 @@ The suite uses [Google Benchmark](https://github.com/google/benchmark) (pinned t
 
 Two properties distinguish the benchmark targets from the test targets:
 
-- **They are not CTest targets.** `ctest` never runs them. They build only when `QB_BUILD_BENCHMARKS=ON` and must be launched manually. (`qb/tests/core/CMakeLists.txt:37-38`; `qb/cmake/qbFunctions.cmake:793-796`.)
+- **They are not CTest targets.** `ctest` never runs them. They build only when `QB_BUILD_BENCHMARKS=ON` and must be launched manually. (`qb/tests/core/CMakeLists.txt:55-56`; `qb/cmake/qbFunctions.cmake:793-796`.)
 - **They live in their own output directory.** Every benchmark executable is written to `<build>/bin/benchmarks/`, not next to the test binaries (`qb/cmake/qbFunctions.cmake:866-867`); under a multi-config generator, to `<build>/bin/benchmarks/<CONFIG>/` (`qb/cmake/qbFunctions.cmake:545-561`).
 
 The sources are organized into topic subgroups under each library's `tests/benchmark/` directory, with the source named for the subject it measures (`<subgroup>/<name>.cpp`). The build derives each target name by prepending `<module>-bench-`, so `messaging/ping-pong-throughput.cpp` produces the executable `qb-core-bench-ping-pong-throughput`. (`qb/tests/core/benchmark/CMakeLists.txt:31-43`.)
@@ -215,7 +215,7 @@ Build and run them the same way as the core benchmarks — each is a standard Go
 ## Pitfalls
 
 - **Benchmark numbers from a `Debug` build are not baselines.** Several benchmarks shrink their iteration counts and event sizes when `NDEBUG` is not defined. Configure `Release` (or `RelWithDebInfo`) before measuring. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:48-53`.)
-- **`ctest` will not run these.** The benchmark targets are intentionally excluded from CTest. Launch the executables in `<build>/bin/benchmarks/` directly. (`qb/tests/core/CMakeLists.txt:37-38`.)
+- **`ctest` will not run these.** The benchmark targets are intentionally excluded from CTest. Launch the executables in `<build>/bin/benchmarks/` directly. (`qb/tests/core/CMakeLists.txt:55-56`.)
 - **The worker-core sweep tops out at eight.** `cappedBenchmarkCores()` clamps the swept core count to `min(effectiveHardwareCores(), kMaxBenchmarkCores)` with `kMaxBenchmarkCores == 8`; a benchmark will not exercise more than eight scheduler cores even on a larger machine. (`qb/tests/core/shared/BenchmarkCores.h:48,64-65`.)
 - **A restricted CPU set shrinks the core grid.** In a container or under `taskset` allowing fewer CPUs than the machine has, the cells wider than the allowed count are not registered and the spreading benchmarks use fewer cores: on a six-CPU slot an `NB_CORE:8` cell is absent from the output, not slow. Compare runs only between hosts that allow the same number of CPUs. (`qb/tests/core/shared/BenchmarkCores.h:54`.)
 - **Do not compare across timing regions.** Benchmarks that time the blocking `start(true)` plus the drain and benchmarks (such as `messaging/ping-pong-throughput.cpp`) that time only the drain (`join()`) measure different regions; their absolute numbers are not interchangeable. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:176-183`; `qb/tests/core/benchmark/messaging/fan-in-contention.cpp:106-114`.)

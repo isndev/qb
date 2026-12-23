@@ -889,7 +889,7 @@ public:
      * | `VirtualCore::findActor<T>(id)` | `is_active()` | **withheld** — `nullptr` |
      * | `ActorHandle<T>::get()` / `operator->` / `operator*` / `ready()` / `operator bool` | `findActor` | **withheld** — `nullptr` / `false` |
      * | `is_actor_alive(id)` (→ `VirtualCore::isActorAlive`) | `is_active()` | **withheld** — `false` |
-     * | `is_actor_alive_or_activating(id)` | `is_alive()` | **kept** — `true`: what a registry of ids prunes by |
+     * | `is_actor_alive_or_activating(id)` | `is_alive()`, the activation | **kept** — `true` unless it failed: for a registry of ids |
      * | `is_active()` | `_alive && _activated` | `false` |
      * | `is_alive()` | `_alive` only | `true` — it is not a phase check |
      * | `getService<T>()` (→ `VirtualCore::getService`) | *nothing* | **handed out**, by design |
@@ -905,7 +905,7 @@ public:
      *   the dispatch gate hold the event for you.
      * - **`getService<T>()` is not gated on `is_alive()` either**, so it can hand back a
      *   service that has been `kill()`ed but not yet reaped. `findActor` / `isActorAlive`
-     *   filter on `is_active()`, `is_actor_alive_or_activating` on `is_alive()` alone.
+     *   filter on `is_active()`; `is_actor_alive_or_activating` keeps what may still become so.
      * - **The dispatch gate defers; it does not drop.** A unicast business event addressed
      *   to an Activating actor is byte-copied into that actor's FIFO stash and replayed in
      *   order once it activates. Three things bypass the gate: broadcasts, any `KillEvent`
@@ -1187,9 +1187,15 @@ public:
      */
     [[nodiscard]] bool is_actor_alive(ActorId id) const noexcept;
     /**
-     * @brief Is `id` an actor that is alive on **this** VirtualCore, its `onInit()` completed or not (Huly QB-1284)?
-     * @param id The actor identifier to test.
-     * @details What a registry of bare `ActorId`s -- a subscriber list, a routing table, a worker registry -- keeps its
+     * @brief Is `id` an actor of **this** VirtualCore that hears what is sent to it, now or once its `onInit()` completes
+     *        (Huly QB-1284)?
+     * @param id The actor identifier to test, or a service's logical address.
+     * @details `true` for an actor from its constructor to its death: under construction, in its `onInit()`, Activating
+     *          or active -- of itself too, there --, added before the engine started or at run time. `false` once it is
+     *          killed, or its activation has failed (its `onInit()` returned `false` or threw, passed the activation
+     *          deadline, or was sent more events than the core holds), and for an id of another core. It foretells
+     *          nothing: an `onInit()` still to fail answers `true`.
+     *          What a registry of bare `ActorId`s -- a subscriber list, a routing table, a worker registry -- keeps its
      *          entries by: an actor that registers itself in its `onInit()` and then awaits is Activating, and
      *          `is_actor_alive()` withholds it. The framework prunes its **own** map when an actor dies
      *          (`VirtualCore::removeActor` -> `unregisterEvents`); a user-space mirror prunes with this, as

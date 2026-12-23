@@ -1235,6 +1235,7 @@ VirtualCore::initActor(Actor &actor, bool const doInit) noexcept {
             case InitOutcome::ReadyFalse: {
                 const auto h     = init.handle();
                 const bool threw = h && qb::io::async::detail::promise_of(h).has_exception();
+                killActor(actor.id()); // what the scope's hooks are told of it; the admission's rollback takes it back
                 actor.__cancel_coro_scope__();
                 removeActor(actor.id(), threw ? DownReason::init_threw : DownReason::init_failed);
                 return false;
@@ -2244,6 +2245,31 @@ VirtualCore::__reap__() noexcept {
     }
     _actor_remove_batch.clear(); // drop the last batch's ids (capacity is kept for reuse)
     return _actor_count == 0;
+}
+
+// The two answers of `is_actor_alive_or_activating()` about an actor not active yet (Huly QB-1284), cold. An
+// admission holds its id's reservation from before the constructor until `onInit()` first returns, and a kill or a
+// failure in between is in the kill queue: the reap has not run since.
+bool
+VirtualCore::__in_admission__(ActorId id) const noexcept {
+    if (id.is_service_address()) {
+        const std::size_t tag = id.service_tag();
+        if (id.index() != _index || tag >= _ids._services.size())
+            return false;
+        id = ActorId::service_instance(static_cast<ServiceId>(tag), _index, _ids._services[tag].generation);
+    }
+    return _ids.owns_reservation(id) && std::find(_actor_to_remove.begin(), _actor_to_remove.end(), id) == _actor_to_remove.end();
+}
+
+bool
+VirtualCore::__may_activate__(ActorId const id) noexcept {
+    Activation const *const act = _activating.find(id);
+    if (act == nullptr || act->cancelling || act->overflowed())
+        return false; // taken out by the step that ends it in a failure, past its deadline, or its stash overflowed
+    if (!act->init.done())
+        return true;
+    auto &promise = qb::io::async::detail::promise_of(act->init.handle());
+    return !promise.has_exception() && promise.value(); // the next pump reads the same
 }
 
 // Cold incarnation allocation; per-event resolution reads only the actor registry.
