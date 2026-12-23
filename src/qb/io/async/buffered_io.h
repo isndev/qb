@@ -471,9 +471,28 @@ public:
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283).
                 [[maybe_unused]] const auto frame = frame_of_its_server(); // its server told, alone (Huly QB-1284)
-                if constexpr (requires { session.server().disconnected(derived()); })
-                    session.server().disconnected(derived());
-                else if constexpr (requires { session.connection_id(); }) {
+                // A form the server's class declares in place of its registry's is a member of the program's class.
+                // Once the registry lets its last sessions go that class is destroyed: the registry forgets the
+                // session by its own form -- the two ids, the object that asks named -- and the class is told nothing.
+                if constexpr (requires { session.server().disconnected(derived()); }) {
+                    if constexpr (requires { session.connection_id(); }) {
+                        auto &server        = session.server();
+                        auto &registry      = qb::detail::part<quic::io_handler>(server);
+                        using server_type   = std::remove_reference_t<decltype(server)>;
+                        using registry_type = std::remove_reference_t<decltype(registry)>;
+                        if constexpr (!std::is_same_v<registry_type, server_type> && hides_the_registrys_form<server_type, registry_type>) {
+                            if (registry._ending) [[unlikely]] {
+                                const auto                            connection = session.connection_id();
+                                const auto                            stream     = session.id();
+                                quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
+                                registry.disconnected(connection, stream);
+                            } else
+                                server.disconnected(derived());
+                        } else
+                            server.disconnected(derived());
+                    } else
+                        session.server().disconnected(derived());
+                } else if constexpr (requires { session.connection_id(); }) {
                     auto &server        = session.server();
                     auto &registry      = qb::detail::part<quic::io_handler>(server);
                     using registry_type = std::remove_reference_t<decltype(registry)>;
@@ -481,7 +500,10 @@ public:
                         const auto                            connection = session.connection_id();
                         const auto                            stream     = session.id();
                         quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
-                        server.disconnected(connection, stream);
+                        if (registry._ending) [[unlikely]]
+                            registry.disconnected(connection, stream); // the registry's own form
+                        else
+                            server.disconnected(connection, stream);
                     } else
                         server.disconnected(session.connection_id(), session.id());
                 } else
@@ -544,6 +566,15 @@ private:
         } else
             return no_frame{};
     }
+
+    /// Whether the form of a disposal that takes the session, asked of a server's class, is a member that class
+    /// declares, its registry's hidden: the registry's own form is a member of the registry, the class's is not, and a
+    /// pointer to a member of a derived class does not convert to one of its base. Nothing of the registry's form is
+    /// instantiated by the question. A compiler that refuses the conversion for the registry's form too says yes: the
+    /// registry's form by the two ids is then used at its end, with the same result.
+    template <typename Server, typename Registry>
+    static constexpr bool hides_the_registrys_form =
+        !requires(void (Registry::*form)(typename Registry::IOSession &)) { form = &Server::disconnected; };
 };
 
 } // namespace qb::io::async
