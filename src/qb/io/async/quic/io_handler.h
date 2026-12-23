@@ -854,19 +854,19 @@ private:
                 return true;
             if (nothing_to_hand_over(*at->second)) [[likely]]
                 return true;
-            const auto session = at->second;
-            // A hand-over that ended the transport -- its send's drain failed, the close's handler connected again --:
-            // the old connection's data is not told.
-            return hand_over_what_it_holds(ep, *session, server_role) == stream_end::open && same();
+            // Its owner is released under a frame of the endpoint, then the transport is read (hand_over_kept()). A
+            // hand-over that ended the transport -- its send's drain failed, the close's handler connected again --, or
+            // the session's destructor at that release: the old connection's data is not told.
+            return hand_over_kept(ep, at->second, server_role) == stream_end::open && same();
         }
-        auto session = session_handle(ev.connection_id, ev.id);
         // It ended under the read: what the read consumed is given back after its hand-over's reset or FIN -- and given
-        // back when that hand-over throws.
+        // back when that hand-over throws. The registry's session of the stream is held across that hand-over alone, its
+        // owner released under a frame of the endpoint before the credit and before the transport is read.
         auto end = stream_end::open;
         end_then_give(
             [&] {
-                if (session)
-                    end = hand_over(ep, *session, server_role);
+                if (auto session = session_handle(ev.connection_id, ev.id))
+                    end = hand_over_kept(ep, std::move(session), server_role);
             },
             [&] { give(ev.connection_id, ev.id, later); });
         return end == stream_end::open && same();
@@ -1628,12 +1628,12 @@ private:
     void
     taken_out_settled(typename taken_out_map_t::iterator at, Credit &credit) {
         const stream_key key    = at->first;
-        const auto       held   = at->second.session.lock();
         const bool       owed   = at->second.input_owed;
         const bool       left   = left_unended(at->second);
         std::size_t      unread = left && owed ? at->second.unread : 0;
+        const auto       taken  = std::move(at->second.session); // an owner for its marks alone, none across the credit
         _taken_out.erase(at);
-        if (held) {
+        if (const auto held = taken.lock()) {
             untrack_notice(*held);
             set_stream_gone(*held);
             if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
@@ -2490,6 +2490,20 @@ private:
                     credit(connection_id, stream_id, unread);
             });
         return finished ? stream_end::gone : stream_end::ended;
+    }
+
+    // A session held across its hand-over (Huly QB-1284). At the end of the class: the lines other repositories cite
+    // above it do not move.
+
+    /// `hand_over_what_it_holds()` of a session held across it: its owner is released under a frame of the endpoint as
+    /// the hand-over returns or throws (`kept_session`). The last owner's release runs the session's destructor, the
+    /// program's code: the caller reads the endpoint and the registry after that destructor, never across it -- an
+    /// endpoint it destroyed stops the process at that frame, a transport it ended is read as ended.
+    template <typename Endpoint>
+    [[nodiscard]] stream_end
+    hand_over_kept(Endpoint &ep, std::shared_ptr<StreamSession> session, bool server_role) {
+        const kept_session held{*this, std::move(session)};
+        return hand_over_what_it_holds(ep, *held.shared(), server_role);
     }
 };
 
