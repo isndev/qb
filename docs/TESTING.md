@@ -139,6 +139,13 @@ Skipped. It matches ANY line the entry prints, its own as well as GoogleTest's: 
 and prints that line reads Failed. `WILL_FAIL` would turn a match into Passed; `qb_add_test` sets
 it on no entry.
 
+A filter or a shard set in the ENVIRONMENT of a `ctest` run reaches every binary the run starts:
+`GTEST_FILTER`, Bazel's `TESTBRIDGE_TEST_ONLY`, `GTEST_TOTAL_SHARDS` above 1 with
+`GTEST_SHARD_INDEX`. A binary in which it selects no case exits 0 under GoogleTest's `0 tests`
+summary, so its entry reads Failed; one in which it selects some runs only those. Run `ctest` with
+none of them set: select entries with `ctest -R` / `-L`, and cases by running a binary yourself
+with `--gtest_filter`.
+
 ### Naming
 
 - Files: `<subject>-<aspect>.cpp` under the tier dir (drop the legacy `test-`/`bm-` prefix).
