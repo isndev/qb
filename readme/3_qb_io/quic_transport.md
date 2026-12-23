@@ -292,10 +292,10 @@ may allocate transient storage. Passing `true` enables admission again.
 The backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt`,
 `set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
-backend returns the same defaults and does not create one just for these calls. Rebuild custom backend
+backend creates none for these calls: `smoothed_rtt()` returns `nullopt`, `set_accepting_connections()` returns `false`, and `bidirectional_streams_left()` / `unidirectional_streams_left()` return 0 -- nothing can be opened --, not "no value". Rebuild custom backend
 implementations and consumers for the extended vtable under the existing
 [binary compatibility policy](../../VERSIONING.md#binary-compatibility).
-<!-- src: qb/src/qb/io/quic/backend.h:103-123 (optional capabilities); qb/src/qb/io/quic.cpp:3187-3205 (default implementations); qb/src/qb/io/async/quic/endpoint.h:1496-1505 (no-backend defaults) -->
+<!-- src: qb/src/qb/io/quic/backend.h:103-123 (optional capabilities); qb/src/qb/io/quic.cpp:3187-3205 (default implementations); qb/src/qb/io/async/quic/endpoint.h:1496-1505 (no backend: the estimate and the admission), :2281-2286 (no backend: the credit) -->
 
 ### The stream limit this side opens to
 
