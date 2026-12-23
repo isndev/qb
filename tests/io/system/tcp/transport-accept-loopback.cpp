@@ -611,6 +611,11 @@ public:
     disconnect() noexcept {
         ++program_disconnects;
     }
+    // Not an owner: the dispatch must take the TCP component's shared() guard.
+    [[nodiscard]] bool
+    shared() const noexcept {
+        return false;
+    }
     void
     on(Protocol::message &&) {}
 };
