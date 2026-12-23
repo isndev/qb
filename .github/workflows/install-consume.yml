@@ -1,7 +1,7 @@
 # Proves the two INTEGRATION modes qb documents actually work.
 #
-# Neither was covered by any job before this one, which is why they rotted unnoticed: a CMake audit
-# found find_package(qb) broken after install, and no build had ever tried it. A framework whose
+# Neither was covered by any job before this one, which is why they rotted unnoticed:
+# find_package(qb) was found broken after install, and no build had ever tried it. A framework whose
 # README shows `find_package(qb)` must fail its own CI when that stops working.
 name: install-consume
 

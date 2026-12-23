@@ -24,7 +24,7 @@
  *   - 500 concurrent timers and randomized/bursty spawn batches all complete (`completed == total`);
  *   - many coroutines mutating a shared atomic land on the exact expected total.
  *
- * Consolidated per the audit: this file is the home of the nesting / rapid-lifecycle / resource-
+ * Consolidated here: this file is the home of the nesting / rapid-lifecycle / resource-
  * pressure-by-count / randomized / bursty tests from coroutine/test-coroutine-edge-cases.cpp plus the
  * concurrency tests (`SharedDataAccess`, `ReadOnlySharedData`) folded in from
  * coroutine/test-coroutine-safety.cpp. The hand-rolled `RetryPattern` (a dup of the real `with_retry`

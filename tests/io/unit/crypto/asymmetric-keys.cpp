@@ -215,7 +215,7 @@ TEST_F(CryptoAsymmetricTest, X25519PemRejectsIncompatiblePeerKey) {
     //
     // DISCRIMINATION: with the guard in crypto_asymmetric.cpp reverted this case ABORTS the test
     // process (exit code 3) on an assertion-enabled OpenSSL, and merely passes on an NDEBUG one —
-    // which is why the defect survived two audit passes on macOS and Linux.
+    // so only an assertion-enabled OpenSSL tells the guard from its absence.
     EXPECT_THROW(qb::crypto::x25519_key_exchange(x_private, ed_public), std::runtime_error);
     // Symmetric half: the PRIVATE key must be X25519 too. Reached through the same guard, so it
     // never gets far enough to depend on OpenSSL's own diagnostics.

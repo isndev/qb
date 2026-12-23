@@ -18,8 +18,8 @@
  *
  *   - INSIDE ITS EVENT LOOP when it owns active qb-io watchers — `ev_run(EVRUN_ONCE)` under a
  *     `latency` cap. Three things must end that park: io readiness (a socket becoming readable
- *     wakes the core at poll latency, where until 3.2 it waited for the park timeout — the
- *     qb-vs-others audit measured p50 1.1 ms at 100 µs latency, 15 ms at 10 ms, against 19 µs
+ *     wakes the core at poll latency, where until 3.2 it waited for the park timeout —
+ *     qb-vs-others measured p50 1.1 ms at 100 µs latency, 15 ms at 10 ms, against 19 µs
  *     while polling; axis N), a producer's `notify()` — which cannot signal a condition
  *     variable the core is not waiting on, so it sends the loop's `ev_async` instead — and an
  *     offload returning on a pool thread, which sends its own port's `ev_async` (3.3, Huly QB-69:

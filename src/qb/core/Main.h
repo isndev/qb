@@ -498,8 +498,8 @@ public:
      *          block is the loop's own `ev_run(EVRUN_ONCE)` capped at `_latency` (1 s at most), so a socket
      *          becoming readable ends it at poll latency rather than at the timeout — a parked
      *          core used to answer io only when `_latency` expired (measured p50 0.9–1.2 ms at
-     *          100 µs latency, 15.6 ms at 10 ms, against 19 µs while polling; qb-vs-others
-     *          audit, axis N). The producer side stays one fence and one load until it sees a
+     *          100 µs latency, 15.6 ms at 10 ms, against 19 µs while polling; qb-vs-others,
+     *          axis N). The producer side stays one fence and one load until it sees a
      *          park; a `Loop` park is ended with `listener::wake()` (libev's thread-safe
      *          `ev_async_send`) instead of the cv, under the same mutex — which is also what
      *          keeps the listener pointer valid: the owning core publishes it with
@@ -665,7 +665,7 @@ public:
             // Dekker pair, so a parking mailbox needs it for correctness — but on x86 a seq_cst
             // fence is also an `mfence`, which drains the store buffer, so the event just enqueued
             // becomes visible to the consumer NOW rather than whenever the buffer happens to
-            // flush. Measured on a two-core ping-pong (qb-vs-others audit, axis K; interleaved
+            // flush. Measured on a two-core ping-pong (qb-vs-others, axis K; interleaved
             // A/B on a quiet host, p50 of 7 runs): Windows/MSVC 296–309 ns per round-trip
             // without it, 259–263 with it — the spinning cell was SLOWER than the parking one
             // (256–272) before; Linux/g++-14 204–219 → 205–208, worst run 295 → 215. It is paid

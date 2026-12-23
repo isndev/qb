@@ -1022,7 +1022,7 @@ VirtualCore::__workflow_loop__() {
         // used to be `has_coro_scheduler() || size() || has_deferred()`, and the first
         // term is true for the rest of a core's life once any actor has spawned a
         // coroutine — a `NOWAIT` libev pass on every tick, ~300–380 ns of poll + clock
-        // reads per pass with nothing to poll for (axis E of the qb-vs-others audit).
+        // reads per pass with nothing to poll for (axis E of qb-vs-others).
         // Request deadlines (`ask`, `ask_stream::next()`, `ping`, `require` with a timeout) live in
         // the core's own clock, not in libev (Huly QB-189): a member load a pass; when a deadline
         // is armed, a coarse clock read (~3-5 ns) and, only within a scheduler tick of the earliest
@@ -1102,7 +1102,7 @@ VirtualCore::__workflow_loop__() {
         // loop's async watcher), so a socket that becomes readable wakes the core at poll
         // latency instead of at the timeout -- a cv-parked core answered io only when
         // `latency` expired (p50 0.9-1.2 ms at 100 us, 15.6 ms at 10 ms, against 19 us polling;
-        // qb-vs-others audit, axis N). Io delivered by that park counts as activity: the
+        // qb-vs-others, axis N). Io delivered by that park counts as activity: the
         // stamp is cleared so the reply, and the request after it, are met at polling
         // latency. A core with no io work keeps the condition-variable park, whose cost
         // and handshake are the measured ones.

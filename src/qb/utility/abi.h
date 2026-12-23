@@ -67,7 +67,7 @@
  * also defines.
  *
  * The numeric layout examples for the configuration axes below are historical measurements
- * from the 3.0 audit, not current ActorId64 structure sizes. The actor-identity row describes
+ * taken for 3.0, not current ActorId64 structure sizes. The actor-identity row describes
  * the current source layout; native mixed-layout verification is a separate requirement.
  *
  * | axis | symbol | why it qualifies (measured) |
@@ -388,7 +388,7 @@ QB_ABI_USED QB_ABI_RETAIN inline const void *const abi_fingerprint_actor64[] = {
 // main.obj`, i.e. it names BOTH sides, which no ELF/Mach-O linker will do for an undefined
 // symbol. Verified to be an inert no-op under Apple clang on Mach-O (compiles, emits no
 // linker-option load command, does not fail a mismatched link), hence the guard: it is a bonus
-// where it works, never the mechanism. MSVC was unavailable in the historical 3.0 audit.
+// where it works, never the mechanism. No MSVC link was run when this was measured for 3.0.
 // Current ActorId64 mixed-layout
 // rejection still requires its own native verification; a homogeneous package link is not that proof.
 //

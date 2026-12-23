@@ -41,8 +41,8 @@
  * AFTER `join()` (no pass-if-never-run).
  *
  * The thirteen `qb::io::async::callback([this] { if (is_alive()) kill(); }, N)` timers below are
- * DELIBERATE and must not be swept into `spawn` + `co_await ctx.sleep` (audited 2026-08; all
- * thirteen kept). Two independent reasons:
+ * DELIBERATE and must not be swept into `spawn` + `co_await ctx.sleep` (all thirteen are
+ * kept on purpose). Two independent reasons:
  *   - They are SAFE. The general hazard — a timed callback is owned by the event loop and outlives
  *     its actor, so the `is_alive()` guard IS the read of freed memory — requires the actor to die
  *     from some OTHER cause while the timer is still pending. Here this callback is each actor's
