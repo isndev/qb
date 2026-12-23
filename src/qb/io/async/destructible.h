@@ -51,6 +51,63 @@ struct handler_frame_record {
     handler_frame_record *outer     = nullptr;
 };
 
+/// A registry's end can be called from a session hook. The stack frame remains
+/// readable after that hook has destroyed the registry and its sessions.
+class registry_lifetime {
+public:
+    class frame {
+    public:
+        explicit frame(registry_lifetime *owner) noexcept
+            : _owner(owner) {
+            if (_owner) {
+                _record.outer  = _owner->_frame;
+                _owner->_frame = &_record;
+            }
+        }
+        frame(frame const &)            = delete;
+        frame &operator=(frame const &) = delete;
+        ~frame() noexcept {
+            if (_owner && !_record.destroyed)
+                _owner->_frame = _record.outer;
+        }
+        [[nodiscard]] bool
+        destroyed() const noexcept {
+            return _record.destroyed;
+        }
+
+    private:
+        registry_lifetime   *_owner;
+        handler_frame_record _record{};
+    };
+
+    registry_lifetime(registry_lifetime const &)            = delete;
+    registry_lifetime &operator=(registry_lifetime const &) = delete;
+
+protected:
+    registry_lifetime() noexcept = default;
+    ~registry_lifetime() noexcept {
+        mark_destroyed();
+    }
+    void
+    mark_destroyed() noexcept {
+        for (auto *record = _frame; record->outer != nullptr; record = record->outer)
+            record->destroyed = true;
+    }
+
+private:
+    handler_frame_record                 *_frame = const_cast<handler_frame_record *>(&_no_frame);
+    static constexpr handler_frame_record _no_frame{};
+};
+
+template <typename T>
+[[nodiscard]] auto
+registry_frame_for(T &object) noexcept {
+    if constexpr (std::is_base_of_v<registry_lifetime, T>)
+        return registry_lifetime::frame{&object};
+    else
+        return 0;
+}
+
 /**
  * @brief What `destructible_in_handlers<T>` holds and does, whatever `T`: the object's pointer to the record of its
  *        innermost frame, the frames, and the destructor that marks them. Never a base one writes:

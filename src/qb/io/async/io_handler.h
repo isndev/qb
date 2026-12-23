@@ -33,6 +33,7 @@
 #include <qb/uuid.h>
 #include <qb/io/async/event/extracted.h>
 #include <qb/io/async/teardown.h>
+#include <qb/io/async/destructible.h>
 #include <qb/io/config.h>
 
 namespace qb::io::async {
@@ -113,7 +114,7 @@ struct usable_t : std::bool_constant<usable<_Session>> {};
  * @tparam _Session The session class type
  */
 template <typename _Derived, typename _Session>
-class io_handler {
+class io_handler : public detail::registry_lifetime {
     /**
      * @brief Friendship declaration for the io base of the session class
      * @details
@@ -153,6 +154,10 @@ protected:
     }
 
 public:
+    [[nodiscard]] detail::registry_lifetime &
+    session_registry() noexcept {
+        return *this;
+    }
     /**
      * @brief Type alias for the map of sessions
      *
@@ -188,6 +193,7 @@ public:
 
     /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()).
     ~io_handler() {
+        this->mark_destroyed();
         end_();
     }
 
@@ -312,9 +318,12 @@ public:
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
             // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
+            detail::registry_lifetime::frame registry_frame{this};
             try {
                 static_cast<_Derived &>(*this).on(registered);
             } catch (...) {
+                if (registry_frame.destroyed())
+                    return nullptr;
                 qb::io::async::detail::log_handler_exception("a server's on(Session&)",
                                                              "the session ends (handler_error), registration returns nullptr");
                 // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
@@ -326,6 +335,8 @@ public:
                     session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
                 return nullptr;
             }
+            if (registry_frame.destroyed())
+                return nullptr;
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
             // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
             const auto still = _sessions.find(client.id());
