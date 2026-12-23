@@ -274,8 +274,8 @@ public:
      *       socket can be moved into it:
      *         1. `std::make_shared<_Session>(...)` — the session **constructor** runs here,
      *            against a default-constructed transport whose descriptor is `-1`;
-     *         2. `client->transport() = std::move(new_io)` — the real socket arrives;
-     *         3. `registered.start()` — the session is wired into the event loop;
+     *         2. `client.transport() = std::move(new_io)` — the real socket arrives;
+     *         3. `client.start()` — the session is wired into the event loop;
      *         4. `_Derived::on(_Session&)` — called if the server defines it.
      *       So **anything that touches the descriptor must not go in the session's
      *       constructor**: `set_optval` (`TCP_NODELAY`, `SO_*`, keep-alive), `getsockname`,

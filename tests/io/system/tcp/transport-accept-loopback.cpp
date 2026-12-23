@@ -596,7 +596,8 @@ class NamedConnection : public qb::io::use<NamedConnection>::tcp::client<NamedRe
 
 public:
     using client::client;
-    using Protocol = qb::protocol::text::command<NamedConnection>;
+    using Protocol          = qb::protocol::text::command<NamedConnection>;
+    int program_disconnects = 0;
 
     [[nodiscard]] qb::uuid
     id() const noexcept {
@@ -605,6 +606,10 @@ public:
     [[nodiscard]] qb::io::tcp::socket &
     transport() noexcept {
         return _other;
+    }
+    void
+    disconnect() noexcept {
+        ++program_disconnects;
     }
     void
     on(Protocol::message &&) {}
@@ -647,6 +652,7 @@ TEST(IoHandler, ATcpSessionKeepsItsRegistryKeyAndSocketWhenItNamesItsOwn) {
             EXPECT_EQ(socket.native_handle(), handle);
         } else {
             registry.unregisterSession(ident);
+            EXPECT_EQ(session->program_disconnects, 0) << "the registry must disconnect its TCP base";
             ASSERT_TRUE(pump_until([&] { return registry.session_count() == 0u; }, 3s));
         }
         EXPECT_EQ(registry.session_count(), 0u);

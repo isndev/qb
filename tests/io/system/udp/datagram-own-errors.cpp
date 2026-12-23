@@ -168,8 +168,8 @@ class Client;
 
 // The IP cases expect one attempt per datagram. The local-socket cases also count attempts that
 // meet a full buffer and the retries in a single pass, which a count of the completions would miss.
-// The test classes also count an explicit call to their own write(). A loop calling that wrapper
-// would be counted twice, exposing the lookup error.
+// The test classes also count an explicit call to their own write(). A loop that selects the
+// application's wrapper still has one attempt per datagram, so the count alone cannot expose it.
 template <typename Object>
 requires(std::is_same_v<Object, datagram_own_errors_test::Server> || std::is_same_v<Object, datagram_own_errors_test::LeavesAtTheReadsEnd>
          || std::is_same_v<Object, datagram_own_errors_test::Client>)
