@@ -48,12 +48,22 @@ private:
     mutable qb::io::quic::stats            _stats; ///< the last reading of the backend's figures (`stats()`)
     std::unique_ptr<qb::io::quic::backend> _backend;
     // The backend hands over a whole vector. Keep it intact instead of growing a queue per datagram.
-    // Only a backlog needs another node. Acquire that node before the backend gives up any packets.
+    // Only a backlog needs another node. Acquire it before the backend gives up any packets;
+    // keep two empty nodes for subsequent batches and drains that return nothing.
     struct packet_queue {
         using batch = std::vector<qb::io::quic::packet>;
         batch            current;
         std::size_t      next = 0;
         std::list<batch> waiting;
+        std::list<batch> spare;
+
+        void
+        recycle(std::list<batch>::iterator node) noexcept {
+            if (spare.size() < 2)
+                spare.splice(spare.end(), waiting, node);
+            else
+                waiting.erase(node);
+        }
 
         [[nodiscard]] bool
         empty() const noexcept {
@@ -69,15 +79,21 @@ private:
                 current = source.drain_packets();
                 return;
             }
-            waiting.emplace_back();
+            if (spare.empty())
+                waiting.emplace_back();
+            else
+                waiting.splice(waiting.end(), spare, spare.begin());
             try {
                 waiting.back() = source.drain_packets();
             } catch (...) {
-                waiting.pop_back();
+                auto last = waiting.end();
+                recycle(--last);
                 throw;
             }
-            if (waiting.back().empty())
-                waiting.pop_back();
+            if (waiting.back().empty()) {
+                auto last = waiting.end();
+                recycle(--last);
+            }
         }
         void
         pop_front() noexcept {
@@ -91,13 +107,14 @@ private:
                 current.clear();
             } else {
                 current = std::move(waiting.front());
-                waiting.pop_front();
+                recycle(waiting.begin());
             }
         }
         void
         clear() noexcept {
             current.clear();
             waiting.clear();
+            spare.clear();
             next = 0;
         }
     } _pending_udp_packets;
