@@ -5101,6 +5101,7 @@ protected:
         stream       = client.open_stream(direction::bidirectional);
         client.send_stream_data(0, stream, bytes, false);
         qb::io::test::deliver_quic_packets(client, *p.server);
+        static_cast<void>(p.server->next_timeout()); // settle the read so every case starts from a clean key
         ASSERT_TRUE(h::kept_deadline(*p.server, id));
     }
 
@@ -5117,12 +5118,15 @@ protected:
     }
 
     void
-    expect_due(std::uint64_t before, std::size_t operations = 1) {
-        ASSERT_EQ(reads(), before + operations);
+    expect_due(std::uint64_t before) {
+        const auto next = p.server->next_timeout(); // a direct caller can ask before the packet drain
+        ASSERT_EQ(reads(), before + 1);
         const auto deadline = h::kept_deadline(*p.server, id);
         ASSERT_TRUE(deadline);
         ASSERT_NE(*deadline, clock::time_point::max());
-        EXPECT_EQ(p.server->next_timeout(), *deadline);
+        EXPECT_EQ(next, *deadline);
+        EXPECT_EQ(p.server->next_timeout(), next);
+        EXPECT_EQ(reads(), before + 1);
         // Only the listener sees this instant. Its child writes at the real clock, never a future time.
         const auto writes = h::write_attempts(*p.server, id).value();
         h::give_drain_time(*deadline);
@@ -5151,7 +5155,8 @@ TEST_F(QuicServerExpiry, Read) {
         stale();
         p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
     }
-    expect_due(before, packets.size());
+    EXPECT_EQ(reads(), before);
+    expect_due(before);
 }
 
 /**
@@ -5184,6 +5189,7 @@ TEST_F(QuicServerExpiry, Credit) {
     const auto before = reads();
     stale();
     p.server->extend_stream_credit(id, stream, 1);
+    EXPECT_EQ(reads(), before);
     expect_due(before);
 }
 
@@ -5221,8 +5227,8 @@ TEST_F(QuicServerExpiry, Stop) {
 }
 
 /**
- * @test An expired connection re-enters the heap with the deadline after its timer call
- * @brief QB-1284: make the stored deadline due without advancing the library clock.
+ * @test A timer pass reinstalls the deadline after the writer runs
+ * @brief QB-1284: move the key without advancing the library clock. The timer shares its writer's mark.
  */
 TEST_F(QuicServerExpiry, Timeout) {
     const auto before = reads();
@@ -5272,6 +5278,89 @@ TEST_F(QuicServerExpiry, ZeroCredit) {
     const auto before = reads();
     p.server->extend_stream_credit(id, stream, 0);
     EXPECT_EQ(reads(), before);
+}
+
+/**
+ * @test A read and all its credits need only the writer's expiry sample
+ * @brief QB-1284: the drain of events between the read and the credits cannot force an early sample.
+ */
+TEST_F(QuicServerExpiry, AReadAndItsCreditsShareOneSample) {
+    auto                          &client = *p.clients.front();
+    const auto                     before = reads();
+    const std::array<std::byte, 8> body{};
+    client.send_stream_data(0, stream, body, false);
+    const auto packets = client.drain_packets();
+    ASSERT_FALSE(packets.empty());
+    for (auto const &packet : packets)
+        p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+    static_cast<void>(p.server->drain_events());
+    for (std::size_t i = 0; i < body.size(); ++i)
+        p.server->extend_stream_credit(id, stream, 1);
+    ASSERT_EQ(reads(), before);
+    static_cast<void>(p.server->drain_packets());
+    EXPECT_EQ(reads(), before + 1);
+    static_cast<void>(p.server->next_timeout());
+    EXPECT_EQ(reads(), before + 1);
+}
+
+/**
+ * @test A packet already waiting for collection cannot pay a later read's or credit's write attempt
+ * @brief QB-1284: keep the send's packet and exclude the deadline as a cause for the write. One drain must suffice.
+ */
+TEST_F(QuicServerExpiry, AReadOrCreditAfterASendStillGetsItsWrite) {
+    auto &client = *p.clients.front();
+    for (bool const credit : {false, true}) {
+        SCOPED_TRACE(credit ? "returned credit" : "received packet");
+        p.server->send_stream_data(id, stream, bytes, false);
+        if (credit) {
+            p.server->extend_stream_credit(id, stream, 1);
+        } else {
+            client.send_stream_data(0, stream, bytes, false);
+            const auto sent = client.drain_packets();
+            ASSERT_FALSE(sent.empty());
+            for (auto const &packet : sent)
+                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+        }
+        const auto before = h::write_attempts(*p.server, id).value();
+        h::give_drain_time(clock::time_point::min());
+        const auto packets = p.server->drain_packets();
+        h::give_drain_time(std::nullopt);
+        EXPECT_FALSE(packets.empty());
+        EXPECT_EQ(h::write_attempts(*p.server, id).value(), before + 1);
+        EXPECT_FALSE(p.server->wants_write());
+        static_cast<void>(p.server->drain_events());
+    }
+}
+
+/**
+ * @test A close takes the place of a pending expiry
+ * @brief QB-1284: a close is immediately due, then leaves the heap when told, without a library sample.
+ */
+TEST_F(QuicServerExpiry, CloseReplacesADeferredDeadline) {
+    const auto before = reads();
+    p.server->extend_stream_credit(id, stream, 1);
+    p.server->close_connection(id, 0, "done");
+    EXPECT_LE(p.server->next_timeout(), clock::now());
+    EXPECT_EQ(reads(), before);
+    static_cast<void>(p.server->drain_events());
+    EXPECT_EQ(p.server->next_timeout(), clock::time_point::max());
+    EXPECT_FALSE(h::kept_deadline(*p.server, id));
+}
+
+/**
+ * @test A timer call can be the first reader of the deadline after a credit
+ * @brief QB-1284: the deliberately early key cannot trigger a timer before the actual expiry.
+ */
+TEST_F(QuicServerExpiry, TimerChecksThePendingDeadlineBeforeTakingTheDue) {
+    const auto real = p.server->next_timeout();
+    ASSERT_NE(real, clock::time_point::max());
+    stale();
+    const auto before  = h::write_attempts(*p.server, id);
+    const auto samples = reads();
+    p.server->extend_stream_credit(id, stream, 1);
+    p.server->on_timeout(real - std::chrono::seconds(1));
+    EXPECT_EQ(h::write_attempts(*p.server, id), before);
+    EXPECT_EQ(reads(), samples + 1);
 }
 
 } // namespace quic_server_expiry_test
@@ -5654,6 +5743,31 @@ TEST(QuicNativeServerTurn, AConnectionWhosePeerWithholdsItsCreditIsNeitherVisite
         total = std::accumulate(got.begin(), got.end(), std::uint64_t{0});
     }
     EXPECT_EQ(total, n * payload.size()) << "the bytes held for the peers' credit did not all arrive once it was granted";
+}
+
+/**
+ * @test A DATAGRAM alone refreshes the listener's deadline after its write
+ * @brief QB-1284: start with a clean key so no pending stream read can supply the refresh.
+ */
+TEST(QuicNativeServerTurn, ADatagramWriteRefreshesItsDeadline) {
+    namespace t = quic_handshake_ready_test;
+    namespace h = qb::io::quic::test;
+    ASSERT_TRUE(require_ssl_files());
+    t::peers               p;
+    qb::io::quic::settings datagrams;
+    datagrams.enable_datagrams        = true;
+    datagrams.max_datagram_frame_size = 1200;
+    p.server->configure(datagrams);
+    p.start(1, datagrams);
+    ASSERT_NE(p.ids[0], 0u);
+    const auto id = p.ids[0];
+    static_cast<void>(p.server->next_timeout());
+    const auto before = h::expiry_reads(*p.server, id).value();
+    ASSERT_TRUE(h::plant_kept_state_error(*p.server, id, h::kept_state_family::deadline));
+    p.server->send_datagram(id, t::bytes_of("data"));
+    const auto next = p.server->next_timeout();
+    EXPECT_EQ(h::expiry_reads(*p.server, id).value(), before + 1);
+    EXPECT_EQ(next, h::kept_deadline(*p.server, id).value());
 }
 
 /**

@@ -502,12 +502,13 @@ public:
     void
     on_timeout(std::chrono::steady_clock::time_point now) override {
         if (_server_parent) {
-            // The connections due at `now` only -- whose kept deadline (settle(): the library's own reading after their
-            // last call) has passed: ngtcp2 asks its expiry handled once that time has passed (ngtcp2.h of 1.26.0,
+            // Read any pending expiry before choosing the connections due at now. A direct backend user
+            // can run a timer between a read and a drain. ngtcp2 wants the expiry handled when due (ngtcp2.h of 1.26.0,
             // ngtcp2_conn_get_expiry2() and ngtcp2_conn_handle_expiry(), 4765-4794), and a connection changes under
             // its own calls only (Huly QB-1284). Taken out of the heap first, so a connection still due after its
             // service -- a kept close -- is served once a pass; each served, the first failure going on after the
             // last: stopped at it, the connections after it waited for the next pass (Huly QB-1283).
+            refresh_expiries();
             native_backend *due = nullptr, *last = nullptr;
             while (!_deadline_heap.empty() && _deadline_heap.front()->_deadline <= now) {
                 native_backend &child = *_deadline_heap.front();
@@ -533,7 +534,9 @@ public:
         }
         if (!_conn)
             return;
-        auto rv = ngtcp2_conn_handle_expiry(connection_for_update(), timestamp(now));
+        // The timer either queues a close (including on failure), or reaches the writer below.
+        // The close has its own deadline. The writer marks once before any allocation or packet.
+        auto rv = ngtcp2_conn_handle_expiry(_conn, timestamp(now));
         if (rv == NGTCP2_ERR_IDLE_CLOSE) {
             queue_close_event(disconnect_reason::idle_timeout, 0, "QUIC idle timeout");
         } else if (rv < 0) {
@@ -549,8 +552,10 @@ public:
         // (Huly QB-1283: a listener's was never due, the connections' deadlines answering for it).
         if (_lost_close.pending) [[unlikely]]
             return _base;
-        if (_server_parent) // the earliest kept deadline of the connections not listed (settle()), in O(1) (Huly QB-1284)
+        if (_server_parent) {
+            refresh_expiries();
             return _deadline_heap.empty() ? std::chrono::steady_clock::time_point::max() : _deadline_heap.front()->_deadline;
+        }
         if (!_conn)
             return std::chrono::steady_clock::time_point::max();
         // Once its close is queued: due at once while that close waits to be drained -- a close a start's own first
@@ -580,6 +585,9 @@ public:
             // after it, timer pass or not --, never ngtcp2_conn_handle_expiry(): the timer pass keeps that. Taken out
             // of the heap first, then each settled back with a write attempt owed: one attempt a drain, a connection
             // still due after it attempted again at the next drain (Huly QB-1284).
+            // A connection with a deferred deadline is already on the ready list, with an unconditional
+            // write attempt pending. Its old key cannot cancel that attempt or add a second one. The writer
+            // settles the new key, so do not sample it just before running the writer.
             const auto      now = drain_time();
             native_backend *due = nullptr, *last = nullptr;
             while (!_deadline_heap.empty() && _deadline_heap.front()->_deadline <= now) {
@@ -606,9 +614,8 @@ public:
                 QB_IO_QUIC_VISITED();
                 std::vector<packet> packets;
                 if (!child->_packets.empty() && !child->_transport_pending && !child->_attempt_owed) {
-                    // A send already ran the writer to its stopping point. A read or credit sets _transport_pending,
-                    // a reset, stop or expiry sets _attempt_owed (above). Until then only the packets move, leaving
-                    // the library, statistics and both heap keys untouched (QB-1284).
+                    // A send, a timer pass or a close may already have produced packets. They can move on their own
+                    // only if no read or credit requested another write and no reset, stop or deadline owes one.
                     packets.swap(child->_packets);
                     settle_work(*child);
                 } else {
@@ -827,29 +834,36 @@ public:
     void
     extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) override {
         if (_server_parent) {
-            if (auto *connection = server_connection(connection_id))
-                access(*connection)->extend_stream_credit(0, stream_id, bytes);
+            if (auto *child = server_connection(connection_id)) {
+                if (const auto rv = child->grant_credit(stream_id, bytes); rv != 0) [[unlikely]] {
+                    access(*child)->write_connection_close(rv, "QUIC stream flow-control credit update failed");
+                } else if (!child->_expiry_link) {
+                    // A credit changes neither statistics nor RTT. When the read already left this
+                    // connection ready to write with a pending deadline, the listener has no work.
+                    settle(*child);
+                }
+            }
             return;
         }
-        if (names_another_connection(connection_id))
-            return; // an id naming no connection of this one acts on nothing (Huly QB-1284)
+        if (!names_another_connection(connection_id)) {
+            if (const auto rv = grant_credit(stream_id, bytes); rv != 0)
+                write_connection_close(rv, "QUIC stream flow-control credit update failed");
+        }
+    }
+
+    int
+    grant_credit(std::uint64_t stream_id, std::uint64_t bytes) noexcept {
         if (!_conn || bytes == 0)
-            return;
+            return 0;
         const auto id = static_cast<int64_t>(stream_id);
         const auto rv = ngtcp2_conn_extend_max_stream_offset(connection_for_update(), id, bytes);
-        // A stream this side opened one-way receives nothing: no credit, its own or the connection's, and no write due
-        // (Huly QB-1283: ngtcp2's INVALID_ARGUMENT closed the whole connection; a stream gone, which ngtcp2 answers 0,
-        // gets both).
-        if (rv == NGTCP2_ERR_INVALID_ARGUMENT) [[unlikely]]
-            return;
-        if (rv != 0) {
-            write_connection_close(rv, "QUIC stream flow-control credit update failed");
-            return;
-        }
+        // A stream this side opened one-way receives nothing. The library returns zero for a stream
+        // already gone, which still earns the connection its credit (QB-1283).
+        if (rv != 0)
+            return rv == NGTCP2_ERR_INVALID_ARGUMENT ? 0 : rv;
         ngtcp2_conn_extend_max_offset(_conn, bytes);
-        // The endpoint flushes outside dispatch and once after a read's credit callbacks.
-        // Direct backend callers observe the due attempt through wants_write()/drain_packets().
         _transport_pending = _started && !_closing;
+        return 0;
     }
 
     void
@@ -1062,9 +1076,9 @@ private:
         return connection_id != 0 && connection_id != _connection_id;
     }
 
-    /// Mark before entering ngtcp2. A read (including its callbacks), a write batch, a stream operation,
-    /// returned credit or a timer can change the expiry even if a later step throws. The listener samples
-    /// it once when the call returns or unwinds, after the last packet and its transmit time (QB-1284).
+    /// Mark before entering ngtcp2. A read, a timer, a stream operation or a write can move the expiry
+    /// even if the call unwinds. When a write attempt is already pending, the first reader of the deadline
+    /// or the write itself will refresh it. The batch includes the final transmit time (QB-1284).
     [[nodiscard]] ngtcp2_conn *
     connection_for_update() noexcept {
         _expiry_dirty = true;
@@ -1187,14 +1201,18 @@ private:
         _scid_scratch.resize(n);
         conn_get_scid(child->_conn, _scid_scratch.data());
 
+        // The common case is a stable set in the same order. Compare the socket library's bytes
+        // directly, including any embedded zero. Materialize keys only for an actual index update.
+        if (std::equal(_scid_scratch.begin(), _scid_scratch.end(), child->_indexed_scid_keys.begin(), child->_indexed_scid_keys.end(),
+                       [](ngtcp2_cid const &cid, std::string const &key) {
+                           return std::string_view(reinterpret_cast<char const *>(cid.data), cid.datalen) == key;
+                       }))
+            return;
+
         _cid_key_scratch.clear();
         _cid_key_scratch.reserve(n);
-        for (std::size_t i = 0; i < n; ++i)
-            _cid_key_scratch.push_back(cid_key(_scid_scratch[i]));
-
-        // Unchanged (ngtcp2 keeps a stable order): nothing to do.
-        if (_cid_key_scratch == child->_indexed_scid_keys)
-            return;
+        for (auto const &cid : _scid_scratch)
+            _cid_key_scratch.push_back(cid_key(cid));
 
         // Retire the keys this child no longer advertises. `_local_cid_key` and
         // `_original_dcid_key` are installed by the accept path and must survive rotation, so they
@@ -1633,6 +1651,9 @@ private:
         _transport_pending = false;
         if (!_conn || !_started)
             return;
+        // One mark covers the entire batch, whether the first write is a DATAGRAM or a stream,
+        // and a timer serviced just before it. It must precede even a failure preparing the write.
+        auto *const updating = connection_for_update();
 #ifdef QB_IO_QUIC_TEST_HOOKS
         ++_write_attempts; // the cases count the attempts a connection is given (Huly QB-1284)
 #endif
@@ -1713,12 +1734,11 @@ private:
 #else
             const auto now = timestamp(std::chrono::steady_clock::now());
 #endif
-            const auto written =
-                injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
-                : datagram ? ngtcp2_conn_writev_datagram(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
-                                                         NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
-                           : ngtcp2_conn_writev_stream(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &datalen, flags,
-                                                       stream_id, vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
+            const auto written = injected_write_failure() ? static_cast<ngtcp2_ssize>(NGTCP2_ERR_NOMEM)
+                                 : datagram ? ngtcp2_conn_writev_datagram(updating, &ps.path, &pi, buf.data(), buf.size(), &datagram_accepted,
+                                                                          NGTCP2_WRITE_DATAGRAM_FLAG_NONE, datagram->id, &vec, 1, now)
+                                            : ngtcp2_conn_writev_stream(updating, &ps.path, &pi, buf.data(), buf.size(), &datalen, flags,
+                                                                        stream_id, vec.len > 0 ? &vec : nullptr, vec.len > 0 ? 1 : 0, now);
 
             if (written == 0) {
                 // Congestion, pacing or nothing left: nothing else fits either. A stream refused by the
@@ -1828,9 +1848,11 @@ private:
         ngtcp2_path_storage                              ps;
         ngtcp2_path_storage_zero(&ps);
         ngtcp2_pkt_info pi{};
-        const auto      written = ngtcp2_conn_write_connection_close(connection_for_update(), &ps.path, &pi, buf.data(), buf.size(), &ccerr,
-                                                                     timestamp(std::chrono::steady_clock::now()));
-        _closing                = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283)
+        // Both callers queue or retain the close even when writing or storing its packet throws.
+        // A close has qb's own deadline, independent of ngtcp2's expiry.
+        const auto written = ngtcp2_conn_write_connection_close(_conn, &ps.path, &pi, buf.data(), buf.size(), &ccerr,
+                                                                timestamp(std::chrono::steady_clock::now()));
+        _closing           = true; // ngtcp2 is closing from here, whether its packet is kept or not (Huly QB-1283)
         if (written > 0) {
             packet pkt;
             fill_packet_path(pkt, ps);
@@ -2520,17 +2542,21 @@ private:
     /// A listener's: the sums of its children's `_counted`, and a max-heap of those not listed by their smoothed RTT.
     stats                         _children_counted{};
     std::vector<native_backend *> _rtt_heap;
-    /// A child's: its deadline as the library read it after its last call (settle()), its slot in the listener's
-    /// `_deadline_heap` (`no_slot` when it holds none), its link in a timer pass's list of the due connections.
+    /// A child's last sampled deadline, heap slot and link in the timer's list of due connections.
+    /// A pending read or credit can leave the sample stale until the next write or deadline query.
     std::chrono::steady_clock::time_point _deadline      = std::chrono::steady_clock::time_point::max();
     std::size_t                           _deadline_slot = static_cast<std::size_t>(-1);
     native_backend                       *_due_next      = nullptr;
-    /// A listener's: a min-heap of its children not listed by their kept deadline -- next_timeout() is its top.
-    std::vector<native_backend *> _deadline_heap;
+    /// A listener keeps its heap and a list of the connections whose next write will refresh their deadline.
+    /// The link back to the slot that points at this child makes removal constant-time even on a close.
+    mutable std::vector<native_backend *> _deadline_heap;
+    mutable native_backend               *_expiry_head = nullptr;
+    native_backend                       *_expiry_next = nullptr;
+    native_backend                      **_expiry_link = nullptr;
     /// A child's: a write attempt is owed it -- by a call that left something for the library to write and nothing that
     /// says so (a reset, a stop), or by a drain that found it due --; its drain_packets() pays it.
     bool _attempt_owed = false;
-    bool _expiry_dirty = false; ///< ngtcp2 has been called through connection_for_update() since the last settle().
+    bool _expiry_dirty = false; ///< ngtcp2 can have changed its expiry since the last sample.
     /// A child's: whether it is in its listener's list of the connections that have work, and its links there.
     bool            _ready      = false;
     native_backend *_ready_prev = nullptr;
@@ -2543,12 +2569,10 @@ private:
     native_backend *_ready_tail       = nullptr;
     std::size_t     _children_wanting = 0;
 
-    // A listener's statistics follow its children (Huly QB-1284): after every access to a child -- `access()`, whose
-    // guard settles it at the end of the expression that made it, an exception included --, settle() replaces what the
-    // child contributed last by what it contributes now (nothing once its close is listed) and moves its slot in the RTT
-    // heap. current_stats() reads the sums and the heap's top. A child changes under its own calls only, each made
-    // through `access()` -- or, at accept and at the listing of its close, followed by settle() --, so the sums are
-    // those a walk over the children would make at every call.
+    // The listener's sums count each child until its close is listed. An access guard settles the
+    // child on return or on an exception. Accept and close listing settle it directly. A successful
+    // credit return on an already pending write changes neither the statistics nor the ready list.
+    // The RTT heap and sums therefore also serve a caller between a read and a drain (QB-1284).
     class child_access {
     public:
         child_access(native_backend &listener, native_backend &child) noexcept
@@ -2632,29 +2656,61 @@ private:
         settle_work(child);
         if (child._close_listed) {
             rtt_heap_remove(child);
-            deadline_heap_remove(child); // told closed: no deadline of its own until the drain after erases it
+            forget_expiry(child);
+            deadline_heap_remove(child); // a listed close has no deadline
             return;
         }
         if (child._rtt_slot == no_slot)
             rtt_heap_push(child); // at accept, its room made there
         else if (previous_rtt != rtt_of(&child))
             rtt_heap_sift(child._rtt_slot);
-
-        // A close has its own deadline, which also changes when its event leaves or goes back. Otherwise
-        // moving events or packets alone cannot change ngtcp2's expiry. A timer pass still needs its slot
-        // back even when the key did not move (QB-1284).
-        const auto previous_deadline = child._deadline;
-        if (std::exchange(child._expiry_dirty, false) || child.close_told_last()) {
-#ifdef QB_IO_QUIC_TEST_HOOKS
-            if (!oracle_attempting && child._conn && !child.close_told_last())
-                ++child._expiry_reads;
-#endif
-            child._deadline = child.next_timeout();
+        // A read or a credit leaves an unconditional write pending. Defer the library call, including
+        // through a drain of events, but keep the heap slot. A close uses qb's own deadline immediately.
+        if (child._transport_pending && child._expiry_dirty && !child.close_told_last()) {
+            if (!child._expiry_link) {
+                child._expiry_next = _expiry_head;
+                if (_expiry_head)
+                    _expiry_head->_expiry_link = &child._expiry_next;
+                child._expiry_link = &_expiry_head;
+                _expiry_head       = &child;
+            }
+        } else if (child._expiry_dirty || child.close_told_last()) {
+            refresh_expiry(child);
         }
+        // A timer or a due drain took the slot out before making the call.
         if (child._deadline_slot == no_slot)
             deadline_heap_push(child);
-        else if (previous_deadline != child._deadline)
+    }
+
+    static void
+    forget_expiry(native_backend &child) noexcept {
+        if (!child._expiry_link)
+            return;
+        *child._expiry_link = child._expiry_next;
+        if (child._expiry_next)
+            child._expiry_next->_expiry_link = child._expiry_link;
+        child._expiry_link = nullptr;
+        child._expiry_next = nullptr;
+    }
+
+    void
+    refresh_expiry(native_backend &child) const noexcept {
+        forget_expiry(child);
+        child._expiry_dirty = false;
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        if (!oracle_attempting && child._conn && !child.close_told_last())
+            ++child._expiry_reads;
+#endif
+        const auto previous = child._deadline;
+        child._deadline     = child.next_timeout();
+        if (child._deadline_slot != no_slot && previous != child._deadline)
             deadline_heap_sift(child._deadline_slot);
+    }
+
+    void
+    refresh_expiries() const noexcept {
+        while (_expiry_head)
+            refresh_expiry(*_expiry_head);
     }
 
     /// Whether a write attempt made now can give a connection's drains something -- a datagram or an event: an attempt
@@ -2690,14 +2746,14 @@ private:
     }
 
     void
-    deadline_heap_place(std::size_t slot, native_backend *child) noexcept {
+    deadline_heap_place(std::size_t slot, native_backend *child) const noexcept {
         _deadline_heap[slot]  = child;
         child->_deadline_slot = slot;
     }
 
     /// The child at `slot` moved up or down to where its deadline belongs.
     void
-    deadline_heap_sift(std::size_t slot) noexcept {
+    deadline_heap_sift(std::size_t slot) const noexcept {
         native_backend *const child = _deadline_heap[slot];
         while (slot > 0 && child->_deadline < _deadline_heap[(slot - 1) / 2]->_deadline) {
             deadline_heap_place(slot, _deadline_heap[(slot - 1) / 2]);
@@ -2799,9 +2855,9 @@ public:
     /// whose has_work() is true; after a drain, every connection due at its time got its write attempt; each
     /// connection's write test is counted as it is; each connection's part of the statistics is its statistics -- none
     /// once its close is listed -- and the sums and largest RTT equal a walk's; every connection not listed holds its
-    /// slot in both heaps, ordered, at its kept deadline, which is the library's reading, and none is left in a timer
-    /// pass's list of the due. One pass over the list of the closes, one over the list of the connections that have
-    /// work, one over the connections: O(N + L). check_unlisted_have_nothing() follows a drain's.
+    /// slot in both heaps. A deferred key belongs to a connection already owed a write. The
+    /// remaining keys must match the library. One walk each of the close, work and deferred lists
+    /// and of the connections themselves. check_unlisted_have_nothing() follows a drain's.
     void
     check_server_invariants() const noexcept {
         if (!_server_parent)
@@ -2831,6 +2887,13 @@ public:
                 broken("the list of the connections that have work holds one the listener does not", child->_connection_id);
             if (!child->_ready_next && child != _ready_tail)
                 broken("the list of the connections that have work ends before its tail", child->_connection_id);
+        }
+        std::size_t deferred = 0, pending = 0;
+        for (auto **link = &_expiry_head; *link; link = &(*link)->_expiry_next) {
+            const auto &child = **link;
+            if (++deferred > _server_connections.size() || child._expiry_link != link || !child._expiry_dirty || !child._transport_pending
+                || !child._ready || child._close_listed || child.close_told_last())
+                broken("a deferred deadline has no pending writer or its list is broken", child._connection_id);
         }
         stats       walked{};
         std::size_t marked = 0, in_heap = 0, ready = 0, wanting = 0;
@@ -2869,8 +2932,13 @@ public:
             }
             if (child._rtt_slot >= _rtt_heap.size() || _rtt_heap[child._rtt_slot] != &child)
                 broken("a connection's slot in the RTT heap is wrong", entry.first);
-            if (child._deadline != child.next_timeout())
+            if (child._expiry_dirty) {
+                ++pending;
+                if (!child._expiry_link)
+                    broken("a pending deadline is missing from the list", entry.first);
+            } else if (child._expiry_link || child._deadline != child.next_timeout()) {
                 broken("a connection's kept deadline is not the library's reading (a change not settled)", entry.first);
+            }
             if (child._deadline_slot >= _deadline_heap.size() || _deadline_heap[child._deadline_slot] != &child)
                 broken("a connection's slot in the deadline heap is wrong", entry.first);
             if (child._due_next)
@@ -2884,6 +2952,8 @@ public:
             broken("the list of the connections that have work does not hold every connection marked as in it", 0);
         if (wanting != _children_wanting)
             broken("the count of the connections that want to write is not the number counted", 0);
+        if (deferred != pending)
+            broken("the list of pending deadlines holds another set than the connections", 0);
         if (in_heap != _rtt_heap.size())
             broken("the RTT heap holds another set than the connections not listed", 0);
         if (in_heap != _deadline_heap.size())
@@ -3089,6 +3159,7 @@ public:
     }
     [[nodiscard]] std::chrono::steady_clock::time_point
     next_timeout() const override {
+        checked_after after{inner};
         return inner.next_timeout();
     }
     [[nodiscard]] bool

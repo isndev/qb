@@ -651,6 +651,11 @@ policy.
 
 ### Changed
 
+- **QUIC reads and flow-control credits share a deadline sample with the next write (Huly QB-1284).**
+  When a read or a credit already requires a write, the listener can wait for that write to sample the deadline.
+  An earlier timer pass or `next_timeout()` query refreshes just the pending connections. The drain still attempts
+  the write even when a previous send has already queued packets.
+
 - **A callback `connect()` owns the completion it will call, or does not compile (Huly QB-1284).** The six callback
   connects of `qb/io/async/tcp/connector.h` -- `async::tcp::connect<Socket>()` in four forms,
   `starttls_connect<Socket, Negotiator>()` in two -- kept a callable given by its name as a reference, in 3.3.0 too:
