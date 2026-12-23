@@ -612,6 +612,8 @@ foreach(_qb_ncr fixture own-main none-registered all-disabled own-main-gtest)
     _qb_apply_target_properties(qb-io-test-unit-no-case-ran-${_qb_ncr})
     _qb_set_runtime_output_dir(qb-io-test-unit-no-case-ran-${_qb_ncr} "${CMAKE_BINARY_DIR}/bin/tests")
     _qb_link_test_main(qb-io-test-unit-no-case-ran-${_qb_ncr})
+    # CTest runs these helpers from a script. Build them even when coverage is the first target.
+    set_property(GLOBAL APPEND PROPERTY QB_BUILD_CONTRACT_TARGETS qb-io-test-unit-no-case-ran-${_qb_ncr})
     qb_apply_test_werror(qb-io-test-unit-no-case-ran-${_qb_ncr})
     if(WIN32)
         qb_ensure_runtime_dll_deployer("${CMAKE_BINARY_DIR}/bin/tests" _qb_ncr_deployer)
