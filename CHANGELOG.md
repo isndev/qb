@@ -1301,8 +1301,14 @@ policy.
 - **A qb test binary of which no case ran -- every case skipped itself, or, asked for every case, it had none -- exits
   75, and its ctest entry reads Skipped, where it read Passed (Huly QB-1284).** ctest counts an entry Passed when its
   binary exits 0, and a GoogleTest binary whose every case skipped itself exits 0: in 3.3.0 such an entry read Passed
-  and proved nothing, unless it was registered `REQUIRES live` and its skip printed
-  `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`, which its `SKIP_REGULAR_EXPRESSION` reads as Skipped, as before. Every
+  and proved nothing, unless it was registered `REQUIRES live` and its output held
+  `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE`: 3.3.0's `qb_add_test()` set that phrase as the entry's
+  `SKIP_REGULAR_EXPRESSION`, and CTest reads an entry whose output matches it as Skipped whatever its exit code -- one
+  whose cases ran and passed, one with a failed case among them. `qb_add_test()` sets no skip expression now: a
+  `REQUIRES live` entry is read by its exit code like every other, Skipped when no case of it ran, Failed when one
+  failed, Passed otherwise. For a module or a project that registers a live test through `qb_add_test()` or
+  `qb_register_module_test()`, a binary that prints the phrase while a case of it ran reads Passed, or Failed, where
+  3.3.0 read it Skipped; one whose daemon is unreachable skips every case and reads Skipped as it did. Every
   binary `qb_add_test()` builds -- qb's own, and a module's through `qb_register_module_test()` -- now links
   `qb-test-main`, an archive whose `main()` takes the place of `gtest_main`'s. It returns
   `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75) when no case ran and none failed -- every case the binary was asked to run
