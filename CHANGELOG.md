@@ -1945,6 +1945,15 @@ policy.
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`,
   `AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel`).
 
+- **A connect to a name that resolves to no address tells an error of its own (Huly QB-1284).** In 3.3.0 the async
+  connector set no error there: its completion was handed an empty socket at the next turn of the loop and read
+  whatever the thread's last error held by then. The connector now sets it before the completion runs: the resolver's
+  answer where that is a system code -- `EAI_SYSTEM`'s error on POSIX, the resolver's own code on Windows --, else
+  EADDRNOTAVAIL, an `EAI_*` code having no place in the thread's error; a list of endpoints given empty tells
+  EADDRNOTAVAIL. A typed completion and an awaiter's `error()` carry the resolver's answer itself (under Added).
+  Witnessed in `qb-io-test-system-connector-async` (`AConnectToAnEmptyHostReachesNoAddress`) and in
+  `qb-io-test-system-tls-close-notify` (`ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure`).
+
 - **A connect failure met with no failing system call tells an error of qb's own, set where it is met (Huly
   QB-1284).** A connect's error travels in the thread's last error, which every call of the thread writes, and several
   failures made no call of their own -- a TLS setup refused before any handshake (a client `ssl::Context` that is not
