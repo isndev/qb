@@ -2481,8 +2481,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             detail::session_part(session).assign_quic_ids(connection_id, stream_id);
         else {
             assign_stream_id(session, stream_id);
-            if constexpr (requires(StreamSession &s) { s.assign_connection_id(connection_id); })
-                session.assign_connection_id(connection_id);
+            if constexpr (requires(StreamSession &s) { detail::session_part(s).assign_connection_id(connection_id); })
+                detail::session_part(session).assign_connection_id(connection_id);
         }
     }
 

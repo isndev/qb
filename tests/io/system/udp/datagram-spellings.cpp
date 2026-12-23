@@ -81,7 +81,9 @@ using steady = std::chrono::steady_clock;
 template <typename IO>
 class WholeDatagram : public qb::io::async::AProtocol<IO> {
 public:
-    struct message {};
+    struct message {
+        std::string text;
+    };
 
     explicit WholeDatagram(IO &io) noexcept
         : qb::io::async::AProtocol<IO>(io) {}
@@ -91,8 +93,8 @@ public:
         return this->_io.in().size();
     }
     void
-    onMessage(std::size_t) final {
-        this->_io.on(message{});
+    onMessage(std::size_t size) final {
+        this->_io.on(message{std::string(this->_io.in().cbegin(), size)});
     }
     void
     reset() noexcept final {}
@@ -104,8 +106,20 @@ class Server : public qb::io::async::udp::server<Server> {
 public:
     using Protocol = WholeDatagram<Server>;
 
+    // Application fields sharing internal queue names cannot change a record boundary or a retry.
+    int seal_datagram = 0, cut_datagram = 0, datagram_begun = 0, datagram_place = 0;
+    int begins_past_the_cap = 0, out_as_it_stands = 0, kept_head_may_leave = 0;
+    int _write_pass = 0, _head_tries = 0;
+
+    std::size_t
+    pendingWrite() const noexcept {
+        return 0; // the application's queue is always empty
+    }
+
     void
-    on(Protocol::message &&) {}
+    on(Protocol::message &&request) {
+        *this << "[" << request.text << "]";
+    }
 
     void
     spell_every_text() {
@@ -145,8 +159,12 @@ public:
     static constexpr bool has_reset_on_pending_read = false;
     using Protocol                                  = WholeDatagram<Client>;
 
+    std::vector<std::string> replies;
+
     void
-    on(Protocol::message &&) {}
+    on(Protocol::message &&reply) {
+        replies.push_back(std::move(reply.text));
+    }
 
     void
     spell_every_text() {
@@ -382,7 +400,8 @@ void
 each_spelling_is_one_datagram(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected) {
     object.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
     object.spell_every_text();
-    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms)) << "what the spellings queued never left";
+    EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(object).pendingWrite() == 0u; }, 2000ms))
+        << "what the spellings queued never left";
     for (auto const &datagram : expected)
         EXPECT_EQ(datagram_within(peer, 1000ms), datagram);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
@@ -405,6 +424,28 @@ TEST(UdpDatagramSpellings, AServersOwnMembersPublishThroughEverySpellingTheTexts
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         each_spelling_is_one_datagram(server, peer, {"abc", "de", "fg", "h", "i", "jk", "no!", "on=1", "lm"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The server has its own pendingWrite() returning zero. Only the transport knows which replies still need a write.
+TEST(UdpDatagramSpellings, AnApplicationsEmptyQueueCannotSuppressAReply) {
+    qb::io::async::init();
+    {
+        Server server;
+        Client client;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        client.start();
+        client.setDestination(qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port()));
+        std::vector<std::string> expected;
+        for (auto request : {"a", "bb", "ccc"}) {
+            expected.push_back(std::string("[") + request + "]");
+            client << request;
+            EXPECT_TRUE(pump_until([&] { return client.replies.size() >= expected.size(); }, 2000ms));
+            EXPECT_EQ(client.replies, expected);
+        }
     }
     qb::io::async::listener::current.clear();
 }

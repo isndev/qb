@@ -94,6 +94,10 @@ class TextServerClient : public use<TextServerClient>::tcp::client<TextServer> {
 public:
     using Protocol = qb::protocol::text::command<TextServerClient>;
 
+    // Neither registration nor the echo loop may resolve a transport operation on this class.
+    int transport_io_type = 0, start = 0, disconnect = 0, shared = 0;
+    int read = 0, in = 0, flush = 0, eof = 0, write = 0, pendingWrite = 0, max_write_buffer_size = 0;
+
     explicit TextServerClient(IOServer &server)
         : client(server) {}
 
@@ -107,6 +111,7 @@ public:
 
 class TextServer : public use<TextServer>::tcp::server<TextServerClient> {
 public:
+    int session = 0; // the client's shared() still asks its registry
     void
     on(IOSession &) {
         g_server_connections.fetch_add(1);
@@ -430,6 +435,12 @@ class LingerServer;
 class LingerSession : public use<LingerSession>::tcp::client<LingerServer> {
 public:
     using Protocol = qb::protocol::text::command<LingerSession>;
+
+    // ExtractingALingeringSessionCancelsItsLinger must cancel the io timer even with this member.
+    void
+    cancel_linger() {
+        ADD_FAILURE() << "extraction called the application instead of the io base";
+    }
 
     explicit LingerSession(IOServer &server)
         : client(server) {}

@@ -289,7 +289,7 @@ public:
      */
     template <typename... Args>
     _Session *
-    registerSession(typename _Session::transport_io_type &&new_io, Args &&...args) {
+    registerSession(typename qb::detail::part_t<_Session, tcp::client>::transport_io_type &&new_io, Args &&...args) {
         if (_ending) // a registry being destroyed takes no session in, refused as past the cap (end_(), Huly QB-1284)
             return new_io.close(), nullptr;
         // DoS hardening: the cap enforced *before* allocating -- `new_io` owns an open FD (and an `SSL*`), closed in O(1).
@@ -305,10 +305,10 @@ public:
             new_io.close();
             return nullptr;
         }
-        auto *const client  = static_cast<qb::detail::part_t<_Session, tcp::client> *>(session.get());
-        client->transport() = std::move(new_io);
-        auto &registered    = *session;
-        registered.start();
+        auto &registered   = *session;
+        auto &client       = qb::detail::part<tcp::client>(registered);
+        client.transport() = std::move(new_io);
+        client.start();
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
             // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
@@ -328,7 +328,7 @@ public:
             }
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
             // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
-            const auto still = _sessions.find(client->id());
+            const auto still = _sessions.find(client.id());
             if (still == _sessions.cend() || still->second != session)
                 return nullptr;
         }
@@ -346,7 +346,7 @@ public:
     unregisterSession(uuid const &ident) {
         auto it = _sessions.find(ident);
         if (it != _sessions.cend())
-            it->second->disconnect();
+            qb::detail::part<tcp::client>(*it->second).disconnect();
     }
 
     /**
@@ -365,16 +365,16 @@ public:
      * @param ident The UUID of the session to extract
      * @return A pair containing the IO object and a boolean indicating success
      */
-    [[nodiscard]] std::pair<typename _Session::transport_io_type, bool>
+    [[nodiscard]] std::pair<typename qb::detail::part_t<_Session, tcp::client>::transport_io_type, bool>
     extractSession(uuid const &ident) {
         const auto it = _sessions.find(ident);
         if (it == _sessions.cend())
-            return {typename _Session::transport_io_type{}, false};
+            return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
         auto keep_alive = it->second;
         // A session in a lingering close (io::close_after_deliver()) leaves it: its bound must not end the
         // session under its new owner (Huly QB-1089).
-        if constexpr (requires { keep_alive->cancel_linger(); })
-            keep_alive->cancel_linger();
+        if constexpr (requires { qb::detail::part<tcp::client>(*keep_alive).cancel_linger(); })
+            qb::detail::part<tcp::client>(*keep_alive).cancel_linger();
         const bool queued = output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
         if constexpr (qb::has_on<_Session, qb::io::async::event::extracted>) {
             // The hook may register or extract sessions: no iterator survives it (a rehash frees the
@@ -382,7 +382,9 @@ public:
             keep_alive->on(qb::io::async::event::extracted{});
             const auto still = _sessions.find(ident);
             if (still == _sessions.cend() || still->second != keep_alive)
-                return {typename _Session::transport_io_type{}, false}; // extracted or replaced inside its hook
+                return {
+                    typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false
+                }; // extracted or replaced inside its hook
             auto t_io = take_transport_(*keep_alive, queued);
             erase_session_(still);
             return {std::move(t_io), true};
@@ -409,7 +411,7 @@ private:
     /// disconnected (Huly QB-1270). Output the session still has queued dies with it -- what was queued before its
     /// extracted hook ran (`queued`), or after: a hook that empties the queue drops that output all the same. A TLS
     /// stream is marked cut first, so that its next owner's close does not tell the peer it is whole (Huly QB-1270).
-    [[nodiscard]] static typename _Session::transport_io_type
+    [[nodiscard]] static typename qb::detail::part_t<_Session, tcp::client>::transport_io_type
     take_transport_(_Session &session, bool queued) {
         // The base's own stop(), through the base: a session may declare a `stop()` -- or a `base_io_t` -- of its own.
         if constexpr (requires { static_cast<detail::session_io_base_t<_Session> &>(session).stop(); })
@@ -571,7 +573,7 @@ private:
 
     std::pair<typename session_map_t::iterator, bool>
     emplace_session_(std::shared_ptr<_Session> const &session) {
-        auto placed = _sessions.emplace(static_cast<qb::detail::part_t<_Session, tcp::client> *>(session.get())->id(), session);
+        auto placed = _sessions.emplace(qb::detail::part<tcp::client>(*session).id(), session);
         if (placed.second && _listed_kept) {
             if (table_dense_())
                 forget_listed_();

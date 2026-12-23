@@ -2937,8 +2937,15 @@ suspend(async::detail::borrowed_task_awaiter<borrowed> &awaiter, std::coroutine_
 namespace program_names_test::detail {
 
 struct reading_file : async::file<reading_file> {
-    int in = 0;
+    int in = 0, transport = 0;
 };
+
+TEST(ProgramNames, FileIdentityUsesTheFileTransport) {
+    qb::io::async::init();
+    reading_file reader;
+    auto        &file = static_cast<async::file<reading_file> &>(reader);
+    EXPECT_EQ(reader.ident(), static_cast<std::uint64_t>(file.transport().native_handle()));
+}
 static_assert(std::is_same_v<async::detail::stream_part_t<reading_file>, async::file<reading_file>>);
 static_assert(
     std::is_same_v<async::detail::stream_part_t<chat_session>, async::tcp::client<chat_session, qb::io::transport::tcp, chat_registry>>);

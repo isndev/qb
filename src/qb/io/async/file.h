@@ -86,7 +86,7 @@ public:
      */
     inline uint64_t
     ident() noexcept {
-        return static_cast<_Derived &>(*this).transport().native_handle();
+        return this->transport().native_handle();
     }
 };
 

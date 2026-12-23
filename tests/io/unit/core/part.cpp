@@ -124,6 +124,7 @@ static_assert(!bases::has_io_base<int> && !bases::has_io_base<std::string> && !b
 static_assert(!bases::has_io_base<declared_only>, "an incomplete class has no base to read: for a constraint, none");
 // Two of the six: an io object all the same -- `io_base_t` refuses it (build-contracts/part/two-bases.cpp).
 static_assert(bases::has_io_base<on_two>);
+static_assert(!bases::timeout_of_io_object<on_two>, "a timer on two io bases has no unique one to disconnect");
 // Two specializations of ONE template: the deduction fails as it does for a class with none, and the language gives
 // nothing else to tell them apart. Held here as what it is: the class is asked itself, where each name the two bases
 // declare is ambiguous -- an error at its use, the compiler's.
@@ -230,6 +231,15 @@ struct early : async::buffered_io<early> {
 };
 static_assert(std::is_same_v<insertion, early &>);
 static_assert(std::is_same_v<bases::session_io_base_t<early>, async::buffered_io<early>>);
+
+// Insertion may probe a forward declaration before the timer sees the completed class.
+// The timer must find the real io base even if the program hides the type name too.
+struct late_timer;
+static_assert(!bases::has_io_base<late_timer>);
+struct late_timer : async::buffered_io<late_timer> {
+    int base_io_t = 0;
+};
+static_assert(bases::timeout_of_io_object<late_timer>);
 
 struct cached;
 static_assert(!parts::has_part<cached, async::buffered_io>);

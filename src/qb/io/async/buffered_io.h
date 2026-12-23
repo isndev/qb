@@ -394,8 +394,8 @@ public:
                 self_guard = derived().shared_from_this();
             } catch (std::bad_weak_ptr const &) {
             }
-        } else if constexpr (requires { self_guard = derived().shared(); }) {
-            self_guard = derived().shared();
+        } else if constexpr (requires { self_guard = qb::detail::part<quic::client, quic::detail::session_base>(derived()).shared(); }) {
+            self_guard = qb::detail::part<quic::client, quic::detail::session_base>(derived()).shared();
         }
 
         _on_message     = true;

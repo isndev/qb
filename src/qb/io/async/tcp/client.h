@@ -30,6 +30,11 @@
 #include "../io.h"
 #include <string>
 
+namespace qb::io::async {
+template <typename Derived, typename Session>
+class io_handler;
+}
+
 namespace qb::io::async::tcp {
 
 /**
@@ -143,7 +148,7 @@ public:
      */
     [[nodiscard]] inline auto
     shared() {
-        return server().session(id());
+        return qb::detail::part<qb::io::async::io_handler>(server()).session(id());
     }
 
     /**

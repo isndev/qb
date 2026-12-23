@@ -642,6 +642,20 @@ policy.
 
 ### Changed
 
+- **TCP session keys come from `tcp::client` (Huly QB-1284).** In 3.3.0 the registry keyed a session by
+  `session->id()`. A session class that hid `id()` could use its own UUID for lookup, extraction and removal.
+  The registry now uses the UUID assigned by the TCP client base throughout. If `Client` names that base,
+  use `static_cast<Client const &>(*session).id()` with `session()`, `extractSession()` and `unregisterSession()`.
+  Applications with stable account IDs can associate each account with its current client UUID at registration.
+- **Component operations use the public qb base (Huly QB-1284).** A class that hid one of the operations listed
+  under Fixed to wrap qb's call no longer receives that call. In particular the registry uses the client's
+  `transport_io_type`, `start()`, `disconnect()` and `cancel_linger()`. A session finds its owner through the
+  registry's `session()`. The loop and the framers use the same component buffers. Keep application callbacks
+  in `on(...)`. The class still supplies `Protocol`, the server's `disconnected(uuid)` hook and opt-ins such as
+  `inactivity_timer_t` and `destructible_in_handlers`.
+  In 3.3.0, a private or protected component base could work by granting friendship to internal classes.
+  Make the component base public so qb can select it without depending on those friendships.
+
 - **`qb::PubSub::subscribe()` returns whether the subscriber hears the next publication (Huly QB-1284).** It returned
   `void`, and took any id. It now returns `true` when publications reach the subscriber, now or once its `onInit()`
   completes, and `false`, nothing added, for what they cannot reach: an id of another core, a broadcast or an invalid
@@ -1773,15 +1787,19 @@ policy.
   `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
   named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
-  were. `timeout_of_io_object` and `with_timeout` (`io.h`) still look up `base_io_t` by name. In 3.3.0
+  were. A timer uses the unique io base of the complete class. If both `input<>` and `output<>` are present
+  with no unique choice, the timer runs without selecting either for disconnection. In 3.3.0
   `AProtocol` also names that type as a friend. `AProtocol` needs no friendship for dispatch through
   `IProtocol`, so a component can name its message type even while the component is incomplete.
   `AProtocol` no longer befriends `_IO_::base_io_t`, so a program that names its own class through that alias
   for access to a protocol's protected members now needs another way to reach them.
   Asked of the base:
-  - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `pendingRead()`,
-    `held_input()`, `last_read_filled()` and `out()` through the component that supplies them. The datagram write
-    pass checks the transport's `head_writes_on()`. A name in the application could hide buffered input on resume,
+  - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,
+    `read()`, `write()`, `flush()`, `pendingRead()`, `pendingWrite()`, `max_write_buffer_size()`, `eof()`, `shared()`,
+    `held_input()` and `last_read_filled()` through the component that supplies them. The file watcher uses the
+    component's `do_read` and `close()`, and `file<>::ident()` uses the file's transport. UDP record boundaries,
+    the write request, its retry counter and `head_writes_on()` belong to the transport. A name in the application
+    could hide buffered input on resume,
     leave part of a TLS record unread or direct a write to the application's own queue. The component's
     `has_reset_on_pending_read` and `accepts_connections` determine how the loop treats a datagram and whether
     a handler exception ends a connection. A timer uses the io base for `disconnection_reason()`, `disconnect(int)`
@@ -1842,8 +1860,7 @@ policy.
   An inaccessible or ambiguous conversion, or no unique best base among
   different templates, also gives a `qb::detail::part` diagnostic. Two specializations of the same template can
   prevent deduction, leaving the class itself to answer. A name inherited from both can be ambiguous unless
-  the class resolves it. These selections add no object state. A class that declares none of these names
-  keeps the same generated code.
+  the class resolves it. These selections use reference conversions and add no object state.
 
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** `io_handler`'s
   copy assignment assigned the session table, whose own assignment clears it first: an old session's destructor that

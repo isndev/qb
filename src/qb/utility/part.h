@@ -125,7 +125,7 @@ inline constexpr bool derives_from = [] {
 template <typename T, template <typename...> class... Bases>
 struct its_part {
     static_assert(sizeof(T) == 0, "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public");
-    using type = T; // refused above: its message the only error
+    using type = T; // Keep dependent expressions well-formed where possible after the diagnostic.
 };
 
 template <typename T, template <typename...> class... Bases>
@@ -198,6 +198,11 @@ inline constexpr auto component_of = qb::detail::part<tcp::client, tcp::acceptor
 template <typename T>
 inline constexpr bool has_io_base = qb::detail::has_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
 
+/// Probe for a unique io base without instantiating the diagnostic in its_part. An ambiguous
+/// conversion fails substitution. No base gives void. Ask afresh at the point that needs a complete class.
+template <typename T>
+using found_io_base_t = qb::detail::found_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
+
 /// The async io base of a class -- `input<>`, `output<>`, `io<>`, a watcher, `buffered_io<>` --, the class itself
 /// when it is built on none.
 template <typename T>
@@ -220,9 +225,7 @@ struct session_io_base<T> {
     using type = io_base_t<T>;
 };
 template <typename T>
-requires qb::detail::complete_class<T>
-         && std::is_void_v<qb::detail::found_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>>
-         && requires { typename T::base_io_t; }
+requires qb::detail::complete_class<T> && std::is_void_v<found_io_base_t<T>> && requires { typename T::base_io_t; }
 struct session_io_base<T> {
     using type = typename T::base_io_t; // built on none of qb's: the one it names, its contract
 };
