@@ -536,10 +536,11 @@ policy.
   see, and `scripts/check-abi-macro-split.py` stays the early warning. `qb_add_abi_layout_test()`
   (`cmake/qbAbiLayout.cmake`) registers the compare and eight entries of the script's self-test (`-refusals-1-of-8` to
   `-8-of-8`), and is the hook a qbm module calls for its own headers; the entries skip, saying why, under GCC, under
-  MSVC and on the Microsoft ABI, and so does a compare whose census Apple clang 21's AST dumper crashes on. Measured
-  on qb's unit (Apple clang 21, Release, C++20, every feature): 156 headers and the instantiation header, 24 633
-  records compared in seven modes, 1077 of `qb`, `nanolog`, `ska` and `uuids`, 246 members probed, 262 bodies
-  holding storage (261 laid out, one listed), 46 uses of a default template argument compared; none differs.
+  MSVC and on the Microsoft ABI, and so does a compare whose census Apple clang 21's AST dumper crashes on. The
+  figures `floors.txt` holds are measures of this tree, made with Ubuntu clang 22.1.8 over the sixteen
+  configurations: from 1243 to 1284 records of the project's namespaces compared in every mode, and 270 template
+  bodies laid out under C++23, 274 under C++20 -- 1284 and 274 for C++20 with SSL, compression and logging on. A run
+  that compares or lays out fewer than the row of its configuration fails.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** `qb_add_build_contract()` -- `MODULE`, `NAME`, `SOURCE`, `LINK`, `MESSAGE` (a regular expression),
