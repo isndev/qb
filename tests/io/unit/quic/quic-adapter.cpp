@@ -110,6 +110,30 @@ using qb::io::test::EchoQuicServer;
 using qb::io::test::FakeQuicBackend;
 using qb::io::test::SessionQuicClient;
 
+namespace quic_adapter_kept_close_test {
+using endpoint      = qb::io::async::quic::endpoint;
+using backend_event = qb::io::quic::backend_event;
+struct kept_batch {
+    using type = std::vector<backend_event> endpoint::*;
+};
+
+struct Server : endpoint {
+    using endpoint::endpoint;
+    std::vector<std::uint64_t> connected;
+    std::vector<std::uint64_t> closed;
+
+    void
+    dispatch(qb::io::async::quic::event::connected const &event) override {
+        connected.push_back(event.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &event) override {
+        closed.push_back(event.connection_id);
+    }
+};
+} // namespace quic_adapter_kept_close_test
+template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::kept_batch, &qb::io::async::quic::endpoint::_batch>;
+
 namespace {
 
 // Convenience: hand a fresh FakeQuicBackend to a facade and keep the raw pointer
@@ -404,6 +428,33 @@ TEST(QuicAdapterEndpoint, DelegatesServerLifecycleToBackend) {
     EXPECT_EQ(raw->last_alpn.front(), "h3");
     EXPECT_EQ(raw->last_tls.certificate_file, std::filesystem::path{"cert.pem"});
     EXPECT_EQ(raw->last_tls.private_key_file, std::filesystem::path{"key.pem"});
+}
+
+/**
+ * @test Closing after a retained connected event also drains the closes queued by backend::close()
+ * @brief Two announced peers and one retained connected event precede backend closes. The single
+ *        close() must deliver every close, including the listener's, before returning.
+ */
+TEST(QuicAdapterEndpoint, CloseDrainsBackendClosesAfterAKeptConnectedBatch) {
+    namespace t          = quic_adapter_kept_close_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Server        server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {5, 6});
+    ASSERT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6}));
+
+    // A previous drain kept 7 when listing it failed. The backend holds peer closes;
+    // its close() adds the listener's. No callback has been told 7 yet.
+    auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
+    kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 6, 0, 0, "closed", {}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 7, 0, 0, "closed", {}});
+    raw->close_like_native = true; // adds the listener's close when close() reaches the backend
+
+    server.close();
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6, 7}));
+    EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{5, 6, 7, 0}));
 }
 
 /**
