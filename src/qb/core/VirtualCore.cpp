@@ -763,10 +763,7 @@ VirtualCore::__begin_activation__(Actor &actor, qb::io::async::task<bool> &&init
     // The actor is now Activating: gate its inbound unicast and keep its frame alive.
     actor._activated = false;
     const auto now   = qb::detail::mono_nanos();
-    Activation act;
-    act.init        = std::move(init);
-    act.deadline_ns = activation_deadline_ns ? now + activation_deadline_ns : 0; // 0 ⇒ no deadline
-    _activating.insert(actor.id(), std::move(act));
+    _activating.emplace(actor.id(), std::move(init), activation_deadline_ns ? now + activation_deadline_ns : 0); // 0 ⇒ no deadline
     QB_LOG_VERB(actor << " activating (async onInit in flight)");
 }
 
@@ -830,41 +827,25 @@ VirtualCore::__pump_activations__() {
         return;
     const auto now = qb::detail::mono_nanos();
 
-    // Collect ids, in the order the activations began, before invoking cancellation hooks: a hook may add
-    // an actor whose onInit suspends, growing _activating. No pointer into it may span that callback.
-    // New entries are considered on the next pump. O(activations in flight) (Huly QB-1284).
-    thread_local allocator::region_vector<ActorId> scan_ids;
-    thread_local allocator::region_vector<ActorId> done_ids;
-    scan_ids.clear();
-    done_ids.clear();
-    scan_ids.reserve(_activating.size());
-    // A walk of the activations in flight alone, which changes nothing of the table.
-    _activating.for_each([](ActorId const id, Activation const &) { scan_ids.push_back(id); });
-    for (auto const id : scan_ids) {
-        Activation *const found = _activating.find(id);
-        if (found == nullptr)
-            continue; // a prior hook removed it
-        auto &act = *found;
-        if (act.init.done()) {
-            done_ids.push_back(id);
-        } else if (!act.cancelling && act.deadline_ns && now >= act.deadline_ns) {
-            // Deadline reached, or the stash overflowed: cancel the actor's coro scope so its `onInit()` unwinds
-            // (its cancellation-aware awaiters throw `cancelled_error`); it then reports
-            // `done()` on a later pump and is finalized as a failure below.
-            act.cancelling = true;
-            if (Actor *const actor = __actor_slot__(id)) {
-                QB_LOG_WARN(*actor << " activation " << (act.overflowed() ? "stash overflowed" : "deadline expired") << " — cancelling onInit");
-                actor->__cancel_coro_scope__();
-            }
-        }
-    }
+    // One walk collects the activations whose onInit() is over, in the order they began. It runs no actor's code and
+    // looks nothing up: an activation still in flight costs the pass the reads of its frame's state and its deadline
+    // (Huly QB-1284). What a completion below adds is considered on the next pump.
+    _init_done.clear();
+    bool expired = false;
+    _activating.for_each([&](ActorId const id, Activation const &act) {
+        if (act.init.done())
+            _init_done.push_back(id);
+        else if (act.deadline_ns && now >= act.deadline_ns && !act.cancelling)
+            expired = true;
+    });
+    if (unlikely(expired))
+        __expire_activations__(now);
 
-    for (auto const id : done_ids) {
-        Activation *const found = _activating.find(id);
-        if (found == nullptr)
+    for (auto const id : _init_done) {
+        std::optional<Activation> taken = _activating.take(id);
+        if (!taken)
             continue;
-        Activation act = std::move(*found);
-        _activating.erase(id);
+        Activation &act = *taken;
 
         const bool dying      = _dying_with_frame.erase(id) != 0;
         const bool overflowed = act.overflowed(); // the stash overflowed: failed, whatever it returned
@@ -930,6 +911,34 @@ VirtualCore::__pump_activations__() {
         // After the replay: a `ready_async` waiter resumes (next pass, through the scheduler)
         // to an actor that has already seen everything queued for it while it was Activating.
         __fire_activation_waiters__(act, true);
+    }
+}
+
+void
+VirtualCore::__expire_activations__(std::uint64_t const now) {
+    // The ids first: a cancellation hook runs an actor's code, which may add an actor whose onInit() suspends, growing
+    // `_activating`, or end another one's. No pointer into it spans that call, and what was collected is collected again.
+    allocator::region_vector<ActorId> ids;
+    ids.reserve(_activating.size());
+    _activating.for_each([&ids](ActorId const id, Activation const &) { ids.push_back(id); });
+    _init_done.clear();
+    for (auto const id : ids) {
+        Activation *const act = _activating.find(id);
+        if (act == nullptr)
+            continue; // a prior hook removed it
+        if (act->init.done()) {
+            _init_done.push_back(id);
+        } else if (!act->cancelling && act->deadline_ns && now >= act->deadline_ns) {
+            // Deadline reached, or the stash overflowed: cancel the actor's coro scope so its `onInit()` unwinds
+            // (its cancellation-aware awaiters throw `cancelled_error`); it then reports
+            // `done()` on a later pump and is finalized as a failure there.
+            act->cancelling = true;
+            if (Actor *const actor = __actor_slot__(id)) {
+                QB_LOG_WARN(*actor << " activation " << (act->overflowed() ? "stash overflowed" : "deadline expired")
+                                   << " — cancelling onInit");
+                actor->__cancel_coro_scope__();
+            }
+        }
     }
 }
 
@@ -1330,9 +1339,8 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
         // Dropped here rather than by the pump: its waiters learn the outcome here (QB-62), and its
         // stash dies here -- disposed as on the pump's failure path (until 3.3 this erase freed the
         // stashed bytes without running a single event destructor), and reported (QB-163).
-        Activation activation = std::move(*ait);
-        _activating.erase(id);
-        activation.init = qb::io::async::task<bool>{}; // free completed frame before user teardown
+        Activation activation = *_activating.take(id);
+        activation.init       = qb::io::async::task<bool>{}; // free completed frame before user teardown
         __fire_activation_waiters__(activation, false);
         for (auto &buckets : activation.stash) {
             auto *ev = reinterpret_cast<Event *>(buckets.data());

@@ -650,6 +650,13 @@ policy.
   `unsubscribe()` before dying leaves nothing behind. A publication reaches the subscribers in the order they
   subscribed, as before.
 
+- **A core's pass pays for the actors whose `onInit()` awaits now, not for the most it ever had (Huly QB-1284).** In
+  3.3.0 the pass walked every slot of the table that holds them, a table that never gives one back: a core that had
+  4 096 at once paid for them at each later pass with one in flight. It now walks those in flight alone, in the order
+  their `onInit()` suspended, and completes them in that order (3.3.0: the table's). Instructions a pass, one tick
+  callback included, here against 3.3.0 (g++ 14, arm64): 594 against 705 with one in flight, 1 413 against 3 768 with
+  64, 600 against 13 621 with one after a burst of 4 096; with none, 333 as before.
+
 - **TCP resumes a suspended read through the ordinary framing loop (Huly QB-1284).** The client consumes retained
   bytes before reading the socket again. A successful write advances the queue cursor once and a full drain resets
   the buffer. With no end-of-stream handler, the dispatch restores readability as its last operation, after checking
