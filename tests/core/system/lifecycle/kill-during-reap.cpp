@@ -27,8 +27,8 @@
  *  1. `RemoveActorList` is `qb::unordered_set<ActorId>`. Under NDEBUG that is the ska flat
  *     hash set, where an insert that grows the table reallocates the entry array and
  *     invalidates every live iterator (the sanitizer presets use node-based
- *     `std::unordered_set` and structurally cannot see it — the release-only class from the
- *     earlier deep audit).
+ *     `std::unordered_set` and structurally cannot see it — a class of defect only a
+ *     release build shows).
  *  2. Even setting iterator validity aside, an id inserted *behind* the iterator is never
  *     visited, and the unconditional `clear()` then discards it. The victim is left
  *     `!is_alive()` (so it receives nothing) yet still present in `_actors`, so

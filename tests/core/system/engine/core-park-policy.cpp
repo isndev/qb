@@ -14,7 +14,7 @@
  * `VirtualCore::__workflow__` decides at the end of every pass whether to poll again or to sleep in
  * `Mailbox::wait()`. Until 3.0 that decision was an event-COUNT credit refilled from the previous
  * pass, which parked a one-event-per-pass workload after two or three empty passes (every hop of a
- * ping-pong paid an OS park + wake, axis A of the qb-vs-others audit). It is a TIME floor now —
+ * ping-pong paid an OS park + wake, axis A of qb-vs-others). It is a TIME floor now —
  * `CoreInitializer::setIdleSpin()`, default 50 µs — measured from the first idle pass, and an idle
  * pass is one that moved no event AND left nothing in the core's own pipe. What this file pins,
  * through the one instrument that tells "still polling" from "parked" apart from outside — a qb-io
@@ -26,7 +26,7 @@
  *   - past the floor the core parks INSIDE ITS EVENT LOOP — it owns a timer, so `Mailbox::wait()`
  *     takes the `listener &` form and blocks in `ev_run(EVRUN_ONCE)` under a `latency` cap — and
  *     that same timer fires at its delay, not at `latency`: the loop park honours io deadlines
- *     (axis N of the audit; until 3.2 the core parked on a condition variable and a parked core
+ *     (axis N of qb-vs-others; until 3.2 the core parked on a condition variable and a parked core
  *     consulted no io deadline, so this timer fired at the park timeout). That the core PARKED,
  *     rather than polled its way to the deadline, is measured: the process burns almost no CPU
  *     time across the wait, where a polling core burns the whole of it;

@@ -397,7 +397,7 @@ TEST_F(CoroutineCombinators, AwaitersAreNeitherCopyableNorMovable) {
 }
 
 // =============================================================================
-// Regression (audit BUG-1/BUG-3): multi-frame loser reclamation must not UAF
+// Regression: multi-frame loser reclamation must not UAF
 // =============================================================================
 
 namespace {

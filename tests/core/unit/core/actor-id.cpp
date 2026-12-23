@@ -346,7 +346,7 @@ TEST(ActorIdPool, ClearAndTakePreserveFreeIdentitiesBesideLiveActorsAndServices)
 
 // `ask_take()` names the OWNER actor's core index in the high 16 bits of the id, so two
 // VirtualCores' independent registries (each handing out the same (generation, slot) pairs) can
-// never produce the same id. Without it (the audited type-confusion bug), a cross-core `ask` reply
+// never produce the same id. Without it (a type confusion), a cross-core `ask` reply
 // carrying a colliding id resolved the receiver's own pending slot and handed its `ask_awaiter<E>`
 // an event of the wrong type. Pure codec — no engine, no running core; the entries are given back
 // so the test thread's registry is left as it was found.

@@ -108,8 +108,8 @@ jobs:
           CXXFLAGS: ${{ matrix.cxxflags }}
         run: |
           cp src/qb/utility/abi.h /tmp/abi.h.orig
-          # Neutralise ONLY the retain attribute; `used` stays, which is precisely the state the
-          # audit measured as silently defeated.
+          # Neutralise ONLY the retain attribute; `used` stays, which is precisely the state
+          # measured as silently defeated.
           perl -0pi -e 's/#define QB_ABI_RETAIN __attribute__\(\(retain\)\)/#define QB_ABI_RETAIN \/* control: retain dropped *\//' src/qb/utility/abi.h
           if diff -q /tmp/abi.h.orig src/qb/utility/abi.h >/dev/null; then
             echo "::error::negative control did not modify abi.h - the patch no longer matches"

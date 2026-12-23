@@ -714,7 +714,7 @@ private:
     // A `VirtualCore` that owns io watchers used to park in a condition variable, and
     // while it slept nothing polled its loop: a socket that became readable waited for
     // the core's `latency` timeout (measured: p50 0.9–1.2 ms at 100 µs latency, 15.6 ms at
-    // 10 ms, against 19 µs while polling — qb-vs-others audit, axis N). `run_once_for()`
+    // 10 ms, against 19 µs while polling — qb-vs-others, axis N). `run_once_for()`
     // parks in `ev_run(EVRUN_ONCE)` instead, so io wakes the core at poll latency, and
     // `_wake` is how a PRODUCER on another thread ends that park after enqueuing an
     // event: `ev_async_send` is libev's one thread-safe entry point, and the loop's own
@@ -2086,8 +2086,8 @@ private:
  * without it the weak definition goes hidden and the coalescing stops (measured, same harness).
  *
  * @note Moving this definition back into a `.cpp` reintroduces the split with no diagnostic
- *       from any tool. The audit that found it proposed exactly that ("an out-of-line accessor
- *       defined in the archive") as the fix; measured, an archive-defined accessor's
+ *       from any tool. The fix first proposed for it was exactly that ("an out-of-line accessor
+ *       defined in the archive"); measured, an archive-defined accessor's
  *       function-local `thread_local` returns **two different addresses** in the two images, for
  *       the same reason. Storage that must be unique per process belongs in the header.
  *

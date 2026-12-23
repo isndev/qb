@@ -9,7 +9,7 @@
 
 /**
  * @file system/regression/router-callback-regressions.cpp
- * @brief Two regression pins from the engine audit, plus a positive-control delivery case.
+ * @brief Two regression pins of the engine's router, plus a positive-control delivery case.
  *
  *   - An event type NO actor subscribes to must be dropped+warned, NOT crash the
  *     destination core (the bug threw std::out_of_range in router::memh::route's onError disposer
@@ -76,7 +76,7 @@ struct ReproSender : qb::Actor {
     }
 };
 
-TEST(AuditRepro, UnregisteredEventTypeMustNotKillCore) {
+TEST(RouterCallbackRegression, UnregisteredEventTypeMustNotKillCore) {
     g_probe_delivered.store(false);
     qb::Main engine;
     auto     rid = engine.addActor<ReproReceiver>(0);
@@ -149,7 +149,7 @@ struct CbKiller
     }
 };
 
-TEST(AuditRepro, KilledActorGetsNoFurtherCallbackInSamePass) {
+TEST(RouterCallbackRegression, KilledActorGetsNoFurtherCallbackInSamePass) {
     g_victim_ticks = 0;
     qb::Main engine;
     engine.addActor<CbKiller>(0);

@@ -138,7 +138,7 @@ struct type_id_slot {
  * each with its own `Event.cpp` name table.
  *
  * **Cost.** `nullptr` is a constant initialiser, so this adds no `__mod_init_func` and nothing to
- * order (the property `Event.cpp` documents and the audit's SIOF control pins). The walk is
+ * order (the property `Event.cpp` documents). The walk is
  * O(registered types) and runs **once per type per image**, from the cold outlined initialiser;
  * the routing path still reads one already-initialised local static.
  *

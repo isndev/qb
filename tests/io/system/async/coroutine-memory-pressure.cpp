@@ -22,7 +22,7 @@
  *   - 100 small `unique_ptr<int>` allocations each verify their value survived a suspension and the
  *     batch completes (`count` exactly).
  *
- * Consolidated per the audit: the alloc-pressure tests from coroutine/test-coroutine-edge-cases.cpp
+ * Consolidated here: the alloc-pressure tests from coroutine/test-coroutine-edge-cases.cpp
  * (`LargeDataInCoroutine`) and coroutine/test-coroutine-safety.cpp (`LargeAllocation`,
  * `ManySmallAllocations`) — the same "alloc / touch / complete" shape — are merged into this single
  * file. The non-alloc edge-case/safety tests live in scheduler-stress.cpp and
