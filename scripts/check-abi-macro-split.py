@@ -19,8 +19,8 @@ key a macro supplies, a call that may be a macro's -- and every reading of C++ t
 somewhere. So this script reads no declaration: it reads lines, the comments and literals in them, and the directives;
 where its reading and a compiler's can part, it refuses the file whole instead of reading further. A reason it accepts
 is a human's sentence pinned to the lines it was written for; the digest says when those lines change, not whether the
-sentence is true. What bounds a wrong reason, and the limits below, is the compiled layout check, for the records it
-lays out, the macros it varies, on the host that runs it.
+sentence is true. What bounds a wrong reason, and the limits below, is the compiled layout check
+(scripts/check-abi-layout-modes.py), for the records it lays out, the macros it varies, on the host that runs it.
 
 WHAT IT REFUSES
 ---------------
@@ -312,8 +312,8 @@ LIMITS
   * a value a build mode selects with no `return` under the conditional -- an out-parameter, a global, a local
     assigned there, a `throw`, a different callee, a `return` written outside with its operand under it -- and a macro
     defined outside the unit that expands to `return`, used under it: not seen as a value; what such a function changes
-    in a type is the compiled layout check's to see, and that check lays out a template with its own default arguments
-    only where it is asked to;
+    in a type is scripts/check-abi-layout-modes.py's to see, and that check lays out a template with its own default
+    arguments only where it is asked to;
   * libev's bits read under another name than the two above (`#if (EV_FEATURES) & 2`) where EV_FEATURES is the one
     src/qb/ev/ev.h defines, its two units pinned: that macro is not derived there;
   * a header's template is read as its text stands, not as the header a build writes from it: the macro a
