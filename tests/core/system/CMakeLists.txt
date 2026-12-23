@@ -273,3 +273,9 @@ qb_add_test(MODULE qb-core TIER system NAME metrics-scrape SOURCES engine/metric
 if(NOT WIN32 AND NOT (APPLE AND QB_BUILD_SHARED_LIBS) AND NOT " ${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_CXX_FLAGS} " MATCHES "static-libstdc|static-libc\\+\\+| -static ")
     qb_add_test(MODULE qb-core TIER system NAME delay-clock SOURCES engine/delay-clock.cpp DEPENDS ${PROJECT_NAME} LABELS init patterns serial)
 endif()
+# unpooled-frames is the control of QB_TEST_UNPOOLED_FRAMES=1 (../CMakeLists.txt, Huly QB-1284): with the variable, a read
+# of a dead coroutine frame on a core's thread is a heap-use-after-free the sanitizer reports. AddressSanitizer builds only.
+if(QB_SANITIZE MATCHES "address" AND NOT WIN32)
+    qb_add_test(MODULE qb-core TIER system NAME unpooled-frames SOURCES coroutine/unpooled-frames.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
+    set_tests_properties(qb-core-test-system-unpooled-frames PROPERTIES ENVIRONMENT "QB_TEST_UNPOOLED_FRAMES=1")
+endif()
