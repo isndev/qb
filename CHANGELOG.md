@@ -1042,22 +1042,21 @@ policy.
   `qb::string_to_lower::convert()` had overloads for a string literal, a `const std::string &` and a
   `std::string_view`, so `emplace()`, `try_emplace()` and `operator[]` given an rvalue `std::string` copied it, folded
   the copy and dropped the original -- one allocation a key past the small-string capacity. An insert now folds such a
-  key where the caller holds it and moves it into the map as it is: no string is built. The fold is the new
-  `string_to_lower::fold_in_place()`, which writes only the bytes a fold changes: a key already lowercase (the name of a
-  query parameter, of an HTTP/2 header) reaches the map unwritten.
+  key where the caller holds it and moves it into the map as it is: no string is built. That fold writes only the bytes
+  it changes: a key already lowercase (the name of a query parameter, of an HTTP/2 header) reaches the map unwritten.
   What a caller can see: a `std::string` passed as a non-const rvalue is given up, inserted or not. A key the map did
   not hold is moved into it. A key it already holds stays with the caller of `try_emplace()` or `operator[]`, not
   moved from but FOLDED -- the fold comes before the map can say whether it holds the key -- and `emplace()` leaves it
   as the base map's `emplace` leaves an argument it does not insert (`qb::unordered_map` only reads it). In 3.3.0 such
   a key was copied and left as it was; an lvalue, a const string, a view and a literal still are. A trait of your own
-  gets the same path by offering `static void fold_in_place(char *, std::size_t)` and naming itself (`using folds_as`,
-  under Fixed); otherwise the map converts every key, as before. `string_to_lower::convert()` itself gains a
-  `std::string &&` overload for a direct caller: the folded text in the buffer the argument brought, no allocation,
-  returned as a string of its own like every other overload's result -- a reference bound to it outlives the
-  argument, as it did when the const overload served an rvalue -- and the argument is left moved from, where that
-  overload left it intact. A lookup never consumes its key: the converting branch of a lookup (a base map without
-  heterogeneous lookup, or a trait served by `convert()`; neither shipped alias takes it under the default trait)
-  converts a const view of the key.
+  gets the same path by offering `static void fold_in_place(char *, std::size_t)` and specializing
+  `qb::icase_trait_owns_folds` for itself (under Fixed); otherwise the map converts every key it inserts, as before.
+  `string_to_lower::convert()` keeps the three overloads of 3.3.0 -- a string literal, a `const std::string &`, a
+  `std::string_view` -- and called directly with an rvalue it still returns a folded copy and leaves its argument as
+  it was. Under the default trait a lookup never consumes its key: `convert()` takes it by const reference, and a key
+  longer than the stack buffer is converted from a const view of it. A lookup that converts under a trait of your own
+  hands `convert()` what 3.3.0 handed it: a const view of the key where the base map looks a view up and the trait's
+  `fold()` is callable, the caller's key as it was passed otherwise.
 
 - **`uri::decode()` and `uri::encode()` build their result once, and a query's keys and values are decoded where they
   stay (Huly QB-1248).** In 3.3.0 `decode(std::string_view)` and `encode(std::string_view)` grew their result one
@@ -1538,30 +1537,37 @@ policy.
 
 ### Fixed
 
-- **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
-  QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
-  builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that
-  derives from `qb::string_to_lower` and redefines `convert()` alone inherits that name. In 3.3.0 such a trait had its
-  keys stored by its own `convert()` and its lookups of up to 128 bytes -- `find()`, `at()`, `has()`, `erase(key)` --
-  folded by the inherited ASCII `fold()`: where the two differ, a short key was never found nor erased, while a longer
-  one, and every insert, went through `convert()` and met its entry. Measured on 3.3.0 with a trait that upper-cases
-  in `convert()`, over 19 ways to put a key in crossed with 64 ways to reach it: a 12-byte key met its entry in 342 of
-  1216 crossings and a 200-byte key in 1216 of 1216, in both map kinds; both are now 1216 of 1216.
-  A trait now says its folds are its own by naming itself -- `using folds_as = <the trait>;`, which `string_to_lower`
-  declares -- and the map takes `fold()` and `fold_in_place()` from such a trait only. A trait that derives from one
-  inherits a name that is its base's: its `convert()` serves every path, insert and lookup alike, so a key put in by
-  any form is found, erased and replaced by every other, and its `lookup_fold_capacity` is 0 -- a lookup builds a
-  `std::string`. A derived trait with folds of its own keeps the stack fold by declaring a `using folds_as` of its
-  own -- until it does, `convert()` serves it -- and then answers for both names in sight: it redefines both, or
-  deletes the one it would only inherit (`static void fold_in_place(char *, std::size_t) = delete;`). A trait with no
-  `folds_as` in sight -- one that derives from no trait that names itself -- is asked what 3.3.0 asked, by name:
-  `convert()` and `fold()`, never `fold_in_place()`. The default trait and every map that names no trait compile to
-  the code they compiled to: the object file of a probe of 105 functions over three map shapes and every key form is
-  byte for byte the same before and after, at `-O2`, `-O3` and `-O0`, with AppleClang and with g++.
+- **A trait derived from `qb::string_to_lower` is served by its `convert()` on every path of a case-insensitive map
+  unless it says its folds are its own (Huly QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map`
+  -- stores the key its trait's `convert()` builds and looks a key of up to 128 bytes up through the trait's `fold()`,
+  which 3.3.0 found by name: a trait that derives from `qb::string_to_lower` and redefines `convert()` alone inherits
+  that name. In 3.3.0 such a trait had its keys stored by its own `convert()` and its lookups of up to 128 bytes --
+  `find()`, `at()`, `has()`, `erase(key)` -- folded by the inherited ASCII `fold()`: where the two differ, a short key
+  was never found nor erased, while a longer one, and every insert, went through `convert()` and met its entry.
+  A trait's author now says that its folds are its own with one line at namespace scope, before the first use of a
+  map of that trait: `template <> inline constexpr bool qb::icase_trait_owns_folds<MyTrait> = true;`. The line names
+  one type and never a class derived from it, and `qb::string_to_lower` has it: a map that names no trait folds its
+  lookups on the stack as in 3.3.0. What each kind of trait gets:
+  - a class derived from `qb::string_to_lower` that has no such line, whether it redefines `convert()` or declares
+    nothing at all, is served by its `convert()` on every path, insert and lookup alike: a key put in by any form is
+    found, erased and replaced by every other, and its `lookup_fold_capacity` is 0. A lookup of a key of up to 128
+    bytes then builds a `std::string` where 3.3.0 folded the key on the stack: one allocation for a key past the
+    standard library's small-string capacity (measured on one `find()`: from 16 bytes with libstdc++, from 23 with
+    libc++), where 3.3.0 made none;
+  - the line gives such a class the stack fold back: `lookup_fold_capacity` is 128 again and a lookup of up to 128
+    bytes allocates nothing (measured on the same `find()`). It is right only where the `fold()` in sight, inherited
+    or the trait's own, folds as its `convert()` does: a class that leaves `convert()` alone, or one that redefines
+    both. With the line, a `static void fold_in_place(char *, std::size_t)` the trait offers also serves a
+    `std::string` given up to an insert (under Changed); a trait that offers none has such a key converted;
+  - a trait that derives from no `qb::string_to_lower` is asked what 3.3.0 asked, by name: `convert()`, and `fold()`
+    for a lookup of up to 128 bytes. It needs the line only for `fold_in_place()`.
+
   `find()`, `at()` and `has()` take a `const char *` on every icase map: a map that converts its lookups -- a base map
   without view lookup, or a trait served by `convert()` -- goes through a view of it, where two `convert()` overloads
   tie on the pointer. `emplace()`, `try_emplace()`, `operator[]` and `erase(key)` take none, as in 3.3.0, and the
-  reference no longer lists that form for them. Witnessed in `qb-core-test-unit-icase-map-trait`.
+  reference no longer lists that form for them. Witnessed in `qb-core-test-unit-icase-map-trait`, which crosses 19
+  ways to put a key in with 64 ways to reach it, at 12 and at 200 bytes, in both map kinds, and in
+  `qb-core-test-unit-icase-map-compat`.
 
 - **At the sites listed here, a name one of qb's bases declares is asked of that base: a member of the program's
   class under the same name answers nothing there (Huly QB-1284).** A base of qb's reaches the class built on it to
