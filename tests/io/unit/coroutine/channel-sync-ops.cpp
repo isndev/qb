@@ -1095,16 +1095,37 @@ struct plain_send_waiter_entry {
     void                   *next;
     bool                    linked;
 };
+
+/// A value that only moves, that may throw as it does, and that nothing makes by default.
+struct only_moves {
+    explicit only_moves(int x)
+        : v(x) {}
+    only_moves(only_moves &&o) noexcept(false)
+        : v(o.v) {}
+    only_moves &
+    operator=(only_moves &&o) noexcept(false) {
+        v = o.v;
+        return *this;
+    }
+    int v;
+};
+
+template <typename Channel, typename Value>
+concept sends_a_copy = requires(Channel ch, Value const &v) { ch.try_send(v); };
 } // namespace channel_sync_ops_test
 
 // Nothing is added for a T that moves without throwing: channel<int>'s node has no failure slot and keeps its size;
-// a T whose move may throw has one. And every member of channel<T> compiles for both kinds of T: an explicit
-// instantiation definition instantiates them all (QB-1284).
+// a T whose move may throw has one. And every member of channel<T> compiles for both kinds of T, and for a T that only
+// moves, whose channel has not the two members that copy: an explicit instantiation definition instantiates them all (QB-1284).
 static_assert(!channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<int>::send_waiter_entry>);
 static_assert(sizeof(qb::io::async::channel<int>::send_waiter_entry) == sizeof(channel_sync_ops_test::plain_send_waiter_entry));
 static_assert(channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<channel_sync_ops_test::move_may_throw>::send_waiter_entry>);
 template class qb::io::async::channel<int>;
 template class qb::io::async::channel<channel_sync_ops_test::move_may_throw>;
+template class qb::io::async::channel<channel_sync_ops_test::only_moves>;
+template class qb::io::async::channel<std::unique_ptr<int>>;
+static_assert(channel_sync_ops_test::sends_a_copy<qb::io::async::channel<int>, int>);
+static_assert(!channel_sync_ops_test::sends_a_copy<qb::io::async::channel<std::unique_ptr<int>>, std::unique_ptr<int>>);
 template class qb::io::async::cancellable_operation<int>;
 
 // ---------------------------------------------------------------------------

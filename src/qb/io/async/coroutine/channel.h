@@ -441,15 +441,15 @@ public:
     }
 
     /**
-     * @brief Non-blocking try send (copy)
+     * @brief Non-blocking try send (copy); a `T` that cannot be copied has the move form alone
      * @param value Value to send
      * @return true if sent, false if buffer full or closed
      */
     bool
-    try_send(const T &value) {
-        if (_closed)
-            return false;
-        return deliver(value);
+    try_send(const T &value)
+    requires std::is_copy_constructible_v<T>
+    {
+        return !_closed && deliver(value);
     }
 
     /**
@@ -575,14 +575,15 @@ public:
      * token reads false (the channel's destructor closed it, which resolved the state and unlinked the node).
      * A state already resolved (an earlier channel of the same select delivered during this registration) is
      * not queued. A node is registered on one channel at a time: registering one still linked is a caller error,
-     * asserted in a debug build (it would rewrite the list it hangs in).
+     * asserted in a debug build (it would rewrite the list it hangs in). The state holds a `std::any`: a copyable `T`.
      */
     void
-    register_select_waiter(select_waiter_entry &entry, channel_select_state &state, size_t idx) {
+    register_select_waiter(select_waiter_entry &entry, channel_select_state &state, size_t idx)
+    requires std::is_copy_constructible_v<T>
+    {
         assert(!entry.linked && "channel::register_select_waiter: the node is already linked");
         if (state.resolved)
             return;
-        // Fast path: value already in buffer
         if (!_buffer.empty()) {
             T val = std::move(_buffer.front());
             _buffer.pop_front();
@@ -597,10 +598,9 @@ public:
         entry.state = &state;
         entry.index = idx;
         link_select(entry);
-        // Rendezvous (capacity==0) sender-first: if a sender is already parked with a value, wake one
-        // -- the wake hands its value to this select/recv_for waiter. Without this, select() and
-        // recv_for() never observe a pending rendezvous value that recv()/try_recv() would (a parked
-        // sender is only ever served by a wake). Mirrors recv_awaiter::await_suspend.
+        // Rendezvous (capacity==0) sender-first: wake one parked sender, whose value goes to this select/recv_for
+        // waiter. Without this, select() and recv_for() never observe a pending rendezvous value that recv()/try_recv()
+        // would (a parked sender is only ever served by a wake). Mirrors recv_awaiter::await_suspend.
         wake_one_sender();
     }
 
