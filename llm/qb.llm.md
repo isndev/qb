@@ -1153,7 +1153,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   socket forwards `tls_failure()` and `tls_failure_message()`, or is told `std::errc::protocol_error` (generic). After a
   TLS failure `system_error()` answers the marker `qb::io::ssl::failure_marker`: read the event's `error_code`. A
   connect that fails hands its callback a socket never open that carries the record, the thread's error the connect's
-  own; `co_await tcp::connect()` resumes empty, its awaiter's `error()` / `message()` saying why. Names: Boost.Asio's
+  own; `co_await tcp::connect()` resumes empty, its awaiter's `error()` / `message()` saying why -- `message()` is
+  OpenSSL's reason, or on POSIX the resolver's sentence, and empty for a system code, which every resolver answer is on
+  Windows: `error().message()` reads one on every platform. Names: Boost.Asio's
   (`boost::asio::ssl::error`), `handshake_not_completed` qb's. _(ssl/error.h, the enum `error`; teardown.h,
   `disconnected_of`; ssl/socket.h, `tls_failure`; tcp/connector.h, `deliver_failed`)_
 - **A TLS connection this side ends sends `close_notify` before the FIN and never waits for the peer's** (3.4,
