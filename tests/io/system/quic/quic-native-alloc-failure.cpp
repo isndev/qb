@@ -780,13 +780,10 @@ TEST(QuicNativeAllocFailure, ARefusedAllocationKeepsEveryEventOfTheBatch) {
 }
 
 /**
- * @test Datagrams queued before a packet drain failed leave at the next writable event
- * @brief Huly QB-1283: an allocation refused in the queueing of a drain's packets -- a node of the
- *        endpoint's datagram queue -- left the ones queued before it waiting for the next read or timeout of the
- *        endpoint: a server's first flight waited a PTO. The drain's guard asks for a writable event when datagrams
- *        wait. An endpoint over the fake backend, every allocation of its poll swept: what was queued reaches its peer
- *        with no further call of the endpoint. Forty packets, so that a push crosses a block of every standard
- *        library's deque (libc++ holds 17 of them, libstdc++ 2, MSVC 1).
+ * @test Datagrams queued before a packet drain failed leave at the next writable event.
+ * @brief With a budget of one packet, the first drain leaves one queued. Fail each allocation
+ *        while the second batch joins it. The loop alone must deliver both batches, in order.
+ *        Repeat on close, whose second drain and last write must leave nothing behind.
  */
 TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNextWritableEvent) {
     if (kStlAllocatesInNoexcept)
@@ -797,60 +794,73 @@ TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNe
     ASSERT_EQ(peer.set_nonblocking(true), 0);
     qb::io::endpoint to;
     to.as_in("127.0.0.1", peer.local_endpoint().port());
-    const auto received = [&peer] {
-        std::size_t          count = 0;
-        std::array<char, 64> buffer{};
-        qb::io::endpoint     from;
-        while (peer.read(buffer.data(), buffer.size(), from) > 0)
-            ++count;
-        return count;
-    };
-    std::size_t refused = 0, left_at_once = 0;
-    std::size_t n = 1;
-    for (; n < kBound; ++n) {
-        static_cast<void>(received()); // nothing of the case before counts
-        auto                          fake = std::make_unique<qb::io::test::FakeQuicBackend>();
-        auto *const                   raw  = fake.get();
-        qb::io::async::quic::endpoint endpoint{std::move(fake)};
-        ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-        for (int i = 0; i < 40; ++i) {
-            qb::io::quic::packet pkt;
-            pkt.remote = to;
-            pkt.payload.assign(16, static_cast<std::byte>('a' + i % 26));
-            raw->queued_packets.push_back(std::move(pkt));
-        }
-        arm(n);
-        bool threw = false;
-        try {
+    for (bool closing : {false, true}) {
+        SCOPED_TRACE(closing ? "close" : "poll");
+        std::size_t refused = 0;
+        std::size_t n       = 1;
+        for (; n < kBound; ++n) {
+            SCOPED_TRACE(n);
+            auto                   fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+            auto *const            raw  = fake.get();
+            qb::io::quic::settings settings;
+            settings.udp_tx_batch_size = 1;
+            qb::io::async::quic::endpoint endpoint{std::move(fake), settings};
+            ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            const auto queue = [&](int i) {
+                qb::io::quic::packet pkt;
+                pkt.remote = to;
+                pkt.payload.assign(16, static_cast<std::byte>(i));
+                raw->queued_packets.push_back(std::move(pkt));
+            };
+            queue(0);
+            queue(1);
             endpoint.poll();
-        } catch (std::bad_alloc const &) {
-            threw = true;
+            constexpr int packets = 42;
+            for (int i = 2; i < packets; ++i)
+                queue(i);
+            arm(n);
+            bool threw = false;
+            try {
+                if (closing)
+                    endpoint.close();
+                else
+                    endpoint.poll();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            const bool hit = disarm();
+            if (threw)
+                ++refused;
+            if (closing) {
+                // Storage comes first. If that failed, only the retry reached the backend.
+                EXPECT_EQ(raw->drain_packets_calls - raw->packet_drains_at_close, 1);
+                EXPECT_TRUE(raw->queued_packets.empty());
+            }
+            int        received = 0;
+            const auto collect  = [&] {
+                std::array<char, 64> buffer{};
+                qb::io::endpoint     from;
+                while (peer.read(buffer.data(), buffer.size(), from) > 0) {
+                    EXPECT_EQ(static_cast<unsigned char>(buffer[0]), received);
+                    ++received;
+                }
+            };
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (received < packets && std::chrono::steady_clock::now() < deadline) {
+                qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+                collect();
+            }
+            EXPECT_EQ(received, packets);
+            if (!closing)
+                endpoint.poll();
+            collect();
+            ASSERT_EQ(received, packets);
+            if (!hit)
+                break;
         }
-        if (!disarm())
-            break; // the poll made no n-th allocation: every one of them failed once
-        if (!threw)
-            continue;
-        ++refused;
-        static_cast<void>(received()); // what the failed poll flushed itself, before it threw, is not the loop's
-        std::size_t early    = 0;      // left with no call of the endpoint: a writable event of the loop
-        const auto  deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-        for (int passes = 0; passes < 50 || std::chrono::steady_clock::now() < deadline; ++passes) { // passes: a stop takes the time alone
-            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-            early += received();
-        }
-        endpoint.poll(); // the next call: what still waited leaves here
-        std::size_t late   = 0;
-        const auto  window = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-        for (int looks = 0; looks < 10 || std::chrono::steady_clock::now() < window; ++looks) {
-            late += received();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        EXPECT_EQ(late, 0u) << "allocation " << n << ": a datagram queued before the failure waited for the next call";
-        left_at_once += early;
+        EXPECT_LT(n, kBound);
+        EXPECT_GE(refused, 1u) << "no allocation refused the second batch";
     }
-    ASSERT_LT(n, kBound) << "the sweep never reached the poll's last allocation";
-    EXPECT_GE(refused, 1u) << "no allocation of the poll failed it: the sweep proves nothing";
-    EXPECT_GE(left_at_once, 1u) << "no refused drain had queued a datagram: the sweep never failed the queueing";
 }
 
 /**

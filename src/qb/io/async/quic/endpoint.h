@@ -10,7 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
-#include <deque>
+#include <list>
 #include <exception>
 #include <initializer_list>
 #include <filesystem>
@@ -47,14 +47,67 @@ private:
     qb::io::quic::settings                 _settings;
     mutable qb::io::quic::stats            _stats; ///< the last reading of the backend's figures (`stats()`)
     std::unique_ptr<qb::io::quic::backend> _backend;
-    std::deque<qb::io::quic::packet>       _pending_udp_packets;
-    qb::io::udp::socket                    _socket;
-    qb::io::endpoint                       _local_endpoint;
-    qb::io::async::event::io              *_io_event    = nullptr;
-    qb::io::async::event::timer           *_timer_event = nullptr;
-    state                                  _state       = state::idle;
-    bool                                   _server_role = false;
-    bool                                   _open        = false;
+    // The backend hands over a whole vector. Keep it intact instead of growing a queue per datagram.
+    // Only a backlog needs another node. Acquire that node before the backend gives up any packets.
+    struct packet_queue {
+        using batch = std::vector<qb::io::quic::packet>;
+        batch            current;
+        std::size_t      next = 0;
+        std::list<batch> waiting;
+
+        [[nodiscard]] bool
+        empty() const noexcept {
+            return current.empty();
+        }
+        qb::io::quic::packet const &
+        front() const noexcept {
+            return current[next];
+        }
+        void
+        take(qb::io::quic::backend &source) {
+            if (empty()) {
+                current = source.drain_packets();
+                return;
+            }
+            waiting.emplace_back();
+            try {
+                waiting.back() = source.drain_packets();
+            } catch (...) {
+                waiting.pop_back();
+                throw;
+            }
+            if (waiting.back().empty())
+                waiting.pop_back();
+        }
+        void
+        pop_front() noexcept {
+            if (++next < current.size()) {
+                // A blocked suffix must not keep the payload of every datagram already written.
+                std::vector<std::byte>().swap(current[next - 1].payload);
+                return;
+            }
+            next = 0;
+            if (waiting.empty()) {
+                current.clear();
+            } else {
+                current = std::move(waiting.front());
+                waiting.pop_front();
+            }
+        }
+        void
+        clear() noexcept {
+            current.clear();
+            waiting.clear();
+            next = 0;
+        }
+    } _pending_udp_packets;
+    qb::io::udp::socket          _socket;
+    qb::io::endpoint             _local_endpoint;
+    qb::io::async::event::io    *_io_event    = nullptr;
+    qb::io::async::event::timer *_timer_event = nullptr;
+    state                        _state       = state::idle;
+    bool                         _server_role = false;
+    bool                         _open        = false;
     // Non-reentrant event-dispatch guard (see drain_backend_events): set while the dispatch loop runs, a send, credit or
     // reset from a handler re-enters it and only raises `_drain_events_again`, for the outermost loop to drain after it.
     bool _draining_events        = false;
@@ -951,9 +1004,7 @@ private:
         // Any ordinary send/close drain also flushes credits queued by the current handler.
         // Consume before calling out: a synchronous transport failure may enqueue new credit.
         _credit_packets_pending = false;
-        auto packets            = _backend->drain_packets();
-        for (auto &pkt : packets)
-            _pending_udp_packets.push_back(std::move(pkt));
+        _pending_udp_packets.take(*_backend);
         // Nothing waits to be written: nothing to flush, no failure of the transport under it, no handler that could
         // have taken the backend away -- a drain that found no packet goes straight on.
         if (!_pending_udp_packets.empty()) {
@@ -1902,8 +1953,7 @@ public:
                     // time. From the backend it closed only: one a handler of the close put in place
                     // (`set_backend()`, no start returning under close()) holds nothing of this socket.
                     try {
-                        for (auto &pkt : _backend->drain_packets())
-                            _pending_udp_packets.push_back(std::move(pkt));
+                        _pending_udp_packets.take(*_backend);
                     } catch (...) {
                         hold("a QUIC endpoint's packet drain");
                     }
