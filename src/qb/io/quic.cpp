@@ -875,17 +875,26 @@ public:
         }
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
-        // Its whole close is told below: nothing more of it until ngtcp2 closes it, which erases it -- a stream ngtcp2
+        // Every allocation first -- the close's event, the mark --, then the act, which has none: a reset that throws did
+        // nothing and can be made again. Made last, the event that failed was told by nobody: the stream was reset, and
+        // marked as told (Huly QB-1284).
+        queue_stream_close_event(stream_id, stream_close_reason::reset, application_error_code, "stream reset");
+        // Its whole close is told: nothing more of it until ngtcp2 closes it, which erases it -- a stream ngtcp2
         // holds only: an id it does not know is never closed by it, and would stay. qb-io gives no stream user data
         // (its own set `_peer_opened` marks the streams ngtcp2 opened for the peer), so writing null again changes
         // nothing and answers NOT_FOUND for any other id -- in every ngtcp2 version (Huly QB-1284).
-        if (_conn && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id), nullptr) == 0)
-            _reset_here.insert(stream_id);
+        if (_conn && ngtcp2_conn_set_stream_user_data(_conn, static_cast<int64_t>(stream_id), nullptr) == 0) {
+            try {
+                _reset_here.insert(stream_id);
+            } catch (...) {
+                _events.pop_back();
+                throw;
+            }
+        }
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream(connection_for_update(), 0, static_cast<int64_t>(stream_id), application_error_code);
         _attempt_owed = true; // its RESET_STREAM and STOP_SENDING wait in the library for a write (Huly QB-1284)
         erase_queued_stream_data(stream_id);
-        queue_stream_close_event(stream_id, stream_close_reason::reset, application_error_code, "stream reset");
     }
 
     void
@@ -897,11 +906,12 @@ public:
         }
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
+        // The event first, as a reset's: a stop that throws stopped nothing.
+        queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
+                                 true); // our read stopped: our sending half goes on
         if (_conn)
             (void) ngtcp2_conn_shutdown_stream_read(connection_for_update(), 0, static_cast<int64_t>(stream_id), application_error_code);
         _attempt_owed = true; // its STOP_SENDING waits in the library for a write (Huly QB-1284)
-        queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
-                                 true); // our read stopped: our sending half goes on
     }
 
     void
