@@ -584,13 +584,12 @@ TEST(IoHandler, ExtractSessionFromItsOwnHookHandsTheTransportOverOnce) {
     drain_after_clients();
 }
 
-// The registration hook extracts the session it was handed: registerSession() then returned a pointer
-// to a session that died as it returned.
 namespace {
 
 class NamedRegistry;
 
-// A session can have a second socket, which is not the registry's, and an identity of the program's, which is its key there.
+// The registry takes the program's id() for its key and calls its disconnect() to end the session.
+// The socket it registers or hands back is the tcp::client part's. The one the class names is the program's own.
 class NamedConnection : public qb::io::use<NamedConnection>::tcp::client<NamedRegistry> {
     qb::io::tcp::socket _other;
 
@@ -610,6 +609,7 @@ public:
     void
     disconnect() noexcept {
         ++program_disconnects;
+        client::disconnect();
     }
     // Not an owner: the dispatch must take the TCP component's shared() guard.
     [[nodiscard]] bool
@@ -648,17 +648,24 @@ TEST(IoHandler, ATcpSessionKeepsItsSocketWhenItNamesAnotherAndIsRegisteredUnderI
         EXPECT_NE(ident, session->client::id()) << "the id qb gave it, under its own";
         EXPECT_EQ(session->client::transport().native_handle(), handle);
         EXPECT_FALSE(session->transport().is_open());
-        ASSERT_EQ(registry.session(ident).get(), session);
+        const auto held = registry.session(ident);
+        ASSERT_EQ(held.get(), session);
+        ASSERT_EQ(session->transport().init(), 0);
+        const auto other = session->transport().native_handle();
+        ASSERT_NE(other, handle);
 
         if (extract) {
             auto [socket, taken] = registry.extractSession(ident);
             ASSERT_TRUE(taken);
             EXPECT_EQ(socket.native_handle(), handle);
+            EXPECT_EQ(held->program_disconnects, 0);
         } else {
             registry.unregisterSession(ident);
-            EXPECT_EQ(session->program_disconnects, 0) << "the registry must disconnect its TCP base";
+            EXPECT_EQ(held->program_disconnects, 1) << "the registry must call the class's disconnect()";
             ASSERT_TRUE(pump_until([&] { return registry.session_count() == 0u; }, 3s));
         }
+        EXPECT_FALSE(held->client::transport().is_open());
+        EXPECT_EQ(held->transport().native_handle(), other);
         EXPECT_EQ(registry.session_count(), 0u);
         EXPECT_FALSE(registry.session(ident));
     }
@@ -666,6 +673,8 @@ TEST(IoHandler, ATcpSessionKeepsItsSocketWhenItNamesAnotherAndIsRegisteredUnderI
     drain_after_clients();
 }
 
+// The registration hook extracts the session it was handed: registerSession() then returned a pointer
+// to a session that died as it returned.
 TEST(IoHandler, RegisterSessionReportsASessionItsHookTookAway) {
     qb::io::async::init();
     HookServer server; // never listens: the test registers a connected socket itself
