@@ -651,6 +651,18 @@ policy.
 
 ### Changed
 
+- **A callback `connect()` keeps the completion it will call: a callable given by its name is copied (Huly QB-1284).**
+  The six callback connects of `qb/io/async/tcp/connector.h` -- `async::tcp::connect<Socket>()` in four forms,
+  `starttls_connect<Socket, Negotiator>()` in two -- kept a callable given by its name as a reference, in 3.3.0 too:
+  `auto cb = ...; connect<Socket>(uri, cb);`, the scope of `cb` ends, and the completion called a dead object. They
+  keep it now as `std::thread` keeps its callable (`qb::detail::kept_callable_t`): a temporary, or a callable handed
+  over with `std::move`, is moved in as before, and a name is copied. **Behaviour change:** the completion runs on the
+  connector's copy, so what a program read on its own object after the connect no longer moves --
+  `connect<Socket>(uri, std::ref(cb))` shares the object as before --, and a `const` name, or a callable moved from
+  one, is called through its non-const call operator where its type has both. A name whose type does not copy, and a
+  name of a polymorphic class that is not `final`, are still kept by reference, for the caller to keep alive until the
+  answer. Witnessed in `qb-io-test-system-connect-callable`.
+
 - **A value's destructor may reach its flat table (Huly QB-1284).** `clear()`, the destructor and an assignment of
   `qb::unordered_flat_map` or `qb::unordered_flat_set`, and `erase(begin(), end())`, take every value out of the table
   at once, before the first of them dies: their destructors find the table empty and whole, and may search and walk
