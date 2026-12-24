@@ -4498,11 +4498,14 @@ policy.
     as the call found it -- what the program or a failed TLS call left there, in order, under its marks. A census case
     holds it for every call. It runs what it ran in 3.3.0: counted (callgrind, x86-64, OpenSSL 3.5.7, g++ 14.2 and
     clang 19.1), a 64-octet AES-256-CBC or ChaCha20-Poly1305 decryption runs the instructions of 3.3.0 one for one
-    (5 406 and 7 770 with g++). The one-shot digests of a string (`md5()`, `sha1()`, `sha256()`, `sha512()`), which
-    ignored OpenSSL's answer, look once at its answer for the last iteration: two to four instructions a call, none an
-    iteration. A stream digest OpenSSL refused -- the empty string these calls answer -- is no longer iterated: with
-    `iterations` above 1, each iteration wrote a whole digest where that empty string starts, past its end for every
-    digest longer than the string's own buffer.
+    (5 406 and 7 770 with g++). `md5()`, `sha1()`, `sha256()` and `sha512()` of a string, which ignored OpenSSL's
+    answer, read it: four instructions a call. With more than one iteration the three SHA digests, of a string or a
+    stream, run on one context: 3.3.0 called a one-shot for each iteration, which fetched the digest and allocated a
+    context every time. SHA-256 at 2, 16 and 10 000 iterations runs 9 818, 47 589 and 26 984 427 instructions where
+    it ran 12 120, 80 978 and 49 176 056, and OpenSSL has nothing left to refuse in the middle. MD5's one-shot neither
+    fetches nor allocates (964 instructions an iteration), and stays. A stream digest OpenSSL refused -- the empty
+    string these calls answer -- is no longer iterated: with `iterations` above 1, each iteration wrote a whole digest
+    where that empty string starts, past its end for every digest longer than the string's own buffer.
   - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
     key, an empty stream digest -- reads the queue's OLDEST entry and leaves the queue EMPTY (see Changed). From a queue
     that was empty, that entry is the call's own first, and the message is 3.3.0's, word for word: "rsa routines::digest

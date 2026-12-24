@@ -222,6 +222,36 @@ TEST(CryptoReachableEdgesTest, IteratedStreamDigestMatchesOneShotForLargeInput) 
     }
 }
 
+// An iterated digest is the digest of the digest: md5(x, 3) is md5(md5(md5(x))), for the four digests, a string and a
+// stream, a short input and one longer than a block. The iterations past the first run on the context that made the
+// first, where each was a one-shot call of its own: the bytes are the same.
+TEST(CryptoReachableEdgesTest, AnIteratedDigestIsTheDigestOfTheDigest) {
+    using crypto                                                       = qb::crypto;
+    using digest                                                       = std::string (*)(const std::string &, std::size_t);
+    using stream                                                       = std::string (*)(std::istream &, std::size_t);
+    const std::pair<const char *, std::pair<digest, stream>> digests[] = {
+        {"md5", {&crypto::md5, &crypto::md5}},
+        {"sha1", {&crypto::sha1, &crypto::sha1}},
+        {"sha256", {&crypto::sha256, &crypto::sha256}},
+        {"sha512", {&crypto::sha512, &crypto::sha512}},
+    };
+    for (const std::string &input : {std::string(), std::string("qb"), make_range(300)}) {
+        for (auto const &row : digests) {
+            SCOPED_TRACE(std::string(row.first) + ", " + std::to_string(input.size()) + " octets");
+            std::string composed = input;
+            for (std::size_t iterations = 1; iterations <= 4; ++iterations) {
+                composed = row.second.first(composed, 1);
+                EXPECT_EQ(row.second.first(input, iterations), composed) << iterations << " iterations, a string";
+                std::istringstream in(input);
+                EXPECT_EQ(row.second.second(in, iterations), composed) << iterations << " iterations, a stream";
+            }
+            std::istringstream none(input), again(input);
+            EXPECT_EQ(row.second.first(input, 0), row.second.first(input, 1)) << "no iteration is one";
+            EXPECT_EQ(row.second.second(none, 0), row.second.second(again, 1)) << "no iteration is one, a stream";
+        }
+    }
+}
+
 // =============================================================================
 // The thread's OpenSSL error queue: what an operation names, and what it leaves
 // =============================================================================
