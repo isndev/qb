@@ -1547,6 +1547,17 @@ policy.
 
 ### Fixed
 
+- **A `QB_SANITIZE` the compiler refuses stops the configure (Huly QB-1284).** A name that is no sanitizer's, one the
+  compiler has not for its target (`leak` and `memory` with Apple's clang, `memory` with g++), two that exclude each
+  other, a list with a space or a semicolon in it: the configure said "Sanitizers enabled" and every unit of the build
+  then failed. qb now compiles one empty program with the options its targets get, under the tree's flags and its
+  toolchain file, and stops with the value and the compiler's own words where the compiler refuses them. The compiler's
+  exit status is the answer: a value it takes passes as it did, at the cost of one compile the first time, kept in the
+  cache. No program is linked, so a tree that links none is not refused; where an empty program does not compile without
+  the options either, the configure warns and goes on; and a value with a generator expression is not asked about. With
+  cl and clang-cl nothing changes. `readme/7_reference/cmake_options.md` says where `leak` and `memory` are found, and
+  that a program linking an instrumented qb needs the same `-fsanitize=`. Held by `qb-core-test-unit-sanitize-refused`.
+
 - **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
   QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
   builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that
