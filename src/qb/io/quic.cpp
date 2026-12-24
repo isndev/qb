@@ -1517,14 +1517,14 @@ private:
         if (tls.certificate_file.empty() || tls.private_key_file.empty())
             throw std::invalid_argument("QUIC server requires certificate and private key files");
         const qb::detail::openssl_error_scope errors; // a refused file's entries go with the refusal
-        SSL_CTX                              *ctx = SSL_CTX_new(TLS_method());
+        // Owned: a path made into a string allocates, and may be refused.
+        const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx{SSL_CTX_new(TLS_method()), &SSL_CTX_free};
         if (!ctx)
             throw std::runtime_error("SSL_CTX_new failed for QUIC server validation");
-        SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
-        SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
-        const auto cert_ok = SSL_CTX_use_certificate_chain_file(ctx, tls.certificate_file.string().c_str()) == 1;
-        const auto key_ok  = SSL_CTX_use_PrivateKey_file(ctx, tls.private_key_file.string().c_str(), SSL_FILETYPE_PEM) == 1;
-        SSL_CTX_free(ctx);
+        SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION);
+        SSL_CTX_set_max_proto_version(ctx.get(), TLS1_3_VERSION);
+        const auto cert_ok = SSL_CTX_use_certificate_chain_file(ctx.get(), tls.certificate_file.string().c_str()) == 1;
+        const auto key_ok  = SSL_CTX_use_PrivateKey_file(ctx.get(), tls.private_key_file.string().c_str(), SSL_FILETYPE_PEM) == 1;
         if (!cert_ok)
             throw std::runtime_error("Failed to load QUIC server certificate");
         if (!key_ok)
