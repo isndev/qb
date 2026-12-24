@@ -3180,13 +3180,15 @@ protected:
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
-        if (registry_frame.destroyed()) [[unlikely]]
-            return;
         _read_paused = detail::read_flowing;
 
         if constexpr (detail::component_t<_Derived>::has_server) {
             // Stopped first: a session somebody still holds after this must not be dispatched again (Huly QB-1270).
             this->_async_event.stop();
+            // The session has ended, whole. Its server is told -- unless the handler above released it: nothing of a
+            // registry that is gone is read, and a session somebody still holds stays as any other that ended.
+            if (registry_frame.destroyed()) [[unlikely]]
+                return;
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             this->_async_event.stop();
@@ -3964,8 +3966,6 @@ protected:
             });
         }
 
-        if (registry_frame.destroyed()) [[unlikely]]
-            return;
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
@@ -3973,6 +3973,10 @@ protected:
             this->_async_event.stop(); // first: a session somebody still holds must not be dispatched again (Huly QB-1270)
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0);
+            // The session has ended, whole. Its server is told -- unless the handler above released it: nothing of a
+            // registry that is gone is read, and a session somebody still holds stays as any other that ended.
+            if (registry_frame.destroyed()) [[unlikely]]
+                return;
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             this->_async_event.stop();
@@ -6364,8 +6368,6 @@ protected:
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
-        if (registry_frame.destroyed()) [[unlikely]]
-            return;
         _read_paused = detail::read_flowing;
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
@@ -6392,7 +6394,11 @@ protected:
                                               std::exchange(_nonblocking, false));
                 }
             }
-            // Server-associated client: server manages lifecycle, just notify it
+            // The session has ended, whole: its watcher stopped, its transport ended or left to its destructor. Its
+            // server manages its lifecycle and is told -- unless the handler above released it: nothing of a registry
+            // that is gone is read, and a session somebody still holds stays as any other that ended.
+            if (registry_frame.destroyed()) [[unlikely]]
+                return;
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             // Standalone client: must stop watcher immediately to prevent further events

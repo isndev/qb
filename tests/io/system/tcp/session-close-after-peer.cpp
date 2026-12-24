@@ -889,10 +889,33 @@ TEST_F(SessionCloseAfterPeer, ALocalDisconnectCanReleaseTheServerInTheDisconnect
     ASSERT_TRUE(qb::io::test::pump_until([&] { return !server; }));
     EXPECT_EQ(state.disconnected, 1);
     EXPECT_EQ(state.destroyed, 0);
-    peer.close();
+    EXPECT_EQ(events_in(200), 0u) << "a session that ended, its server released by its own handler, was dispatched again";
+    peer.close(); // the loop closes the descriptor the session handed it: its own event, no dispatch of the session
     held.reset();
     EXPECT_EQ(state.destroyed, 1);
     EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(state.handle); }));
+}
+
+/**
+ * @test A session its peer ended, whose disconnected handler releases its server, has ended whole when somebody holds it.
+ * @brief The end of the session is its own -- its watcher stopped, its transport ended --, whatever became of the
+ *        server it would have told: held past it, it is never dispatched again, and its descriptor closes with it.
+ */
+TEST_F(SessionCloseAfterPeer, APeerEndedSessionWhoseHandlerReleasedItsServerIsNotDispatchedAgain) {
+    ASSERT_NO_FATAL_FAILURE(open());
+    auto held = server->session(state.id);
+    ASSERT_TRUE(held);
+    state.on_disconnect = [&] {
+        server.reset();
+    };
+    peer.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return !server; }));
+    EXPECT_EQ(state.disconnected, 1);
+    EXPECT_EQ(state.destroyed, 0);
+    EXPECT_EQ(events_in(200), 0u) << "a session its peer ended, its server released by its own handler, was dispatched again";
+    held.reset();
+    EXPECT_EQ(state.destroyed, 1);
+    EXPECT_FALSE(descriptor_open(state.handle));
 }
 
 TEST_F(SessionCloseAfterPeer, ARegistrationHookCanReleaseItsServer) {
@@ -982,6 +1005,7 @@ TEST_F(HeldBaseSession, AnInputSessionsDisconnectHandlerMayReleaseItsRegistry) {
     peer.close();
     ASSERT_TRUE(qb::io::test::pump_until([&] { return session->disconnected_events == 1u; })) << "the session never read its peer's EOF";
     EXPECT_EQ(registry, nullptr);
+    EXPECT_EQ(events_in(200), 0u) << "a disposed input session was dispatched again";
 }
 
 TEST_F(HeldBaseSession, AnOutputSessionsDisconnectHandlerMayReleaseItsRegistry) {
@@ -1000,6 +1024,7 @@ TEST_F(HeldBaseSession, AnOutputSessionsDisconnectHandlerMayReleaseItsRegistry) 
     session->disconnect();
     ASSERT_TRUE(qb::io::test::pump_until([&] { return session->disconnected_events == 1u; })) << "the session never ended";
     EXPECT_EQ(registry, nullptr);
+    EXPECT_EQ(events_in(200), 0u) << "a disposed output session was dispatched again";
 }
 
 // Somebody holds the session past its own-ended dispose. Its watcher was armed when it ended; a disposed session whose
