@@ -140,9 +140,24 @@ format_timestamp(std::ostream &os, uint64_t timestamp) {
     os << '[' << buffer << microseconds << ']';
 }
 
+// qb fork (Huly QB-1284): kept as bytes and a flag, zero until the thread's first record: a thread_local with a
+// constructor is read through a second thread-local variable, the compiler's guard, at every record.
 std::thread::id
 this_thread_id() noexcept {
-    static thread_local const std::thread::id id = std::this_thread::get_id();
+    static_assert(std::is_trivially_copyable_v<std::thread::id>);
+    struct Known {
+        unsigned char id[sizeof(std::thread::id)];
+        bool          known;
+    };
+    static constinit thread_local Known current{};
+    std::thread::id                     id;
+    if (!current.known) [[unlikely]] {
+        id = std::this_thread::get_id();
+        std::memcpy(current.id, &id, sizeof(id));
+        current.known = true;
+    } else {
+        std::memcpy(&id, current.id, sizeof(id));
+    }
     return id;
 }
 
@@ -318,29 +333,32 @@ NanoLogLine::stringify(std::ostream &os, char *start, char const *const end) {
     }
 }
 
-// qb fork (Huly QB-1283): false, the record as it was, when the larger buffer cannot be allocated -- its size is set
-// once it is; it was set first, and std::bad_alloc left the record claiming a capacity it did not have.
-bool
-NanoLogLine::resize_buffer_if_needed(size_t additional_bytes) noexcept {
-    size_t const required_size = m_bytes_used + additional_bytes;
-
-    if (required_size <= m_buffer_size)
-        return true;
-
-    size_t const size = !m_heap_buffer ? std::max(static_cast<size_t>(512), required_size)
-                                       : std::max(static_cast<size_t>(2 * m_buffer_size), required_size);
-    std::unique_ptr<char[]> new_heap_buffer;
+namespace {
+// qb fork (Huly QB-1283): where a record's next field goes, `bytes` bytes free after it -- in a larger buffer when the
+// record's does not hold them, as is nearly always so here. Null when that one cannot be allocated: the record's buffer
+// stands, and cut() takes back the capacity written just before, which it never had. qb fork (Huly QB-1284): inline in the
+// two writers below -- as a call it saved and restored registers that a long text did not pay for in 3.3.
+QB_GNU_ALWAYS_INLINE char *
+make_room(size_t const bytes, size_t const used, size_t &capacity, std::unique_ptr<char[]> &heap, char *const stack) noexcept {
+    char *const  own      = heap.get();
+    size_t const required = used + bytes;
+    if (required <= capacity) [[unlikely]]
+        return (own ? own : stack) + used;
+    capacity = std::max(own ? 2 * capacity : size_t{512}, required);
+    char *larger;
     try {
         NANOLOG_TEST_HOOK(allocating, 2);
-        new_heap_buffer.reset(new char[size]);
+        larger = new char[capacity];
     } catch (...) { // std::bad_alloc
-        return false;
+        return nullptr;
     }
-    memcpy(new_heap_buffer.get(), m_heap_buffer ? m_heap_buffer.get() : m_stack_buffer, m_bytes_used);
-    m_heap_buffer.swap(new_heap_buffer);
-    m_buffer_size = size;
-    return true;
+    (void) heap.release(); // `own`, read below, then freed
+    heap.reset(larger);
+    std::memcpy(larger, own ? own : stack, used);
+    delete[] own;
+    return larger + used;
 }
+} // namespace
 
 // The out-of-line writer of a scalar field: the buffer could not hold it (append_scalar, nanolog.h).
 void
@@ -356,12 +374,12 @@ NanoLogLine::encode_scalar(void const *value, size_t size, Tag tag) noexcept {
     static_assert(TupleIndex<char *, SupportedTypes>::value == tag_text, "tag_text");
     if (m_cut != cut_none)
         return; // qb fork (Huly QB-1283): a cut record takes no field
-    if (!resize_buffer_if_needed(1 + size)) {
+    char *const b = make_room(1 + size, m_bytes_used, m_buffer_size, m_heap_buffer, m_stack_buffer);
+    if (b == nullptr) {
         cut(cut_memory);
         return;
     }
-    char *const b = cursor();
-    b[0]          = static_cast<char>(tag);
+    b[0] = static_cast<char>(tag);
     std::memcpy(b + 1, value, size);
     m_bytes_used += 1 + size;
 }
@@ -378,12 +396,12 @@ NanoLogLine::encode_c_string(char const *arg, size_t length) noexcept {
         auto const field = static_cast<uint32_t>(length < max_text_field ? length : max_text_field);
         if (!field)
             return;
-        if (!resize_buffer_if_needed(text_field_overhead + field)) {
+        char *const b = make_room(text_field_overhead + field, m_bytes_used, m_buffer_size, m_heap_buffer, m_stack_buffer);
+        if (b == nullptr) {
             cut(cut_memory); // the text's earlier fields, past 4 GiB, stand: the line says where it was cut
             return;
         }
-        char *const b = cursor();
-        b[0]          = static_cast<char>(tag_text);
+        b[0] = static_cast<char>(tag_text);
         std::memcpy(b + 1, &field, sizeof(field));
         std::memcpy(b + text_field_overhead, arg, field);
         m_bytes_used += text_field_overhead + field;
@@ -625,10 +643,13 @@ public:
     }
 
     // qb fork (Huly QB-1283): never throws, never waits for an allocation that failed. A record the queue cannot take
-    // -- its Buffer full, and the next one cannot be allocated -- is dropped and counted (await_rotation()).
+    // -- its Buffer full, and the next one cannot be allocated -- is dropped and counted (await_rotation()). qb fork
+    // (Huly QB-1284): all but one record in 32768 leaves by the first line, which calls nothing -- what follows is out of
+    // line, or every record would save and restore the registers it takes.
     void
     push(NanoLogLine &&logline) noexcept override {
-        push_standing_for(std::move(logline), 1);
+        if (!claim_and_push(std::move(logline))) [[unlikely]]
+            push_after_rotation(std::move(logline), 1);
     }
 
     bool
@@ -661,22 +682,35 @@ public:
     }
 
 private:
-    // qb fork (Huly QB-1283): push(), for a record that stands for `lines` lines if it is dropped -- a log line for
-    // one, the line that reports a count for that count: dropped, it puts the count back (it counted
-    // one, and the lines it reported were never said).
-    void
-    push_standing_for(NanoLogLine &&logline, std::uint64_t const lines) noexcept {
-        for (;;) {
-            unsigned int const write_index = m_write_index.fetch_add(1, std::memory_order_acquire); // see the reset
-            if (write_index < Buffer::size) {
-                if (m_current_write_buffer.load(std::memory_order_acquire)->push(std::move(logline), write_index) && !rotate())
-                    m_rotation_pending.store(true, std::memory_order_release); // this record is in: the next one tries again
-                return;
-            }
-            if (!await_rotation(lines))
-                return; // dropped, and counted
-        }
+    // qb fork (Huly QB-1283): the record in the next slot of the current Buffer, or false, the record untouched, when it has
+    // none left. Claimed by an acquiring fetch_add: see the reset, in setup_next_write_buffer().
+    bool
+    claim_and_push(NanoLogLine &&logline) noexcept {
+        unsigned int const write_index = m_write_index.fetch_add(1, std::memory_order_acquire);
+        if (write_index >= Buffer::size) [[unlikely]]
+            return false;
+        if (m_current_write_buffer.load(std::memory_order_acquire)->push(std::move(logline), write_index)) [[unlikely]]
+            rotate_after_the_last();
+        return true;
     }
+
+    // qb fork (Huly QB-1283): the record that fills its Buffer makes the next one current; when that cannot be allocated,
+    // the rotation is left pending, and the next record tries again.
+    QB_NOINLINE QB_COLD void
+    rotate_after_the_last() noexcept {
+        if (!rotate())
+            m_rotation_pending.store(true, std::memory_order_release);
+    }
+
+    // qb fork (Huly QB-1283): push(), for a record that found its Buffer full, and which stands for `lines` lines if it is
+    // dropped -- a log line for one, the line that reports a count for that count: dropped, it puts the count back (it
+    // counted one, and the lines it reported were never said).
+    QB_NOINLINE QB_COLD void
+    push_after_rotation(NanoLogLine &&logline, std::uint64_t const lines) noexcept {
+        while (await_rotation(lines))
+            if (claim_and_push(std::move(logline)))
+                return;
+    } // dropped, and counted
 
     // qb fork (Huly QB-1283): the Buffer is full. True once the next one is current -- made by the writer that filled
     // it, or here, by the first record that finds the rotation pending when that writer could not allocate it; false
@@ -716,8 +750,8 @@ private:
         }
         NANOLOG_TEST_HOOK(rotated, 0);
         if (std::uint64_t const dropped = m_dropped.exchange(0, std::memory_order_relaxed); dropped != 0)
-            push_standing_for(dropped_record(dropped, " log line(s) dropped: the memory of the logger's next buffer could not be had"),
-                              dropped);
+            push_after_rotation(dropped_record(dropped, " log line(s) dropped: the memory of the logger's next buffer could not be had"),
+                                dropped);
         return true;
     }
 
