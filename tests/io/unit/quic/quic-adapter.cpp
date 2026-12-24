@@ -4788,7 +4788,11 @@ TEST(QuicAdapterServer, AnOutputOfOnesOwnIsSentWhereItIs) {
     EXPECT_TRUE(server.flush_stream_session(*session));
     EXPECT_EQ(raw->sent_stream_bytes, 3u);
     EXPECT_TRUE(session->out().empty());
-    EXPECT_TRUE(server.flush_stream_session(*session)); // nothing left: its output alone says it
+    EXPECT_TRUE(server.flush_stream_session(*session));       // nothing left: its output alone says it
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "ping"); // nothing left after a read that writes nothing: the same
+    server.poll();
+    EXPECT_EQ(raw->sent_stream_bytes, 3u);
+    EXPECT_EQ(raw->extended_bytes, 4u) << "the read was not made";
 
     session->out().append("defg"); // a send the backend refuses leaves it whole
     raw->throw_on_data_send = true;
