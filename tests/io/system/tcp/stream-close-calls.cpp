@@ -15,7 +15,8 @@
  * duplicate of the descriptor is held elsewhere: macOS refuses a shutdown of both directions once the peer's FIN has
  * arrived, so that qb then shuts the sending side alone. That is one shutdown() on every system and two on macOS after the
  * peer: 3.3.0 made two everywhere. This binary's own shutdown() records them, beside the TLS alert and what a transport of
- * the application's own is asked, in the order they come.
+ * the application's own is asked, in the order they come. Its recv() records what the reads of one descriptor answer: the
+ * loop, which closes a connection after its peer, reads it to the peer's end and no further.
  */
 
 #include <cerrno>
@@ -51,7 +52,9 @@ using namespace std::chrono_literals;
 namespace stream_close_calls_test {
 
 thread_local int         shutdowns = 0;
-thread_local std::string asked; ///< What was asked, in order: "alert ", "shutdown ", "disconnect ", "close ".
+thread_local std::string asked;          ///< What was asked, in order: "alert ", "shutdown ", "disconnect ", "close ".
+thread_local int         read_from = -1; ///< The descriptor whose reads are recorded.
+thread_local std::string answered;       ///< What they answered, in order: "octets ", "nothing ", "end ".
 
 } // namespace stream_close_calls_test
 
@@ -69,6 +72,22 @@ shutdown(int fd, int how)
     ++stream_close_calls_test::shutdowns;
     stream_close_calls_test::asked += "shutdown ";
     return native(fd, how);
+}
+
+extern "C" ssize_t
+recv(int fd, void *into, size_t room, int flags) {
+    static const auto native = reinterpret_cast<ssize_t (*)(int, void *, size_t, int)>(::dlsym(RTLD_NEXT, "recv"));
+    if (native == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t const n = native(fd, into, room, flags);
+    if (fd == stream_close_calls_test::read_from) {
+        int const error = errno;
+        stream_close_calls_test::answered += n > 0 ? "octets " : n == 0 ? "end " : "nothing ";
+        errno = error;
+    }
+    return n;
 }
 
 namespace stream_close_calls_test {
@@ -377,6 +396,47 @@ TEST_F(StreamCloseCalls, AConnectionItsPeerEndedEndsInOneShutdown) {
         run_to_the_end(handle, [&] { return client.ended + server.ended; }, shutdowns_expected(true));
         EXPECT_TRUE(reads_the_end(peer)) << "no FIN while a duplicate of the descriptor is held";
         ::close(held);
+    }
+}
+
+/**
+ * @test A connection this side ends is read by the loop to its peer's end and no further: what the peer still sends is
+ *       dropped, its end is read once, and the descriptor is closed then
+ */
+TEST_F(StreamCloseCalls, AConnectionThisSideEndsIsReadToItsPeersEndAndNoFurther) {
+    using namespace qb::io::test::close_after_peer;
+    for (int const family : {AF_INET, AF_UNIX}) {
+        SCOPED_TRACE(family == AF_INET ? "TCP" : "a Unix socket");
+        int ends[2] = {-1, -1};
+        if (family == AF_UNIX) {
+            ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, ends), 0);
+        } else {
+            qb::io::tcp::listener listener;
+            qb::io::tcp::socket   ours, peer;
+            ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+            ASSERT_EQ(ours.connect(listener.local_endpoint(), 5s), 0);
+            ASSERT_EQ(listener.accept(peer), 0);
+            ends[0] = ours.release_handle();
+            ends[1] = peer.release_handle();
+        }
+        qb::io::tcp::socket peer{qb::io::socket(ends[1])};
+        TcpClient           client;
+        client.transport() = qb::io::tcp::socket(qb::io::socket(ends[0]));
+        client.start();
+        answered.clear();
+        read_from = ends[0];
+        client.disconnect();
+        ASSERT_TRUE(pump_while_not([&] { return client.ended == 1; }));
+        ASSERT_EQ(closing(), 1u) << "the loop is not closing the connection after its peer";
+        EXPECT_EQ(answered, "nothing ");
+        ASSERT_EQ(::send(ends[1], "late", 4, MSG_NOSIGNAL), 4);
+        ASSERT_TRUE(pump_while_not([&] { return answered.find("octets") != std::string::npos; }));
+        EXPECT_EQ(answered, "nothing octets nothing ");
+        peer.close();
+        ASSERT_TRUE(pump_while_not([&] { return closing() == 0; }));
+        read_from = -1;
+        EXPECT_EQ(answered, "nothing octets nothing end ") << "the connection was read past its peer's end";
+        EXPECT_FALSE(descriptor_open(ends[0]));
     }
 }
 

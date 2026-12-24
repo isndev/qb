@@ -114,7 +114,7 @@ class closing_socket {
     closing_socket *_newer = nullptr;
     ::socket_type   _socket;
     std::size_t     _dropped;
-    bool            _read_at_end = true; ///< False once the byte budget ended it: that peer is closed with its input unread.
+    bool            _read_at_end = true; ///< False once its peer's end was read, or the byte budget ended it.
 
 public:
     /**
@@ -162,7 +162,8 @@ public:
         // Whatever ended it -- the bound, the cap, a descriptor the process ran out of, the loop cleared or destroyed
         // with the close still pending -- what is readable now is dropped first: a close with input unread is a reset,
         // which drops what is still in OUR send queue and, on Windows, what the peer has received and not read yet.
-        // Not after the byte budget: that peer is the one to reset.
+        // Not after the peer's end or a socket error, which nothing follows (Huly QB-1284); nor after the byte budget: that
+        // peer is the one to reset.
         if (_read_at_end)
             static_cast<void>(drop_input(_socket, 8, _dropped));
         ::QB_CLOSESOCKET(_socket);
@@ -176,11 +177,11 @@ public:
 
     void
     on(event::io const &event) noexcept {
-        if ((event._revents & EV_ERROR) || drop_input(_socket, 4, _dropped) == drained::ended) {
+        if (event._revents & EV_ERROR) {
             delete this;
-        } else if (_dropped > byte_budget) {
+        } else if (drop_input(_socket, 4, _dropped) == drained::ended || _dropped > byte_budget) {
             _read_at_end = false;
-            delete this; // a peer that streams into a connection this side ended is cut here, not at the bound
+            delete this; // its peer ended, or streams into a connection this side ended: cut here, not at the bound
         }
     }
 
