@@ -90,14 +90,17 @@ using endpoint_of = std::conditional_t<on_qbs_endpoint<T>, endpoint, T>;
 
 /// Asks whether a class has a handler for `Event`, one that came after 3.3.0, or only handlers that would take anything:
 /// those were written for the events their program knew -- a journal of 3.3.0's seven in one template was told the two new
-/// ones, or no longer compiled (Huly QB-1284) -- and are not told it. It is no event, and converts to `Event`. In braces,
-/// from which a template deduces nothing, it finds a handler of any type that converts -- an `on(std::any const &)` --;
-/// bare, it finds that one alone, or two of equal rank when a handler for `Event` stands beside it. The facades ask with
-/// the event itself in braces too: a class with a template and a handler for the event is told it.
+/// ones, or no longer compiled (Huly QB-1284) -- and are not told it. It is no event, and converts to `Event`; the one of
+/// `void` converts to nothing. That one, in braces, from which a template deduces nothing, finds a handler of any type that
+/// converts -- an `on(std::any const &)`; the other finds that one alone when it is handed bare, or two of equal rank when a
+/// handler for `Event` stands beside it. The facades ask with the event itself in braces too: a class with a template and a
+/// handler for the event is told it. In braces, what converts to `Event` is the event for g++ and not for clang: never asked.
 template <typename Event>
 struct no_event {
     operator Event const &() const noexcept;
 };
+template <>
+struct no_event<void> {};
 
 /// How the stream of a session that ended ended (Huly QB-1283): what its later data does, and which close
 /// of the stream forgets it (`io_handler::__is_ended_stream__()`). Declared out of the class template so that a
