@@ -116,8 +116,11 @@ using backend_event = qb::io::quic::backend_event;
 struct kept_batch {
     using type = std::vector<backend_event> endpoint::*;
 };
-struct active_batch {
-    using type = std::vector<backend_event> *endpoint::*;
+struct kept_from {
+    using type = std::size_t endpoint::*;
+};
+struct event_drain_streak {
+    using type = std::uint32_t endpoint::*;
 };
 
 struct Server : endpoint {
@@ -136,7 +139,21 @@ struct Server : endpoint {
 };
 } // namespace quic_adapter_kept_close_test
 template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::kept_batch, &qb::io::async::quic::endpoint::_batch>;
-template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::active_batch, &qb::io::async::quic::endpoint::_active_batch>;
+template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::kept_from, &qb::io::async::quic::endpoint::_batch_at>;
+template struct qb::io::test::private_member_door<quic_adapter_kept_close_test::event_drain_streak,
+                                                  &qb::io::async::quic::endpoint::_event_drain_failures>;
+
+namespace quic_adapter_kept_close_test {
+/// What an earlier drain left when listing a peer failed, as the endpoint keeps it: the events left to tell, told from
+/// the first, and the streak of failed event drains that drain began. The fake cannot fail the listing itself (the
+/// endpoint's own allocation: quic-native-alloc-failure does).
+inline void
+keep(endpoint &ep, std::vector<backend_event> events) {
+    ep.*qb::io::test::private_member<kept_batch>::pointer         = std::move(events);
+    ep.*qb::io::test::private_member<kept_from>::pointer          = 0;
+    ep.*qb::io::test::private_member<event_drain_streak>::pointer = 1;
+}
+} // namespace quic_adapter_kept_close_test
 
 namespace {
 
@@ -449,9 +466,7 @@ TEST(QuicAdapterEndpoint, CloseDrainsBackendClosesAfterAKeptConnectedBatch) {
 
     // A previous drain kept 7 when listing it failed. The backend holds peer closes;
     // its close() adds the listener's. No callback has been told 7 yet.
-    auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
-    kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
-    server.*qb::io::test::private_member<t::active_batch>::pointer = &kept;
+    t::keep(server, {{t::backend_event::kind::connected, 7, 0, 0, "h3", {}}});
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}});
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 6, 0, 0, "closed", {}});
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 7, 0, 0, "closed", {}});
@@ -460,6 +475,63 @@ TEST(QuicAdapterEndpoint, CloseDrainsBackendClosesAfterAKeptConnectedBatch) {
     server.close();
     EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6, 7}));
     EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{5, 6, 7, 0}));
+}
+
+/**
+ * @test A kept batch is told before the backend is asked for more, and once
+ * @brief A drain that follows one whose listing failed tells the events it kept, in order, before any event the
+ *        backend queued since; and what it told is kept no longer: a later drain that fails, and the one after it,
+ *        tell none of them again.
+ */
+TEST(QuicAdapterEndpoint, ABatchKeptIsToldBeforeTheBackendIsAskedAgainAndOnce) {
+    namespace t          = quic_adapter_kept_close_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Server        server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {5, 6});
+
+    t::keep(server, {{t::backend_event::kind::connected, 7, 0, 0, "h3", {}},
+                     {t::backend_event::kind::connected, 8, 0, 0, "h3", {}},
+                     {t::backend_event::kind::connected, 9, 0, 0, "h3", {}}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 7, 0, 0, "closed", {}}); // queued since
+    server.poll();
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6, 7, 8, 9})) << "the kept events were not told, or not once";
+    EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{7})) << "7's close was asked of the backend before the kept batch was told";
+
+    // A batch of one event moves the endpoint's place in a batch; then a drain fails, and the next one retries: nothing
+    // of the batch told above is left for it.
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}});
+    server.poll();
+    raw->throw_on_next_event_drain = true;
+    EXPECT_THROW(server.poll(), std::runtime_error);
+    server.poll();
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6, 7, 8, 9})) << "a batch told was told again after a later drain failed";
+    EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{7, 5}));
+}
+
+/**
+ * @test A backend put in place ends a batch kept for the next drain, unannounced
+ * @brief set_backend() on a live endpoint ends the old generation without a word: the events a failed listing kept
+ *        are of that generation, and no drain of the new backend tells them -- not the one that follows a drain of its
+ *        own that failed either.
+ */
+TEST(QuicAdapterEndpoint, ABackendPutInPlaceDropsABatchKeptForTheNextDrain) {
+    namespace t          = quic_adapter_kept_close_test;
+    FakeQuicBackend *raw = nullptr;
+    t::Server        server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {5, 6});
+    t::keep(server,
+            {{t::backend_event::kind::connected, 7, 0, 0, "h3", {}}, {t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}}});
+
+    FakeQuicBackend *next = nullptr;
+    server.set_backend(make_fake(next));
+    next->throw_on_next_event_drain = true; // the new backend's own failed drain: the drain after it retries
+    EXPECT_THROW(server.poll(), std::runtime_error);
+    next->queued_events.push_back({t::backend_event::kind::connected, 9, 0, 0, "h3", {}});
+    server.poll();
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6, 9})) << "the old backend's kept events were told on the new one";
+    EXPECT_TRUE(server.closed.empty()) << "a close the old backend's batch kept was told on the new one";
 }
 
 /**
