@@ -731,3 +731,12 @@ qb_add_test(MODULE qb-io TIER unit NAME program-names SOURCES async/program-name
 # program-arguments (Huly QB-1284): qb's io bases on a class template over a type that is an error to instantiate, which a call
 # or an operator of qb's that looks its name up by argument would instantiate.
 qb_add_test(MODULE qb-io TIER unit NAME program-arguments SOURCES async/program-arguments.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+# Build contracts (Huly QB-1284): an operation of an io object that a class may not name alone. qb asks the class for the output
+# or the input it holds only where the class also supplies what sends the one or brings the other.
+function(qb_io_operations_contract NAME MESSAGE)
+    qb_add_build_contract(MODULE qb-io NAME operations-${NAME} SOURCE build-contracts/operations/${NAME}.cpp
+                          LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL MESSAGE "${MESSAGE}")
+endfunction()
+qb_io_operations_contract(pending-write-alone "this class's pendingWrite.. hides the count of the output that write.. sends")
+qb_io_operations_contract(out-alone "this class's out.. takes what publish.. appends, and qb's write.. does not send it")
+qb_io_operations_contract(pending-read-alone "this class's pendingRead.. hides the count of the input that read.. brings")

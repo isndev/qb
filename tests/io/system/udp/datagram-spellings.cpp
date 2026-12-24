@@ -113,11 +113,6 @@ public:
     // Nor its input, nor the bound of its queue.
     int in = 0, pendingRead = 0, max_write_buffer_size = 0;
 
-    std::size_t
-    pendingWrite() const noexcept {
-        return 0; // the application's queue is always empty
-    }
-
     void
     on(Protocol::message &&request) {
         *this << "[" << request.text << "]";
@@ -467,7 +462,7 @@ TEST(UdpDatagramSpellings, AStandalonePublishUsesTheTransportsPendingWrite) {
         qb::io::transport::udp peer;
         ASSERT_TRUE(peer.transport().init());
         ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
-        Server server; // its own pendingWrite() always says zero
+        Server server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
@@ -501,7 +496,7 @@ TEST(UdpDatagramSpellings, AWritersOwnOutputTakesNothingOfWhatItsTransportSends)
 }
 
 // The cap is met by the transport's queue: a queue AT its cap refuses the next operand even where the datagram's padding
-// has room for it, and the object ends for it. This server says its queue is empty, and names a bound of its own.
+// has room for it, and the object ends for it. This server has a member of its own by the name of the bound.
 TEST(UdpDatagramSpellings, TheWriteCapIsMetByTheTransportsQueue) {
     qb::io::async::init();
     {
@@ -533,7 +528,7 @@ TEST(UdpDatagramSpellings, AnUnwoundExpressionAsksForWhatItsTransportStillQueues
         ASSERT_TRUE(peer.transport().init());
         ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
         const auto to = qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port());
-        Server     server; // its own pendingWrite() always says zero
+        Server     server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
         server.setDestination(to);
@@ -549,28 +544,6 @@ TEST(UdpDatagramSpellings, AnUnwoundExpressionAsksForWhatItsTransportStillQueues
         EXPECT_TRUE(pump_until([&] { return transport.pendingWrite() == 0u; }, 5s)) << "nothing asked for what stayed queued";
         EXPECT_EQ(datagram_within(peer, 5s), "whole");
         EXPECT_EQ(datagram_within(peer, 5s), "next");
-    }
-    qb::io::async::listener::current.clear();
-}
-
-// The server has its own pendingWrite() returning zero. Only the transport knows which replies still need a write.
-TEST(UdpDatagramSpellings, AnApplicationsEmptyQueueCannotSuppressAReply) {
-    qb::io::async::init();
-    {
-        Server server;
-        Client client;
-        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
-        ASSERT_EQ(client.transport().bind_v4(0, "127.0.0.1"), 0);
-        server.start();
-        client.start();
-        client.setDestination(qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port()));
-        std::vector<std::string> expected;
-        for (auto request : {"a", "bb", "ccc"}) {
-            expected.push_back(std::string("[") + request + "]");
-            client << request;
-            EXPECT_TRUE(pump_until([&] { return client.replies.size() >= expected.size(); }, 5s));
-            EXPECT_EQ(client.replies, expected);
-        }
     }
     qb::io::async::listener::current.clear();
 }
