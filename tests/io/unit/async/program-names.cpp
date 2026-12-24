@@ -835,7 +835,8 @@ TEST(ProgramNames, ASessionBuiltOnNoneOfQbsBasesNamesItsIoBaseItself) {
     X(take_transport_) X(stop_inactivity_) X(end_held_) X(end_with_its_server_) X(stop_timer_) X(scratch_for_) \
     X(grow_scratch_) X(table_sparse_) X(table_dense_) X(listed_) X(unlist_) X(unthread_) X(forget_listed_) \
     X(trim_listed_) X(emplace_session_) X(erase_session_) X(snapshot_into_) X(snapshot_listed_) X(end_) \
-    X(list_held_) X(end_registered_) X(end_dispatch) X(no_frame) X(frame_of_its_server)
+    X(list_held_) X(end_registered_) X(end_dispatch) X(no_frame) X(frame_of_its_server) X(registry_key) X(owns_) \
+    X(key_at_its_end_) X(key_elsewhere_)
 // clang-format on
 namespace program_names_test::outside {
 #define X(NAME)        \

@@ -139,8 +139,10 @@ public:
     using base_t::publish;                                               /**< Import the publish method from the base class */
 
 protected:
-    const uuid _uuid;   /**< Unique identifier for this client */
-    _Server   &_server; /**< Reference to the associated server */
+    /// Its unique identifier: drawn as it is made, and the key it is registered under from its registration on, where its
+    /// class names an id() of its own (`detail::registry_key`).
+    uuid     _uuid;
+    _Server &_server; /**< Reference to the associated server */
 
 public:
     using IOServer                         = _Server; /**< Type alias for the server type */
@@ -221,12 +223,15 @@ public:
      */
     [[nodiscard]] inline auto
     shared() {
+        using keys = qb::io::async::detail::registry_key;
         if constexpr (requires {
                           { server().session(id()) } -> std::convertible_to<std::shared_ptr<_Derived>>;
                       })
-            return server().session(id());
-        else
-            return qb::detail::part<qb::io::async::io_handler>(server()).session(id());
+            return keys::owner<std::remove_cvref_t<decltype(server().session(id()))>>(server(), static_cast<_Derived &>(*this), *this);
+        else {
+            auto &registry = qb::detail::part<qb::io::async::io_handler>(server());
+            return keys::owner<std::remove_cvref_t<decltype(registry.session(id()))>>(registry, static_cast<_Derived &>(*this), *this);
+        }
     }
 
     /**
@@ -252,6 +257,7 @@ public:
 
 private:
     friend struct qb::io::async::detail::registry_link_access;
+    friend struct qb::io::async::detail::registry_key;
     qb::io::async::detail::registry_link<client> __registry_link__; /**< Its place on its registry's list (io_handler) */
 };
 

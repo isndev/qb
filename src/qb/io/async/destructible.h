@@ -26,13 +26,18 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <qb/io/async/teardown.h>   /* detail::handler_mark_of, which this header specializes for io<D> */
 #include <qb/utility/part.h>        /* qb::detail::part_t */
 #include <qb/utility/type_traits.h> /* qb::has_on */
+#include <qb/uuid.h>                /* the key of a session in its registry */
 
 namespace qb::io::async {
+
+template <typename _Derived, typename _Session>
+class io_handler;
 
 template <typename _Derived>
 class io;
@@ -632,6 +637,50 @@ struct registry_link_access {
             if (place._next)
                 of(*place._next)._named = place._named;
         }
+    }
+};
+
+/// The key of a session whose class names its id() itself (Huly QB-1284), for the code of qb's that has the session: its
+/// registration, its dispatch and its end. As in 3.3.0 the session is registered under that id(). Its `tcp::client<>`
+/// part keeps the key, as its own id: a session whose id() gives another since is still found, without a search. The
+/// class of a session that names none is asked nothing. `tcp::client<>` and `io_handler` befriend this struct.
+struct registry_key {
+    /// The part takes the key -- unless the class makes its id() of the part's: it would no longer give that key.
+    template <typename Session, typename Part>
+    static void
+    keep(Session &session, Part &part, uuid const &key) {
+        if (part._uuid == key)
+            return;
+        const uuid drawn = part._uuid;
+        part._uuid       = key;
+        if (static_cast<uuid>(session.id()) != key)
+            part._uuid = drawn;
+    }
+
+    /// The owner a dispatch of the session holds: its server's `session(id)`, asked for the session's id(), then for the
+    /// key it was registered under -- and by the address, as another session may have the id since. `Owner`, what that
+    /// `session(id)` returns, is found by the caller: this body is compiled where every function of the class has its type.
+    template <typename Owner, typename Server, typename Session, typename Part>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static Owner
+    owner(Server &server, Session &session, Part &part) {
+        if constexpr (requires { requires qb::detail::part_t<Server, io_handler>::template __names_its_id__<Session>(); }) {
+            const auto holds = [&session](Owner const &held) {
+                return static_cast<std::shared_ptr<Session> const &>(held).get() == std::addressof(session);
+            };
+            if (Owner held = server.session(static_cast<uuid>(session.id())); holds(held)) [[likely]]
+                return held;
+            if (Owner held = server.session(part.id()); holds(held))
+                return held;
+            return Owner{};
+        } else
+            return server.session(part.id());
+    }
+
+    /// The key its server is told the session's end by (`io_handler::disconnected()`).
+    template <typename Server, typename Session>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static auto
+    at_its_end(Server &server, Session &session) -> decltype(server.__key_at_its_end__(session)) {
+        return server.__key_at_its_end__(session);
     }
 };
 
