@@ -16582,16 +16582,26 @@ TEST(QuicAdapterServer, ARegistrationReturnsTheSessionOfATypeThatSaysNoIdsOrOthe
 // =============================================================================
 
 namespace quic_adapter_hand_over_owner_test {
-/// A server that reads, under a send of a hand-over, how many owners its one session has.
-class Counting : public qb::io::async::quic::server<Counting, qb::io::test::DummyQuicStreamSession> {
+/// A session with an `on(event::eos)`: its hand-over tells it, before its FIN.
+class Hearing : public qb::io::use<Hearing>::quic::session {
 public:
-    using server::server;
+    using Base = qb::io::use<Hearing>::quic::session;
+    using Base::Base;
+
+    void
+    on(qb::io::async::event::eos &&) {}
+};
+/// A server that reads, under a send of a hand-over, how many owners its one session has.
+template <typename Session>
+class Counting : public qb::io::async::quic::server<Counting<Session>, Session> {
+public:
+    using Counting::server::server;
 
     long owners = 0; ///< the most seen under a send
 
     void
     on(qb::io::async::quic::event::stream_data_acked const &) {
-        for (auto const &[key, session] : sessions())
+        for (auto const &[key, session] : this->sessions())
             owners = std::max(owners, session.use_count());
     }
 };
@@ -16623,14 +16633,14 @@ public:
 /**
  * @test A flush and a finish by identifiers keep one owner of their session
  * @brief Huly QB-1284: the owner the identifiers found is the one kept across the hand-over. A second one was copied after
- *        a second search of the registry, and released.
+ *        a second search of the registry, and released. A session with no on(eos) has none taken until something is told.
  */
 TEST(QuicAdapterServer, AFlushAndAFinishByIdentifiersKeepOneOwnerOfTheirSession) {
-    namespace t = quic_adapter_hand_over_owner_test;
-    for (const int form : {0, 1, 2, 3}) {
+    namespace t       = quic_adapter_hand_over_owner_test;
+    const auto counts = []<typename Session>(std::type_identity<Session>, int form) {
         SCOPED_TRACE("form " + std::to_string(form));
-        FakeQuicBackend *raw = nullptr;
-        t::Counting      server{make_fake(raw)};
+        FakeQuicBackend     *raw = nullptr;
+        t::Counting<Session> server{make_fake(raw)};
         ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
         auto *const session = server.register_stream_session(5, 0);
         ASSERT_NE(session, nullptr);
@@ -16643,6 +16653,13 @@ TEST(QuicAdapterServer, AFlushAndAFinishByIdentifiersKeepOneOwnerOfTheirSession)
         EXPECT_TRUE(done);
         EXPECT_EQ(raw->sent_stream_bytes, 4u);
         EXPECT_EQ(server.owners, 2) << "the registry's, and the hand-over's";
+    };
+    for (const int form : {0, 1, 2, 3}) {
+        {
+            SCOPED_TRACE("with an on(eos)");
+            counts(std::type_identity<t::Hearing>{}, form);
+        }
+        counts(std::type_identity<qb::io::test::DummyQuicStreamSession>{}, form);
     }
 }
 
@@ -16692,6 +16709,574 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedUnderASendOfItsClasssOwnIsRef
     };
     EXPECT_DEATH(destroys(false), lifetime::refused_cleanly()) << "the send handed in";
     EXPECT_DEATH(destroys(true), lifetime::refused_cleanly()) << "the class's own send_stream_data()";
+}
+
+// =============================================================================
+// QB-1284: A HAND-OVER GIVES ALL IT GIVES, THEN TELLS WHAT THAT BROUGHT
+// =============================================================================
+
+namespace quic_adapter_tells_last_test {
+/// A server whose handler of a stream's acks, told by the backend under each send, runs a step.
+class Teller : public qb::io::async::quic::server<Teller, qb::io::test::DummyQuicStreamSession> {
+public:
+    using server::server;
+
+    std::function<void()> at_ack;
+
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        if (at_ack)
+            std::exchange(at_ack, nullptr)();
+    }
+};
+
+using Session = qb::io::test::DummyQuicStreamSession;
+
+/// What a server's own code runs once, when armed.
+struct Armed {
+    std::function<void()> step;
+
+    void
+    run() {
+        if (step)
+            std::exchange(step, nullptr)();
+    }
+};
+/// Servers that hear nothing of a stream's acks, and run the step where a drain runs their code: in its last hook, in the
+/// facade's, in a dispatch they replace; then the same two hooks replaced by a class derived from the server's own.
+struct AfterEvents
+    : qb::io::async::quic::server<AfterEvents, Session>
+    , Armed {
+    using server::server;
+    void
+    after_dispatch_events() override {
+        run();
+    }
+};
+struct Settling
+    : qb::io::async::quic::server<Settling, Session>
+    , Armed {
+    using server::server;
+    void
+    settled() override {
+        run();
+    }
+};
+struct Dispatching
+    : qb::io::async::quic::server<Dispatching, Session>
+    , Armed {
+    using server::dispatch;
+    using server::server;
+    void
+    dispatch(qb::io::async::quic::event::stream_data_acked const &) override {
+        run();
+    }
+};
+struct Plain
+    : qb::io::async::quic::server<Plain, Session>
+    , Armed {
+    using server::server;
+};
+struct DerivedAfterEvents : Plain {
+    using Plain::Plain;
+    void
+    after_dispatch_events() override {
+        run();
+    }
+};
+struct DerivedSettling : Plain {
+    using Plain::Plain;
+    void
+    settled() override {
+        run();
+    }
+};
+/// One whose names there are its own business: overridden in private, beside other functions of the same name.
+class Overloading
+    : public qb::io::async::quic::server<Overloading, Session>
+    , public Armed {
+public:
+    using server::server;
+
+private:
+    using server::after_dispatch_events;
+    void
+    settled() override {
+        run();
+    }
+    void
+    settled(int) {}
+    template <typename T>
+    void
+    after_dispatch_events(T) {}
+};
+/// A connector whose sessions are of a type of one's own, with a step at its connection's close.
+class OwnConnector : public qb::io::async::quic::connector<OwnConnector, quic_adapter_test::OwnQuicStreamSession> {
+public:
+    using connector::connector;
+
+    std::function<void()> at_close;
+
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        if (at_close)
+            std::exchange(at_close, nullptr)();
+    }
+};
+
+/// An endpoint that hears every event, and runs its step at the first one told.
+template <template <typename, typename> class Facade>
+struct Hearing
+    : Facade<Hearing<Facade>, Session>
+    , Armed {
+    using Facade<Hearing, Session>::Facade;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::stream_started const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::datagram const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::stream_limit_raised const &) {
+        run();
+    }
+    void
+    on(qb::io::async::quic::event::peer_stop_sending const &) {
+        run();
+    }
+};
+} // namespace quic_adapter_tells_last_test
+
+/**
+ * @test What a handler told under a finish writes to the session leaves before the FIN
+ * @brief Huly QB-1284: a finish gives its session's bytes, tells what they brought, and only then gives the FIN, as in 3.3.0. A
+ *        handler that finishes the session itself there sends the FIN: one, which both finishes answer for.
+ */
+TEST(QuicAdapterServer, WhatAHandlerToldUnderAFinishWritesLeavesBeforeTheFin) {
+    for (const bool by_ids : {false, true}) {
+        for (const bool finishes : {false, true}) {
+            SCOPED_TRACE(std::string(by_ids ? "by ids" : "by reference") + (finishes ? ", finished there" : ""));
+            FakeQuicBackend                     *raw = nullptr;
+            quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            auto *const session = server.register_stream_session(5, 0);
+            ASSERT_NE(session, nullptr);
+            session->publish("data", std::size_t{4});
+            raw->ack_on_send_stream_data = true;
+            int fins                     = -1;
+            server.at_ack                = [&] {
+                fins = raw->fin_calls;
+                session->publish("more", std::size_t{4});
+                if (finishes) {
+                    EXPECT_TRUE(server.finish_stream_session(*session));
+                }
+            };
+            EXPECT_TRUE(by_ids ? server.finish_stream_session(5, 0) : server.finish_stream_session(*session));
+            EXPECT_EQ(fins, 0) << "the FIN left before the handler ran";
+            EXPECT_EQ(raw->sent_stream_bytes, 8u);
+            EXPECT_EQ(raw->fin_calls, 1);
+            EXPECT_FALSE(server.finish_stream_session(*session)) << "finished already";
+        }
+    }
+}
+
+/**
+ * @test A stream whose close the send of its bytes brings is not finished
+ * @brief Huly QB-1284: a finish that keeps no owner of its session until something is told reads it after a close released
+ *        it from the registry, and sends no FIN on the stream that closed.
+ */
+TEST(QuicAdapterServer, AStreamItsBytesCloseIsNotFinished) {
+    for (const bool by_ids : {false, true}) {
+        SCOPED_TRACE(by_ids);
+        FakeQuicBackend                     *raw = nullptr;
+        quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto *const session = server.register_stream_session(5, 0);
+        ASSERT_NE(session, nullptr);
+        session->publish("data", std::size_t{4});
+        raw->close_stream_on_send = true;
+        EXPECT_FALSE(by_ids ? server.finish_stream_session(5, 0) : server.finish_stream_session(*session));
+        EXPECT_EQ(raw->fin_calls, 0);
+        EXPECT_EQ(raw->reset_stream_calls, 0);
+        EXPECT_EQ(server.session(5, 0), nullptr) << "its stream closed whole";
+    }
+}
+
+/**
+ * @test The packets of a finish's bytes go out when the program's code ends the finish there
+ * @brief Huly QB-1284: a finish drains its packets once, after its FIN. A hook of the server's own that clears its sessions
+ *        when the bytes were given leaves no FIN to send, and the bytes were the backend's by then.
+ */
+TEST(QuicAdapterServer, AFinishAHookEndsDrainsThePacketsOfWhatItGave) {
+    FakeQuicBackend                       *raw = nullptr;
+    quic_adapter_tells_last_test::Settling server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("data", std::size_t{4});
+    int drained = -1;
+    server.step = [&] {
+        drained = raw->drain_packets_calls;
+        server.clearSessions();
+    };
+    EXPECT_FALSE(server.finish_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(raw->fin_calls, 0);
+    EXPECT_GT(raw->drain_packets_calls, drained) << "what was given waits for the next call";
+}
+
+/**
+ * @test A handler that flushes the session again under the telling of its flush
+ * @brief Huly QB-1284: it finds a finished hand-over: what went out is not in the session's output any more.
+ */
+TEST(QuicAdapterServer, AHandlerThatFlushesUnderTheTellingOfAFlushSendsNothingTwice) {
+    for (const bool flushes : {false, true}) {
+        SCOPED_TRACE(flushes);
+        FakeQuicBackend                     *raw = nullptr;
+        quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto *const session = server.register_stream_session(5, 0);
+        ASSERT_NE(session, nullptr);
+        session->publish("data", std::size_t{4});
+        raw->ack_on_send_stream_data = true;
+        std::size_t left             = 99;
+        server.at_ack                = [&] {
+            left = session->pendingWrite();
+            session->publish("again", std::size_t{5});
+            if (flushes) {
+                EXPECT_TRUE(server.flush_stream_session(*session));
+            }
+        };
+        EXPECT_TRUE(server.flush_stream_session(*session));
+        EXPECT_EQ(left, 0u);
+        EXPECT_EQ(raw->sent_stream_bytes, 9u) << "what the handler had it publish goes out too, once";
+        EXPECT_EQ(raw->send_stream_data_calls, 2);
+    }
+}
+
+/**
+ * @test A handler that takes the session out under the telling of its flush, its last owner
+ * @brief Huly QB-1284: the flush holds no owner of the session until something is told; it takes the registry's before
+ *        that, and reads its session after: taken out of the registry, it goes on while its stream does, and what it was
+ *        given to write goes out.
+ */
+TEST(QuicAdapterServer, AHandlerThatTakesTheSessionOutUnderTheTellingOfItsFlush) {
+    for (const bool by_ids : {false, true}) {
+        for (const bool writes : {false, true}) {
+            SCOPED_TRACE(std::string(by_ids ? "by ids" : "by reference") + (writes ? ", written to" : ""));
+            FakeQuicBackend                     *raw = nullptr;
+            quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            auto *const session = server.register_stream_session(5, 0);
+            ASSERT_NE(session, nullptr);
+            session->publish("data", std::size_t{4});
+            raw->ack_on_send_stream_data = true;
+            server.at_ack                = [&] {
+                server.unregisterSession(5, 0);
+                if (writes)
+                    session->publish("again", std::size_t{5});
+            };
+            EXPECT_TRUE(by_ids ? server.flush_stream_session(5, 0) : server.flush_stream_session(*session));
+            EXPECT_EQ(raw->sent_stream_bytes, writes ? 9u : 4u);
+            EXPECT_EQ(server.session_count(), 0u);
+        }
+    }
+}
+
+/**
+ * @test A flush answers what its session became, wherever the drain it makes ran the program's code
+ * @brief Huly QB-1284: a flush reads its session again when a facade told something. The hooks of a drain and a replaced
+ *        dispatch are told by nobody: a class that replaces one -- the server's own, or one derived from it -- has its
+ *        session read again after each flush.
+ */
+TEST(QuicAdapterServer, AFlushReadsItsSessionAgainWhereverItsDrainRanTheProgramsCode) {
+    namespace t        = quic_adapter_tells_last_test;
+    const auto flushes = []<typename Server>(std::type_identity<Server>) {
+        for (const bool by_ids : {false, true}) {
+            for (const bool ends : {false, true}) {
+                SCOPED_TRACE(std::string(by_ids ? "by ids" : "by reference") + (ends ? ", ended" : ", written to"));
+                FakeQuicBackend *raw = nullptr;
+                Server           server{make_fake(raw)};
+                ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                auto *const session = server.register_stream_session(5, 0);
+                ASSERT_NE(session, nullptr);
+                session->publish("data", std::size_t{4});
+                raw->ack_on_send_stream_data = true;
+                server.step                  = [&] {
+                    if (ends)
+                        session->disconnect(1);
+                    else
+                        session->publish("again", std::size_t{5});
+                };
+                const bool goes_on = by_ids ? server.flush_stream_session(5, 0) : server.flush_stream_session(*session);
+                EXPECT_FALSE(server.step) << "the step did not run: the case proves nothing";
+                EXPECT_EQ(goes_on, !ends);
+                EXPECT_EQ(raw->sent_stream_bytes, ends ? 4u : 9u);
+                EXPECT_EQ(raw->reset_stream_calls, ends ? 1 : 0) << "a session that ended has its stream reset";
+            }
+        }
+    };
+    {
+        SCOPED_TRACE("after_dispatch_events()");
+        flushes(std::type_identity<t::AfterEvents>{});
+    }
+    {
+        SCOPED_TRACE("settled()");
+        flushes(std::type_identity<t::Settling>{});
+    }
+    {
+        SCOPED_TRACE("dispatch()");
+        flushes(std::type_identity<t::Dispatching>{});
+    }
+    {
+        SCOPED_TRACE("after_dispatch_events() of a class derived from the server's");
+        flushes(std::type_identity<t::DerivedAfterEvents>{});
+    }
+    {
+        SCOPED_TRACE("settled() of a class derived from the server's");
+        flushes(std::type_identity<t::DerivedSettling>{});
+    }
+    {
+        SCOPED_TRACE("a private settled() among others of the name");
+        flushes(std::type_identity<t::Overloading>{});
+    }
+}
+
+/**
+ * @test A flush hands over what a handler of any event told under it had its session write
+ * @brief Huly QB-1284: each facade, a server's and a connector's, says that it tells before each of the nine events of an
+ *        endpoint; a flush reads its session again then, and not otherwise. A close of the session's stream or connection
+ *        told under the flush ends the hand-over: the session is gone.
+ */
+TEST(QuicAdapterFacades, AFlushHandsOverWhatAHandlerOfAnyEventToldUnderItWrote) {
+    namespace t        = quic_adapter_tells_last_test;
+    using event        = qb::io::quic::backend_event;
+    const auto flushes = [](auto &endpoint, FakeQuicBackend *raw, std::uint64_t connection_id, std::uint64_t other) {
+        for (const auto type :
+             {event::kind::stream_limit_raised, event::kind::peer_stop_sending, event::kind::datagram, event::kind::stream_data_acked,
+              event::kind::connected, event::kind::stream_started, event::kind::stream_data, event::kind::stream_closed,
+              event::kind::connection_closed}) {
+            SCOPED_TRACE("event " + std::to_string(static_cast<int>(type)));
+            const bool closes = type == event::kind::stream_closed || type == event::kind::connection_closed;
+            const bool others = type == event::kind::stream_started || type == event::kind::stream_data;
+            const auto held   = [&] {
+                static_cast<void>(endpoint.registerSession(connection_id, 0));
+                return endpoint.session_handle(connection_id, 0);
+            }();
+            ASSERT_NE(held, nullptr);
+            const auto before = raw->sent_stream_bytes;
+            held->publish("data", std::size_t{4});
+            endpoint.step = [&] {
+                held->publish("again", std::size_t{5});
+            };
+            raw->queued_events.push_back({type, connection_id, others ? other : 0, 0, {}, {}});
+            EXPECT_EQ(endpoint.flush_stream_session(*held), !closes);
+            EXPECT_FALSE(endpoint.step) << "the event was not told: the case proves nothing";
+            EXPECT_EQ(raw->sent_stream_bytes - before, closes ? 4u : 9u);
+        }
+    };
+    {
+        SCOPED_TRACE("a server");
+        FakeQuicBackend                        *raw = nullptr;
+        t::Hearing<qb::io::async::quic::server> server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        flushes(server, raw, 5, 4);
+    }
+    {
+        SCOPED_TRACE("a connector");
+        FakeQuicBackend                           *raw = nullptr;
+        t::Hearing<qb::io::async::quic::connector> client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        flushes(client, raw, 0, 1);
+    }
+}
+
+/**
+ * @test A flush of another session under the telling of a flush
+ * @brief Huly QB-1284: each flush finds its own session, and the outer one hands over what its session was given meanwhile.
+ */
+TEST(QuicAdapterServer, AFlushUnderTheTellingOfAnotherSessionsFlush) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const one = server.register_stream_session(5, 0);
+    auto *const two = server.register_stream_session(5, 4);
+    ASSERT_NE(one, nullptr);
+    ASSERT_NE(two, nullptr);
+    one->publish("data", std::size_t{4});
+    raw->ack_on_send_stream_data = true;
+    bool inner                   = false;
+    server.at_ack                = [&] {
+        two->publish("others", std::size_t{6});
+        inner = server.flush_stream_session(*two);
+        one->publish("again", std::size_t{5});
+    };
+    EXPECT_TRUE(server.flush_stream_session(*one));
+    EXPECT_TRUE(inner);
+    EXPECT_EQ(raw->sent_stream_bytes, 15u);
+    EXPECT_EQ(raw->sent_stream_id, 0u) << "the last send is the outer flush's second";
+    EXPECT_EQ(one->pendingWrite(), 0u);
+    EXPECT_EQ(two->pendingWrite(), 0u);
+}
+
+/**
+ * @test A session no registry holds, flushed
+ * @brief Huly QB-1284: the server hands over the output of a session of the program's own; what a handler under the flush
+ *        has it write goes out too, as in 3.3.0.
+ */
+TEST(QuicAdapterServer, ASessionNoRegistryHoldsIsFlushedWhole) {
+    FakeQuicBackend                     *raw = nullptr;
+    quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_tells_last_test::Session session{0};
+    session.assign_quic_ids(5, 0);
+    session.publish("data", std::size_t{4});
+    raw->ack_on_send_stream_data = true;
+    server.at_ack                = [&] {
+        session.publish("again", std::size_t{5});
+    };
+    EXPECT_TRUE(server.flush_stream_session(session));
+    EXPECT_EQ(raw->sent_stream_bytes, 9u);
+}
+
+/**
+ * @test A session that its protocol ended, one finished already and one whose stream has no half of ours, handed over
+ * @brief Huly QB-1284: a hand-over that gives its session's output and nothing else is for a session that goes on. One its
+ *        protocol ended has its output delivered, its stream finished, and ends; one finished already sends nothing more,
+ *        whatever was written to it, and no second FIN; a stream the peer alone writes to takes no FIN. None of the three
+ *        has an `on(event::eos)`.
+ */
+TEST(QuicAdapterServer, ASessionThatDoesNotGoOnIsHandedOverAsItIs) {
+    using qb::io::test::EchoQuicServer;
+    for (const bool by_ids : {false, true}) {
+        SCOPED_TRACE(by_ids ? "by ids" : "by reference");
+        const auto flush = [&](EchoQuicServer &server, auto &session, std::uint64_t id) {
+            return by_ids ? server.flush_stream_session(5, id) : server.flush_stream_session(session);
+        };
+        const auto finish = [&](EchoQuicServer &server, auto &session, std::uint64_t id) {
+            return by_ids ? server.finish_stream_session(5, id) : server.finish_stream_session(session);
+        };
+        for (const bool finishes : {false, true}) {
+            SCOPED_TRACE(finishes ? "its protocol ended it, finished" : "its protocol ended it, flushed");
+            FakeQuicBackend *raw = nullptr;
+            EchoQuicServer   server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+            const auto session = server.session_handle(5, 0);
+            static_cast<void>(session->switch_protocol<qb::io::test::EchoQuicProtocol>(*session));
+            session->publish("data", std::size_t{4});
+            session->close_after_deliver();
+            EXPECT_EQ(finishes ? finish(server, *session, 0) : flush(server, *session, 0), finishes) << "a FIN was sent; the session ended";
+            EXPECT_EQ(raw->sent_stream_bytes, 4u);
+            EXPECT_EQ(raw->fin_calls, 1);
+            EXPECT_EQ(raw->reset_stream_calls, 0);
+            EXPECT_FALSE(session->is_connected());
+        }
+        {
+            SCOPED_TRACE("finished already");
+            FakeQuicBackend *raw = nullptr;
+            EchoQuicServer   server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            auto *const session = server.register_stream_session(5, 0);
+            ASSERT_NE(session, nullptr);
+            session->publish("data", std::size_t{4});
+            EXPECT_TRUE(finish(server, *session, 0));
+            std::memcpy(session->out().allocate_back(4), "late", 4);
+            EXPECT_TRUE(flush(server, *session, 0)) << "it goes on until its stream closes";
+            EXPECT_FALSE(finish(server, *session, 0));
+            EXPECT_EQ(raw->sent_stream_bytes, 4u) << "written after its FIN";
+            EXPECT_EQ(raw->fin_calls, 1);
+        }
+        {
+            SCOPED_TRACE("no half of ours");
+            FakeQuicBackend *raw = nullptr;
+            EchoQuicServer   server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            auto *const session = server.register_stream_session(5, 2); // the client's, one way
+            ASSERT_NE(session, nullptr);
+            EXPECT_FALSE(finish(server, *session, 2));
+            EXPECT_EQ(raw->fin_calls, 0);
+        }
+    }
+}
+
+/**
+ * @test A hand-over sends nothing on the connection a handler under its own send opened
+ * @brief Huly QB-1284: the connection closes under a first send; its handler writes to the old session and connects again, as
+ *        the book shows it. A type of one's own carries no "stream gone": the transport the hand-over began on is what keeps
+ *        its second send, and its FIN, from the new connection.
+ */
+TEST(QuicAdapterConnector, AHandOverSendsNothingOnTheConnectionAHandlerUnderItsSendOpened) {
+    for (const bool finish : {false, true}) {
+        SCOPED_TRACE(finish ? "a finish" : "a flush");
+        quic_adapter_test::own_eos_hook                = nullptr;
+        FakeQuicBackend                           *raw = nullptr;
+        quic_adapter_tells_last_test::OwnConnector client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        ASSERT_NE(client.registerSession(0, 0), nullptr);
+        const auto held = client.session_handle(0, 0);
+        ASSERT_NE(held, nullptr);
+        held->publish("one!");
+        client.at_close = [&] {
+            held->publish("two!");
+            EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        };
+        raw->close_on_send_stream_data = true;
+        static_cast<void>(finish ? client.finish_stream_session(*held) : client.flush_stream_session(*held));
+        ASSERT_FALSE(client.at_close) << "the close was not told: the case proves nothing";
+        ASSERT_EQ(raw->start_client_calls, 2);
+        EXPECT_EQ(raw->send_stream_data_calls, 1) << "what the old connection's session wrote went out on the new one";
+        EXPECT_EQ(raw->fin_calls, 0);
+    }
+}
+
+/**
+ * @test What the backend refused is not counted as written
+ * @brief Huly QB-1284: a session's count of the bytes it wrote grows with what its stream took. The bytes a refused send
+ *        carried are taken off it; those of the send before its stream's refused FIN stay.
+ */
+TEST(QuicAdapterServer, WhatTheBackendRefusedIsNotCountedAsWritten) {
+    for (const int form : {0, 1, 2}) {
+        SCOPED_TRACE(form == 0 ? "a flush" : form == 1 ? "a finish, its bytes refused" : "a finish, its FIN refused");
+        FakeQuicBackend                     *raw = nullptr;
+        quic_adapter_tells_last_test::Teller server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+        const auto session = server.session_handle(5, 0);
+        session->publish("data", std::size_t{4});
+        EXPECT_TRUE(server.flush_stream_session(*session));
+        ASSERT_EQ(session->bytes_written(), 4u);
+        session->publish("more!", std::size_t{5});
+        (form == 2 ? raw->throw_on_fin_send : raw->throw_on_data_send) = true;
+        EXPECT_THROW(static_cast<void>(form == 0 ? server.flush_stream_session(*session) : server.finish_stream_session(*session)),
+                     std::runtime_error);
+        EXPECT_EQ(session->bytes_written(), form == 2 ? 9u : 4u);
+        EXPECT_FALSE(session->is_connected());
+        EXPECT_EQ(raw->reset_stream_calls, 1);
+    }
 }
 
 // =============================================================================
