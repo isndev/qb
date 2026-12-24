@@ -1494,6 +1494,19 @@ public:
 #endif
     }
 
+    /**
+     * @brief Whether the TCP socket @p s, just connected to port @p port, is connected to ITSELF; the connection is then
+     *        undone, and the last error ECONNREFUSED: nobody listens there (since 3.4).
+     * @details TCP lets a socket connect to the address it is bound to. A client that keeps trying a server of its own
+     *          machine that is down, at a port the system also gives out as a local one, is one day given that port: the
+     *          connect succeeded, the client read what it wrote, and the server could not bind its port again (Huly
+     *          QB-1284). The connects of this class and of the TCP and TLS sockets ask it and answer -1. A program that
+     *          completes a non-blocking connect itself, or connects through a static call, asks it once the connect is
+     *          made. On Linux the socket is then unconnected, as after a refusal; elsewhere its close is a reset: close it with
+     *          `close(QB_SD_NONE)`, a shutdown first would keep the port. One system call when it is not.
+     */
+    QB__DECL static bool refuse_self_connection(socket_type s, unsigned short port);
+
     QB__DECL static const char *strerror(int error);
     QB__DECL static const char *gai_strerror(int error);
 
@@ -1642,6 +1655,9 @@ protected:
     QB__DECL static void reregister_descriptor(socket_type s, fd_set *fds);
 
 private:
+    /// The answer of a connect this object made to `to`: -1 for one that reached the socket itself.
+    QB__DECL int never_itself(int answer, const endpoint &to);
+
     socket_type fd;
 #if defined(_WIN32)
     // Winsock has no FIONBIO getter: there is no portable way to *query* whether

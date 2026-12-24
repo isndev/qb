@@ -846,7 +846,7 @@ socket::connect(const char *addr, u_short port) {
 int
 socket::connect(const endpoint &ep) {
     invalidate_peer_ip();
-    return socket::connect(fd, ep);
+    return never_itself(socket::connect(fd, ep), ep);
 }
 int
 socket::connect(socket_type s, const char *addr, u_short port) {
@@ -877,7 +877,7 @@ socket::connect_n(const endpoint &ep, const qb::duration &wtimeout) {
 #if defined(_WIN32)
     _nonblocking = 0; // the timed connect leaves the socket blocking, connected or not
 #endif
-    return r;
+    return never_itself(r, ep);
 }
 int
 socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeout) {
@@ -943,13 +943,61 @@ socket::connect_n(const endpoint &ep) {
 #if defined(_WIN32)
     _nonblocking = 1; // the untimed connect leaves the socket non-blocking (its connect is in progress)
 #endif
-    return r;
+    return never_itself(r, ep);
 }
 int
 socket::connect_n(socket_type s, const endpoint &ep) {
     if (set_nonblocking(s, true) != 0)
         return -1;
     return socket::connect(s, ep);
+}
+
+bool
+socket::refuse_self_connection(socket_type s, unsigned short port) {
+    // Go's test, and its reason: net/tcpsock_posix.go, selfConnect() (go1.25.0, lines 87-145). Go makes the connect again,
+    // twice, then hands the connection over, and lets one from a port the program chose be; here it is never one.
+    // The two ports first: one system call, which answers for every other connection.
+    union address {
+        sockaddr     any;
+        sockaddr_in  v4;
+        sockaddr_in6 v6;
+    } local, peer;
+    socklen_t length = sizeof(local);
+    if (::getsockname(s, &local.any, &length) != 0 || (local.any.sa_family != AF_INET && local.any.sa_family != AF_INET6)
+        || local.v4.sin_port != htons(port)) // at the same place in both
+        return false;
+    length = sizeof(peer);
+    if (::getpeername(s, &peer.any, &length) != 0 || peer.any.sa_family != local.any.sa_family || peer.v4.sin_port != local.v4.sin_port
+        || (local.any.sa_family == AF_INET ? ::memcmp(&local.v4.sin_addr, &peer.v4.sin_addr, sizeof(in_addr))
+                                           : ::memcmp(&local.v6.sin6_addr, &peer.v6.sin6_addr, sizeof(in6_addr)))
+               != 0)
+        return false;
+    int type = 0;
+    if (get_optval(s, SOL_SOCKET, SO_TYPE, type) != 0 || type != SOCK_STREAM) // a datagram socket may send to itself
+        return false;
+#if defined(__linux__)
+    // The connection dissolved: the descriptor serves another connect, and a port the system chose is free at once.
+    static_cast<void>(socket::disconnect(s));
+    int met = 0;
+    get_optval(s, SOL_SOCKET, SO_ERROR, met); // the reset it met, that connection's, read away
+#else
+    ::linger reset{};
+    reset.l_onoff = 1; // for no time: the close sends a reset, and the port is free at once
+    set_optval(s, SOL_SOCKET, SO_LINGER, reset);
+#endif
+    set_last_errno(ECONNREFUSED);
+    return true;
+}
+
+int
+socket::never_itself(int answer, const endpoint &to) {
+    if (answer != 0 || to.af() == AF_UNIX || !refuse_self_connection(this->fd, to.port())) [[likely]]
+        return answer;
+#if !defined(__linux__)
+    this->close(QB_SD_NONE);
+    set_last_errno(ECONNREFUSED); // the close cleared it on Windows
+#endif
+    return -1;
 }
 
 int
