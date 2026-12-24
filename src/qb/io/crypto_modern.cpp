@@ -370,8 +370,12 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + total, &final_len) != 1) {
         if (is_aead) {
             // A tag that does not verify, which the peer sends at will: 3.3.0's code, with no call into the thread's
-            // queue. OpenSSL queues nothing for it (read: 3.5.7, 3.6.3, 4.0.3), and the queue is left as it was, the
-            // program's entries where they were (crypto.h, openssl_error_drain).
+            // queue. OpenSSL queues nothing for it (read: 3.5.7, 3.5.10, 3.6.3, 4.0.3), and the queue is left as it
+            // was, the program's entries where they were (crypto.h, openssl_error_drain). From 4.1 it queues one entry
+            // (read: 4.1.1), which refused_tag() takes away: the floor of the define is where that was read.
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+            errors.refused_tag();
+#endif
             return std::nullopt; // authentication failed
         }
         // A block cipher's padding, or its last block's length: one exception, OpenSSL's words for each as in 3.3.0, and

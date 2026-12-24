@@ -596,6 +596,44 @@ TEST(CryptoOpensslErrorQueue, ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItW
     }
 }
 
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+// OpenSSL from 4.1 queues one entry for a tag that does not verify, "Provider routines::bad decrypt", where 3.5 and 4.0
+// queue none; the tag's site then calls refused_tag(), which takes the queue's newest entry away when it is that one
+// and only then. The entry is put there by hand, so that the case runs on every OpenSSL that can take one entry off
+// the queue: that entry goes, the program's entry and mark under it stay; an entry of the program's above it, another
+// reason of the provider's, the same reason of another library and an empty queue are left as they are. (The site
+// itself is run on OpenSSL 4.1.1 by another machine.)
+TEST(CryptoOpensslErrorQueue, ARefusedTagsOwnEntryIsTakenAwayAndNoOther) {
+    const qb::detail::openssl_error_drain errors;
+    const unsigned long                   tags = ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT);
+    // The tag's entry above the program's, which is under a mark.
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 41);
+    ASSERT_EQ(ERR_set_mark(), 1);
+    ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
+    errors.refused_tag();
+    EXPECT_EQ(ERR_peek_last_error(), the_applications_entry) << "the tag's entry was not taken away";
+    EXPECT_EQ(ERR_pop_to_mark(), 1) << "the program's mark is gone";
+    EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{the_applications_entry});
+    // Nothing queued for the tag: the newest entry is the program's.
+    ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
+    ERR_raise(ERR_LIB_USER, 41);
+    errors.refused_tag();
+    EXPECT_EQ(take_the_queue(), (std::vector<unsigned long>{tags, the_applications_entry})) << "an entry of the program's was taken";
+    // Another reason of the provider's, the same reason of another library.
+    for (const unsigned long other :
+         {static_cast<unsigned long>(ERR_PACK(ERR_LIB_PROV, 0, PROV_R_WRONG_FINAL_BLOCK_LENGTH)),
+          static_cast<unsigned long>(ERR_PACK(ERR_LIB_EVP, 0, PROV_R_BAD_DECRYPT))}) {
+        ERR_raise(ERR_GET_LIB(other), ERR_GET_REASON(other));
+        errors.refused_tag();
+        EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{other}) << "an entry that is not the tag's was taken: " << openssl_text(other);
+    }
+    // An empty queue.
+    errors.refused_tag();
+    EXPECT_EQ(ERR_peek_error(), 0ul);
+}
+#endif
+
 // A key operation of qb::crypto (crypto_asymmetric.cpp: PEM conversion, key pairs, Ed25519, X25519, RSA and EC
 // signatures) is paid for each message as a cipher is: one that OpenSSL refuses names the queue's first entry -- from
 // an empty queue the first entry its own call queued, the words 3.3.0 gave, where the call's last entry says less

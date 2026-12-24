@@ -24,6 +24,7 @@
  */
 
 #include <openssl/err.h>
+#include <openssl/proverr.h>
 #include <qb/io/crypto.h>
 
 namespace qb {
@@ -449,6 +450,16 @@ detail::openssl_error_drain::failed() const noexcept {
     ERR_clear_error();
     return oldest;
 }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+// The entry OpenSSL from 4.1 queues for a tag that does not verify, and no other (crypto.h).
+void
+detail::openssl_error_drain::refused_tag() const noexcept {
+    const unsigned long newest = ERR_peek_last_error();
+    if (ERR_GET_LIB(newest) == ERR_LIB_PROV && ERR_GET_REASON(newest) == PROV_R_BAD_DECRYPT)
+        ERR_pop();
+}
+#endif
 
 // failed() first, which cannot throw and empties the queue: the text is built from the code alone, so an allocation
 // refused below leaves neither an entry nor a mark.
