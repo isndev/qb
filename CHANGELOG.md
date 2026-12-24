@@ -648,6 +648,8 @@ policy.
   completes, and `false`, nothing added, for what they cannot reach: an id of another core, a broadcast or an invalid
   one, an actor that is dead, killed or whose activation has failed. In 3.3.0 an id of another core was added, and heard
   what was published until the next subscribe, or the 1 024th publication, dropped it: add a bus on that core.
+  A pointer to member typed `void (qb::PubSub<E>::*)(qb::ActorId)`, written for 3.3.0, no longer takes its address: type
+  it `bool`.
 
 - **A `qb::PubSub` finds a subscriber by its id, and sweeps the dead less often (Huly QB-1284).** In 3.3.0 each
   `subscribe()` asked every subscriber whether it was alive and compared them all with the new one, and each
