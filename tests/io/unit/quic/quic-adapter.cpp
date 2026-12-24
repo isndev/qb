@@ -13050,6 +13050,90 @@ TEST(QuicRegistryClear, ARegistryASessionItClearsDestroysIsReadNoMore) {
     EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
 }
 
+/**
+ * @test A whole clear made under a clear of the program's own of the registry's table
+ * @brief Huly QB-1284: the program clears `sessions()`, whose walk of the slots runs a session's destructor, and that one
+ *        clears the registry. The table had left it with its slots, freed at the clear's end under the walk outside
+ *        (AddressSanitizer: heap-use-after-free): the registry takes them back.
+ */
+TEST(QuicRegistryClear, AClearUnderTheTablesOwnClearLeavesItTheSlotsItWalks) {
+    using quic_adapter_end_test::seen;
+    auto registry = quic_adapter_end_test::filled();
+    seen.armed    = [&registry] {
+        registry->clearSessions();
+    };
+    registry->sessions().clear();
+    EXPECT_FALSE(seen.armed) << "no session was destroyed";
+    EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
+    EXPECT_EQ(registry->session_count(), 0u);
+    EXPECT_NE(registry->registerSession(9, 0), nullptr);
+}
+
+namespace quic_adapter_clear_pin_test {
+
+struct Registry;
+
+/// A session whose destruction runs what the case armed, once.
+struct Session : public qb::io::async::quic::client<Session, Registry> {
+    using qb::io::async::quic::client<Session, Registry>::client;
+    ~Session() noexcept;
+};
+/// A class of the program's with its own form of a session's disposal, which forwards the ids to the registry's.
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
+    using Base = qb::io::async::quic::io_handler<Registry, Session>;
+    std::function<void()> on_handed_back;
+    std::function<void()> on_destroyed;
+
+    using Base::disconnected;
+    void
+    disconnected(std::uint64_t connection_id, std::uint64_t stream_id) {
+        if (auto act = std::exchange(on_handed_back, nullptr))
+            act();
+        Base::disconnected(connection_id, stream_id);
+    }
+};
+Session::~Session() noexcept {
+    if (auto act = std::exchange(server().on_destroyed, nullptr))
+        act();
+}
+
+} // namespace quic_adapter_clear_pin_test
+
+/**
+ * @test Sessions notified by their ids from a destructor that a whole clear runs
+ * @brief Huly QB-1284: the clear puts a frame on the registry to hear its end. It stands for no session: one of stream 0
+ *        admitted under the clear is taken out by its ids as any other. And under a disposal it hides nothing: the ids of
+ *        the session being disposed of, notified again, do not take out the one registered in its place.
+ */
+TEST(QuicRegistryClear, ItsFrameStandsForNoSessionAndHidesNoDisposal) {
+    using namespace quic_adapter_clear_pin_test;
+    Registry registry;
+    ASSERT_NE(registry.registerSession(1, 4), nullptr);
+    registry.on_destroyed = [&registry] {
+        ASSERT_NE(registry.registerSession(0, 0), nullptr);
+        registry.disconnected(0, 0);
+    };
+    registry.clearSessions();
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(registry.session_count(), 0u) << "the session of stream 0 was taken for the clear's own";
+
+    ASSERT_NE(registry.registerSession(1, 4), nullptr);
+    ASSERT_NE(registry.registerSession(1, 8), nullptr);
+    const auto disposed     = registry.session_handle(1, 4);
+    Session   *successor    = nullptr;
+    registry.on_handed_back = [&registry, &successor] {
+        registry.on_destroyed = [&registry, &successor] {
+            successor = registry.registerSession(1, 4);
+            registry.disconnected(1, 4);
+        };
+        registry.clearSessions();
+    };
+    disposed->dispose();
+    ASSERT_NE(successor, nullptr) << "no session was destroyed under the clear: the case proves nothing";
+    EXPECT_EQ(registry.session(1, 4), successor) << "the ids of the session disposed of took out its successor";
+    registry.clearSessions();
+}
+
 /// The control: a registry that lets its sessions go in its own destructor's body first, as the close tests' do.
 TEST(QuicRegistryEnd, ARegistryClearedBeforeItsDestructionReadsItWholeToo) {
     auto registry                     = quic_adapter_end_test::filled();
