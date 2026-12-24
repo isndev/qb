@@ -2557,33 +2557,31 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
 }
 
 /// The object that is ENDING: its handler queued three datagrams, and the end of the read ended it
-/// (`LeavesAtTheReadsEnd`) -- before the dispatch's write half. That half writes the first datagram, as it did, and
-/// watches NOTHING for the others: nothing is asked of an object that is ending (a mutant: the
-/// write half watches writability all the same). The end's event comes, the object ends, and what stayed queued leaves
-/// when it is started again. A pin, green where nothing at all is watched there -- and a pin of the watcher's
-/// MASK, no witness of harm: `io<>` modifies its watcher in place, so a watch made there
-/// drops nothing -- the event the `disconnect()` fed stays pending, and the object ends in the same pass either way.
-/// What the condition saves is a change of the mask for a write that is never made. `server` is started on the IPv4
-/// loopback; `peer` sends a datagram and reads.
+/// (`LeavesAtTheReadsEnd`) -- before the dispatch's write half. That half is the object's LAST pass -- the event its
+/// `disconnect()` fed ends it when the loop next dispatches it, in the same iteration --, and it writes everything
+/// the handler queued: nothing is watched nor asked for an object that is ending, so what that pass left never left.
+/// It wrote the first datagram alone, the two others kept for a restart: an answer made of three statements, ONE
+/// datagram in 3.3.0 and delivered whole there, lost its second and its third (red before: one write; held by a
+/// mutant: the last pass keeps its budget of one). The end's event comes, the object ends with nothing queued, and,
+/// started again on a socket opened anew, it sends nothing of that answer a second time. `server` is started on the
+/// IPv4 loopback; `peer` sends a datagram and reads.
 inline void
-an_object_ended_before_its_write_half_is_asked_nothing(LeavesAtTheReadsEnd &server, qb::io::transport::udp &peer) {
+an_object_ended_before_its_write_half_writes_what_its_handler_queued(LeavesAtTheReadsEnd &server, qb::io::transport::udp &peer) {
     const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
     ASSERT_TRUE(pump_until([&] { return !server.is_writing(); }, 2000ms)) << "the server watches writability with nothing queued";
     ASSERT_EQ(peer.transport().write("three", 5, server_at), 5);
     ASSERT_TRUE(pump_until([&] { return server.disconnected_events > 0; }, 2000ms)) << "the server never ended";
     ASSERT_EQ(server.received, 1u);
-    EXPECT_EQ(server.writes, 1u) << "the write half of the dispatch that ended the object did not write one datagram";
-    EXPECT_FALSE(server.is_writing()) << "the write half asked writability of an object that was ending";
-    EXPECT_EQ(server.pendingWrite(), 2 * queued_size_of(3)) << "what the handler queued behind the datagram its write half wrote";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "one") << "the datagram the write half of the dispatch wrote";
-    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left once the object had ended";
-    ASSERT_NO_FATAL_FAILURE(open_again(server));
-    server.start();
-    EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }, 2000ms))
-        << "what stayed queued never left once the object was started again";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "two") << "the second datagram, once the object is started again";
+    EXPECT_EQ(server.writes, 3u) << "the write half of the dispatch that ended the object did not write what its handler queued";
+    EXPECT_EQ(server.pendingWrite(), 0u) << "a datagram the handler queued before the end stayed queued";
+    EXPECT_EQ(datagram_within(peer, 1000ms), "one") << "the first datagram the handler queued";
+    EXPECT_EQ(datagram_within(peer, 1000ms), "two") << "the second: queued before the end, it leaves before it";
     EXPECT_EQ(datagram_within(peer, 1000ms), "six") << "the third";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
+    ASSERT_NO_FATAL_FAILURE(open_again(server));
+    server.start();
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "started again, the object sent a datagram of the answer a second time";
+    EXPECT_EQ(server.writes, 3u);
     EXPECT_EQ(server.disconnected_events, 1u) << "the object ended again";
     EXPECT_EQ(server.dropped_writes(), 0u);
 }
@@ -7128,9 +7126,9 @@ TEST(UdpDatagramOwnErrors, EveryDatagramAServersHandlerQueuesLeaves) {
     }
 }
 
-// A server that ends between its handler and the write half of its dispatch -- that half asks nothing of an
-// object that is ending (a pin; a mutant holds it).
-TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatItsHandlerQueued) {
+// A server that ends between its handler and the write half of its dispatch -- that half, its last pass, writes
+// everything its handler queued (red before: the first datagram alone; a mutant holds it).
+TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfWritesWhatItsHandlerQueued) {
     qb::io::async::init();
     {
         qb::io::transport::udp peer;
@@ -7138,7 +7136,7 @@ TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatIt
         LeavesAtTheReadsEnd server;
         ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
         server.start();
-        an_object_ended_before_its_write_half_is_asked_nothing(server, peer);
+        an_object_ended_before_its_write_half_writes_what_its_handler_queued(server, peer);
     }
     qb::io::async::listener::current.clear();
 }
@@ -7426,6 +7424,124 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectWhoseSocketRefusesGoesOnReading) {
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
     qb::io::async::listener::current.clear();
+}
+
+// A handler that answers in several datagrams, then ENDS its object -- `disconnect()`, `stop()` --: every datagram
+// queued by then leaves, in the dispatch that ended it, however it was queued and however many (red before: the
+// first one alone -- 3.3.0's statements were one datagram, delivered whole; held by a mutant: the last pass keeps
+// the budget of any other). Past the budget of a pass too: nothing comes after the pass of an object that ends.
+TEST(UdpDatagramOwnErrors, EveryDatagramAHandlerQueuedBeforeItEndedItsObjectLeaves) {
+    for (const ends then : {ends::disconnects, ends::stops}) {
+        for (const queued how : {queued::statements, queued::publish, queued::publish_to, queued::raw}) {
+            for (const std::size_t per_request : {2u, 3u, 64u, 70u, 200u}) {
+                SCOPED_TRACE(::testing::Message() << (then == ends::disconnects ? "disconnect()" : "stop()") << ", queued by "
+                                                  << static_cast<int>(how) << ", " << per_request << " datagrams");
+                qb::io::async::init();
+                {
+                    qb::io::udp::socket client, other;
+                    ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+                    ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+                    ASSERT_EQ(client.set_nonblocking(true), 0);
+                    ASSERT_EQ(other.set_nonblocking(true), 0);
+                    Paced server;
+                    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+                    ASSERT_EQ(server.transport().set_buffer_size(1u << 20), 0);
+                    server.per_request = per_request;
+                    server.how         = how;
+                    server.several     = how == queued::raw;
+                    server.other       = qb::io::endpoint().as_in("127.0.0.1", other.local_endpoint().port());
+                    server.then        = then;
+                    server.start();
+                    const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+                    ASSERT_EQ(client.write("ask", 3, server_at), 3);
+                    ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+                    qb::io::async::run(EVRUN_NOWAIT); // the dispatch that hands the request over, and the end it fed
+                    ASSERT_EQ(server.received, 1u);
+                    EXPECT_EQ(server.writes, per_request) << "the last pass of the object did not write what its handler queued";
+                    EXPECT_EQ(server.pendingWrite(), 0u) << "a datagram queued before the end stayed queued";
+                    EXPECT_EQ(server.disconnected_events, then == ends::disconnects ? 1u : 0u);
+                    std::size_t got = 0;
+                    for (int more = 0; more < 2000 && (got += take_all(client) + take_all(other)) < per_request; ++more)
+                        static_cast<void>(qb::io::socket::handle_read_ready(client.native_handle(), 1ms));
+                    EXPECT_EQ(got, per_request) << "a datagram queued before the end never arrived";
+                    EXPECT_EQ(server.dropped_writes(), 0u);
+                }
+                qb::io::async::listener::current.clear();
+            }
+        }
+    }
+}
+
+// What the SOCKET refuses of the last pass stays queued for the restart, as before: a handler queues three
+// datagrams and disconnects, the socket takes the first and refuses the second -- a would-block. The object ends
+// with two queued, and, started again, sends them.
+TEST(UdpDatagramOwnErrors, WhatTheSocketRefusesOfAnEndingObjectsLastPassStaysForItsRestart) {
+    qb::io::async::init();
+    {
+        qb::io::udp::socket client, other;
+        ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+        ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        Paced server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.per_request   = 3;
+        server.then          = ends::disconnects;
+        const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+        server.start();
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        const std::size_t one = queued_size_of(3);
+        server.refuse_after   = 1; // the first write of the pass is taken, every one after it refused
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(server.received, 1u);
+        EXPECT_EQ(server.writes, 1u) << "the socket refused from the second write on";
+        EXPECT_EQ(server.refused, 1u) << "the last pass went on writing into a socket that refuses";
+        EXPECT_EQ(server.disconnected_events, 1u);
+        EXPECT_EQ(server.pendingWrite(), 2 * one) << "what the socket refused did not stay queued";
+        EXPECT_EQ(received_of(client, 1), 1u);
+        server.refuse_after = static_cast<std::size_t>(-1);
+        server.then         = ends::never;
+        ASSERT_NO_FATAL_FAILURE(open_again(server));
+        server.start();
+        EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }, 2000ms))
+            << "what stayed queued never left once the object was started again";
+        EXPECT_EQ(received_of(client, 2), 2u) << "the two datagrams the socket had refused";
+        EXPECT_EQ(server.writes, 3u);
+        EXPECT_EQ(server.dropped_writes(), 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An object destroyed after the pass of a handler that answered in several datagrams: they have left, the pass
+// wrote them (red before: the first alone). Up to the budget of a pass -- an object that does not end has its other
+// passes, and one destroyed before them takes what is still queued with it, as it takes anything queued.
+TEST(UdpDatagramOwnErrors, WhatAHandlerQueuedHasLeftWhenItsObjectIsDestroyedAfterThePass) {
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass);
+    for (const std::size_t per_request : {std::size_t{3}, budget, budget + 6}) {
+        SCOPED_TRACE(::testing::Message() << per_request << " datagrams");
+        qb::io::async::init();
+        {
+            qb::io::udp::socket client, other;
+            ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+            ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+            ASSERT_EQ(client.set_nonblocking(true), 0);
+            auto server = std::make_unique<Paced>();
+            ASSERT_EQ(server->transport().bind_v4(0, "127.0.0.1"), 0);
+            server->per_request  = per_request;
+            const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server->transport().local_endpoint().port());
+            server->start();
+            ASSERT_EQ(client.write("ask", 3, server_at), 3);
+            ASSERT_GT(qb::io::socket::handle_read_ready(server->transport().native_handle(), 5000ms), 0);
+            qb::io::async::run(EVRUN_NOWAIT);
+            ASSERT_EQ(server->received, 1u);
+            server.reset();
+            const std::size_t left = std::min(per_request, budget);
+            EXPECT_EQ(received_of(client, left), left) << "a datagram the handler queued was lost with the object";
+            EXPECT_LE(qb::io::socket::handle_read_ready(client.native_handle(), 200ms), 0)
+                << "a datagram past the pass's budget left after the object";
+        }
+        qb::io::async::listener::current.clear();
+    }
 }
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS

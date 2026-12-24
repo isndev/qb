@@ -2351,21 +2351,25 @@ policy.
     `qb-io-test-unit-json-pipe`, `qb-io-test-system-session-json` and `qb-core-test-system-actor-udp-datagrams` (an
     actor that is a UDP object publishes one datagram an event).
 
-- **The pace of a datagram object: its queue no longer grows with its requests (Huly
+- **The pace of a datagram object: its queue no longer grows with its requests, and its last answers leave (Huly
   QB-1284).** A pass of the loop reads one datagram and wrote one. A handler that answers in two statements queues
   two datagrams since this release (one expression, one datagram), and so does one that calls `publish_to()` twice
   (3.3.0 the same): while a request waits at every pass the queue grew by a datagram a request, each answer later
-  than the one before, up to `max_write_buffer_size()`, where the object ends for every peer.
+  than the one before, up to `max_write_buffer_size()`, where the object ends for every peer. And a handler that
+  answered in several statements, then ended its object -- `disconnect()`, `stop()`, its destruction once the pass has
+  returned --, had the first datagram sent and the others kept for a restart, where 3.3.0's one datagram left whole.
   Now a write pass writes ON: every datagram queued, 64 at most (`async::detail::datagrams_a_pass`), whatever their
   destinations, for `async::io<>` and `async::output<>` alike -- what a head named to an AF_UNIX destination already
   had. A handler's answers leave in the dispatch that handed its request over. What a pass leaves on its budget is
   written BEFORE the object reads again -- writability alone is watched, a pass an iteration, the loop's other watchers
   served between two; the pass that empties the queue reads again --, so the queue stays under what ONE request
   queues, whatever the number of requests. Only while the socket takes the writes: one it refuses (a would-block)
-  keeps its head as before and never suspends the reads.
+  keeps its head as before and never suspends the reads. An object that is ENDING writes its whole queue in that last
+  pass, past the budget too, up to the socket's own refusal; what the socket refuses stays queued for the restart, as
+  before. An object destroyed after a pass has sent what that pass wrote: all of it up to 64 datagrams.
   - **Witness.** `qb-io-test-system-datagram-loop`: the queue's longest length over IPv4, IPv6 and AF_UNIX, from 1 to
     1000 datagrams a request, by statements, `publish()`, `publish_to()` and raw `out()` builds, to one destination
-    and to two; a second watcher's turns between two bursts; the reads under a refusal. The cases
+    and to two; a second watcher's turns between two bursts; the reads under a refusal; the three ends. The cases
     that pinned one write a pass changed with the rule, the three of `qb-io-test-system-destroyed-in-handler` that end
     an object in `on(event::pending_write)` among them: their request now asks for more answers than a pass writes.
 

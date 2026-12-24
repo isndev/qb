@@ -1096,12 +1096,15 @@ inline constexpr int datagrams_a_pass = 64;
  *          loop here: Linux reports such a socket writable only under a quarter of its send buffer charged -- what
  *          its peers have not read stays charged to it --, while its sends succeed up to the whole, and a writability
  *          that a peer that does not read withholds never comes. A pass that ends on a head kept for a would-block
- *          leaves it to its caller, which asks for a later try. As `noexcept` as the component's `write()`: one of
+ *          leaves it to its caller, which asks for a later try. `to_the_end`: an object that is ending has no later
+ *          pass -- its queue is written whole, for as long as each write shortens it, up to the socket's own refusal
+ *          (a stream's last write is one send of its whole queue). As `noexcept` as the component's `write()`: one of
  *          an application's that throws is its caller's to contain, from the pass's second datagram as from its first.
  */
 template <typename Component>
 QB_NOINLINE int
-write_on(Component &component, event::io &watcher, int written, std::size_t &bytes) noexcept(noexcept(component.write())) {
+write_on(Component &component, event::io &watcher, int written, std::size_t &bytes,
+         bool const to_the_end = false) noexcept(noexcept(component.write())) {
     const auto next = [&]() noexcept(noexcept(component.write())) {
         bytes += static_cast<std::size_t>(written);
         written = component.write();
@@ -1110,6 +1113,15 @@ write_on(Component &component, event::io &watcher, int written, std::size_t &byt
     };
     for (int left = datagrams_a_pass - 1; left > 0 && written >= 0 && component.pendingWrite() != 0; --left)
         next();
+    if (to_the_end) {
+        for (auto queued = component.pendingWrite(); written >= 0 && queued != 0;) {
+            next();
+            const auto left = component.pendingWrite();
+            if (left >= queued)
+                break; // a `write()` of an application's that took nothing: no pass goes on for it
+            queued = left;
+        }
+    }
     if constexpr (asks_write_passes<Component>) {
         if (written >= 0 && datagram_transport(component).head_writes_on())
             ask_write_pass(component, watcher);
@@ -5289,7 +5301,8 @@ private:
      *          `detail::write_on()` asked of the loop, and nothing is watched meanwhile: no writability may come for it
      *          (when that request could not be made the watch stays as it is: the object's next read, as before). Only
      *          while the writes succeed: a pass the socket refuses watches readability again
-     *          (`read_under_a_refusal()`). An object that is ending is asked nothing.
+     *          (`read_under_a_refusal()`). An object that is ending wrote its queue to the end and comes here for a
+     *          `write()` of its application's that takes nothing: nothing is asked of it.
      */
     QB_NOINLINE QB_COLD void
     write_before_the_next_read() noexcept {
@@ -5334,10 +5347,11 @@ private:
             // other peer for one that could not be reached.
             if (unlikely(raw_ret == qb::io::ErrDatagramDropped))
                 raw_ret = 0;
-            // What is queued behind it is written on, in this pass. Not by an object that is ENDING: its last pass
-            // writes one datagram, as before.
-            if (unlikely(raw_ret >= 0 && Derived.pendingWrite() != 0 && _reason == 0 && this->_async_event.is_active()))
-                raw_ret = detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written);
+            // What is queued behind it is written on, in this pass; the whole queue when the object is ENDING -- a
+            // handler that answers in several statements, then calls `disconnect()` or `stop()`: no pass follows.
+            if (unlikely(raw_ret >= 0 && Derived.pendingWrite() != 0))
+                raw_ret =
+                    detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written, _reason != 0 || !this->_async_event.is_active());
         }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)

@@ -497,7 +497,7 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
   `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
   what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, 64 a pass at most,
-  what is left written before the object reads again --, and
+  what is left written before the object reads again, and the whole queue when the handler ended its object --, and
   outside the dispatch of a message `ready_to_write()` after them sends what they queued (a STREAM object's raw
   `out()` build is the same: its handler's dispatch writes it, and watches writability for what the socket did not
   take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`
