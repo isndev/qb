@@ -12,15 +12,10 @@
  * @brief The cases of protocol-base-framing.cpp again, with the delimiter searched without vectors.
  *
  * `qb/io/protocol/base.h` compares blocks of octets with the vectors of x86-64 or arm64, and with the arithmetic of a 64-bit word on
- * any other architecture. This unit takes the compiler's word that it has vectors back before it reads the header, so that
- * the machine that runs the suite runs the search every other architecture has, at each place and length. The binary holds
- * both units, as a program does whose files are built with different flags.
- *
- * MSVC keeps its architecture macros whatever a unit does: nothing is compiled here, and the search has its block compares
- * tested alone (`ABlockCompareAnswersForEachOfItsOctets`).
+ * any other architecture, and with cl for arm64. This unit takes the compiler's word that it has vectors back before it reads
+ * the header, so that the machine that runs the suite runs the search every other architecture has, at each place and length.
+ * The binary holds both units, as a program does whose files are built with different flags.
  */
-
-#if !defined(_MSC_VER)
 
 #include <gtest/gtest.h>
 
@@ -28,11 +23,16 @@
 
 #undef __SSE2__
 #undef __ARM_NEON
+#undef _M_IX86_FP
+#if defined(_MSC_VER) && !defined(__clang__)
+#define _M_ARM64 1 // what cl says for arm64, and for ARM64EC, where it says _M_X64 too
+#define _M_ARM64EC 1
+#else
+#undef _M_X64
+#endif
 #include <qb/io/protocol/base.h>
 
 static_assert(std::is_same_v<qb::detail::octet_blocks, qb::detail::portable_octet_blocks>);
 
 #define ProtocolBaseFraming ProtocolBaseFramingPortable
 #include "protocol-base-framing.cpp"
-
-#endif
