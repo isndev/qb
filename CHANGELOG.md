@@ -2203,7 +2203,8 @@ policy.
     whose live server's path was unlinked reaches it now, where its named send failed (`ENOENT`) and ended it. A peer
     that took a name after the adoption -- a socket pair's other end -- is learned with `getpeername()` before a
     datagram named to an AF_UNIX destination is sent, one call per such datagram for as long as that peer has no name;
-    `udp::socket::write()` stays const and writes nothing of it. A socket the system refused for good -- a write or a
+    `udp::socket::write()` stays const and writes nothing of it. The association is the descriptor's: `init()` on a
+    socket still open opens nothing, and keeps that descriptor with its peer. A socket the system refused for good -- a write or a
     read that failed for the socket, the loop's kill -- is shut down and closed at the object's end, whoever ended the
     object, and its error is told beside the object's own reason.
   - **The loop's kill.** An error the loop reports for a watcher it stopped (libev's `fd_kill()`: a backend that could
