@@ -44,7 +44,9 @@
  * mailboxes on return raised the exchange to 31. A single bound of 48 rejects the first two healthy runs and
  * accepts the swap.
  *
- * Allow three startup pages per core. During exchange allow one page per sender for the first deep call on
+ * Allow eight startup pages per core: sixteen fresh stacks measured three pages each, 48 in all, and a bound equal
+ * to a healthy run's own count has no room for a library whose fresh stack touches a fourth page, while rings faulted
+ * again cost 3 840. During exchange allow one page per sender for the first deep call on
  * a fresh stack plus half that budget for other first touches. This leaves 24 pages for the 16 senders.
  * Only the second engine is judged: the first is cold by definition,
  * and the second is the one whose fate the eager mailbox's `malloc` decided the same way in every fresh process, which
@@ -72,7 +74,7 @@ namespace engine_restart_mailboxes_test {
 using namespace std::chrono_literals;
 
 constexpr qb::CoreId kCores             = 16; ///< 16 x 15 rings carry events, 16.7 MB of blocks once every pair has talked
-constexpr long long  kStartPageLimit    = 3 * kCores;
+constexpr long long  kStartPageLimit    = 8 * kCores;
 constexpr long long  kExchangePageLimit = kCores + kCores / 2;
 
 /// A lap's worth of one event: 32 buckets of 64 bytes.
