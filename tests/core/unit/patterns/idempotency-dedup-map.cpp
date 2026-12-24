@@ -683,8 +683,9 @@ put_that_throws(int const held, int const key, Refuse const refuse, Reached cons
             }
         EXPECT_EQ(found, m.size()) << "an entry no key finds";
         EXPECT_GE(found, static_cast<std::size_t>(held - 1)) << "more than one entry lost";
-        if (key <= held)
+        if (key <= held) {
             EXPECT_NE(m.find(put), nullptr) << "the reply being replaced is lost: the effect would run again";
+        }
         for (int k = 11; k <= 20; ++k) { // it works on, within its capacity
             m.put(Key(k), Resp(receipt(k, "first")));
             EXPECT_LE(m.size(), m.capacity());
@@ -887,8 +888,9 @@ TEST(DedupMap, AQuietReplyIsNeverLeftEmptyByAPutThatThrows) {
             EXPECT_EQ(threw, refused);
             EXPECT_LE(replies.size(), 2u);
             for (int held = 1; held <= 3; ++held)
-                if (auto const *const now = replies.find(held))
+                if (auto const *const now = replies.find(held)) {
                     EXPECT_EQ(*now, held == key && !threw ? second : first) << held;
+                }
             if (!refused)
                 break;
         }
