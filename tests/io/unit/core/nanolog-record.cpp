@@ -80,9 +80,7 @@
 #include <io.h>
 #include <share.h>
 #else
-#include <fcntl.h>
 #include <pthread.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifndef _MSC_VER
@@ -97,6 +95,7 @@
 #include <qb/system/time.h>
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/build_macros.h>
+#define NANOLOG_TEST_TEXT_FIELD 1000 // a field's longest text, 4 GiB elsewhere
 #include <qb/vendor/nanolog/nanolog.h>
 
 namespace nanolog_record_test {
@@ -523,6 +522,30 @@ TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
     EXPECT_EQ(nanolog_record_test::payload_of(line), std::string(sent - 1, 'x') + " [cut: memory exhausted]");
 }
 
+/**
+ * @test A text longer than a field may be -- 4 GiB; 1000 bytes in this unit -- is consecutive fields, and reads back whole;
+ *       cut when a later one finds no memory, the line keeps the fields before it, and says so.
+ */
+TEST(NanoLogRecord, ATextLongerThanAFieldIsWrittenWhole) {
+    std::string text(3500, ' ');
+    for (std::size_t i = 0; i < text.size(); ++i)
+        text[i] = static_cast<char>('a' + i * 7 % 26);
+    for (std::size_t const before : {0u, 100u, 1000u})
+        for (std::size_t const length : {999u, 1000u, 1001u, 1999u, 2000u, 2001u, 3500u}) {
+            auto line = nanolog_record_test::record();
+            line << std::string_view(text).substr(0, before) << std::string_view(text).substr(0, length) << 'z' << 7;
+            EXPECT_EQ(nanolog_record_test::payload_of(line), text.substr(0, before) + text.substr(0, length) + "z7")
+                << length << " bytes after " << before;
+        }
+
+    auto line = nanolog_record_test::record();
+    line << std::string_view(text).substr(0, 1000) << 'x'; // which doubles its buffer: 1000 bytes more fit, not 1500
+    nanolog_record_test::fail_next_growth.store(true);
+    line << std::string_view(text).substr(0, 1500) << 'z' << 7;
+    EXPECT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew";
+    EXPECT_EQ(nanolog_record_test::payload_of(line), text.substr(0, 1000) + 'x' + text.substr(0, 1000) + " [cut: memory exhausted]");
+}
+
 namespace nanolog_record_test {
 // A type the program encodes itself, as nanolog encodes its own: by a specialization, which has the template's noexcept,
 // none, or does not compile.
@@ -880,8 +903,8 @@ TEST(NanoLogDefaultLog, AThreadCancelledInsideItsOpenEndsAndTheProcessLogsOn) {
 }
 
 /**
- * @test A thread cancelled inside initialize(), in the open of its log, ends, and leaves the next initialize() and the next
- *       line free to go on (Huly QB-1284).
+ * @test A thread cancelled inside initialize(), in the open of its log, ends there -- on glibc in the open itself, by the
+ *       unwinding of its stack --, and leaves the next initialize() and the next line free to go on (Huly QB-1284).
  * @brief Where a C library ends a thread without unwinding its stack, it ended with nanolog's lock held.
  */
 TEST(NanoLogDefaultLog, AThreadCancelledInsideInitializeHoldsNoOneBack) {
@@ -890,6 +913,7 @@ TEST(NanoLogDefaultLog, AThreadCancelledInsideInitializeHoldsNoOneBack) {
     nanolog_record_test::Opening           opening;
     int const file = nanolog_record_test::cancel_inside_the_open("named.1.log", &nanolog_record_test::initializes, opening);
     ASSERT_GE(file, 0);
+    EXPECT_FALSE(opening.back.load()) << "the thread came back from initialize()";
     nanolog::initialize(nanolog::GuaranteedLogger(), "another", 1);
     EXPECT_TRUE(nanolog::log_file_opened());
     ::close(file);
