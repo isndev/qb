@@ -362,24 +362,39 @@ Context::native() const noexcept {
 // Context — factories
 // ---------------------------------------------------------------------------
 
+// Both factories make their SSL_CTX under the scope their first setting opens -- one scope for the two, what
+// min_version(TlsVersion::v1_2) alone paid: refused, the context is empty, error() says why with OpenSSL's reason, and
+// what OpenSSL queued goes with the scope. An empty context with no error left that entry on the thread.
 Context
 Context::client() {
-    SSL_CTX *c = SSL_CTX_new(TLS_client_method());
-    if (!c)
-        return {}; // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    Context ctx{ctx_own(c, /*is_server*/ false)};
+    Context ctx;
+    {
+        const qb::detail::openssl_error_scope errors;
+        SSL_CTX *const                        c = SSL_CTX_new(TLS_client_method());
+        ctx._ctx                                = ctx_own(c, /*is_server*/ false);
+        if (!c)
+            ctx.fail(ctx_with_reason(errors, "SSL_CTX_new failed"));
+        else if (SSL_CTX_set_min_proto_version(c, ctx_ossl_version(TlsVersion::v1_2)) != 1)
+            ctx.fail(ctx_with_reason(errors, "SSL_CTX_set_min_proto_version failed"));
+    }
     // Secure by default: TLS 1.2+, system trust store, verify the peer.
-    ctx.min_version(TlsVersion::v1_2).trust_system().verify(VerifyMode::peer);
+    ctx.trust_system().verify(VerifyMode::peer);
     return ctx;
 }
 
 Context
 Context::server(std::filesystem::path cert, std::filesystem::path key) {
-    SSL_CTX *c = SSL_CTX_new(TLS_server_method());
-    if (!c)
-        return {}; // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    Context ctx{ctx_own(c, /*is_server*/ true)};
-    ctx.min_version(TlsVersion::v1_2).identity(std::move(cert), std::move(key));
+    Context ctx;
+    {
+        const qb::detail::openssl_error_scope errors;
+        SSL_CTX *const                        c = SSL_CTX_new(TLS_server_method());
+        ctx._ctx                                = ctx_own(c, /*is_server*/ true);
+        if (!c)
+            ctx.fail(ctx_with_reason(errors, "SSL_CTX_new failed"));
+        else if (SSL_CTX_set_min_proto_version(c, ctx_ossl_version(TlsVersion::v1_2)) != 1)
+            ctx.fail(ctx_with_reason(errors, "SSL_CTX_set_min_proto_version failed"));
+    }
+    ctx.identity(std::move(cert), std::move(key));
     return ctx;
 }
 

@@ -4631,7 +4631,11 @@ policy.
   a refusal that repeats the very entry the thread already held named no reason -- the same line of OpenSSL, the same
   words: after the program's own identical call, or qb's `ssl::set_cipher_list()`, which answers a bool and leaves
   OpenSSL's reason in the queue --; a newest entry with no code took no mark, and the end of the call then removed
-  what it had found. Witnessed in `qb-io-test-unit-ssl-context-guards`
+  what it had found. `Context::client()` and `Context::server()` make their `SSL_CTX` under the same scope as their
+  first setting: when OpenSSL refuses it, the empty context says why in `error()` and the queue is as it was found,
+  where it had no error to tell and left OpenSSL's entry on the thread, as in 3.3.0. Witnessed in
+  `qb-io-test-system-tls-accept-queue` (`AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFoundIt`) and
+  `qb-io-test-unit-ssl-context-guards`
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, with `ciphersuites()` and `dh_params()`;
   `AServedConfigurationLeavesTheQueueAsItFoundIt`; `ARefusalNamesItsReasonWhenTheThreadAlreadyHoldsTheSameOne`;
   `AnIdentityRefusedAfterTheSameRefusalNamesItsReason`;
