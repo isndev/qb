@@ -1793,6 +1793,20 @@ unregister_suspended_from(CoroutineScheduler *registered, std::coroutine_handle<
         sched->unregister_suspended(handle);
 }
 
+/// The end of a wait, from its watcher: `unregister_suspended_from()`, then `schedule_via_current()`. On the thread that
+/// pumps the loop both are the current scheduler's: one read of it.
+inline void
+wake_registered(CoroutineScheduler *registered, std::coroutine_handle<> handle) noexcept {
+    if (CoroutineScheduler *const current = CoroutineScheduler::current_ptr(); current == registered && current != nullptr) [[likely]] {
+        current->unregister_suspended(handle);
+        current->schedule_resume(handle);
+        return;
+    }
+    if (registered != nullptr)
+        unregister_suspended_from(registered, handle);
+    schedule_via_current(handle); // the loop's scheduler, bound here if none is
+}
+
 /// Scrub a frame from every set of `registration_scheduler(registered)` (`forget()`), before it is freed. No-op without one.
 inline void
 forget_frame_from(CoroutineScheduler *registered, std::coroutine_handle<> handle) noexcept {
