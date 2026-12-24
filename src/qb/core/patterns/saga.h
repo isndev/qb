@@ -91,8 +91,8 @@ public:
     }
 
 private:
-    /// The line a compensation that threw leaves, with its `what()`; called from a `catch` only. A log line never
-    /// throws (Huly QB-1283): nothing leaves the rollback.
+    /// The line a compensation that threw leaves, with its `what()`; called from a `catch` only. Such a line
+    /// throws nothing (Huly QB-1283): nothing leaves the rollback.
     static void
     log_failed_compensation() noexcept {
         try {

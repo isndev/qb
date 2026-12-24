@@ -1310,7 +1310,7 @@ public:
 private:
     /// The line `on()` logs for an exception a watcher's handler threw -- and the deferred-call drain for a deferred
     /// callable's --, called from its `catch (...)`: rethrown here to read its `what()` (Huly QB-1283: the line said
-    /// only that one escaped). Out of line and cold. A log line never throws (nanolog, Huly QB-1283):
+    /// only that one escaped). Out of line and cold. Such a line throws nothing (nanolog, Huly QB-1283):
     /// nothing leaves this `noexcept` frame.
     QB_NOINLINE QB_COLD static void
     log_contained_exception([[maybe_unused]] char const *what_threw = "an event handler") noexcept {
