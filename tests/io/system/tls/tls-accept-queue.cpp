@@ -51,6 +51,7 @@
 
 #include <gtest/gtest.h>
 
+#include <openssl/bio.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -85,13 +86,18 @@ granted() noexcept {
     return false;
 }
 
+// As OpenSSL's own allocator answers: nothing for 0 octets, which is no refusal and is not counted.
 void *
 openssl_malloc(std::size_t size, const char *, int) {
-    return granted() ? std::malloc(size) : nullptr;
+    return size != 0 && granted() ? std::malloc(size) : nullptr;
 }
 
 void *
 openssl_realloc(void *block, std::size_t size, const char *, int) {
+    if (size == 0) {
+        std::free(block);
+        return nullptr;
+    }
     return granted() ? std::realloc(block, size) : nullptr;
 }
 
@@ -116,6 +122,20 @@ leave_an_entry(void *, void *, CRYPTO_EX_DATA *, int, long, void *) {
 
 /// Not negative when OpenSSL took the callback.
 const int served_step_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL, 0, nullptr, leave_an_entry, nullptr, nullptr);
+
+/// While not 0, every socket BIO OpenSSL makes is made and leaves this entry in the thread's queue: what a served
+/// attach, which makes the session's socket BIO, may leave there. (A socket BIO alone: OpenSSL makes BIOs of other
+/// kinds inside the calls around it.)
+unsigned long a_served_attach_leaves = 0;
+
+void
+leave_an_entry_of_the_attach(void *bio, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (a_served_attach_leaves != 0 && BIO_method_type(static_cast<BIO *>(bio)) == BIO_TYPE_SOCKET)
+        ERR_raise(ERR_GET_LIB(a_served_attach_leaves), ERR_GET_REASON(a_served_attach_leaves));
+}
+
+/// Not negative when OpenSSL took the callback.
+const int served_attach_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_BIO, 0, nullptr, leave_an_entry_of_the_attach, nullptr, nullptr);
 
 /// The program's own entries, as it leaves them: one under its mark, one above.
 void
@@ -564,10 +584,19 @@ set_up_through_every_refused_allocation(sweep const how) {
         refuse_after          = -1;
         if (how.planted && set_up) {
             expect_the_programs_entries("a served set-up");
-        } else if (how.planted) {
+        } else if (how.planted && n % 2 == 0) {
+            // Refused: the program's two entries, oldest first, then what the refusing call left for the program to read.
             EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "allocation " << n << ": the program's first entry is gone";
             EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 42) << "allocation " << n << ": the program's second entry is gone";
             EXPECT_NE(ERR_GET_LIB(ERR_peek_error()), ERR_LIB_USER) << "allocation " << n << ": an entry more of the program's";
+            EXPECT_NE(ERR_peek_error(), 0ul) << "allocation " << n << ": the refusing call's entry is not there for the program to read";
+            ERR_clear_error();
+        } else if (how.planted) {
+            // Refused, read the other way: the program's mark is the newest one, on its first entry. Popping to it takes
+            // off what stands above that entry and leaves it alone.
+            EXPECT_EQ(ERR_pop_to_mark(), 1) << "allocation " << n << ": the program's mark is gone";
+            EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "allocation " << n << ": the program's first entry is gone";
+            EXPECT_EQ(ERR_peek_error(), 0ul) << "allocation " << n << ": a mark of the set-up's own stayed on an entry above";
             ERR_clear_error();
         } else if (set_up) {
             EXPECT_EQ(ERR_peek_error(), 0ul) << "allocation " << n << ": the served set-up left " << openssl_text(ERR_peek_error());
@@ -667,6 +696,33 @@ TEST(TlsAcceptQueue, AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOn
         ERR_clear_error();
         ASSERT_EQ(both.server.set_nonblocking(true), 0);
         EXPECT_EQ(shake_hands(both), std::make_pair(1, 1)) << "the sessions do not shake hands";
+    }
+    {
+        // The attach is the accept's last step: served, it may leave an entry too. The accept is served, and the queue
+        // is as it was found.
+        SCOPED_TRACE("a served attach that leaves an entry");
+        ASSERT_GE(served_attach_index, 0) << "OpenSSL refused the callback: the case proves nothing";
+        listening server(Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")));
+        for (const bool planted : {false, true}) {
+            qb::io::tcp::socket peer;
+            ASSERT_EQ(peer.connect(server.at), 0);
+            if (planted) {
+                ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
+            } else {
+                ERR_clear_error();
+            }
+            qb::io::tcp::ssl::socket accepted;
+            a_served_attach_leaves = refused_accept;
+            const int answer       = server.listener.accept(accepted);
+            a_served_attach_leaves = 0;
+            EXPECT_EQ(answer, 0) << "the accept took a served attach's entry for a refusal";
+            if (planted) {
+                expect_the_programs_entries("an accept whose attach left an entry");
+            } else {
+                EXPECT_EQ(ERR_peek_error(), 0ul) << "the accept left what its served attach queued: " << openssl_text(ERR_peek_error());
+                ERR_clear_error();
+            }
+        }
     }
     for (const bool planted : {true, false}) {
         ASSERT_NO_FATAL_FAILURE(accept_through_every_refused_allocation({refused_accept, planted, false}));
@@ -818,7 +874,6 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
     qb::io::ssl::free_session(saved);
 }
 
-} // namespace tls_accept_queue_test
 // Context::client() and Context::server() make an SSL_CTX first, and OpenSSL may refuse it. The context is then empty,
 // and it says why: error() names the call and OpenSSL's reason, and the thread's queue is as it was found -- an empty
 // context with no error left OpenSSL's entry there, as in 3.3.0. Each allocation SSL_CTX_new() makes is refused in
@@ -863,3 +918,5 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
         EXPECT_GT(refused, 0) << "no refused allocation refused SSL_CTX_new(): the case proves nothing";
     }
 }
+
+} // namespace tls_accept_queue_test

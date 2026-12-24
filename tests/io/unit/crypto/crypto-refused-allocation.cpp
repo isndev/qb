@@ -44,6 +44,7 @@
 #include <openssl/err.h>
 
 #include <qb/io/crypto.h>
+#include <qb/io/crypto_jwt.h>
 
 #include "qb_test_global_allocation.h"
 
@@ -80,13 +81,18 @@ countdown of_program; ///< the global allocation functions'
 /// The largest block asked of the global allocation functions since this was last set to 0.
 std::size_t largest_asked = 0;
 
+// As OpenSSL's own allocator answers: nothing for 0 octets, which is no refusal and is not counted.
 void *
 openssl_malloc(std::size_t size, const char *, int) {
-    return of_openssl.grants() ? std::malloc(size) : nullptr;
+    return size != 0 && of_openssl.grants() ? std::malloc(size) : nullptr;
 }
 
 void *
 openssl_realloc(void *block, std::size_t size, const char *, int) {
+    if (size == 0) {
+        std::free(block);
+        return nullptr;
+    }
     return of_openssl.grants() ? std::realloc(block, size) : nullptr;
 }
 
@@ -232,17 +238,39 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
 // in turn.
 TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
-    const bytes       key(32, 1), iv(16, 2), nonce(12, 2), data(64, 7);
-    const bytes       cbc                = crypto::encrypt(data, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC);
-    const bytes       gcm                = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM);
-    const auto        rsa                = crypto::generate_rsa_keypair(2048);
-    const auto        x                  = crypto::generate_x25519_keypair_bytes();
-    const bytes       rsa_signed         = crypto::rsa_sign(data, rsa.first);
-    const std::string sha256_of_qb       = crypto::sha256("qb"); // refused, the call answers a hash that is not this one
-    const std::string sha512_of_qb_twice = crypto::sha512("qb", 2);
-    const std::string md5_of_qb_twice    = crypto::md5("qb", 2);
+    const bytes            key(32, 1), iv(16, 2), nonce(12, 2), data(64, 7);
+    const bytes            cbc                = crypto::encrypt(data, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC);
+    const bytes            gcm                = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM);
+    const auto             rsa                = crypto::generate_rsa_keypair(2048);
+    const auto             x                  = crypto::generate_x25519_keypair_bytes();
+    const bytes            rsa_signed         = crypto::rsa_sign(data, rsa.first);
+    const std::string      sha256_of_qb       = crypto::sha256("qb"); // refused, the call answers a hash that is not this one
+    const std::string      sha512_of_qb_twice = crypto::sha512("qb", 2);
+    const std::string      md5_of_qb_twice    = crypto::md5("qb", 2);
+    const std::string      qb_in_base64       = crypto::base64::encode("qb");
+    const auto             ec                 = crypto::generate_ec_keypair();
+    qb::jwt::CreateOptions es_create;
+    es_create.algorithm = qb::jwt::Algorithm::ES256;
+    es_create.key       = ec.first;
+    qb::jwt::VerifyOptions es_verify;
+    es_verify.algorithm        = qb::jwt::Algorithm::ES256;
+    es_verify.key              = ec.second;
+    const std::string es_token = qb::jwt::create({{"a", "b"}}, es_create);
+    // The check of the token's ECDSA signature, as jwt::verify() makes it last: the same key, a signature of the same
+    // form over the same octets. Its allocations are the last ones of a verification.
+    const std::string es_signed_part = es_token.substr(0, es_token.rfind('.'));
+    const bytes       es_signed(es_signed_part.begin(), es_signed_part.end());
+    const bytes       es_der = crypto::ec_sign(es_signed, ec.first);
     // Each answers true when the call was served, false when it was refused by value; a refusal may also throw.
-    const std::pair<const char *, std::function<bool()>> rows[] = {
+    // `check` (rows that end with a signature's check): that check alone. A check OpenSSL answers below 0 -- it could
+    // not read the signature, or it was refused an allocation on the way -- leaves the queue alone, the program's
+    // entries where they were under OpenSSL's own (crypto.h); before the check begins, a refusal empties the queue.
+    struct row {
+        const char           *first;
+        std::function<bool()> second;
+        std::function<void()> check = {}; ///< empty: the row ends with no such check
+    };
+    const row rows[] = {
         {"decrypt(), CBC", [&] { return crypto::decrypt(cbc, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC) == data; }},
         {"decrypt(), GCM", [&] { return crypto::decrypt(gcm, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM) == data; }},
         {"encrypt(), GCM", [&] { return !crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM).empty(); }},
@@ -275,10 +303,27 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
         {"base64_decode()", [&] { return crypto::base64_decode("cWI=").size() == 2; }},
         {"rsa_verify()", [&] { return crypto::rsa_verify(data, rsa_signed, rsa.second); }},
         {"x25519_key_exchange(), raw", [&] { return crypto::x25519_key_exchange(x.first, x.second).size() == 32; }},
+        // The string form of base64, a key pair made and written as PEM, and the two conversions of an ECDSA signature
+        // between DER and the token's raw form: each has a refusal of its own that empties the queue.
+        {"base64::decode()", [&] { return crypto::base64::decode(qb_in_base64) == "qb"; }},
+        {"generate_ec_keypair()", [&] { return !crypto::generate_ec_keypair().first.empty(); }},
+        {"jwt::create(), ES256", [&] { return !qb::jwt::create({{"a", "b"}}, es_create).empty(); }},
+        {"jwt::verify(), ES256", [&] { return qb::jwt::verify(es_token, es_verify).is_valid(); },
+         [&] { static_cast<void>(crypto::ec_verify(es_signed, es_der, ec.second)); }},
     };
     for (auto const &row : rows) {
         SCOPED_TRACE(row.first);
-        long places = 0, refusals = 0, served_with_an_entry = 0;
+        // How many allocations the row's last check makes, with every one granted.
+        long in_the_check = 0;
+        if (row.check) {
+            of_openssl.arm(1000000);
+            row.check();
+            in_the_check = 1000000 - of_openssl.left;
+            of_openssl.disarm();
+            ASSERT_GT(in_the_check, 0);
+        }
+        std::vector<long> left_alone; // the places of the refusals that left the queue alone
+        long              places = 0, refusals = 0, served_with_an_entry = 0;
         for (long n = 0;; ++n) {
             ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
             bool served = false;
@@ -298,7 +343,15 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
             if (!served) {
                 ++refusals;
                 const unsigned long left = ERR_peek_error();
-                EXPECT_EQ(left, 0ul) << "allocation " << n << ": the refused call left " << openssl_text(left);
+                if (left != 0 && row.check) {
+                    // Left alone: the program's two entries first, then OpenSSL's own.
+                    EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "allocation " << n;
+                    EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 42) << "allocation " << n;
+                    EXPECT_NE(ERR_GET_LIB(ERR_peek_error()), ERR_LIB_USER) << "allocation " << n;
+                    left_alone.push_back(n);
+                } else {
+                    EXPECT_EQ(left, 0ul) << "allocation " << n << ": the refused call left " << openssl_text(left);
+                }
             } else if (!the_programs_entries_are_there()) {
                 ++served_with_an_entry; // OpenSSL went on without the block it was refused, and said so in the queue
             }
@@ -307,6 +360,14 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
         }
         std::cout << "[  ALLOC   ] " << row.first << ": " << places << " allocations refused in turn, " << refusals << " refusals, "
                   << served_with_an_entry << " served with an entry of OpenSSL's left\n";
+        EXPECT_GT(refusals, 0) << "no refused allocation refused the call: the row proves nothing";
+        if (row.check) {
+            std::cout << "[  ALLOC   ] " << row.first << ": its last " << in_the_check << " allocations are the signature's check; "
+                      << left_alone.size() << " refusals left the queue alone\n";
+            for (const long n : left_alone)
+                EXPECT_GE(n, places - in_the_check) << "allocation " << n << " of " << places
+                                                    << ": refused before the signature's check began, with OpenSSL's entry left in the queue";
+        }
     }
 }
 
