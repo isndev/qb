@@ -2304,6 +2304,104 @@ TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteUnderASuspensionIsMadeAgainWhenIt
     EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the client's answer never arrived: " << peer.received;
 }
 
+// ...and with no handshake under way: a read whose receive failed once (ENOBUFS) waits for writability, and the reading
+// is suspended meanwhile. That writability is the read's, asked for by nobody: no eos. An arm made after it earns its own.
+// The read is the loop's, or the program's own, found by the start or by the resume.
+TEST_F(TlsReadWantsWrite, AReadWhoseReceiveFailedOnceBeforeASuspensionEarnsNoEos) {
+    for (const std::string_view found : {"by its own pass", "at the start", "at the resume"}) {
+        SCOPED_TRACE(found);
+        RawContext context{RawContext::role::server};
+        RawPeer    peer{context, RawContext::role::server};
+        PingClient client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        ASSERT_NO_FATAL_FAILURE(refuse::install_reads(client.transport().ssl_handle()));
+        if (found != "at the start") {
+            client.start();
+            pump(20ms);
+        }
+        if (found == "at the resume") {
+            client.pause_reading();
+            pump(20ms);
+        }
+        const std::size_t eos  = client.eos;
+        refuse::read_fail_with = ENOBUFS;
+        ASSERT_TRUE(peer.write("ping\n"));
+        if (found == "by its own pass") {
+            for (int pass = 0; pass < 2000 && refuse::read_fail_with != 0 && client.disconnected == 0u; ++pass) { // no pass after that read
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(1ms);
+            }
+        } else {
+            char octet = 0;
+            EXPECT_EQ(client.transport().read(&octet, 1), -1);
+        }
+        ASSERT_EQ(refuse::read_fail_with, 0) << "the case proves nothing: nothing read";
+        if (OPENSSL_version_major() >= 4) // it ends the session on that error
+            return;
+        if (found == "at the start")
+            client.start();
+        if (found == "at the resume")
+            client.resume_reading();
+        ASSERT_EQ(client.disconnected, 0u);
+        ASSERT_EQ(spell(client.watching()), "EV_WRITE") << "the case proves nothing: the read does not wait for writability";
+        client.pause_reading();
+        pump(50ms);
+        EXPECT_EQ(client.eos, eos) << "an eos nobody asked for: the writability was the read's";
+        EXPECT_EQ(client.pings, 0u) << "a suspended client was handed a message";
+        EXPECT_EQ(spell(client.watching()), "nothing") << "a suspended client watches its socket";
+        client.ready_to_write();
+        pump(50ms);
+        EXPECT_EQ(client.eos, eos + 1) << "an arm made after that read did not earn its eos";
+        EXPECT_EQ(spell(client.watching()), "nothing") << "a suspended client watches its socket";
+        client.resume_reading();
+        EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the ping was never answered after the resume";
+        pump(20ms);
+        client.pause_reading();
+        pump(20ms);
+        const std::size_t asked = client.eos;
+        client.ready_to_write();
+        client.ready_to_write(); // asked twice before its pass: one eos, and nothing kept for a later one
+        pump(20ms);
+        EXPECT_EQ(client.eos, asked + 1);
+        client.resume_reading();
+        refuse::read_fail_with = ENOBUFS;
+        ASSERT_TRUE(peer.write("ping\n"));
+        EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\npong\n"; })) << "the second ping was never answered";
+        pump(20ms);
+        EXPECT_EQ(refuse::read_fail_with, 0) << "the case proves nothing: no read failed after the arm";
+        EXPECT_EQ(client.eos, asked + 2) << "an eos beside the answer's own: the arm's mark outlived it";
+        EXPECT_EQ(client.disconnected, 0u);
+    }
+}
+
+// An arm made under a suspension while a handshake the program began itself waits for the peer: the arm earns its eos, and
+// readability is watched from there, for the handshake alone, until it is over.
+TEST_F(TlsReadWantsWrite, AnArmUnderASuspensionWatchesAHandshakeTheProgramBegan) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    PingClient client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    client.start();
+    pump(20ms);
+    client.pause_reading();
+    pump(20ms);
+    SSL_set_options(peer.ssl, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+    SSL *const ssl = client.transport().ssl_handle();
+    ASSERT_EQ(SSL_renegotiate(ssl), 1);
+    ERR_clear_error();
+    static_cast<void>(SSL_do_handshake(ssl)); // its ClientHello, on the SSL object itself
+    ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no handshake is under way";
+    ASSERT_EQ(spell(client.watching()), "nothing") << "the case proves nothing: the handshake is watched already";
+    const std::size_t eos = client.eos;
+    client.ready_to_write();
+    const bool done = peer.pump_until([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; });
+    pump(20ms);
+    EXPECT_TRUE(done) << "nothing read the peer's answer";
+    EXPECT_EQ(client.disconnected, 0u);
+    EXPECT_EQ(client.eos, eos + 1);
+    EXPECT_EQ(spell(client.watching()), "nothing") << "the handshake over, a suspended client still watches its socket";
+}
+
 // The real route to such a read: OpenSSL holds a record it could not write whole, the client takes its server's
 // HelloRequest meanwhile, and is then suspended. The write that sends the record makes a read follow
 // (`tls_held_flushed()`), which starts the renegotiation: it completes under the suspension.
