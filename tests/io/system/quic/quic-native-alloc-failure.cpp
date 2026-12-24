@@ -2909,9 +2909,9 @@ taken_queue() {
     return all;
 }
 
-/// Both sides driven until both were told connected, or one a close, or three seconds went.
+/// Both sides driven until both were told connected, or one a close, or three seconds went; `before` runs ahead of each side's reads.
 std::string
-connect(qb::io::quic::backend &client, qb::io::quic::backend &server, std::uint64_t &id) {
+connect(qb::io::quic::backend &client, qb::io::quic::backend &server, std::uint64_t &id, void (*before)() = [] {}) {
     using kind           = qb::io::quic::backend_event::kind;
     bool       client_up = false, server_up = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -2919,7 +2919,9 @@ connect(qb::io::quic::backend &client, qb::io::quic::backend &server, std::uint6
         for (auto *const side : {&client, &server})
             if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
                 side->on_timeout(now);
+        before();
         qb::io::test::deliver_quic_packets(client, server);
+        before();
         qb::io::test::deliver_quic_packets(server, client);
         for (auto const &event : client.drain_events()) {
             client_up |= event.type == kind::connected;
@@ -3223,6 +3225,49 @@ TEST(QuicNativeAllocFailure, AServersStartRefusedByOpensslEndsInTheLoopAndTheCli
               << " of them to a handshake that failed\n";
     EXPECT_TRUE(other.closed.empty()) << "the connection served before ended: " << other.closed;
     EXPECT_GT(refused, 0u) << "no allocation refused the start: the case proves nothing";
+}
+
+/**
+ * @test Entries a program left in the thread's OpenSSL queue refuse no start and end no connection: a client's, a server's,
+ *       or one during the handshake; nothing of a start's own stays in the queue
+ * @brief Huly QB-1284: the call that sets a session's role answers by the queue alone, and what the program left there is not
+ *        its answer. Two entries, one under a mark, are laid before the listen, before the connect, before the first datagram
+ *        is accepted and before each datagram after it. They do not outlive a start that is served, in 3.3.0 as now: OpenSSL
+ *        empties the queue itself as it loads a server's certificate chain, and at a handshake's first step.
+ */
+TEST(QuicNativeAllocFailure, EntriesTheProgramLeftInTheQueueRefuseNoStartAndEndNoConnection) {
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_session_set_up_test;
+    struct clean_queue {
+        ~clean_queue() {
+            ERR_clear_error();
+        }
+    } const at_end;
+    const auto nothing_added = [](char const *when) {
+        const auto left = t::taken_queue();
+        EXPECT_EQ(left.find("not the program's"), std::string::npos) << when << ": " << left;
+    };
+    t::leave_two_entries();
+    auto server = t::listener();
+    nothing_added("the listen");
+
+    auto client = qb::io::quic::make_native_backend();
+    t::leave_two_entries();
+    client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, t::client_tls(t::call::server_name, false));
+    nothing_added("the connect");
+
+    const auto flight = client->drain_packets();
+    ASSERT_FALSE(flight.empty());
+    for (auto const &packet : flight) {
+        t::leave_two_entries();
+        server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+        nothing_added("the accept");
+    }
+    EXPECT_EQ(server->current_stats().active_connections, 1u) << "the client's Initial made no connection";
+
+    std::uint64_t id = 0;
+    EXPECT_EQ(t::connect(*client, *server, id, [] { t::leave_two_entries(); }), "connected");
+    nothing_added("the handshake");
 }
 
 /**
