@@ -174,14 +174,28 @@ TEST(QuicRegistryPositions, ARegistryDestroyedWithItsSessionsAsksNoPosition) {
 /**
  * @test A session let go asks the table for no position, whichever call lets it go
  * @brief Huly QB-1284: in a table a burst left sparse, the position after one erase is far -- every slot down to the
- *        next session. `unregisterSession()`, a connection's close, the close after a session was put in through
- *        `sessions()`, which walks the table, and `clearSessions()` let their sessions go and ask for none.
+ *        next session. `unregisterSession()`, a connection's close -- in place, in a table of few slots or the first of a
+ *        large one, then by the index --, the close after a session was put in through `sessions()`, and
+ *        `clearSessions()` let their sessions go and ask for none.
  */
 TEST(QuicRegistryPositions, ASessionLetGoAsksNoPosition) {
     namespace t = quic_registry_positions_test;
+    t::Registry few;
+    t::hold(few, 13);
+    t::begin_counting();
+    few.clearSessions(2);
+    EXPECT_EQ(t::destroyed, 4u);
+    few.clearSessions(4); // the only session of its connection
+    EXPECT_EQ(t::destroyed, 5u);
+    EXPECT_EQ(t::positions_asked, 0u) << "a connection's close in a table of few slots";
+
     t::Registry registry;
     t::hold(registry, 4096);
-    for (std::uint64_t connection = 1; connection <= 1024; ++connection)
+    t::begin_counting();
+    registry.clearSessions(1);
+    EXPECT_EQ(t::destroyed, 4u);
+    EXPECT_EQ(t::positions_asked, 0u) << "the first close in a large table";
+    for (std::uint64_t connection = 2; connection <= 1024; ++connection)
         registry.clearSessions(connection); // the burst leaves: the table keeps its slots
     ASSERT_EQ(registry.session_count(), 0u);
     t::hold(registry, 16, 5000);
@@ -197,7 +211,7 @@ TEST(QuicRegistryPositions, ASessionLetGoAsksNoPosition) {
     EXPECT_EQ(t::destroyed, 4u);
     EXPECT_EQ(t::positions_asked, 0u) << "a connection's close";
 
-    // One session put in through sessions(), which the registry was not told of: the next close walks the table.
+    // One session put in through sessions(), which the registry was not told of: the next close reads the whole table.
     registry.sessions().emplace(t::quic::stream_key{9000, 0}, std::make_shared<t::Session>(registry, 0));
     t::begin_counting();
     registry.clearSessions(5001);

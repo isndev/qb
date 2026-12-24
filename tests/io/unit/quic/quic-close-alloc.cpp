@@ -1,14 +1,16 @@
 /**
  * @file qb/tests/io/unit/quic/quic-close-alloc.cpp
- * @brief A QUIC registry's walking closes, the list of keys they take first refused by the allocator: they still hold
- *        no place in the table across the release of a session, and let go what is theirs (Huly QB-1284).
+ * @brief A QUIC registry's closes with the allocator refusing what they ask: they still hold no place in the table
+ *        across the release of a session, and let go what is theirs (Huly QB-1284).
  *
- * clearSessions(connection_id) walks the table when its index does not know every session. It takes the keys first, then
- * lets each session go by its key: a release runs the session's destructor, the program's code, which may take out or
- * admit any session. When the list of keys cannot be made, the walk begins again after each release, as many times as it
- * counted sessions to let go. The first allocation of the close is made to fail; the first session it lets go takes out,
- * in its destructor, the session a walk holding its place would read next. clearSessions() asks for no memory: the table
+ * A release runs the session's destructor, the program's code, which may take out or admit any session. A connection's
+ * close in a table of few slots asks for no memory, but for the list of the sessions it has left that an admission from
+ * such a destructor makes; in a large table it asks for an index and, past a number of ids held on the stack, for their
+ * list. Without them it lets as many sessions go, found again in the table. clearSessions() asks for none: the table
  * leaves the registry before its sessions go.
+ *
+ * A registry of few slots keeps nothing but its table of sessions: an admission asks for the memory of the session and of
+ * its place in the table, a session taken out and a connection's close for none.
  *
  * A registry destroyed with its sessions lets them go in its destructor's body, in its table's order, and allocates
  * nothing to do it: with every allocation refused, each session is destroyed once, in that order.
@@ -130,13 +132,69 @@ debug_library() noexcept {
 
 } // namespace quic_close_alloc_test
 
+namespace quic_close_alloc_count_test {
+
+struct Registry;
+
+/// A session type of one's own: the registry keeps nothing of one it lets go.
+struct Session {
+    std::uint64_t stream_id;
+    explicit Session(std::uint64_t id) noexcept
+        : stream_id(id) {}
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return stream_id;
+    }
+};
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
+
+} // namespace quic_close_alloc_count_test
+
 /**
- * @test A connection's walking close whose list of keys cannot be made lets its sessions go one walk at a time
- * @brief Huly QB-1284: a session put in through sessions() makes the close walk; its first allocation fails. The first
- *        session it lets go takes out, in its destructor, the session a walk holding its place would read next. Every
- *        session of the connection is let go, the one taken out too, and no other connection's.
+ * @test A registry of few slots asks for the memory of its sessions and of its table, no more
+ * @brief Huly QB-1284: 64 connections of 4 streams admitted, one stream taken out of each, then every other connection
+ *        closed: the registry asks for memory as many times as a plain table of the same keys, taken in in the same
+ *        order, with a session made for each. Nothing is listed for the closes to come, which walk so small a table.
  */
-TEST(QuicCloseAlloc, AWalkingCloseWhoseKeysCannotBeListedLetsItsSessionsGoOneWalkAtATime) {
+TEST(QuicCloseAlloc, ARegistryOfFewSlotsAsksForTheMemoryOfItsTableAndNoMore) {
+    using namespace quic_close_alloc_count_test;
+    using quic_close_alloc_test::key;
+    using quic_close_alloc_test::injection::asked;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in operations of its own";
+    constexpr std::uint64_t connections = 64, streams = 4;
+    const auto              each = [](auto &&call) {
+        for (std::uint64_t c = 1; c <= connections; ++c)
+            for (std::uint64_t s = 0; s < streams; ++s)
+                call(c, 4 * s);
+    };
+    qb::unordered_map<key, std::shared_ptr<Session>, qb::io::async::quic::stream_key_hash> table;
+    Registry                                                                               registry;
+
+    asked = 0;
+    each([&](std::uint64_t c, std::uint64_t s) { table.emplace(key{c, s}, std::make_shared<Session>(s)); });
+    const std::size_t of_the_table = std::exchange(asked, 0);
+    ASSERT_GE(of_the_table, 2 * connections * streams) << "the allocations are not counted: the case proves nothing";
+    each([&](std::uint64_t c, std::uint64_t s) { static_cast<void>(registry.registerSession(c, s)); });
+    EXPECT_EQ(std::exchange(asked, 0), of_the_table) << "the admissions";
+    ASSERT_EQ(registry.session_count(), table.size());
+    ASSERT_EQ(registry.sessions().bucket_count(), table.bucket_count());
+    for (std::uint64_t c = 1; c <= connections; ++c)
+        registry.unregisterSession(c, 0);
+    EXPECT_EQ(std::exchange(asked, 0), 0u) << "the sessions taken out";
+    for (std::uint64_t c = 1; c <= connections; c += 2)
+        registry.clearSessions(c);
+    EXPECT_EQ(std::exchange(asked, 0), 0u) << "the closes";
+    EXPECT_EQ(registry.session_count(), connections * (streams - 1) / 2);
+}
+
+/**
+ * @test A connection's close in a table of few slots asks for no memory
+ * @brief Huly QB-1284: every allocation refused, the first session it lets go takes out, in its destructor, the session a
+ *        walk holding its place would read next. Every session of the connection is let go, the one taken out too, and no
+ *        other connection's.
+ */
+TEST(QuicCloseAlloc, AConnectionsCloseInASmallTableAsksForNoMemory) {
     using namespace quic_close_alloc_test;
     if (debug_library())
         GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
@@ -144,7 +202,6 @@ TEST(QuicCloseAlloc, AWalkingCloseWhoseKeysCannotBeListedLetsItsSessionsGoOneWal
     for (std::uint64_t c = 1; c <= 8; ++c)
         for (std::uint64_t s = 0; s < 4; ++s)
             ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
-    registry.sessions().emplace(key{99, 0}, std::make_shared<Session>(registry, 0)); // the closes walk
     std::uint64_t      closing = 0;
     std::optional<key> next;
     for (std::uint64_t c = 1; c <= 8 && !next; ++c)
@@ -152,18 +209,89 @@ TEST(QuicCloseAlloc, AWalkingCloseWhoseKeysCannotBeListedLetsItsSessionsGoOneWal
             closing = c;
     ASSERT_TRUE(next.has_value());
     registry.on_destroyed = [&registry, taken = *next](Session &) {
+        injection::every = false; // the destructor's own allocations are not the close's
         registry.unregisterSession(taken.connection_id, taken.stream_id);
+        injection::every = true;
     };
-    injection::fired     = false;
-    injection::countdown = 0; // the close's first allocation: its list of keys
+    injection::fired = false;
+    injection::every = true;
     registry.clearSessions(closing);
-    injection::countdown = -1;
-    EXPECT_TRUE(injection::fired) << "the close made no allocation: the case proves nothing";
+    injection::every = false;
+    EXPECT_FALSE(injection::fired) << "the close asked for memory";
     EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
     EXPECT_EQ(registry.session(next->connection_id, next->stream_id), nullptr);
     for (std::uint64_t s = 0; s < 4; ++s)
         EXPECT_EQ(registry.session(closing, 4 * s), nullptr) << "a session of the closed connection is left";
-    EXPECT_EQ(registry.session_count(), 8u * 4u + 1u - 4u - (next->connection_id == closing ? 0u : 1u));
+    EXPECT_EQ(registry.session_count(), 8u * 4u - 4u - (next->connection_id == closing ? 0u : 1u));
+}
+
+/**
+ * @test A close whose list of what it has left is refused lets as many sessions go
+ * @brief Huly QB-1284: the first session the close lets go admits another on its connection, in its destructor: the
+ *        admission lists first what the close has left, and that allocation fails. The close lets as many sessions of the
+ *        connection go as it had left, each found again in the table, and no other connection's.
+ */
+TEST(QuicCloseAlloc, ACloseWhoseListIsRefusedLetsAsManySessionsGo) {
+    using namespace quic_close_alloc_test;
+    if (debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    Registry registry;
+    for (std::uint64_t c = 1; c <= 3; ++c)
+        for (std::uint64_t s = 0; s < 6; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    bool admitted         = false;
+    registry.on_destroyed = [&](Session &) {
+        injection::fired     = false;
+        injection::countdown = 0; // the first allocation the admission makes
+        admitted             = registry.registerSession(2, 100) != nullptr;
+        injection::countdown = -1;
+    };
+    registry.clearSessions(2);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_TRUE(injection::fired) << "the admission asked for no memory: the case proves nothing";
+    EXPECT_TRUE(admitted) << "the allocation that failed is the admission's own: the case proves nothing";
+    std::size_t left = 0;
+    for (auto const &[k, session] : registry.sessions())
+        left += k.connection_id == 2;
+    EXPECT_EQ(left, 1u) << "the close let go fewer or more sessions than it had left";
+    EXPECT_EQ(registry.session_count(), 2u * 6u + 1u);
+}
+
+/**
+ * @test A connection's close in a large table, its index or its list of ids refused, lets its sessions go in the table
+ * @brief Huly QB-1284: the second close of small connections in a table of many slots makes an index, and the ones after
+ *        read their streams' ids there, listed past those the stack holds. Every allocation of each refused in turn, the
+ *        close walks the table: every session of the connection is let go, and no other connection's.
+ */
+TEST(QuicCloseAlloc, ACloseInALargeTableWalksWhenItsIndexOrItsListIsRefused) {
+    using namespace quic_close_alloc_test;
+    if (debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    Registry registry;
+    registry.sessions().rehash(8192);
+    constexpr std::uint64_t many = 80;
+    std::size_t             held = 0;
+    for (std::uint64_t c = 1; c <= 6; ++c)
+        for (std::uint64_t s = 0; s < many; ++s, ++held)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    const auto close = [&](std::uint64_t connection_id, bool refused) {
+        injection::fired = false;
+        injection::every = refused;
+        registry.clearSessions(connection_id);
+        injection::every = false;
+        held -= many;
+        EXPECT_EQ(registry.session_count(), held) << "connection " << connection_id;
+        for (std::uint64_t s = 0; s < many; ++s)
+            EXPECT_EQ(registry.session(connection_id, 4 * s), nullptr);
+        return injection::fired;
+    };
+    close(1, false);
+    EXPECT_TRUE(close(2, true)) << "the close asked for no index: the case proves nothing";
+    close(3, false); // makes it
+    EXPECT_TRUE(close(4, true)) << "the close asked for no list of ids: the case proves nothing";
+    close(5, false);
+    close(6, false);
+    EXPECT_EQ(registry.session_count(), 0u);
 }
 
 /**
