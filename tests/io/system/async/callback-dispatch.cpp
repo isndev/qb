@@ -10,7 +10,8 @@
  *   - a non-positive timeout (`<= 0`) runs the callable SYNCHRONOUSLY, in-call, before `callback()`
  *     returns — no loop iteration is required;
  *   - a positive timeout schedules a self-deleting `Timeout<F>` that fires exactly once when the loop
- *     reaches the deadline, and not before — owning its own copy of a named callable (Huly QB-972).
+ *     reaches the deadline, and not before — owning its own copy of a named callable (Huly QB-972), of a
+ *     polymorphic class too (Huly QB-1284).
  *
  * Restructured from the dissolved system/test-async-io.cpp (CallbackImmediateExecution,
  * CallbackScheduledExecution). The hand-rolled `for(i){run(EVRUN_ONCE);sleep_for()}` poll is replaced
@@ -37,6 +38,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -60,6 +62,21 @@ protected:
     void
     TearDown() override {
         async::listener::current.clear();
+    }
+};
+
+/// A callback of a polymorphic class that is not `final`, the only owner of its state besides the scope that made it.
+struct polymorphic_callback {
+    std::shared_ptr<int> state;
+    std::atomic<int>    *fired;
+    polymorphic_callback(std::shared_ptr<int> held, std::atomic<int> &count)
+        : state(std::move(held))
+        , fired(&count) {}
+    polymorphic_callback(polymorphic_callback const &) = default;
+    virtual ~polymorphic_callback()                    = default;
+    virtual void
+    operator()() {
+        fired->fetch_add(*state == 42 ? 1 : 100);
     }
 };
 
@@ -128,6 +145,27 @@ TEST_F(CallbackDispatchTest, ScheduledCallbackOwnsACopyOfANamedCallable) {
 
     EXPECT_TRUE(pump_until([&] { return fired.load() != 0; })) << "the timed callback never fired";
     EXPECT_EQ(fired.load(), 1) << "the timer's copy saw the wrong captured state";
+    EXPECT_TRUE(state_alive.expired()) << "the self-deleting timer must release its copy once it has fired";
+}
+
+// A NAMED callback of a polymorphic class that is not `final` is copied like any other. `callback(func, delay)` copied
+// a name in 3.3.0 (`Timeout<std::decay_t<_Func>>`), and a door that copied keeps copying: `qb::detail::kept_callable_t`
+// -- what a callback `connect()`, which kept a name by reference in 3.3.0, keeps its completion as -- would keep this
+// name by reference, and the timer would fire through an object gone with its scope (Huly QB-1284). The object is of
+// its own class here, not a name of its base: its copy is whole.
+TEST_F(CallbackDispatchTest, ScheduledCallbackOwnsACopyOfANamedPolymorphicCallable) {
+    std::atomic<int>   fired{0};
+    std::weak_ptr<int> state_alive;
+    {
+        auto state  = std::make_shared<int>(42);
+        state_alive = state;
+        polymorphic_callback named{std::move(state), fired};
+        async::callback(named, 20ms); // an lvalue of a polymorphic class: the timer must take its own copy
+    } // `named` is gone, and its state with it unless the timer owns a copy
+    ASSERT_FALSE(state_alive.expired()) << "the pending timer must own a copy of a polymorphic callable and its state";
+
+    EXPECT_TRUE(pump_until([&] { return fired.load() != 0; })) << "the timed callback never fired";
+    EXPECT_EQ(fired.load(), 1) << "the timer's copy saw the wrong state";
     EXPECT_TRUE(state_alive.expired()) << "the self-deleting timer must release its copy once it has fired";
 }
 
