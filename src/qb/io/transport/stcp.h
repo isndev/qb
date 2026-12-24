@@ -69,7 +69,7 @@ public:
 
         char *place;
         if (!_in_buffer.take_back(read_size, place)) [[unlikely]]
-            return detail::refused_growth();
+            return qb::detail::refused_growth();
         const auto ret = _in.read(place, read_size);
         if (ret >= 0)
             _in_buffer.free_back(read_size - static_cast<std::size_t>(ret));

@@ -32,6 +32,8 @@
  * The other way round, a TCP server, its session, a client, an acceptor and a stream session use, by their plain names,
  * types their program declares outside them, whichever name qb's own code has needed there since 3.3.0.
  *
+ * A namespace `detail` of the program's own, beside `using namespace qb::io;`.
+ *
  * And one class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it is
  * asked as it was.
  */
@@ -4015,3 +4017,11 @@ TEST(ProgramNames, AQuicHandlerOfAnyTypeIsNotToldTheEventsThatCameAfterIt) {
         EXPECT_EQ(rig.host.written, written + 1);
     }
 }
+
+// A namespace `detail` of the program's own, at file scope beside `using namespace qb::io;`: 3.3.0's `qb::io` declares none
+// of that name, and none of the headers above gives it one -- the program's would be ambiguous.
+namespace detail {
+constexpr int level = 3;
+}
+using namespace qb::io;
+static_assert(detail::level == 3);
