@@ -4702,15 +4702,22 @@ policy.
   loop cannot be initialized"), with a `duplicate symbol` warning and an exit of 0 from the linker; GNU ld and MSVC
   refuse the second definition. A real libev's `struct ev_loop` is not qev's, so where the link went through, the
   first `ev_run` was a memory corruption. The embedded copy now links every name it exports as `qb_` + libev's name
-  (`qb_ev_run`): its generated `ev_config.h`, which every translation unit that includes `<qb/ev/ev.h>` reads first,
-  carries a `#define` per name, the prefix-header form BoringSSL ships. Source is unchanged -- code that includes qb
-  still writes `ev_run`, and a libev program still ports with one include-path edit -- and so is the standalone qev. A
-  translation unit that includes qb speaks qb's loop; one that does not reaches the other libev, and the two no longer
-  share a link name. Witnessed in `qb-io-test-unit-embedded-loop-prefix`, which links a stand-in libev before qb and
-  checks both sides, and in `qb-io-test-unit-embedded-loop-symbols`, which reads the built `libqb-ev` with the
-  toolchain's nm, or dumpbin under MSVC, and fails on any exported `ev_*` or wepoll `epoll_*` the list misses
-  (`cmake/check_symbol_prefix.cmake`, registered by `qb_add_symbol_prefix_test()`). qb promises no binary
-  compatibility between versions: every object is rebuilt against the qb it links (`VERSIONING.md`).
+  (`qb_ev_run`): each declaration of `<qb/ev/ev.h>` carries that link name as an asm label, or, under cl, which has no
+  such label, is an inline C++ function that calls the linked one. Source is unchanged -- code that includes qb still
+  writes `ev_run`, and a libev program still ports with one include-path edit -- and so is the standalone qev. No name
+  of the loop is a macro in a C++ unit, so a member, a function or a variable of the program called `ev_run` or
+  `ev_now` stays its own (a C unit that cl compiles reads one `#define` per name). A translation unit that includes qb
+  speaks qb's loop; one that does not reaches the other libev, and the two no longer share a link name. **With cl, a
+  program that declares a function of the loop a second time, `extern "C"`, in a unit that includes qb's headers, no
+  longer compiles (C2732); it removes the declaration.** The same holds for a second declaration of
+  `ev_default_loop_ptr`, `extern "C"` or not (C2372). Witnessed in `qb-io-test-unit-embedded-loop-prefix`, which links
+  a stand-in libev before qb and checks both sides, in `qb-io-test-unit-embedded-loop-symbols`, which reads the built
+  `libqb-ev` with the toolchain's nm, or dumpbin under MSVC, and fails on any exported `ev_*`, wepoll `epoll_*` or
+  `SIGFPE_REQ`, a variable every libev defines on Windows and the embedded copy renames too
+  (`cmake/check_symbol_prefix.cmake`, registered by `qb_add_symbol_prefix_test()`), and in
+  `qb-io-test-unit-embedded-loop-names`, which compares the type of every name with its declaration and links a
+  program's own `ev_*` names between a unit with qb and one without. qb promises no binary compatibility between
+  versions: every object is rebuilt against the qb it links (`VERSIONING.md`).
 
 - **A libngtcp2 built against another OpenSSL major than qb's disables QUIC at configure time instead of crashing at
   the first handshake, on Linux, macOS and Windows (Huly QB-1179, QB-1183, QB-1184, QB-1185).** In 3.3.0
