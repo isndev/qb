@@ -1795,11 +1795,11 @@ policy.
   were. So is a class on two io bases, such as a `use<T>::file` it tails beside an `output<T>` it writes through: only
   the class knows which of its transports serves which base, and it says so by the names it brings into its scope.
   A timer uses the io base of the complete class; on a class with two, what its `on(event::timer&)` throws ends each
-  of them that had not ended, with `handler_error`, as it ends a class with one. In 3.3.0
-  `AProtocol` also names that type as a friend. `AProtocol` needs no friendship for dispatch through
-  `IProtocol`, so a component can name its message type even while the component is incomplete.
-  `AProtocol` no longer befriends `_IO_::base_io_t`, so a program that names its own class through that alias
-  for access to a protocol's protected members now needs another way to reach them.
+  of them that had not ended, with `handler_error`, as it ends a class with one.
+  `AProtocol<_IO_>` befriends the class its component names `base_io_t`, as in 3.3.0: a class of the program's named
+  so reads what the protocol protects. Dispatch goes through `IProtocol` and asks for no friendship, so a component
+  whose `base_io_t` is no type, or a private one it does not let its protocol name, and one still incomplete where its
+  protocol is instantiated, has a protocol without a friend: 3.3.0 refused the three.
   The trivial `part` selector is always inline on GNU/Clang, including `-O0`.
   Asked of the base:
   - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,

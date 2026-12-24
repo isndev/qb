@@ -2641,6 +2641,51 @@ public:
 };
 static_assert(sizeof(async::AProtocol<private_alias>) > 0);
 
+// A class of the program's reads what a protocol protects, when the protocol's component names it `base_io_t`.
+struct reader {
+    template <class Protocol>
+    static auto
+    component(Protocol &protocol) -> decltype((protocol._io)) {
+        return protocol._io;
+    }
+};
+template <class Component>
+concept read_by_reader = requires(async::AProtocol<Component> &protocol) { reader::component(protocol); };
+
+struct names_reader : quic::client<names_reader> {
+    using base_io_t = reader;
+    using Protocol  = qb::protocol::text::command<names_reader>;
+    void
+    on(Protocol::message &&) {}
+};
+static_assert(read_by_reader<names_reader>);
+struct names_no_one : quic::client<names_no_one> {};
+static_assert(!read_by_reader<names_no_one>);
+struct names_reader_privately : quic::client<names_reader_privately> {
+private:
+    using base_io_t = reader;
+};
+static_assert(!read_by_reader<names_reader_privately>);
+struct names_reader_to_its_protocol : quic::client<names_reader_to_its_protocol> {
+private:
+    using base_io_t = reader;
+    friend class async::AProtocol<names_reader_to_its_protocol>;
+};
+static_assert(read_by_reader<names_reader_to_its_protocol>);
+// Its protocol was a class before it was one: the friend is the one seen there, none.
+struct names_reader_late;
+static_assert(sizeof(async::AProtocol<names_reader_late>) > 0);
+struct names_reader_late : quic::client<names_reader_late> {
+    using base_io_t = reader;
+};
+static_assert(!read_by_reader<names_reader_late>);
+
+TEST(ProgramNames, AClassNamedByBaseIoTReadsWhatAProtocolProtects) {
+    names_reader           session;
+    names_reader::Protocol protocol(session);
+    EXPECT_EQ(std::addressof(reader::component(static_cast<async::AProtocol<names_reader> &>(protocol))), std::addressof(session));
+}
+
 struct field_names : quic::client<field_names> {
     using client::client;
     int pendingRead           = 0;

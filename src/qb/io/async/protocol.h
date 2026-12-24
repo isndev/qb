@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/branch_hints.h>
@@ -311,6 +312,11 @@ no_protocol() noexcept {
     return &instance;
 }
 
+namespace detail {
+/// Befriended by a protocol whose component names no `base_io_t` it may read: no one.
+struct no_protocol_friend;
+} // namespace detail
+
 /**
  * @class AProtocol
  * @ingroup Protocol
@@ -328,8 +334,20 @@ no_protocol() noexcept {
  */
 template <typename _IO_>
 class AProtocol : public IProtocol {
-    // A component may name Protocol::message while still incomplete. Dispatch uses the public
-    // IProtocol interface and needs neither friendship nor a lookup on that incomplete component.
+    // Asked in the protocol's own scope: a component may keep the name private and befriend its protocol.
+    template <typename Component>
+    static std::type_identity<typename Component::base_io_t> qb_protocol_friend(int);
+    template <typename Component>
+    static std::type_identity<detail::no_protocol_friend> qb_protocol_friend(...);
+
+    /**
+     * @brief The class the component names `base_io_t` reads what the protocol protects, `_io` among it: qb's io base, or
+     *        one of the program's.
+     * @details No one does where that is no type, or one the protocol may not name, nor where the component is still
+     *          incomplete as its protocol is instantiated: a class is instantiated once, so its friend is the one seen
+     *          there. Dispatch asks for none of it: it calls the public interface of `IProtocol`.
+     */
+    friend typename decltype(qb_protocol_friend<_IO_>(0))::type;
 
 protected:
     _IO_ &_io; /**< Reference to the I/O component instance that this protocol is associated with. */
