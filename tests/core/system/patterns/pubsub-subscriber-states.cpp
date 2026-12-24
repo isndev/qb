@@ -26,6 +26,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
@@ -48,9 +49,12 @@ enum class State {
     in_init,             ///< before any co_await
     in_init_then_awaits, ///< the same, and its onInit() awaits afterwards
     in_init_killed,
-    in_init_that_failed,  ///< a hook of its scope asks: its onInit() has returned false without a co_await
-    activating,           ///< its onInit() was resumed after a co_await
-    activating_cancelled, ///< the same, by the activation deadline's cancellation
+    in_init_that_failed,       ///< a hook of its scope asks: its onInit() has returned false without a co_await
+    activating,                ///< its onInit() was resumed after a co_await
+    activating_cancelled,      ///< the same, by the activation deadline's cancellation
+    init_frame_dies,           ///< its onInit(), which awaited, has returned true: a parameter of that coroutine asks as it dies
+    init_frame_dies_unawaited, ///< the same, onInit() having awaited nothing
+    init_frame_dies_failed,    ///< the same, onInit() having awaited, then returned false
     alive,
     dying,
     // another actor asks
@@ -106,6 +110,22 @@ public:
 
 struct SubjectTag {};
 
+/// A parameter an onInit()'s coroutine takes by value: it dies with the coroutine's frame, its result already read.
+template <typename Owner>
+class AsksAsItDies {
+    Owner *_owner;
+
+public:
+    explicit AsksAsItDies(Owner *const owner) noexcept
+        : _owner(owner) {}
+    AsksAsItDies(AsksAsItDies &&other) noexcept
+        : _owner(std::exchange(other._owner, nullptr)) {}
+    ~AsksAsItDies() {
+        if (_owner != nullptr)
+            _owner->asked_by_a_parameter();
+    }
+};
+
 /// Subscribes the subject, from @p asker, once a run.
 template <typename Asker>
 void
@@ -141,10 +161,24 @@ public:
     }
     qb::io::async::task<bool>
     onInit() override {
+        if (in(State::init_frame_dies) || in(State::init_frame_dies_unawaited) || in(State::init_frame_dies_failed))
+            return init(AsksAsItDies<Subject>{this});
+        return init(AsksAsItDies<Subject>{nullptr});
+    }
+    void
+    asked_by_a_parameter() {
+        ask(*this);
+    }
+    qb::io::async::task<bool>
+    init(AsksAsItDies<Subject>) {
         this->template registerEvent<Tick>(*this);
         this->template registerEvent<Filler>(*this);
         this->template registerEvent<Order>(*this);
         switch (g_run->how.state) {
+            case State::init_frame_dies:
+            case State::init_frame_dies_failed:
+                co_await this->context().cancellation_point();
+                co_return in(State::init_frame_dies);
             case State::in_init_killed:
                 this->kill();
                 [[fallthrough]];
@@ -343,6 +377,9 @@ constexpr Case kCases[] = {
     {State::in_init_that_failed, false, false, "in its onInit(), which returned false"},
     {State::activating, false, true, "activating"},
     {State::activating_cancelled, false, false, "activating, past the deadline"},
+    {State::init_frame_dies, false, true, "its onInit() returned true, its frame dies"},
+    {State::init_frame_dies_unawaited, false, true, "its onInit() returned true and awaited nothing, its frame dies"},
+    {State::init_frame_dies_failed, false, false, "its onInit() returned false, its frame dies"},
     {State::alive, false, true, "alive"},
     {State::dying, false, false, "dying"},
     {State::other_activating, false, true, "activating, another asks"},
@@ -357,6 +394,8 @@ constexpr Case kCases[] = {
     {State::in_init, true, true, "in its onInit() at the start"},
     {State::in_init_then_awaits, true, true, "in its onInit() at the start, which awaits afterwards"},
     {State::in_init_killed, true, false, "in its onInit() at the start, killed"},
+    {State::init_frame_dies, true, true, "its onInit() returned true, its frame dies, added before the start"},
+    {State::init_frame_dies_unawaited, true, true, "its onInit() returned true at the start, its frame dies"},
     {State::activating, true, true, "activating since the start"},
     {State::activating_cancelled, true, false, "activating since the start, past the deadline"},
     {State::alive, true, true, "alive since the start"},
@@ -374,6 +413,106 @@ TEST(PubSubSubscriberStates, SubscribeSaysTheSameOfAServiceNamedByItsAddress) {
     for (auto const &how : kCases)
         if (how.state != State::other_dead_reused) // the address names whoever holds it: no slot to reuse
             check(how, true);
+}
+
+// An actor subscribed since its onInit(), which has returned true; its frame dies, and a parameter of that coroutine makes
+// the bus prune -- by subscribing another actor, by publishing until the bus's own sweep. The actor is active from there on:
+// the prune keeps it, and it hears the publication that follows, once.
+TEST(PubSubSubscriberStates, APruneMadeAsAnInitsFrameDiesKeepsTheActorItActivates) {
+    enum class Prune { by_subscribe, by_publications };
+    struct Sweep { // one run
+        Prune                      prune;
+        bool                       awaits;
+        int                        died  = 0;
+        int                        heard = 0;
+        bool                       kept  = false;
+        std::optional<qb::ActorId> subject{};
+    };
+    static Sweep *sweep = nullptr;
+    struct Last : qb::Event {};
+    class Other final : public qb::Actor {
+    public:
+        qb::io::async::task<bool>
+        onInit() override {
+            registerEvent<Tick>(*this);
+            registerEvent<Last>(*this);
+            EXPECT_TRUE(getService<qb::PubSub<Last>>()->subscribe(id()));
+            co_return true;
+        }
+        void
+        on(Tick const &) {}
+        void
+        on(Last const &) {}
+    };
+    class Subscribed final : public qb::Actor {
+    public:
+        qb::io::async::task<bool>
+        onInit() override {
+            registerEvent<Last>(*this);
+            sweep->subject = id();
+            EXPECT_TRUE(getService<qb::PubSub<Last>>()->subscribe(id()));
+            return init(AsksAsItDies<Subscribed>{this});
+        }
+        qb::io::async::task<bool>
+        init(AsksAsItDies<Subscribed>) {
+            if (sweep->awaits)
+                co_await context().cancellation_point();
+            co_return true;
+        }
+        void
+        asked_by_a_parameter() {
+            ++sweep->died;
+            auto *const bus = getService<qb::PubSub<Last>>();
+            if (sweep->prune == Prune::by_subscribe)
+                (void) addRefActor<Other>();
+            else
+                for (int i = 0; i < 1024; ++i) // one sweep, whatever the bus has published
+                    bus->publish();
+            sweep->kept = bus->subscriber_count() == (sweep->prune == Prune::by_subscribe ? 2u : 1u);
+        }
+        void
+        on(Last const &) {
+            ++sweep->heard;
+        }
+    };
+    class Root final
+        : public qb::Actor
+        , public qb::ICallback {
+        int _passes = 0;
+
+    public:
+        qb::io::async::task<bool>
+        onInit() override {
+            registerCallback(*this);
+            co_return true;
+        }
+        void
+        on(qb::LoopEvent const &) override {
+            if (++_passes == 1)
+                (void) addRefActor<Subscribed>();
+            if (_passes == 8) { // what its frame's death published was delivered
+                sweep->heard = 0;
+                getService<qb::PubSub<Last>>()->publish();
+            }
+            if (_passes == 12)
+                broadcast<qb::KillEvent>();
+        }
+    };
+    for (const Prune prune : {Prune::by_subscribe, Prune::by_publications})
+        for (const bool awaits : {true, false}) {
+            SCOPED_TRACE(std::string(prune == Prune::by_subscribe ? "another actor subscribed" : "1024 publications")
+                         + (awaits ? ", an onInit() that awaited" : ", an onInit() that awaited nothing"));
+            Sweep run{.prune = prune, .awaits = awaits};
+            sweep = &run;
+            qb::Main main;
+            main.addActor<qb::PubSub<Last>>(0);
+            main.addActor<Root>(0);
+            main.start(false);
+            main.join();
+            EXPECT_EQ(run.died, 1);
+            EXPECT_TRUE(run.kept) << "the bus dropped an actor that is active";
+            EXPECT_EQ(run.heard, 1) << "one publication, the actor active for passes";
+        }
 }
 
 } // namespace pubsub_subscriber_states_test
