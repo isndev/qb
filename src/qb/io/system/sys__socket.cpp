@@ -33,8 +33,9 @@
 #include <algorithm>
 #include <cstring> // For memset
 #include <cstdlib> // For strerror
-#include <limits>  // For numeric_limits (timeval saturation)
-#include <memory>  // For unique_ptr (native address lists)
+#include <cstdint>
+#include <limits> // For numeric_limits (the longest time poll() is asked for)
+#include <memory> // For unique_ptr (native address lists)
 
 #if !defined(QB_HEADER_ONLY)
 #include <qb/io/system/sys__socket.h>
@@ -166,6 +167,10 @@ held_address_length(const endpoint &ep, socklen_t reported) noexcept {
         return kLongestHeldAddress;
     return kAddressNotHeld;
 }
+
+/// The longest time select() is asked for. macOS refuses a longer one, EINVAL, before it looks at the descriptor: a wait
+/// for as long as it takes, `duration::max()`, was not told of what was already there (Huly QB-1284).
+constexpr qb::duration kLongestSelect = std::chrono::seconds{100'000'000};
 
 /// What a timed call waits for; `connected`: the end of a connect, made or refused.
 enum class readiness { read, write, connected };
@@ -1217,10 +1222,16 @@ socket::select(socket_type s, fd_set *readfds, fd_set *writefds, fd_set *exceptf
     }
 #endif
 
-    // A negative timeval makes ::select fail with EINVAL on most platforms;
-    // clamp to zero (poll once) so a negative remaining timeout is well-defined.
-    if (wtimeout.count() < 0)
-        wtimeout = qb::duration::zero();
+    // Below zero and past the longest, seen in one comparison. A negative timeval makes ::select fail with EINVAL on most
+    // platforms; clamp to zero (poll once) so a negative remaining timeout is well-defined. A longer wait is made of
+    // several, and goes on until the descriptor is ready.
+    if (static_cast<std::uint64_t>(wtimeout.count()) > static_cast<std::uint64_t>(kLongestSelect.count())) [[unlikely]] {
+        if (wtimeout.count() < 0)
+            wtimeout = qb::duration::zero();
+        for (; wtimeout > kLongestSelect; wtimeout -= kLongestSelect)
+            if ((n = socket::select(s, readfds, writefds, exceptfds, kLongestSelect)) != 0)
+                return n;
+    }
 
     for (;;) {
         reregister_descriptor(s, readfds);
@@ -1230,12 +1241,8 @@ socket::select(socket_type s, fd_set *readfds, fd_set *writefds, fd_set *exceptf
         // Convert at the syscall boundary: timeval needs whole seconds + the
         // sub-second remainder expressed in microseconds.
         const auto remaining_us = std::chrono::duration_cast<std::chrono::microseconds>(wtimeout);
-        // Saturate the seconds field so a very large timeout cannot overflow
-        // timeval::tv_sec (32-bit long on Windows).
-        const long long secs     = remaining_us.count() / std::micro::den;
-        const long long max_sec  = static_cast<long long>((std::numeric_limits<decltype(timeval::tv_sec)>::max)());
-        timeval         waitd_tv = {
-            static_cast<decltype(timeval::tv_sec)>(secs > max_sec ? max_sec : secs),
+        timeval    waitd_tv     = {
+            static_cast<decltype(timeval::tv_sec)>(remaining_us.count() / std::micro::den), // 32 bits on Windows: they hold kLongestSelect
             static_cast<decltype(timeval::tv_usec)>(remaining_us.count() % std::micro::den)
         };
         const auto start = std::chrono::steady_clock::now();

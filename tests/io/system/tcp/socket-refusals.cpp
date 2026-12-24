@@ -29,7 +29,8 @@
  * The answers are the system's wherever it gives them. What no host gives on demand -- a connect interrupted, or made at
  * once, an IPv4 address refused with a would-block, the server's port given to the client, a name with two addresses --
  * comes from this binary's own `connect()` and `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread
- * that asks; the system's otherwise. Its `poll()` and `getsockname()` are the system's, and note what they are asked.
+ * that asks; the system's otherwise. Its `poll()`, `select()` and `getsockname()` are the system's, and note what they are
+ * asked; a case has some end at once, as if their time had passed.
  */
 
 #include <atomic>
@@ -186,13 +187,15 @@ struct planned_answers {
     planned_answers(planned_answers const &)            = delete;
     planned_answers &operator=(planned_answers const &) = delete;
     ~planned_answers();
-    bool             interrupted = false;   ///< a connect that the system started is told interrupted
-    bool             at_once     = false;   ///< a connect that the system started is told once it is made
-    int              own_ports   = 0;       ///< how many of the next connects have the address they reach as their own
-    int              told        = 0;       ///< how many connects had a planned answer
-    int              names       = 0;       ///< how many times getsockname() was asked
-    std::vector<int> polls;                 ///< the timeouts poll() was asked, in milliseconds
-    int              interrupted_polls = 0; ///< how many of the next ones a signal ends, ten milliseconds in
+    bool              interrupted = false;   ///< a connect that the system started is told interrupted
+    bool              at_once     = false;   ///< a connect that the system started is told once it is made
+    int               own_ports   = 0;       ///< how many of the next connects have the address they reach as their own
+    int               told        = 0;       ///< how many connects had a planned answer
+    int               names       = 0;       ///< how many times getsockname() was asked
+    std::vector<int>  polls;                 ///< the timeouts poll() was asked, in milliseconds
+    std::vector<long> selects;               ///< the timeouts select() was asked, in whole seconds
+    int               passed            = 0; ///< how many of the next ones end at once, as if their time had passed
+    int               interrupted_polls = 0; ///< how many of the next ones a signal ends, ten milliseconds in
 };
 thread_local planned_answers *plan = nullptr;
 planned_answers::planned_answers() {
@@ -266,6 +269,19 @@ system_poll_noted(pollfd *descriptors, nfds_t count, int timeout) {
         }
     }
     return systems(descriptors, count, timeout);
+}
+
+extern "C" int
+select(int count, fd_set *readable, fd_set *writable, fd_set *failed, timeval *timeout) {
+    static auto const systems = reinterpret_cast<int (*)(int, fd_set *, fd_set *, fd_set *, timeval *)>(::dlsym(RTLD_NEXT, "select"));
+    if (plan != nullptr && timeout != nullptr) {
+        plan->selects.push_back(timeout->tv_sec);
+        if (plan->passed > 0) {
+            --plan->passed;
+            return 0;
+        }
+    }
+    return systems(count, readable, writable, failed, timeout);
 }
 
 extern "C" int
@@ -928,6 +944,37 @@ TEST(SocketRefusals, AWaitPastTheSetsAsksForWholeMilliseconds) {
     ASSERT_EQ(planned.polls.size(), 4u);
     for (int i = 0; i < 4; ++i)
         EXPECT_LE(planned.polls[static_cast<std::size_t>(i)], 5000 - 10 * i) << "wait " << i + 1;
+}
+
+/**
+ * @test A wait longer than every select() takes is made of several, and goes on until the descriptor is ready
+ * @brief macOS refuses more than 100000000 seconds: a wait for as long as it takes answered EINVAL there, data waiting or not.
+ */
+TEST(SocketRefusals, AWaitLongerThanSelectTakesIsMadeOfSeveral) {
+    constexpr long       longest = 100'000'000;
+    qb::io::socket const quiet   = opened(false, SOCK_DGRAM); // nothing to read, room to write
+    auto const           asked   = [&](qb::duration time, int passed, int answer, auto const &wait) {
+        planned_answers planned;
+        planned.passed = passed;
+        EXPECT_EQ(wait(time), answer);
+        if (answer == 0) {
+            EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+        }
+        return planned.selects;
+    };
+    auto const reads = [&](qb::duration time) {
+        return quiet.handle_read_ready(time);
+    };
+    auto const writes = [&](qb::duration time) {
+        return quiet.handle_write_ready(time);
+    };
+    EXPECT_EQ(asked(qb::duration::max(), 0, 1, writes), (std::vector{longest}));
+    EXPECT_EQ(asked(qb::duration::max(), 3, 1, writes), (std::vector{longest, longest, longest, longest}));
+    EXPECT_EQ(asked(std::chrono::seconds{longest}, 0, 1, writes), (std::vector{longest}));
+    EXPECT_EQ(asked(std::chrono::seconds{2 * longest + 7}, 3, 0, reads), (std::vector{longest, longest, 7L}));
+    EXPECT_EQ(asked(std::chrono::seconds{longest + 7}, 1, 1, writes), (std::vector{longest, 7L}));
+    EXPECT_EQ(asked(2s, 0, 1, writes), (std::vector{2L}));
+    EXPECT_EQ(asked(-1s, 0, 0, reads), (std::vector{0L}));
 }
 #endif
 #endif // !_WIN32

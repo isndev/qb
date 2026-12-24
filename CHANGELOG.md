@@ -1764,8 +1764,10 @@ policy.
   `connect_n()`, `send_n()`, `recv_n()`, `handle_read_ready()`, `handle_write_ready()` and `udp::socket::read_timeout()`
   waited with `select()`, whose sets hold the descriptors under 1024 on Linux and macOS: in 3.3.0 a process that held a
   thousand of them had every timed connect fail with `EINVAL`. Past that bound they now wait with `poll()`, in whole
-  milliseconds rounded up; under it nothing changes. `qb::io::socket::select()`, which hands its caller the sets, still
-  refuses such a descriptor. Windows' sets hold any socket.
+  milliseconds rounded up; under it they wait with `select()` as before. macOS' `select()` takes no more than a hundred
+  million seconds, three years: there a longer wait, one of `qb::duration::max()`, answered `EINVAL` with data waiting.
+  It is now made of several, and goes on. `qb::io::socket::select()`, which hands its caller the sets, still refuses
+  such a descriptor. Windows' sets hold any socket.
 - **A Unix path that does not fit is refused, never cut to the path of another socket (Huly QB-1284).** An address holds
   107 octets of path and its NUL on Linux and Windows, 103 on macOS and the BSDs. In 3.3.0 `endpoint::as_un()` cut a
   longer path to that and the call went on: `listen_un()` bound another file than the one asked and answered 0,
