@@ -2086,15 +2086,17 @@ policy.
   the kill is delivered, and `registerCallback()` does nothing for a killed actor. Witnessed in
   `qb-core-test-system-init-lifecycle` by nineteen cases, thirteen of them red in 3.3.0.
 
-- **A coroutine resumed by its handle after a wait that had queued it is resumed once, whatever keeps the awaiter (Huly
-  QB-1284).** A `sleep()`, a socket wait or a `sleep(0)` that ended has put its coroutine in the ready queue; resumed by
-  its handle before the drain is there, the coroutine left the queue as the awaiter was destroyed. In 3.3.0 an awaiter
-  kept in a local -- `auto wait = sleep(1ms); co_await wait;` -- outlived the coroutine's next wait, and the drain
-  resumed the coroutine a second time, in a wait nothing had ended: a `sleep()` of an hour returned at once. The same
-  when the coroutine's owner had queued it (`schedule_resume()`), and when the wait had ended while another scheduler
-  was the current one. The coroutine now leaves the queue as the wait ends: the wait keeps the place it was given in the
-  queue and compares it to the queue's head, so a coroutine the drain resumed, the usual one, looks nothing up. Witnessed
-  in `qb-io-test-unit-awaiter-protocol` by twenty-six cases, thirteen of them red in 3.3.0.
+- **A coroutine resumed by its handle after a `sleep()` or a socket wait that had queued it is resumed once, whatever
+  keeps the awaiter (Huly QB-1284).** A `sleep()`, a socket wait or a `sleep(0)` that ended has put its coroutine in the
+  ready queue; resumed by its handle before the drain is there, the coroutine left the queue as the awaiter was
+  destroyed. In 3.3.0 an awaiter kept in a local -- `auto wait = sleep(1ms); co_await wait;` -- outlived the coroutine's
+  next wait, and the drain resumed the coroutine a second time, in a wait nothing had ended: a `sleep()` of an hour
+  returned at once. The same when the coroutine's owner had queued it (`schedule_resume()`), and when the wait had ended
+  while another scheduler was the current one. The coroutine now leaves the queue as the wait ends: the wait keeps the
+  place it was given in the queue and compares it to the queue's head, so a coroutine the drain resumed, the usual one,
+  looks nothing up. The other waits -- a channel's, a lock's, a semaphore's, an event's, `yield_or_cancel()` -- are what
+  they were: a coroutine one of them has queued is the drain's to resume, and resumed by its handle first it is resumed
+  again. Witnessed in `qb-io-test-unit-awaiter-protocol` by twenty-six cases, thirteen of them red in 3.3.0.
 
 - **A named connect awaiter awaited twice hands nothing the second time (Huly QB-1284).** `connect_awaiter`,
   `connect_with_socket_awaiter` and `starttls_connect_awaiter` returned `std::move()` of their result on every
