@@ -884,7 +884,7 @@ ring_buffer_items(uint32_t ring_buffer_size_mb) {
 struct SystemFile {
     // `name`, emptied, open for writing -- with the mode, the sharing and the text translation std::ofstream gave it, and
     // left as it left it to a child that execs --, or -1. Not noexcept, nor what calls it: a thread cancelled inside
-    // initialize() is ended in open(), by an unwinding of its stack on glibc.
+    // initialize() is ended in open(), by an unwinding of its stack on glibc (see CancellationHeld).
     static int
     open(std::filesystem::path const &name) {
 #ifdef _WIN32
@@ -1421,6 +1421,44 @@ initialize_mutex() noexcept {
     return *mutex;
 }
 
+// qb fork (Huly QB-1284): while it lives, a pthread_cancel() of the thread waits. In open() -- of a pipe nobody reads yet,
+// of a file on a slow disk --, one ended the process when the open was a log line's, whose statement is noexcept; and where
+// the C library ends a thread without unwinding its stack -- macOS, musl --, it left initialize_mutex() locked for ever.
+// One that came meanwhile ends the thread at its next cancellation point on glibc, and where this dies on the others:
+// macOS shows it to pthread_testcancel(), and to no read() nor pause() that waits after it.
+class CancellationHeld {
+public:
+    explicit CancellationHeld([[maybe_unused]] bool const in_a_statement) noexcept {
+#ifdef PTHREAD_CANCEL_DISABLE // POSIX, but for Android, which has no pthread_cancel()
+#ifdef __GLIBC__
+        if (!in_a_statement)
+            return; // the unwinding unlocks it, and goes through initialize()
+#endif
+        ::pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &m_before);
+#endif
+    }
+
+    ~CancellationHeld() {
+#ifdef PTHREAD_CANCEL_DISABLE
+        if (m_before == none)
+            return;
+        ::pthread_setcancelstate(m_before, nullptr);
+#ifndef __GLIBC__
+        ::pthread_testcancel();
+#endif
+#endif
+    }
+
+    CancellationHeld(CancellationHeld const &)            = delete;
+    CancellationHeld &operator=(CancellationHeld const &) = delete;
+
+private:
+#ifdef PTHREAD_CANCEL_DISABLE
+    static constexpr int none     = -1;
+    int                  m_before = none;
+#endif
+};
+
 NanoLogger   *loggers      = nullptr; // every logger initialize() created, the newest first, linked by `next`
 std::uint64_t replacements = 0;       // the clock of NanoLogger::stopped_at
 
@@ -1485,6 +1523,7 @@ template <typename Make>
 bool
 publish_logger(std::size_t const ring_items, Make const &make, std::filesystem::path const &log_file_path,
                uint32_t const log_file_roll_size_mb, bool const is_default = false) {
+    CancellationHeld const      held(is_default); // released after the lock
     std::lock_guard<std::mutex> lock(initialize_mutex());
     NanoLogger *const           replaced = atomic_nanologger.load(std::memory_order_relaxed);
     if (is_default && replaced != nullptr)
