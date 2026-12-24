@@ -4512,12 +4512,19 @@ policy.
   itself in two loaders: its certificate-chain loader before it reads, so
   `identity()` and `Context::server()` leave the queue empty, refused or not; its default store's loader, by OpenSSL's
   source (no case holds it), once it loaded, so `trust_system()` and `Context::client()` leave it empty when they
-  succeed. Witnessed in `qb-io-test-unit-ssl-context-guards`
-  (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2;
-  `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`). When a loader clears an older entry, OpenSSL
-  can reuse its file, function and data addresses for a new refusal. The scope now compares their text values so that
-  replacement still has a reason. `ErrorScopeRecognizesAReplacementAtTheSameAddress` was red before under the Linux
-  coverage build with the same addresses reused, and passes after the correction.
+  succeed. What a call queued is told from what it found by a mark on the newest entry found, and by OpenSSL's count
+  of the entries above it (`ERR_count_to_mark()`, OpenSSL 3.2 and later; 3.0 and 3.1 by what the newest entry says and
+  where OpenSSL keeps it, the mark asked for when the two cannot be told apart so). Told by what the entry says alone,
+  a refusal that repeats the very entry the thread already held named no reason -- the same line of OpenSSL, the same
+  words: after the program's own identical call, or qb's `ssl::set_cipher_list()`, which answers a bool and leaves
+  OpenSSL's reason in the queue --; a newest entry with no code took no mark, and the end of the call then removed
+  what it had found. Witnessed in `qb-io-test-unit-ssl-context-guards`
+  (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, with `ciphersuites()` and `dh_params()`;
+  `AServedConfigurationLeavesTheQueueAsItFoundIt`; `ARefusalNamesItsReasonWhenTheThreadAlreadyHoldsTheSameOne`;
+  `AnIdentityRefusedAfterTheSameRefusalNamesItsReason`; `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`;
+  `ErrorScopeRecognizesAReplacementAtTheSameAddress`) and `qb-io-test-unit-crypto-reachable-edges`
+  (`AScopeNamesAnEntryThatRepeatsTheOneItFound`, `AScopeNamesWhatACallQueuedAfterItEmptiedTheQueue`,
+  `AScopeKeepsWhatItFoundUnderAnEntryWithNoCode`).
 
 - **`ssl::Context::client()` and `ssl::Context::server()` free their `SSL_CTX` when an allocation is refused (Huly
   QB-1284).** Each made the context with OpenSSL, asked for the state qb keeps on it, and only then handed it to the

@@ -32,10 +32,10 @@ namespace qb::io::ssl {
 
 namespace {
 
-// The reason OpenSSL queued for the call that just failed -- the newest entry since `errors` began, the call's own --,
-// appended to `what` ("SSL_CTX_use_PrivateKey_file failed for key.pem: key values mismatch"). The scope's end removes
-// what the call queued and keeps what it found (crypto.h) -- but OpenSSL empties the queue whole in identity()'s chain
-// loader before it reads, and in trust_system()'s store loader once it loaded: so in Context::server() and client().
+// The reason OpenSSL queued for the call that just failed -- the newest entry above the mark of `errors`, the call's
+// own, as 3.3.0 named it -- appended to `what` ("SSL_CTX_use_PrivateKey_file failed for key.pem: key values mismatch").
+// The scope's end removes what the call queued and keeps what it found (crypto.h) -- but OpenSSL empties the queue whole
+// in identity()'s chain loader before it reads, and in trust_system()'s store loader once it loaded: Context::server(), client().
 std::string
 ctx_with_reason(qb::detail::openssl_error_scope const &errors, std::string what) {
     const unsigned long code = errors.code();

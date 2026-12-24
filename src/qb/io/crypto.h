@@ -1197,23 +1197,25 @@ public:
 };
 
 /**
- * @brief The thread's OpenSSL error queue around a call paid once a context: what the call queued is kept apart from
- *        what it found (Huly QB-1284).
+ * @brief The thread's OpenSSL error queue around a call paid once a context: what the call queued is told apart from
+ *        what it found by a mark (Huly QB-1284).
  *
- * The queue may hold entries when a call begins: a TLS call that failed on the thread leaves its own there for the
- * application to read (`qb::io::tcp::ssl::socket::tls_failure()`), and an application leaves its own, under its marks.
- * Declared first in a call that names OpenSSL's reason when it fails, a scope makes that reason the call's own:
- * `code()` and `reason()` read the newest entry queued since the scope began, never one it found; and the end of the
- * scope removes what was queued since it began, whether the call returned or threw, leaving the entries the scope
- * found, and their marks, as they were -- unless OpenSSL drops them itself: its ring keeps 15 entries and drops the
- * oldest past them, and some of its calls empty the queue whole.
+ * `qb::io::ssl::Context`'s configuration calls (context.cpp) open one. `code()` and `reason()` read the NEWEST entry
+ * queued since the scope began -- the entry 3.3.0's `Context` named --, never one the scope found, not even one that
+ * says the same from the same line of OpenSSL: what stands above the scope's mark is the call's. The end of the scope
+ * removes what was queued since it began, whether the call was served or refused, leaving the entries the scope
+ * found, and their marks, as they were.
+ * OpenSSL may drop those itself: its ring keeps 15 entries and drops the oldest past them, and some of its calls empty
+ * the queue whole -- the chain loader `Context::identity()` calls, before it reads (and so `Context::server()`), and
+ * the store loader `Context::trust_system()` calls, once it loaded (and so `Context::client()`); what the queue holds
+ * is then the call's.
  *
- * A scope's start and end each look OpenSSL's thread state up, which is why `qb::crypto` opens none
- * (`openssl_error_drain`). `qb::io::ssl::Context`'s configuration calls open one (context.cpp): a refused call names
- * the newest entry it queued, and every call removes what it queued and keeps what it found -- but OpenSSL empties the
- * queue whole in the chain loader `Context::identity()` calls, before it reads (and so in `Context::server()`), and in
- * the store loader `Context::trust_system()` calls, once it loaded (and so in `Context::client()`). Defined at the end
- * of crypto_asymmetric.cpp.
+ * OpenSSL counts the entries above a mark from 3.2 (`ERR_count_to_mark()`). 3.0 and 3.1 tell an entry of the call's
+ * from the one found by what it says and where OpenSSL keeps it -- each entry holds its own copy --, and ask for the
+ * mark when the two cannot be told apart so.
+ *
+ * A scope looks OpenSSL's thread state up when it begins and when it ends, which is why `qb::crypto` opens none
+ * (`openssl_error_drain`). Defined at the end of crypto_asymmetric.cpp.
  */
 class openssl_error_scope {
 public:
@@ -1229,14 +1231,16 @@ public:
     [[nodiscard]] std::string reason() const;
 
 private:
-    // The newest entry the scope found -- code 0: the queue was empty. OpenSSL may clear it and reuse the same
-    // addresses for a later entry, so remember the text values rather than the pointers it returned.
-    unsigned long      _code  = 0;
-    unsigned long long _file  = 0;
-    unsigned long long _func  = 0;
-    unsigned long long _data  = 0;
-    int                _line  = 0;
-    int                _flags = 0;
+    // The newest entry the scope found, as OpenSSL holds it: read by OpenSSL 3.0 and 3.1 alone, which have no count.
+    const char   *_file  = nullptr;
+    const char   *_func  = nullptr;
+    const char   *_data  = nullptr;
+    unsigned long _code  = 0;
+    int           _line  = 0;
+    int           _flags = 0;
+    // The queue held an entry when the scope began: the newest carries the scope's mark. Cleared by code() when the
+    // mark is found gone on OpenSSL 3.0 and 3.1.
+    mutable bool _marked = false;
 };
 
 } // namespace detail

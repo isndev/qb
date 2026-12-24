@@ -19,8 +19,9 @@
  *   - the documented empty-path / bad-string failures (`trust("")`, bogus cipher/curve/suite lists)
  *     transition a good context to `!ok()` with a meaningful `error()`;
  *   - a refused configuration names its own reason, whatever another call left in the thread's OpenSSL
- *     error queue, and leaves that queue as it found it -- but where OpenSSL empties it itself: identity()
- *     and Context::server() (its chain loader, before it reads), trust_system() and Context::client() (its
+ *     error queue -- the very entry its own refusal queues included --, and a configuration, refused or
+ *     served, leaves that queue as it found it -- but where OpenSSL empties it itself: identity() and
+ *     Context::server() (its chain loader, before it reads), trust_system() and Context::client() (its
  *     store loader, once it loaded).
  *
  * @author qb - C++ Actor Framework
@@ -31,9 +32,11 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -43,6 +46,7 @@
 
 #include <qb/io/crypto.h>
 #include <qb/io/tcp/ssl/context.h>
+#include <qb/io/tcp/ssl/socket.h>
 
 #include "../../shared/ssl_fixtures.h"
 
@@ -56,6 +60,30 @@ raise_reused_error_data(char *detail) {
     ERR_raise(ERR_LIB_USER, 41);
     ERR_set_error_data(detail, ERR_TXT_STRING);
 }
+
+/// A file of this run, in the test's own folder, holding `text`; removed with the object.
+struct file_of_this_run {
+    std::filesystem::path path;
+    file_of_this_run(const char *name, const char *text)
+        : path(std::filesystem::current_path() / name) {
+        std::ofstream(path, std::ios::binary) << text;
+    }
+    ~file_of_this_run() {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+};
+
+/// The 2048-bit group of RFC 7919 (ffdhe2048), as `openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048`
+/// writes it: parameters dh_params() loads.
+constexpr char ffdhe2048[] = "-----BEGIN DH PARAMETERS-----\n"
+                             "MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz\n"
+                             "+8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a\n"
+                             "87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7\n"
+                             "YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi\n"
+                             "7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD\n"
+                             "ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==\n"
+                             "-----END DH PARAMETERS-----\n";
 
 TEST(SslContextGuards, ErrorScopeRecognizesAReplacementAtTheSameAddress) {
     char detail[32] = "before";
@@ -153,10 +181,14 @@ TEST(SslContextGuards, ServerWithMissingKeyFails) {
 // whoever queued it, and emptied the queue whole (Huly QB-1284). The entries are raised by hand. Each context is built
 // first: building one empties the queue (OpenSSL's default store loader does).
 TEST(SslContextGuards, ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt) {
+    const file_of_this_run                                        junk("ssl-context-guards-junk.pem", "no parameters here\n");
     const std::pair<const char *, std::function<void(Context &)>> rows[] = {
         {"curves(), an unknown group", [](Context &ctx) { ctx.curves("not-a-curve"); }},
         {"ciphers(), no cipher matched", [](Context &ctx) { ctx.ciphers("not-a-real-cipher"); }},
+        {"ciphersuites(), no suite of that name", [](Context &ctx) { ctx.ciphersuites("TLS_NOT_A_SUITE"); }},
         {"trust(), a file that is not there", [](Context &ctx) { ctx.trust("does-not-exist-ca.pem"); }},
+        {"dh_params(), a file that is not there", [](Context &ctx) { ctx.dh_params("does-not-exist-dh.pem"); }},
+        {"dh_params(), a file that holds no parameters", [&junk](Context &ctx) { ctx.dh_params(junk.path); }},
     };
     for (auto const &row : rows) {
         SCOPED_TRACE(row.first);
@@ -184,6 +216,104 @@ TEST(SslContextGuards, ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAs
         EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "the application's entry is gone from the queue";
         EXPECT_EQ(ERR_peek_error(), 0ul);
         ERR_clear_error();
+    }
+}
+
+// A configuration OpenSSL serves leaves the queue as it found it too: what OpenSSL queued while it served the call --
+// loading DH parameters queues entries of the decoders it tried first -- goes with the scope, and nothing the call found
+// is taken. Each context is built first: building one empties the queue.
+TEST(SslContextGuards, AServedConfigurationLeavesTheQueueAsItFoundIt) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const file_of_this_run                                        group("ssl-context-guards-ffdhe2048.pem", ffdhe2048);
+    const std::pair<const char *, std::function<void(Context &)>> rows[] = {
+        {"min_version(), max_version()",
+         [](Context &ctx) { ctx.min_version(qb::io::ssl::TlsVersion::v1_2).max_version(qb::io::ssl::TlsVersion::v1_3); }},
+        {"trust(), the shipped certificate", [](Context &ctx) { ctx.trust(ssl_resource_path("cert.pem")); }},
+        {"alpn()", [](Context &ctx) { ctx.alpn({"h2", "http/1.1"}); }},
+        {"ciphers(), ciphersuites(), curves()",
+         [](Context &ctx) { ctx.ciphers("HIGH").ciphersuites("TLS_AES_128_GCM_SHA256").curves("X25519:P-256"); }},
+        {"dh_params(), the 2048-bit group of RFC 7919", [&group](Context &ctx) { ctx.dh_params(group.path); }},
+    };
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first);
+        Context alone = Context::client(), after = Context::client();
+        ASSERT_TRUE(alone.ok() && after.ok());
+        ERR_clear_error();
+        row.second(alone);
+        ASSERT_TRUE(alone.ok()) << "the configuration was refused: the case proves nothing: " << alone.error();
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "the served configuration left an entry";
+        ERR_clear_error();
+        ERR_raise_data(ERR_LIB_USER, 41, "planted: the application's own");
+        ASSERT_EQ(ERR_set_mark(), 1);
+        ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER);
+        const unsigned long newest = ERR_peek_last_error();
+        row.second(after);
+        EXPECT_TRUE(after.ok()) << after.error();
+        EXPECT_EQ(ERR_peek_last_error(), newest) << "the newest entry is no longer the one the failed call left";
+        EXPECT_EQ(ERR_pop_to_mark(), 1) << "the application's mark is gone from the queue";
+        EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "the application's entry is gone from the queue";
+        EXPECT_EQ(ERR_peek_error(), 0ul);
+        ERR_clear_error();
+    }
+}
+
+// The application asked OpenSSL the same thing and was refused the same way: the newest entry a call finds is then the
+// very one its own refusal queues, from the same line of OpenSSL with the same words. The call still names its reason:
+// what it queued is what stands above the entry it found, whatever it says. set_cipher_list() is qb's raw helper, which
+// answers a bool and leaves OpenSSL's reason in the queue for the application to read. On a thread of its own, whose
+// queue was never used: a place that once held an entry keeps a flag of it, by which the two could be told apart by
+// chance (Huly QB-1284).
+TEST(SslContextGuards, ARefusalNamesItsReasonWhenTheThreadAlreadyHoldsTheSameOne) {
+    Context alone = Context::client(), after = Context::client();
+    ERR_clear_error();
+    alone.ciphers("not-a-real-cipher");
+    ASSERT_FALSE(alone.ok()) << "the configuration was not refused: the case proves nothing";
+    bool          helper = true;
+    unsigned long found = 0, first = 0, second = 1;
+    std::thread([&] {
+        helper = qb::io::ssl::set_cipher_list(after.native(), "not-a-real-cipher");
+        found  = ERR_peek_last_error();
+        after.ciphers("not-a-real-cipher");
+        first  = ERR_get_error();
+        second = ERR_get_error();
+    }).join();
+    ASSERT_FALSE(helper);
+    ASSERT_NE(found, 0ul) << "the helper left no entry: the case proves nothing";
+    EXPECT_EQ(after.error(), alone.error()) << "the refusal that repeats the entry found names no reason";
+    EXPECT_EQ(first, found) << "the entry the helper left is gone";
+    EXPECT_EQ(second, 0ul) << "the refused call left its own entry";
+}
+
+// identity() refused after the application's own identical refusal: OpenSSL's chain loader empties the queue before it
+// reads, so the entry the scope found is gone when the refusal's own is queued, where it stood and with the same
+// words. The refusal names its reason all the same.
+TEST(SslContextGuards, AnIdentityRefusedAfterTheSameRefusalNamesItsReason) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const std::string      cert = ssl_resource_path("cert.pem"), key = ssl_resource_path("key.pem"), missing = "does-not-exist.pem";
+    const file_of_this_run junk("ssl-context-guards-junk-identity.pem", "no certificate here\n");
+    const std::pair<std::string, std::string> rows[] = {{missing, key}, {junk.path.string(), key}, {cert, missing}, {cert, junk.path.string()}};
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first + " + " + row.second);
+        Context alone = Context::client(), after = Context::client();
+        ERR_clear_error();
+        alone.identity(row.first, row.second);
+        ASSERT_FALSE(alone.ok()) << "the identity was not refused: the case proves nothing";
+        ASSERT_NE(alone.error().find(": "), std::string::npos) << "no reason named from an empty queue: " << alone.error();
+        for (int times = 1; times <= 3; ++times) {
+            Context        again = Context::client();
+            SSL_CTX *const own   = SSL_CTX_new(TLS_server_method());
+            ASSERT_NE(own, nullptr);
+            ERR_clear_error();
+            for (int i = 0; i < times; ++i) // the application's own refused call, as identity() makes it
+                if (SSL_CTX_use_certificate_chain_file(own, row.first.c_str()) == 1)
+                    static_cast<void>(SSL_CTX_use_PrivateKey_file(own, row.second.c_str(), SSL_FILETYPE_PEM));
+            ASSERT_NE(ERR_peek_last_error(), 0ul) << "the application's call left no entry: the case proves nothing";
+            again.identity(row.first, row.second);
+            EXPECT_EQ(again.error(), alone.error()) << "after the same refusal made " << times << " time(s)";
+            EXPECT_EQ(ERR_peek_error(), 0ul);
+            ERR_clear_error();
+            SSL_CTX_free(own);
+        }
     }
 }
 

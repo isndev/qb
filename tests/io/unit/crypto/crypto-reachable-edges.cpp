@@ -56,6 +56,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -780,6 +781,79 @@ TEST(CryptoOpensslErrorQueue, AScopeNamesOnlyWhatWasQueuedSinceItBeganAndRemoves
         EXPECT_EQ(errors.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_BAD_DECRYPT)));
     }
     EXPECT_EQ(ERR_peek_error(), 0ul) << "the scope left what was queued within it";
+}
+
+/// The same entry each time: one line of the program raises it, with no text of its own.
+void
+raise_the_same_entry() {
+    ERR_raise(ERR_LIB_SSL, SSL_R_NO_CIPHER_MATCH);
+}
+
+// The thread already holds the very entry the call's refusal queues -- the same line of OpenSSL, the same words: the
+// application asked OpenSSL the same thing and was refused the same way. What stands above the scope's mark is the
+// call's, whatever it says: the scope names it, and its end removes that one and leaves the one found. On a thread of
+// its own: a place of OpenSSL's ring that held an entry before keeps a flag of it, by which the two could be told
+// apart by chance.
+TEST(CryptoOpensslErrorQueue, AScopeNamesAnEntryThatRepeatsTheOneItFound) {
+    unsigned long found = 0, before = 1, named = 0, newest_after = 0, mark_after = 0, second_after = 1;
+    std::thread([&] {
+        raise_the_same_entry();
+        found = ERR_peek_last_error();
+        static_cast<void>(ERR_set_mark()); // the application's own mark, on the entry it left
+        {
+            const qb::detail::openssl_error_scope errors;
+            before = errors.code();
+            raise_the_same_entry();
+            named = errors.code();
+        }
+        newest_after = ERR_peek_last_error();
+        mark_after   = static_cast<unsigned long>(ERR_pop_to_mark());
+        static_cast<void>(ERR_get_error());
+        second_after = ERR_get_error();
+    }).join();
+    ASSERT_NE(found, 0ul);
+    EXPECT_EQ(before, 0ul) << "nothing was queued since the scope began";
+    EXPECT_EQ(named, found) << "the entry queued since the scope began repeats the one found, and is the call's own";
+    EXPECT_EQ(newest_after, found);
+    EXPECT_EQ(mark_after, 1ul) << "the application's mark is gone";
+    EXPECT_EQ(second_after, 0ul) << "the scope left the entry queued within it";
+}
+
+// A call that empties the queue before it reads (the chain loader Context::identity() calls does) drops the entry the
+// scope found, its mark with it; what the call then queues is built where that entry stood, and may say the same. The
+// queue is then the call's alone: the scope names its newest entry, and removes it.
+TEST(CryptoOpensslErrorQueue, AScopeNamesWhatACallQueuedAfterItEmptiedTheQueue) {
+    unsigned long found = 0, named = 0, left = 1;
+    std::thread([&] {
+        raise_the_same_entry();
+        found = ERR_peek_last_error();
+        {
+            const qb::detail::openssl_error_scope errors;
+            ERR_clear_error();
+            raise_the_same_entry();
+            named = errors.code();
+        }
+        left = ERR_peek_error();
+    }).join();
+    ASSERT_NE(found, 0ul);
+    EXPECT_EQ(named, found) << "the call's own entry, queued after it emptied the queue, is not named";
+    EXPECT_EQ(left, 0ul) << "the scope left the entry queued within it";
+}
+
+// The newest entry the scope finds may carry no code -- OpenSSL makes the entry (ERR_new()) before it gives it one. It
+// is an entry all the same: the scope's mark goes on it, and its end removes what was queued since, not what it found.
+TEST(CryptoOpensslErrorQueue, AScopeKeepsWhatItFoundUnderAnEntryWithNoCode) {
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 41);
+    ERR_new();
+    ASSERT_EQ(ERR_peek_last_error(), 0ul) << "the entry made last carries a code: the case proves nothing";
+    {
+        const qb::detail::openssl_error_scope errors;
+        ERR_raise(ERR_LIB_EVP, EVP_R_BAD_DECRYPT);
+        EXPECT_EQ(errors.code(), ERR_PACK(ERR_LIB_EVP, 0, EVP_R_BAD_DECRYPT));
+    }
+    EXPECT_EQ(ERR_peek_error(), the_applications_entry) << "the scope removed an entry it found";
+    ERR_clear_error();
 }
 
 } // namespace
