@@ -151,6 +151,17 @@
 //                            at all
 //   3  datagram-loop         what an expression asks of its loop and what it keeps, the debug check of the loop's
 //                            passes, what a handler queued
+#if defined(__linux__)
+/// `udp::socket`'s friend: what the datagram transport asks of its socket, asked by the cases below.
+struct qb::io::udp::socket_test_peer {
+    static int
+    write_again(qb::io::udp::socket const &socket, const void *data, std::size_t len, qb::io::endpoint const &to,
+                bool &its_destination) noexcept {
+        return socket.write_again(data, len, to, its_destination);
+    }
+};
+#endif
+
 #ifndef QB_DATAGRAM_CASES
 #error "QB_DATAGRAM_CASES=<1|2|3> names the part of this file's cases a binary registers (tests/io/system/CMakeLists.txt)"
 #endif
@@ -1046,10 +1057,13 @@ abstract_address(std::string_view suffix) {
 }
 
 /// A `udp::socket` that can be asked from a test what the datagram transport asks of its own about a refused send
-/// (`write_again()`: no application's call, open to a derived class).
+/// (`write_again()`: no application's call).
 struct RefusedSend : qb::io::udp::socket {
     using qb::io::udp::socket::socket;
-    using qb::io::udp::socket::write_again;
+    int
+    write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept {
+        return qb::io::udp::socket_test_peer::write_again(*this, data, len, to, its_destination);
+    }
 };
 
 /// Fills the queue of the AF_UNIX socket at `to` from other sockets -- a few datagrams each, "f", so that a refusal is

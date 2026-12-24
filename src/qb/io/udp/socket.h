@@ -364,13 +364,14 @@ private: // the transport's questions: no member a program's own name can meet
 
 #if defined(__linux__)
 
-protected:
+private:
     friend class qb::io::transport::udp;
+    friend struct socket_test_peer; ///< The tests' own: defined by them alone.
 
     /**
      * @brief Sends once more a datagram, to an AF_UNIX destination, that this socket was just refused with a
      *        would-block (`EAGAIN`): what the system answers that second send tells whose the refusal was. Linux only,
-     *        and no application's call: `transport::udp` asks it of its socket, and a class derived from this one may.
+     *        and no application's call: `transport::udp` asks it of its socket.
      * @param data Pointer to the datagram.
      * @param len Its length in bytes.
      * @param to The destination the refused send named; an empty one is the peer this socket is connected to.

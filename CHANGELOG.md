@@ -2305,8 +2305,7 @@ policy.
     conversions from `io::socket` turn both Windows reports off.
   - **Names.** `transport::udp` and `udp::socket` are classes a program builds its own on, and both gain members
     since 3.3.0. Three are public, new API: `transport::udp::dropped_reads()`, `dropped_writes()` and
-    `udp::socket::MaxReceivedDatagramSize`. Every other one is private (`udp::socket::write_again()`, Linux, is
-    protected). **For an application:** inside a class built on either, a BARE call to a function of the program's own
+    `udp::socket::MaxReceivedDatagramSize`. Every other one is private. **For an application:** inside a class built on either, a BARE call to a function of the program's own
     namespace that has one of those names -- or a bare use of such a variable or type -- now meets the member: a
     private one is a compile error ("is private"), one of the three public ones is taken in silence. Write `::name`
     there, or the namespace's. What the async layer asks of a datagram transport -- whether its head writes on, the
