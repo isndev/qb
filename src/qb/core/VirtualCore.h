@@ -557,7 +557,7 @@ private:
      * count parked a one-event-per-pass workload after two or three empty passes, so every hop
      * of a request/response paid an OS park + wake.
      */
-    struct Metrics {
+    struct alignas(16) Metrics { // aligned for the pair every event adds to, its first two: one load, one store, off the core itself
         std::uint64_t _nb_event_received  = 0;
         std::uint64_t _nb_bucket_received = 0;
         std::uint64_t _nb_event_sent      = 0; ///< published into a peer's mailbox, by the flush or directly by `send`
