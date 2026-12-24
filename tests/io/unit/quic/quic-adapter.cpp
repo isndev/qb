@@ -95,6 +95,7 @@
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
+#include <qb/io/protocol/text.h>
 
 #include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
@@ -16519,5 +16520,283 @@ TEST(QuicAdapterServer, AStreamOpenedWhoseSessionItsCreditLosesIsMarkedOnlyWhile
         EXPECT_EQ(rig.server.is_ended_stream(t::peer, 0), how == loss::taken_out);
         EXPECT_EQ(rig.raw->reset_stream_calls, how == loss::taken_out ? 1 : 0);
         EXPECT_EQ(rig.server.stream_session(t::peer, 0) != nullptr, how == loss::replaced);
+    }
+}
+
+namespace quic_adapter_outlive_test {
+/// What a session was told, kept outside it.
+struct told {
+    int disconnected = 0, messages = 0, timeouts = 0;
+};
+template <template <typename, typename> class Facade>
+struct Host;
+
+/// A session with an inactivity timer, that reads nothing of its facade.
+template <template <typename, typename> class Facade>
+class Session
+    : public qb::io::async::quic::client<Session<Facade>, Host<Facade>>
+    , public qb::io::use<Session<Facade>>::timeout {
+public:
+    using Protocol               = qb::protocol::text::command<Session>;
+    told                 *counts = nullptr;
+    std::function<void()> at_end; ///< its destructor's
+
+    explicit Session(Host<Facade> &host)
+        : qb::io::async::quic::client<Session<Facade>, Host<Facade>>(host) {}
+    ~Session() {
+        if (at_end)
+            at_end();
+    }
+    void
+    on(typename Protocol::message &&) {
+        ++counts->messages;
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++counts->disconnected;
+    }
+    void
+    on(qb::io::async::event::timer const &) {
+        ++counts->timeouts;
+    }
+};
+template <template <typename, typename> class Facade>
+struct Host : public Facade<Host<Facade>, Session<Facade>> {
+    using Facade<Host<Facade>, Session<Facade>>::Facade;
+};
+
+/// How a session its program owns leaves its facade before the facade is destroyed.
+enum class left { held, unregistered, cleared, its_connection_cleared, closed_whole, closed_by_half, replaced, extracted_twice };
+constexpr std::uint64_t peer = 42;
+
+/// A facade over the fake backend, its peer connected.
+template <template <typename, typename> class Facade>
+struct Rig {
+    FakeQuicBackend              *raw = nullptr;
+    std::unique_ptr<Host<Facade>> host{std::make_unique<Host<Facade>>(make_fake(raw))};
+
+    Rig() {
+        if constexpr (std::is_same_v<Facade<Host<Facade>, Session<Facade>>, qb::io::async::quic::server<Host<Facade>, Session<Facade>>>)
+            EXPECT_TRUE(host->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        else
+            EXPECT_TRUE(host->connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        tell_connected(*host, *raw, {peer});
+    }
+    [[nodiscard]] std::shared_ptr<Session<Facade>>
+    session(std::uint64_t stream_id, told &counts) {
+        auto *const made = host->register_stream_session(peer, stream_id);
+        EXPECT_NE(made, nullptr);
+        made->counts = &counts;
+        return host->session_handle(peer, stream_id);
+    }
+    void
+    leave(left how) {
+        switch (how) {
+            case left::held:
+                return;
+            case left::unregistered:
+                return host->unregisterSession(peer, 0);
+            case left::cleared:
+                return host->clearSessions();
+            case left::its_connection_cleared:
+                return host->clearSessions(peer);
+            case left::closed_whole:
+            case left::closed_by_half:
+                quic_adapter_test::queue_stream_closed(*raw, peer, 0, qb::io::quic::stream_close_reason::reset, how == left::closed_by_half);
+                host->poll();
+                return;
+            case left::replaced:
+                host->unregisterSession(peer, 0);
+                EXPECT_NE(host->register_stream_session(peer, 0), nullptr);
+                return;
+            case left::extracted_twice: // taken out, then its stream closed whole
+                host->unregisterSession(peer, 0);
+                return leave(left::closed_whole);
+        }
+    }
+};
+
+template <template <typename, typename> class Facade>
+void
+a_session_ends_without_a_word_past_its_facade() {
+    for (const auto how :
+         {left::held, left::unregistered, left::cleared, left::its_connection_cleared, left::closed_whole, left::closed_by_half, left::replaced,
+          left::extracted_twice}) {
+        SCOPED_TRACE("left " + std::to_string(static_cast<int>(how)));
+        told        counts;
+        Rig<Facade> rig;
+        const auto  owned = rig.session(0, counts);
+        rig.leave(how);
+        EXPECT_EQ(rig.host->session_handle(peer, 0) == owned, how == left::held);
+        EXPECT_TRUE(owned->is_connected());
+        rig.host.reset();
+        if (how == left::held) { // its facade's end was its own
+            EXPECT_FALSE(owned->is_connected());
+            owned->publish(std::string_view{"late\n"});
+            EXPECT_EQ(owned->pendingWrite(), 0u);
+        }
+        owned->dispose();
+        EXPECT_FALSE(owned->is_connected());
+        EXPECT_EQ(counts.disconnected, 0) << "a session whose facade was destroyed told it had disconnected";
+        EXPECT_EQ(counts.messages, 0);
+    }
+}
+
+/// A timer of the loop that fires after another one would have.
+struct Later : public qb::io::async::with_timeout<Later> {
+    bool fired = false;
+    explicit Later(qb::duration after)
+        : with_timeout(after) {}
+    void
+    on(qb::io::async::event::timer const &) {
+        fired = true;
+    }
+};
+
+/// Whether a frame of that type may be made with `new`.
+template <typename Frame, typename Registry>
+concept made_with_new = requires(Registry &registry) { new Frame(registry, nullptr, 0, 0); };
+using Registry        = qb::io::async::quic::io_handler<Host<qb::io::async::quic::server>, Session<qb::io::async::quic::server>>;
+using Frame           = qb::io::async::quic::detail::disposal<Registry>;
+static_assert(!std::is_copy_constructible_v<Frame> && !std::is_move_constructible_v<Frame> && !std::is_move_assignable_v<Frame>,
+              "a disposal's frame is its call's");
+static_assert(!made_with_new<Frame, Registry>, "a disposal's frame is a local of its call");
+} // namespace quic_adapter_outlive_test
+
+/**
+ * @test A session its program owns past its facade's destruction ends without a word
+ * @brief Huly QB-1284: its `dispose()` built a frame in the facade's endpoint, ran its handler and told the facade of its
+ *        end: a read of a destroyed object -- for a session the facade still held, and for one it had let go before: taken
+ *        out, its sessions cleared, its stream closed. A session held to the end is disposed of by its facade: not
+ *        connected any more, it takes no output and dispatches nothing.
+ */
+TEST(QuicAdapterFacadeEnd, ASessionItsProgramOwnsPastItsFacadesEndEndsWithoutAWord) {
+    quic_adapter_outlive_test::a_session_ends_without_a_word_past_its_facade<qb::io::async::quic::server>();
+    quic_adapter_outlive_test::a_session_ends_without_a_word_past_its_facade<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test The inactivity timer of a session its program owns stops with its facade
+ * @brief Huly QB-1284: the loop told `on(event::timer)` to a session whose facade was gone.
+ */
+TEST(QuicAdapterFacadeEnd, TheTimerOfASessionItsProgramOwnsStopsWithItsFacade) {
+    namespace t = quic_adapter_outlive_test;
+    using namespace std::chrono_literals;
+    t::told                             counts;
+    t::Rig<qb::io::async::quic::server> rig;
+    const auto                          owned = rig.session(0, counts);
+    owned->setTimeout(1ms);
+    rig.host.reset();
+    EXPECT_EQ(owned->getTimeout(), qb::duration::zero());
+    t::Later later{20ms};
+    while (!later.fired)
+        qb::io::async::run(EVRUN_ONCE);
+    EXPECT_EQ(counts.timeouts, 0);
+}
+
+/**
+ * @test A session a destructor takes out, or takes an owner of, while its facade is destroyed ends without a word too
+ * @brief Huly QB-1284: the registry that ends keeps nothing of a session taken out; one its program owns read the
+ *        facade once it was gone. An owner taken there was not counted among those the end had looked for.
+ */
+TEST(QuicAdapterFacadeEnd, ASessionTakenOutOrKeptWhileItsFacadeIsDestroyedEndsWithoutAWord) {
+    namespace t   = quic_adapter_outlive_test;
+    using Session = t::Session<qb::io::async::quic::server>;
+    for (const bool owned_before : {true, false}) {
+        SCOPED_TRACE(owned_before ? "owned before" : "kept there");
+        t::told                               counts;
+        std::vector<std::shared_ptr<Session>> owned;
+        t::Rig<qb::io::async::quic::server>   rig;
+        int                                   reached = 0;
+        for (std::uint64_t id = 0; id < 64; id += 4) {
+            auto *const made = rig.host->register_stream_session(t::peer, id);
+            ASSERT_NE(made, nullptr);
+            made->counts = &counts;
+        }
+        if (owned_before)
+            for (std::uint64_t id = 4; id < 64; id += 4)
+                owned.push_back(rig.host->session_handle(t::peer, id));
+        auto *const host                         = rig.host.get();
+        host->stream_session(t::peer, 0)->at_end = [&owned, &reached, host, owned_before] {
+            for (std::uint64_t id = 4; id < 64; id += 4) {
+                if (!host->stream_session(t::peer, id))
+                    continue; // let go before this one
+                ++reached;
+                if (owned_before)
+                    host->unregisterSession(t::peer, id);
+                else
+                    owned.push_back(host->session_handle(t::peer, id));
+            }
+        };
+        rig.host.reset();
+        EXPECT_GT(reached, 0) << "no session was left to it: the case shows nothing";
+        for (auto const &session : owned) {
+            EXPECT_FALSE(session->is_connected());
+            session->dispose();
+        }
+        EXPECT_EQ(counts.disconnected, 0);
+    }
+}
+
+namespace quic_adapter_outlive_test {
+struct SelfOwningHost;
+/// A session whose objects give owners of themselves.
+class SelfOwning
+    : public qb::io::async::quic::client<SelfOwning, SelfOwningHost>
+    , public std::enable_shared_from_this<SelfOwning> {
+public:
+    int disconnected = 0;
+    using qb::io::async::quic::client<SelfOwning, SelfOwningHost>::client;
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected;
+    }
+};
+struct SelfOwningHost : public qb::io::async::quic::server<SelfOwningHost, SelfOwning> {
+    using qb::io::async::quic::server<SelfOwningHost, SelfOwning>::server;
+};
+} // namespace quic_adapter_outlive_test
+
+/**
+ * @test A session that gave its program an owner of itself ends with its facade as one the facade handed out
+ * @brief Huly QB-1284: the registry gives no owner here, and is not asked for its table.
+ */
+TEST(QuicAdapterFacadeEnd, ASessionThatGaveAnOwnerOfItselfEndsWithItsFacade) {
+    namespace t           = quic_adapter_outlive_test;
+    FakeQuicBackend *raw  = nullptr;
+    auto             host = std::make_unique<t::SelfOwningHost>(make_fake(raw));
+    ASSERT_NE(host->register_stream_session(t::peer, 0), nullptr);
+    ASSERT_NE(host->register_stream_session(t::peer, 4), nullptr);
+    const auto kept   = host->stream_session(t::peer, 0)->shared_from_this();
+    const auto let_go = host->stream_session(t::peer, 4)->shared_from_this();
+    host->clearSessions();
+    ASSERT_NE(host->register_stream_session(t::peer, 8), nullptr);
+    const auto last = host->stream_session(t::peer, 8)->shared_from_this();
+    host.reset();
+    EXPECT_FALSE(last->is_connected());
+    for (auto const &session : {kept, let_go, last}) {
+        session->dispose();
+        EXPECT_FALSE(session->is_connected());
+        EXPECT_EQ(session->disconnected, 0);
+    }
+}
+
+/**
+ * @test A session let go while its facade lives still tells its own end
+ * @brief Huly QB-1284: the notice such a session keeps of its facade changes nothing while the facade is there.
+ */
+TEST(QuicAdapterFacadeEnd, ASessionItsProgramOwnsTellsItsEndWhileItsFacadeLives) {
+    namespace t = quic_adapter_outlive_test;
+    for (const auto how :
+         {t::left::held, t::left::unregistered, t::left::cleared, t::left::its_connection_cleared, t::left::closed_whole,
+          t::left::closed_by_half, t::left::replaced, t::left::extracted_twice}) {
+        SCOPED_TRACE("left " + std::to_string(static_cast<int>(how)));
+        t::told                             counts;
+        t::Rig<qb::io::async::quic::server> rig;
+        const auto                          owned = rig.session(0, counts);
+        rig.leave(how);
+        owned->dispose();
+        EXPECT_EQ(counts.disconnected, 1);
+        EXPECT_EQ(rig.host->session_count(), how == t::left::replaced ? 1u : 0u);
     }
 }

@@ -257,3 +257,33 @@ TEST(QuicCloseAlloc, ARegistryDestroyedWhileEveryAllocationFailsLetsItsSessionsG
     EXPECT_FALSE(fired) << "the registry's destruction asked for an allocation";
     EXPECT_EQ(order, table_order) << "the registry let its sessions go in another order";
 }
+
+/**
+ * @test A session its program owns, let go with no room for its notice of the registry, is disposed of there
+ * @brief Huly QB-1284: the notice says, at a `dispose()` made later, whether the registry is still there. With none, that
+ *        `dispose()` would read a registry that may be gone: the session is disposed of as it is let go.
+ */
+TEST(QuicCloseAlloc, ASessionItsProgramOwnsLetGoWithNoRoomForItsNoticeIsDisposedOf) {
+    using namespace quic_close_alloc_end_test;
+    using quic_close_alloc_test::injection::every;
+    using quic_close_alloc_test::injection::fired;
+    order.clear();
+    order.reserve(4);
+    auto registry = std::make_unique<Registry>();
+    ASSERT_NE(registry->registerSession(1, 0), nullptr);
+    ASSERT_NE(registry->registerSession(2, 0), nullptr);
+    const auto with_no_room = registry->session_handle(1, 0);
+    const auto with_room    = registry->session_handle(2, 0);
+    fired                   = false;
+    every                   = true;
+    registry->clearSessions(1);
+    every = false;
+    EXPECT_TRUE(fired) << "nothing was asked for: the case shows nothing";
+    EXPECT_FALSE(with_no_room->is_connected());
+    registry->clearSessions(2);
+    EXPECT_TRUE(with_room->is_connected());
+    registry.reset();
+    with_no_room->dispose();
+    with_room->dispose();
+    EXPECT_FALSE(with_room->is_connected());
+}
