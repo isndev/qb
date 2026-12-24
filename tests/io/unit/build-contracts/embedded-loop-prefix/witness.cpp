@@ -18,9 +18,9 @@
  * `ev_default_loop`; both objects loaded refused the link with `duplicate symbol`. A real libev's
  * `struct ev_loop` is not qev's, so the first case is a memory corruption at the first `ev_run`.
  *
- * The embedded copy now links as `qb_` + libev's name (`qb_ev_run`), through the renaming block
- * of its generated `ev_config.h`; in a translation unit that includes qb, `ev_run` still SPELLS
- * qb's loop. This test links the stand-in of foreign-libev.cpp BEFORE qb and asserts both sides:
+ * The embedded copy now links as `qb_` + libev's name (`qb_ev_run`), the link name each declaration
+ * of its `ev.h` carries; in a translation unit that includes qb, `ev_run` still SPELLS qb's
+ * loop. This test links the stand-in of foreign-libev.cpp BEFORE qb and asserts both sides:
  *
  *   - the foreign `ev_run` is in the program and is what a translation unit that includes nothing
  *     of qb reaches (caller.cpp);
