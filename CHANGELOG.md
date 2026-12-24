@@ -651,17 +651,34 @@ policy.
 
 ### Changed
 
-- **A callback `connect()` keeps the completion it will call: a callable given by its name is copied (Huly QB-1284).**
-  The six callback connects of `qb/io/async/tcp/connector.h` -- `async::tcp::connect<Socket>()` in four forms,
+- **A callback `connect()` owns the completion it will call, or does not compile (Huly QB-1284).** The six callback
+  connects of `qb/io/async/tcp/connector.h` -- `async::tcp::connect<Socket>()` in four forms,
   `starttls_connect<Socket, Negotiator>()` in two -- kept a callable given by its name as a reference, in 3.3.0 too:
-  `auto cb = ...; connect<Socket>(uri, cb);`, the scope of `cb` ends, and the completion called a dead object. They
-  keep it now as `std::thread` keeps its callable (`qb::detail::kept_callable_t`): a temporary, or a callable handed
-  over with `std::move`, is moved in as before, and a name is copied. **Behaviour change:** the completion runs on the
-  connector's copy, so what a program read on its own object after the connect no longer moves --
-  `connect<Socket>(uri, std::ref(cb))` shares the object as before --, and a `const` name, or a callable moved from
-  one, is called through its non-const call operator where its type has both. A name whose type does not copy, and a
-  name of a polymorphic class that is not `final`, are still kept by reference, for the caller to keep alive until the
-  answer. Witnessed in `qb-io-test-system-connect-callable`.
+  `auto cb = ...; connect<Socket>(uri, cb);`, the scope of `cb` ends, and the completion called a dead object. They own
+  it now, by the rule of a new header, `qb/utility/owned_callable.h`: a temporary, or a callable handed over with
+  `std::move`, is moved in as before, a name is copied, and `std::ref(cb)` shares the caller's object. The copy is called
+  as the name was given: a `const` one as const.
+  - **Behaviour change: a name whose copy may not be the same callable does not compile**, and the error says what to
+    write. `std::move(cb)` hands it over, or `std::ref(cb)` shares it, for a class that does not copy, a `mutable` lambda
+    with a capture, another class with a state whose call operator is not const, and a `std::function`. `std::ref(cb)`
+    shares it, and nothing else does, for a polymorphic class that is not `final`, a CRTP base and a class that shares
+    itself (`std::enable_shared_from_this`): `std::move` would take the base alone, or an object without an owner. An
+    object shared with `std::ref` stays alive until the answer, as 3.3.0 asked of every name.
+  - What the compiler cannot see is copied, as `std::thread` copies it, and `std::ref(cb)` is then what the name alone
+    was in 3.3.0. It is: a class written by hand with a `mutable` member, or with two call operators, const and not; an
+    object that holds a `std::function`, or such an object -- in a lambda's capture, a member, one base of several, a
+    `std::bind_front` --; a lambda that takes itself, `[n = 0](this auto &&self, ...) -> void`; a class that shares
+    itself, but by a private base or by two such bases; and a base of the object outside the CRTP forms the header reads:
+    a template that mixes types, values and templates in another order, or, with Clang, takes a reference as a value or a
+    value of a type another argument names, a class that is no template between the two, a derived class that is made by a
+    template, declared in a function whose name holds a `<`, or incomplete where the connect is instantiated. And a copy
+    does not see what the program changes in its own object after the connect.
+  - No class is made to be asked, with one exception, with Clang: an argument of the completion's own class whose template
+    gives it another name (`[[clang::preferred_name]]`) and takes its arguments in an order the header does not read is
+    completed by the connect.
+
+  Witnessed in `qb-io-test-unit-owned-callable`, the six build contracts beside it, and
+  `qb-io-test-system-connect-callable`.
 
 - **A value's destructor may reach its flat table (Huly QB-1284).** `clear()`, the destructor and an assignment of
   `qb::unordered_flat_map` or `qb::unordered_flat_set`, and `erase(begin(), end())`, take every value out of the table

@@ -919,29 +919,6 @@ namespace qb {
 template <typename D, typename Base, typename Evt>
 inline constexpr bool has_own_on = ::has_method_on<D, void, Evt>::template _qb_detect_own<Base>();
 
-namespace detail {
-
-/**
- * @brief What a door keeps of a callable it may call after it has returned (since 3.4).
- * @details As `std::thread` and `std::bind` keep theirs. A temporary, or a callable handed over with `std::move`, is
- *          moved in. A callable given by its NAME is copied, and the door calls its own copy: what the caller reads on
- *          its own object afterwards has not moved. `std::ref(cb)` hands the door a wrapper, and the caller keeps the
- *          object. A function is kept as a pointer to it. Two names stay references, as before 3.4, for the caller to
- *          keep alive until the answer: one whose type does not copy, and one whose copy would slice it -- a
- *          polymorphic class that is not `final`. The copy is an ordinary one: `const` does not follow it, so a
- *          `const` name, and a callable moved from one, are called through the non-const call operator.
- * @note A type that declares a copy it cannot make -- a closure that holds a `std::vector<std::unique_ptr<T>>` -- is
- *       copied like any other, and that copy does not compile: hand it over with `std::move` or `std::ref`.
- */
-template <typename F>
-using kept_callable_t =
-    std::conditional_t<std::is_lvalue_reference_v<F>
-                           && (!std::is_constructible_v<std::decay_t<F>, F>
-                               || (std::is_polymorphic_v<std::remove_cvref_t<F>> && !std::is_final_v<std::remove_cvref_t<F>>) ),
-                       F, std::decay_t<F>>;
-
-} // namespace detail
-
 } // namespace qb
 
 #endif // QB_TYPE_TRAITS_H

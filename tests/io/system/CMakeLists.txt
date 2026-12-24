@@ -443,10 +443,10 @@ qb_add_test(MODULE qb-io TIER system NAME handler-throws SOURCES tcp/handler-thr
 # QB-1284).
 qb_add_test(MODULE qb-io TIER system NAME connect-fallback SOURCES tcp/connect-fallback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS serial)
 
-# What a callback connect keeps of the completion it is given (Huly QB-1284): a callable given by its name is copied
-# -- its scope may end before the answer --, a temporary is moved in, std::ref shares the caller's object, a name that
-# does not copy or that a copy would slice is kept by reference. The six doors of tcp/connector.h, the two STARTTLS
-# ones where the build has TLS.
+# A callback connect owns the completion it is given, or does not compile (Huly QB-1284): a callable given by its name is
+# copied -- its scope may end before the answer --, a temporary is moved in, std::ref shares the caller's object. Which
+# names a door may own, and the refusal of the others: qb-io-test-unit-owned-callable and its build contracts. The six
+# doors of tcp/connector.h, the two STARTTLS ones where the build has TLS.
 qb_add_test(MODULE qb-io TIER system NAME connect-callable SOURCES tcp/connect-callable.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # A listener's TLS context replaced while it serves (Huly QB-205): the next accept presents the new certificate,

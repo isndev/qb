@@ -149,10 +149,10 @@ TEST_F(CallbackDispatchTest, ScheduledCallbackOwnsACopyOfANamedCallable) {
 }
 
 // A NAMED callback of a polymorphic class that is not `final` is copied like any other. `callback(func, delay)` copied
-// a name in 3.3.0 (`Timeout<std::decay_t<_Func>>`), and a door that copied keeps copying: `qb::detail::kept_callable_t`
-// -- what a callback `connect()`, which kept a name by reference in 3.3.0, keeps its completion as -- would keep this
-// name by reference, and the timer would fire through an object gone with its scope (Huly QB-1284). The object is of
-// its own class here, not a name of its base: its copy is whole.
+// a name in 3.3.0 (`Timeout<std::decay_t<_Func>>`), and a door that copied keeps copying: `qb::detail::owns_callable`
+// -- what a callback `connect()`, which kept a name by reference in 3.3.0, asks of the name it copies now -- would
+// refuse this one, and a program that compiled would not (Huly QB-1284). The object is of its own class here, not a name
+// of its base: its copy is whole.
 TEST_F(CallbackDispatchTest, ScheduledCallbackOwnsACopyOfANamedPolymorphicCallable) {
     std::atomic<int>   fired{0};
     std::weak_ptr<int> state_alive;
