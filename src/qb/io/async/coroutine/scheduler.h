@@ -730,13 +730,17 @@ public:
         // completed, it is in no deferred list. Every step reads this frame's own entries: O(1) at any count.
         const bool completed     = h.done();
         const bool deferred_here = completed && take_deferred(h);
-        scrub_elsewhere(this, h, completed && !deferred_here); // completed elsewhere: its entry by the same index
+        if (!alone_on_its_thread()) [[unlikely]]
+            scrub_elsewhere(this, h, completed && !deferred_here); // completed elsewhere: its entry by the same index
         // Freed now, as a reclaim always freed it, completed or not: the deferred entry it had is null or gone.
         h.destroy();
     }
 
 private: // `h` out of the thread's other schedulers: queues (Huly QB-1245), ownership, deferred list (QB-1243). At the end.
     static void scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool deferred_elsewhere) noexcept;
+    // The usual thread: this scheduler is its only one and the current one, so nobody else holds a frame. The one destroying
+    // its frames, if any, is then this one too: it stands in the table to the end of its destructor, unless it found no slot.
+    [[nodiscard]] bool alone_on_its_thread() const noexcept;
 
 public:
     /**
@@ -1807,12 +1811,16 @@ namespace detail {
 QB_NOINLINE inline void
 forget_frame_on_every_scheduler(std::coroutine_handle<> handle) noexcept {
     CoroutineScheduler *const current = CoroutineScheduler::current_ptr();
+    live_schedulers_t const  &live    = live_schedulers();
+    if (live.count == 1 && live.slot[0] == current && !live.overflowed) [[likely]]
+        return current->forget(handle); // the usual thread: one scheduler, the current one
     if (current)
         current->forget(handle);
-    live_schedulers_t const &live = live_schedulers();
     for (unsigned i = 0; i < live.count; ++i)
         if (live.slot[i] != current)
             live.slot[i]->forget(handle);
+    if (!live.overflowed) [[likely]]
+        return; // the one destroying its frames, if any, stands in the table: told above
     if (CoroutineScheduler *const destroying = destroying_scheduler(); destroying && destroying != current && !is_live_scheduler(destroying))
         destroying->forget(handle);
 }
@@ -1885,6 +1893,12 @@ private:
     std::coroutine_handle<> *slot_;
 };
 } // namespace detail
+inline bool
+CoroutineScheduler::alone_on_its_thread() const noexcept {
+    detail::live_schedulers_t const &live = detail::live_schedulers();
+    return live.count == 1 && live.slot[0] == this && current_ptr() == this && !live.overflowed;
+}
+
 /**
  * Every other scheduler of the thread that may hold `h` forgets it: each live one of the table, and the current one and
  * the one destroying its frames when the table has no slot for them (a thread with more than 16) -- both alive, so both
@@ -1906,11 +1920,13 @@ CoroutineScheduler::scrub_elsewhere(CoroutineScheduler const *self, std::corouti
         if (deferred_elsewhere)
             (void) other->take_deferred(h);
     };
+    if (self->alone_on_its_thread())
+        return;
     CoroutineScheduler *const        current       = current_ptr();
+    detail::live_schedulers_t const &live          = detail::live_schedulers();
     CoroutineScheduler *const        destroying    = detail::destroying_scheduler();
     bool                             current_in    = false;
     bool                             destroying_in = false;
-    detail::live_schedulers_t const &live          = detail::live_schedulers();
     for (unsigned i = 0; i < live.count; ++i) {
         current_in    = current_in || live.slot[i] == current;
         destroying_in = destroying_in || live.slot[i] == destroying;
