@@ -390,7 +390,9 @@ epoll_poll(EV_P_ ev_tstamp timeout) {
     ev_tstamp whole, deadline;
     int       told; /* not read here: the verdict says it all */
 
-    if (ecb_expect_true(timeout <= EV_TS_CONST(0.))) {
+    /* no ecb_expect_true: with it clang takes the blocking wait below for cold code and leaves fd_event a call there,
+     * 16 instructions of a pass over one ready descriptor (qb Huly QB-1284) */
+    if (timeout <= EV_TS_CONST(0.)) {
         (void) epoll_wait_once(EV_A_ timeout, &told);
         return;
     }

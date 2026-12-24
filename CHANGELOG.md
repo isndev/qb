@@ -676,7 +676,8 @@ policy.
 - **The epoll pass reads the events of a wait through a pointer (Huly QB-1284).** The events were read by index from
   the loop's own array: clang 19 read the array's address again and scaled the index at every event, and the loop's
   pass over eight ready descriptors cost it five instructions more than 3.3.0's (1143 against 1138, the loop alone).
-  The address is read once and a pointer walks the events, entered only when the wait gave some: 1113 with clang 19.
+  The address is read once and a pointer walks the events, entered only when the wait gave some: with clang 19 that
+  pass now costs 21 instructions fewer than 3.3.0's.
   Instructions per `listener::run(EVRUN_NOWAIT)`, 3.3.0 then now, g++ 14 on x86-64, counted with callgrind: one quiet
   descriptor 400 then 399; one ready descriptor 541 then 533; eight ready 1472 then 1415; a timer due beside a quiet
   descriptor 546 then 540; eight timers due 1943 then 1902. No allocation in any of them.
