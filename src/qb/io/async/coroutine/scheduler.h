@@ -116,6 +116,7 @@ struct core_runs_t {
 struct thread_loop_t {
     void const         *owner;          ///< the thread's `listener::current`; once it is gone, COMPARED, never followed
     struct ev_loop     *raw;            ///< its loop, from the moment it is built to the listener's destructor; else null
+    void const         *serving;        ///< `owner` for as long as `raw` stands: one comparison says "mine, built, alive"
     CoroutineScheduler *scheduler;      ///< its scheduler, from its creation to its destruction; else null
     std::uint64_t       init_running;   ///< the id of the actor whose `onInit()` its core is resuming by hand, its first part; else 0
     unsigned            inline_resumes; ///< coroutines of this thread being resumed outside a `run_ready()` drain, that one aside
