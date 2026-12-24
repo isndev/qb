@@ -31,8 +31,9 @@ qb_apply_linker_flags(qb_part)
 list(JOIN QB_SANITIZE_COMPILE_OPTS " " _compile)
 list(JOIN QB_SANITIZE_LINK_OPTS " " _link)
 get_target_property(_interface qb_part INTERFACE_LINK_OPTIONS)
+get_target_property(_public qb_part INTERFACE_COMPILE_OPTIONS)
 file(WRITE "${CMAKE_BINARY_DIR}/verdict.txt"
-     "compile=${_compile}\nlink=${_link}\ninterface=${_interface}\n"
+     "compile=${_compile}\nlink=${_link}\ninterface=${_interface}\npublic=${_public}\n"
      "compiler=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_EXECUTABLE_FORMAT}\n")
 
 add_subdirectory(app)

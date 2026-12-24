@@ -490,6 +490,9 @@ if(QB_SANITIZE)
         )
         list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=${QB_SANITIZE}")
         include("${CMAKE_CURRENT_LIST_DIR}/qbSanitizerCheck.cmake") # asks the compiler, says what it answers, stops nothing
+        if(QB_INSTALL)
+            message(STATUS "[qb] Installed qb consumers must pass -fsanitize=${QB_SANITIZE} on the final link line for the matching runtime. The exported targets leave this to the consumer.")
+        endif()
     elseif(QB_COMPILER_MSVC)
         # MSVC only ships AddressSanitizer.
         if(QB_SANITIZE MATCHES "address")
@@ -516,6 +519,9 @@ if(QB_SANITIZE)
             # receive the flag per-target simply get it twice, which MSVC accepts.
             add_compile_options("/fsanitize=address")
             qb_status_message("Sanitizers enabled (MSVC): address (build-wide: MSVC cannot link mixed ASan/non-ASan objects)")
+            if(QB_INSTALL)
+                message(STATUS "[qb] Installed qb consumers must build all objects with /fsanitize=address and link with the matching MSVC runtime. The exported targets leave this to the consumer.")
+            endif()
 
             # Name what was DROPPED, not only what was kept. The `sanitize` preset asks for
             # `address,undefined,vptr` and MSVC has no UBSan: only the first of the three is left.

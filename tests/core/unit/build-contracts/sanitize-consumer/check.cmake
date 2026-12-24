@@ -5,12 +5,15 @@
 # into a program whose own line names it. The fixture beside this file puts the module in a small project
 # (fixture/CMakeLists.txt); it is configured once a case, in the Debug configuration, and for each:
 # - the module's two option lists hold `-fsanitize=<QB_SANITIZE>` and no other -fsanitize option, and qb's library has
-#   no interface link option;
+#   no interface sanitizer option;
+# - a sanitizer build with QB_INSTALL names the flag the final link needs exactly once. With either option off
+#   there is no such line;
 # - the configure says that `undefined` has no vptr check when that is so, clang 21 or later with a list that names
 #   `undefined` and not `vptr`, and says it at no other time;
 # - the project builds and its three programs each print 2: an executable, one behind a shared library of the
 #   project's, one that opens a plugin.
-# With every compiler, four projects: qb's library static and shared, `address,undefined` and `undefined`. With clang 21
+# With every compiler, six projects: qb's library static and shared, `address,undefined` and `undefined`, plus
+# two static installs with and without sanitizers. With clang 21
 # or later on an ELF system five more, over a static library alone: a project compiled without RTTI
 # (`address,undefined`), one with the minimal runtime and one that traps (`undefined`), and the control's two. The
 # control names vptr for qb and not for the project, and each of the three programs, built by itself, wants for
@@ -64,6 +67,11 @@ endfunction()
 # missing runtime is the only reason taken, of each program. What the configure wrote of the compiler goes to _compiler.
 function(_case qb_sanitize kind app_sanitize project_flags links)
     set(_label "qb ${kind} with ${qb_sanitize}, the project with ${app_sanitize}")
+    set(_install OFF)
+    if(ARGV5 STREQUAL "INSTALL")
+        set(_install ON)
+        string(APPEND _label " with install")
+    endif()
     if(project_flags)
         string(APPEND _label " and ${project_flags}")
     endif()
@@ -73,7 +81,7 @@ function(_case qb_sanitize kind app_sanitize project_flags links)
     set(_wrong "")
     set(_args -S "${CMAKE_CURRENT_LIST_DIR}/fixture" -B "${_build}" -G "${GENERATOR}" -DCMAKE_BUILD_TYPE=Debug
               "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}" "-DQB_SANITIZE=${qb_sanitize}" "-DLIB_KIND=${kind}"
-              "-DAPP_SANITIZE=${app_sanitize}" "-DPROJECT_FLAGS=${project_flags}")
+              "-DAPP_SANITIZE=${app_sanitize}" "-DPROJECT_FLAGS=${project_flags}" "-DQB_INSTALL=${_install}")
     if(MAKE_PROGRAM)
         list(APPEND _args "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}")
     endif()
@@ -89,15 +97,32 @@ function(_case qb_sanitize kind app_sanitize project_flags links)
         return()
     endif()
     file(READ "${_build}/verdict.txt" _verdict)
+    set(_flag "")
+    if(qb_sanitize)
+        set(_flag "-fsanitize=${qb_sanitize}")
+    endif()
+    string(REGEX MATCHALL "-- \\[qb\\] Installed qb[^\n]*" _lines "${_text}")
+    list(LENGTH _lines _count)
+    if(_install AND qb_sanitize)
+        string(FIND "${_lines}" "pass ${_flag} on the final link line" _found)
+        if(NOT _count EQUAL 1 OR _found EQUAL -1)
+            string(APPEND _wrong "\n    wanted one install notice with ${_flag}, got '${_lines}'")
+        endif()
+    elseif(_count)
+        string(APPEND _wrong "\n    unexpected install notice '${_lines}'")
+    endif()
     foreach(_list IN ITEMS compile link)
         string(REGEX MATCH "(^|\n)${_list}=([^\n]*)" _ "${_verdict}")
         string(REGEX MATCHALL "-fsanitize[^ ]*" _options "${CMAKE_MATCH_2}")
-        if(NOT _options STREQUAL "-fsanitize=${qb_sanitize}")
+        if(NOT "${_options}" STREQUAL "${_flag}")
             string(APPEND _wrong "\n    the module's ${_list} list has '${_options}'")
         endif()
     endforeach()
     if(NOT _verdict MATCHES "\ninterface=[^\n]*NOTFOUND\n")
         string(APPEND _wrong "\n    qb's library has an interface link option")
+    endif()
+    if(_verdict MATCHES "\npublic=[^\n]*fsanitize")
+        string(APPEND _wrong "\n    qb's library exports a sanitizer compile option")
     endif()
     string(REGEX MATCH "\ncompiler=([^\n]*)" _ "${_verdict}")
     set(_compiler "${CMAKE_MATCH_1}")
@@ -160,6 +185,8 @@ foreach(_sanitize IN ITEMS "address,undefined" "undefined")
         _case("${_sanitize}" ${_kind} "${_sanitize}" "" ON)
     endforeach()
 endforeach()
+_case("address,undefined" STATIC "address,undefined" "" ON INSTALL)
+_case("" STATIC "" "" ON INSTALL)
 set(_with_control OFF)
 if(_compiler MATCHES "^Clang ([0-9.]+) ELF$" AND CMAKE_MATCH_1 VERSION_GREATER_EQUAL 21)
     set(_with_control ON)
