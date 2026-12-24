@@ -529,6 +529,34 @@ protected:
             throw std::runtime_error("No QUIC backend is attached to this endpoint.");
     }
 
+    /// 3.3.0's name for the first step of a start on a closed endpoint, kept for a class written against 3.3.0 that
+    /// calls it before it starts again: that step as it is today (`restart_after_close()`), under a call of its own,
+    /// the closes it keeps told as it ends -- as the start that follows would tell them. Two things differ from 3.3.0,
+    /// which only replaced a native backend the endpoint owned: what the backend still held of the connections before
+    /// is taken out here, for a backend of the program's too, and the epoch moves. The start that follows makes the
+    /// step again, on nothing. On an endpoint that is not closed: nothing, as in 3.3.0.
+    void
+    refresh_native_backend_after_close() {
+        if (_state != state::closed)
+            return;
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
+        try {
+            const starting guard{_starting};
+            restart_after_close();
+        } catch (...) {
+            tell_what_the_start_left();
+            throw;
+        }
+        tell_what_the_start_left();
+        call.finish();
+    }
+
+    // From here to the next `protected:`, what no class derived from the endpoint is given: the names 3.3.0 did not have
+    // and that are nobody's API are private -- a program's own function, variable or type of one of those names, used
+    // inside its class, is its own or is refused aloud, never taken for the endpoint's in silence (Huly QB-1284).
+
+private:
     /**
      * @brief A `listen()` or `connect()` on a closed endpoint begins another generation of what the connection ids name
      *        (Huly QB-1283).
@@ -697,7 +725,6 @@ protected:
         tell_pending_closes_under(frame.frame);
     }
 
-private:
     /// A `connection_closed` told, under `_closes_being_told` (a start its handler makes, refused at once, is told at a
     /// later pass): out of line, where the batch's other events are told in line.
     QB_NOINLINE void
@@ -732,7 +759,6 @@ private:
         _pending_told = 0;
     }
 
-protected:
     /// The backend replaced, or started again after its close: what named its connections is over -- the epoch moves (a
     /// drain holding its batch stops, an operation under way acts on nothing more), and a facade clears what it built
     /// on them (`backend_replaced()`): a close() then connect() from a handler under a dispatch destroyed the old
@@ -795,6 +821,7 @@ protected:
         _pending_udp_packets.clear();
     }
 
+protected:
     void
     register_io_watcher() {
         if (!_socket.is_open())
@@ -836,6 +863,7 @@ protected:
         }
     }
 
+private:
     /**
      * @brief The socket of this endpoint, once bound: non-blocking, and never a broadcaster (Huly QB-1246).
      * @details qb::io::udp::socket::init() asks every socket it opens for broadcast (SO_BROADCAST). QUIC runs between two
@@ -852,6 +880,7 @@ protected:
         static_cast<void>(_socket.set_broadcast(false));
     }
 
+protected:
     /// The timer, at the backend's next deadline -- no later than `at_most` from now when given: a failed packet
     /// drain's retry (`packet_drain_retry()`). A client whose close was told has no deadline of that backend left to
     /// serve -- ngtcp2's expiry stays in the past after an idle close, and re-armed at it by every drain, the timer
@@ -865,6 +894,7 @@ protected:
         arm_at(_client_close_told ? std::chrono::steady_clock::time_point::max() : _backend->next_timeout(), at_most);
     }
 
+private:
     /// arm_timer() once its deadline is read: `deadline` capped by `at_most` and a failed event drain's retry, and
     /// floored by a failing streak's instant (Huly QB-1283: so is a deadline that could not be read). In line with
     /// arm_timer(): out of line, the cap it is given travels by the stack at every drain, where no drain but a failed
@@ -942,6 +972,7 @@ protected:
             arm_at(std::chrono::steady_clock::now(), std::nullopt);
     }
 
+protected:
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
         // A class's own failure from a read's handler: the read's packets first -- the endpoint's own come from a
@@ -1007,6 +1038,7 @@ protected:
         tell_what_a_failed_transport_queued();
     }
 
+private:
     /// The backend's statistics, read for `stats()` when it is asked. A failed transport's backend never learnt of the
     /// failure: its connections are gone, and none is counted (Huly QB-1283).
     void
@@ -1018,6 +1050,7 @@ protected:
         }
     }
 
+protected:
     void
     flush_udp_packets() {
         if (!_socket.is_open()) [[unlikely]] {
@@ -1396,6 +1429,7 @@ protected:
         call.finish();
     }
 
+private:
     /// The two drains a call ends with: the packets, then the events. What the packet drain throws -- an allocation
     /// building a packet -- is held, and the event drain still runs: unwound from there, the events the call produced
     /// waited for the next call, and a close() -- whose watchers stop after it -- left its closes in the backend for
@@ -1413,7 +1447,6 @@ protected:
         return packets_drained;
     }
 
-private:
     /**
      * @brief What a read left its backend to write, written before anything takes that backend away from it -- and
      *        before the `connected` the read completes is told (Huly QB-1284).
@@ -1518,7 +1551,6 @@ private:
         return packets_drained;
     }
 
-protected:
     /// One backend event: the endpoint's state updated, then the event dispatched (`drain_backend_events()`).
     void
     dispatch_backend_event(qb::io::quic::backend_event const &event) {
@@ -1526,7 +1558,6 @@ protected:
         tell_backend_event(frame.frame, event);
     }
 
-private:
     /// A handler can start another generation. The drain then ends this batch, including any interrupted prefix.
     /// Keep a handler's exception and continue. If registering a peer fails, no handler has run for that event:
     /// retry it and its suffix before fetching any more events. The drain arms its usual retry on the way out.
