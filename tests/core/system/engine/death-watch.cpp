@@ -1395,6 +1395,14 @@ held_watches(Open const &open) {
     return n;
 }
 
+/// Whether `open` holds a watch of @p target by @p watcher, read by its walk.
+bool
+holds_watch(Open const &open, std::uint64_t const watcher, std::uint64_t const target) {
+    bool held = false;
+    open.for_each([&](CountedId const &w, CountedId const &t, std::uint64_t) { held = held || (w.value == watcher && t.value == target); });
+    return held;
+}
+
 /// A seeded sequence (xorshift64).
 struct Seeded {
     std::uint64_t state;
@@ -1537,7 +1545,76 @@ TEST(WatcherTable, AnActorsWatchersAreHandedOverInTheOrderTheyRegisteredWhatever
     EXPECT_TRUE(table.empty());
 }
 
-// One watcher opens n watches, for n = 1 000 and 16 000, as `__watch__` does (is it open? then open it); then answers
+// Whatever the number of an actor's peers -- one, a few, one more than the few the table reads in full, many --, they stand
+// in the order they came, each with its own ticket, and the last one to leave leaves nothing: for each n, n watchers of
+// one actor and n watches of one watcher come, leave in a seeded order, one in three coming back after the others, and
+// every step is compared with a vector that erases in place. One peer that comes and goes reads six ids at most.
+TEST(WatcherTable, FewOrManyPeersKeepTheirOrderTheirTicketsAndLeaveNothing) {
+    using Peers = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+    for (const std::uint64_t n : {1u, 2u, 3u, 7u, 8u, 9u, 31u, 32u, 33u, 34u, 65u, 200u}) {
+        SCOPED_TRACE(testing::Message() << n << " peers");
+        Table           watchers;
+        Open            watches;
+        const CountedId one{1};
+        Peers           model;
+        Seeded          random{n};
+        std::uint64_t   ticket = 0;
+        const auto      come   = [&](std::uint64_t const peer) {
+            watchers.open(one, CountedId{peer}, ++ticket);
+            ASSERT_TRUE(watches.open(one, CountedId{peer}, ticket));
+            model.emplace_back(peer, ticket);
+        };
+        const auto as_model = [&] {
+            Peers walked;
+            watches.for_each([&walked](CountedId const &, CountedId const &t, std::uint64_t const tk) { walked.emplace_back(t.value, tk); });
+            ASSERT_EQ(walked, model);
+        };
+        for (std::uint64_t peer = 100; peer < 100 + n; ++peer) {
+            come(peer);
+            ASSERT_NO_FATAL_FAILURE(as_model());
+        }
+        for (std::uint64_t step = 0; !model.empty(); ++step) {
+            const std::size_t   at   = random.next() % model.size();
+            const std::uint64_t peer = model[at].first;
+            ASSERT_FALSE(watches.open(one, CountedId{peer}, 9999)) << "open already";
+            ASSERT_FALSE(watches.close(one, CountedId{peer}, 9999)) << "another ticket";
+            ASSERT_FALSE(watches.withdraw(one, CountedId{99})) << "never opened";
+            watchers.withdraw(one, CountedId{99});
+            watchers.withdraw(one, CountedId{peer});
+            if (step % 2 == 0)
+                ASSERT_TRUE(watches.withdraw(one, CountedId{peer}));
+            else
+                ASSERT_TRUE(watches.close(one, CountedId{peer}, model[at].second));
+            model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
+            if (step < n && step % 3 == 0)
+                come(peer);
+            else if (!model.empty() && step % 3 == 1) { // a second request of the oldest: its ticket replaced where it stands
+                model.front().second = ++ticket;
+                watchers.open(one, CountedId{model.front().first}, ticket);
+                ASSERT_TRUE(watches.withdraw(one, CountedId{model.front().first}));
+                ASSERT_TRUE(watches.open(one, CountedId{model.front().first}, ticket)); // here it stands last
+                Peers told;
+                watchers.take(one, [&told](CountedId const &w, std::uint64_t const tk) { told.emplace_back(w.value, tk); });
+                ASSERT_EQ(told, model);
+                for (auto const &[w, tk] : told)
+                    watchers.open(one, CountedId{w}, tk);
+                std::rotate(model.begin(), model.begin() + 1, model.end());
+                watchers.withdraw(one, CountedId{model.back().first});
+                watchers.open(one, CountedId{model.back().first}, ticket);
+            }
+            ASSERT_NO_FATAL_FAILURE(as_model());
+        }
+        EXPECT_TRUE(watchers.empty());
+        EXPECT_TRUE(watches.empty());
+    }
+    Open watches;
+    g_reads = 0;
+    ASSERT_TRUE(watches.open(CountedId{1}, CountedId{2}, 1));
+    ASSERT_TRUE(watches.withdraw(CountedId{1}, CountedId{2}));
+    EXPECT_LE(g_reads, 6u) << "one peer: its watcher hashed and compared once to open and once to withdraw, and itself";
+}
+
+// One watcher opens n watches, for n = 1 000 and 16 000, as `__watch__` does; then answers
 // close them, oldest first, newest first or in a seeded order -- or the watcher withdraws them, in a seeded order. Each
 // step reads a few ids, amortized (a rehash as the index grows, a pack once the closed outnumber the others). The
 // vector of the watcher's watches read n^2/2 ids to open them and as many to close them.
@@ -1549,10 +1626,8 @@ TEST(OpenWatches, OpeningClosingAndWithdrawingAWatchReadThatWatchWhateverTheWatc
             Open            open;
             const CountedId watcher{1};
             g_reads = 0;
-            for (std::uint64_t t = 1; t <= n; ++t) {
-                if (!open.holds(watcher, CountedId{1000 + t}))
-                    open.open(watcher, CountedId{1000 + t}, t);
-            }
+            for (std::uint64_t t = 1; t <= n; ++t)
+                ASSERT_TRUE(open.open(watcher, CountedId{1000 + t}, t));
             const std::uint64_t opens = g_reads;
             ASSERT_EQ(held_watches(open), n);
             g_reads = 0;
@@ -1593,8 +1668,8 @@ TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeep
     EXPECT_FALSE(open.close(watcher, CountedId{102}, 2)) << "closed twice";
     EXPECT_TRUE(open.withdraw(watcher, CountedId{104}));
     EXPECT_FALSE(open.withdraw(watcher, CountedId{104})) << "withdrawn twice";
-    EXPECT_FALSE(open.holds(watcher, CountedId{104}));
-    EXPECT_TRUE(open.holds(watcher, CountedId{103}));
+    EXPECT_FALSE(holds_watch(open, watcher.value, 104));
+    EXPECT_TRUE(holds_watch(open, watcher.value, 103));
     std::vector<std::pair<std::uint64_t, std::uint64_t>> held;
     open.take(watcher, [&held](CountedId const &t, std::uint64_t const ticket) { held.emplace_back(t.value, ticket); });
     EXPECT_EQ(held, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{101, 1}, {103, 3}, {105, 5}, {106, 6}}));
@@ -1618,7 +1693,7 @@ TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeep
         model.erase(model.begin() + static_cast<std::ptrdiff_t>(at));
         for (int probe = 0; probe < 3; ++probe) { // the others are still found, each by its own ticket
             auto const &[t, tk] = model[random.next() % model.size()];
-            ASSERT_TRUE(open.holds(watcher, CountedId{t})) << t;
+            ASSERT_TRUE(holds_watch(open, watcher.value, t)) << t;
             ASSERT_FALSE(open.close(watcher, CountedId{t}, tk + 1)) << t << ": closed by another ticket";
         }
     }
