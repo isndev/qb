@@ -1716,6 +1716,11 @@ policy.
 
 ### Fixed
 
+- **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
+  non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
+  its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two
+  seconds, the time Windows takes to send its SYN again -- 2 047 ms where a 15 s timeout took 15 000 --, and over a list
+  of endpoints the next one is tried then. POSIX told it at once already.
 - **The timed socket calls take a descriptor past `FD_SETSIZE` (Huly QB-1284).** `connect(..., timeout)`, plain and TLS,
   `connect_n()`, `send_n()`, `recv_n()`, `handle_read_ready()`, `handle_write_ready()` and `udp::socket::read_timeout()`
   waited with `select()`, whose sets hold the descriptors under 1024 on Linux and macOS: in 3.3.0 a process that held a
