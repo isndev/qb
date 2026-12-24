@@ -465,6 +465,42 @@ struct builds_a_pipe {
     }
 };
 
+/// Classes whose conversion is asked of the operand as it is written: one that is not const, one of a temporary alone,
+/// and a union.
+struct builds_when_not_const {
+    operator pipe() {
+        pipe built;
+        built << "not const";
+        return built;
+    }
+};
+struct builds_of_a_temporary {
+    operator pipe() && {
+        pipe built;
+        built << "temporary";
+        return built;
+    }
+};
+union builds_as_a_union {
+    int unused;
+        operator pipe() const {
+        pipe built;
+        built << "union";
+        return built;
+    }
+};
+
+/// A stream of a program's whose operator<< is its own member: called by its name, `operator<<(stream, x)`, only
+/// pipe.h's operators are found.
+struct stream_with_a_member {
+    std::string got;
+    stream_with_a_member &
+    operator<<(std::string_view octets) {
+        got += octets;
+        return *this;
+    }
+};
+
 /// A stream of a program's that has no operator of its own: what is sent into it is sent by pipe.h, or not at all.
 struct outlet {
     std::string got;
@@ -505,6 +541,17 @@ static_assert(!sent_by_pipe_h<outlet, lends_its_pipe const &>);
 static_assert(sent_by_pipe_h<outlet, builds_a_pipe &>);
 static_assert(sent_by_pipe_h<outlet, builds_a_pipe const &>);
 static_assert(sent_by_pipe_h<outlet, builds_a_pipe>);
+// each as it is written: a conversion that is not const is asked of what is not const, one of a temporary of a
+// temporary, and a union is asked as a class is
+static_assert(sent_by_pipe_h<outlet, builds_when_not_const &>);
+static_assert(sent_by_pipe_h<outlet, builds_when_not_const>);
+static_assert(!sent_by_pipe_h<outlet, builds_when_not_const const &>);
+static_assert(sent_by_pipe_h<outlet, builds_of_a_temporary>);
+static_assert(!sent_by_pipe_h<outlet, builds_of_a_temporary &>);
+static_assert(sent_by_pipe_h<outlet, builds_as_a_union &>);
+static_assert(sent_by_pipe_h<outlet, builds_as_a_union const &>);
+// an empty braced list, the operator called by its name: an empty pipe, as the parameter of 3.3.0 made one
+static_assert(requires(outlet &stream) { ::operator<<(stream, {}); });
 // a qb::json is no pipe, whatever MSVC takes it to convert to; nor is a class that is not defined: it is asked nothing
 static_assert(!sent_by_pipe_h<outlet, qb::json const &>);
 static_assert(!sent_by_pipe_h<outlet, qb::json &>);
@@ -600,6 +647,8 @@ TEST(JsonPipe, WhatConvertsToAPipeItHoldsIsSentIntoAStreamAsItsOctets) {
  * @brief The third operator takes a `qb::allocator::detail::built_pipe`, which such a class converts to and a
  *        `qb::json` does not: MSVC takes a `qb::json` for convertible to a pipe by the same kind of conversion, and it
  *        is told apart by the members every `nlohmann::basic_json` has (the static_asserts above hold with cl too).
+ *        The class is asked as the operand is written -- a name, a const name, a temporary --, so a conversion function
+ *        that is not const, or that a temporary alone has, answers as it did in 3.3.0; so does a union's.
  */
 TEST(JsonPipe, AClassThatBuildsAPipeIsSentIntoAStreamAsThePipeItBuilds) {
     json_pipe_test::builds_a_pipe built;
@@ -614,6 +663,24 @@ TEST(JsonPipe, AClassThatBuildsAPipeIsSentIntoAStreamAsThePipeItBuilds) {
 
     by_name << '/' << built << '/'; // in a chain: the stream is returned
     EXPECT_EQ(by_name.str(), "built/built/");
+
+    // The operand is asked as it is written: a conversion that is not const, one of a temporary alone, a union's.
+    json_pipe_test::builds_when_not_const not_const;
+    json_pipe_test::builds_as_a_union     a_union{};
+    std::ostringstream                    built_not_const, built_not_const_temporary, built_of_a_temporary, built_by_a_union;
+    built_not_const << not_const;
+    built_not_const_temporary << json_pipe_test::builds_when_not_const{};
+    built_of_a_temporary << json_pipe_test::builds_of_a_temporary{};
+    built_by_a_union << a_union;
+    EXPECT_EQ(built_not_const.str(), "not const");
+    EXPECT_EQ(built_not_const_temporary.str(), "not const");
+    EXPECT_EQ(built_of_a_temporary.str(), "temporary");
+    EXPECT_EQ(built_by_a_union.str(), "union");
+
+    // An empty braced list, the operator called by its name: an empty pipe is sent, and the stream returned.
+    json_pipe_test::stream_with_a_member stream;
+    operator<<(operator<<(stream, {}), built);
+    EXPECT_EQ(stream.got, "built");
 }
 
 /**

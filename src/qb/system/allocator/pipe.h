@@ -1053,19 +1053,25 @@ concept has_the_members_of_a_json = requires {
 /**
  * @brief The pipe a class BUILDS when it converts to a `pipe<char>` by value, held for the time of one `operator<<`
  * @details What the third `operator<<` below takes: its operand is reached by this constructor, a user-defined
- *          conversion, so it ranks as the conversion it was for the operator of 3.3.0. The constructor takes a class,
- *          asked in this order: it is complete where it is asked -- an incomplete class is asked nothing more --; it is
+ *          conversion, so it ranks as the conversion it was for the operator of 3.3.0. The constructor takes the
+ *          operand AS IT IS WRITTEN -- a forwarding reference: a name, a const name or a temporary each asks its own
+ *          conversion function, const or not, `&&`-qualified or not --, of a class or a union, asked in this order: it
+ *          is not this class; it is complete where it is asked -- an incomplete class is asked nothing more --; it is
  *          no pipe and no class derived from one (the first operator's); it does not bind to a `pipe<char> const
  *          volatile &` (the second operator's); it has not the members of a `nlohmann::basic_json`, which MSVC takes
- *          for convertible to a pipe and which is no pipe; and it converts to a `pipe<char>`.
+ *          for convertible to a pipe and which is no pipe; and it converts to a `pipe<char>`. Made of nothing, it holds
+ *          an empty pipe: what `operator<<(stream, {})`, the operator called by its name, sent in 3.3.0.
  */
 struct built_pipe {
+    built_pipe() = default;
+
     template <typename T>
-    requires(std::is_class_v<T> && qb::detail::complete_class<T> && !std::is_base_of_v<pipe<char>, T>
-             && !std::is_convertible_v<T const &, pipe<char> const volatile &> && !has_the_members_of_a_json<T>
-             && std::is_convertible_v<T const &, pipe<char>>)
-    built_pipe(T const &from)
-        : held(static_cast<pipe<char>>(from)) {}
+    requires((std::is_class_v<std::remove_cvref_t<T>> || std::is_union_v<std::remove_cvref_t<T>>)
+             && !std::is_same_v<std::remove_cvref_t<T>, built_pipe> && qb::detail::complete_class<std::remove_cvref_t<T>>
+             && !std::is_base_of_v<pipe<char>, std::remove_cvref_t<T>> && !std::is_convertible_v<T &&, pipe<char> const volatile &>
+             && !has_the_members_of_a_json<std::remove_cvref_t<T>> && std::is_convertible_v<T &&, pipe<char>>)
+    built_pipe(T &&from)
+        : held(static_cast<pipe<char>>(std::forward<T>(from))) {}
 
     pipe<char> held;
 };
