@@ -420,17 +420,23 @@ epoll_init(EV_P_ int flags) {
 
 #if EV_USE_EPOLL_PWAIT2
     /* qev: asked once per loop, and the call serves only if it WORKED here. Refused, whatever the errno, the loop
-     * keeps epoll_wait, the millisecond wait and its minimum: ENOSYS is a kernel older than the call (< 5.11); EPERM,
+     * keeps epoll_wait, the millisecond wait and its minimum: ENOSYS is a kernel older than the call; EPERM,
      * or the errno it was written with, a seccomp filter older than the call -- a container's default profile, a
      * service's SystemCallFilter= --, under which a wait through the call fails, and a wait that fails is fatal
-     * (ev_syserr). A call that worked here and is refused later is given up then (epoll_pwait2_refused()). A zero
-     * timeout answers before the kernel looks at a pending signal (ep_poll(), Linux 5.11 to 6.12): never EINTR, so
-     * a signal as the loop comes up does not cost it the call. Where it works, the minimum wait
-     * follows the select backend's microsecond: a wait shorter than the slack returns when the slack does, late by at
-     * most that and never early, so a timer a few microseconds away costs one pass, not a spin. */
+     * (ev_syserr). A call that worked here and is refused later is given up then (epoll_pwait2_refused()). EINTR is no
+     * refusal: a signal pending as the loop comes up does not cost it the call, which is asked again, sixteen times at
+     * most -- a filter that answers EINTR to it would make the creation of a loop go round for ever. Where it works,
+     * the minimum wait follows the select backend's microsecond: a wait shorter than the slack returns when the slack
+     * does, late by at most that and never early, so a timer a few microseconds away costs one pass, not a spin. */
     {
-        struct timespec zero = {0, 0};
-        epoll_have_pwait2 = epoll_pwait2(EV_EPOLL_API_HND, epoll_events, epoll_eventmax, &zero, 0) >= 0;
+        struct timespec zero  = {0, 0};
+        int             tries = 0, asked;
+
+        do
+            asked = epoll_pwait2(EV_EPOLL_API_HND, epoll_events, epoll_eventmax, &zero, 0);
+        while (asked < 0 && errno == EINTR && ++tries < 16);
+
+        epoll_have_pwait2 = asked >= 0;
         if (epoll_have_pwait2)
             backend_mintime = EV_TS_CONST(1e-6);
     }
