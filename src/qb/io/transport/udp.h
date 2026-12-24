@@ -268,19 +268,20 @@ public:
         [[nodiscard]] appended
         append(T &&data) {
             assert(!proxy.a_put_runs() && "an operand's put touched the transport it is put into: a raw append through its out()");
-            auto                 &out_buffer = static_cast<udp::base_t &>(proxy).out();
-            cut_unless_taken<Raw> whole{proxy}; // a refusal, either one, and a throw cut the whole datagram
+            auto                 &owner      = proxy;
+            auto                 &out_buffer = static_cast<udp::base_t &>(owner).out();
+            cut_unless_taken<Raw> whole{owner}; // a refusal, either one, and a throw cut the whole datagram
             // A saved proxy may have lost its record to a seal or an emptied queue. A cut one takes nothing
             // until the next seal. Only a record we continue has padding to release before the put.
-            auto place = proxy._last_pushed_offset;
-            if (!proxy.datagram_begun()) {
+            auto place = owner._last_pushed_offset;
+            if (!owner.datagram_begun()) {
                 if (place == kRefusedDatagram) {
                     qb::io::socket::set_last_errno(EMSGSIZE);
                     return {false, false};
                 }
                 place                     = out_buffer.size();
-                proxy._last_pushed_offset = place;
-                out_buffer.template allocate_size<pushed_message>(message_padding_size(0), proxy._remote_dest,
+                owner._last_pushed_offset = place;
+                out_buffer.template allocate_size<pushed_message>(message_padding_size(0), owner._remote_dest,
                                                                  std::size_t{0}, message_storage_size(0));
             } else {
                 auto const *p = reinterpret_cast<pushed_message const *>(out_buffer.begin() + place);
@@ -298,19 +299,19 @@ public:
             // itself, where the touch is made (the cut too); what is left to see here is
             // what none of them sees -- the queue emptied under the record through the base type (`stream<>::close()`,
             // its raw buffer).
-            assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
+            assert(owner._last_pushed_offset == place && owner.datagram_begun()
                    && "an operand's put touched the datagram it is put into: its record is no longer where the append began it");
             // The record is last, with no padding now. Its offset survives even a put that moved the pipe.
             const auto new_payload = out_buffer.size() - place - sizeof(pushed_message);
             const auto new_padding = message_padding_size(new_payload);
-            const auto max_write   = proxy.max_write_buffer_size();
+            const auto max_write   = owner.max_write_buffer_size();
             const bool too_long    = new_payload > io::udp::socket::MaxDatagramSize;
             if (too_long || (max_write != static_cast<std::size_t>(-1) && out_buffer.size() + new_padding > max_write)) {
                 // The cap is on what is queued to LEAVE. The marks cut raw builds left before this record are no
                 // output -- 3.3.0 queued nothing for a refused build --: an operand that fits without them is taken
                 // (a mark took its 128 octets of the cap, and an answer that fitted ended its object). They are
                 // counted here alone, where an append is about to be refused, never on the way of one that fits.
-                if (too_long || out_buffer.size() + new_padding - proxy.marks_before(place) > max_write) {
+                if (too_long || out_buffer.size() + new_padding - owner.marks_before(place) > max_write) {
                     // The datagram's refusal, or else the queue's: the guard cuts the whole datagram, the record a
                     // refused FIRST append began with it -- never kept to leave as an EMPTY datagram (Huly QB-304).
                     qb::io::socket::set_last_errno(EMSGSIZE);
