@@ -96,6 +96,7 @@
 #include <chrono>
 #include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -693,11 +694,12 @@ class OutputOnly
     : public qb::io::async::output<OutputOnly>
     , public qb::io::transport::udp {
 public:
-    std::size_t disconnected_events = 0;
-    std::size_t writes              = 0;
-    std::size_t eos_events          = 0;
-    bool        end_at_eos          = false; ///< `on(event::eos)` ends the object itself
-    int         told_reason         = -99;
+    std::size_t  disconnected_events = 0;
+    std::size_t  writes              = 0;
+    std::size_t  eos_events          = 0;
+    bool         end_at_eos          = false; ///< `on(event::eos)` ends the object itself
+    int          told_reason         = -99;
+    std::uint8_t _head_tries         = 0; ///< An application's name must not replace the transport's retry count.
 
     int
     write() noexcept {
