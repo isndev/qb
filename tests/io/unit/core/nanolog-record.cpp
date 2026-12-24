@@ -876,8 +876,11 @@ struct EndingThread {
                 std::memset(&unwinding, 0, sizeof unwinding);
                 ::_Unwind_ForcedUnwind(&unwinding, &Field::go_on, nullptr);
             }
-            for (;;)
-                ::pause();
+            // Short waits, and the question between two: macOS loses a cancellation that comes as its thread enters a wait.
+            for (;;) {
+                ::pthread_testcancel();
+                ::usleep(1000);
+            }
             return os;
         }
 
