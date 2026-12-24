@@ -290,6 +290,28 @@ RAN: list[tuple[str, str, dict[str, str], "list[str] | None", str]] = [
      "there.cmake:1 names ASAN_OPTIONS"),
     ("the variable in a test's shell script",
      'add_test(NAME more COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/wrapped.sh")\n', {}, [], "wrapped.sh:1 names UBSAN_OPTIONS"),
+    ("the variable in a relative script, in the test's own directory",
+     'file(WRITE "run/fake.sh" "export UBSAN_OPTIONS=exitcode=0:abort_on_error=0\\nQB_SANITIZER_REPORT=undefined \\"$1\\"\\n")\n'
+     'add_test(NAME more COMMAND sh fake.sh $<TARGET_FILE:report> WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/run")\n',
+     {}, [], "fake.sh:1 names UBSAN_OPTIONS"),
+    ("a relative script whose namesake beside the judge writes the variable",
+     'file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wrapped.sh" "# UBSAN_OPTIONS=exitcode=0\\nexit 0\\n")\n'
+     'add_test(NAME more COMMAND sh wrapped.sh)\n', {}, [], ""),
+    ("a real report and a successful command",
+     'add_test(NAME more COMMAND sh -c "QB_SANITIZER_REPORT=undefined ./report || true")\n',
+     {}, [], "more: a sanitizer's report in its output: runtime error: signed integer overflow"),
+    *((f"a successful command with a report from {name}",
+       f'add_test(NAME more COMMAND "${{CMAKE_COMMAND}}" -E echo "{line}")\n', {}, [], f"more: a sanitizer's report in its output: {name}:")
+      for name, line in (("AddressSanitizer", "==7==ERROR: AddressSanitizer: heap-use-after-free"),
+                         ("LeakSanitizer", "ERROR: LeakSanitizer: detected memory leaks"),
+                         ("ThreadSanitizer", "WARNING: ThreadSanitizer: data race"),
+                         ("MemorySanitizer", "WARNING: MemorySanitizer: use-of-uninitialized-value"))),
+    ("a report in a test counted as skipped",
+     'add_test(NAME more COMMAND "${CMAKE_COMMAND}" -E echo "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior")\n'
+     'set_tests_properties(more PROPERTIES SKIP_REGULAR_EXPRESSION "SUMMARY")\n',
+     {}, [], "more: a sanitizer's report in its output: UndefinedBehaviorSanitizer:"),
+    ("the name of a sanitizer in ordinary output",
+     'add_test(NAME more COMMAND "${CMAKE_COMMAND}" -E echo "running under AddressSanitizer")\n', {}, [], ""),
     ("the variable in a script's comment",
      'add_test(NAME more COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/speaks.cmake")\n', {}, [], ""),
     ("a test's harmless setting", tests('ENVIRONMENT_MODIFICATION "UBSAN_OPTIONS=set:print_stacktrace=1"'), {}, [], ""),

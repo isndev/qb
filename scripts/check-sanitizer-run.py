@@ -11,7 +11,8 @@ Of the run:
   * the result file is there, was written after the last build, and holds every test the tree registers (`ctest
     --show-only`) and no other: neither a listing (`ctest -N`) nor a selection is the run. No two have one name: the
     file tells them apart by nothing else;
-  * no test is disabled, none failed, and as many ran, skipped ones aside, as the third argument says at least.
+  * no test is disabled, none failed, and as many ran, skipped ones aside, as the third argument says at least;
+  * no test printed a sanitizer's report in the output CTest kept, one it took as a pass or as a skip included.
 
 Of the reports: for each one named, the test qb-core-test-unit-sanitizer-report-<report> ran in that run. It starts a
 program that breaks the rule, in the environment ctest was given, and says how the program ended. Wanted is: by a
@@ -51,6 +52,7 @@ from bounded import bounded
 TEST = "qb-core-test-unit-sanitizer-report-"
 JUDGED = {"WILL_FAIL", "SKIP_RETURN_CODE", "SKIP_REGULAR_EXPRESSION", "PASS_REGULAR_EXPRESSION"}
 RUNTIME = re.compile(r"\b[A-Z]+SAN_OPTIONS\b")
+REPORT = re.compile(r"\b(?:runtime error|(?:HWAddress|Address|Leak|Thread|Memory|UndefinedBehavior|DataFlow)Sanitizer):[^\r\n]*")
 
 
 class Unreadable(Exception):
@@ -135,17 +137,22 @@ def main(argv: list[str]) -> int:
     if os.path.getmtime(path) < os.path.getmtime(os.path.join(build, ".ninja_log")):
         print(f"::error::{path}: older than the last build: the result of another run")
         return 1
-    results, said = {}, {}
+    results, said, reports = {}, {}, []
     for case in ET.parse(path).getroot().iter("testcase"):
-        results[case.get("name", "")] = case.get("status", "")
-        said[case.get("name", "")] = case.findtext("system-out", "")
+        name = case.get("name", "")
+        results[name] = case.get("status", "")
+        said[name] = case.findtext("system-out", "")
+        told = next(filter(None, (REPORT.search(part.text or "") for part in case
+                                  if part.tag in ("system-out", "system-err", "failure", "error"))), None)
+        if told:
+            reports.append(f"{name}: a sanitizer's report in its output: {told.group()}")
     listed = subprocess.run(["ctest", "--test-dir", build, "--show-only=json-v1"], check=True, stdout=subprocess.PIPE,
                             text=True)
     listing = json.loads(listed.stdout)["tests"]
     tests = {test["name"]: test for test in listing}
     errors = [f"{times} tests are named {name}: the result file does not tell them apart"
               for name, times in Counter(test["name"] for test in listing).items() if times > 1]
-    errors += judged_run(results, set(tests), fewest)
+    errors += judged_run(results, set(tests), fewest) + reports
     for report in wanted:
         name = TEST + report
         if results.get(name) != "run" or not ended(said.get(name, ""), signal=True):
