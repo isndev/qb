@@ -369,11 +369,14 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
     int final_len = 0;
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + total, &final_len) != 1) {
         if (is_aead) {
-            // A tag that does not verify, which the peer sends at will: 3.3.0's code, with no call into the thread's
-            // queue. OpenSSL queues nothing for it (read: 3.5.7, 3.5.10, 3.6.3, 4.0.3), and the queue is left as it
-            // was, the program's entries where they were (crypto.h, openssl_error_drain). From 4.1 it queues one entry
-            // (read: 4.1.1), which refused_tag() takes away: the floor of the define is where that was read.
-#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+            // A tag that does not verify, which the peer sends at will. OpenSSL 3 queues nothing for it (read: 3.5.7,
+            // 3.5.10, 3.6.3): 3.3.0's code there, with no call into the thread's queue, which is left as it was, the
+            // program's entries where they were (crypto.h, openssl_error_drain). OpenSSL from 4.1 queues one entry
+            // (read: 4.1.1; 4.0.3 queues none), which refused_tag() takes away. The call is compiled for every OpenSSL
+            // 4: the library a program runs on is the one of its major version that the system has, so a build against
+            // 4.0 runs on 4.1 with qb not built again -- a build against 3 loads a 3, which never queues it. It costs
+            // one look at the newest entry for a refused tag.
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
             errors.refused_tag();
 #endif
             return std::nullopt; // authentication failed

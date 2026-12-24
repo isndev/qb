@@ -365,6 +365,10 @@ Context::native() const noexcept {
 // Both factories make their SSL_CTX under the scope their first setting opens -- one scope for the two, what
 // min_version(TlsVersion::v1_2) alone paid: refused, the context is empty, error() says why with OpenSSL's reason, and
 // what OpenSSL queued goes with the scope. An empty context with no error left that entry on the thread.
+// The state that carries the context's role is attached by ctx_own(). When OpenSSL refuses to attach it, the first
+// setting that needs a state makes one, with the client's role: right for a client, and for adopt() and share(), which
+// give that role to a context that carries none. A server's context said ok() all the same, and its alpn() then
+// offered its protocols as a client does and selected none: server() says why instead, and is not ok().
 Context
 Context::client() {
     Context ctx;
@@ -391,6 +395,8 @@ Context::server(std::filesystem::path cert, std::filesystem::path key) {
         ctx._ctx                                = ctx_own(c, /*is_server*/ true);
         if (!c)
             ctx.fail(ctx_with_reason(errors, "SSL_CTX_new failed"));
+        else if (!ctx_get_state(c))
+            ctx.fail(ctx_with_reason(errors, "the context's state could not be attached"));
         else if (SSL_CTX_set_min_proto_version(c, ctx_ossl_version(TlsVersion::v1_2)) != 1)
             ctx.fail(ctx_with_reason(errors, "SSL_CTX_set_min_proto_version failed"));
     }

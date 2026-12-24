@@ -655,8 +655,8 @@ policy.
   reads its own entries before it calls `qb::crypto`. Where OpenSSL queues nothing -- an AEAD tag that does not verify
   (`decrypt()`, `verify_token()`, `decrypt_with_metadata()`, `ecies_decrypt()`), an ECDSA signature that is not DER
   (`ec_verify()`); read on OpenSSL 3.5.7, 3.6.3 and 4.0.3 -- no call is made into the queue, which is as it was, as
-  in 3.3.0; where OpenSSL queues one entry for a refused tag (4.1), that entry alone is taken away. A call that
-  succeeds touches nothing (see Fixed).
+  in 3.3.0; a build against OpenSSL 4 looks at the queue's newest entry for the one OpenSSL 4.1 queues for a refused
+  tag, and takes that entry alone away. A call that succeeds touches nothing (see Fixed).
 
 - **A digest OpenSSL refuses is an empty string, for `md5()`, `sha1()`, `sha256()` and `sha512()` of a string as of a
   stream (Huly QB-1284).** An empty string means the digest was not computed: a program that compares two digests
@@ -4590,7 +4590,10 @@ policy.
     `ecies_decrypt()`), which a peer sends at will, and an ECDSA signature that is not DER run 3.3.0's code: OpenSSL
     queues nothing for them (3.5.7, 3.5.10, 3.6.3, 4.0.3), no call is made into the queue, and what the program held
     there stays, marks included. OpenSSL from 4.1 queues one entry for such a tag ("Provider routines::bad decrypt",
-    read on 4.1.1): there the queue's newest entry is taken away when it is that one, and only then.
+    read on 4.1.1): the queue's newest entry is taken away when it is that one, and only then. A build against any
+    OpenSSL 4 makes that look -- one built against 4.0 runs on a 4.1 library with qb not built again --, one call for
+    a refused tag; a build against OpenSSL 3, whose library never queues it, makes none. An entry of the program's
+    that says the very same, left the queue's newest before a refused tag, is not told from OpenSSL's by that look.
   - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
     mark.
   - Not reached, in 3.3.0 as now: a call OpenSSL serves can leave an entry of OpenSSL's when an allocation was refused
@@ -4600,6 +4603,7 @@ policy.
   Witnessed in `qb-io-test-unit-crypto-reachable-edges` (`CryptoOpensslErrorQueue`:
   `ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty`,
   `ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItWas`, `ARefusedTagsOwnEntryIsTakenAwayAndNoOther`,
+  `ARefusedTagLooksAtTheNewestEntryInABuildAgainstOpenSsl4AndNowhereElse`,
   `AKeyOperationNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusalThatNamesNoReasonLeavesNothingEither`,
   `NoCallThatSucceedsLeavesAnEntryOrTakesOne`; `CryptoReachableEdgesTest`: `AnIteratedDigestIsTheDigestOfTheDigest`,
   `AStreamDigestOnePartOfWhichIsRefusedIsEmpty`), `qb-io-test-unit-crypto-primitives`
@@ -4640,8 +4644,12 @@ policy.
   OpenSSL's reason in the queue --; a newest entry with no code took no mark, and the end of the call then removed
   what it had found. `Context::client()` and `Context::server()` make their `SSL_CTX` under the same scope as their
   first setting: when OpenSSL refuses it, the empty context says why in `error()` and the queue is as it was found,
-  where it had no error to tell and left OpenSSL's entry on the thread, as in 3.3.0. Witnessed in
-  `qb-io-test-system-tls-accept-queue` (`AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFoundIt`) and
+  where it had no error to tell and left OpenSSL's entry on the thread, as in 3.3.0. `Context::server()` also says
+  why, and is not `ok()`, when OpenSSL refuses to attach the state that carries the context's role: it said `ok()`,
+  as in 3.3.0, and `alpn()` then made a state with the client's role -- the server offered its protocols as a client
+  does and selected none. Witnessed in `qb-io-test-system-tls-accept-queue`
+  (`AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFoundIt`,
+  `AContextMadeWithAnAllocationRefusedKeepsItsRoleOrSaysWhy`) and
   `qb-io-test-unit-ssl-context-guards`
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, with `ciphersuites()` and `dh_params()`;
   `AServedConfigurationLeavesTheQueueAsItFoundIt`; `ARefusalNamesItsReasonWhenTheThreadAlreadyHoldsTheSameOne`;
