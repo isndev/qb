@@ -1758,6 +1758,13 @@ policy.
     own packets ask once more -- and the call returns: from there a pass repeats only when a handler or a credit asks,
     as before.
 
+- **A read or a write on a TLS socket no longer empties an OpenSSL error queue that holds nothing (Huly QB-1284).**
+  `SSL_get_error()` needs that queue, which every session of the thread shares, empty before the call it judges:
+  `ssl::socket` emptied it before each one, sixteen slots every time. It now asks first, and empties it when an earlier
+  call of the thread left something there. What a read or a write answers is unchanged. On x86-64 with g++ 14 and
+  OpenSSL 3.5, a message of an echo over two `io<>` takes 25 801 instructions where 3.3.0 took 29 030, and a read that
+  finds nothing 1 407 where it took 2 085. Cases: `SslErrorQueue` (`qb-io-test-system-ssl-context-handshake`).
+
 ### Fixed
 
 - **On Windows, a TLS client trusts the authorities Windows trusts, and connects to a public server (Huly QB-1284).**
