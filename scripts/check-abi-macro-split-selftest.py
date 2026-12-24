@@ -10,7 +10,7 @@ verdict: the exit status, the place of every finding and its words, and that not
     must ACCEPT -- the plant and its neighbour differ by the one thing the rule reads: the conditionals that govern
     and every directive that opens one, each build-mode macro by name and the three library prefixes, the governed
     lines, the derived macros to their fixpoint, a line governed on its own, `qb::debug`, an `assert` whose argument
-    writes, the six things no reason answers, each rule that refuses a file whole, each way an annotation is not one;
+    writes, what no reason answers, each rule that refuses a file whole, each way an annotation is not one;
   * a refusal ANSWERED as the guard prints it -- its comment written where it says, a reason in the placeholder's
     place -- and the second run required clean, the unit pinned;
   * the digest, computed here from the recipe the head states and required equal to the guard's, then every change
@@ -444,17 +444,17 @@ def governing(r: Control) -> None:
         for name in UNDER_PREFIX] + [
         Case("near it: " + name, member("#ifdef " + name)) for name in NEAR_NAMES])
     r.batch("a macro's name is one wherever it is a token, DEBUG behind ::, . or -> too", [
-        Case("NDEBUG behind ::", "int a = Level::NDEBUG;\n", own(1, "NDEBUG")),
-        Case("__OPTIMIZE__ behind .", "int a = level.__OPTIMIZE__;\n", own(1, "__OPTIMIZE__")),
-        Case("_DEBUG behind ->", "int a = level->_DEBUG;\n", own(1, "_DEBUG")),
-        Case("DEBUG alone", "int a = DEBUG;\n", own(1, "DEBUG")),
-        Case("DEBUG behind an operator that is none of the three", "int a = b - DEBUG; int c = b > DEBUG;\n",
+        Case("NDEBUG behind ::", "int a{Level::NDEBUG};\n", own(1, "NDEBUG")),
+        Case("__OPTIMIZE__ behind .", "int a{level.__OPTIMIZE__};\n", own(1, "__OPTIMIZE__")),
+        Case("_DEBUG behind ->", "int a{level->_DEBUG};\n", own(1, "_DEBUG")),
+        Case("DEBUG alone", "int a{DEBUG};\n", own(1, "DEBUG")),
+        Case("DEBUG behind an operator that is none of the three", "int a{b - DEBUG}; int c{b > DEBUG};\n",
              own(1, "DEBUG")),
         Case("DEBUG in a conditional's directive", member("#if DEBUG"), under(3, "#if DEBUG")),
         Case("DEBUG behind ::, which a project's -DDEBUG=ALT makes A::ALT", "struct T { char x[A::DEBUG]; };\n",
              own(1, "DEBUG")),
-        Case("DEBUG behind . and ->, and behind :: with blanks", "int b = l.DEBUG;\nint c = p->DEBUG;\n"
-             "int d = LogLevel :: DEBUG;\n", own(1, "DEBUG"), own(2, "DEBUG"), own(3, "DEBUG")),
+        Case("DEBUG behind . and ->, and behind :: with blanks", "int b{l.DEBUG};\nint c{p->DEBUG};\n"
+             "int d{LogLevel :: DEBUG};\n", own(1, "DEBUG"), own(2, "DEBUG"), own(3, "DEBUG")),
     ])
     r.batch("a conditional that names a macro which pastes a name governs: what it tests is not read here", [
         Case("##", "#define QB_P1(a, b) a##b\n" + member("#if QB_P1(NDE, BUG)"), under(4, "#if QB_P1(NDE, BUG)")),
@@ -528,10 +528,10 @@ def derived_macros(r: Control) -> None:
                {"src/a.h": "#define QB_ID(debug) debug\n#define QB_IT(a, NDEBUG) (a + NDEBUG)\nint i = QB_ID(3) + QB_IT(1, 2);\n"
                 + member("#if QB_IT(1, 2)")}, derived=[])
     r.refused("the argument is read where it is written",
-              {"src/a.h": "#define QB_ID(debug) debug\nint i = QB_ID(debug);\n"}, {"src/a.h": [own(2, "debug")]},
+              {"src/a.h": "#define QB_ID(debug) debug\nint i{QB_ID(debug)};\n"}, {"src/a.h": [own(2, "debug")]},
               derived=[])
     r.refused("a name in parentheses behind an object-like macro is no parameter",
-              {"src/a.h": "#define QB_ID (debug)\nint i = QB_ID;\n"}, {"src/a.h": [own(2, "QB_ID")]}, derived=["QB_ID"])
+              {"src/a.h": "#define QB_ID (debug)\nint i{QB_ID};\n"}, {"src/a.h": [own(2, "QB_ID")]}, derived=["QB_ID"])
     level = "nanolog::LogLevel::DEBUG"
     r.accepted("a logging macro whose whole replacement is cast to void: the level's name selects no value",
                {"src/a.h": "#define QB_LOG(X) (void) (is_logged(%s) && LOG(%s) << X)\n"
@@ -541,12 +541,14 @@ def derived_macros(r: Control) -> None:
                         ("a value behind the one cast to void", "#define QB_LOG(X) (void) (X), int(%s)" % level),
                         ("a value beside it", "#define QB_LOG(X) (void) (X) + (%s)" % level),
                         ("a cast to a type that is not void", "#define QB_LOG(X) (void *) (%s + X)" % level),
-                        ("a value written in one cast to void", "#define QB_LOG(X) (void) (X = %s)" % level),
-                        ("a value added in one cast to void", "#define QB_LOG(X) (void) (X += %s)" % level),
                         ("DEBUG alone in one cast to void", "#define QB_LOG(X) (void) (DEBUG + X)"),
                         ("NDEBUG behind :: in one cast to void", "#define QB_LOG(X) (void) (Level::NDEBUG + X)")):
-        r.refused("near it: " + label, {"src/a.h": text + "\nint i = QB_LOG(1);\n"}, {"src/a.h": [own(2, "QB_LOG")]},
+        r.refused("near it: " + label, {"src/a.h": text + "\nint i{QB_LOG(1)};\n"}, {"src/a.h": [own(2, "QB_LOG")]},
                   derived=["QB_LOG"])
+    for label, sign in (("written", "="), ("added", "+=")):
+        r.refused("near it: a value %s in one cast to void, and the line that uses it" % label,
+                  {"src/a.h": "#define QB_LOG(X) (void) (X %s %s)\nint i{QB_LOG(1)};\n" % (sign, level)},
+                  {"src/a.h": [(1, "right of an assignment"), own(2, "QB_LOG")]}, derived=["QB_LOG"])
     r.refused("to a fixpoint: a macro derived from one derived from one",
               {"src/a.h": "#define QB_C (QB_B + 1)\n#define QB_B QB_A\n#define QB_A NDEBUG\n" + member("#if QB_C")},
               {"src/a.h": [under(6, "#if QB_C")]}, derived=["QB_A", "QB_B", "QB_C"])
@@ -566,46 +568,46 @@ def derived_macros(r: Control) -> None:
 
 def on_its_own(r: Control) -> None:
     r.batch("a line governed on its own: it names a build-mode macro or `debug`", [
-        Case("a line of code that names a build-mode macro", "int level = __OPTIMIZE__ + 0;\n",
+        Case("a line of code that names a build-mode macro", "int level{__OPTIMIZE__ + 0};\n",
              own(1, "__OPTIMIZE__")),
-        Case("two of them on a line", "int level = NDEBUG + _DEBUG;\n", own(1, "NDEBUG", "_DEBUG")),
+        Case("two of them on a line", "int level{NDEBUG + _DEBUG};\n", own(1, "NDEBUG", "_DEBUG")),
         Case("a directive that names one", "#error built with NDEBUG\n", own(1, "NDEBUG")),
         Case("qb::debug", rec("    char pad[qb::debug ? 16 : 8];"), own(3, "debug")),
         Case("debug, unqualified", "inline bool on() { if (debug) { log(); } }\n", own(1, "debug")),
-        Case("debug behind .", "bool c = options.debug;\n", own(1, "debug")),
-        Case("debug behind ->", "bool d = options->debug;\n", own(1, "debug")),
-        Case("debug at a line's start", "bool e =\ndebug;\n", own(2, "debug")),
+        Case("debug behind .", "bool c{options.debug};\n", own(1, "debug")),
+        Case("debug behind ->", "bool d{options->debug};\n", own(1, "debug")),
+        Case("debug at a line's start", "bool e{\ndebug};\n", own(2, "debug")),
         Case("near it: debugger, my_debug, Debug, debug_, a string, a comment",
              'bool a = debugger; bool b = my_debug; bool c = Debug; bool d = debug_; // debug\n'
              'const char *s = "debug"; char k = \'d\'; /* qb::debug */\n'),
-        Case("a line behind a division, which opens no comment", "int half = 8 / 2;\nint level = NDEBUG;\n",
+        Case("a line behind a division, which opens no comment", "int half = 8 / 2;\nint level{NDEBUG};\n",
              own(2, "NDEBUG")),
-        Case("a line that holds a division with no blank before the name", "int half = 8/2; int level = NDEBUG;\n",
+        Case("a line that holds a division with no blank before the name", "int half = 8/2; int level{NDEBUG};\n",
              own(1, "NDEBUG")),
-        Case("a line behind an #include that another line's > would close", "#include <a\nint level = NDEBUG > 1;\n",
+        Case("a line behind an #include that another line's > would close", "#include <a\nint level{NDEBUG > 1};\n",
              own(2, "NDEBUG")),
         Case("a line behind a name with a string directly behind it, no raw string's prefix",
-             'const char *s = "%" PRIu64"x(";\nint level = NDEBUG;\n', own(2, "NDEBUG")),
-        Case("a line before a raw string never closed", 'int level = NDEBUG; const char *s = R"x(a\n',
+             'const char *s = "%" PRIu64"x(";\nint level{NDEBUG};\n', own(2, "NDEBUG")),
+        Case("a line before a raw string never closed", 'int level{NDEBUG}; const char *s = R"x(a\n',
              own(1, "NDEBUG")),
         Case("a line behind a raw string's prefix and no delimiter",
-             'const char *s = R"a b(c)a b";\nint level = NDEBUG;\n',
+             'const char *s = R"a b(c)a b";\nint level{NDEBUG};\n',
              own(2, "NDEBUG")),
-        Case("a line behind an #error with an apostrophe", "#error don't\nint level = NDEBUG;\n#error can't\n",
+        Case("a line behind an #error with an apostrophe", "#error don't\nint level{NDEBUG};\n#error can't\n",
              own(2, "NDEBUG")),
-        Case("a line behind an #include never closed", "#include <a'b\nint level = NDEBUG;\nchar c = 'x';\n",
+        Case("a line behind an #include never closed", "#include <a'b\nint level{NDEBUG};\nchar c = 'x';\n",
              own(2, "NDEBUG")),
-        Case("a line that holds a digit separator before the name", "int q = 1'0; int level = NDEBUG;\n",
+        Case("a line that holds a digit separator before the name", "int q = 1'0; int level{NDEBUG};\n",
              own(1, "NDEBUG")),
-        Case("one behind a hexadecimal digit", "int q = 0xA'B; int level = NDEBUG;\n", own(1, "NDEBUG")),
+        Case("one behind a hexadecimal digit", "int q = 0xA'B; int level{NDEBUG};\n", own(1, "NDEBUG")),
         Case("a line that holds an escaped quote before the name",
-             "char c = '\\''; int level = NDEBUG; char d = 'x';\n",
+             "char c = '\\''; int level{NDEBUG}; char d = 'x';\n",
              own(1, "NDEBUG")),
-        Case("a character literal's prefix that holds a digit", "auto c = u8'x'; int level = NDEBUG;\n",
+        Case("a character literal's prefix that holds a digit", "auto c = u8'x'; int level{NDEBUG};\n",
              own(1, "NDEBUG")),
-        Case("a line before a comment never closed", "int level = NDEBUG; /* a\n", own(1, "NDEBUG")),
-        Case("a line before a number that ends the file", "int level = NDEBUG;\ndouble d = 1e", own(1, "NDEBUG")),
-        Case("a line before a literal that ends the file", "int level = NDEBUG;\n#error don't", own(1, "NDEBUG")),
+        Case("a line before a comment never closed", "int level{NDEBUG}; /* a\n", own(1, "NDEBUG")),
+        Case("a line before a number that ends the file", "int level{NDEBUG};\ndouble d = 1e", own(1, "NDEBUG")),
+        Case("a line before a literal that ends the file", "int level{NDEBUG};\n#error don't", own(1, "NDEBUG")),
         Case("near it: a directive other than #define is not read for `debug`",
              "#include <debug/vector>\n#if 0\n#error no debug here\n#endif\n#pragma debug\n"),
     ])
@@ -656,6 +658,35 @@ def on_its_own(r: Control) -> None:
 
 
 def no_reason_answers(r: Control) -> None:
+    r.batch("macros and assignments that must be rewritten", [
+        Case("an alias for assert", "#define Q assert\nvoid f(int& n) { Q(++n); }\n", (1, "names `assert`")),
+        Case("a call in a replacement", "#define CHECK(x) assert /* why */ (x)\n", (1, "names `assert`")),
+        Case("a definition of assert", "#define assert(x) ((void)0)\n", (1, "defines `assert`")),
+        Case("near it: another name, a comment and a string",
+             '#define VERIFY(x) my_assert(x, "assert") /* assert */\n'),
+        Case("a void cast discards the result of the assignment",
+             "#define HIT(n) (void)(n = A::DEBUG)\nconstexpr int size(){ int n=1; HIT(n); return n; }\n"
+             "struct T { char x[size()]; };\n", (1, "right of an assignment"), (2, "returns a value")),
+        Case("a compound assignment inside a call", "#define ADD(n) use((n += (qb::debug)))\n",
+             (1, "right of an assignment")),
+        Case("a derived name beyond a splice", "#define MODE NDEBUG\n#define SET(n) n or_eq \\\n MODE\n",
+             (3, "right of an assignment")),
+        Case("an assignment in code over two lines", fn("    (void)(n =", "        (A::DEBUG));"),
+             (3, "right of an assignment")),
+        Case("a reason cannot answer the assignment",
+             "n = DEBUG; " + allow("set.h", "n = DEBUG;") + "\n", (1, "right of an assignment"), name="set.h"),
+        Case("near it: compare the level", "#define SAME(n) (void)(n == A::DEBUG)\nSAME(1);\n"),
+        Case("near it: the parameter stands for the argument", "#define SET_ARG(DEBUG) (n = DEBUG)\nSET_ARG(1);\n"),
+        Case("near it: an assignment from an ordinary name", "#define TAKE(n) (void)(n = A::NORMAL)\nTAKE(n);\n"),
+        Case("near it: a comment and a string", '#define TEXT(n) n = "DEBUG" /* = DEBUG */\n'),
+    ])
+    r.said("name the rewrite for a macro hiding assert", {"src/a.h": "#define Q assert\n"},
+           ("write `assert` directly",), absent=("to keep it",))
+    r.said("name the rewrite for an assignment", {"src/a.h": "#define HIT(n) (void)(n = A::DEBUG)\n"},
+           ("assign the same value in both modes",), absent=("to keep it",))
+    r.said("sizeof without parentheses still looks like a write", {"src/a.h": fn("    assert(sizeof n++);")},
+           ("write it without the side effect",))
+    r.accepted("near it: sizeof without a write", {"src/a.h": fn("    assert(sizeof n);")})
     at = "under `#ifndef NDEBUG`"
     stale = " // abi-lint: allow 000000000000 " + REASON
     r.batch("six things no reason answers", [
@@ -665,7 +696,7 @@ def no_reason_answers(r: Control) -> None:
         Case("co_yield and a value", fn("#ifndef NDEBUG", "    co_yield n;", "#endif"), closed(2, 3, at, "returns")),
         Case("return, its value on the next line", fn("#ifndef NDEBUG", "    return", "        n;", "#endif"),
              closed(2, 3, at, "returns")),
-        Case("return ends the file, its value in none of its lines", "int level = NDEBUG; return",
+        Case("return ends the file, its value in none of its lines", "int level{NDEBUG}; return",
              closed(1, 1, "governed on its own", "returns")),
         Case("return in a #define, within the line", "#ifndef NDEBUG\n#define QB_N1 return 1\n#endif\n",
              closed(1, 2, at, "returns")),
@@ -934,7 +965,7 @@ def annotations(r: Control) -> None:
         Case("a // comment a backslash continues onto the place is removed",
              rec("#ifndef NDEBUG // debug builds \\", "   only", "    int dbg;", "#endif"),
              under(4, "#ifndef NDEBUG"), pinned=1),
-        Case("a line governed on its own", "int level = NDEBUG + 0; // which\n", own(1, "NDEBUG"), pinned=1),
+        Case("a line governed on its own", "int level{NDEBUG + 0}; // which\n", own(1, "NDEBUG"), pinned=1),
         Case("a line that names `debug`", rec("    char pad[qb::debug ? 16 : 8];"), own(3, "debug"), pinned=1),
         Case("an `assert` over two lines: the comment ends the last", fn("    assert(n", "           += 2);"),
              writes(3), pinned=1),
@@ -1179,20 +1210,20 @@ def beside_the_reading(r: Control) -> None:
         Case("near it: a quoted name that holds //", '#include "../qb//io.h"\n'),
         Case("near it: a quoted name that holds an apostrophe", "#include \"it's.h\"\n"),
         Case("a comment directly behind a constant that ends in E", "int q = 0xE/* NDEBUG */;\n"),
-        Case("a number of two digits plus a character, then the name", "int q = 12+'a'; int level = NDEBUG;\n",
+        Case("a number of two digits plus a character, then the name", "int q = 12+'a'; int level{NDEBUG};\n",
              own(1, "NDEBUG")),
         Case("a raw string directly behind a number and a comma, then the name",
-             'void g() { f(1,R"(")"); int level = NDEBUG; }\n', own(1, "NDEBUG")),
+             'void g() { f(1,R"(")"); int level{NDEBUG}; }\n', own(1, "NDEBUG")),
         Case("a variable named embed, first on its line", "void f(int embed) {\n    embed = 3;\n}\n"),
-        Case("a division by a number, then the name", "int half = n/2; int level = NDEBUG;\n",
+        Case("a division by a number, then the name", "int half = n/2; int level{NDEBUG};\n",
              own(1, "NDEBUG")),
         *[Case("a raw string of prefix %s that holds a quote, then the name" % p,
-               'const auto *s = %s"x(")x"; int level = NDEBUG;\n' % p, own(1, "NDEBUG"))
+               'const auto *s = %s"x(")x"; int level{NDEBUG};\n' % p, own(1, "NDEBUG"))
           for p in ("R", "u8R", "uR", "UR", "LR")],
         Case("near it: a literal's suffix spelled as the name", "auto q = 1_DEBUG + 0x1NDEBUG;\n"),
-        Case("a wide string that opens a parenthesis, then the name", 'const wchar_t *w = L"x("; int level = NDEBUG;\n',
+        Case("a wide string that opens a parenthesis, then the name", 'const wchar_t *w = L"x("; int level{NDEBUG};\n',
              own(1, "NDEBUG")),
-        Case("code behind a block comment that began on the line above", "int a; /* x\n y */ int level = NDEBUG;\n",
+        Case("code behind a block comment that began on the line above", "int a; /* x\n y */ int level{NDEBUG};\n",
              own(2, "NDEBUG")),
         Case("a nested #ifdef that names __pragma is no pragma",
              "#ifdef NDEBUG " + allow("pr.h", "#ifdef NDEBUG", "#ifdef __pragma", "#endif", "int a;")
@@ -1216,21 +1247,21 @@ def beside_the_reading(r: Control) -> None:
              closed(1, 1, "under `#if defined(NDEBUG) && @QB_FLAG@`", "cmake"), name="tv.h.cmakein"),
     ])
     r.batch("texts a compiler takes and few headers hold", [
-        Case("a name that ends in R behind a `$`, before a string", 'const char *s = $R"x(";\nint level = NDEBUG;\n',
+        Case("a name that ends in R behind a `$`, before a string", 'const char *s = $R"x(";\nint level{NDEBUG};\n',
              own(2, "NDEBUG")),
         Case("a string's suffix named R", 'auto a = "x"R;\nint b;\n'),
         Case("a # inside a line of code no compiler reads", "#if 0\nx # include <a//b.h>\n#endif\n"),
         Case("__has_include outside a directive, in code no compiler reads",
              "#if 0\nint q = __has_include(<a//b.h>);\n#endif\n"),
         Case("a string behind R that is no raw string, in code no compiler reads",
-             '#if 0\nconst char *s = R"a b"; int level = NDEBUG;\n#endif\n', own(2, "NDEBUG")),
+             '#if 0\nconst char *s = R"a b"; int level{NDEBUG};\n#endif\n', own(2, "NDEBUG")),
         Case("an #include never closed on its line, a `>` below it",
-             "#if 0\n#include <a\nint level = NDEBUG; bool more = 1 > 0;\n#endif\n", own(3, "NDEBUG")),
+             "#if 0\n#include <a\nint level{NDEBUG}; bool more = 1 > 0;\n#endif\n", own(3, "NDEBUG")),
         Case("a number whose exponent's sign is followed by a prefix, as a macro's argument",
-             'const char *q = QB_S(0xE+R"("NDEBUG")");\n', own(1, "NDEBUG")),
+             'const char *q{QB_S(0xE+R"("NDEBUG")")};\n', own(1, "NDEBUG")),
         Case("a blank as a character directly behind a digit, a string directly behind it",
-             "const char *q = QB_S(1' '\"x\"); int level = NDEBUG;\n", own(1, "NDEBUG")),
-        Case("a backslash that ends the file's last line", "int level = NDEBUG \\\n", own(1, "NDEBUG")),
+             "const char *q = QB_S(1' '\"x\"); int level{NDEBUG};\n", own(1, "NDEBUG")),
+        Case("a backslash that ends the file's last line", "int level{NDEBUG} \\\n", own(1, "NDEBUG")),
         Case("the name behind an #else, which a compiler reads past", "#ifdef QB_X\nint a;\n#else NDEBUG\nint b;\n#endif\n"),
         Case("the name behind an #undef's, which a compiler reads past",
              "#undef QB_U NDEBUG\n#ifdef QB_U\nint a;\n#endif\n"),
@@ -1247,9 +1278,9 @@ def beside_the_reading(r: Control) -> None:
     ])
     r.batch("texts no compiler takes: the scan ends, and says what it says of the rest", [
         Case("two backslashes at the end of an unclosed literal, a blank line below",
-             "#error don't\\\\\n\nint level = NDEBUG;\n", own(3, "NDEBUG")),
+             "#error don't\\\\\n\nint level{NDEBUG};\n", own(3, "NDEBUG")),
         Case("a quote behind a number, the file's last character", "#error 6'"),
-        Case("a raw string never closed", 'const char *s = R"(abc\nint level = NDEBUG;\n'),
+        Case("a raw string never closed", 'const char *s = R"(abc\nint level{NDEBUG};\n'),
         Case("an `assert` never closed", "void f(int n) {\n    assert(++n", writes(2)),
         Case("a comment that holds a conditional, then one never closed: the first refusal is said",
              "/*\n#ifdef QB_X\n*/\n#if QB_Y\nint a;\n", whole("line 2 begins with a conditional's directive")),
@@ -1263,7 +1294,7 @@ def beside_the_reading(r: Control) -> None:
     r.accepted("--units-to before --context, the order the usage line prints",
                {"src/a.h": "int a;\n", "ctx/b.h": "int b;\n"}, "--units-to", "u.tsv", "--context", "ctx", "src")
     r.usage("an empty path", {"src/a.h": "int a;\n"}, "no other option but -h", "")
-    top = r.tree({"src/a.h": "int level = NDEBUG; // caf\u00e9\n"})
+    top = r.tree({"src/a.h": "int level{NDEBUG}; // caf\u00e9\n"})
     kept, r.env = r.env, {k: v for k, v in r.env.items() if k != "PYTHONUTF8"}
     r.env.update(PYTHONIOENCODING="ascii")
     try:
@@ -1286,7 +1317,7 @@ def what_is_said(r: Control) -> None:
     """The words a reader acts on: where the comment goes, what the lines are, which advice closes the run."""
     print("what a run says beside its findings:")
     comments, rewriting = "A line a build mode alone compiles is refused", "A finding that prints no comment to write"
-    r.said("a refusal a comment answers: the advice on comments, and no other", {"src/a.h": "int level = NDEBUG;\n"},
+    r.said("a refusal a comment answers: the advice on comments, and no other", {"src/a.h": "int level{NDEBUG};\n"},
            (comments, "to keep it, end line 1 with: "), absent=(rewriting,))
     r.said("a refusal no comment answers: the advice on rewriting, and no other",
            {"src/a.h": "#ifdef NDEBUG\n#pragma pack(1)\n#endif\n"}, (rewriting,), absent=(comments, "to keep it"))
@@ -1296,13 +1327,13 @@ def what_is_said(r: Control) -> None:
            {"src/a.h": "int a;\n", "ctx/d.h": "int a;\n#endif\n"}, (rewriting,), "--context", "ctx", "src",
            absent=(comments, "to keep it"))
     r.said("a // comment on another line leaves the place's instruction alone",
-           {"src/a.h": "// top\nint level = NDEBUG;\n"}, ("to keep it, end line 2 with: ",))
-    r.said("a block comment that ends the place is not replaced", {"src/a.h": "int level = NDEBUG; /* why */\n"},
+           {"src/a.h": "// top\nint level{NDEBUG};\n"}, ("to keep it, end line 2 with: ",))
+    r.said("a block comment that ends the place is not replaced", {"src/a.h": "int level{NDEBUG}; /* why */\n"},
            ("to keep it, end line 1 with: ",))
-    r.said("a // comment that ends the place, begun on it, is replaced", {"src/a.h": "int level = NDEBUG; // why\n"},
+    r.said("a // comment that ends the place, begun on it, is replaced", {"src/a.h": "int level{NDEBUG}; // why\n"},
            ("to keep it, replace the `//` comment that ends line 1 with: ",))
     r.said("a line that names a macro and whose `assert` writes: both are said",
-           {"src/a.h": fn("    int x = NDEBUG; assert(++n);")},
+           {"src/a.h": fn("    int x{NDEBUG}; assert(++n);")},
            ("a line that names `NDEBUG`: it expands, or selects, differently by build mode, and whose `assert` argument "
             "writes",))
     r.said("an #error is no code: `debug` in it is not named", {"src/a.h": "#error NDEBUG debug\n"},
@@ -1315,12 +1346,12 @@ def what_is_said(r: Control) -> None:
     r.said("a line end that is U+0085: its escape", {"src/a.h": "int a;\u0085int b;\n"}, ("escape, `\\u0085`",))
     # A digest written out: one asked for otherwise would void the pins a header already holds.
     r.said("code behind a block comment that began above: its own line is shown, and its digest asked for",
-           {"src/a.h": "int a; /* x\n y */ int level = NDEBUG;\n"},
-           ("     2 |  y */ int level = NDEBUG;", "abi-lint: allow b561f4ea02b5 "), absent=("     1 | int a;",))
+           {"src/a.h": "int a; /* x\n y */ int level{NDEBUG};\n"},
+           ("     2 |  y */ int level{NDEBUG};", "abi-lint: allow 862838137811 "), absent=("     1 | int a;",))
     r.said("a backslash that ends the file's last line: the digest of that line alone",
-           {"src/a.h": "int level = NDEBUG \\\n"}, ("abi-lint: allow e57cdc26b326 ",))
+           {"src/a.h": "int level{NDEBUG} \\\n"}, ("abi-lint: allow 9fbf746171cf ",))
     pinned = "#ifndef NDEBUG " + allow("a.h", "#ifndef NDEBUG", "int dbg;")
-    alone = "int level = NDEBUG;"
+    alone = "int level{NDEBUG};"
     r.said("a pinned unit is listed with its lines, and a branch's with its directive",
            {"src/a.h": member(pinned), "src/b.h": "%s %s\n" % (alone, allow("b.h", alone))},
            ("1 governed line(s) (4-4) under `#ifndef NDEBUG`: " + REASON, "1 governed line(s) (1-1): " + REASON,
