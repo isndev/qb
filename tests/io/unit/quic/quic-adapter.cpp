@@ -9135,7 +9135,8 @@ TEST(QuicAdapterConnector, AReconnectFromTheCloseOfAStartsFailedTransportIsTaken
  * @brief Huly QB-1283: what a packet drain throws -- an allocation building a packet -- left it before
  *        it armed the timer. A start whose first flush threw had started -- connecting, its socket bound -- and never
  *        sent its Initial: no handshake timeout came, and a connect() again said false; a connection whose timeout's
- *        flush threw waited for a datagram -- no idle timeout. Its guard arms the timer on every way out.
+ *        flush threw waited for a datagram -- no idle timeout. Its guard arms the timer on every way out. The start says
+ *        that it started (Huly QB-1284).
  */
 TEST(QuicAdapterConnector, APacketDrainThatThrowsArmsTheTimerAllTheSame) {
     for (const bool at_the_start : {true, false}) {
@@ -9146,8 +9147,7 @@ TEST(QuicAdapterConnector, APacketDrainThatThrowsArmsTheTimerAllTheSame) {
         if (at_the_start) {
             raw->next_timeout_at            = std::chrono::steady_clock::now(); // a timer armed from now on is due at once
             raw->throw_on_next_packet_drain = true;
-            EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
-                      "packet drain boom");
+            EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
             EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting) << "the start had started";
         } else {
             ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
@@ -9165,7 +9165,7 @@ TEST(QuicAdapterConnector, APacketDrainThatThrowsArmsTheTimerAllTheSame) {
 /**
  * @test A start whose first flush throws is told nothing of the connection before it
  * @brief Huly QB-1283: the endpoint's own close of the connection before, kept by a
- *        start from a handler, was told when the start threw after its backend had started -- on an endpoint
+ *        start from a handler, was told when the start's first flush threw after its backend had started -- on an endpoint
  *        connecting. The backend's start returning supersedes it, whatever comes after.
  */
 TEST(QuicAdapterConnector, AStartWhoseFirstFlushThrowsIsToldNothingOfTheConnectionBeforeIt) {
@@ -9178,15 +9178,11 @@ TEST(QuicAdapterConnector, AStartWhoseFirstFlushThrowsIsToldNothingOfTheConnecti
         c.close();
         quic_adapter_generation_test::queue_close(*raw, 0, "own close");
         raw->throw_on_next_packet_drain = true; // the connect's first flush
-        try {
-            static_cast<void>(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-            c.log.push_back("connect returned");
-        } catch (std::runtime_error const &) {
-            c.log.push_back("connect threw");
-        }
+        c.log.push_back(c.connect(qb::io::uri{"quic://127.0.0.1:4433"}) ? "connected" : "said false");
+        c.log.push_back(raw->throw_on_next_packet_drain ? "its flush did not throw" : "its flush threw");
     };
     client.poll();
-    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "connect threw"}))
+    EXPECT_EQ(client.log, (std::vector<std::string>{"data 1", "connected", "its flush threw"}))
         << "the connection before's close was told on the connection the start had started";
     EXPECT_EQ(client.current_state(), qb::io::async::quic::endpoint::state::connecting);
 }
@@ -9506,6 +9502,37 @@ struct Peer {
 } // namespace quic_adapter_streak_test
 
 /**
+ * @test A start whose first flush throws answers that it started, and the loop makes the flush again
+ * @brief Huly QB-1284: what a start's first flush threw -- an allocation refused -- went on from connect() and listen(),
+ *        which had started: the program made the start again, and a native backend it attached refuses a second one. The
+ *        start answers true; its flush, a packet drain that failed like any other, is made again by the loop, however
+ *        many times it fails.
+ */
+TEST(QuicAdapterEndpoint, AStartWhoseFirstFlushThrowsAnswersTrueAndTheLoopMakesTheFlushAgain) {
+    for (const bool listening : {false, true})
+        for (const int failures : {1, 2, 6}) {
+            SCOPED_TRACE((listening ? "listen(), " : "connect(), ") + std::to_string(failures) + " failures");
+            quic_adapter_test::reset_quic_witnesses();
+            FakeQuicBackend               *raw = nullptr;
+            qb::io::async::quic::endpoint  ep{make_fake(raw)};
+            quic_adapter_streak_test::Peer peer;
+            ASSERT_TRUE(peer.open());
+            peer.queue(*raw, 1); // what the start has to write
+            raw->packet_drain_throws = failures;
+            bool started             = false;
+            EXPECT_NO_THROW(started = listening ? ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")
+                                                : ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            EXPECT_TRUE(started);
+            EXPECT_EQ(raw->packet_drain_throws, failures - 1) << "the start's first flush did not fail once: the case proves nothing";
+            EXPECT_EQ(ep.current_state(),
+                      listening ? qb::io::async::quic::endpoint::state::listening : qb::io::async::quic::endpoint::state::connecting);
+            EXPECT_TRUE(qb::io::test::pump_until([&] { return raw->queued_packets.empty(); })) << "the loop did not make the flush again";
+            EXPECT_EQ(raw->packet_drain_throws, 0);
+            EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 1) << "what the start had to write was not written once";
+        }
+}
+
+/**
  * @test A failure after a recovered one is a first again
  * @brief Huly QB-1283: a drain that completes ends the failure streak -- nothing witnessed it: a second
  *        failure, after the first recovered at the writable event, read as one that follows a failure and left what the
@@ -9549,8 +9576,8 @@ TEST(QuicAdapterConnector, ANewGenerationsFirstFailureIsAFirst) {
         EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(); }), "packet drain boom");
     peer.queue(*raw, 2);
-    EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); }),
-              "packet drain boom");
+    EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_EQ(raw->packet_drain_throws, 0) << "the start's first flush did not fail: the case proves nothing";
     EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 2) << "the new generation's first failure read as a repeat";
 }
 
