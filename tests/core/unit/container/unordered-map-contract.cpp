@@ -4715,6 +4715,54 @@ TEST(UnorderedMapContract, ThePartARangeEraseTakesLeavesAFlatTableBeforeItsFirst
     EXPECT_GE(farther, 1000);
 }
 
+// What a part leaves behind is a table like any other: its entries may be erased one by one, the others found each time,
+// and a second part may reach over the slots the first one gave back.
+TEST(UnorderedMapContract, WhatTheErasedPartOfAFlatTableLeavesMayBeErasedInItsTurn) {
+    using namespace unordered_map_part_test;
+    using table_type  = qb::unordered_flat_map<int, parted, by_hundred>;
+    const int entries = 24;
+    long      wrong = 0, seconds = 0;
+    for (int homes = 15; homes < 27; homes += 3)
+        for (int from = 0; from < entries; ++from)
+            for (int to = from + 1; to <= entries; ++to)
+                for (bool one_by_one : {true, false}) {
+                    table_type table;
+                    table.max_load_factor(0.9f);
+                    table.rehash(512); // up to nine slots away
+                    for (int k = 0; k < entries; ++k)
+                        table.try_emplace(100 * (k * 11 % homes) + k / homes, k); // two entries in some slots, one in the others
+                    std::vector<int> left, order;
+                    for (auto const &entry : table)
+                        left.push_back(entry.first);
+                    ASSERT_EQ(left.size(), static_cast<std::size_t>(entries));
+                    table.erase(std::next(table.begin(), from), std::next(table.begin(), to));
+                    left.erase(left.begin() + from, left.begin() + to);
+                    if (one_by_one) {
+                        while (!left.empty()) {
+                            wrong += table.erase(left.front()) != 1;
+                            left.erase(left.begin());
+                            for (int k : left)
+                                wrong += table.find(k) == table.end();
+                        }
+                    } else if (left.size() > 2) {
+                        std::vector<int> part;
+                        for (std::size_t i = 1; i + 1 < left.size(); ++i)
+                            part.push_back(table.at(left[i]).number);
+                        parted::at_death = [&](int number) {
+                            order.push_back(number);
+                        };
+                        table.erase(std::next(table.begin()), std::next(table.begin(), static_cast<std::ptrdiff_t>(left.size()) - 1));
+                        parted::at_death = nullptr;
+                        wrong += order != part || table.size() != 2;
+                        wrong += table.find(left.front()) == table.end() || table.find(left.back()) == table.end();
+                        ++seconds;
+                    }
+                    SCOPED_TRACE(::testing::Message() << homes << " homes, from " << from << " to " << to << ", one by one " << one_by_one);
+                    ASSERT_EQ(wrong, 0);
+                }
+    EXPECT_GE(seconds, 1000);
+}
+
 // ---------------------------------------------------------------------------
 // The insertion that makes the table grow (Huly QB-1284): what it is given may be in the table, and may be refused
 // ---------------------------------------------------------------------------
