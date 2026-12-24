@@ -140,7 +140,7 @@ std::optional<wall_time> from_iso8601(std::string_view) noexcept;      // the in
 
 `format_utc` returns an **empty string** on failure (`qb/src/qb/system/time.h:556-616`); the two parsers return `std::nullopt` on any malformed input and for a date the clock does not hold (`qb/src/qb/system/time.h:628-647`). Neither throws.
 
-`format_utc` writes the conversions that are numbers itself, from the same calendar arithmetic, so they read the same on every platform for every instant the clock holds, a year past 9999 included, and `%z` and `%Z` are `+0000` and `UTC` whatever the machine's zone. The names of days and months and the numbers of weeks are the C library's `strftime`'s. Microsoft's ends the process for a conversion it does not document or a year past 9999: there `format_utc` does not call it and answers the empty string.
+`format_utc` writes the conversions that are numbers itself, from the same calendar arithmetic, so they read the same on every platform for every instant the clock holds, a year past 9999 included, and `%z` and `%Z` are `+0000` and `UTC` whatever the machine's zone. Under a flag, a width or a modifier that the platform's `strftime` reads before them (`%-z`, `%EZ`, `%15s`), an offset, a zone's name and a `%s` are UTC's too, written as that library writes them on a machine set to UTC — Microsoft's, glibc's and Apple's; with another C library such a conversion is its own. The names of days and months and the numbers of weeks are the C library's `strftime`'s. Microsoft's ends the process for a conversion it does not document or a year past 9999: there `format_utc` does not call it and answers the empty string.
 
 Two properties of the round trip are easy to assume wrongly, and both are pinned by the unit test:
 

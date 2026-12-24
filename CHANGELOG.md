@@ -1581,7 +1581,10 @@ policy.
   Microsoft's `strftime` calls the invalid parameter handler, whose default ends the process, for a year past 9999, which
   its clock holds, and for `%s` or `%k`. The conversions that are numbers are now written by qb; the names of days and
   months, and the numbers of weeks, stay `strftime`'s, and where Microsoft's would not return the answer is the empty
-  string the text always promised. `%z`, `%Z` and `%s` are UTC's: they were the machine's time zone's.
+  string the text always promised. `%z`, `%Z` and `%s` are UTC's: they were the machine's time zone's. So are they under a
+  flag, a width or a modifier that Microsoft's, glibc's or Apple's `strftime` reads before them (`%-z`, `%EZ`, `%15s`):
+  the text is the one that library writes on a machine set to UTC, so a program that ran there reads what it read. With
+  another C library such a conversion stays its own.
 - **`parse_time_of_day()` reads a decimal fraction (Huly QB-1284).** `"14:30:45.5"` is half a second past; it was five
   microseconds. A fraction of six digits, what `format_time_of_day()` writes, reads as before.
 
