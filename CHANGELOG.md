@@ -1916,6 +1916,12 @@ policy.
   `epoll_wait`, `epoll_create1`, `epoll_ctl`, `eventfd2` or `pipe2` still ends the process, as in 3.3.0: there is no
   older path to go to. The cases are in qev's suite.
 
+- **With `QB_EV_USE_LINUXAIO=ON`, a descriptor closed between a pass that does not poll and one that does no longer
+  ends the process or stays open (Huly QB-1284).** On a loop of the linux aio backend, a request queued by a pass under
+  `EVRUN_NOPOLL` was submitted later even when its watcher had been stopped, changed or started again since: the process
+  ended where assertions are compiled in, or the file stayed open behind `close()` and its peer never saw the end. In
+  3.3.0 too. Not in a default build. The cases are in qev's suite.
+
 - **With `QB_EV_USE_TIMERFD=ON`, a forked loop whose child cannot make its realtime timerfd again ends its run
   (Huly QB-1284).** The child's loop kept one active watcher too many for good when `timerfd_create` or its arming
   was refused there, or no descriptor was left: a run that should have ended never did, which 3.3.0's did. Not in a
