@@ -87,13 +87,13 @@ class VirtualCore : detail::service_registry_seal {
     // qb/utility/abi.h for the measurement.
     QB_ABI_ANCHOR static inline thread_local VirtualCore *_handler = nullptr;
     /// Binds this thread to `core` -- `_handler`, and the core index `Event::__broadcast_here__` compares a
-    /// broadcast's to (`Event::__core_scope__`, Huly QB-268) -- or to none with `nullptr`. The one writer of
+    /// broadcast's to (`Event::__core_scope__.core`, Huly QB-268) -- or to none with `nullptr`. The one writer of
     /// both, so they cannot disagree.
     static void
     __bind_thread__(VirtualCore *const core) noexcept {
-        _handler               = core;
-        Event::__core_scope__  = core != nullptr ? core->_index : Event::NoCoreScope;
-        Pipe::__pipe_of_core__ = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
+        _handler                   = core;
+        Event::__core_scope__.core = core != nullptr ? core->_index : Event::NoCoreScope;
+        Pipe::__pipe_of_core__     = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
         // `current_run()`: addresses of the core, which stays where it was built (`service_registry_seal`, its base, is
         // neither copied nor moved), and of the thread that built it, this one.
         qb::io::async::detail::thread_loop().core_runs = core != nullptr ? &core->_runs : nullptr;
@@ -298,11 +298,12 @@ private:
                     Event::__broadcast_elsewhere__(event); // another core's: reported, disposed by resolve() (QB-268)
                     return;
                 }
-                static thread_local router::internal::snapshot_stack<Actor *> snapshot; // router.h: why not push_back
-                const std::size_t                                             base = snapshot.end;
+                using Snapshot             = router::internal::snapshot_stack<Actor *, DefaultEventResolver>; // router.h: why not push_back
+                Snapshot         &snapshot = Snapshot::of_thread();
+                const std::size_t base     = snapshot.end;
                 struct RestoreSnapshot {
-                    router::internal::snapshot_stack<Actor *> &entries;
-                    std::size_t                                base;
+                    Snapshot   &entries;
+                    std::size_t base;
                     ~RestoreSnapshot() {
                         entries.end = base;
                     }
@@ -315,7 +316,7 @@ private:
                 });
                 const std::size_t end = snapshot.end;
                 for (std::size_t i = base; i < end; ++i) {
-                    Event::__reached__ = i;
+                    Event::__core_scope__.reached = i * sizeof(Actor *);
                     dispatch(*snapshot.slots[i], event);
                 }
             } else if (Actor *const actor = _core.__actor_slot__(dest)) [[likely]] {
@@ -659,7 +660,9 @@ private:
     void const                              *_ticking   = nullptr; ///< the entry of `_callback_snapshot` whose callback runs or ran last
     CallbackEntry const                     *_ticks_end = nullptr; ///< where the tick phase stops: at its first entry from a kill on
     std::uint64_t                            _others    = 0;       ///< `core_runs_t::others`
-    qb::io::async::detail::core_runs_t const _runs{&_metrics._nb_event_received, &_loop_count, &_others, &_ticking, &Event::__reached__};
+    qb::io::async::detail::core_runs_t const _runs{
+        &_metrics._nb_event_received, &_loop_count, &_others, &_ticking, &Event::__core_scope__.reached
+    };
     /// A kill whose actor's cancellation hooks run, on `Actor::kill()`'s stack; it is queued once they have run.
     struct killing {
         ActorId        id;
