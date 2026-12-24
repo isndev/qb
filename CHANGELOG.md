@@ -1892,6 +1892,11 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **On io_uring, a forked child's loop keeps its count of active watchers (Huly QB-1284).** After `ev_loop_fork()` (`ev::loop_ref::post_fork()`) the
+  backend is made again, and the reference the loop gives up for its own timerfd watcher was given up once more
+  without being taken back: one active watcher short per fork, so a child's run over a single timer ended at once, the
+  timer unfired. In 3.3.0 too, under `QB_EV_BACKEND=iouring` alone. The loop's case is in qev's suite.
+
 - **Under a seccomp filter that refuses `epoll_pwait2`, a program no longer ends at its first wait (Huly QB-1284).**
   The event loop asks the kernel for `epoll_pwait2` once, as it comes up, and took every answer but `ENOSYS` for "the
   call is there". A seccomp filter written before the call existed (Linux 5.11) -- a container runtime's default
