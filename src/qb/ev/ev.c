@@ -3898,11 +3898,17 @@ timerfdcb(EV_P_ ev_io *iow, int revents) {
      * process since -- leaves a timerfd that says nothing when the wall clock is set, under a loop that sleeps
      * MAX_BLOCKTIME2 on its word; the answer was not read. The loop has no timerfd from here on, as one refused its
      * first arming (evtimerfd_init()): a blocking pass keeps MAX_BLOCKTIME, and time_update() sees the jump. */
-    if (ecb_expect_false(!timerfd_arm(EV_A))) {
-        ev_ref(EV_A);
-        ev_io_stop(EV_A_ & timerfd_w);
-        close(timerfd);
-        timerfd = -1;
+    if (ecb_expect_false(timerfd < 0 || !timerfd_arm(EV_A))) {
+        /* The reference is taken back only for a watcher that is started: this callback is also fed by loop_fork,
+         * whose child may not have been able to make the timerfd again (timerfd_create refused, EMFILE) -- no
+         * watcher started, nothing to stop, and a reference taken back there left the count of active watchers one
+         * too high for good: a run that never ended. */
+        if (ev_is_active(&timerfd_w)) {
+            ev_ref(EV_A);
+            ev_io_stop(EV_A_ & timerfd_w);
+            close(timerfd);
+            timerfd = -1;
+        }
     }
 
     timerfd_armed(EV_A);
