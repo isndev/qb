@@ -1190,7 +1190,7 @@ struct io_handler_test_peer<program_names_test::host_of<Session>> {
     using registry = io_handler<program_names_test::host_of<Session>, Session>;
     [[nodiscard]] static bool
     nothing_to_hand_over(Session &session) noexcept {
-        return registry::nothing_to_hand_over(session);
+        return registry::qb_registry_::nothing_to_hand_over(session);
     }
 };
 template <typename Session>
@@ -1199,7 +1199,7 @@ struct io_handler_test_peer<program_names_test::league_host<Session>> {
     template <typename Endpoint>
     [[nodiscard]] static std::uint64_t
     epoch_of(Endpoint const &endpoint) noexcept {
-        return registry::epoch_of(endpoint);
+        return registry::qb_registry_::epoch_of(endpoint);
     }
 };
 } // namespace qb::io::async::quic
@@ -2951,3 +2951,173 @@ struct accepting_tls : qb::io::transport::saccept {
 static_assert(std::is_same_v<qb::io::protocol::detail::listener_t<accepting_tls>, qb::io::transport::saccept>);
 #endif
 } // namespace program_names_test::detail
+
+// =============================================================================
+// QB-1284: WHAT QB'S REGISTRY AND SESSION BASE KEEP FOR THEMSELVES IS BEHIND ONE NAME EACH
+// =============================================================================
+
+namespace program_names_test::words_of_its_own {
+
+/// Bases of the program's, whose members have the names qb's QUIC registry has for its own state, types and functions, and
+/// those `buffered_io` has. A name declared in a class the program derives from is found by a lookup in the program's class
+/// whatever its access: declared there, each of them made the program's own ambiguous.
+struct registry_words {
+    int ended_stream = 1, ended_map_t = 1, _ended_streams = 1, eos_frame = 1, _in_eos = 1, opened_stream = 1, feed_frame = 1, _feeding = 1,
+        taken_out = 1, taken_out_map_t = 1, _taken_out = 1, _taken_out_deaths = 1, finish_frame = 1, _finishing = 1, stream_halves = 1,
+        halves_of = 1, flush_kept = 1, finish_kept = 1, flush_found = 1, finish_found = 1, admit_in_call = 1, forget_in_call = 1,
+        its_transport = 1, no_transport = 1, no_mark = 1, fed = 1, feed_session = 1, hand_over = 1, nothing_to_hand_over = 1, ids_said_by = 1,
+        endpoints_send = 1, sends_itself = 1, hand_over_what_it_holds = 1, refused_send_ends = 1, fin_left = 1, fin_left_unsent = 1,
+        send_fin = 1, end_on_refused_send = 1, fin_sent_for = 1, feeding_scope = 1, finishing_scope = 1, fin_already_sent = 1,
+        remember_taken_out = 1, unread_of = 1, taken_out_read = 1, fin_went_for = 1, untrack_notice = 1, left_unended = 1, disposed_unended = 1,
+        abandon_taken_out = 1, settle_taken_out = 1, log_unsettled_take_out = 1, give_back_through_facade = 1, log_untracked_take_out = 1,
+        forget_taken_out = 1, take_out_ends = 1, taken_out_holding = 1, taken_out_replaced = 1, taken_out_stream_closed = 1,
+        taken_out_half_closed = 1, taken_out_settled = 1, stream_goes_on = 1, end_then_give = 1, give_back = 1, dropped_at_finished = 1,
+        drop_ended_stream_data = 1, epoch_of = 1, feeding = 1, held = 1, session_io = 1, reason_of = 1, disposed = 1, end_session = 1,
+        ended_by_its_protocol = 1, in_its_eos = 1, tell_eos = 1, log_unremembered_end = 1, mark_ended = 1, tracks_stream = 1, tracked = 1,
+        stream_gone = 1, set_stream_gone = 1, refuse_on_hook_exception = 1, admit_new_session = 1, refuse_ = 1, frame_of_the_endpoint = 1,
+        call_on = 1, a_call_is_open = 1, under_a_frame = 1, framed_callable = 1, framed_call = 1, send_under_a_frame = 1,
+        let_go_every_session = 1, release_under_a_frame = 1, tell_disconnected = 1, kept_session = 1, _keys_of = 1, _indexed = 1,
+        _index_whole = 1, _ending = 1, _disposing = 1, index_if_new_ = 1, index_lost_ = 1, emplace_indexed_ = 1, erase_indexed_ = 1,
+        clear_indexed_connection_ = 1, let_go_walked_sessions_ = 1, clear_unindexed_entries_ = 1, taken_out_left_unended_ = 1, end_ = 1,
+        end_what_a_disposal_left = 1, hand_over_kept = 1, told_disposed = 1, closes_under_its_hook = 1, cleared_under_a_hook_ = 1,
+        tell_the_hooks_cleared_ = 1, opened = 1, admit_opened = 1, credit_opened = 1, make_the_counts = 1, uncounted = 1, owner_of = 1,
+        _handed_out = 1, hands_out = 1, owns_itself = 1, owned_elsewhere = 1, may_outlive = 1, ends_with_the_registry = 1,
+        end_those_owned_elsewhere = 1, outlived = 1, key_place = 1, key_index = 1, _index = 1, open_close = 1, _closing = 1, _closes = 1,
+        _walks = 1, _more_walks = 1, no_owner = 1, nobody = 1, indexed_from_slots = 1, walked_ = 1, slots_an_id = 1, most_walks = 1, few_ = 1,
+        place_ = 1, after_ = 1, no_place_left_ = 1, slot_t = 1, entry_t = 1, find_from_ = 1, let_go_in_place_ = 1, close_under_another_ = 1,
+        list_for_the_close_ = 1, let_go_the_rest_ = 1, let_go_closed_ = 1, clear_walked_entries_ = 1, tell_taken_out_gone_ = 1,
+        close_in_a_large_table_ = 1, taken_ids = 1, chain_places_ = 1, take_places_ = 1, make_index_ = 1, close_by_index_ = 1, list_later_ = 1,
+        slots_a_key = 1, as_endpoint = 1;
+};
+struct session_words {
+    int _input_returned = 1, outlived_its_server = 1, no_frame = 1, frame_of_its_server = 1, hides_the_registrys_form = 1;
+};
+template <typename Program>
+[[nodiscard]] int
+registry_words_of(Program const &program) noexcept {
+    return program.ended_stream + program.ended_map_t + program._ended_streams + program.eos_frame + program._in_eos + program.opened_stream
+           + program.feed_frame + program._feeding + program.taken_out + program.taken_out_map_t + program._taken_out
+           + program._taken_out_deaths + program.finish_frame + program._finishing + program.stream_halves + program.halves_of
+           + program.flush_kept + program.finish_kept + program.flush_found + program.finish_found + program.admit_in_call
+           + program.forget_in_call + program.its_transport + program.no_transport + program.no_mark + program.fed + program.feed_session
+           + program.hand_over + program.nothing_to_hand_over + program.ids_said_by + program.endpoints_send + program.sends_itself
+           + program.hand_over_what_it_holds + program.refused_send_ends + program.fin_left + program.fin_left_unsent + program.send_fin
+           + program.end_on_refused_send + program.fin_sent_for + program.feeding_scope + program.finishing_scope + program.fin_already_sent
+           + program.remember_taken_out + program.unread_of + program.taken_out_read + program.fin_went_for + program.untrack_notice
+           + program.left_unended + program.disposed_unended + program.abandon_taken_out + program.settle_taken_out
+           + program.log_unsettled_take_out + program.give_back_through_facade + program.log_untracked_take_out + program.forget_taken_out
+           + program.take_out_ends + program.taken_out_holding + program.taken_out_replaced + program.taken_out_stream_closed
+           + program.taken_out_half_closed + program.taken_out_settled + program.stream_goes_on + program.end_then_give + program.give_back
+           + program.dropped_at_finished + program.drop_ended_stream_data + program.epoch_of + program.feeding + program.held
+           + program.session_io + program.reason_of + program.disposed + program.end_session + program.ended_by_its_protocol
+           + program.in_its_eos + program.tell_eos + program.log_unremembered_end + program.mark_ended + program.tracks_stream + program.tracked
+           + program.stream_gone + program.set_stream_gone + program.refuse_on_hook_exception + program.admit_new_session + program.refuse_
+           + program.frame_of_the_endpoint + program.call_on + program.a_call_is_open + program.under_a_frame + program.framed_callable
+           + program.framed_call + program.send_under_a_frame + program.let_go_every_session + program.release_under_a_frame
+           + program.tell_disconnected + program.kept_session + program._keys_of + program._indexed + program._index_whole + program._ending
+           + program._disposing + program.index_if_new_ + program.index_lost_ + program.emplace_indexed_ + program.erase_indexed_
+           + program.clear_indexed_connection_ + program.let_go_walked_sessions_ + program.clear_unindexed_entries_
+           + program.taken_out_left_unended_ + program.end_ + program.end_what_a_disposal_left + program.hand_over_kept + program.told_disposed
+           + program.closes_under_its_hook + program.cleared_under_a_hook_ + program.tell_the_hooks_cleared_ + program.opened
+           + program.admit_opened + program.credit_opened + program.make_the_counts + program.uncounted + program.owner_of + program._handed_out
+           + program.hands_out + program.owns_itself + program.owned_elsewhere + program.may_outlive + program.ends_with_the_registry
+           + program.end_those_owned_elsewhere + program.outlived + program.key_place + program.key_index + program._index + program.open_close
+           + program._closing + program._closes + program._walks + program._more_walks + program.no_owner + program.nobody
+           + program.indexed_from_slots + program.walked_ + program.slots_an_id + program.most_walks + program.few_ + program.place_
+           + program.after_ + program.no_place_left_ + program.slot_t + program.entry_t + program.find_from_ + program.let_go_in_place_
+           + program.close_under_another_ + program.list_for_the_close_ + program.let_go_the_rest_ + program.let_go_closed_
+           + program.clear_walked_entries_ + program.tell_taken_out_gone_ + program.close_in_a_large_table_ + program.taken_ids
+           + program.chain_places_ + program.take_places_ + program.make_index_ + program.close_by_index_ + program.list_later_
+           + program.slots_a_key + program.as_endpoint;
+}
+template <typename Program>
+[[nodiscard]] int
+session_words_of(Program const &program) noexcept {
+    return program._input_returned + program.outlived_its_server + program.no_frame + program.frame_of_its_server
+           + program.hides_the_registrys_form;
+}
+
+class league;
+class member
+    : public quic::client<member, league>
+    , public session_words {
+public:
+    using quic::client<member, league>::client;
+};
+class league
+    : public quic::server<league, member>
+    , public registry_words {
+public:
+    using server::server;
+};
+class visitor;
+class guest
+    : public quic::client<guest, visitor>
+    , public session_words {
+public:
+    using quic::client<guest, visitor>::client;
+};
+class visitor
+    : public quic::connector<visitor, guest>
+    , public registry_words {
+public:
+    using connector::connector;
+};
+
+/// A registry of the program's, on no endpoint of qb's, with member types named as qb's endpoint names its call and its
+/// frame: nothing of the program's is built from the registry.
+struct shelf;
+struct volume : quic::client<volume, shelf> {
+    using quic::client<volume, shelf>::client;
+};
+struct shelf : quic::io_handler<shelf, volume> {
+    struct call_scope {
+        explicit call_scope(shelf &) noexcept {
+            ++built;
+        }
+    };
+    struct handler_frame {
+        explicit handler_frame(shelf &) noexcept {
+            ++built;
+        }
+    };
+    static inline int built = 0;
+};
+
+} // namespace program_names_test::words_of_its_own
+
+/**
+ * @test A server, a connector and their sessions, each with a second base that declares and uses the names qb's registry
+ *       and session base have for their own parts
+ * @brief Huly QB-1284: a program that compiled with 3.3.0 compiles and means the same. Every name the two classes added for
+ *        themselves is behind one reserved member; what a program calls or overrides is a member as before.
+ */
+TEST(ProgramNames, WhatTheRegistryAndTheSessionBaseKeepIsBehindOneName) {
+    namespace n                        = program_names_test::words_of_its_own;
+    qb::io::test::FakeQuicBackend *raw = nullptr;
+    n::league                      league{program_names_test::fake_backend(raw)};
+    n::visitor                     visitor{program_names_test::fake_backend(raw)};
+    auto *const                    member = league.register_stream_session(5, 0);
+    ASSERT_NE(member, nullptr);
+    EXPECT_EQ(n::registry_words_of(league), 167);
+    EXPECT_EQ(n::registry_words_of(visitor), 167);
+    EXPECT_EQ(n::session_words_of(*member), 5);
+    auto *const guest = visitor.register_stream_session(0, 0);
+    ASSERT_NE(guest, nullptr);
+    EXPECT_EQ(n::session_words_of(*guest), 5);
+}
+
+/**
+ * @test A registry of the program's, on no endpoint of qb's, with member types named `call_scope` and `handler_frame`
+ * @brief Huly QB-1284: an endpoint type of one's own names its call and its frame `qb_call_scope` and `qb_handler_frame`,
+ *        two names reserved for that. The registry built the program's types, of whatever they were, from itself.
+ */
+TEST(ProgramNames, ARegistryBuildsNoTypeOfTheProgramsNamedAsAnEndpointsFrame) {
+    namespace n = program_names_test::words_of_its_own;
+    n::shelf shelf;
+    ASSERT_NE(shelf.registerSession(5, 0), nullptr);
+    ASSERT_NE(shelf.session(5, 0), nullptr);
+    shelf.unregisterSession(5, 0);
+    shelf.clearSessions();
+    EXPECT_EQ(n::shelf::built, 0);
+}
