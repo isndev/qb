@@ -25,7 +25,9 @@
  *                              SYNCHRONOUS path, mirroring their suspended kin, and (as the initial
  *                              actor of a core) abort `start()` with `hasError()`;
  *   - multi-suspension        → a chain of three `co_await`s all run, in order;
- *   - disabled deadline       → `activation_deadline_ns == 0` never force-fails a slow-but-fine init.
+ *   - disabled deadline       → `activation_deadline_ns == 0` never force-fails a slow-but-fine init;
+ *   - removal                 → a tick or a handler the actor registers in a cancellation hook or in its destructor goes
+ *                              with it, and an actor killed while its init waits ticks no more.
  *
  * All `tier=system` (real `qb::Main`, real event loop, deferred-destroy machinery). Every in-actor
  * side-effect is mirrored to a post-`join()` atomic so a never-scheduled actor cannot pass vacuously.
@@ -41,6 +43,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -870,3 +873,244 @@ TEST(InitLifecycle, ActivationsThatEndInOnePassEndInTheOrderTheyBegan) {
 }
 
 } // namespace completion_order_test
+
+// ---------------------------------------------------------------------------
+// What an actor asks of its core while it is being removed: nothing of the core names it once it is destroyed.
+// ---------------------------------------------------------------------------
+namespace removal_entries_test {
+
+enum class from { its_hook, its_destructor };
+enum class ending { false_after_a_wait, throw_after_a_wait, false_at_once, killed };
+enum class entry { a_tick, a_handler };
+
+struct Note final : qb::Event {};
+
+int  g_registered = 0; ///< times the actor registered during its removal
+int  g_called     = 0; ///< ticks and events the core gave it after its destructor
+int  g_heard      = 0; ///< notes the conductor heard: they were routed
+bool g_destroyed  = false;
+
+class Removed final
+    : public qb::Actor
+    , public qb::ICallback {
+    from const   _from;
+    ending const _ending;
+    entry const  _entry;
+
+    void
+    registers() {
+        ++g_registered;
+        if (_entry == entry::a_tick)
+            registerCallback(*this);
+        else
+            registerEvent<Note>(*this);
+    }
+
+public:
+    Removed(from const where, ending const how, entry const what)
+        : _from(where)
+        , _ending(how)
+        , _entry(what) {}
+    ~Removed() final {
+        if (_from == from::its_destructor)
+            registers();
+        g_destroyed = true;
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        if (_from == from::its_hook)
+            context().token().on_cancel([this] { registers(); });
+        if (_ending == ending::false_at_once)
+            co_return false;
+        if (_ending != ending::killed) {
+            co_await context().cancellation_point();
+            if (_ending == ending::throw_after_a_wait)
+                throw std::runtime_error("init blew up after a wait");
+            co_return false;
+        }
+        co_return true;
+    }
+    void
+    on(Note const &) {
+        g_called += g_destroyed;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        g_called += g_destroyed;
+    }
+};
+
+/// Adds the actor, ends the one that starts, then lets the core tick and routes it four notes once it is gone.
+class Conductor final
+    : public qb::Actor
+    , public qb::ICallback {
+    from const   _from;
+    ending const _ending;
+    entry const  _entry;
+    int          _passes = 0;
+    qb::ActorId  _removed;
+
+public:
+    Conductor(from const where, ending const how, entry const what)
+        : _from(where)
+        , _ending(how)
+        , _entry(what) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Note>(*this);
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(Note const &) {
+        ++g_heard;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1)
+            _removed = addRefActor<Removed>(_from, _ending, _entry).id();
+        else if (_passes == 3 && _ending == ending::killed)
+            push<qb::KillEvent>(_removed);
+        else if (_passes >= 8 && _passes < 12)
+            broadcast<Note>();
+        else if (_passes == 14)
+            kill();
+    }
+};
+
+class AnActorThatRegistersDuringItsRemoval : public ::testing::TestWithParam<std::tuple<from, ending, entry>> {};
+
+TEST_P(AnActorThatRegistersDuringItsRemoval, IsNotCalledOnceItIsDestroyed) {
+    g_registered = g_called = g_heard = 0;
+    g_destroyed                       = false;
+    auto const [where, how, what]     = GetParam();
+    qb::Main main;
+    main.addActor<Conductor>(0, where, how, what);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    ASSERT_EQ(g_registered, 1) << "it registered, once";
+    ASSERT_TRUE(g_destroyed);
+    ASSERT_EQ(g_heard, 4) << "the core routed what it would have been called for";
+    EXPECT_EQ(g_called, 0) << "the core called an actor it had destroyed";
+}
+
+std::string
+removal_name(::testing::TestParamInfo<std::tuple<from, ending, entry>> const &row) {
+    static constexpr char const *ends[] = {"FalseAfterAWait", "ThrowAfterAWait", "FalseAtOnce", "Killed"};
+    auto const [where, how, what]       = row.param;
+    return std::string(ends[static_cast<int>(how)]) + (where == from::its_hook ? "ItsHook" : "ItsDestructor")
+           + (what == entry::a_tick ? "ATick" : "AHandler");
+}
+
+INSTANTIATE_TEST_SUITE_P(Removals, AnActorThatRegistersDuringItsRemoval,
+                         ::testing::Combine(::testing::Values(from::its_hook, from::its_destructor),
+                                            ::testing::Values(ending::false_after_a_wait, ending::throw_after_a_wait, ending::false_at_once,
+                                                              ending::killed),
+                                            ::testing::Values(entry::a_tick, entry::a_handler)),
+                         removal_name);
+
+// An actor killed while its onInit() waits: destroyed once that frame has ended, and it ticks no more before.
+enum class again { never, in_its_hook, in_its_frame };
+
+qb::io::async::async_event *g_gate         = nullptr; ///< what the frame waits for, which no cancellation ends
+int                         g_ticks_before = 0, g_ticks_after = 0;
+bool                        g_told = false, g_waited_on = false, g_waiter_destroyed = false;
+
+class Waiter final
+    : public qb::Actor
+    , public qb::ICallback {
+    again const _again;
+
+public:
+    explicit Waiter(again const when)
+        : _again(when) {}
+    ~Waiter() final {
+        g_waiter_destroyed = true;
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<qb::KillEvent>(*this);
+        registerCallback(*this);
+        if (_again == again::in_its_hook)
+            context().token().on_cancel([this] { registerCallback(*this); });
+        if (_again == again::in_its_frame) {
+            try {
+                co_await context().sleep(1h);
+            } catch (qb::io::async::cancelled_error const &) {
+            }
+            registerCallback(*this);
+        }
+        g_waited_on = true;
+        co_await g_gate->wait();
+        co_return true;
+    }
+    void
+    on(qb::KillEvent const &event) noexcept {
+        g_told = true;
+        qb::Actor::on(event);
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        ++(g_told ? g_ticks_after : g_ticks_before);
+    }
+};
+
+class Killer final
+    : public qb::Actor
+    , public qb::ICallback {
+    again const _again;
+    int         _passes = 0;
+    qb::ActorId _waiter;
+
+public:
+    explicit Killer(again const when)
+        : _again(when) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1)
+            _waiter = addRefActor<Waiter>(_again).id();
+        else if (_passes == 5)
+            push<qb::KillEvent>(_waiter);
+        else if (_passes == 15) {
+            EXPECT_TRUE(g_told) << "its kill was delivered";
+            EXPECT_TRUE(g_waited_on && !g_waiter_destroyed) << "its onInit() still waits";
+            g_gate->set();
+        } else if (_passes == 20)
+            kill();
+    }
+};
+
+class AnActorKilledWhileItsInitWaits : public ::testing::TestWithParam<again> {};
+
+TEST_P(AnActorKilledWhileItsInitWaits, TicksNoMore) {
+    g_ticks_before = g_ticks_after = 0;
+    g_told = g_waited_on = g_waiter_destroyed = false;
+    qb::io::async::async_event gate;
+    g_gate = &gate;
+    qb::Main main;
+    main.addActor<Killer>(0, GetParam());
+    main.start(false);
+    main.join();
+    g_gate = nullptr;
+    EXPECT_FALSE(main.hasError());
+    EXPECT_TRUE(g_waiter_destroyed);
+    EXPECT_GE(g_ticks_before, 3) << "it ticked while its onInit() waited";
+    EXPECT_EQ(g_ticks_after, 0) << "it ticked after its kill was delivered";
+}
+
+std::string
+waiter_name(::testing::TestParamInfo<again> const &row) {
+    static constexpr char const *names[] = {"BeforeIt", "AgainInItsHook", "AgainInItsFrame"};
+    return names[static_cast<int>(row.param)];
+}
+
+INSTANTIATE_TEST_SUITE_P(Registering, AnActorKilledWhileItsInitWaits, ::testing::Values(again::never, again::in_its_hook, again::in_its_frame),
+                         waiter_name);
+
+} // namespace removal_entries_test
