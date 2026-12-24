@@ -178,6 +178,15 @@ error_of(int answer) noexcept {
     return answer == 0 ? 0 : qb::io::socket::get_last_errno();
 }
 
+/// The error of a plain bind() to `at`: 0 where no socket holds that port. A listener does not ask it: its SO_REUSEADDR lets it
+/// listen, on macOS, on the port of a socket that is still connected.
+[[nodiscard]] int
+held(qb::io::endpoint const &at) {
+    qb::io::socket plain;
+    EXPECT_TRUE(plain.open(at.af(), SOCK_STREAM, 0));
+    return error_of(plain.bind(at));
+}
+
 #if defined(__linux__) || defined(_WIN32)
 /// What the system answers a non-blocking connect to a Unix socket whose server's backlog is full.
 #if defined(_WIN32)
@@ -1068,8 +1077,9 @@ TEST(SocketRefusals, ATcpSocketIsNeverConnectedToItself) {
             EXPECT_EQ(left, 0) << "the undone connection left its reset to the next";
 #endif
             socket.close();
+            EXPECT_EQ(held(itself), 0) << "the port is still taken";
             qb::io::tcp::listener server;
-            EXPECT_EQ(error_of(server.listen(itself)), 0) << "the port is still taken";
+            EXPECT_EQ(error_of(server.listen(itself)), 0) << "the server cannot start again";
         };
         using raw = qb::io::socket;
         using tcp = qb::io::tcp::socket;
@@ -1319,16 +1329,20 @@ TYPED_TEST(LoopConnects, ASocketIsNeverConnectedToItself) {
         ASSERT_EQ(own.bind(qb::io::endpoint(address, 0)), 0);
         auto const            itself = own.local_endpoint();
         qb::io::tcp::listener server;
-        int                   listening = -1;
-        this->in_completion             = [&] {
+        int                   taken = -1, listening = -1;
+        auto const            asked = [&] {
+            taken     = held(itself);
             listening = error_of(server.listen(itself));
         };
-        auto const end = this->begin(std::move(own), qb::io::uri("tcp://" + itself.to_string()));
+        bool const undone   = refused_itself(itself) == ECONNREFUSED;
+        this->in_completion = undone ? std::function<void()>(asked) : nullptr;
+        auto const end      = this->begin(std::move(own), qb::io::uri("tcp://" + itself.to_string()));
         this->wait_for(end);
         this->expect_refused(*end, refused_itself(itself));
-        if (refused_itself(itself) != ECONNREFUSED) // the system's refusal: the socket is closed after its completion, as for any
-            listening = error_of(server.listen(itself));
-        EXPECT_EQ(listening, 0) << "the port is still taken";
+        if (!undone) // the system's refusal: the socket is closed after its completion, as for any
+            asked();
+        EXPECT_EQ(taken, 0) << "the port is still taken";
+        EXPECT_EQ(listening, 0) << "the server cannot start again";
     }
 }
 
