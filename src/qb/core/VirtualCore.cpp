@@ -861,11 +861,16 @@ VirtualCore::__pump_activations__() {
             threw   = p.has_exception();
             ok      = !threw && p.value();
         }
+        Actor *const actor  = __actor_slot__(id);
+        const bool   failed = dying || act.cancelling || overflowed || !ok || actor == nullptr;
+        // Active from here on, or never: the frame that dies next runs the program's code -- the destructor of a
+        // parameter `onInit()`'s coroutine took by value -- and what the core is asked of the actor there is what it is.
+        if (!failed)
+            actor->_activated = true;
         // Free the onInit frame now that it has fully unwound (no awaiter references it).
         act.init = qb::io::async::task<bool>{};
 
-        Actor *const actor = __actor_slot__(id);
-        if (dying || act.cancelling || overflowed || !ok || actor == nullptr) {
+        if (failed) {
             // Killed during init, failed init (its stash overflowed included), or already gone → complete teardown now
             // (the deferred-destroy: the actor outlived its own coroutine frame).
             // Dispose the never-replayed stash so any non-trivial event payload (std::string /
@@ -893,8 +898,7 @@ VirtualCore::__pump_activations__() {
             __fire_activation_waiters__(act, false);
             continue;
         }
-        // Success: flip Active, then replay the stashed inbound unicast FIFO.
-        actor->_activated = true;
+        // Success: replay the stashed inbound unicast FIFO.
         QB_LOG_VERB(*actor << " activated");
         for (std::size_t i = 0; i < act.stash.size(); ++i) {
             auto &buckets = act.stash[i];
