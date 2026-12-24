@@ -153,6 +153,34 @@ keep(endpoint &ep, std::vector<backend_event> events) {
     ep.*qb::io::test::private_member<kept_from>::pointer          = 0;
     ep.*qb::io::test::private_member<event_drain_streak>::pointer = 1;
 }
+
+/// A server that logs what it is told, and its reap, in order; `under` runs in each handler, given what it was told.
+struct LoggingServer : endpoint {
+    using endpoint::endpoint;
+    std::string                              log;
+    std::function<void(std::string const &)> under;
+
+    void
+    dispatch(qb::io::async::quic::event::connected const &event) override {
+        told('+' + std::to_string(event.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &event) override {
+        told('-' + std::to_string(event.connection_id));
+    }
+    void
+    after_dispatch_events() override {
+        log += " reap";
+    }
+
+private:
+    void
+    told(std::string const &what) {
+        log += ' ' + what;
+        if (under)
+            under(what);
+    }
+};
 } // namespace quic_adapter_kept_close_test
 
 namespace {
@@ -511,6 +539,37 @@ TEST(QuicAdapterEndpoint, ACloseRetriesItsBackendsFailedDrainOfEventsOverAKeptBa
         server.poll(); // a closed endpoint's poll: nothing was left for it
         EXPECT_EQ(server.closed.size(), told) << "a close was told by a call after close()";
     }
+}
+
+/**
+ * @test The closes a set_backend() takes out under the handler of a close are told by the drain on the stack, before its reap
+ * @brief A server closed by a handler tells its closes in the drain on the stack; its backend gives them over two drains.
+ *        The handler of the first replaces the backend: the closes the old one still holds are taken out, and told by
+ *        that same drain -- which passes again for them -- before it reaps, once. Not asked to pass again, the drain
+ *        reaped between the first close and the others (Huly QB-1284).
+ */
+TEST(QuicAdapterEndpoint, TheClosesASetBackendTakesOutUnderACloseAreToldBeforeTheReap) {
+    namespace t          = quic_adapter_kept_close_test;
+    using kind           = t::backend_event::kind;
+    FakeQuicBackend *raw = nullptr;
+    t::LoggingServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {5, 6});
+    server.log.clear();
+    server.under = [&](std::string const &told) {
+        if (told == "+7") {
+            server.close();
+            raw->queued_events.push_back({kind::connection_closed, 5, 0, 0, "closed", {}});
+        } else if (told == "-5") {
+            raw->queued_events.push_back({kind::connection_closed, 6, 0, 0, "closed", {}});
+            raw->queued_events.push_back({kind::connection_closed, 7, 0, 0, "closed", {}});
+            server.set_backend(std::make_unique<FakeQuicBackend>());
+        }
+    };
+    tell_connected(server, *raw, {7});
+    EXPECT_EQ(server.log, " +7 -5 -6 -7 reap");
+    server.poll();
+    EXPECT_EQ(server.log, " +7 -5 -6 -7 reap reap") << "something was left for a later drain";
 }
 
 /**
