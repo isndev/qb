@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -2666,7 +2667,9 @@ private:
         settle_work(child);
         if (child._close_listed) {
             rtt_heap_remove(child);
-            forget_expiry(child);        // a belt: the call that told the close read the deadline. The next drain erases the child
+            // The next drain of events erases it: a link left in the deferred list would be read after that. None can be: the
+            // call that told the close read the deadline as it settled.
+            assert(!child._expiry_link && "a connection is listed closed with its deadline still deferred");
             deadline_heap_remove(child); // a listed close has no deadline
             return;
         }
@@ -3104,22 +3107,6 @@ public:
             return std::nullopt;
         return it->second->next_timeout();
     }
-    // The child `connection_id` told closed and listed as drain_events() lists it, but without the settling between the two
-    // that reads its deadline: the only way a listed connection still has a deferred one. A failed allocation cannot leave
-    // it, settle() makes none. False, and nothing done, when the listener holds no such child or its deadline is not deferred.
-    bool
-    list_close_with_deferred_deadline_for_test(std::uint64_t connection_id) {
-        const auto it = _server_connections.find(connection_id);
-        if (!_server_parent || it == _server_connections.end() || !it->second->_expiry_link)
-            return false;
-        native_backend &child = *it->second;
-        child.queue_close_event(disconnect_reason::application_close, 0, "listed");
-        child._events.clear(); // told
-        _server_closed_connections.push_back(connection_id);
-        child._close_listed = true;
-        settle(child);
-        return true;
-    }
     // One wrong kept datum planted in the child `connection_id`, for the oracle to find (Huly QB-1284): its part of the
     // statistics, its kept deadline, its readiness, or a frame the library holds for it (a reset of `stream_id`) with
     // nothing owing its attempt. False when the listener holds no such child.
@@ -3439,11 +3426,6 @@ kept_deadline(backend &server, std::uint64_t connection_id) {
 std::optional<std::chrono::steady_clock::time_point>
 library_deadline(backend &server, std::uint64_t connection_id) {
     return native(server).library_deadline_for_test(connection_id);
-}
-
-bool
-list_close_with_deferred_deadline(backend &server, std::uint64_t connection_id) {
-    return native(server).list_close_with_deferred_deadline_for_test(connection_id);
 }
 
 bool
