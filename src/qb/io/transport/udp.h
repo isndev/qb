@@ -306,7 +306,7 @@ public:
             const auto new_padding = message_padding_size(new_payload);
             const auto max_write   = owner.max_write_buffer_size();
             const bool too_long    = new_payload > io::udp::socket::MaxDatagramSize;
-            if (too_long || (max_write != static_cast<std::size_t>(-1) && out_buffer.size() + new_padding > max_write)) {
+            if (too_long || out_buffer.size() + new_padding > max_write) {
                 // The cap is on what is queued to LEAVE. The marks cut raw builds left before this record are no
                 // output -- 3.3.0 queued nothing for a refused build --: an operand that fits without them is taken
                 // (a mark took its 128 octets of the cap, and an answer that fitted ended its object). They are
