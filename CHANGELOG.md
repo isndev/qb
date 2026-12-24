@@ -1951,7 +1951,8 @@ policy.
     (new, `-3`), and the async components read on. A send the system refuses for its datagram -- its size, its
     destination, the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and
     the queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full (see Changed).
-    `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way. A write pass of
+    `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way; `dropped_writes()`
+    counts a raw build the transport refused too (below). A write pass of
     an async object writes what is queued, 64 datagrams at most, whatever their destinations (see "The pace of a
     datagram object", below). A queue's head named to an AF_UNIX destination is written without waiting for a
     writability (`transport::udp::head_writes_on()`, new), a pass asked of the loop at its next iteration for what a
@@ -2051,6 +2052,19 @@ policy.
     by a `read()` that delivers a datagram (the answer to it begins its own, even to the same peer); by
     `setDestination()` to another destination (the same one never seals); by a `publish_to()` that queues, and by
     `close()`.
+  - Through the transport alone, a build that is refused -- past `MaxDatagramSize`, or past the write-buffer cap --
+    leaves its MARK in the queue: a record with no payload, one a build however many operands follow the refused one,
+    which `pendingWrite()` counts and nothing ever sends. The `write()` that meets it retires it, counts the build in
+    `dropped_writes()` and answers `ErrDatagramDropped`; the next build begins a datagram of its own. So 3.3.0's idiom
+    `t.out() << m; while (t.pendingWrite()) t.write();` still loses the refused message alone, with or without a
+    `setDestination()` to the same peer before each: its loop reaches the `write()` that seals. Nothing of a refused
+    build leaves -- `out() << a << BIG << c`, a named proxy over several statements, several `out()` statements closed
+    by one `write()`. An empty queue takes its mark whatever its cap; a queue that holds datagrams takes it under the
+    cap only, and past it the build is counted at once. On an async object the write half of the dispatch retires the
+    mark a handler's raw build left, in one write, and `close_after_deliver()` ends over it. A publish expression
+    leaves none. **For an application:** after a refused raw build `pendingWrite()` is not 0 until the next `write()`,
+    which answers `-3` for it -- a caller that takes every negative answer for the socket's failure reads that one
+    first, as for a datagram the system refuses.
   - On an async object (`async::output<>` / `async::io<>` over `transport::udp`: `udp::server`, `udp::client`) a
     datagram is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
     `publish() << a << b;` -- or one builder held by name during its scope (`auto &&d = publish(); d << a; d << b;`):
