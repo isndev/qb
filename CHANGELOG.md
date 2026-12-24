@@ -257,12 +257,14 @@ policy.
   itself calls it again, once its input buffer has room, while `held_input()` is not zero.
   `bool last_read_filled() const noexcept` says whether the transport's last read of the socket filled the place it
   asked for -- the only read that can leave octets of its record behind --, and the two bases test it before they
-  ask `held_input()` after a read. A transport of your own that buffers below its descriptor may declare
-  `held_input()`, counting only octets its next `read()` with room takes -- a component is dispatched again only after
-  a read that took octets, so held input that no read takes is asked for once, by `start()` or `ready_to_read()`, and
-  never again --, and `last_read_filled()` too (without it the bases ask `held_input()` after every read that took
-  octets); the async base must be able to name them -- public, or the base a friend as `async::tcp::client` makes
-  it -- or they are taken for absent, silently, and nothing is read for them.
+  ask `held_input()` after a read. A transport of your own that buffers below its descriptor says so with
+  `static constexpr bool holds_input = true;` (Huly QB-1284) beside its `held_input()`, which counts only octets its
+  next `read()` with room takes -- a component is dispatched again only after a read that took octets, so held input
+  that no read takes is asked for once, by `start()` or `ready_to_read()`, and never again --, and may have a
+  `last_read_filled()` too (without it the bases ask `held_input()` after every read that took octets). Neither member
+  is called without that line: a transport of 3.3.0 may have one for a use of its own, and one built on
+  `transport::stcp` is served by what `stcp` answers. The async base must be able to name the line -- public, or the
+  base a friend as `async::tcp::client` makes it -- or it is taken for absent, silently.
 
 - **`qb::deadline_at(qb::mono_time)`: a `qb::deadline` built from an instant of the monotonic clock (Huly QB-1199).**
   The typed spelling of `deadline{...}`: `qb::deadline_at(qb::mono_now() + 2s)`, `qb::deadline_at(qb::mono_time::max())`
@@ -1801,8 +1803,9 @@ policy.
   The trivial `part` selector is always inline on GNU/Clang, including `-O0`.
   Asked of the base:
   - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,
-    `read()`, `write()`, `flush()`, `pendingRead()`, `pendingWrite()`, `max_write_buffer_size()`, `eof()`, `shared()`,
-    `held_input()` and `last_read_filled()` through the component that supplies them. The file watcher uses the
+    `read()`, `write()`, `flush()`, `pendingRead()`, `pendingWrite()`, `max_write_buffer_size()`, `eof()` and
+    `shared()` through the component that supplies them, and `held_input()` and `last_read_filled()` through qb's TLS
+    transport, or a transport that says that it `holds_input`. The file watcher uses the
     component's `do_read` and `close()`, and `file<>::ident()` uses the file's transport. UDP record boundaries,
     the write request, its retry counter and `head_writes_on()` belong to the transport. A name in the application
     could hide buffered input on resume,

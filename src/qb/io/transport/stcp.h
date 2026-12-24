@@ -79,9 +79,11 @@ public:
      * @brief Decrypted octets the TLS session holds that `read()` has not moved to the input buffer (`SSL_pending()`).
      * @return Their count; 0 without a session.
      * @details A read with less room than its record leaves them there, unannounced by the descriptor: `async::io` and
-     *          `async::input` dispatch a started component again for them (Huly QB-86). A transport of one's own may
-     *          declare it too, counting only what its next `read()` with room takes; its async base must be able to name
-     *          it -- public, or the base a friend as in `async::tcp::client` -- or it is taken for none, silently.
+     *          `async::input` dispatch a started component again for them (Huly QB-86), and ask this one, whatever a
+     *          class built on this transport declares. A transport of one's own that holds input says so,
+     *          `static constexpr bool holds_input = true;`, beside a `held_input()` that counts only what its next `read()`
+     *          with room takes: it is then asked itself, one built on this transport too. Without that line its
+     *          `held_input()` is its own, and never asked (Huly QB-1284).
      */
     [[nodiscard]] std::size_t
     held_input() const noexcept {
@@ -94,8 +96,9 @@ public:
      * @details Only such a read can leave octets of its record inside the session: one that took less took the end of
      *          its record. `async::io` and `async::input` test it after a read, before they ask `held_input()`, so a
      *          dispatch whose read emptied its record calls nothing of the TLS library for it. A refused read (-2)
-     *          reads nothing and leaves it as it was. A transport of one's own that declares `held_input()` may
-     *          declare it too; without it the bases ask `held_input()` after every read that took octets.
+     *          reads nothing and leaves it as it was. A transport of one's own that says it holds input
+     *          (`holds_input`) may declare it too; without it the bases ask `held_input()` after every read that took
+     *          octets.
      */
     [[nodiscard]] bool
     last_read_filled() const noexcept {

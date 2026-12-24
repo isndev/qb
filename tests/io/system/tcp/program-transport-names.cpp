@@ -329,12 +329,92 @@ protected:
 template <typename Wire>
 class ProgramTransportNames : public ProgramTransportNamesTest {};
 
+// Transports of the program's own, whose names qb asks of one that holds input below its descriptor. Each read is counted:
+// this descriptor announces every octet, and a read that no readiness brought is one the program never saw.
+struct CountsReads : qb::io::transport::tcp {
+    static inline int reads = 0;
+    int
+    read() noexcept {
+        ++reads;
+        return qb::io::transport::tcp::read();
+    }
+};
+struct HoldsText : CountsReads { // what its application kept of the last message
+    std::string
+    held_input() const {
+        ++asked;
+        return "text";
+    }
+    std::string
+    last_read_filled() const {
+        ++asked;
+        return "a table";
+    }
+};
+struct HoldsPlaces : CountsReads { // how many places it keeps for its readers
+    std::size_t
+    held_input() const noexcept {
+        ++asked;
+        return 3u;
+    }
+    bool
+    last_read_filled() const noexcept {
+        ++asked;
+        return true;
+    }
+};
+struct HoldsPlacesWhenOpen : HoldsPlaces {
+    bool holds_input = true; // a switch of each object
+};
+struct AnswersWhetherItHolds : HoldsPlaces {
+    static bool
+    holds_input() noexcept {
+        ++asked;
+        return true;
+    }
+};
+
+template <typename Transport>
+class DuplexReader : public async::tcp::client<DuplexReader<Transport>, Transport, void> {
+public:
+    using Protocol = qb::protocol::text::command<DuplexReader>;
+    int lines      = 0;
+    void
+    on(typename Protocol::message &&) {
+        ++lines;
+    }
+};
+template <typename Transport>
+class InputReader
+    : public async::input<InputReader<Transport>>
+    , public Transport {
+public:
+    using Protocol = qb::protocol::text::command<InputReader>;
+    int lines      = 0;
+    InputReader() {
+        static_cast<void>(this->template switch_protocol<Protocol>(*this));
+    }
+    ~InputReader() {
+        this->_async_event.stop(); // before the transport, a base listed after the watcher's, closes the descriptor
+    }
+    void
+    on(typename Protocol::message &&) {
+        ++lines;
+    }
+};
+template <typename Reader>
+class ProgramTransportNamesOfHeldInput : public ProgramTransportNamesTest {};
+using Readers = ::testing::Types<DuplexReader<HoldsText>, InputReader<HoldsText>, DuplexReader<HoldsPlaces>, InputReader<HoldsPlaces>,
+                                 DuplexReader<HoldsPlacesWhenOpen>, InputReader<HoldsPlacesWhenOpen>, DuplexReader<AnswersWhetherItHolds>,
+                                 InputReader<AnswersWhetherItHolds>>;
+
 using Wires = ::testing::Types<EndsItsStream, ShakesHands, Waits, Marks, LendsItsDescriptor, Fails, Connects, AnswersWhetherItIsSecure>;
 
 } // namespace program_transport_names_test
 
 using namespace program_transport_names_test;
 TYPED_TEST_SUITE(ProgramTransportNames, Wires);
+TYPED_TEST_SUITE(ProgramTransportNamesOfHeldInput, Readers);
 
 TYPED_TEST(ProgramTransportNames, AreNotCalledByAConnection) {
     this->template exchanges_and_ends<TypeParam>();
@@ -422,6 +502,36 @@ TYPED_TEST(ProgramTransportNames, AreNotCalledByAConnectThatFails) {
     EXPECT_TRUE(this->runs_until([&] { return called && resumed; }));
     EXPECT_EQ(completed, refusal) << completed.message();
     EXPECT_EQ(awaited, refusal) << awaited.message();
+    EXPECT_EQ(asked, 0);
+}
+
+// A start, a line, a suspension and its resume: the one read is the line's.
+TYPED_TEST(ProgramTransportNamesOfHeldInput, BringNoReadOfTheirOwn) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    TypeParam           reader;
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(reader.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), 0);
+    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+    CountsReads::reads = 0;
+    const auto passes  = [] {
+        for (int i = 0; i < 20; ++i) {
+            async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    reader.start();
+    passes();
+    EXPECT_EQ(CountsReads::reads, 0) << "a start that nothing was sent to";
+    ASSERT_EQ(peer.write("line\n", 5), 5);
+    EXPECT_TRUE(this->runs_until([&] { return reader.lines == 1; }));
+    passes();
+    EXPECT_EQ(CountsReads::reads, 1) << "a line of one segment";
+    reader.pause_reading();
+    passes();
+    reader.resume_reading();
+    passes();
+    EXPECT_EQ(CountsReads::reads, 1) << "a resume that nothing waited for";
     EXPECT_EQ(asked, 0);
 }
 

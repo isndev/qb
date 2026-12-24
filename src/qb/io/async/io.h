@@ -59,6 +59,7 @@
 #define Derived static_cast<_Derived &>(*this)
 
 namespace qb::io::transport {
+class stcp;
 class udp;
 } // namespace qb::io::transport
 
@@ -74,6 +75,17 @@ namespace detail {
  */
 template <typename T>
 concept resets_input_per_read = requires { requires component_t<T>::has_reset_on_pending_read; };
+
+/**
+ * @brief What `qb_input_holder()` of a component answers when its transport holds input below its descriptor: octets no
+ *        readiness of the socket announces, for a next `read()` to take (Huly QB-86).
+ * @details qb's TLS transport does (`transport::stcp`), itself or as a base. A transport of the program's own says so by
+ *          a constant, `static constexpr bool holds_input = true;`: its `held_input()` counts those octets, and its
+ *          `last_read_filled()`, where it has one, says whether its last read can have left some. The two names alone say
+ *          nothing: a class written before qb asked them may have either for a purpose of its own (Huly QB-1284).
+ */
+template <typename Holder>
+concept holds_input = !std::is_null_pointer_v<Holder>;
 
 /**
  * @brief An io object that serves every peer through ONE socket: a datagram object (`udp::server`), or an acceptor,
@@ -2658,6 +2670,24 @@ private:
         }
     }
 
+    /// The transport, as the class that says what it holds below its descriptor (`detail::holds_input`): the component's,
+    /// where a class of the program's says so (`holds_input`); qb's TLS transport, whatever a class built on it
+    /// declares; null for any other, whose `held_input()` is the program's. Asked here, where the base can name what its
+    /// component keeps from everyone else.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE auto
+    qb_input_holder() noexcept {
+        auto &component      = detail::component_of(Derived);
+        using component_type = std::remove_reference_t<decltype(component)>;
+        if constexpr (requires { typename std::enable_if_t<component_type::holds_input>; })
+            return std::addressof(component);
+        else if constexpr (qb::detail::derives_from<qb::io::transport::stcp, component_type>) {
+            if constexpr (requires { static_cast<qb::io::transport::stcp &>(component); })
+                return std::addressof(static_cast<qb::io::transport::stcp &>(component));
+            else
+                return nullptr;
+        } else
+            return nullptr;
+    }
     QB_NOINLINE void         feed_held_input() noexcept; ///< A transport's held input is read readiness: at the end of this file.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
 
@@ -2836,8 +2866,8 @@ private:
         bool retained = false;
         if constexpr (requires { detail::component_of(Derived).pendingRead(); })
             retained = detail::component_of(Derived).pendingRead() != 0;
-        if constexpr (requires { detail::component_of(Derived).held_input(); })
-            retained = retained || detail::component_of(Derived).held_input() != 0;
+        if constexpr (detail::holds_input<decltype(qb_input_holder())>)
+            retained = retained || qb_input_holder()->held_input() != 0;
         return retained;
     }
 
@@ -4091,8 +4121,8 @@ class io : public base<io<_Derived>, event::io> {
         bool retained = false;
         if constexpr (requires { detail::component_of(Derived).pendingRead(); })
             retained = detail::component_of(Derived).pendingRead() != 0;
-        if constexpr (requires { detail::component_of(Derived).held_input(); })
-            retained = retained || detail::component_of(Derived).held_input() != 0;
+        if constexpr (detail::holds_input<decltype(qb_input_holder())>)
+            retained = retained || qb_input_holder()->held_input() != 0;
         return retained;
     }
 
@@ -5761,7 +5791,7 @@ private:
                     }
                 }
             }
-            if constexpr (requires { detail::component_of(Derived).held_input(); }) {
+            if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
                 // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
                 if (ret == invalid_ret) [[unlikely]]
                     feed_held_input();
@@ -6122,6 +6152,24 @@ protected:
     }
 
 private:
+    /// The transport, as the class that says what it holds below its descriptor (`detail::holds_input`): the component's,
+    /// where a class of the program's says so (`holds_input`); qb's TLS transport, whatever a class built on it
+    /// declares; null for any other, whose `held_input()` is the program's. Asked here, where the base can name what its
+    /// component keeps from everyone else.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE auto
+    qb_input_holder() noexcept {
+        auto &component      = detail::component_of(Derived);
+        using component_type = std::remove_reference_t<decltype(component)>;
+        if constexpr (requires { typename std::enable_if_t<component_type::holds_input>; })
+            return std::addressof(component);
+        else if constexpr (qb::detail::derives_from<qb::io::transport::stcp, component_type>) {
+            if constexpr (requires { static_cast<qb::io::transport::stcp &>(component); })
+                return std::addressof(static_cast<qb::io::transport::stcp &>(component));
+            else
+                return nullptr;
+        } else
+            return nullptr;
+    }
     QB_NOINLINE void         feed_held_input() noexcept;                  ///< A transport's held input is read readiness: defined below.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
 };
@@ -6137,14 +6185,13 @@ private:
  *            `ready_to_read()` come here once, for a component that resumes or takes over a transport holding octets;
  *          - its protocol is in place: a read dispatch without one ends the component, so a `start()` made before
  *            `switch_protocol<P>()` feeds nothing.
- *          Nothing for a transport that declares no `held_input()`.
+ *          Nothing for a transport that does not say that it holds input (`detail::holds_input`).
  */
 template <typename _Derived>
 QB_NOINLINE void
 input<_Derived>::feed_held_input() noexcept {
-    if constexpr (requires { detail::component_of(Derived).held_input(); }) {
-        if (this->_async_event.is_active() && _read_paused != detail::read_suspended && _protocol->ok()
-            && detail::component_of(Derived).held_input() != 0)
+    if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
+        if (this->_async_event.is_active() && _read_paused != detail::read_suspended && _protocol->ok() && qb_input_holder()->held_input() != 0)
             this->_async_event.feed_event(EV_READ);
     }
 }
@@ -6162,10 +6209,10 @@ input<_Derived>::feed_held_input() noexcept {
 template <typename _Derived>
 QB_MSVC_FORCEINLINE void
 input<_Derived>::feed_held_input(std::size_t const taken) noexcept {
-    if constexpr (requires { detail::component_of(Derived).held_input(); }) {
+    if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
         bool may_hold = true; // the transport's word on the read it just made, when it gives one
-        if constexpr (requires { detail::component_of(Derived).last_read_filled(); })
-            may_hold = detail::component_of(Derived).last_read_filled();
+        if constexpr (requires { qb_input_holder()->last_read_filled(); })
+            may_hold = qb_input_holder()->last_read_filled();
         if (may_hold && taken != 0)
             feed_held_input();
     }
@@ -6175,9 +6222,9 @@ input<_Derived>::feed_held_input(std::size_t const taken) noexcept {
 template <typename _Derived>
 QB_NOINLINE void
 io<_Derived>::feed_held_input() noexcept {
-    if constexpr (requires { detail::component_of(Derived).held_input(); }) {
+    if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
         if (this->_async_event.is_active() && (this->_async_event.events & EV_READ) && _read_paused != detail::read_suspended && _protocol->ok()
-            && detail::component_of(Derived).held_input() != 0)
+            && qb_input_holder()->held_input() != 0)
             this->_async_event.feed_event(EV_READ);
     }
 }
@@ -6186,10 +6233,10 @@ io<_Derived>::feed_held_input() noexcept {
 template <typename _Derived>
 QB_MSVC_FORCEINLINE void
 io<_Derived>::feed_held_input(std::size_t const taken) noexcept {
-    if constexpr (requires { detail::component_of(Derived).held_input(); }) {
+    if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
         bool may_hold = true; // the transport's word on the read it just made, when it gives one
-        if constexpr (requires { detail::component_of(Derived).last_read_filled(); })
-            may_hold = detail::component_of(Derived).last_read_filled();
+        if constexpr (requires { qb_input_holder()->last_read_filled(); })
+            may_hold = qb_input_holder()->last_read_filled();
         if (may_hold && taken != 0)
             feed_held_input();
     }

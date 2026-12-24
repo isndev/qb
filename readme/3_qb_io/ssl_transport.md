@@ -648,16 +648,23 @@ and `ready_to_read()` ask once for what the transport holds, so a component that
 the new owner of an extracted transport, reads it -- with its protocol in place:
 `start(); switch_protocol<P>()` in that order asks while there is no protocol to read with, and
 feeds nothing. A component that drives `read()` itself does the same by hand: read again, once
-there is room, while `held_input()` is not zero. A transport of your own may declare
-`held_input()` too, for octets its next `read()` with room takes; the async base must be able
-to name it -- a public member, or the base a friend as in `async::tcp::client` -- or it is
-taken for absent, silently.
+there is room, while `held_input()` is not zero.
+
+A transport of your own that buffers below its descriptor says so with a line,
+`static constexpr bool holds_input = true;`, beside a `held_input()` that counts the octets
+its next `read()` with room takes. It is then asked itself, one built on `transport::stcp`
+too. Without that line its `held_input()` is not called, whatever it returns: a class written
+before 3.4 may have one that means something else, and one built on `transport::stcp` is
+served by what `stcp` answers. The async base must be able to name the line -- a public
+member, or the base a friend as in `async::tcp::client` -- or it is taken for absent, silently.
 
 An ordinary dispatch pays one flag for this. `stcp::read()` records whether it filled the
 place it asked for (`last_read_filled()`): only such a read can leave octets of its record
 behind, so the bases ask `held_input()` -- a call into OpenSSL -- after such a read alone. A
-record carries 16 KiB at most and a read asks for up to 64 KiB: a read under no pressure from
-its cap empties its record, and nothing follows it.
+transport that says `holds_input` may have a `last_read_filled()` for the same purpose; without
+one it is asked after every read that took octets. A record carries 16 KiB at most and a read
+asks for up to 64 KiB: a read under no pressure from its cap empties its record, and nothing
+follows it.
 
 A read that must write first (see « A read that must write first, a write that waits for the
 peer » above) takes nothing and returns before the feed: nothing is fed after it. While it
@@ -731,7 +738,8 @@ public:
 The async bases end such a connection as a plain one: `shutdown()` for one the object ends, with no
 `close_notify` before it -- the program calls its socket's `close_notify()` first where the peer has to know that
 the stream is whole --, the wrapper's `disconnect()` and `close()` for one the peer ended. Under
-`pause_reading()` a first handshake waits for the resume.
+`pause_reading()` a first handshake waits for the resume. What a read leaves of a record inside the
+session waits for the next octets of the socket, unless the transport says `holds_input` (above).
 
 <!-- src: qb/src/qb/io/async/teardown.h:483 (forwards_tls_record), :503 (tells_tls_failures), :291 (tls_transport) -->
 

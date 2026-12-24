@@ -3282,8 +3282,8 @@ TEST_F(AsyncIoBaseTest, InputAnEndingAsksNothingOfAComponentThatIsTornDown) {
 // =============================================================================
 //
 // A transport may hold input its descriptor will never announce -- `transport::stcp` holds what a TLS record carries
-// past the room a read had -- and says so with `held_input()`. The bases then feed their own watcher, which is the
-// only thing that can have the component dispatched: the probes below hold their input in memory, over one end of a
+// past the room a read had -- and says so: one of the program's own by `holds_input`, and `held_input()`. The bases then feed their own
+// watcher, which is the only thing that can have the component dispatched: the probes below hold their input in memory, over one end of a
 // socket pair nobody writes to. What bounds the feeding is pinned case by case: it follows a read that took octets --
 // one that filled the place it asked for, when the transport says which did -- it is for a started component with its
 // protocol in place, `start()` and `ready_to_read()` do it once, and a duplex component must be reading.
@@ -3300,6 +3300,8 @@ class HoldingSurface {
     qb::allocator::pipe<char> _out;
 
 public:
+    static constexpr bool holds_input = true; ///< `held_input()` is what qb asks it for
+
     std::string              held;                     ///< what the transport still holds
     std::size_t              per_read         = 4u;    ///< octets one read() takes of it; 0: it holds input and gives none
     std::size_t              reads            = 0u;    ///< read() calls

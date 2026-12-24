@@ -849,14 +849,51 @@ public:
     on(async::event::disconnected &&) {}
 };
 
-/// qb's TLS transport, counting what it is asked of the octets its session holds.
+/// A transport of the program's on qb's TLS one, that says it answers for the octets its session holds, and counts how often.
 class CountingTransport : public transport::stcp {
+public:
+    static constexpr bool holds_input = true;
+    static inline int     asked       = 0;
+    [[nodiscard]] std::size_t
+    held_input() const noexcept {
+        ++asked;
+        return transport::stcp::held_input();
+    }
+};
+
+/// One that has the two names for uses of its own.
+class NamesakeTransport : public transport::stcp {
 public:
     static inline int asked = 0;
     [[nodiscard]] std::size_t
     held_input() const noexcept {
         ++asked;
-        return transport::stcp::held_input();
+        return 0u;
+    }
+    [[nodiscard]] bool
+    last_read_filled() const noexcept {
+        ++asked;
+        return false;
+    }
+};
+
+/// A reader on `input<>` alone over it.
+class NamesakeReader
+    : public async::input<NamesakeReader>
+    , public NamesakeTransport {
+public:
+    using Protocol = qb::protocol::text::command<NamesakeReader>;
+    std::string lines;
+
+    NamesakeReader() {
+        static_cast<void>(this->template switch_protocol<Protocol>(*this));
+    }
+    ~NamesakeReader() {
+        this->_async_event.stop(); // before the transport, a base listed after the watcher's, closes the descriptor
+    }
+    void
+    on(Protocol::message &&msg) {
+        lines.append(msg.text).push_back('\n');
     }
 };
 
@@ -1046,12 +1083,57 @@ TEST(TlsTextRoundtrip, AReadThatEmptiedItsRecordAsksTheTlsSessionNothing) {
     {
         tls_text_roundtrip_test::OwnNamesLink<CountingTransport> link;
         ASSERT_TRUE(link.open());
+        EXPECT_GT(CountingTransport::asked, 0) << "the case proves nothing: a start asks, and it was not asked";
         ASSERT_TRUE(link.handshakes());
         CountingTransport::asked = 0;
         ASSERT_TRUE(link.sends("ping\n"));
         EXPECT_TRUE(link.receives("ping\n")) << link.received;
         EXPECT_EQ(CountingTransport::asked, 0);
     }
+    async::listener::current.clear();
+}
+
+// A transport built on qb's that does not say it answers for those octets: qb's is asked, and the rest of the record read.
+TEST(TlsTextRoundtrip, ATransportBuiltOnQbsIsAskedThroughQbs) {
+    using tls_text_roundtrip_test::NamesakeTransport;
+    NamesakeTransport::asked = 0;
+    {
+        tls_text_roundtrip_test::OwnNamesLink<NamesakeTransport> link;
+        ASSERT_TRUE(link.open());
+        ASSERT_TRUE(link.handshakes());
+        link.object.set_max_read_buffer_size(6u);         // one line a read
+        ASSERT_TRUE(link.sends("first\npause\nlast.\n")); // one record
+        EXPECT_TRUE(link.receives("first\npause\n")) << link.received;
+        EXPECT_TRUE(link.is_handed_nothing());
+        link.object.resume_reading();
+        EXPECT_TRUE(link.receives("first\npause\nlast.\n")) << link.received;
+    }
+    EXPECT_EQ(NamesakeTransport::asked, 0);
+    async::listener::current.clear();
+}
+
+TEST(TlsTextRoundtrip, AnInputOnATransportBuiltOnQbsIsAskedThroughQbs) {
+    using tls_text_roundtrip_test::NamesakeTransport;
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    async::init();
+    tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure(); // self-signed local cert
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+    NamesakeTransport::asked = 0;
+    {
+        tls_text_roundtrip_test::NamesakeReader reader;
+        reader.transport() = std::move(pair.server);
+        reader.set_max_read_buffer_size(6u); // one line a read
+        reader.start();
+        ASSERT_EQ(pair.client.write("first\nother\nlast.\n", 18), 18); // one record
+        EXPECT_TRUE(pump_until([&] { return reader.lines.size() >= 18u; }, 5s));
+        EXPECT_EQ(reader.lines, "first\nother\nlast.\n");
+    }
+    EXPECT_EQ(NamesakeTransport::asked, 0);
+    static_cast<void>(pair.client.disconnect());
     async::listener::current.clear();
 }
 
