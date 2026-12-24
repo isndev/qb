@@ -97,20 +97,36 @@ struct usable_t : std::bool_constant<usable<_Session>> {};
 
 namespace detail {
 
-/// The sessions of a registry that ends, let go outside its table (`io_handler::end_()`): the table is taken out for
-/// two sessions or more; the one session of a table leaves it as in an erase -- its owner out of its entry, the entry
-/// erased, the owner last. Out of line: a registry that ends with no session pays a test, and its destructor stays
-/// small enough to be inlined where it was.
-template <typename Table>
+/// The sessions of a registry that ends, let go outside its table (`io_handler::end_()`), one at a time and in the
+/// order the table's own `clear()` destroys them (its slots ascending, each slot's head taken again): the table is
+/// taken out for two sessions or more; each owner leaves its entry, the entry is erased with nothing in it, and the
+/// owner is dropped last -- the one session of a table the same way, in place. An owner that is not the session's last
+/// is `told` first: somebody else holds that session -- the dispatch it is under, a broadcast, the program --, and it
+/// ends with its server (`detail::server_end_access`). The count is read as the owner is dropped, never before: a
+/// destructor run here that takes an owner of a session still to come is seen when that session's turn comes.
+/// Out of line: a registry that ends with no session pays a test, and its destructor stays small enough to be inlined
+/// where it was.
+template <typename Table, typename Told>
 QB_NOINLINE void
-let_sessions_go(Table &sessions) noexcept {
+let_sessions_go(Table &sessions, Told const &told) noexcept {
     if (sessions.size() > 1) {
         Table leaving;
         sessions.swap(leaving);
+        for (std::size_t slot = 0, slots = leaving.bucket_count(); slot != slots; ++slot) {
+            for (auto at = ska::detailv10::slot_access::head(leaving, slot); at != leaving.end();
+                 at      = ska::detailv10::slot_access::head(leaving, slot)) {
+                const auto owner(std::move(at->second));
+                leaving.erase(at); // nothing of the program's runs in it: its value holds no owner
+                if (owner.use_count() > 1) [[unlikely]]
+                    told(*owner);
+            }
+        }
     } else {
         const auto only = sessions.begin();
-        const auto leaving(std::move(only->second));
+        const auto owner(std::move(only->second));
         sessions.erase(only);
+        if (owner.use_count() > 1) [[unlikely]]
+            told(*owner);
     }
 }
 
@@ -489,7 +505,16 @@ private:
         // The base's own stop(), through the base: a session may declare a `stop()` -- or a `base_io_t` -- of its own.
         if constexpr (requires { static_cast<detail::session_io_base_t<_Session> &>(session).stop(); })
             static_cast<detail::session_io_base_t<_Session> &>(session).stop();
-        // Its inactivity timer too: held past its extraction, its timeout ran and disconnected -- and told the server of
+        stop_inactivity_(session);
+        detail::mark_cut_stream(qb::detail::part<tcp::client>(session).transport(), queued || output_queued_(session));
+        return std::move(qb::detail::part<tcp::client>(session).transport());
+    }
+
+    /// The inactivity timer of a session that leaves its registry -- extracted, or held by somebody else when the
+    /// registry ends --, stopped: its timeout would run a handler of a session that is over.
+    static void
+    stop_inactivity_([[maybe_unused]] _Session &session) noexcept {
+        // Held past its extraction, its timeout ran and disconnected -- and told the server of
         // -- a session whose connection goes on under its next owner (Huly QB-1248). The
         // one the session names first (`inactivity_timer_t`: qbm-http's server sessions name their base template's, so
         // that a `use<S>::timeout` a session type keeps of its own is not taken for it), then the
@@ -513,8 +538,24 @@ private:
         } else if constexpr (requires { stop_timer_(session); }) {
             stop_timer_(session);
         }
-        detail::mark_cut_stream(qb::detail::part<tcp::client>(session).transport(), queued || output_queued_(session));
-        return std::move(qb::detail::part<tcp::client>(session).transport());
+    }
+
+    /// This registry ends, and somebody else still owns `session`, which its table held: the session ends with it
+    /// (`detail::server_end_access`: what that means, in one place) and its inactivity timer stops -- no event of the
+    /// loop reaches it again, and nothing it is asked reads the server. Only a session whose server this registry is: a
+    /// registry that was copied holds the sessions of its source, whose server lives, and tells them nothing. A session
+    /// class built on none of qb's io bases has no dispatch of qb's, and is told nothing either.
+    void
+    end_held_([[maybe_unused]] _Session &session) noexcept {
+        if constexpr (requires { detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session)); }) {
+            if constexpr (requires { detail::component_of(session).server(); }) {
+                if (static_cast<const volatile void *>(std::addressof(detail::component_of(session).server()))
+                    != static_cast<const volatile void *>(static_cast<_Derived *>(this)))
+                    return;
+            }
+            stop_inactivity_(session);
+            detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session));
+        }
     }
 
     /// The inactivity timer a session has through a base template (a `with_timeout<B>` base for a B other than the
@@ -878,13 +919,14 @@ private:
     /// whatever it asks of it. And no session registered from then on: one a destructor registered there would die
     /// after what it reaches. registerSession() refuses it as past the cap: its transport closed, nothing allocated,
     /// nullptr.
+    /// A session somebody else still owns does not die here: it ENDS here, with its server (`end_held_()`).
     /// A registry with no session lets none go: its destructor keeps that one test, and the rest is out of line
     /// (`detail::let_sessions_go`).
     void
     end_() noexcept {
         _ending = true;
         if (!_sessions.empty())
-            detail::let_sessions_go(_sessions);
+            detail::let_sessions_go(_sessions, [this](_Session &session) noexcept { end_held_(session); });
     }
 
 public:

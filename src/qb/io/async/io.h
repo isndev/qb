@@ -2075,6 +2075,7 @@ private:
  */
 template <typename _Derived>
 class input : public base<input<_Derived>, event::io> {
+    friend struct detail::server_end_access; // a registry that ends tells the sessions somebody else still owns
     /// Whether what the protocol leaves of a read is dropped with its partial state: as `io<>`'s.
     template <typename T>
     [[nodiscard]] static constexpr bool
@@ -2092,7 +2093,7 @@ class input : public base<input<_Derived>, event::io> {
     IProtocol            *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
     detail::protocol_list _protocol_list;            /**< Owned protocols; one a dispatch cleared ends once it has returned (QB-1278). */
     bool                  _on_message  = false; /**< Internal flag to prevent re-entrant calls to `on(event::io&)` during message processing. */
-    bool                  _is_disposed = false; /**< Internal flag to ensure `dispose()` is called only once. */
+    unsigned char         _is_disposed = 0;     /**< `dispose()` ran: once. `detail::ended_with_its_server`: a session's server ended. */
     std::uint8_t          _read_paused = 0;     /**< Where reading stands, a `detail::read_state` (`pause_reading()`). */
     bool                  _nonblocking = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
     int                   _reason      = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
@@ -2264,7 +2265,7 @@ public:
         // dispatch flag: it is the read pass's own, set when it begins and cleared at each of its exits, and a
         // start() made from one of its handlers must not lower the guard under it -- the loop that handler then
         // ran dispatched the component again, under its own onMessage() (Huly QB-1278).
-        _is_disposed  = false;
+        _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
         detail::component_of(Derived).transport().set_nonblocking(true);
@@ -3158,10 +3159,10 @@ protected:
             return;
         _is_disposed = true;
 
-        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
-        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
-        // that has no server --, whose mark is read below before anything of the server is.
-        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
+        // An acceptor's on(event::disconnected&&) -- the end of its listening socket -- may release the server it is
+        // a base of: a frame of the acceptor around the hook, whose mark is read as the hook returns, before anything of
+        // the acceptor is. Nothing for any other object.
+        [[maybe_unused]] const auto acceptor_frame = detail::acceptor_frame_for(Derived);
         // Who ended the connection, read before the hooks run: a socket refused for good (an error: its loop's kill), or
         // no reason of this object's and a protocol still ok -- the peer's EOF or a read error.
         [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
@@ -3176,6 +3177,17 @@ protected:
                 auto evt = detail::disconnected_of(detail::component_of(Derived).transport(), _reason, _system_error);
                 Derived.on(std::move(evt));
             });
+            if constexpr (detail::is_acceptor<_Derived>) {
+                if (acceptor_frame.destroyed()) [[unlikely]]
+                    return; // its destructor stopped the watcher and closed the listening socket, as any destruction does
+            }
+            // A session whose handler released its server ended with it: the registry told it so as it ended
+            // (`detail::server_end_access`) -- its watcher stopped, its transport closed --, and nothing of a server that
+            // is gone is read. Its own byte, read as the handler returns: no frame is built in a registry.
+            if constexpr (detail::component_t<_Derived>::has_server) {
+                if (_is_disposed == detail::ended_with_its_server) [[unlikely]]
+                    return;
+            }
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
@@ -3185,10 +3197,7 @@ protected:
         if constexpr (detail::component_t<_Derived>::has_server) {
             // Stopped first: a session somebody still holds after this must not be dispatched again (Huly QB-1270).
             this->_async_event.stop();
-            // The session has ended, whole. Its server is told -- unless the handler above released it: nothing of a
-            // registry that is gone is read, and a session somebody still holds stays as any other that ended.
-            if (registry_frame.destroyed()) [[unlikely]]
-                return;
+            // The session has ended, whole: its server is told.
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             this->_async_event.stop();
@@ -3220,7 +3229,7 @@ protected:
     reset_io_state() noexcept {
         // Not the dispatch flag: it is the read pass's own, and a handler that resets its component is still
         // under one (Huly QB-1278).
-        _is_disposed  = false;
+        _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _read_paused  = detail::read_flowing;
         _reason       = 0;
         _system_error = 0;
@@ -3273,13 +3282,14 @@ class output : public base<output<_Derived>, event::io> {
     qb_part_found(qb::detail::part_tag<output>, const volatile void *) {
         return {};
     }
-    using base_t               = base<output<_Derived>, event::io>;
-    bool        _is_disposed   = false; /**< Internal flag to ensure `dispose()` is called only once. */
-    bool        _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
-    bool        _nonblocking   = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
-    int         _reason        = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
-    int         _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
-    std::size_t _bytes_written = 0;     /**< Total number of bytes written to the transport. */
+    friend struct detail::server_end_access; // a registry that ends tells the sessions somebody else still owns
+    using base_t                 = base<output<_Derived>, event::io>;
+    unsigned char _is_disposed   = 0;     /**< `dispose()` ran: once. `detail::ended_with_its_server`: a session's server ended. */
+    bool          _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
+    bool          _nonblocking   = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
+    int           _reason        = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
+    int           _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
+    std::size_t   _bytes_written = 0;     /**< Total number of bytes written to the transport. */
 
     /// A datagram's admission and its end (Huly QB-1284).
     friend class detail::datagram_builder<output, _Derived>;
@@ -3344,7 +3354,7 @@ public:
         // anfds[-1]. Skip when the transport is not open (e.g. start() before connect).
         if (unlikely(detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket))
             return;
-        _is_disposed  = false;
+        _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _stopped      = false;
         _reason       = 0;
         _system_error = 0;
@@ -3943,10 +3953,6 @@ protected:
             return;
         _is_disposed = true;
 
-        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
-        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
-        // that has no server --, whose mark is read below before anything of the server is.
-        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060; a kill, its socket
@@ -3964,6 +3970,13 @@ protected:
                 auto evt = detail::disconnected_of(detail::component_of(Derived).transport(), _reason, _system_error);
                 Derived.on(std::move(evt));
             });
+            // A session whose handler released its server ended with it: the registry told it so as it ended
+            // (`detail::server_end_access`) -- its watcher stopped, its transport closed --, and nothing of a server that
+            // is gone is read. Its own byte, read as the handler returns: no frame is built in a registry.
+            if constexpr (detail::component_t<_Derived>::has_server) {
+                if (_is_disposed == detail::ended_with_its_server) [[unlikely]]
+                    return;
+            }
         }
 
         if constexpr (detail::asks_write_passes<_Derived>)
@@ -3973,10 +3986,7 @@ protected:
             this->_async_event.stop(); // first: a session somebody still holds must not be dispatched again (Huly QB-1270)
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0);
-            // The session has ended, whole. Its server is told -- unless the handler above released it: nothing of a
-            // registry that is gone is read, and a session somebody still holds stays as any other that ended.
-            if (registry_frame.destroyed()) [[unlikely]]
-                return;
+            // The session has ended, whole: its server is told.
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             this->_async_event.stop();
@@ -4015,6 +4025,7 @@ protected:
  */
 template <typename _Derived>
 class io : public base<io<_Derived>, event::io> {
+    friend struct detail::server_end_access; // a registry that ends tells the sessions somebody else still owns
     QB_ASKS_THE_CLASS
     /// Whether what the protocol leaves of a read is dropped with its partial state: a datagram transport's flag -- or the
     /// class's own, which 3.3.0 read (Huly QB-1284): a `udp::server` that says `has_reset_on_pending_read = false` puts a
@@ -4151,7 +4162,7 @@ class io : public base<io<_Derived>, event::io> {
     IProtocol            *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
     detail::protocol_list _protocol_list;            /**< Owned protocols; one a dispatch cleared ends once it has returned (QB-1278). */
     bool                  _on_message   = false;     /**< Internal flag for re-entrance protection in `on(event::io&)`. */
-    bool                  _is_disposed  = false;     /**< Internal flag for `dispose()` idempotency. */
+    unsigned char         _is_disposed  = 0;         /**< `dispose()` ran: once. `detail::ended_with_its_server`: a session's server ended. */
     bool                  _lingering    = false;     /**< A delivered close_after_deliver() waits for its peer. */
     bool                  _linger_spent = false;     /**< The linger bound elapsed: the next dispatch ends it. */
     int                   _reason       = 0;         /**< Disconnection reason code. */
@@ -4795,7 +4806,7 @@ public:
         // dispatch flag: it is the read pass's own, set when it begins and cleared at each of its exits, and a
         // start() made from one of its handlers must not lower the guard under it -- the loop that handler then
         // ran dispatched the component again, under its own onMessage() (Huly QB-1278).
-        _is_disposed  = false;
+        _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
         if constexpr (detail::tls_io<_Derived>)
@@ -5642,6 +5653,15 @@ private:
                 if (_reason) {
                     if (likely(old_should_flush))
                         detail::asked<detail::operation::flush>(Derived).flush(ret);
+                    // A session whose server ended under this handler is over (`detail::server_end_access`): whatever it
+                    // still has queued, nothing is written and no other handler of it is called -- the pass ends as
+                    // failed, and its dispose() returns at once. Read here alone, where a reason already ended the pass.
+                    if constexpr (detail::component_t<_Derived>::has_server) {
+                        if (_is_disposed) [[unlikely]] {
+                            _on_message = false;
+                            return false;
+                        }
+                    }
                     if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
                         this->ready_to_write();
                         _on_message = false;
@@ -6327,10 +6347,6 @@ protected:
             return;
         _is_disposed = true;
 
-        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
-        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
-        // that has no server --, whose mark is read below before anything of the server is.
-        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
         // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the hooks below -- its
         // own when nothing of the object is on the stack (`disconnect_now()`), or the one of its stack it is under --,
         // whose mark is read as on(event::disconnected&&) returns. Nothing for any other object.
@@ -6364,6 +6380,13 @@ protected:
                     auto evt = detail::disconnected_of(detail::component_of(Derived).transport(), _reason, _system_error);
                     Derived.on(std::move(evt));
                 });
+            // A session whose handler released its server ended with it: the registry told it so as it ended
+            // (`detail::server_end_access`) -- its watcher stopped, its transport closed --, and nothing of a server that
+            // is gone is read. Its own byte, read as the handler returns: no frame is built in a registry.
+            if constexpr (detail::component_t<_Derived>::has_server) {
+                if (_is_disposed == detail::ended_with_its_server) [[unlikely]]
+                    return;
+            }
         }
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
@@ -6395,10 +6418,7 @@ protected:
                 }
             }
             // The session has ended, whole: its watcher stopped, its transport ended or left to its destructor. Its
-            // server manages its lifecycle and is told -- unless the handler above released it: nothing of a registry
-            // that is gone is read, and a session somebody still holds stays as any other that ended.
-            if (registry_frame.destroyed()) [[unlikely]]
-                return;
+            // server manages its lifecycle and is told.
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             // Standalone client: must stop watcher immediately to prevent further events
@@ -6447,7 +6467,7 @@ protected:
                   "for on(event::disconnected&&)");
         // Not the dispatch flag: it is the read pass's own, and a handler that resets its component is still
         // under one (Huly QB-1278).
-        _is_disposed  = false;
+        _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _read_paused  = detail::read_flowing;
         _reason       = 0;
         _system_error = 0;
