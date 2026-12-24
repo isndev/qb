@@ -2359,8 +2359,8 @@ policy.
     without a word. Run inline, a `callback()` lets its exception reach its caller, as a direct call does, and a
     `scoped_callback()` contains and logs it. A `make_pipeline` transform or send that threw (the pipeline ends) and a
     saga's compensation that threw (the rollback goes on) are logged too. Each is one WARN line with `QB_WITH_LOGGING`
-    (the default; on stdout with `QB_STDOUT_LOGGING` instead; with neither, nothing is written), and a log line never
-    throws (below). A pipeline that ends otherwise than by `in` closing -- that failure, or its consumer closing `out`
+    (the default; on stdout with `QB_STDOUT_LOGGING` instead; with neither, nothing is written), and throws nothing
+    (below). A pipeline that ends otherwise than by `in` closing -- that failure, or its consumer closing `out`
     -- now closes `in` too: its producers are refused (`send()` throws `channel_closed`, `try_send()` and `send_for()`
     return false) where they parked for ever once `in` filled, so a producer that feeds a pipeline whose consumer may
     stop catches `channel_closed`. `noexcept` is dropped from `onMessage()` (an override that keeps it still compiles,
@@ -2372,14 +2372,17 @@ policy.
   - **Witness.** `qb-io-test-unit-protocol-handler-throws`, `qb-io-test-system-handler-throws`,
     `qb-io-test-unit-buffered-io-session`, `qb-io-test-system-async-bases-framing` and `qb-io-test-unit-quic-adapter`.
 
-- **A log statement never throws, and never waits for memory (Huly QB-1283).** The vendored logger (nanolog,
-  `src/qb/vendor/nanolog/`) builds a record in place and queues it without a throw: only the evaluation of a field's own
-  expression -- the caller's code -- can still throw out of the statement. A thread ended inside a field's `operator<<`,
-  by `pthread_cancel()` or `pthread_exit()`, still ends there, in a `catch` block too, its line not logged. A field the
-  record cannot hold (memory exhausted) or format (its `operator<<` threw, or left its stream failed) cuts the line
-  there, and the line ends with ` [cut: memory exhausted]` or ` [cut: a field could not be formatted]`, where it threw
-  `std::bad_alloc` or the field's exception out of the statement -- from a `noexcept` frame, the end of the process --,
-  or recorded a failed field cut short and went on. A line the queue cannot take is dropped and counted, and the next line that can allocate the
+- **A field that cannot be recorded cuts its log line, and a log statement never waits for memory (Huly QB-1283).**
+  The vendored logger (nanolog, `src/qb/vendor/nanolog/`) builds a record in place and queues it without a throw of
+  its own. A field the record cannot hold (memory exhausted) or format (its `operator<<` threw an exception derived
+  from `std::exception`, or left its stream failed) cuts the line there, and the line is recorded, ending with
+  ` [cut: memory exhausted]` or ` [cut: a field could not be formatted]`, where it threw `std::bad_alloc` or the
+  field's exception out of the statement -- from a `noexcept` frame, the end of the process --, or recorded a failed
+  field cut short and went on. Anything else leaves the statement as before, no handler of the logger entered, and the
+  line is not logged: an object of another type a field's `operator<<` throws, which the program's own handler
+  receives; the end of its thread, by `pthread_cancel()` or `pthread_exit()`, in a `catch` block too; a structured
+  exception under Microsoft's `/EHa`; and what the evaluation of a field's own expression -- the caller's code --
+  throws. A line the queue cannot take is dropped and counted, and the next line that can allocate the
   queue's next 8 MiB buffer writes the count as one of that buffer's first lines, at CRIT: in 3.3.0 that allocation's
   `std::bad_alloc` left the queue full for good, and every later log statement, on any thread, spun for ever -- a core
   thread inside its log line, and `Main::join()` never returned. The buffer's records are allocated through

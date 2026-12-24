@@ -24,9 +24,10 @@
  *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity of 2^32 items or more
  *    is refused before its slots are allocated or its writer thread started. Nor does an overrun leave its newest lines
  *    in the ring (Huly QB-1284): the reader, passed by a lap, waited at a slot no line had come back to.
- *  - A record never throws (Huly QB-1283). A field it cannot hold -- its growth on the heap fails -- or
- *    format -- its operator<< threw, or left its stream failed -- cuts the line there and says why; the growth
- *    is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does.
+ *  - A record throws nothing of its own (Huly QB-1283). A field it cannot hold -- its growth on the heap fails -- or
+ *    format -- its operator<< threw a std::exception, or left its stream failed -- cuts the line there and says why; the
+ *    growth is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does. What else leaves a
+ *    field's operator<< -- an object of another type, the end of its thread -- leaves the statement (Huly QB-1284).
  *  - A line's timestamp is printed by nanolog itself (Huly QB-1283). It went through `strftime()`, the C
  *    library's door to the time zone: on macOS the writer thread's first `strftime()` opened `/etc/localtime` and
  *    `/var/db/timezone/zoneinfo/posixrules` and closed them (an `open()` interposer saw both, once a process, on a
@@ -53,10 +54,13 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iomanip> // read before the fence below: its put_time() is a name the fence holds
+#include <ios>
+#include <iterator>
 #include <limits>
 #include <locale> // and its time_put
 #include <memory>
@@ -408,7 +412,7 @@ TEST(NanoLogRecord, ATextFieldKeepsItsInnerNulAndTheFieldsAfterIt) {
 }
 
 // =============================================================================
-// A RECORD NEVER THROWS (Huly QB-1283)
+// WHAT A FIELD THROWS, AND WHAT THE RECORD CANNOT HOLD (Huly QB-1283)
 // =============================================================================
 
 namespace nanolog_record_test {
@@ -430,18 +434,31 @@ operator<<(std::ostream &os, FailsItsStream const &) {
     return os;
 }
 
-// A field whose operator<< throws -- what it throws chosen per case -- counting its calls.
+// A program's own error, a std::exception by its base only.
+struct Unprintable : std::exception {};
+
+// A field whose operator<< throws a std::exception -- which one chosen per case --, counting its calls.
 struct Throws {
-    bool        out_of_memory = false;
-    mutable int calls         = 0;
+    enum What { runtime_error, derived, own, out_of_memory, bad_length };
+    What        what  = runtime_error;
+    mutable int calls = 0;
 };
 
 std::ostream &
 operator<<([[maybe_unused]] std::ostream &os, Throws const &field) {
     ++field.calls;
-    if (field.out_of_memory)
-        throw std::bad_alloc();
-    throw std::runtime_error("this field cannot be formatted");
+    switch (field.what) {
+        case Throws::derived:
+            throw std::ios_base::failure("this field cannot be written");
+        case Throws::own:
+            throw Unprintable();
+        case Throws::out_of_memory:
+            throw std::bad_alloc();
+        case Throws::bad_length:
+            throw std::bad_array_new_length();
+        default:
+            throw std::runtime_error("this field cannot be formatted");
+    }
 }
 } // namespace nanolog_record_test
 
@@ -469,21 +486,25 @@ TEST(NanoLogRecord, AFieldTheRecordCannotHoldCutsTheLineAndSaysWhy) {
 }
 
 /**
- * @test A field whose operator<< throws cuts the line there, and the line says why -- a std::bad_alloc as memory
- *       exhausted --; no later field is formatted.
+ * @test A field whose operator<< throws a std::exception cuts the line there, and the line says why -- a std::bad_alloc as
+ *       memory exhausted --; no later field is formatted, and the next line is whole.
  * @brief The field's exception went out of the log statement (a noexcept frame ended the process).
  */
 TEST(NanoLogRecord, AFieldWhoseFormattingThrowsCutsTheLineAndSaysWhy) {
-    nanolog_record_test::Throws const field;
-    auto                              line = nanolog_record_test::record();
-    line << "kept " << field << " after " << 42 << field;
-    EXPECT_EQ(nanolog_record_test::payload_of(line), "kept  [cut: a field could not be formatted]");
-    EXPECT_EQ(field.calls, 1) << "a field after the cut was formatted";
-
-    nanolog_record_test::Throws const exhausted{true};
-    auto                              short_of_memory = nanolog_record_test::record();
-    short_of_memory << "kept " << exhausted << 'x';
-    EXPECT_EQ(nanolog_record_test::payload_of(short_of_memory), "kept  [cut: memory exhausted]");
+    using nanolog_record_test::Throws;
+    for (auto const what : {Throws::runtime_error, Throws::derived, Throws::own, Throws::out_of_memory, Throws::bad_length}) {
+        SCOPED_TRACE(static_cast<int>(what));
+        bool const   memory = what == Throws::out_of_memory || what == Throws::bad_length;
+        Throws const field{what};
+        auto         line = nanolog_record_test::record();
+        line << "kept " << field << " after " << 42 << field;
+        EXPECT_EQ(nanolog_record_test::payload_of(line),
+                  memory ? "kept  [cut: memory exhausted]" : "kept  [cut: a field could not be formatted]");
+        EXPECT_EQ(field.calls, 1) << "a field after the cut was formatted";
+        auto next = nanolog_record_test::record();
+        next << "whole " << 42;
+        EXPECT_EQ(nanolog_record_test::payload_of(next), "whole 42");
+    }
 
     // An inserter that fails its stream -- a standard one does, on an exception it catches -- cuts the line as a
     // throw does: the text it wrote before failing is not recorded (it was recorded, and the line went on).
@@ -603,22 +624,80 @@ struct WhatIsHandled {
     }
 };
 
-// A field whose operator<< throws what is no std::exception.
-struct ThrowsANumber {
+// The text of an exception kept, "none" for none: two are compared by it, since a C++ runtime may give a copy of the one
+// handled each time it is asked for it.
+std::string
+text_of(std::exception_ptr const &kept) {
+    if (kept == nullptr)
+        return "none";
+    try {
+        std::rethrow_exception(kept);
+    } catch (std::exception const &e) {
+        return e.what();
+    }
+}
+
+// A program's class that is no std::exception, by the address it was thrown at.
+struct Refusal {
+    int            code;
+    Refusal const *thrown;
+    explicit Refusal(int const with)
+        : code(with)
+        , thrown(this) {}
+    Refusal(Refusal const &) = default;
+    virtual ~Refusal()       = default;
+};
+
+// A field whose operator<< throws what is no std::exception: itself, again from where it was kept, or with the exception
+// handled there nested in it.
+struct ThrowsAnother {
+    enum How { number, object, kept_number, kept_object, nesting };
+    How                how;
+    std::exception_ptr kept{};
+
     friend std::ostream &
-    operator<<([[maybe_unused]] std::ostream &os, ThrowsANumber const &) {
-        throw 42;
+    operator<<(std::ostream &os, ThrowsAnother const &field) {
+        os << "never recorded";
+        switch (field.how) {
+            case number:
+                throw 42;
+            case object:
+                throw Refusal(43);
+            case nesting:
+                std::throw_with_nested(Refusal(44));
+            default:
+                std::rethrow_exception(field.kept);
+        }
+    }
+};
+
+// A field whose operator<< logs a line of its own, one field of which throws.
+struct LogsAField {
+    std::string               &line;
+    ThrowsAnother const *const other = nullptr;
+
+    friend std::ostream &
+    operator<<(std::ostream &os, LogsAField const &field) {
+        auto own = record();
+        own << "inner ";
+        if (field.other == nullptr)
+            own << Throws{} << " after";
+        else
+            own << *field.other << " after";
+        field.line = payload_of(own);
+        return os << "a field that logs";
     }
 };
 } // namespace nanolog_record_test
 
 /**
- * @test A statement in a catch block is the statement it is anywhere else (Huly QB-1284): a field that throws, whatever it
- *       throws, cuts the line and leaves nothing of it; the thread still handles what it handled, and its fields see it.
+ * @test A statement in a catch block is the statement it is anywhere else (Huly QB-1284): a field that throws a
+ *       std::exception cuts the line and leaves nothing of it; the thread still handles what it handled, and its fields see
+ *       it.
  */
 TEST(NanoLogRecord, AStatementInACatchBlockKeepsItsFieldsExceptionsAndTheOneHandled) {
     using nanolog_record_test::payload_of;
-    nanolog_record_test::Throws const throws, exhausted{true};
+    nanolog_record_test::Throws const throws, exhausted{nanolog_record_test::Throws::out_of_memory};
     int                               rethrown = 0;
     try {
         throw std::logic_error("outer");
@@ -626,16 +705,15 @@ TEST(NanoLogRecord, AStatementInACatchBlockKeepsItsFieldsExceptionsAndTheOneHand
         try {
             throw std::range_error("inner");
         } catch (std::range_error const &) {
-            auto seen = nanolog_record_test::record(), cut = nanolog_record_test::record(), number = nanolog_record_test::record(),
-                 short_of_memory = nanolog_record_test::record();
+            auto seen = nanolog_record_test::record(), cut = nanolog_record_test::record(), short_of_memory = nanolog_record_test::record();
             seen << "handling " << nanolog_record_test::WhatIsHandled{} << '.';
             cut << "kept " << throws << " after";
-            number << "kept " << nanolog_record_test::ThrowsANumber{} << " after";
             short_of_memory << "kept " << exhausted << " after";
             EXPECT_EQ(payload_of(seen), "handling inner.");
             EXPECT_EQ(payload_of(cut), "kept  [cut: a field could not be formatted]");
-            EXPECT_EQ(payload_of(number), "kept  [cut: a field could not be formatted]");
             EXPECT_EQ(payload_of(short_of_memory), "kept  [cut: memory exhausted]");
+            EXPECT_EQ(nanolog_record_test::text_of(std::current_exception()), "inner");
+            EXPECT_EQ(std::uncaught_exceptions(), 0);
             try {
                 throw;
             } catch (std::range_error const &again) {
@@ -650,6 +728,85 @@ TEST(NanoLogRecord, AStatementInACatchBlockKeepsItsFieldsExceptionsAndTheOneHand
     }
     EXPECT_EQ(rethrown, 2) << "the statements did not leave the handled exceptions as they were";
     EXPECT_EQ(std::current_exception(), nullptr);
+}
+
+namespace nanolog_record_test {
+// A line whose field throws what is no std::exception: the program's handler gets it, its thread handling what it handled.
+void
+expect_to_leave(ThrowsAnother const &field, int const code) {
+    SCOPED_TRACE("how " + std::to_string(static_cast<int>(field.how)));
+    auto const handled  = text_of(std::current_exception());
+    int const  uncaught = std::uncaught_exceptions();
+    bool       returned = false;
+    int        got      = 0;
+    try {
+        auto line = record();
+        line << "kept " << field << " after";
+        returned = true;
+    } catch (int const number) {
+        got = number;
+    } catch (Refusal const &refusal) {
+        got = refusal.code;
+        if (field.how == ThrowsAnother::object) {
+            EXPECT_EQ(&refusal, refusal.thrown) << "the program's handler got a copy";
+        }
+        auto const *const nested = dynamic_cast<std::nested_exception const *>(&refusal);
+        EXPECT_EQ(nested != nullptr, field.how == ThrowsAnother::nesting);
+        if (nested != nullptr) {
+            EXPECT_EQ(text_of(nested->nested_ptr()), handled);
+        }
+    }
+    EXPECT_FALSE(returned) << "the statement kept what is no std::exception";
+    EXPECT_EQ(got, code);
+    EXPECT_EQ(text_of(std::current_exception()), handled);
+    EXPECT_EQ(std::uncaught_exceptions(), uncaught);
+}
+} // namespace nanolog_record_test
+
+/**
+ * @test What a field throws that is no std::exception leaves the statement as it was thrown, for the program's own handler,
+ *       in a catch block too (Huly QB-1284).
+ */
+TEST(NanoLogRecord, WhatIsNoStdExceptionLeavesTheStatementAsItWasThrown) {
+    using namespace nanolog_record_test;
+    std::vector<std::pair<ThrowsAnother, int>> const fields{
+        {{ThrowsAnother::number}, 42},
+        {{ThrowsAnother::object}, 43},
+        {{ThrowsAnother::nesting}, 44},
+        {{ThrowsAnother::kept_number, std::make_exception_ptr(45)}, 45},
+        {{ThrowsAnother::kept_object, std::make_exception_ptr(Refusal(46))}, 46}
+    };
+    for (auto const &[field, code] : fields)
+        expect_to_leave(field, code);
+    try {
+        throw std::logic_error("outer");
+    } catch (std::logic_error const &) {
+        try {
+            throw std::range_error("inner");
+        } catch (std::range_error const &) {
+            for (auto const &[field, code] : fields)
+                expect_to_leave(field, code);
+        }
+    }
+}
+
+/**
+ * @test A field whose operator<< logs: the line inside is cut by its own field, or left by what that one throws, and the line
+ *       outside is what its own field gives it.
+ */
+TEST(NanoLogRecord, AFieldThatLogsCutsItsOwnLineOnly) {
+    using namespace nanolog_record_test;
+    std::string inner;
+    auto        outer = record();
+    outer << "outer " << LogsAField{inner} << " after";
+    EXPECT_EQ(inner, "inner  [cut: a field could not be formatted]");
+    EXPECT_EQ(payload_of(outer), "outer a field that logs after");
+
+    inner.clear();
+    ThrowsAnother const number{ThrowsAnother::number};
+    auto                left = record();
+    EXPECT_THROW((left << "outer " << LogsAField{inner, &number} << " after"), int);
+    EXPECT_EQ(inner, "");
 }
 
 #ifndef _WIN32
@@ -729,7 +886,7 @@ struct EndingThread {
             std::string &text;
             ~Logs() {
                 auto line = record();
-                line << "the thread " << 'e' << "nds" << ThrowsANumber{};
+                line << "the thread " << 'e' << "nds" << Throws{};
                 text = payload_of(line);
             }
         } const logs{thread.last_words};
@@ -766,8 +923,8 @@ struct EndingThread {
  *       handler, in a catch block, in a catch block inside another, in a destructor where C++ allows it (Huly QB-1284).
  *       Where its stack is unwound to end it, its objects are destroyed -- one of them logs --, and so are the exceptions it
  *       was handling, once each.
- * @brief The statement's catch of everything is entered by that unwinding: it kept it, which ended the process; and a
- *        C++ runtime ends the process at that very entry when the thread is handling an exception.
+ * @brief No handler of the statement is entered by that unwinding: a catch of everything would be, and a C++ runtime ends
+ *        the process at that very entry when the thread is handling an exception.
  */
 TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
     using namespace nanolog_record_test;
@@ -919,6 +1076,31 @@ TEST(NanoLogDefaultLog, AThreadCancelledInsideInitializeHoldsNoOneBack) {
     ::close(file);
 }
 #endif
+
+namespace nanolog_record_test {
+template <typename Field>
+void
+log_line(char const *const text, Field const &field) {
+    NANO_LOG(nanolog::LogLevel::INFO) << text << field;
+}
+} // namespace nanolog_record_test
+
+/**
+ * @test A line whose field throws what is no std::exception is not logged, and the next one is (Huly QB-1284). After the
+ *       cases of the default log, which has to be the process's first.
+ */
+TEST(NanoLogStatement, ALineItsFieldLeftIsNotLogged) {
+    using namespace nanolog_record_test;
+    ScratchDir const dir;
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "log", 1);
+    EXPECT_THROW(log_line("left ", ThrowsAnother{ThrowsAnother::number}), int);
+    log_line("the next ", "one");
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // stops the first
+    std::ifstream     file(dir.path() / "log.1.log");
+    std::string const text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(text.find("left"), std::string::npos) << text;
+    EXPECT_NE(text.find("the next one"), std::string::npos) << text;
+}
 
 // =============================================================================
 // A NONGUARANTEEDLOGGER RING IS NEVER EMPTY (Huly QB-368)
