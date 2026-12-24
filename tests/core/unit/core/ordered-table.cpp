@@ -363,8 +363,9 @@ against_a_vector() {
         ASSERT_EQ(walked, model) << "step " << step;
         ASSERT_EQ(table.size(), model.size());
         ASSERT_LE(table.slots(), 2 * model.size() + 1);
-        if (model.empty())
+        if (model.empty()) {
             ASSERT_TRUE(table.packed()) << "no entry, no hole";
+        }
     }
 }
 
@@ -385,11 +386,13 @@ TEST(OrderedTable, ALookupReadsAFewKeysWhateverTheNumberOfTheEntries) {
             qb::detail::ordered_table<Read, qb::detail::no_value> table;
             for (int const time : {1, 2}) {
                 SCOPED_TRACE(testing::Message() << "time " << time);
-                for (std::uint64_t k = 0; k < n; ++k)
-                    if (appended)
+                for (std::uint64_t k = 0; k < n; ++k) {
+                    if (appended) {
                         table.append(Read{k});
-                    else
+                    } else {
                         ASSERT_TRUE(table.insert(Read{k}));
+                    }
+                }
                 Read::reads = 0;
                 for (std::uint64_t k = 0; k < 2 * n; ++k)
                     ASSERT_EQ(table.contains(Read{k}), k < n);
