@@ -30,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -265,6 +266,73 @@ TEST(ProtocolBaseFraming, SizeHeaderEightByteWidthFramesViaRawPath) {
     probe.append("f"); // exactly 6
     EXPECT_EQ(protocol.getMessageSize(), 6u);
     EXPECT_TRUE(protocol.ok());
+}
+
+// =============================================================================
+// size_as_header — a message, and its header, cut anywhere by the reads
+// =============================================================================
+
+namespace {
+
+// Three messages of `length`, 1 and `length` octets behind their headers, received in two reads cut at `cut`, or an octet a read
+// when `cut` is past the end. Each comes once, whole, as soon as its last octet does.
+template <typename Size>
+void
+read_sized(const std::size_t length, const std::size_t cut) {
+    std::string              text;
+    std::vector<std::size_t> ends; // the octets received when each message is
+    for (const std::size_t size : {length, std::size_t{1}, length}) {
+        const Size header = SizeHeaderProtocol<Size>::Header(size);
+        text.append(reinterpret_cast<const char *>(&header), sizeof header);
+        for (std::size_t i = 0; i < size; ++i)
+            text.push_back(static_cast<char>('a' + (i + ends.size()) % 26));
+        ends.push_back(text.size());
+    }
+    ProtocolProbe            probe;
+    SizeHeaderProtocol<Size> protocol{probe};
+    std::size_t              received = 0;
+    std::size_t              message  = 0;
+    while (received < text.size()) {
+        const std::size_t until = cut > text.size() ? received + 1 : received < cut ? cut : text.size();
+        probe.append(std::string_view(text).substr(received, until - received));
+        received = until;
+        while (const std::size_t size = protocol.getMessageSize()) {
+            ASSERT_LT(message, ends.size());
+            ASSERT_GE(received, ends[message]) << "message " << message << " told before its last octet";
+            ASSERT_EQ(size, message == 1 ? 1 : length) << "message " << message;
+            ASSERT_EQ(std::string_view(probe.in().begin(), size), std::string_view(text).substr(ends[message] - size, size));
+            probe.in().free_front(size);
+            ++message;
+        }
+        ASSERT_TRUE(protocol.ok());
+        ASSERT_TRUE(message == ends.size() || received < ends[message]) << "message " << message << " held back";
+    }
+    ASSERT_EQ(message, ends.size());
+    ASSERT_EQ(probe.in().size(), 0u);
+}
+
+template <typename Size>
+void
+read_sized_at_every_cut() {
+    for (const std::size_t length : {std::size_t{1}, std::size_t{2}, std::size_t{7}, std::size_t{8}, std::size_t{31}, std::size_t{200}}) {
+        const std::size_t whole = 3 * sizeof(Size) + 2 * length + 1;
+        for (std::size_t cut = 0; cut <= whole + 1; ++cut)
+            ASSERT_NO_FATAL_FAILURE(read_sized<Size>(length, cut))
+                << "headers of " << sizeof(Size) << ", messages of " << length << ", cut at " << cut;
+    }
+}
+
+} // namespace
+
+/**
+ * @test Messages behind a size of 1, 2, 4 or 8 octets come once, whole and in order wherever a read cuts them -- in a header,
+ *       in a message, between the two -- and when the octets come one by one.
+ */
+TEST(ProtocolBaseFraming, AMessageBehindItsSizeIsFramedWhereverTheReadsCutIt) {
+    read_sized_at_every_cut<std::uint8_t>();
+    read_sized_at_every_cut<std::uint16_t>();
+    read_sized_at_every_cut<std::uint32_t>();
+    read_sized_at_every_cut<std::uint64_t>();
 }
 
 namespace {
