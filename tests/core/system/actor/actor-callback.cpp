@@ -767,6 +767,7 @@ public:
     onInit() override {
         registerEvent<Go>(*this);
         registerEvent<qb::SignalEvent>(*this);
+        registerCallback(*this);
         note("onInit, first part");
         co_return true;
     }
@@ -833,7 +834,7 @@ public:
                     for (auto const &[who, well] : {std::pair{"well 1", true}, {"well 2", true}, {"failing 1", false}, {"failing 2", false}})
                         (void) addRefActor<Awaiting>(who, well);
                     break;
-                case 6: // three generations and one beside them, one reap
+                case 6: // three generations and one beside them, one reap; the peers' callbacks of this pass come after the kills
                     for (int i = 0; i < 3; ++i)
                         _doomed[i] = addRefActor<Peer>("doomed " + std::to_string(i), i == 0 ? nullptr : _doomed[i - 1]).get();
                     _doomed[3] = addRefActor<Peer>("doomed 3").get();
@@ -853,10 +854,10 @@ TEST(CurrentRun, NeverGivesTwoActorsOneMark) {
     g_steps.clear();
     {
         qb::Main main;
+        main.addActor<Conductor>(0); // the first to tick
         main.addActor<Peer>(0, "peer 1");
         main.addActor<Peer>(0, "peer 2");
         main.addActor<Peer>(0, "peer 3");
-        main.addActor<Conductor>(0);
         main.start(false);
         main.join();
         EXPECT_TRUE(main.hasError()); // what its last tick throws
@@ -884,6 +885,8 @@ TEST(CurrentRun, NeverGivesTwoActorsOneMark) {
     ASSERT_EQ(count("destroyed", by("failing")), 2);
     ASSERT_EQ(count("destroyed", by("doomed")), 4);
     ASSERT_EQ(count("destroyed", by("peer")), 3);
+    auto const doomed = std::find_if(g_steps.begin(), g_steps.end(), by("doomed"));
+    ASSERT_EQ(count("tick", [&](Step const &s) { return s.who.starts_with("peer") && s.pass == doomed->pass; }), 3);
 
     for (std::size_t i = 0; i < g_steps.size(); ++i) {
         EXPECT_TRUE(g_steps[i].begun == g_steps[i].ended) << i << ", " << g_steps[i].who << ": one run, one mark";
