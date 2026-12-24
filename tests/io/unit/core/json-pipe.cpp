@@ -408,6 +408,15 @@ struct holder : named {
     qb::allocator::pipe<char> held;
 };
 
+/// ... and one derived from it whose conversion BUILDS a pipe.
+struct builder : named {
+    operator qb::allocator::pipe<char>() const {
+        qb::allocator::pipe<char> built;
+        built << "octets";
+        return built;
+    }
+};
+
 } // namespace json_pipe_program
 
 /// A program with a stream of its own and a generic operator for it, found through the stream: it says "generic" for
@@ -492,11 +501,14 @@ static_assert(sent_by_pipe_h<outlet, holds_a_pipe const &>);
 static_assert(sent_by_pipe_h<outlet, holds_a_pipe>);
 static_assert(sent_by_pipe_h<outlet, lends_its_pipe &>);
 static_assert(!sent_by_pipe_h<outlet, lends_its_pipe const &>);
-// what a conversion BUILDS is no pipe a class holds -- the shape MSVC reads a qb::json as, which this keeps out --; nor
-// is a class that is not defined: it is asked nothing
+// a class whose conversion BUILDS a pipe, by a name, a const name, as a temporary
+static_assert(sent_by_pipe_h<outlet, builds_a_pipe &>);
+static_assert(sent_by_pipe_h<outlet, builds_a_pipe const &>);
+static_assert(sent_by_pipe_h<outlet, builds_a_pipe>);
+// a qb::json is no pipe, whatever MSVC takes it to convert to; nor is a class that is not defined: it is asked nothing
 static_assert(!sent_by_pipe_h<outlet, qb::json const &>);
 static_assert(!sent_by_pipe_h<outlet, qb::json &>);
-static_assert(!sent_by_pipe_h<outlet, builds_a_pipe const &>);
+static_assert(!sent_by_pipe_h<outlet, qb::json>);
 static_assert(!sent_by_pipe_h<outlet, json_pipe_never_defined &>);
 // a stream whose class is not defined is asked nothing of its bases either: it is no async io object
 static_assert(sent_by_pipe_h<json_pipe_never_defined, pipe const &>);
@@ -504,14 +516,17 @@ static_assert(sent_by_pipe_h<json_pipe_never_defined, pipe const &>);
 static_assert(!sent_by_pipe_h<pipe, pipe const &>);
 static_assert(!sent_by_pipe_h<pipe, framed const &>);
 static_assert(!sent_by_pipe_h<pipe, std::reference_wrapper<pipe>>);
+static_assert(!sent_by_pipe_h<pipe, builds_a_pipe const &>);
 static_assert(!sent_by_pipe_h<datagram_object, pipe const &>);
 static_assert(!sent_by_pipe_h<datagram_object, framed const &>);
 static_assert(!sent_by_pipe_h<datagram_object, std::reference_wrapper<pipe>>);
+static_assert(!sent_by_pipe_h<datagram_object, builds_a_pipe const &>);
 // the datagram a datagram object builds: a candidate for a pipe and for a class derived from it -- the datagram's own
 // operator<< is the better match for each --, never for what converts
 static_assert(sent_by_pipe_h<datagram, pipe const &>);
 static_assert(!sent_by_pipe_h<datagram, std::reference_wrapper<pipe>>);
 static_assert(!sent_by_pipe_h<const datagram, holds_a_pipe const &>);
+static_assert(!sent_by_pipe_h<datagram, builds_a_pipe const &>);
 
 } // namespace json_pipe_test
 
@@ -551,7 +566,7 @@ TEST(JsonPipe, AClassDerivedFromThePipeIsSentIntoAStreamAsItsOctets) {
  *       conversion, const or not.
  * @brief 3.3.0 sent them through the conversion its parameter allowed. The second operator's operand is not deduced,
  *        so a conversion function reaches it: a `pipe<char> const volatile &`, a reference no temporary binds to -- a
- *        conversion that BUILDS a pipe is left out, which is how MSVC reads a `qb::json`.
+ *        conversion that BUILDS a pipe is the third operator's.
  */
 TEST(JsonPipe, WhatConvertsToAPipeItHoldsIsSentIntoAStreamAsItsOctets) {
     qb::allocator::pipe<char> pipe;
@@ -580,6 +595,28 @@ TEST(JsonPipe, WhatConvertsToAPipeItHoldsIsSentIntoAStreamAsItsOctets) {
 }
 
 /**
+ * @test A class whose conversion BUILDS a pipe -- `operator pipe<char>() const` -- is sent into a stream as the pipe it
+ *       builds, as in 3.3.0: by a name, by a const name, as a temporary.
+ * @brief The third operator takes a `qb::allocator::detail::built_pipe`, which such a class converts to and a
+ *        `qb::json` does not: MSVC takes a `qb::json` for convertible to a pipe by the same kind of conversion, and it
+ *        is told apart by the members every `nlohmann::basic_json` has (the static_asserts above hold with cl too).
+ */
+TEST(JsonPipe, AClassThatBuildsAPipeIsSentIntoAStreamAsThePipeItBuilds) {
+    json_pipe_test::builds_a_pipe built;
+
+    std::ostringstream by_name, by_const_name, as_a_temporary;
+    by_name << built;
+    by_const_name << std::as_const(built);
+    as_a_temporary << json_pipe_test::builds_a_pipe{};
+    EXPECT_EQ(by_name.str(), "built");
+    EXPECT_EQ(by_const_name.str(), "built");
+    EXPECT_EQ(as_a_temporary.str(), "built");
+
+    by_name << '/' << built << '/'; // in a chain: the stream is returned
+    EXPECT_EQ(by_name.str(), "built/built/");
+}
+
+/**
  * @test A program's own operator for its class, or for a base of it, answers where 3.3.0 let it: for a class derived
  *       from a class derived from the pipe, and for a class that also converts to a pipe.
  * @brief The operator of 3.3.0 took a `pipe<char> const &`: a class derived from the pipe reached it by a
@@ -592,7 +629,8 @@ TEST(JsonPipe, AProgramsOwnOperatorForABaseAnswersBeforePipeHs) {
     derived << "octets";
     json_pipe_program::holder holder;
     holder.held << "octets";
-    const auto made = [] {
+    json_pipe_program::builder builder;
+    const auto                 made = [] {
         json_pipe_program::more temporary;
         temporary << "octets";
         return temporary;
@@ -600,19 +638,22 @@ TEST(JsonPipe, AProgramsOwnOperatorForABaseAnswersBeforePipeHs) {
 
     // Into a std::ostream &, the stream the program's operators name: into a std::ostringstream the program's would
     // need a conversion for the stream and pipe.h's one for the operand, and the call is ambiguous, in 3.3.0 too.
-    std::ostringstream by_name, as_a_temporary, converts;
-    std::ostream      &first = by_name, &second = as_a_temporary, &third = converts;
+    std::ostringstream by_name, as_a_temporary, converts, builds;
+    std::ostream      &first = by_name, &second = as_a_temporary, &third = converts, &fourth = builds;
     first << derived;
     second << made();
     third << holder;
+    fourth << builder;
     EXPECT_EQ(by_name.str(), "the program's") << "pipe.h's operator answered for a class whose base the program prints itself";
     EXPECT_EQ(as_a_temporary.str(), "the program's");
     EXPECT_EQ(converts.str(), "the program's") << "pipe.h's operator answered for a class whose base the program prints itself";
+    EXPECT_EQ(builds.str(), "the program's") << "pipe.h's operator answered for a class whose base the program prints itself";
 }
 
 /**
  * @test Beside a program's generic `template <S, T> S &operator<<(S &, T const &)`, pipe.h's operator answers for a
- *       pipe and the program's for a class derived from the pipe and for a class that converts to one, as in 3.3.0.
+ *       pipe and the program's for a class derived from the pipe and for a class that converts to one, by reference or
+ *       by value, as in 3.3.0.
  * @brief For a pipe the two are exact matches and pipe.h's is the more specialized. For the two others the program's
  *        is the exact match, and pipe.h's a conversion away.
  */
@@ -624,13 +665,17 @@ TEST(JsonPipe, BesideAProgramsGenericOperatorPipeHsAnswersForAPipeAlone) {
     json_pipe_test::holds_a_pipe holder;
     holder.held << "octets";
 
-    json_pipe_generic::sink for_a_pipe, for_a_derived_class, for_a_holder;
+    json_pipe_test::builds_a_pipe built;
+
+    json_pipe_generic::sink for_a_pipe, for_a_derived_class, for_a_holder, for_a_class_that_builds;
     for_a_pipe << pipe;
     for_a_derived_class << derived;
     for_a_holder << holder;
+    for_a_class_that_builds << built;
     EXPECT_EQ(for_a_pipe.said, "pipe.h");
     EXPECT_EQ(for_a_derived_class.said, "generic");
     EXPECT_EQ(for_a_holder.said, "generic");
+    EXPECT_EQ(for_a_class_that_builds.said, "generic");
 }
 
 /**
