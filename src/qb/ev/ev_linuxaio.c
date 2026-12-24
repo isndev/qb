@@ -293,7 +293,7 @@ linuxaio_becomes_epoll(EV_P) {
  * up: a seccomp filter put on the process since. Taken for fatal, it ended the process at that pass. The context is
  * given up, every descriptor with a request in it is armed again, and the loop goes on as an epoll loop: the next
  * reify adds each to the embedded set, where the descriptors io_submit never took already are. io_destroy waits for
- * the requests in flight: it held the loop's thread 52 to 152 ms with one poll in flight (Linux 6.6), once. */
+ * the requests in flight: it holds the loop's thread from some tens of milliseconds to seconds, once. */
 ecb_noinline ecb_cold static void
 linuxaio_refused(EV_P) {
     int fd;

@@ -1277,7 +1277,9 @@ public:
 
     /**
      * @brief libev backend actually in use by this listener's loop.
-     * @return One of the `EVBACKEND_*` values (e.g. `EVBACKEND_EPOLL`).
+     * @return One of the `EVBACKEND_*` values (e.g. `EVBACKEND_EPOLL`). The answer can change during the loop's life:
+     *         an io_uring loop that a seccomp filter refuses one of its calls goes on as an epoll loop, and answers
+     *         `EVBACKEND_EPOLL` from its next pass on.
      */
     [[nodiscard]] inline unsigned int
     backend() const noexcept {
