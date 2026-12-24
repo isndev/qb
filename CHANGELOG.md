@@ -1461,10 +1461,13 @@ policy.
   `-fsanitize=address,undefined` over a qb built with it stops at `__ubsan_vptr_type_cache`. clang refuses the check by
   name for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its
   group. The preset names `address,undefined,vptr`, so `cmake --preset sanitize` checks what qb's sanitize lane checks:
-  the lane takes its list from the preset, and holds it: before the build it reads every compile line
-  and every link line (`scripts/check-sanitizer-lines.py`), and fails on one that does not name the three, that has an
-  option taking a check back -- `-fno-sanitize=`, an ignore list, a trap in place of a report --, or that carries
-  `-fno-rtti`, and on fewer than 100 lines of a kind; the thread lane reads `thread` the same way. The lane also runs
+  the lane takes its list from the preset, and holds it: before the build `scripts/check-sanitizer-lines.py` reads every
+  compile line and every link line, and fails on one that does not name the three, that has an option taking a check
+  back -- `-fno-sanitize=`, an ignore list, a trap in place of a report --, that makes defined what a check reports
+  (`-fwrapv`), or that carries `-fno-rtti`; on a compile line without `-fno-sanitize-recover=all`, beside which alone a
+  report ends the program; on a unit of the build that is not among the lines it read; and on a test, a workflow, a
+  preset or a source that tells CTest or the sanitizers' runtime to let a report pass (`WILL_FAIL`,
+  `UBSAN_OPTIONS=halt_on_error=0`, a suppression file). The thread lane reads `thread` the same way. The lane also runs
   `tests/core/unit/build-contracts/sanitize-consumer`: a small project over the module, whose programs -- an executable,
   one behind the project's own shared library, one that opens a plugin -- link and run with the project's sanitizers
   alone, over a static and a shared library of qb's, without RTTI, with the minimal runtime and with a trap; with `vptr`
