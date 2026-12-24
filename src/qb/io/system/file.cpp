@@ -332,7 +332,13 @@ int
 file_to_pipe::read() noexcept {
     if (!eof() && is_open()) {
         const auto to_read = _expected_size - _read_bytes;
-        const auto ret     = _handle.read(_pipe.allocate_back(to_read), to_read);
+        char      *place;
+        if (!_pipe.take_back(to_read, place)) [[unlikely]] { // the rest of the file, whatever its size: the system refused it
+            close();
+            errno = ENOMEM;
+            return -1;
+        }
+        const auto ret = _handle.read(place, to_read);
         if (ret < 0) {
             _pipe.free_back(to_read);
             close();
