@@ -2155,13 +2155,13 @@ TEST_F(ASessionEndsWithItsServer, ASessionThatLetsItselfGoWhileItIsToldIsReadNoM
     }
 }
 
-// A session put into the server's table while the server ends -- by the destructor of a session its table lets go, or by
-// what telling a session somebody holds runs (its transport's close()) --: let go as the others, while all of the
-// registry lives, and its destructor finds no session. Red before: it died with the table, after the broadcast's block
-// was freed, and its broadcast wrote the freed block.
+// A session put into the server's table while the server ends -- by the destructor of a session its table lets go, by
+// what telling a session somebody holds runs (its transport's close()), or by the destructor of one that was itself put
+// in there --: let go as the others, while all of the registry lives, and its destructor finds no session. Red before: it
+// died with the table, after the broadcast's block was freed, and its broadcast wrote the freed block.
 TEST_F(ASessionEndsWithItsServer, ASessionPutInWhileItsServerEndsIsLetGoWithTheOthers) {
     using registry_t = qb::io::async::io_handler<HookedRegistry, HookedSession>;
-    for (const std::string_view door : {"a destructor", "a telling"}) {
+    for (const std::string_view door : {"a destructor", "a telling", "the destructor of one put in"}) {
         SCOPED_TRACE(door);
         book                 = EndBook{};
         g_found_by_the_late  = 0;
@@ -2181,21 +2181,30 @@ TEST_F(ASessionEndsWithItsServer, ASessionPutInWhileItsServerEndsIsLetGoWithTheO
             }
             late.clear();
         };
-        std::shared_ptr<HookedSession> held;
+        std::shared_ptr<HookedSession> held, between;
         if (door == "a destructor") {
             book.door = "destructor";
             book.act  = put_in;
+        } else if (door == "the destructor of one put in") {
+            between   = std::make_shared<HookedSession>(*registry);
+            book.door = "destructor";
+            book.act  = [&] {
+                const auto id = between->id();
+                ending.sessions().emplace(id, std::move(between));
+                book.act = put_in;
+            };
         } else {
             held = registry->session(first->id());
             registry->sessions().erase(first->id());
             first->transport().on_close = put_in;
         }
+        const int made = between ? 4 : 3;
         delete registry;
         EXPECT_TRUE(late.empty()) << "nothing was put in";
-        EXPECT_EQ(book.destroyed, held ? 2 : 3);
+        EXPECT_EQ(book.destroyed, held ? made - 1 : made);
         EXPECT_EQ(g_found_by_the_late, 0u) << "a session put in while its server ended found a session as it died";
         held.reset();
-        EXPECT_EQ(book.destroyed, 3);
+        EXPECT_EQ(book.destroyed, made);
     }
 }
 
