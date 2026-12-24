@@ -237,14 +237,15 @@ iouring_refused(EV_P_ int enter) {
     return 1;
 }
 #else
-/* built without epoll: no older backend to become, and a refusal is the error it was */
+/* a build made by hand with io_uring and without epoll -- qev's own configuration makes none: io_uring asks for
+ * epoll --: no older backend to become, and a refusal is the error it was */
 #define iouring_refused(...) 0
 #endif
 
 /* One io_uring_enter that submits, compiled in line in the two passes -- the non-blocking one (iouring_poll()) makes it
  * once a pass as soon as one descriptor is ready, its one-shot poll submitted again -- and out of line below for a full
  * submission ring's flush. Compiled once, its three callers kept it out of line, and the non-blocking pass paid the
- * call and the registers it saves: 22 instructions a pass over a ready descriptor (g++ 14, x86-64).
+ * call and the registers it saves: 21 instructions a pass over a ready descriptor (g++ 14, x86-64).
  * A submission refused EBUSY is made again once the completion queue was read (iouring_submit_busy()). A blocking pass
  * hands its timeout and its deadline: when that reading told something both are made none, so that the pass polls the
  * ring once without sleeping and ends, as one a completion woke; the other callers hand none. */
