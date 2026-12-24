@@ -8,10 +8,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
+#include <new>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -397,30 +401,17 @@ public:
     clearSessions(std::uint64_t connection_id) noexcept {
         qb_registry_::cleared_under_a_hook_(*this, &connection_id);
         // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
-        // A connection's close reads its own streams' entries (Huly QB-1284): the stream ids the index keeps for it, each
-        // looked up in the three tables -- the sessions, the ended streams, the sessions taken out --, nothing the other
-        // connections hold. The index learns an id where a table takes a key in -- an admission, a stream remembered as
-        // ended, a session taken out --, and forgets the connection at its close; an id whose entries left stays listed
-        // until its list, grown to twice what its last compaction left, keeps only the ids a table still holds. It counts
-        // the sessions it was told of: one put in or taken out through the mutable sessions() is not, and when that count
-        // is not the table's size, or a list could not grow, the close walks the tables, as it did, and makes the index
-        // again. Its limit: a session put in through sessions() and another taken out through it keep the count, and the
-        // close of the one put in's connection leaves it registered -- as every close after does, while the count holds.
-        // The tables are looked up in the walks' order (sessions, ended streams, sessions taken out); the index's table is
-        // read by key, never walked; a list is compacted where it grows, its ids sorted, kept once, looked up.
-        if (qb_registry_._index_whole && qb_registry_._indexed == _sessions.size()) [[likely]] {
-            qb_registry_::clear_indexed_connection_(*this, connection_id);
+        // It walks the table, as 3.3.0's did (let_go_in_place_()), or, in a table of `indexed_from_slots` slots and more,
+        // reads its own streams' entries by an index the closes of such a table make and keep (close_in_a_large_table_()).
+        // A release runs the session's destructor -- the program's code --, which may take out or admit any session: no
+        // place in a table is held across one. A session a destructor admits under the connection outlives the close: the
+        // next close of the connection, or clearSessions(), lets it go.
+        if (_sessions.bucket_count() >= qb_registry_::indexed_from_slots && qb_registry_::close_in_a_large_table_(*this, connection_id))
+            [[unlikely]]
             return;
-        }
-        // Walked (Huly QB-1284): the keys of the connection's sessions are taken first, then each session is looked up and
-        // let go by its key. A release runs the session's destructor -- the program's code --, which may take out or admit
-        // any session: the walk holds no place in the table across it. It held the entry after the session it let go, and
-        // read that entry freed once the destructor had taken it out. A session a destructor admits under the connection
-        // outlives the close, as through the index, and stays listed: the next close of the connection, or
-        // clearSessions(), lets it go.
-        qb_registry_::let_go_walked_sessions_(*this, connection_id);
-        qb_registry_::clear_unindexed_entries_(*this,
-                                               connection_id); // the ended streams and the sessions taken out, walked; the index made again
+        qb_registry_::let_go_in_place_(*this, connection_id);
+        if (!qb_registry_._ended_streams.empty() || (qb_registry_::tracks_stream() && !qb_registry_._taken_out.empty())) [[unlikely]]
+            qb_registry_::clear_walked_entries_(*this, connection_id);
     }
 
     /// Whether the stream's session ended and the stream is still remembered as ended: its data is dropped
@@ -2371,10 +2362,13 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// is done -- a credit made here drained the endpoint's events before the new session existed.
     ///
     /// The lookup of a stream already admitted -- every data event after a stream's first -- is in line; the admission
-    /// of a new one is out of line (`admit_new_session()`), and marks the stream it refuses when `marks` says so.
+    /// of a new one is out of line (`admit_new_session()`). The answer is the table's own owner, or an empty one: a caller
+    /// that keeps the session across the program's code takes an owner of its own. A refused stream is marked there when
+    /// `marks` says so.
     template <typename Marks = no_mark>
-    [[nodiscard]] QB_GNU_ALWAYS_INLINE static std::shared_ptr<StreamSession>
-    admit_session(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed, Marks marks = {}) {
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static auto
+    admit_session(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed, Marks marks = {})
+        -> std::shared_ptr<StreamSession> const & {
         // The lookup comes first: the cap limits admission, never a stream it already admitted.
         if (auto it = self._sessions.find(stream_key{connection_id, stream_id}); it != self._sessions.end()) [[likely]]
             return it->second;
@@ -2387,14 +2381,18 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// between that answer and the mark, and what runs after -- a credit's drain, a destructor, other admissions -- finds
     /// the mark made.
     template <typename Marks>
-    [[nodiscard]] static std::shared_ptr<StreamSession>
+    [[nodiscard]] static std::shared_ptr<StreamSession> const &
     admit_new_session(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed, Marks marks) {
         const stream_key key{connection_id, stream_id};
-        // Its session ended -- a server-associated one is forgotten at once --, the registry ends, or the cap.
-        if (self.qb_registry_._ending || self.__is_ended_stream__(connection_id, stream_id)
-            || (self._max_stream_sessions > 0 && self._sessions.size() >= self._max_stream_sessions)) [[unlikely]] {
-            return refuse_(self, key, marks);
+        if (self.qb_registry_._closing.slots) [[unlikely]] {
+            if (self.qb_registry_._ending)
+                return refuse_(self, key, marks); // the registry ends
+            list_for_the_close_(self);            // this session is not of those the close under this call lets go
         }
+        if (self.__is_ended_stream__(connection_id, stream_id)) [[unlikely]]
+            return refuse_(self, key, marks); // its session ended: a server-associated one is forgotten at once
+        if (self._max_stream_sessions > 0 && self._sessions.size() >= self._max_stream_sessions)
+            return refuse_(self, key, marks);
         if constexpr (tracks_stream()) {
             const auto collect_owed = [&owed](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept {
                 owed += bytes;
@@ -2419,14 +2417,20 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
 
         assign_quic_ids(*session, connection_id, stream_id);
 
-        auto [it, inserted] = emplace_indexed_(self, key, session);
-        if (!inserted) {
-            auto registered = it->second;
+        const auto held_now = [&self, &key]() noexcept -> std::shared_ptr<StreamSession> const & {
+            const auto at = self._sessions.find(key);
+            return at == self._sessions.end() ? nobody.owner : at->second;
+        };
+        if constexpr (!qb::has_on<Derived, StreamSession &>) {
+            if (const auto placed = emplace_indexed_(self, key, std::move(session)); placed.second) [[likely]]
+                return placed.first->second;
             release_under_a_frame(self, std::move(session)); // the one made here, never registered: its destructor runs framed
-            return registered;
-        }
-
-        if constexpr (qb::has_on<Derived, StreamSession &>) {
+            return held_now();
+        } else {
+            if (!emplace_indexed_(self, key, session).second) [[unlikely]] {
+                release_under_a_frame(self, std::move(session));
+                return held_now();
+            }
             // Until the answer: the stream's whole close, told under the hook, under the disposal of a session it left
             // refused or under the release of its last owner, is told to this frame, and a refusal then leaves no mark.
             opened_stream       opened{key}; // what the frame points at: `key` itself need not be in memory
@@ -2441,33 +2445,27 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 forget_taken_out(self, key, session.get()); // a hook that took it out: refused, no session taken out to keep
                 refuse_on_hook_exception(self, key);
                 release_under_a_frame(self, std::move(session)); // the last owner, when the refusal let it go (Huly QB-1284)
-                if (!opening.forgotten)
-                    refuse_(self, key, marks, opened.cleared);
-                return nullptr;
+                return opening.forgotten ? nobody.owner : refuse_(self, key, marks, opened.cleared);
             }
             // The hook may unregister this session, clear the registry or install another session
             // under the key: report what the registry holds now, not the local owner. One the hook took out is refused,
             // no session taken out to keep: this frame's owner was what made it look held.
-            if (const auto held = self._sessions.find(key); held != self._sessions.end() && held->second == session) [[likely]]
-                return session;
+            if (auto const &held = held_now(); held == session) [[likely]]
+                return held;
             forget_taken_out(self, key, session.get());
             release_under_a_frame(self, std::move(session)); // the last owner, when the hook took it out (Huly QB-1284)
-            if (const auto held = self._sessions.find(key); held != self._sessions.end())
-                return held->second; // another session the hook installed
-            if (!opening.forgotten)
-                refuse_(self, key, marks, opened.cleared);
-            return nullptr;
+            auto const &kept = held_now();                   // another session the hook installed, if any
+            return kept || opening.forgotten ? kept : refuse_(self, key, marks, opened.cleared);
         }
-        return session;
     }
 
     /// A refusal's answer, no session: its stream remembered as ended when a close of it is still to come (`marks`).
     template <typename Marks>
-    static std::nullptr_t
+    [[nodiscard]] static std::shared_ptr<StreamSession> const &
     refuse_(io_handler &self, stream_key const &key, Marks marks, bool cleared = false) noexcept {
         if (marks.holds(key.connection_id, cleared))
             mark_ended(self, key, ended_stream::reset);
-        return nullptr;
+        return nobody.owner;
     }
 
     static void
@@ -2570,16 +2568,15 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             under_a_frame(self, sent);
     }
 
-    /// The registry lets a session go: out of the registry first, then its owner released under a frame of its own -- the
-    /// last owner's release runs the session's destructor, the program's code. It answers no position: the entry after
-    /// this one is where the table would look for it, slot by slot, and where a destructor may no longer leave it.
+    /// The registry lets a session go, under a frame: the table's erase takes its entry out, then destroys the owner -- the
+    /// last one's release runs the session's destructor, the program's code -- and reads nothing of the table after it.
+    /// It answers no position: the entry after this one is where the table would look for it, slot by slot, and where a
+    /// destructor may no longer leave it.
     static void
     let_go(io_handler &self, typename session_map_t::iterator at) noexcept {
-        std::shared_ptr<StreamSession> session = std::move(at->second);
-        erase_indexed_(self, at);
-        if (owned_elsewhere(self, session)) [[unlikely]]
-            may_outlive(self, *session);
-        release_under_a_frame(self, std::move(session));
+        if (owned_elsewhere(self, at->second)) [[unlikely]]
+            may_outlive(self, *at->second);
+        under_a_frame(self, [&]() noexcept { erase_indexed_(self, at); });
     }
 
     /// Every session of the registry let go, the streams it remembers as ended and the sessions taken out of it forgotten.
@@ -2595,9 +2592,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             for (auto const &[key, session] : self._sessions)
                 if (owned_elsewhere(self, session))
                     may_outlive(self, *session);
-        self.qb_registry_._keys_of.clear();
-        self.qb_registry_._indexed     = 0;
-        self.qb_registry_._index_whole = true;
+        self.qb_registry_._index.reset(); // made again by the next close of a connection in a table that large
         self.qb_registry_._ended_streams.clear();
         self.qb_registry_._taken_out.clear();
         if (self._sessions.empty())
@@ -2656,175 +2651,306 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         std::shared_ptr<StreamSession> _session;
     };
 
-    // Each connection's stream ids in the three tables, and the size its list had after its last compaction; the count of
-    // the sessions it was told of, and whether every key a table took in is listed (clearSessions(std::uint64_t)). Its
-    // own table is read by key only.
-    qb::unordered_map<std::uint64_t, std::pair<std::vector<std::uint64_t>, std::size_t>> _keys_of;
-    std::size_t                                                                          _indexed     = 0;
-    bool                                                                                 _index_whole = true;
-    bool                                                                                 _ending      = false; ///< end_() began
+    // The keys the three tables took in, by connection: what a connection's close reads in a large table
+    // (close_in_a_large_table_()). Each is in a place of one array; an admission writes its key in the next free place and
+    // links nothing, the next close chains what was written since the last one. There is none until closes of small
+    // connections in a table of `indexed_from_slots` slots pay for it: any other registry pays one test.
+    struct key_place {
+        std::uint64_t connection_id;
+        std::uint64_t stream_id;
+        key_place    *next; ///< chained: the next of its chain. Free: the next free one, nullptr for the one after it.
+                            ///< The last place is its own next: written over once no other is free, never chained.
+    };
+    struct key_index {
+        std::unique_ptr<key_place[]>   places;
+        std::unique_ptr<key_place *[]> chains;
+        unsigned                       shift = 0; ///< a connection's chain: the high bits of its hash
+
+        key_place  *next_place = nullptr; ///< the next free place
+        key_place  *unchained  = nullptr; ///< the first place written since the last close
+        std::size_t slots      = 0;       ///< the sessions' table's when it was made
+        std::size_t sessions   = 0;       ///< the chained keys of sessions, less the sessions gone
+        bool        served     = false;   ///< whether a close went by it since it was made
+
+        [[nodiscard]] key_place *&
+        chain_of(std::uint64_t connection_id) noexcept {
+            return chains[chain_at(connection_id, shift)];
+        }
+        [[nodiscard]] static std::size_t
+        chain_at(std::uint64_t connection_id, unsigned shift) noexcept {
+            return static_cast<std::size_t>((connection_id * 0x9E3779B97F4A7C15ull) >> shift);
+        }
+    };
+    std::unique_ptr<key_index> _index;
+    /// A connection's close letting several sessions go. An admission from a destructor it runs lists for it the sessions
+    /// it has left, before the new one is in the table: they go by their keys, the new one outlives the close. The
+    /// registry holds the innermost; one that begins under it lists for it, and keeps its record until its own end.
+    struct open_close {
+        void const    *slots         = nullptr; ///< with none open, nullptr; the table's slots as it found them; once listed, the registry
+        std::uint64_t  connection_id = 0;
+        std::size_t    left          = 0;       ///< once listed: how many it has left
+        std::uint64_t *ids           = nullptr; ///< once listed: their stream ids, nullptr with no room for them
+    } _closing;                                 ///< open and listed for good once the registry ends
+    std::uint32_t _closes     = 0;              ///< the closes that went by an index
+    std::uint8_t  _walks      = 1;              ///< the closes that still walk a large table before one makes an index
+    std::uint8_t  _more_walks = 1;              ///< as many the next time: doubled by an index that served no close
+    bool          _ending     = false;          ///< end_() began
     /// Whether the program was ever given an owner of a session, or the table: with none given, a session let go has no
     /// owner but the calls of the registry on the stack, and nothing is asked of it.
-    mutable bool                  _handed_out = false;
-    detail::disposal<io_handler> *_disposing  = nullptr;
+    mutable bool _handed_out = false;
+    /// The owner of no session an admission refused answers with, never destroyed: a registry may outlive the statics.
+    union no_owner {
+        std::shared_ptr<StreamSession> owner;
+        constexpr no_owner() noexcept
+            : owner{} {}
+        constexpr ~no_owner() {}
+    };
+    static inline constinit const no_owner nobody{};
+    detail::disposal<io_handler>          *_disposing = nullptr;
 
-    /// A key a table took in, listed under its connection; a list grown to twice what its last compaction left keeps the
-    /// ids a table still holds, once each. A list that cannot grow leaves the index short of a key: the closes walk until
-    /// one of them makes it again.
+    /// The slots of the table from which a connection's close goes by an index: the first number whose shortest walk costs
+    /// twice a close by the index. Below it a close walks, and costs no more than 3.3.0's. Measured at -O3 on arm64, in
+    /// instructions outside the allocator, a connection of 4 streams in a table that 16 other sessions are left in: 256
+    /// slots, 927 by a walk and 717 by the index with Apple clang, 929 and 659 with g++ 16; 512 slots, 1 439 and 718,
+    /// 1 441 and 664; 3.3.0's own there, 1 586 and 1 649.
+    static constexpr std::size_t indexed_from_slots = 512;
+    /// What a walk of the sessions' table reads, in slots, 2.2 to 2.7 instructions each: an entry is read for two of them.
+    [[nodiscard]] static std::size_t
+    walked_(io_handler const &self) noexcept {
+        return self._sessions.bucket_count() + 2 * self._sessions.size();
+    }
+    /// What a close by the index costs over a walk, in slots walked: for each id it takes (131 to 137 instructions, where
+    /// the walk lets a session go for 51 to 59), and for each key written since the last close (17 to 22). A close by the
+    /// index that comes to cost the walk leaves the table to it.
+    static constexpr std::size_t slots_an_id = 40, slots_a_key = 12;
+    static constexpr unsigned    most_walks = 64; ///< `_more_walks` doubles up to this
+    /// The most sessions of a connection a close by the index lets go for less than a walk, their keys written before it.
+    [[nodiscard]] static std::size_t
+    few_(io_handler const &self) noexcept {
+        return walked_(self) / (slots_an_id + slots_a_key);
+    }
+
+    /// Written in the next free place, when there is an index. With none free it goes to the last one, listed nowhere, and
+    /// the next close makes the index again (`no_place_left_()`).
+    QB_GNU_ALWAYS_INLINE static void
+    place_(io_handler &self, stream_key const &key) noexcept {
+        if (self.qb_registry_._index) {
+            key_place *const at                  = self.qb_registry_._index->next_place;
+            at->connection_id                    = key.connection_id;
+            at->stream_id                        = key.stream_id;
+            self.qb_registry_._index->next_place = after_(at);
+        }
+    }
+    [[nodiscard]] static key_place *
+    after_(key_place *at) noexcept {
+        return at->next ? at->next : at + 1;
+    }
+    /// Whether the next place is the last one: a key written there since is lost, the index may not list them all. The
+    /// count of its sessions does not tell: one taken out through sessions() makes up for one lost.
+    [[nodiscard]] static bool
+    no_place_left_(io_handler const &self) noexcept {
+        return self.qb_registry_._index->next_place->next == self.qb_registry_._index->next_place;
+    }
+
+    /// A key the ended streams or the sessions taken out took in: placed, and no session the index counts.
     static void
     index_if_new_(io_handler &self, stream_key const &key, bool taken_in) noexcept {
-        if (!taken_in || self.qb_registry_._ending) // a registry that ends lists nothing (end_())
-            return;
-        try {
-            auto &[streams, compacted] = self.qb_registry_._keys_of[key.connection_id];
-            streams.push_back(key.stream_id);
-            if (streams.size() > 2 * compacted + 16) {
-                std::sort(streams.begin(), streams.end());
-                streams.erase(std::unique(streams.begin(), streams.end()), streams.end());
-                std::erase_if(streams, [&](std::uint64_t stream_id) noexcept {
-                    const stream_key held{key.connection_id, stream_id};
-                    return !self._sessions.contains(held) && !self.qb_registry_._ended_streams.contains(held)
-                           && !self.qb_registry_._taken_out.contains(held);
-                });
-                compacted = streams.size();
-            }
-        } catch (...) {
-            index_lost_(self);
+        if (taken_in && self.qb_registry_._index) {
+            place_(self, key);
+            --self.qb_registry_._index->sessions;
         }
     }
 
-    /// The index no longer knows every key the tables took in: the closes walk the tables until one makes it again.
-    static void
-    index_lost_(io_handler &self) noexcept {
-        self.qb_registry_._index_whole = false;
-    }
-
+    template <typename Owner>
     static std::pair<typename session_map_t::iterator, bool>
-    emplace_indexed_(io_handler &self, stream_key const &key, std::shared_ptr<StreamSession> const &session) {
-        auto placed = self._sessions.emplace(key, session);
-        if (placed.second) {
-            ++self.qb_registry_._indexed;
-            index_if_new_(self, key, true);
-        }
+    emplace_indexed_(io_handler &self, stream_key const &key, Owner &&session) {
+        auto placed = self._sessions.emplace(key, std::forward<Owner>(session));
+        if (placed.second)
+            place_(self, key);
         return placed;
     }
 
     static void
     erase_indexed_(io_handler &self, typename session_map_t::iterator at) noexcept {
-        if (self.qb_registry_._indexed != 0) // a session put in through sessions() leaves through here too
-            --self.qb_registry_._indexed;
+        if (self.qb_registry_._index)
+            --self.qb_registry_._index->sessions;
         static_cast<void>(self._sessions.erase(at)); // its position dropped unread: turned into an iterator, it reads slots
     }
 
-    /// clearSessions(std::uint64_t) through the index: the connection's ids, each looked up in the three tables, the
-    /// sessions first, then the ended streams, then the sessions taken out -- the order of the walks. The sessions' own
-    /// destructors may list the connection again, its list erased: a sibling they take out, a stream they end, a session
-    /// they admit. What they listed is read with the rest by the ended streams' and the taken-out sessions' lookups --
-    /// which run nothing of the program's --, and the list keeps the sessions they admitted alone, or goes. The sessions
-    /// are let go in the order their ids were listed (a compaction sorts them), where a walking close follows the table.
-    static void
-    clear_indexed_connection_(io_handler &self, std::uint64_t connection_id) noexcept {
-        const auto listed = self.qb_registry_._keys_of.find(connection_id);
-        if (listed == self.qb_registry_._keys_of.end())
-            return;
-        const std::vector<std::uint64_t> streams = std::move(listed->second.first);
-        self.qb_registry_._keys_of.erase(listed);
-        for (const auto stream_id : streams) {
-            if (const auto it = self._sessions.find({connection_id, stream_id}); it != self._sessions.end()) {
-                set_stream_gone(*it->second);
-                let_go(self, it);
-            }
-        }
-        const auto                 again = self.qb_registry_._keys_of.find(connection_id); // listed by the destructors above
-        std::vector<std::uint64_t> none;
-        auto const                &later = again == self.qb_registry_._keys_of.end() ? none : again->second.first;
-        for (auto const *ids : {&streams, &later})
-            for (const auto stream_id : *ids)
-                if (const auto it = self.qb_registry_._ended_streams.find({connection_id, stream_id});
-                    it != self.qb_registry_._ended_streams.end())
-                    self.qb_registry_._ended_streams.erase(it);
-        for (auto const *ids : {&streams, &later}) {
-            for (const auto stream_id : *ids) {
-                if (const auto it = self.qb_registry_._taken_out.find({connection_id, stream_id}); it != self.qb_registry_._taken_out.end()) {
-                    if (const auto session = it->second.session.lock()) {
-                        set_stream_gone(*session);
-                        untrack_notice(self, *session);
-                    }
-                    self.qb_registry_._taken_out.erase(it);
-                }
-            }
-        }
-        if (again == self.qb_registry_._keys_of.end())
-            return;
-        auto &[ids, compacted] = again->second;
-        std::erase_if(ids, [&](std::uint64_t stream_id) noexcept { return !self._sessions.contains({connection_id, stream_id}); });
-        if (ids.empty())
-            self.qb_registry_._keys_of.erase(again); // nothing of the connection is left in the tables
-        else
-            compacted = ids.size(); // a session admitted under it while it closed: listed, the next close lets it go
-    }
+    using slot_t  = decltype(std::declval<typename session_map_t::iterator>().current_bucket);
+    using entry_t = decltype(std::declval<typename session_map_t::iterator>().current_element);
 
-    /// The sessions of a connection let go when the index does not know every session (clearSessions(std::uint64_t)):
-    /// their stream ids taken in one walk of the table, in its order, then each session looked up and let go by its key.
-    /// With no room for the ids, the walk begins again after each release, as many times as it counted sessions of the
-    /// connection.
-    static void
-    let_go_walked_sessions_(io_handler &self, std::uint64_t connection_id) noexcept {
-        std::vector<std::uint64_t> streams;
-        try {
-            for (auto const &[key, session] : self._sessions)
-                if (key.connection_id == connection_id)
-                    streams.push_back(key.stream_id);
-        } catch (...) {
-            const auto of_it = [connection_id](auto const &entry) noexcept {
-                return entry.first.connection_id == connection_id;
-            };
-            for (auto left = std::count_if(self._sessions.begin(), self._sessions.end(), of_it); left > 0; --left) {
-                const auto it = std::find_if(self._sessions.begin(), self._sessions.end(), of_it);
-                if (it == self._sessions.end())
-                    return;
-                set_stream_gone(*it->second);
-                let_go(self, it);
+    /// The first session of a connection from an entry on, in the table's order: the rest of the entry's chain, then the
+    /// slots under its own, descending, each one's chain from its head. With no entry, from the slot under. `slot` becomes
+    /// the one found. `none` is the slot before the first, the table's end, never empty: reached, there is none, false.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
+    find_from_(entry_t &entry, slot_t &slot, slot_t none, std::uint64_t connection_id) noexcept {
+        while (true) {
+            if (entry) {
+                if (entry->value.first.connection_id == connection_id)
+                    return true;
+                if (entry = entry->next; entry)
+                    continue;
             }
-            return;
-        }
-        for (const auto stream_id : streams) {
-            if (const auto it = self._sessions.find({connection_id, stream_id}); it != self._sessions.end()) {
-                set_stream_gone(*it->second);
-                let_go(self, it);
-            }
+            do
+                entry = *--slot;
+            while (!entry);
+            if (slot == none)
+                return false;
         }
     }
 
-    /// clearSessions(std::uint64_t) when the index does not know every session: the ended streams and the sessions taken
-    /// out walked, as the sessions just were, then the index made again from the three tables.
-    static void
-    clear_unindexed_entries_(io_handler &self, std::uint64_t connection_id) noexcept {
-        for (auto it = self.qb_registry_._ended_streams.begin(); it != self.qb_registry_._ended_streams.end();) {
-            if (it->first.connection_id == connection_id)
-                it = self.qb_registry_._ended_streams.erase(it);
-            else
-                ++it;
+    /// The sessions of a connection let go where the table has them, in its order. The only one goes once the walk is
+    /// over. Of several, no place is held across a release: the walk goes on from the slot of the next one, read again
+    /// from its head. The rest go by their keys when a destructor admitted a session, or changed the number of slots
+    /// through sessions(). One a destructor put in through sessions() under the connection may go with them.
+    /// No index is told: there is none then, but one left by a table replaced through sessions(), and the next close by it
+    /// finds that it counts other sessions than the table holds.
+    QB_GNU_ALWAYS_INLINE static void
+    let_go_in_place_(io_handler &self, std::uint64_t connection_id) noexcept {
+        const auto let_it_go = [&self](entry_t entry, slot_t slot) noexcept {
+            set_stream_gone(*entry->value.second);
+            if (owned_elsewhere(self, entry->value.second)) [[unlikely]]
+                may_outlive(self, *entry->value.second);
+            under_a_frame(self, [&]() noexcept { static_cast<void>(self._sessions.erase({entry, slot})); });
+        };
+        const auto none  = self._sessions.end().current_bucket;
+        const auto slots = self._sessions.bucket_count();
+        slot_t     slot  = none + slots;
+        entry_t    entry = *slot;
+        if (!find_from_(entry, slot, none, connection_id))
+            return;
+        slot_t  ahead = slot;
+        entry_t next  = entry->next;
+        if (!find_from_(next, ahead, none, connection_id)) {
+            let_it_go(entry, slot);
+            return;
         }
-        for (auto it = self.qb_registry_._taken_out.begin(); it != self.qb_registry_._taken_out.end();) {
-            if (it->first.connection_id == connection_id) {
-                if (const auto session = it->second.session.lock()) {
-                    set_stream_gone(*session);
-                    untrack_notice(self, *session);
+        if (self.qb_registry_._closing.slots) [[unlikely]] {
+            close_under_another_(self, connection_id);
+            return;
+        }
+        self.qb_registry_._closing.slots         = none + 1;
+        self.qb_registry_._closing.connection_id = connection_id;
+        auto left                                = self._sessions.size();
+        let_it_go(entry, slot);
+        for (slot = ahead;; let_it_go(entry, slot)) {
+            if (int{self._sessions.end().current_bucket + 1 != self.qb_registry_._closing.slots} | int{self._sessions.bucket_count() != slots})
+                [[unlikely]] {
+                let_go_the_rest_(self);
+                break;
+            }
+            // find_from_(), spelled out: a walk both compilers keep as short as 3.3.0's
+            if (entry = *slot; entry) {
+                if (--left == 0) // a destructor puts its session back, through sessions()
+                    break;
+            } else {
+                do
+                    entry = *--slot;
+                while (!entry);
+                if (slot == none)
+                    break;
+            }
+            while (entry->value.first.connection_id != connection_id) {
+                if (entry = entry->next; entry)
+                    continue;
+                do
+                    entry = *--slot;
+                while (!entry);
+                if (slot == none) {
+                    entry = nullptr;
+                    break;
                 }
-                it = self.qb_registry_._taken_out.erase(it);
-            } else
-                ++it;
+            }
+            if (!entry)
+                break;
         }
-        self.qb_registry_._keys_of     = {};
-        self.qb_registry_._indexed     = self._sessions.size();
-        self.qb_registry_._index_whole = true; // a key that cannot be listed below makes it short again
+        self.qb_registry_._closing.slots = nullptr;
+    }
+    /// The same from a destructor another close runs, or the registry's end.
+    QB_NOINLINE QB_COLD static void
+    close_under_another_(io_handler &self, std::uint64_t connection_id) noexcept {
+        list_for_the_close_(self);
+        const open_close outer = std::exchange(self.qb_registry_._closing, open_close{});
+        let_go_in_place_(self, connection_id);
+        self.qb_registry_._closing = outer;
+    }
+
+    /// What the open close has left, listed: a session is about to be admitted, or another close to begin.
+    QB_NOINLINE QB_COLD static void
+    list_for_the_close_(io_handler &self) noexcept {
+        if (self.qb_registry_._closing.slots == std::addressof(self))
+            return;
+        self.qb_registry_._closing.slots = std::addressof(self);
+        self.qb_registry_._closing.left  = 0;
         for (auto const &[key, session] : self._sessions)
-            index_if_new_(self, key, true);
-        for (auto const &[key, how] : self.qb_registry_._ended_streams)
-            index_if_new_(self, key, true);
-        for (auto const &[key, taken] : self.qb_registry_._taken_out)
-            index_if_new_(self, key, true);
+            self.qb_registry_._closing.left += key.connection_id == self.qb_registry_._closing.connection_id;
+        self.qb_registry_._closing.ids = new (std::nothrow) std::uint64_t[self.qb_registry_._closing.left];
+        std::uint64_t *at              = self.qb_registry_._closing.ids;
+        if (at)
+            for (auto const &[key, session] : self._sessions)
+                if (key.connection_id == self.qb_registry_._closing.connection_id)
+                    *at++ = key.stream_id;
+    }
+
+    /// The sessions the open close has left, each looked up and let go by its key. With no room for their ids, the first
+    /// of the connection in the table, as many times as they were.
+    QB_NOINLINE QB_COLD static void
+    let_go_the_rest_(io_handler &self) noexcept {
+        list_for_the_close_(self);
+        const auto [slots, connection_id, left, listed] = self.qb_registry_._closing;
+        const std::unique_ptr<std::uint64_t[]> ids{listed};
+        for (std::size_t i = 0; i < left; ++i) {
+            if (ids) {
+                let_go_closed_(self, {connection_id, ids[i]});
+                continue;
+            }
+            const auto none  = self._sessions.end().current_bucket;
+            slot_t     slot  = none + self._sessions.bucket_count();
+            entry_t    entry = *slot;
+            if (!find_from_(entry, slot, none, connection_id))
+                return;
+            set_stream_gone(*entry->value.second);
+            let_go(self, {entry, slot});
+        }
+    }
+    static void
+    let_go_closed_(io_handler &self, stream_key const &key) noexcept {
+        if (const auto at = self._sessions.find(key); at != self._sessions.end()) {
+            set_stream_gone(*at->second);
+            let_go(self, at);
+        }
+    }
+
+    /// The ended streams and the sessions taken out of a connection cleared, in a walk of each table that holds any.
+    static void
+    clear_walked_entries_(io_handler &self, std::uint64_t connection_id) noexcept {
+        if (!self.qb_registry_._ended_streams.empty()) {
+            for (auto it = self.qb_registry_._ended_streams.begin(); it != self.qb_registry_._ended_streams.end();) {
+                if (it->first.connection_id == connection_id)
+                    it = self.qb_registry_._ended_streams.erase(it);
+                else
+                    ++it;
+            }
+        }
+        if constexpr (tracks_stream()) {
+            if (self.qb_registry_._taken_out.empty())
+                return;
+            for (auto it = self.qb_registry_._taken_out.begin(); it != self.qb_registry_._taken_out.end();) {
+                if (it->first.connection_id == connection_id) {
+                    tell_taken_out_gone_(self, it->second);
+                    it = self.qb_registry_._taken_out.erase(it);
+                } else
+                    ++it;
+            }
+        }
+    }
+    static void
+    tell_taken_out_gone_(io_handler &self, taken_out const &taken) noexcept {
+        if (const auto session = taken.session.lock()) {
+            set_stream_gone(*session);
+            untrack_notice(self, *session);
+        }
     }
     /// The keys of the sessions taken out that left their streams unended, in one walk of the table (settle_taken_out()).
     [[nodiscard]] static std::vector<stream_key>
@@ -2843,7 +2969,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// The registry's end, from a destructor's body -- `endpoint_with_sessions`'s, else its own (Huly QB-1284): every
     /// session let go while its members live, nothing taken in after. They die after its own body, `_sessions` -- the
     /// first declared -- last: a session the table let go there ran its destructor, the program's code, after the
-    /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a session read
+    /// sessions taken out and the ended streams had died, and one that took a sibling out or registered a session read
     /// them freed. The table leaves the registry whole, then lets them go, in 3.3.0's order: a destructor finds a
     /// registry with no session, and nothing it does to `sessions()` -- one put in, a clear, another table in its place --
     /// reaches the table whose slots are walked. An admission is refused from here on -- `registerSession()` and
@@ -2864,7 +2990,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         // A callback can destroy its facade. Detach the frames before they return to a dead registry.
         for (auto *caller = self.qb_registry_._disposing; caller; caller = caller->previous)
             caller->registry = nullptr;
-        self.qb_registry_._ending = true;
+        self.qb_registry_._ending        = true;
+        self.qb_registry_._closing.slots = std::addressof(self);
         for (int walk = 0; walk < 2 && !self._sessions.empty(); ++walk) {
             if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
                 end_those_owned_elsewhere(self);
@@ -2932,6 +3059,236 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             self.disconnected(key.connection_id, key.stream_id);
         else
             static_cast<Derived &>(self).disconnected(key.connection_id, key.stream_id);
+    }
+
+    // A connection's close in a large table (clearSessions(std::uint64_t), Huly QB-1284).
+
+    /// clearSessions(std::uint64_t) in a table of `indexed_from_slots` slots or more: by the index when there is one, else
+    /// in place. The first closes that let few sessions go walk the table (`_walks`), the next one makes the index: the
+    /// walk and a half it costs is paid back by the first close it serves. A program whose connections hold a large part
+    /// of the table's sessions has none; one whose connections go through so many streams, or whose table grows so fast,
+    /// that the index serves no close makes one ever more rarely. A registry that ends makes none. The answer is true,
+    /// the close made: tested by the caller, it leaves that function's own walk as short on both compilers as it is
+    /// without this call.
+    [[nodiscard]] QB_NOINLINE static bool
+    close_in_a_large_table_(io_handler &self, std::uint64_t connection_id) noexcept {
+        if ((self.qb_registry_._index || self.qb_registry_._walks == 0) && !self.qb_registry_._ending && close_by_index_(self, connection_id))
+            return true;
+        const auto held = self._sessions.size();
+        const auto few  = few_(self);
+        let_go_in_place_(self, connection_id);
+        clear_walked_entries_(self, connection_id);
+        if (self.qb_registry_._walks > 0 && held <= self._sessions.size() + few)
+            --self.qb_registry_._walks;
+        return true;
+    }
+
+    /// Stream ids a close took, by value: the first ones on the stack, any more in a vector.
+    class taken_ids {
+    public:
+        void
+        push(std::uint64_t stream_id) {
+            if (_size < few)
+                _first[_size] = stream_id;
+            else
+                _rest.push_back(stream_id);
+            ++_size;
+        }
+        [[nodiscard]] std::size_t
+        size() const noexcept {
+            return _size;
+        }
+        [[nodiscard]] std::uint64_t
+        operator[](std::size_t at) const noexcept {
+            return at < few ? _first[at] : _rest[at - few];
+        }
+
+    private:
+        static constexpr std::size_t few   = 64;
+        std::size_t                  _size = 0;
+        std::uint64_t                _first[few]; // written before it is read
+        std::vector<std::uint64_t>   _rest;
+    };
+
+    /// The places written since the last close, each put first in its connection's chain. Answers false, some of them left
+    /// aside, when they cost more than `walk` slots, which are counted down.
+    [[nodiscard]] static bool
+    chain_places_(io_handler &self, std::size_t &walk) noexcept {
+        for (key_place *at = self.qb_registry_._index->unchained; at != self.qb_registry_._index->next_place;) {
+            if (walk < slots_a_key) [[unlikely]]
+                return false;
+            walk -= slots_a_key;
+            key_place *const next  = after_(at);
+            key_place      *&chain = self.qb_registry_._index->chain_of(at->connection_id);
+            at->next               = chain;
+            chain                  = at;
+            ++self.qb_registry_._index->sessions;
+            at = next;
+        }
+        self.qb_registry_._index->unchained = self.qb_registry_._index->next_place;
+        return true;
+    }
+
+    /// The connection's places, every one chained: their ids taken, the last listed first, the places free again. Answers
+    /// false, some of them left, when they cost more than `walk` slots.
+    [[nodiscard]] static bool
+    take_places_(io_handler &self, std::uint64_t connection_id, taken_ids &streams, std::size_t walk) {
+        for (key_place **link = &self.qb_registry_._index->chain_of(connection_id); key_place *const at = *link;) {
+            if (at->connection_id != connection_id) {
+                link = &at->next;
+                continue;
+            }
+            if (walk < slots_an_id) [[unlikely]]
+                return false;
+            walk -= slots_an_id;
+            streams.push(at->stream_id);
+            *link                                = at->next;
+            at->next                             = self.qb_registry_._index->next_place;
+            self.qb_registry_._index->next_place = self.qb_registry_._index->unchained = at;
+        }
+        return true;
+    }
+
+    /// An index made in one walk of each table, the ids of the connection that closes taken aside. It has room for the
+    /// keys the tables hold and half as many more as the sessions' table has slots: that many admissions pay the walk of
+    /// the close that makes it again once they filled it. Answers false, and makes none, when the connection has too many
+    /// sessions for a close by the index (`few_()`).
+    [[nodiscard]] static bool
+    make_index_(io_handler &self, std::uint64_t connection_id, taken_ids &streams) {
+        self.qb_registry_._index.reset();
+        const std::size_t slots = self._sessions.bucket_count();
+        const std::size_t held  = self._sessions.size() + self.qb_registry_._ended_streams.size() + self.qb_registry_._taken_out.size();
+        const std::size_t free  = slots / 2 + 1; // and the last one
+        const std::size_t few   = few_(self);
+        auto              made  = std::make_unique<key_index>();
+        made->places            = std::make_unique_for_overwrite<key_place[]>(held + free);
+        made->chains            = std::make_unique<key_place *[]>(std::bit_ceil(slots));
+        made->shift             = static_cast<unsigned>(64 - std::bit_width(std::bit_ceil(slots) - 1));
+        made->slots             = slots;
+        made->sessions          = self._sessions.size();
+        key_place *at           = made->places.get();
+        const auto list         = [&at, &streams, connection_id, chains = made->chains.get(), shift = made->shift](stream_key const &key) {
+            if (key.connection_id == connection_id) [[unlikely]] {
+                streams.push(key.stream_id);
+                return false;
+            }
+            key_place *&chain = chains[key_index::chain_at(key.connection_id, shift)];
+            *at               = {key.connection_id, key.stream_id, chain};
+            chain             = at++;
+            return true;
+        };
+        for (auto const &[key, session] : self._sessions)
+            if (!list(key) && streams.size() > few) [[unlikely]]
+                return false;
+        for (auto const &[key, how] : self.qb_registry_._ended_streams)
+            list(key);
+        for (auto const &[key, taken] : self.qb_registry_._taken_out)
+            list(key);
+        key_place *const last = made->places.get() + held + free - 1;
+        std::memset(static_cast<void *>(at), 0, static_cast<std::size_t>(last - at) * sizeof(key_place));
+        last->next      = last;
+        made->unchained = made->next_place = at;
+        self.qb_registry_._index           = std::move(made);
+        return true;
+    }
+
+    /// clearSessions(std::uint64_t) by the index: the connection's stream ids taken from it, then each looked up in the
+    /// sessions, in the order they were listed, then in the ended streams and the sessions taken out. The index is made
+    /// here when there is none. One with no place left, made for a table of other slots, or that counts other than the
+    /// sessions the table holds -- some were put in or taken out through the mutable sessions() -- is made again when it
+    /// served a close, else dropped; one whose keys to read cost more than a walk is dropped. Its limit: a session put
+    /// in and another taken out through sessions() keep the count, and the close of the one put in's connection leaves it
+    /// registered. A table never gives its slots back: the index stays once the sessions are gone, until clearSessions()
+    /// -- the walk it saves is of slots. Answers false, nothing let go, when the close is to walk: no index left, or no
+    /// memory for the ids or a new one.
+    [[nodiscard]] QB_NOINLINE static bool
+    close_by_index_(io_handler &self, std::uint64_t connection_id) noexcept {
+        taken_ids streams;
+        bool      last_first = false;
+        try {
+            std::size_t walk = walked_(self);
+            bool        pays = !self.qb_registry_._index || chain_places_(self, walk);
+            if (self.qb_registry_._index && pays && !no_place_left_(self) && self.qb_registry_._index->slots == self._sessions.bucket_count()
+                && self.qb_registry_._index->sessions == self._sessions.size()) [[likely]] {
+                pays       = take_places_(self, connection_id, streams, walk);
+                last_first = true;
+            } else if (pays && (!self.qb_registry_._index || self.qb_registry_._index->served))
+                pays = make_index_(self, connection_id, streams);
+            else
+                pays = false;
+            if (!pays) [[unlikely]] {
+                self.qb_registry_._walks = self.qb_registry_._more_walks =
+                    self.qb_registry_._index && self.qb_registry_._index->served
+                        ? 1
+                        : static_cast<std::uint8_t>(std::min(2u * self.qb_registry_._more_walks, most_walks));
+                self.qb_registry_._index.reset();
+                return false;
+            }
+        } catch (...) {
+            self.qb_registry_._index.reset();
+            return false;
+        }
+        self.qb_registry_._index->served = last_first;
+        const auto *mark                 = self.qb_registry_._index->next_place;
+        const auto  closes               = ++self.qb_registry_._closes;
+        if (self.qb_registry_._closing.slots) [[unlikely]]
+            list_for_the_close_(self);
+        const open_close outer =
+            std::exchange(self.qb_registry_._closing, {self._sessions.end().current_bucket + 1, connection_id, 0, nullptr});
+        for (std::size_t i = 0, count = streams.size(); i < count; ++i) {
+            let_go_closed_(self, {connection_id, streams[last_first ? count - 1 - i : i]});
+            if (self.qb_registry_._closing.slots == std::addressof(self)) [[unlikely]] {
+                let_go_the_rest_(self);
+                break;
+            }
+        }
+        self.qb_registry_._closing = outer;
+        // The destructors may have listed keys -- a session admitted, a stream ended, a sibling taken out --, or closed
+        // other connections: what they listed under this one is cleared with the rest, but for the sessions they admitted.
+        taken_ids later;
+        if (!self.qb_registry_._index || self.qb_registry_._index->next_place != mark || self.qb_registry_._closes != closes) [[unlikely]] {
+            if (!list_later_(self, connection_id, later)) {
+                clear_walked_entries_(self, connection_id);
+                return true;
+            }
+        }
+        if (!self.qb_registry_._ended_streams.empty() || !self.qb_registry_._taken_out.empty()) {
+            for (auto const *ids : {&streams, &later})
+                for (std::size_t i = 0; i < ids->size(); ++i)
+                    self.qb_registry_._ended_streams.erase(stream_key{connection_id, (*ids)[i]});
+            for (auto const *ids : {&streams, &later}) {
+                for (std::size_t i = 0; i < ids->size(); ++i) {
+                    if (const auto at = self.qb_registry_._taken_out.find({connection_id, (*ids)[i]});
+                        at != self.qb_registry_._taken_out.end()) {
+                        tell_taken_out_gone_(self, at->second);
+                        static_cast<void>(self.qb_registry_._taken_out.erase(at));
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /// The ids listed under a connection while it closed, taken; those of sessions, admitted meanwhile, listed again.
+    /// Answers false when the index does not know them all.
+    [[nodiscard]] QB_NOINLINE QB_COLD static bool
+    list_later_(io_handler &self, std::uint64_t connection_id, taken_ids &later) noexcept {
+        if (!self.qb_registry_._index)
+            return false;
+        std::size_t any = std::numeric_limits<std::size_t>::max(); // however many
+        static_cast<void>(chain_places_(self, any));
+        if (no_place_left_(self))
+            return false;
+        try {
+            static_cast<void>(take_places_(self, connection_id, later, any));
+        } catch (...) {
+            self.qb_registry_._index.reset();
+            return false;
+        }
+        for (std::size_t i = later.size(); i-- > 0;)
+            if (const stream_key key{connection_id, later[i]}; self._sessions.contains(key))
+                index_if_new_(self, key, true);
+        return true;
     }
 
     // A stream that closes under its own session's creation hook (Huly QB-1284).

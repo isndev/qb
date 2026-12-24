@@ -12722,47 +12722,62 @@ private:
 
 class Registry : public qb::io::async::quic::io_handler<Registry, StreamOnly> {};
 
+/// The keys an index holds under a connection: chained by a close, or written since the last one.
+template <typename Index>
+std::size_t
+listed_in(Index const &index, std::uint64_t connection_id) {
+    std::size_t listed = 0;
+    if (!index)
+        return listed;
+    for (auto const *at = index->chain_of(connection_id); at; at = at->next)
+        listed += at->connection_id == connection_id;
+    for (auto const *at = index->unchained; at != index->next_place; at = at->next ? at->next : at + 1)
+        listed += at->connection_id == connection_id;
+    return listed;
+}
+
 } // namespace quic_adapter_index_test
 
 namespace qb::io::async::quic {
-/// The door this case reads the registry's index through (the product declares it and never defines it).
+/// The door these cases read the registry's index through (the product declares it and never defines it).
 template <>
 struct io_handler_test_peer<quic_adapter_index_test::Registry> {
-    using handler = io_handler<quic_adapter_index_test::Registry, quic_adapter_index_test::StreamOnly>;
-    /// The stream ids a connection's close reads.
+    using handler                      = io_handler<quic_adapter_index_test::Registry, quic_adapter_index_test::StreamOnly>;
+    static constexpr std::size_t large = handler::qb_registry_::indexed_from_slots; ///< the slots of a large table
+    /// The most sessions of a connection a close lets go by the index of a registry of so many sessions and slots.
+    static std::size_t
+    few(std::size_t slots, std::size_t sessions) {
+        return (slots + 2 * sessions) / (handler::qb_registry_::slots_an_id + handler::qb_registry_::slots_a_key);
+    }
+    static bool
+    indexed(handler const &h) {
+        return h.qb_registry_._index != nullptr;
+    }
+    /// The keys a connection's close reads.
     static std::size_t
     listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h.qb_registry_._keys_of.find(connection_id);
-        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
+        return quic_adapter_index_test::listed_in(h.qb_registry_._index, connection_id);
     }
-    /// Whether the index's count of the sessions it was told of is the table's size.
+    /// The slots of the table the index was made for: as many chains.
+    static std::size_t
+    made_for(handler const &h) {
+        return h.qb_registry_._index ? h.qb_registry_._index->slots : 0;
+    }
+    /// Whether the index has no place left: a key it is told of is listed nowhere.
     static bool
-    counted(handler const &h) {
-        return h.qb_registry_._indexed == h._sessions.size();
-    }
-    /// Whether every key the tables took in is listed.
-    static bool
-    whole(handler const &h) {
-        return h.qb_registry_._index_whole;
-    }
-    /// A session admitted as a registration admits it -- in the table, counted -- whose listing failed: the index short
-    /// of its key, as the listing's catch leaves it.
-    static void
-    admit_unlisted(handler &h, std::uint64_t connection_id, std::uint64_t stream_id) {
-        h._sessions.emplace(qb::io::async::quic::stream_key{connection_id, stream_id},
-                            std::make_shared<quic_adapter_index_test::StreamOnly>(stream_id));
-        ++h.qb_registry_._indexed;
-        std::remove_cvref_t<decltype(h)>::qb_registry_::index_lost_(h);
+    full(handler const &h) {
+        return h.qb_registry_._index && std::remove_cvref_t<decltype(h)>::qb_registry_::no_place_left_(h);
     }
 };
 } // namespace qb::io::async::quic
 
 /**
  * @test A connection's close reads its own streams' entries, whatever the other connections hold
- * @brief Huly QB-1284: 4 096 connections x 10 streams. A connection's close reads the 10 stream ids the index lists for
- *        it -- another connection's list, which still names a stream that left, is not read, nor made again --, and
- *        clears its sessions. A session put in through sessions() makes the index's count differ: that close walks the
- *        tables, clears it, and makes the index again (the stream that left is no longer listed).
+ * @brief Huly QB-1284: 4 096 connections x 10 streams. The first close walks the table, the second makes an index of the
+ *        keys it holds, and from the third on a close reads the 10 stream ids the index lists for its connection --
+ *        another connection's, which still names a stream that left, are not read, nor made again --, and clears its
+ *        sessions. A session put in through sessions() makes the index's count differ: that close clears it with the
+ *        others, and makes the index again (the stream that left is no longer listed).
  */
 TEST(QuicRegistryIndex, AConnectionsCloseReadsItsOwnStreamsWhateverTheOthersHold) {
     using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
@@ -12771,81 +12786,221 @@ TEST(QuicRegistryIndex, AConnectionsCloseReadsItsOwnStreamsWhateverTheOthersHold
     for (std::uint64_t c = 1; c <= connections; ++c)
         for (std::uint64_t s = 0; s < streams; ++s)
             ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
-    ASSERT_EQ(registry.session_count(), connections * streams);
-    registry.unregisterSession(2, 0); // its id stays listed until its list is compacted, or its connection closes
-    ASSERT_TRUE(door::counted(registry));
-    ASSERT_EQ(door::listed(registry, 2), streams);
+    std::size_t held = connections * streams;
+    ASSERT_EQ(registry.session_count(), held);
+    const auto close = [&](std::uint64_t connection_id) {
+        registry.clearSessions(connection_id);
+        held -= streams;
+        EXPECT_EQ(registry.session_count(), held);
+        for (std::uint64_t s = 0; s < streams; ++s)
+            EXPECT_EQ(registry.session(connection_id, 4 * s), nullptr);
+    };
+    EXPECT_FALSE(door::indexed(registry)) << "a registry that closed no connection keeps an index";
+    close(4);
+    EXPECT_FALSE(door::indexed(registry));
+    close(5);
+    ASSERT_TRUE(door::indexed(registry));
+    EXPECT_EQ(door::listed(registry, 5), 0u);
 
+    ASSERT_EQ(door::listed(registry, 2), streams);
+    registry.unregisterSession(2, 0); // its id stays listed until its connection closes
+    --held;
+    ASSERT_EQ(door::listed(registry, 2), streams);
     const auto read = door::listed(registry, 7);
     std::cout << "[  COUNT   ] " << connections << " connections x " << streams << " streams: connection 7's close reads " << read
               << " stream ids, against " << registry.session_count() << " sessions in the table\n";
     EXPECT_EQ(read, streams);
-    registry.clearSessions(7);
-    EXPECT_EQ(registry.session_count(), connections * streams - 1 - streams);
-    for (std::uint64_t s = 0; s < streams; ++s)
-        EXPECT_EQ(registry.session(7, 4 * s), nullptr);
-    EXPECT_EQ(registry.session(8, 4), registry.session_handle(8, 4).get());
+    close(7);
     EXPECT_NE(registry.session(8, 4), nullptr);
     EXPECT_EQ(door::listed(registry, 7), 0u);
-    EXPECT_EQ(door::listed(registry, 2), streams) << "the close read the other connections' entries: it walked, and made the index again";
+    EXPECT_EQ(door::listed(registry, 2), streams) << "the close read the other connections' entries: it made the index again";
 
     registry.sessions().emplace(qb::io::async::quic::stream_key{9, 1000}, std::make_shared<quic_adapter_index_test::StreamOnly>(1000));
-    EXPECT_FALSE(door::counted(registry));
+    ++held;
     registry.clearSessions(9);
+    held -= streams + 1;
     EXPECT_EQ(registry.session(9, 1000), nullptr) << "a session put in through sessions() survived its connection's close";
     EXPECT_EQ(registry.session(9, 4), nullptr);
-    EXPECT_TRUE(door::counted(registry)) << "the walk did not make the index again";
+    EXPECT_EQ(door::listed(registry, 2), streams - 1) << "the index was not made again";
+    EXPECT_EQ(registry.session_count(), held);
+    close(10);
     EXPECT_EQ(door::listed(registry, 2), streams - 1);
-    EXPECT_EQ(registry.session_count(), connections * streams - 1 - 2 * streams);
 }
 
 /**
- * @test An index short of a key leaves the closes walking until one makes it again, whatever the count says
- * @brief Huly QB-1284: a session admitted while its listing failed is in the table and counted, its key listed nowhere.
- *        A registration and an unregistration after it leave the count equal to the table's size; the closes still walk
- *        -- the index says it lost a key -- so the close of that session's connection clears it with that connection's
- *        other sessions, and no other connection's, and makes the index whole again.
+ * @test A session put in through sessions() that leaves through the registry leaves the closes right
+ * @brief Huly QB-1284: the index never heard of it: the session's leaving counts one it holds, the count is no longer
+ *        the table's size -- it wraps when every other session had left --, and the next close makes the index again.
  */
-TEST(QuicRegistryIndex, AnIndexShortOfAKeyLeavesTheClosesWalkingUntilOneMakesItAgain) {
+TEST(QuicRegistryIndex, ASessionPutInThroughSessionsLeavesThroughTheRegistry) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    using qb::io::async::quic::stream_key;
+    using quic_adapter_index_test::StreamOnly;
+    quic_adapter_index_test::Registry registry;
+    registry.sessions().rehash(door::large);
+    for (std::uint64_t c = 1; c <= 4; ++c)
+        ASSERT_NE(registry.registerSession(c, 0), nullptr);
+    registry.clearSessions(1);
+    registry.clearSessions(2);
+    ASSERT_TRUE(door::indexed(registry));
+    registry.unregisterSession(3, 0);
+    registry.unregisterSession(4, 0);
+    ASSERT_EQ(registry.session_count(), 0u);
+    registry.sessions().emplace(stream_key{5, 0}, std::make_shared<StreamOnly>(0));
+    registry.unregisterSession(5, 0);
+    EXPECT_EQ(registry.session_count(), 0u);
+    for (std::uint64_t s = 0; s < 3; ++s)
+        ASSERT_NE(registry.registerSession(6, 4 * s), nullptr);
+    ASSERT_NE(registry.registerSession(7, 0), nullptr);
+    registry.sessions().emplace(stream_key{6, 100}, std::make_shared<StreamOnly>(100));
+    registry.unregisterSession(6, 100);
+    registry.sessions().emplace(stream_key{6, 104}, std::make_shared<StreamOnly>(104));
+    registry.clearSessions(6);
+    EXPECT_EQ(registry.session_count(), 1u) << "a session of the closed connection is left";
+    EXPECT_NE(registry.session(7, 0), nullptr);
+    registry.clearSessions(7);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+
+/**
+ * @test An index with no place left is made again by the next close
+ * @brief Huly QB-1284: an admission writes its key in a free place of the index and makes none: once every place is
+ *        taken -- by streams that left on connections still open -- a session admitted is listed nowhere, while the
+ *        count is the table's size again: as many were taken out through sessions(). The close of its connection clears it with that
+ * connection's other sessions, and no other connection's, and makes the index again.
+ */
+TEST(QuicRegistryIndex, AnIndexWithNoPlaceLeftIsMadeAgainByTheNextClose) {
     using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
     quic_adapter_index_test::Registry registry;
+    registry.sessions().rehash(door::large);
     for (std::uint64_t c = 1; c <= 8; ++c)
         for (std::uint64_t s = 0; s < 4; ++s)
             ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
-    door::admit_unlisted(registry, 5, 100);
-    EXPECT_FALSE(door::whole(registry));
-    ASSERT_NE(registry.registerSession(6, 200), nullptr); // a put and a take: the count stays the table's
-    registry.unregisterSession(3, 0);
-    EXPECT_TRUE(door::counted(registry));
-    EXPECT_FALSE(door::whole(registry));
+    registry.clearSessions(1);
+    registry.clearSessions(2);
+    ASSERT_TRUE(door::indexed(registry));
+    std::uint64_t stream = 1000;
+    for (std::uint64_t c = 100; c < 100 + door::large && !door::full(registry); ++c) {
+        ASSERT_NE(registry.registerSession(c, 0), nullptr);
+        registry.clearSessions(c); // by the index: it serves a close between two of these runs
+        for (std::size_t i = 0; i < 16 && !door::full(registry); ++i, stream += 4) {
+            ASSERT_NE(registry.registerSession(3, stream), nullptr);
+            registry.unregisterSession(3, stream);
+        }
+    }
+    ASSERT_TRUE(door::full(registry));
+    ASSERT_NE(registry.registerSession(5, 100), nullptr);
+    ASSERT_NE(registry.registerSession(6, 200), nullptr);
+    EXPECT_EQ(door::listed(registry, 5), 4u) << "the case needs a session the index does not list";
+    EXPECT_EQ(registry.sessions().erase({7, 0}) + registry.sessions().erase({7, 4}), 2u);
     registry.clearSessions(5);
-    EXPECT_EQ(registry.session(5, 100), nullptr) << "the session whose key the index lost survived its connection's close";
+    EXPECT_EQ(registry.session(5, 100), nullptr) << "the session the index does not list survived its connection's close";
     for (std::uint64_t s = 0; s < 4; ++s)
         EXPECT_EQ(registry.session(5, 4 * s), nullptr);
-    EXPECT_EQ(registry.session_count(), 8u * 4u + 1u - 1u - 4u) << "the close cleared another connection's entries";
-    EXPECT_NE(registry.session(6, 200), nullptr);
-    EXPECT_NE(registry.session(6, 0), nullptr);
-    EXPECT_TRUE(door::whole(registry)) << "the walking close did not make the index again";
-    EXPECT_TRUE(door::counted(registry));
+    EXPECT_EQ(registry.session_count(), 5u * 4u + 1u - 2u) << "the close cleared another connection's entries";
+    EXPECT_FALSE(door::full(registry)) << "the close did not make the index again";
+    EXPECT_EQ(door::listed(registry, 6), 5u);
+    EXPECT_EQ(door::listed(registry, 3), 4u) << "streams that left are listed in an index made again";
+    registry.clearSessions(6);
+    EXPECT_EQ(registry.session_count(), 4u * 4u - 2u);
 }
 
 /**
- * @test A session put in through sessions() that leaves through the registry leaves the index's count as it was
- * @brief Huly QB-1284: the index was never told of it. Counted out all the same, in a registry whose index counts none,
- *        the count passed under zero: it was the table's size no more, and every close walked until one made the index
- *        again.
+ * @test A registry keeps an index only where its closes gain by it
+ * @brief Huly QB-1284: a table of few slots is walked: no close there makes an index, however many follow. In a large
+ *        table, a connection that holds many sessions for the table's size is let go in place, and leaves no index: one
+ *        that was kept is dropped. A connection of more sessions than a close holds on its stack goes by the index too.
  */
-TEST(QuicRegistryIndex, ASessionPutInThroughSessionsLeavesNoTraceInTheIndexesCount) {
+TEST(QuicRegistryIndex, ARegistryKeepsAnIndexOnlyWhereItsClosesGainByIt) {
+    using door      = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    const auto open = [](quic_adapter_index_test::Registry &registry, std::uint64_t connection_id, std::uint64_t streams) {
+        for (std::uint64_t s = 0; s < streams; ++s)
+            ASSERT_NE(registry.registerSession(connection_id, 4 * s), nullptr);
+    };
+    quic_adapter_index_test::Registry small;
+    for (std::uint64_t c = 1; c <= door::large / 8; ++c)
+        open(small, c, 1);
+    ASSERT_LT(small.sessions().bucket_count(), door::large);
+    for (std::uint64_t c = 1; c <= 8; ++c) {
+        small.clearSessions(c);
+        EXPECT_FALSE(door::indexed(small));
+    }
+    EXPECT_EQ(small.session_count(), door::large / 8 - 8);
+
+    quic_adapter_index_test::Registry large;
+    large.sessions().rehash(4096);
+    const auto  slots = large.sessions().bucket_count();
+    std::size_t few   = 1;
+    while (few + 1 <= door::few(slots, few + 2))
+        ++few;
+    ASSERT_GT(few, 64u); // the ids a close holds on its stack
+    open(large, 1, 1);
+    struct step {
+        std::uint64_t streams;
+        bool          kept; ///< whether the registry holds an index after the close
+    };
+    const step    steps[] = {{few + 1, false}, {few + 1, false}, {few, false},     // the walk
+                             {few, true},                                          // the index made
+                             {few, true},                                          // and read
+                             {few + 1, false}, {few, false},     {few + 1, false}, // not made for so many, and tried again after two walks
+                             {few, false},     {few, false},     {few, true}};
+    std::uint64_t connection_id = 2;
+    for (auto const &[streams, kept] : steps) {
+        open(large, connection_id, streams);
+        large.clearSessions(connection_id);
+        EXPECT_EQ(large.session_count(), 1u) << "connection " << connection_id;
+        EXPECT_EQ(door::indexed(large), kept) << "connection " << connection_id;
+        ++connection_id;
+    }
+}
+
+/**
+ * @test An index is made again once its table has other slots
+ * @brief Huly QB-1284: it has as many chains as the table had slots: read on in a table that grew, each chain would hold
+ *        more and more connections' keys. The close that finds the table grown makes it again, when it served one before.
+ */
+TEST(QuicRegistryIndex, AnIndexIsMadeAgainOnceItsTableGrew) {
     using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
     quic_adapter_index_test::Registry registry;
-    registry.sessions().emplace(qb::io::async::quic::stream_key{5, 0}, std::make_shared<quic_adapter_index_test::StreamOnly>(0));
-    registry.unregisterSession(5, 0);
-    ASSERT_EQ(registry.session_count(), 0u);
-    EXPECT_TRUE(door::counted(registry)) << "the index counted out a session it was never told of";
-    ASSERT_NE(registry.registerSession(6, 0), nullptr);
-    EXPECT_TRUE(door::counted(registry));
-    registry.clearSessions(6);
-    EXPECT_EQ(registry.session_count(), 0u);
+    registry.sessions().rehash(door::large);
+    for (std::uint64_t c = 1; c <= 8; ++c)
+        for (std::uint64_t s = 0; s < 4; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    for (std::uint64_t c = 1; c <= 3; ++c)
+        registry.clearSessions(c); // the walk, the index made, the first close it serves
+    const auto slots = registry.sessions().bucket_count();
+    ASSERT_EQ(door::made_for(registry), slots);
+    registry.sessions().rehash(4 * slots);
+    registry.clearSessions(4);
+    EXPECT_GE(registry.sessions().bucket_count(), 4 * slots);
+    EXPECT_EQ(door::made_for(registry), registry.sessions().bucket_count());
+    EXPECT_EQ(registry.session_count(), 4u * 4u);
+}
+
+/**
+ * @test An index that serves no close is made ever more rarely
+ * @brief Huly QB-1284: connections that go through many streams between two closes leave an index more keys to read than
+ *        the table has slots to walk: the close walks, and drops it. It is made again after two walks, four, up to 64,
+ *        the close that drops it being one more: 200 such closes make it eight times, where every other one would.
+ */
+TEST(QuicRegistryIndex, AnIndexThatServesNoCloseIsMadeEverMoreRarely) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    quic_adapter_index_test::Registry registry;
+    registry.sessions().rehash(door::large);
+    ASSERT_NE(registry.registerSession(1, 0), nullptr);
+    std::vector<std::uint64_t> made;
+    for (std::uint64_t c = 2; c < 202; ++c) {
+        for (std::uint64_t s = 0; s < door::large / 8; ++s) {
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+            registry.unregisterSession(c, 4 * s);
+        }
+        ASSERT_NE(registry.registerSession(c, 4000), nullptr);
+        registry.clearSessions(c);
+        ASSERT_EQ(registry.session_count(), 1u);
+        if (door::indexed(registry))
+            made.push_back(c - 1);
+    }
+    EXPECT_EQ(made, (std::vector<std::uint64_t>{2, 5, 10, 19, 36, 69, 134, 199}));
 }
 
 namespace quic_adapter_close_test {
@@ -12888,49 +13043,163 @@ inline Session::~Session() noexcept {
 } // namespace quic_adapter_close_test
 
 namespace qb::io::async::quic {
-/// The door this case reads the registry's index through (the product declares it and never defines it).
+/// The door these cases read the registry's index through (the product declares it and never defines it).
 template <>
 struct io_handler_test_peer<quic_adapter_close_test::Registry> {
-    using handler = io_handler<quic_adapter_close_test::Registry, quic_adapter_close_test::Session>;
-    /// Whether the index holds a list for the connection, and its ids.
+    using handler                      = io_handler<quic_adapter_close_test::Registry, quic_adapter_close_test::Session>;
+    static constexpr std::size_t large = handler::qb_registry_::indexed_from_slots; ///< the slots of a large table
     static bool
-    lists(handler const &h, std::uint64_t connection_id) {
-        return h.qb_registry_._keys_of.find(connection_id) != h.qb_registry_._keys_of.end();
+    indexed(handler const &h) {
+        return h.qb_registry_._index != nullptr;
     }
     static std::size_t
     listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h.qb_registry_._keys_of.find(connection_id);
-        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
+        return quic_adapter_index_test::listed_in(h.qb_registry_._index, connection_id);
+    }
+    /// Whether the index has no place left: a key it is told of is listed nowhere.
+    static bool
+    full(handler const &h) {
+        return h.qb_registry_._index && std::remove_cvref_t<decltype(h)>::qb_registry_::no_place_left_(h);
     }
 };
 } // namespace qb::io::async::quic
 
+namespace quic_adapter_close_test {
+
+using door = qb::io::async::quic::io_handler_test_peer<Registry>;
+
+/// The closes of a connection, each case run through both: in place, in a table of few slots; and by the index of a
+/// table made large, which two closes made.
+struct QuicRegistryClose : public ::testing::TestWithParam<bool> {
+    Registry registry;
+
+    void
+    SetUp() override {
+        if (!GetParam())
+            return;
+        registry.sessions().rehash(8 * door::large);
+        for (std::uint64_t c = 901; c <= 902; ++c) {
+            ASSERT_NE(registry.registerSession(c, 0), nullptr);
+            registry.clearSessions(c);
+        }
+        ASSERT_TRUE(door::indexed(registry));
+        ASSERT_EQ(registry.session_count(), 0u);
+    }
+    void
+    open(std::uint64_t first, std::uint64_t last, std::uint64_t streams) {
+        for (std::uint64_t c = first; c <= last; ++c)
+            for (std::uint64_t s = 0; s < streams; ++s)
+                ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+    }
+    /// The sessions the registry holds of a connection.
+    [[nodiscard]] std::size_t
+    held(std::uint64_t connection_id) {
+        std::size_t count = 0;
+        for (auto const &[key, session] : registry.sessions())
+            count += key.connection_id == connection_id;
+        return count;
+    }
+    /// The keys listed under a connection -- none in a table of few slots, which has no index.
+    void
+    expect_listed(std::uint64_t connection_id, std::size_t keys) {
+        EXPECT_EQ(door::indexed(registry), GetParam());
+        EXPECT_EQ(door::listed(registry, connection_id), GetParam() ? keys : 0u) << "connection " << connection_id;
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(Tables, QuicRegistryClose, ::testing::Bool(),
+                         [](auto const &param) { return std::string{param.param ? "ByTheIndex" : "InPlace"}; });
+
+} // namespace quic_adapter_close_test
+
+using quic_adapter_close_test::QuicRegistryClose;
+
+/**
+ * @test The close that walks a large table clears the ended streams and the sessions taken out of its connection
+ * @brief Huly QB-1284: the first close in a table of many slots goes by no index: it reads each table whole, and leaves
+ *        another connection's entries.
+ */
+TEST(QuicRegistryWalk, TheFirstCloseOfALargeTableClearsEveryTable) {
+    using namespace quic_adapter_close_test;
+    Registry registry;
+    registry.sessions().rehash(door::large);
+    for (std::uint64_t c = 1; c <= 2; ++c) {
+        for (std::uint64_t s = 0; s < 3; ++s)
+            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+        registry.unregisterSession(c, 0);
+        registry.set_max_sessions(1);
+        registry.feed(c, 200);
+        registry.set_max_sessions(0);
+    }
+    ASSERT_EQ(registry.__taken_out_count__(), 2u);
+    ASSERT_TRUE(registry.__is_ended_stream__(1, 200));
+    ASSERT_FALSE(door::indexed(registry));
+    registry.clearSessions(1);
+    EXPECT_FALSE(door::indexed(registry)) << "the close went by an index: the case proves nothing";
+    EXPECT_EQ(registry.session_count(), 2u);
+    EXPECT_EQ(registry.__taken_out_count__(), 1u) << "a session taken out for a connection that is gone was kept";
+    EXPECT_FALSE(registry.__is_ended_stream__(1, 200)) << "a stream of a connection that is gone stays remembered as ended";
+    EXPECT_TRUE(registry.__is_ended_stream__(2, 200)) << "the close cleared another connection's entries";
+}
+
+/**
+ * @test A session admitted under a close within another connection's close outlives the first
+ * @brief Huly QB-1284: a destructor the close of a connection runs closes a second one, whose destructor admits sessions
+ *        of the first: they are not of those the first close found. That one walks the table, in place, whether the
+ *        second did as well or, in a large table, made an index.
+ */
+TEST(QuicRegistryWalk, TheSessionsAdmittedUnderACloseWithinAnotherOutliveBoth) {
+    using namespace quic_adapter_close_test;
+    for (const bool by_the_index : {false, true}) {
+        SCOPED_TRACE(by_the_index ? "the second close by an index" : "both in place");
+        Registry registry;
+        registry.sessions().rehash(by_the_index ? door::large : door::large / 4);
+        const auto slots = registry.sessions().bucket_count();
+        for (std::uint64_t s = 0; s < 4; ++s)
+            ASSERT_NE(registry.registerSession(1, 4 * s), nullptr);
+        ASSERT_NE(registry.registerSession(2, 0), nullptr);
+        ASSERT_NE(registry.registerSession(3, 0), nullptr);
+        registry.on_destroyed = [&](Session &) {
+            registry.clearSessions(3); // in place: counted, it lets the next close of a large table make an index
+            registry.on_destroyed = [&](Session &) {
+                for (std::uint64_t s = 0; s < 40; ++s)
+                    ASSERT_NE(registry.registerSession(1, 100 + 4 * s), nullptr);
+            };
+            registry.clearSessions(2);
+            EXPECT_EQ(door::indexed(registry), by_the_index);
+        };
+        registry.clearSessions(1);
+        EXPECT_FALSE(registry.on_destroyed);
+        EXPECT_EQ(registry.sessions().bucket_count(), slots) << "the table grew: the case proves nothing";
+        for (std::uint64_t s = 0; s < 4; ++s)
+            EXPECT_EQ(registry.session(1, 4 * s), nullptr);
+        EXPECT_EQ(registry.session_count(), 40u) << "a session admitted under the closes was let go by the first";
+    }
+}
+
 /**
  * @test A connection's close leaves no entry of it behind, whatever the destructors it runs put back
- * @brief Huly QB-1284: the close erases the connection's list, then lets its sessions go; a destructor that takes a
- *        sibling out of the registry (its stream still ours: kept taken out), admits a stream and takes it out, or
- *        ends one, lists the closed connection again. Connection ids never come back on a server: each such close left
- *        an entry for good, and the second one a session taken out and a stream remembered as ended for a connection
- *        that is gone. The close reads what was listed under its connection meanwhile, clears it, and leaves the index
- *        holding nothing of the connection.
+ * @brief Huly QB-1284: the close takes the connection's ids off the index, then lets its sessions go; a destructor that
+ *        takes a sibling out of the registry (its stream still ours: kept taken out), admits a stream and takes it out,
+ *        or ends one, lists the closed connection again. Connection ids never come back on a server: each such close
+ *        left an entry for good, and the second one a session taken out and a stream remembered as ended for a
+ *        connection that is gone. The close reads what was listed under its connection meanwhile, clears it, and leaves
+ *        the index holding nothing of the connection.
  */
-TEST(QuicRegistryIndex, AConnectionsCloseLeavesNoEntryOfItWhateverItsDestructorsPutBack) {
-    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_close_test::Registry>;
-    quic_adapter_close_test::Registry registry;
-    for (std::uint64_t c = 1; c <= 3; ++c)
-        for (std::uint64_t s = 0; s < 4; ++s)
-            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
+TEST_P(QuicRegistryClose, LeavesNoEntryOfItsConnectionWhateverItsDestructorsPutBack) {
+    open(1, 4, 4);
 
-    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
+    registry.on_destroyed = [this](quic_adapter_close_test::Session &) {
         registry.unregisterSession(1, 12);
+        registry.unregisterSession(1, 0);
     };
     registry.clearSessions(1);
     EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
-    EXPECT_EQ(registry.session(1, 12), nullptr);
+    EXPECT_EQ(held(1), 0u);
     EXPECT_EQ(registry.__taken_out_count__(), 0u);
-    EXPECT_FALSE(door::lists(registry, 1)) << "the close left its connection listed, " << door::listed(registry, 1) << " id(s)";
+    expect_listed(1, 0);
 
-    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
+    registry.on_destroyed = [this](quic_adapter_close_test::Session &) {
         ASSERT_NE(registry.registerSession(2, 100), nullptr); // a stream of its own connection, admitted
         registry.unregisterSession(2, 100);                   // and taken out: its stream still ours
         registry.set_max_sessions(1);                         // another one refused at its first data: remembered as ended
@@ -12939,38 +13208,223 @@ TEST(QuicRegistryIndex, AConnectionsCloseLeavesNoEntryOfItWhateverItsDestructors
     };
     registry.clearSessions(2);
     EXPECT_FALSE(registry.on_destroyed);
-    EXPECT_EQ(registry.session(2, 100), nullptr);
+    EXPECT_EQ(held(2), 0u);
     EXPECT_EQ(registry.__taken_out_count__(), 0u) << "a session taken out for a connection that is gone was kept";
     EXPECT_FALSE(registry.__is_ended_stream__(2, 200)) << "a stream of a connection that is gone stays remembered as ended";
-    EXPECT_FALSE(door::lists(registry, 2)) << "the close left its connection listed, " << door::listed(registry, 2) << " id(s)";
+    expect_listed(2, 0);
 
-    EXPECT_EQ(registry.session_count(), 4u);
-    EXPECT_EQ(door::listed(registry, 3), 4u);
+    // The same, the destructor closing another connection after: that close reads what was listed before it.
+    registry.on_destroyed = [this](quic_adapter_close_test::Session &) {
+        ASSERT_NE(registry.registerSession(3, 100), nullptr);
+        registry.unregisterSession(3, 100);
+        registry.clearSessions(4);
+    };
+    registry.clearSessions(3);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u) << "a session taken out for a connection that is gone was kept";
+    expect_listed(3, 0);
+    expect_listed(4, 0);
+    EXPECT_EQ(registry.session_count(), 0u);
 }
 
 /**
- * @test A session a destructor admits on a connection while it closes outlives that close, listed under it
- * @brief Huly QB-1284: the close lets go the sessions listed when it began; one admitted under the connection by a
- *        destructor it runs stays registered, and the index lists it -- the next close of that connection id, or
- *        clearSessions(), lets it go.
+ * @test A session a destructor admits on a connection while it closes outlives that close
+ * @brief Huly QB-1284: the close lets go the sessions the connection held when it began; one admitted under the
+ *        connection by a destructor it runs stays registered, and an index lists it -- the next close of that connection
+ *        id, or clearSessions(), lets it go. The table grows under the close: the rest of its sessions are found again.
+ *        One admitted for a stream the close let go is a new session too, however often that stream was listed.
  */
-TEST(QuicRegistryIndex, ASessionAdmittedWhileItsConnectionClosesStaysListedUntilTheNextClose) {
-    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_close_test::Registry>;
-    quic_adapter_close_test::Registry registry;
-    for (std::uint64_t s = 0; s < 4; ++s)
-        ASSERT_NE(registry.registerSession(1, 4 * s), nullptr);
-    registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
-        ASSERT_NE(registry.registerSession(1, 100), nullptr);
+TEST_P(QuicRegistryClose, LeavesTheSessionsItsDestructorsAdmit) {
+    open(1, 1, 4);
+    open(2, 2, 2);
+    registry.on_destroyed = [this](quic_adapter_close_test::Session &) {
+        for (std::uint64_t s = 0; s < 40; ++s) // more than the table's slots, in the small one
+            ASSERT_NE(registry.registerSession(1, 100 + 4 * s), nullptr);
     };
     registry.clearSessions(1);
     EXPECT_FALSE(registry.on_destroyed);
-    EXPECT_NE(registry.session(1, 100), nullptr) << "the session admitted during the close";
-    EXPECT_EQ(registry.session_count(), 1u);
-    EXPECT_EQ(door::listed(registry, 1), 1u) << "a registered session the index does not list";
+    EXPECT_EQ(held(1), 40u) << "a session admitted during the close was let go, or one of before it left";
+    for (std::uint64_t s = 0; s < 4; ++s)
+        EXPECT_EQ(registry.session(1, 4 * s), nullptr);
+    for (std::uint64_t s = 4; s < 40; ++s)
+        registry.unregisterSession(1, 100 + 4 * s);
+    expect_listed(1, 40 + 36); // the streams that left are listed until the close, as sessions taken out too
     registry.clearSessions(1);
-    EXPECT_EQ(registry.session(1, 100), nullptr) << "the next close of the connection left it registered";
-    EXPECT_FALSE(door::lists(registry, 1));
-    EXPECT_EQ(registry.session_count(), 0u);
+    EXPECT_EQ(held(1), 0u) << "the next close of the connection left some registered";
+    expect_listed(1, 0);
+    EXPECT_EQ(held(2), 2u);
+
+    // A stream registered, taken out and registered again, then once more by its session's own destructor.
+    ASSERT_NE(registry.registerSession(3, 0), nullptr);
+    registry.unregisterSession(3, 0);
+    ASSERT_NE(registry.registerSession(3, 0), nullptr);
+    registry.unregisterSession(3, 0);
+    ASSERT_NE(registry.registerSession(3, 0), nullptr);
+    void const *admitted  = nullptr;
+    registry.on_destroyed = [&](quic_adapter_close_test::Session &) {
+        admitted = registry.registerSession(3, 0);
+    };
+    registry.clearSessions(3);
+    EXPECT_FALSE(registry.on_destroyed);
+    ASSERT_NE(admitted, nullptr);
+    EXPECT_EQ(registry.session(3, 0), admitted) << "the session admitted during the close was let go by it";
+    registry.clearSessions(3);
+    EXPECT_EQ(held(3), 0u);
+}
+
+/**
+ * @test A connection's close leaves the sessions admitted for it under the close of another
+ * @brief Huly QB-1284: a destructor closes another connection, and a destructor of that close admits sessions of the
+ *        first: they were admitted during both, and outlive both.
+ */
+TEST_P(QuicRegistryClose, LeavesTheSessionsAdmittedUnderACloseItsDestructorsMake) {
+    open(1, 3, 3);
+    std::size_t admitted  = 0;
+    registry.on_destroyed = [&](quic_adapter_close_test::Session &) {
+        registry.on_destroyed = [&](quic_adapter_close_test::Session &) {
+            for (std::uint64_t s = 0; s < 16; ++s)
+                admitted += registry.registerSession(1, 1000 + 4 * s) != nullptr;
+        };
+        registry.clearSessions(2);
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed);
+    ASSERT_EQ(admitted, 16u);
+    EXPECT_EQ(held(1), 16u) << "sessions admitted under the inner close were let go by the outer";
+    EXPECT_EQ(held(2), 0u);
+    registry.clearSessions(1);
+    EXPECT_EQ(held(1), 0u);
+    EXPECT_EQ(registry.session_count(), 3u);
+}
+
+/**
+ * @test A connection's close clears what its destructors list between another connection's admission and its close
+ * @brief Huly QB-1284: a destructor admits a session on a connection of its own -- the first key listed since the close
+ *        began --, then one of the closing connection, taken out, and closes the first: that close gives its place back,
+ *        and the next free place is the one it was. The close under way counts it, and clears what was listed between.
+ */
+TEST_P(QuicRegistryClose, ClearsWhatItsDestructorsListBeforeTheyCloseAnotherConnection) {
+    open(1, 2, 2);
+    registry.on_destroyed = [this](quic_adapter_close_test::Session &) {
+        ASSERT_NE(registry.registerSession(50, 0), nullptr);
+        ASSERT_NE(registry.registerSession(1, 100), nullptr);
+        registry.unregisterSession(1, 100);
+        registry.clearSessions(50);
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(held(1), 0u);
+    EXPECT_EQ(held(50), 0u);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u) << "a session taken out for a connection that is gone was kept";
+    EXPECT_EQ(registry.session_count(), 2u);
+    expect_listed(1, 0);
+}
+
+/**
+ * @test A connection's close clears what its destructors list past the last place of the index
+ * @brief Huly QB-1284: a destructor admits and takes out streams of another connection until the index has no place left,
+ *        then admits one of its own connection, takes it out, and ends another: these are listed nowhere. It takes three
+ *        sessions out through sessions(): the index counts as many as the table holds. The close reads the tables.
+ */
+TEST_P(QuicRegistryClose, ClearsWhatItsDestructorsListPastTheIndexesPlaces) {
+    using quic_adapter_close_test::door;
+    open(1, 4, 3);
+    const std::uint64_t many = registry.sessions().bucket_count();
+    std::uint64_t       out  = 0;
+    registry.on_destroyed    = [&](quic_adapter_close_test::Session &) {
+        for (; out < many && !door::full(registry); ++out) {
+            ASSERT_NE(registry.registerSession(2, 1000 + 4 * out), nullptr);
+            registry.unregisterSession(2, 1000 + 4 * out);
+        }
+        ASSERT_EQ(door::full(registry), GetParam());
+        ASSERT_NE(registry.registerSession(1, 100), nullptr);
+        registry.unregisterSession(1, 100);
+        registry.set_max_sessions(1);
+        registry.feed(1, 200);
+        registry.set_max_sessions(0);
+        ASSERT_TRUE(registry.__is_ended_stream__(1, 200));
+        for (std::uint64_t s = 0; s < 3; ++s)
+            ASSERT_EQ(registry.sessions().erase({3, 4 * s}), 1u);
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(held(1), 0u);
+    EXPECT_EQ(registry.__taken_out_count__(), out) << "a session taken out for a connection that is gone was kept";
+    EXPECT_FALSE(registry.__is_ended_stream__(1, 200)) << "a stream of a connection that is gone stays remembered as ended";
+    registry.clearSessions(2);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u);
+    EXPECT_EQ(registry.session_count(), 3u);
+}
+
+/**
+ * @test A connection's close whose destructors change the table finds the rest of its sessions
+ * @brief Huly QB-1284: a destructor puts sessions of another connection in through sessions(), past the table's slots --
+ *        it grows under the close --, closes its own connection, or closes others that do the same: each close lets every
+ *        session of its connection go once, and no other's.
+ */
+TEST_P(QuicRegistryClose, FindsTheRestOfItsSessionsInATableItsDestructorsChange) {
+    using quic_adapter_close_test::Session;
+    open(1, 6, 5);
+    const auto slots      = registry.sessions().bucket_count();
+    registry.on_destroyed = [&](Session &) {
+        for (std::uint64_t s = 0; registry.sessions().bucket_count() == slots; ++s)
+            registry.sessions().emplace(qb::io::async::quic::stream_key{7, 4 * s}, std::make_shared<Session>(registry, 4 * s));
+    };
+    registry.clearSessions(1);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_NE(registry.sessions().bucket_count(), slots);
+    EXPECT_EQ(held(1), 0u);
+    const auto put_in = held(7);
+    EXPECT_GT(put_in, 0u);
+    EXPECT_EQ(registry.session_count(), 5u * 5u + put_in);
+
+    registry.on_destroyed = [&](Session &) {
+        registry.on_destroyed = [&](Session &) {
+            registry.on_destroyed = [&](Session &) {
+                ASSERT_NE(registry.registerSession(2, 100), nullptr);
+                registry.clearSessions(3);
+            };
+            registry.clearSessions(3);
+        };
+        registry.clearSessions(2);
+        registry.clearSessions(4);
+    };
+    registry.clearSessions(2);
+    EXPECT_FALSE(registry.on_destroyed);
+    EXPECT_EQ(held(2), 1u) << "the session admitted during the closes";
+    EXPECT_NE(registry.session(2, 100), nullptr);
+    EXPECT_EQ(held(3), 0u);
+    EXPECT_EQ(held(4), 0u);
+    EXPECT_EQ(registry.session_count(), 2u * 5u + put_in + 1u) << "another connection's session was let go";
+}
+
+/**
+ * @test A connection's close ends though a destructor puts its session back each time
+ * @brief Huly QB-1284: the sessions a destructor puts in through sessions() may go with the close, but no close runs for
+ *        ever on them: it lets go as many sessions as the table held when it began, at most.
+ */
+TEST_P(QuicRegistryClose, EndsThoughADestructorPutsItsSessionBackEachTime) {
+    using quic_adapter_close_test::Session;
+    open(1, 3, 3);
+    std::size_t                    made = 0;
+    std::function<void(Session &)> back;
+    back = [&](Session &gone) {
+        if (gone.connection_id() != 1 || ++made > 1000)
+            return;
+        registry.on_destroyed = back;
+        registry.sessions().emplace(qb::io::async::quic::stream_key{1, gone.id()}, [&] {
+            auto session = std::make_shared<Session>(registry, gone.id());
+            session->assign_quic_ids(1, gone.id());
+            return session;
+        }());
+    };
+    registry.on_destroyed = back;
+    registry.clearSessions(1);
+    registry.on_destroyed = nullptr;
+    EXPECT_GT(made, 0u);
+    EXPECT_LE(made, 9u) << "the close went on with the sessions put back";
+    EXPECT_EQ(held(2), 3u);
+    EXPECT_EQ(held(3), 3u);
 }
 
 namespace quic_adapter_close_test {
@@ -12990,52 +13444,45 @@ walked_after_first_of(Registry &registry, std::uint64_t connection_id) {
 } // namespace quic_adapter_close_test
 
 /**
- * @test A close that walks the table holds no place in it across the release of a session
- * @brief Huly QB-1284: when the index does not know every session -- one put in through sessions() -- a connection's
- *        close walks the table, and clearSessions() always walks it. The walk let each session go holding the entry
- *        after it, and the session's destructor -- the program's code -- may take that entry out: the walk then read
- *        freed memory (AddressSanitizer: heap-use-after-free). The walks take the keys first, then let each session go
- *        by its key: the destructor takes out the session the walk would have read next, and the closes clear what is
- *        theirs and nothing else.
+ * @test A close holds no place in the table across the release of a session
+ * @brief Huly QB-1284: a connection's close walks a table of few slots, and clearSessions() any table. The walks let each
+ *        session go holding the entry after it, and the session's destructor -- the program's code -- may take that entry
+ *        out: the walk then read freed memory (AddressSanitizer: heap-use-after-free). The first session each close lets
+ *        go takes out the one a walk would read next: the closes clear what is theirs and nothing else.
  */
-TEST(QuicRegistryIndex, AWalkingCloseHoldsNoPlaceInTheTableAcrossTheReleaseOfASession) {
-    using quic_adapter_close_test::Registry;
+TEST_P(QuicRegistryClose, HoldsNoPlaceInTheTableAcrossTheReleaseOfASession) {
     using quic_adapter_close_test::Session;
-    Registry registry;
-    for (std::uint64_t c = 1; c <= 8; ++c)
-        for (std::uint64_t s = 0; s < 4; ++s)
-            ASSERT_NE(registry.registerSession(c, 4 * s), nullptr);
-    registry.sessions().emplace(qb::io::async::quic::stream_key{99, 0}, std::make_shared<Session>(registry, 0)); // the walk
-
-    std::uint64_t                                  closing = 0;
-    std::optional<qb::io::async::quic::stream_key> next;
-    for (std::uint64_t c = 1; c <= 8 && !next; ++c)
-        if ((next = quic_adapter_close_test::walked_after_first_of(registry, c)))
-            closing = c;
-    ASSERT_TRUE(next.has_value());
-    registry.on_destroyed = [&registry, taken = *next](Session &) {
-        registry.unregisterSession(taken.connection_id, taken.stream_id);
-    };
-    registry.clearSessions(closing);
-    EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
-    EXPECT_EQ(registry.session(next->connection_id, next->stream_id), nullptr);
-    for (std::uint64_t s = 0; s < 4; ++s)
-        EXPECT_EQ(registry.session(closing, 4 * s), nullptr);
-    const auto left = registry.session_count();
-    EXPECT_EQ(left, 8u * 4u + 1u - 4u - (next->connection_id == closing ? 0u : 1u));
+    open(1, 8, 4);
+    std::size_t left = 8 * 4;
+    for (std::uint64_t closing = 1; closing <= 6; ++closing) {
+        const auto next = quic_adapter_close_test::walked_after_first_of(registry, closing);
+        if (!next)
+            continue; // its first session is the walk's last
+        registry.on_destroyed = [this, taken = *next](Session &) {
+            registry.unregisterSession(taken.connection_id, taken.stream_id);
+        };
+        const auto of_it = held(closing);
+        registry.clearSessions(closing);
+        EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
+        EXPECT_EQ(registry.session(next->connection_id, next->stream_id), nullptr);
+        EXPECT_EQ(held(closing), 0u);
+        left -= of_it + (next->connection_id == closing ? 0u : 1u);
+        EXPECT_EQ(registry.session_count(), left);
+    }
 
     // clearSessions(): the first session it lets go takes out the one its walk reads next, and finds none in the registry.
     auto second = registry.sessions().begin();
     ASSERT_NE(second, registry.sessions().end());
     ++second;
     ASSERT_NE(second, registry.sessions().end());
-    registry.on_destroyed = [&registry, taken = second->first](Session &) {
+    registry.on_destroyed = [this, taken = second->first](Session &) {
         registry.unregisterSession(taken.connection_id, taken.stream_id);
     };
     registry.clearSessions();
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
     EXPECT_EQ(registry.__taken_out_count__(), 0u);
+    EXPECT_FALSE(quic_adapter_close_test::door::indexed(registry));
 }
 
 namespace quic_adapter_end_test {
@@ -13074,6 +13521,7 @@ struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
         static_cast<void>(feed_stream_data(data));
     }
 };
+
 #if !defined(_MSC_VER) // another layout of the tables' empty bases
 /// A server carries its registry: a flag that stood alone took a word of each.
 static_assert(sizeof(void *) != 8 || sizeof(Registry) <= 200, "a QUIC registry takes 200 bytes");
@@ -13102,24 +13550,14 @@ struct probe {
 } // namespace quic_adapter_end_test
 
 namespace qb::io::async::quic {
-/// The door a case reads the index of a registry being destroyed through (the product declares it, and never defines it).
+/// The door the cases of a registry's end read its index through (the product declares it and never defines it).
 template <>
 struct io_handler_test_peer<quic_adapter_end_test::Registry> {
-    using handler = io_handler<quic_adapter_end_test::Registry, quic_adapter_end_test::Session>;
-    /// Data for a stream, fed as a facade of one's own feeds it: a stream refused a session is remembered as ended.
-    static void
-    feed(handler &h, std::uint64_t connection_id, std::uint64_t stream_id) {
-        event::stream_data data;
-        data.connection_id = connection_id;
-        data.id            = stream_id;
-        data.payload       = "data";
-        static_cast<void>(h.feed_stream_data(data));
-    }
-    /// The stream ids a connection's close reads.
-    static std::size_t
-    listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h.qb_registry_._keys_of.find(connection_id);
-        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
+    using handler                      = io_handler<quic_adapter_end_test::Registry, quic_adapter_end_test::Session>;
+    static constexpr std::size_t large = handler::qb_registry_::indexed_from_slots; ///< the slots of a large table
+    static bool
+    indexed(handler const &h) {
+        return h.qb_registry_._index != nullptr;
     }
 };
 } // namespace qb::io::async::quic
@@ -13158,25 +13596,43 @@ TEST(QuicRegistryEnd, ARegistryBeingDestroyedAdmitsNoSession) {
 }
 
 /**
- * @test A registry being destroyed lists no key it still takes in
- * @brief Huly QB-1284: data a session's destructor feeds is refused a session, and its stream remembered as ended. No
- *        close will read the index of a registry that ends: listing the stream asked for memory to no use.
+ * @test A registry being destroyed closes the connections a session's destructor closes, and makes no index
+ * @brief Huly QB-1284: the destructor puts a large table in through sessions(), and closes its connections: a close there
+ *        would make an index of the sessions left. The registry ends, no close after it reads one. Every session is
+ *        destroyed once.
  */
-TEST(QuicRegistryEnd, ARegistryBeingDestroyedListsNoKeyItTakesIn) {
+TEST(QuicRegistryEnd, ARegistryBeingDestroyedMakesNoIndex) {
     using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_end_test::Registry>;
     using quic_adapter_end_test::seen;
-    auto        registry = quic_adapter_end_test::filled();
-    bool        taken_in = false;
-    std::size_t listed   = 0;
-    seen.armed           = [&] {
-        door::feed(*seen.registry, 9, 0);
-        taken_in = seen.registry->__is_ended_stream__(9, 0);
-        listed   = door::listed(*seen.registry, 9);
+    using quic_adapter_end_test::Session;
+    auto registry = quic_adapter_end_test::filled();
+    registry->sessions().rehash(door::large);
+    registry->clearSessions(3); // it walks: the next one makes an index
+    ASSERT_FALSE(door::indexed(*registry));
+    ASSERT_EQ(seen.order.size(), 4u);
+    std::vector<std::shared_ptr<Session>> made; // before the registry's class is destroyed: a session names it
+    for (std::uint64_t s = 0; s < 12; ++s)
+        made.push_back(std::make_shared<Session>(*registry, 100 + s));
+    std::size_t held = 0, left = 0, indexed = 0;
+    seen.armed = [&] {
+        seen.registry->sessions().rehash(door::large);
+        for (auto &session : made) {
+            const std::uint64_t stream_id = session->id();
+            seen.registry->sessions().emplace(qb::io::async::quic::stream_key{stream_id % 3, stream_id}, std::move(session));
+        }
+        held = seen.registry->session_count();
+        for (std::uint64_t c = 0; c < 3; ++c) {
+            seen.registry->clearSessions(c);
+            indexed += door::indexed(*seen.registry);
+        }
+        left = seen.registry->session_count();
     };
     registry.reset();
-    ASSERT_TRUE(taken_in) << "no key was taken in: the case proves nothing";
-    EXPECT_EQ(listed, 0u) << "a registry being destroyed listed a key";
-    EXPECT_EQ(seen.order.size(), 12u);
+    EXPECT_FALSE(seen.armed) << "no session was destroyed";
+    EXPECT_EQ(held, 12u);
+    EXPECT_EQ(indexed, 0u) << "a close made an index for a registry that ends";
+    EXPECT_EQ(left, 0u) << "a close under the registry's end left a session of its connection";
+    EXPECT_EQ(seen.order.size(), 24u) << "a session destroyed twice, or not at all";
 }
 
 /**

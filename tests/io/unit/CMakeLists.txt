@@ -199,8 +199,8 @@ qb_add_test(MODULE qb-io TIER unit NAME loop-destroy-detaches   SOURCES async/lo
 qb_add_test(MODULE qb-io TIER unit NAME session-registry        SOURCES async/session-registry.cpp        DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-adapter           SOURCES quic/quic-adapter.cpp quic/quic-facade-surface.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
 qb_add_test(MODULE qb-io TIER unit NAME quic-disposal-credit   SOURCES quic/quic-disposal-credit.cpp  DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
-# quic-close-alloc (Huly QB-1284): a QUIC registry's walking closes, their list of keys refused by the allocator, hold no
-# place in the table across a session's release and let go what is theirs. Alone in its binary: it replaces the global
+# quic-close-alloc (Huly QB-1284): a QUIC registry's closes, refused by the allocator what they ask of it, hold no place
+# in the table across a session's release and let go what is theirs. Alone in its binary: it replaces the global
 # allocation functions (tests/shared/qb_test_global_allocation.h), registered where a program can replace them and not
 # under MSVC's Debug standard library -- uri-alloc's gate (below); its static_assert holds it to the header's own.
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
