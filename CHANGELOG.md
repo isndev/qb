@@ -2091,14 +2091,20 @@ policy.
     followed, the object stayed connected, and an operand chained to `publish()` passed no admission at all. Past
     `MaxDatagramSize` the object goes on. A datagram object's `on(message)` handler that throws has a raw build it left
     open cut, never sent in part.
-  - **Cost.** A publish expression of one operand and its `write()`, outside a handler, execute 365 instructions
-    where 3.3.0 executed 237 (the library alone, macOS arm64, counted by single-stepping: no system call is in the
-    count). 66 of the 128 are two reads of the count of exceptions in flight, at the expression's beginning and at its
-    end: what tells an expression that unwinds from one that ends, and lets a datagram built in a destructor during an
-    unwinding leave. The rest seals the datagram, asks the loop -- and whether its head is an AF_UNIX one, which asks
-    for a pass --, and keeps the socket's arguments for the one retry a connected BSD socket needs. In a handler, a
-    request and its answer of one operand cost 946 against 909; an answer of four operands and one by `publish_to()`
-    cost LESS than in 3.3.0 (1317 against 1411, 703 against 760).
+  - **Cost.** A publish expression -- `*this << x`, `publish(x)` -- reads the count of exceptions in flight twice, at
+    its beginning and at its end: what tells an expression that unwinds from one that ends, and lets a datagram built
+    in a destructor during an unwinding leave. One read is 29 instructions and 2.3 ns on macOS arm64 (libc++abi,
+    called through its own `__cxa_uncaught_exceptions()`), 32 instructions and 3 to 4 ns on Linux arm64 (libstdc++,
+    g++ 14 and clang 22); x86-64 and MSVC's runtime are not measured. The forms that build no expression read
+    nothing: `publish_to(to, data, size)`, the transport's `publish(data, size)`, a raw `out()` build, each followed by
+    `ready_to_write()` outside a handler. Counted by single-stepping, the library alone, no system call in the count,
+    on macOS arm64: one operand and its `write()` outside a handler execute 317 instructions where 3.3.0 executed 237
+    -- 56 are the two reads, 14 keep a connected BSD socket's arguments for its one retry, 14 ask the loop (and
+    whether the head is an AF_UNIX one, which asks for a pass), everything else is 4 under 3.3.0 --; four operands,
+    653 against 715. In a handler, a request and its answer of one operand cost 911 against 908, of four operands
+    1271 against 1386. The transport's `publish_to()` and its `write()` cost 99 against 100, a raw `out()` build and
+    its `write()` 206 against 201. On Linux arm64 (g++ 14): 369 against 253, four operands 676 against 770, a request
+    and its answer 958 against 971.
   - An expression asks its loop for writability for what it took and is still queued, never for an empty queue, never
     for a datagram it cut, and never of an object that is ending. A publish expression must not contain a `co_await`,
     nor an operand that runs the loop (a nested `run()`): its datagram may be split where the loop ran. A build without
