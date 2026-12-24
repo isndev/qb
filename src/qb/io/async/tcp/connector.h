@@ -217,7 +217,7 @@ concept completion_candidate = !detail::is_a_duration<std::remove_cvref_t<Func_>
 
 template <typename Socket_, typename Func_, typename Negotiator_ = no_negotiation>
 class connector : public std::enable_shared_from_this<connector<Socket_, Func_, Negotiator_>> {
-    Func_ func_; /**< Callback function to call when connection completes */
+    qb::detail::kept_callable_t<Func_> func_; /**< Callback function to call when connection completes */
     static_assert(std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &> || std::is_invocable_v<Func_ &, Socket_ &&>,
                   "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");
     Socket_ socket_; /**< Socket for the connection */
@@ -1000,9 +1000,9 @@ public:
  * @tparam Socket_ The socket class type to use for the connection
  * @tparam Func_ The callback function type that will be called on connection completion
  * @param remote URI of the remote endpoint to connect to
- * @param func Callback function to call when connection completes: with the connected socket, or with a socket never
- *             open whose failure the thread's last error -- and, for a TLS handshake, the socket's `tls_failure()` --
- *             tells (see `connector`)
+ * @param func Called once when the connect completes: with the connected socket, or with one never open (`connector`:
+ *             the thread's last error, a TLS handshake's `tls_failure()`). Kept until then as `std::thread` keeps its
+ *             callable (since 3.4): a temporary is moved in, a name is copied, `std::ref(cb)` shares the caller's own
  * @param timeout Connection timeout in seconds (`0` = no deadline, same as before)
  * @param verify_peer For secure transports, whether to verify the server
  *                    certificate chain + hostname (default `true`, secure).
