@@ -575,21 +575,27 @@ TEST(CryptoOpensslErrorQueue, ARefusalThatNamesNoReasonLeavesNothingEither) {
          [&] { with_no_algorithm_served([&] { EXPECT_TRUE(crypto::pbkdf2("password", "salt", 2, 20).empty()); }); }},
         {"sha256(), a vector, no algorithm served",
          [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::sha256(data)), std::runtime_error); }); }},
-        {"md5(), sha1(), sha256(), sha512(), a string, no algorithm served",
+        // Refused, a digest of a string is empty, at one iteration and at several: 3.3.0 answered a zero-filled hash, the
+        // same for every input. MD5's one-shot is OpenSSL's own code, which no provider refuses.
+        {"sha1(), sha256(), sha512(), a string, no algorithm served",
          [&] {
              with_no_algorithm_served([&] {
-                 static_cast<void>(crypto::md5("qb"));
-                 static_cast<void>(crypto::sha1("qb", 2));
-                 static_cast<void>(crypto::sha256("qb"));
-                 static_cast<void>(crypto::sha512("qb", 2));
+                 EXPECT_TRUE(crypto::sha1("qb").empty());
+                 EXPECT_TRUE(crypto::sha256("qb").empty());
+                 EXPECT_TRUE(crypto::sha512("qb").empty());
+                 EXPECT_TRUE(crypto::sha1("qb", 2).empty());
+                 EXPECT_TRUE(crypto::sha256("qb", 3).empty());
+                 EXPECT_TRUE(crypto::sha512("qb", 2).empty());
+                 EXPECT_EQ(crypto::md5("qb", 2).size(), 16u);
              });
          }},
-        {"md5(), sha256(), a stream, no algorithm served",
+        {"md5(), sha256(), sha512(), a stream, no algorithm served",
          [&] {
              with_no_algorithm_served([&] {
-                 std::istringstream first("qb"), second("qb");
-                 EXPECT_TRUE(crypto::md5(first).empty());
+                 std::istringstream first("qb"), second("qb"), third("qb");
+                 EXPECT_TRUE(crypto::md5(first, 2).empty());
                  EXPECT_TRUE(crypto::sha256(second).empty());
+                 EXPECT_TRUE(crypto::sha512(third, 3).empty());
              });
          }},
         {"generate_ed25519_keypair(), no algorithm served",

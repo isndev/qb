@@ -434,103 +434,103 @@ public:
      *
      * @param stream The input stream containing the data to hash
      * @param md The OpenSSL message digest to use
-     * @return The raw digest bytes, not hex: encode with to_hex_string()
+     * @return The raw digest bytes, not hex (to_hex_string() encodes them); empty when OpenSSL refused the digest
      */
     static std::string evp(std::istream &stream, const EVP_MD *md) noexcept;
 
     /**
      * @brief Calculate an MD5 hash of a string
      *
-     * Computes the MD5 hash of the input string, optionally applying
-     * the hash function multiple times for extra security.
+     * Computes the MD5 hash of the input string, `iterations` times over. An EMPTY string means the digest was not
+     * computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param input The string to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The MD5 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The MD5 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string md5(const std::string &input, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate an MD5 hash of data from an input stream
      *
-     * Computes the MD5 hash of the data in the input stream, optionally
-     * applying the hash function multiple times for extra security.
+     * Computes the MD5 hash of the data in the stream, `iterations` times over. An EMPTY string means the digest was
+     * not computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param stream The input stream containing the data to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The MD5 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The MD5 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string md5(std::istream &stream, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-1 hash of a string
      *
-     * Computes the SHA-1 hash of the input string, optionally applying
-     * the hash function multiple times for extra security.
+     * Computes the SHA-1 hash of the input string, `iterations` times over. An EMPTY string means the digest was not
+     * computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param input The string to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-1 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-1 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha1(const std::string &input, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-1 hash of data from an input stream
      *
-     * Computes the SHA-1 hash of the data in the input stream, optionally
-     * applying the hash function multiple times for extra security.
+     * Computes the SHA-1 hash of the data in the stream, `iterations` times over. An EMPTY string means the digest was
+     * not computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param stream The input stream containing the data to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-1 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-1 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha1(std::istream &stream, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-256 hash of a string
      *
-     * Computes the SHA-256 hash of the input string, optionally applying
-     * the hash function multiple times for extra security.
+     * Computes the SHA-256 hash of the input string, `iterations` times over. An EMPTY string means the digest was not
+     * computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param input The string to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-256 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-256 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha256(const std::string &input, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-256 hash of data from an input stream
      *
-     * Computes the SHA-256 hash of the data in the input stream, optionally
-     * applying the hash function multiple times for extra security.
+     * Computes the SHA-256 hash of the data in the stream, `iterations` times over. An EMPTY string means the digest
+     * was not computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param stream The input stream containing the data to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-256 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-256 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha256(std::istream &stream, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-512 hash of a string
      *
-     * Computes the SHA-512 hash of the input string, optionally applying
-     * the hash function multiple times for extra security.
+     * Computes the SHA-512 hash of the input string, `iterations` times over. An EMPTY string means the digest was not
+     * computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param input The string to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-512 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-512 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha512(const std::string &input, std::size_t iterations = 1) noexcept;
 
     /**
      * @brief Calculate a SHA-512 hash of data from an input stream
      *
-     * Computes the SHA-512 hash of the data in the input stream, optionally
-     * applying the hash function multiple times for extra security.
+     * Computes the SHA-512 hash of the data in the stream, `iterations` times over. An EMPTY string means the digest
+     * was not computed -- OpenSSL refused it --: a program that compares two digests must refuse the empty one.
      *
      * @param stream The input stream containing the data to hash
      * @param iterations Number of times to apply the hash function (default: 1)
-     * @return The SHA-512 digest as raw bytes, not hex: encode with to_hex_string()
+     * @return The SHA-512 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
     static std::string sha512(std::istream &stream, std::size_t iterations = 1) noexcept;
 
