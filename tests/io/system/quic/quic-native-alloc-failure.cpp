@@ -179,6 +179,9 @@ bytes_of(std::string const &text) noexcept {
     return std::span<const std::byte>{reinterpret_cast<const std::byte *>(text.data()), text.size()};
 }
 
+/// Ends a wait that has failed: only a hang reaches it. A loaded host stops a thread for seconds, and a wait that is met costs none of it.
+constexpr std::chrono::seconds kHang{30};
+
 /// A native client and server, connected in memory; the server's data and the client's close recorded.
 struct Pair {
     std::unique_ptr<qb::io::quic::backend> client = qb::io::quic::make_native_backend();
@@ -187,6 +190,7 @@ struct Pair {
     std::vector<std::string>               datagrams;  ///< every DATAGRAM the server was given
     std::uint64_t                          id     = 0; ///< the server's connection, told connected
     bool                                   closed = false;
+    qb::io::test::stop_witness             stops; ///< of this thread, from the making of the pair
 
     /// DATAGRAMs on: both sides, before their start.
     void
@@ -212,16 +216,22 @@ struct Pair {
         client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
         bool       client_connected = false;
         bool       server_connected = false;
-        const auto deadline         = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
+        bool       ended            = false; // a side was told its close: the handshake never ends
+        const auto deadline         = std::chrono::steady_clock::now() + kHang;
+        while (!ended && (!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
             exchange();
-            for (auto const &event : client->drain_events())
+            stops.look();
+            for (auto const &event : client->drain_events()) {
                 client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
-            for (auto const &event : server->drain_events())
+                ended |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+            }
+            for (auto const &event : server->drain_events()) {
                 if (event.type == qb::io::quic::backend_event::kind::connected) {
                     server_connected = true;
                     id               = event.connection_id;
                 }
+                ended |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+            }
         }
         return client_connected && server_connected;
     }
@@ -237,12 +247,26 @@ struct Pair {
         qb::io::test::deliver_quic_packets(*server, *client);
     }
 
+    /// Exchanges until the client's pacing holds nothing back: what it sends next is written at once, and makes there every allocation it
+    /// makes. A handshake the host stalled reads as a long round trip, and the library then spaces the client's packets; its next deadline
+    /// is within that round trip as long as a pacing instant is pending.
+    bool
+    unpaced() {
+        for (const auto give_up = std::chrono::steady_clock::now() + kHang; std::chrono::steady_clock::now() < give_up;) {
+            exchange();
+            const std::chrono::microseconds round_trip{client->current_stats().smoothed_rtt_us};
+            if (!client->wants_write() && client->next_timeout() > std::chrono::steady_clock::now() + round_trip)
+                return true;
+        }
+        return false;
+    }
+
     /// Exchanges, in real time, until the server was given `sentinel` -- sent after the data under test, on the same
     /// stream: a stream's data is given in order, so what was taken before it is there by then, retransmitted when its
     /// packet was lost (its loss timer runs) -- or the client's connection ended, or the deadline passed.
     void
     until(std::string const &sentinel) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while (!given(sentinel) && !closed && std::chrono::steady_clock::now() < deadline) {
             exchange();
             for (auto const &event : server->drain_events()) {
@@ -276,6 +300,7 @@ using quic_native_alloc_failure_test::arm;
 using quic_native_alloc_failure_test::bytes_of;
 using quic_native_alloc_failure_test::disarm;
 using quic_native_alloc_failure_test::kBound;
+using quic_native_alloc_failure_test::kHang;
 using quic_native_alloc_failure_test::kStlAllocatesInNoexcept;
 
 /**
@@ -325,7 +350,7 @@ TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNext
         refused += threw ? 1 : 0;
         hand_over(); // the client's next Initial: the same ids
         bool       client_connected = false, server_connected = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
             pair.exchange();
             for (auto const &event : pair.client->drain_events())
@@ -406,8 +431,10 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedSendThatFailsLeavesTheSe
     for (; n < kBound; ++n) {
         quic_native_alloc_failure_test::Pair pair;
         ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
-        const auto        stream = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
-        const std::string token  = "send-" + std::to_string(n) + "|";
+        ASSERT_TRUE(pair.unpaced()) << "the client's pacing never ended";
+        const auto        stream  = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+        const std::string token   = "send-" + std::to_string(n) + "|";
+        const auto        written = pair.client->current_stats().packets_sent;
         arm(n);
         bool threw = false;
         try {
@@ -416,8 +443,10 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedSendThatFailsLeavesTheSe
             threw = true;
         }
         const bool fired = disarm();
-        if (!fired)
-            break; // the send made no n-th allocation
+        if (!fired) { // the send made no n-th allocation: the end, when it wrote its packet
+            EXPECT_GT(pair.client->current_stats().packets_sent, written) << "the last send wrote nothing: allocations were left out";
+            break;
+        }
         const std::string sentinel = "after-" + std::to_string(n) + "|";
         try {
             pair.client->send_stream_data(0, stream, bytes_of(sentinel), false);
@@ -464,7 +493,9 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedDatagramThatFailsGivesIt
         quic_native_alloc_failure_test::Pair pair;
         pair.with_datagrams();
         ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
-        const std::string token = "datagram-" + std::to_string(n);
+        ASSERT_TRUE(pair.unpaced()) << "the client's pacing never ended";
+        const std::string token   = "datagram-" + std::to_string(n);
+        const auto        written = pair.client->current_stats().packets_sent;
         arm(n);
         bool threw = false;
         try {
@@ -472,8 +503,10 @@ TEST(QuicNativeAllocFailure, EveryAllocationOfAConnectedDatagramThatFailsGivesIt
         } catch (std::bad_alloc const &) {
             threw = true;
         }
-        if (!disarm())
-            break; // the send made no n-th allocation
+        if (!disarm()) { // the send made no n-th allocation: the end, when it wrote its packet
+            EXPECT_GT(pair.client->current_stats().packets_sent, written) << "the last send wrote nothing: allocations were left out";
+            break;
+        }
         const std::string sentinel = "after-" + std::to_string(n);
         try {
             pair.client->send_datagram(0, bytes_of(sentinel));
@@ -593,14 +626,14 @@ TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNe
         static_cast<void>(received()); // what the failed poll flushed itself, before it threw, is not the loop's
         std::size_t early    = 0;      // left with no call of the endpoint: a writable event of the loop
         const auto  deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-        while (std::chrono::steady_clock::now() < deadline) {
+        for (int passes = 0; passes < 50 || std::chrono::steady_clock::now() < deadline; ++passes) { // passes: a stop takes the time alone
             qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
             early += received();
         }
         endpoint.poll(); // the next call: what still waited leaves here
         std::size_t late   = 0;
         const auto  window = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-        while (std::chrono::steady_clock::now() < window) {
+        for (int looks = 0; looks < 10 || std::chrono::steady_clock::now() < window; ++looks) {
             late += received();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -654,7 +687,7 @@ TEST(QuicNativeAllocFailure, ADrainThatFailedLeavesItsAttemptDue) {
             // not waited for. A drain that then made no allocation at all built nothing, and ended this send's sweep in
             // silence -- measured on Linux: the first drain of 8 pairs of 3000, in 200 runs. Such a
             // drain is made again in the same pair at the client's next timeout -- or 100 us on, while that one stays
-            // due: on_timeout() would take it and write the packets itself, unarmed --, for 200 ms at most; a pair in
+            // due: on_timeout() would take it and write the packets itself, unarmed --, for kHang at most; a pair in
             // which no drain built anything by then is said, by name.
             // A drain made AGAIN ends the sweep as a first attempt does: one that built less at that later timer would
             // read as "no m-th allocation", and end this send's sweep before the drain's last allocation,
@@ -665,7 +698,7 @@ TEST(QuicNativeAllocFailure, ADrainThatFailedLeavesItsAttemptDue) {
             // 7 956 that reached a third allocation -- all at send allocation 4. What varies is the drain of a send
             // that was TAKEN (allocations 4 and 5), made again or not: 2 allocations, or 3 and 4 in a few pairs of a
             // hundred (3 and 4 sweeps of 300; 18 and 25 of 320 under load), a run then counting 11 or 12 failed drains.
-            const auto  give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            const auto  give_up = std::chrono::steady_clock::now() + kHang;
             bool        threw   = false;
             std::size_t left    = 0; // of the drain's armed count: m when the drain made no allocation at all
             for (;;) {
@@ -686,7 +719,7 @@ TEST(QuicNativeAllocFailure, ADrainThatFailedLeavesItsAttemptDue) {
             }
             if (!disarm()) { // the drain made no m-th allocation: the sweep's end, when it made some
                 EXPECT_NE(left, m) << "send allocation " << n << ", drain allocation " << m
-                                   << ": no drain built anything in 200 ms, made again at each of the client's timeouts -- the sweep "
+                                   << ": no drain built anything in 30 s, made again at each of the client's timeouts -- the sweep "
                                       "could not drive this send";
                 break;
             }
@@ -836,6 +869,8 @@ struct Trio {
     std::array<std::unique_ptr<qb::io::quic::backend>, 2> clients{qb::io::quic::make_native_backend(), qb::io::quic::make_native_backend()};
     std::array<qb::io::endpoint, 2>                       at{qb::io::endpoint{"127.0.0.1", 54321}, qb::io::endpoint{"127.0.0.1", 54322}};
 
+    qb::io::test::stop_witness stops; ///< of this thread, from the making of the pair
+
     /// What the server wrote, given to the client it was written to: its path's local address is the client's, the
     /// in-memory delivery handing each side the addresses its peer wrote.
     void
@@ -866,8 +901,10 @@ struct Trio {
             clients[i]->start_client(at[i], server_endpoint, {"h3"}, client_tls);
         std::array<bool, 2> connected{};
         std::size_t         server_connected = 0;
-        const auto          deadline         = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while ((!connected[0] || !connected[1] || server_connected < 2) && std::chrono::steady_clock::now() < deadline) {
+        bool                ended            = false; // a side was told a close: one of the handshakes never ends
+        const auto          deadline         = std::chrono::steady_clock::now() + kHang;
+        while (!ended && (!connected[0] || !connected[1] || server_connected < 2) && std::chrono::steady_clock::now() < deadline) {
+            stops.look();
             const auto now = std::chrono::steady_clock::now();
             for (auto *const side : {server.get(), clients[0].get(), clients[1].get()})
                 if (side->next_timeout() <= now)
@@ -876,10 +913,14 @@ struct Trio {
                 qb::io::test::deliver_quic_packets(*client, *server);
             from_server();
             for (std::size_t i = 0; i < clients.size(); ++i)
-                for (auto const &event : clients[i]->drain_events())
+                for (auto const &event : clients[i]->drain_events()) {
                     connected[i] = connected[i] || event.type == qb::io::quic::backend_event::kind::connected;
-            for (auto const &event : server->drain_events())
+                    ended |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+                }
+            for (auto const &event : server->drain_events()) {
                 server_connected += event.type == qb::io::quic::backend_event::kind::connected;
+                ended |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+            }
         }
         return connected[0] && connected[1] && server_connected == 2;
     }
@@ -1008,7 +1049,7 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
         // count of the client's octets cannot tell 500 of data from a packet of anything else. Were the payload ever
         // split, `received` would be short below: the assertion made in every iteration red, by name -- a false red,
         // never a green that proved less.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while (pair.server->current_stats().active_streams == 0 && std::chrono::steady_clock::now() < deadline) {
             const auto now = std::chrono::steady_clock::now();
             if (pair.client->next_timeout() <= now)
@@ -1096,7 +1137,7 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
         // acknowledges.
         std::vector<qb::io::quic::packet> held;
         const std::string                 filler(1000, 'd');
-        const auto                        fill = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto                        fill = std::chrono::steady_clock::now() + kHang;
         while (pair.client->current_stats().bytes_in_flight < pair.client->current_stats().congestion_window
                && std::chrono::steady_clock::now() < fill) {
             pair.client->send_datagram(0, bytes_of(filler));
@@ -1120,9 +1161,9 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
         bool          followed   = false; // a chunk sent right after the failure: behind every older one
         arm(n);
         std::size_t left   = pause(); // counted only inside the client's calls below
-        const auto  phase  = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        auto        settle = std::chrono::steady_clock::time_point::max();
-        while (std::chrono::steady_clock::now() < std::min(phase, settle)) {
+        const auto  phase  = std::chrono::steady_clock::now() + kHang;
+        bool        parked = false; // the window's bytes given, and the drain that parks the rest made: the client has no write to make
+        while (!parked && std::chrono::steady_clock::now() < phase) {
             std::vector<qb::io::quic::packet> out;
             resume(left);
             try {
@@ -1153,16 +1194,20 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
                 received.append(reinterpret_cast<char const *>(event.payload.data()), event.payload.size());
                 connection = event.connection_id;
             }
-            if (received.size() >= window && settle == std::chrono::steady_clock::time_point::max())
-                settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(50); // the drain that parks comes once paced
+            // The drain that parks comes once paced: a pacing instant pending is a deadline within the round trip.
+            const std::chrono::microseconds round_trip{pair.client->current_stats().smoothed_rtt_us};
+            parked = received.size() >= window && !pair.client->wants_write()
+                     && pair.client->next_timeout() > std::chrono::steady_clock::now() + round_trip;
         }
-        if (!disarm())
-            break; // the client's calls made no n-th allocation
+        if (!disarm()) { // the client's calls made no n-th allocation: the end, when they reached the drain that parks
+            EXPECT_TRUE(parked) << "the last phase ended before the stream was parked: allocations were left out";
+            break;
+        }
         // Then the program goes on: the server grants credit as it reads, and a later send comes behind every chunk.
         pair.server->extend_stream_credit(connection, stream, received.size());
         pair.client->send_stream_data(0, stream, bytes_of(sentinel), true);
         bool       closed   = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while (received.find(sentinel) == std::string::npos && !closed && std::chrono::steady_clock::now() < deadline) {
             pair.exchange();
             for (auto const &event : pair.server->drain_events()) {
@@ -1204,7 +1249,7 @@ TEST(QuicNativeAllocFailure, ACloseWhoseEventCouldNotBeMadeIsToldByTheNextDrainW
     tls.verify_peer = false;
     client->start_client(qb::io::endpoint{"127.0.0.1", 54335}, qb::io::endpoint{"127.0.0.1", 9}, {"h3"}, tls);
     static_cast<void>(client->drain_packets()); // its Initial, to no one
-    const auto due = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto due = std::chrono::steady_clock::now() + kHang;
     while (client->next_timeout() > std::chrono::steady_clock::now() && std::chrono::steady_clock::now() < due)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     std::this_thread::sleep_for(std::chrono::milliseconds(60)); // past the handshake timeout, whatever came due first
@@ -1275,7 +1320,7 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
         arm(n);
         std::size_t left   = quic_native_alloc_failure_test::pause();
         bool        failed = false;
-        const auto  until  = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto  until  = std::chrono::steady_clock::now() + kHang;
         while (!failed && std::chrono::steady_clock::now() < until) {
             const auto now = std::chrono::steady_clock::now();
             if (server->next_timeout() <= now)
@@ -1299,8 +1344,10 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
             if (!failed)
                 qb::io::test::deliver_quic_packets(*client, *server);
         }
-        if (!disarm())
-            break; // the reads made no n-th allocation
+        if (!disarm()) { // the reads made no n-th allocation: the end, when they met the fatal error
+            EXPECT_TRUE(failed) << "the last client never failed its read: allocations were left out";
+            break;
+        }
         ++fired;
         qb::io::test::deliver_quic_packets(*client, *server); // its CONNECTION_CLOSE
         // a CONNECTION_CLOSE received -- CRYPTO_ERROR + no_application_protocol (0x178), or INTERNAL_ERROR where the
@@ -1389,7 +1436,7 @@ give(std::vector<qb::io::quic::packet> &packets, qb::io::quic::backend &to) {
 /// then drains.
 inline bool
 deadline_ahead(qb::io::quic::backend &side, std::chrono::milliseconds margin = std::chrono::milliseconds(5)) {
-    const auto budget = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    const auto budget = std::chrono::steady_clock::now() + kHang;
     while (std::chrono::steady_clock::now() < budget) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (const auto now = std::chrono::steady_clock::now(); side.next_timeout() <= now)
@@ -1668,8 +1715,10 @@ TEST(QuicNativeAllocFailure, ACloseKeptWithoutItsEventOnAnEstablishedConnectionI
     ASSERT_TRUE(quic_native_alloc_failure_test::at_the_queue_limit(pair, stream)) << "the in-memory handshake did not complete";
     ASSERT_TRUE(quic_native_alloc_failure_test::deadline_ahead(*pair.client))
         << "ngtcp2's own deadline never left the past: the case proves nothing";
+    const auto library_s = pair.client->next_timeout(); // which a stop of this thread can put in the past: told apart by its value
     ASSERT_TRUE(quic_native_alloc_failure_test::limit_close_kept(pair, stream)) << "the limit's close did not fail";
     EXPECT_LE(pair.client->next_timeout(), std::chrono::steady_clock::now()) << "a close kept without its event waited for ngtcp2's deadline";
+    EXPECT_LT(pair.client->next_timeout(), library_s) << "the deadline given is still ngtcp2's";
     const auto told = quic_native_alloc_failure_test::closes_in(pair.client->drain_events());
     ASSERT_EQ(told.count, 1u) << "the kept close was not told by the next drain";
     EXPECT_EQ(told.last.text, "QUIC stream TX frame queue limit exceeded");
@@ -1698,6 +1747,7 @@ TEST(QuicNativeAllocFailure, APeersCloseTheReadCouldNotTellIsKeptAndToldByTheNex
         auto packets = pair.server->drain_packets();
         ASSERT_FALSE(packets.empty()) << "the server wrote no CONNECTION_CLOSE";
         ASSERT_TRUE(quic_native_alloc_failure_test::deadline_ahead(*pair.client)) << "ngtcp2's own deadline never left the past";
+        const auto library_s = pair.client->next_timeout(); // which a stop of this thread can put in the past: told apart by its value
         arm(n);
         bool threw = false;
         try {
@@ -1712,6 +1762,7 @@ TEST(QuicNativeAllocFailure, APeersCloseTheReadCouldNotTellIsKeptAndToldByTheNex
         ++refused;
         EXPECT_LE(pair.client->next_timeout(), std::chrono::steady_clock::now())
             << "allocation " << n << ": the peer's close the read could not tell waited";
+        EXPECT_LT(pair.client->next_timeout(), library_s) << "allocation " << n << ": the deadline given is still ngtcp2's";
         const auto told = quic_native_alloc_failure_test::closes_in(pair.client->drain_events());
         EXPECT_EQ(told.count, 1u) << "allocation " << n << ": the peer's close was not told by the next drain";
     }
@@ -1792,15 +1843,22 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
     std::size_t refused = 0;
     std::size_t n       = 1;
     for (; n < kBound; ++n) {
+        constexpr std::chrono::milliseconds                   idle{60};
         std::unique_ptr<quic_native_alloc_failure_test::Trio> made;
-        for (int attempt = 0; !made; ++attempt) { // a stall longer than the idle timeout ends a handshake, or a connection made first
-            ASSERT_LT(attempt, 50) << "the two connections never outlived their handshakes";
+        for (const auto give_up = std::chrono::steady_clock::now() + quic_native_alloc_failure_test::kHang; !made;) {
             made = std::make_unique<quic_native_alloc_failure_test::Trio>();
             qb::io::quic::settings settings;
-            settings.idle_timeout = std::chrono::milliseconds(60);
+            settings.idle_timeout = idle;
             made->server->configure(settings);
-            if (!made->connect() || made->server->current_stats().active_connections != 2)
-                made.reset();
+            for (auto &client : made->clients) // a client whose server let its handshake go says so at once too
+                client->configure(settings);
+            if (made->connect() && made->server->current_stats().active_connections == 2)
+                break;
+            // The idle timeout ended a handshake, or the connection made first: made again, after a stop of the thread alone.
+            ASSERT_GE(made->stops.held(), idle / 2)
+                << "allocation " << n << ": the two connections were not made, and the thread was not stopped";
+            ASSERT_LT(std::chrono::steady_clock::now(), give_up) << "the two connections never outlived their handshakes";
+            made.reset();
         }
         auto &trio = *made;
         static_cast<void>(trio.server->drain_events());
@@ -1820,12 +1878,15 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
         } catch (std::bad_alloc const &) {
             threw = true;
         }
-        if (!disarm())
-            break; // the pass made no n-th allocation
-        if (!threw)
+        const bool reached = disarm(); // false: the pass made no n-th allocation, the sweep's last iteration
+        if (reached && !threw)
             continue;
-        ++refused;
         const auto told = quic_native_alloc_failure_test::closes_in(trio.server->drain_events());
+        if (!reached) {
+            EXPECT_EQ(told.count, 2u) << "the last pass found no connection due: allocations were left out";
+            break;
+        }
+        ++refused;
         EXPECT_EQ(told.count, 2u) << "allocation " << n << ": the timeout stopped at the connection that failed";
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the pass's last allocation";
@@ -1839,11 +1900,11 @@ struct told_events {
     std::vector<qb::io::quic::backend_event> client, server;
 };
 
-/// Both sides exchange, their events kept in `told`, until `done` -- or ten seconds: false.
+/// Both sides exchange, their events kept in `told`, until `done` -- or kHang: false.
 template <typename Done>
 bool
 exchange_until(Pair &pair, told_events &told, Done const &done) {
-    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto give_up = std::chrono::steady_clock::now() + kHang;
     for (;;) {
         for (auto &event : pair.client->drain_events())
             told.client.push_back(std::move(event));
@@ -1967,20 +2028,28 @@ namespace quic_native_alloc_failure_test {
 
 /// `text`, sent by `client` on a stream it opens, read by `server`, whose events alone are drained: it writes nothing, so
 /// its acknowledgement stays owed. A send the library holds back for its pacing leaves at the client's own next deadline,
-/// where its timer is served. Returns the connection and the stream as the server told them, or none past ten seconds.
+/// where its timer is served. Returns the connection and the stream as the server told them, or none: past kHang, or when the server
+/// told a close first. `stops` sees this thread's.
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>>
-read_and_not_answered(qb::io::quic::backend &client, qb::io::quic::backend &server, std::string const &text) {
+read_and_not_answered(qb::io::quic::backend &client, qb::io::quic::backend &server, std::string const &text,
+                      qb::io::test::stop_witness &stops) {
     const auto stream  = client.open_stream(0, qb::io::quic::stream_direction::bidirectional);
-    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto give_up = std::chrono::steady_clock::now() + kHang;
     client.send_stream_data(0, stream, bytes_of(text), false);
     for (;;) {
         qb::io::test::deliver_quic_packets(client, server);
-        for (auto const &event : server.drain_events())
+        stops.look();
+        for (auto const &event : server.drain_events()) {
             if (event.type == qb::io::quic::backend_event::kind::stream_data && event.payload.size() == text.size())
                 return std::pair{event.connection_id, event.stream_id};
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                return std::nullopt;
+        }
         if (std::chrono::steady_clock::now() >= give_up)
             return std::nullopt;
-        std::this_thread::sleep_until(std::min(client.next_timeout(), give_up));
+        const auto due = std::min(client.next_timeout(), give_up);
+        std::this_thread::sleep_until(due);
+        stops.slept_until(due);
         client.on_timeout(std::chrono::steady_clock::now());
     }
 }
@@ -2020,14 +2089,20 @@ TEST(QuicNativeAllocFailure, AReadOrACreditOnAConnectionWhoseCloseIsKeptLeavesTh
         SCOPED_TRACE(read ? "a read" : "a credit");
         std::unique_ptr<t::Pair>                               pair;
         std::optional<std::pair<std::uint64_t, std::uint64_t>> told; // the connection and the stream, at the server
-        for (int made = 0; !told; ++made) { // a host that stalls longer than the idle timeout ends the handshake: made again
-            ASSERT_LT(made, 10) << "the connection never outlived its handshake";
+        constexpr std::chrono::milliseconds                    idle{300};
+        for (const auto give_up = std::chrono::steady_clock::now() + t::kHang; !told;) {
             pair = std::make_unique<t::Pair>();
             qb::io::quic::settings settings;
-            settings.idle_timeout = std::chrono::milliseconds(300);
+            settings.idle_timeout = idle;
             pair->server->configure(settings);
+            pair->client->configure(settings); // a client whose server let its handshake go says so at once too
             if (pair->connect())
-                told = t::read_and_not_answered(*pair->client, *pair->server, "hello");
+                told = t::read_and_not_answered(*pair->client, *pair->server, "hello", pair->stops);
+            if (told)
+                break;
+            // The idle timeout ended the handshake, or the connection: made again, after a stop of the thread alone.
+            ASSERT_GE(pair->stops.held(), idle / 2) << "the connection was not made, and the thread was not stopped";
+            ASSERT_LT(std::chrono::steady_clock::now(), give_up) << "the connection never outlived its handshake";
         }
         auto &server                 = *pair->server;
         const auto [id, stream]      = *told;
@@ -2085,7 +2160,7 @@ TEST(QuicNativeAllocFailure, ATimerPassWhoseWriteAnAllocationRefusedKnowsTheDead
         t::Pair pair;
         pair.with_datagrams();
         ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
-        ASSERT_TRUE(t::read_and_not_answered(*pair.client, *pair.server, "hello")) << "the server did not read the client's bytes";
+        ASSERT_TRUE(t::read_and_not_answered(*pair.client, *pair.server, "hello", pair.stops)) << "the server did not read the client's bytes";
         const std::string token = "datagram-" + std::to_string(n);
         arm(n);
         bool refused = false;
@@ -2113,7 +2188,7 @@ TEST(QuicNativeAllocFailure, ATimerPassWhoseWriteAnAllocationRefusedKnowsTheDead
         EXPECT_GT(pair.server->next_timeout(), due) << "send allocation " << n << ": the listener still gives the deadline handled";
         EXPECT_TRUE(pair.server->wants_write()) << "send allocation " << n << ": the refused write is no longer due";
         std::size_t given   = 0;
-        const auto  give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto  give_up = std::chrono::steady_clock::now() + kHang;
         while (given == 0 && std::chrono::steady_clock::now() < give_up) {
             pair.exchange();
             static_cast<void>(pair.server->drain_events());
@@ -2379,7 +2454,7 @@ struct Seven {
             auto                  &client = *clients.back();
             client.start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
             bool       client_connected = false, server_connected = false;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            const auto deadline = std::chrono::steady_clock::now() + kHang;
             while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
                 for (auto *const side : {&client, server.get()}) {
                     const auto now = std::chrono::steady_clock::now();
@@ -2909,12 +2984,12 @@ taken_queue() {
     return all;
 }
 
-/// Both sides driven until both were told connected, or one a close, or three seconds went; `before` runs ahead of each side's reads.
+/// Both sides driven until both were told connected, or one a close, or kHang went; `before` runs ahead of each side's reads.
 std::string
 connect(qb::io::quic::backend &client, qb::io::quic::backend &server, std::uint64_t &id, void (*before)() = [] {}) {
     using kind           = qb::io::quic::backend_event::kind;
     bool       client_up = false, server_up = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto deadline = std::chrono::steady_clock::now() + kHang;
     while (!(client_up && server_up) && std::chrono::steady_clock::now() < deadline) {
         for (auto *const side : {&client, &server})
             if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
@@ -3161,7 +3236,7 @@ TEST(QuicNativeAllocFailure, AServersStartRefusedByOpensslEndsInTheLoopAndTheCli
     at.as_in("127.0.0.1", server.local_endpoint().port());
     std::vector<t::Remote *> remotes;
     const auto               until = [&](auto const &done) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while (!done() && std::chrono::steady_clock::now() < deadline) {
             EXPECT_NO_THROW(static_cast<void>(qb::io::async::run(EVRUN_NOWAIT))) << "an exception left the loop";
             for (auto *const remote : remotes)
@@ -3190,7 +3265,7 @@ TEST(QuicNativeAllocFailure, AServersStartRefusedByOpensslEndsInTheLoopAndTheCli
         t::refuse(0);
         t::watched.of_start = true;
         t::watched.refuse   = rank;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto deadline = std::chrono::steady_clock::now() + kHang;
         while (!t::watched.refused && !t::watched.made && std::chrono::steady_clock::now() < deadline) // the server alone moves
             ASSERT_NO_THROW(static_cast<void>(qb::io::async::run(EVRUN_NOWAIT))) << "an exception left the loop";
         const bool fired = t::watched.refused, early = t::watched.early;
