@@ -615,24 +615,61 @@ public:
         return {next, to_erase.current_bucket};
     }
 
-    // qb local modification (Huly QB-1284): a destructor that runs in a range erase must not change the table -- the
-    // walk goes on from where it was -- and its entry is unlinked before its value is destroyed, as in erase().
+    // qb local modification (Huly QB-1284): the whole range leaves the table -- unlinked, counted out, chained by the
+    // entries themselves, in its order -- before the first of its values is destroyed: a value's destructor finds the
+    // table whole, without any entry of the range, and may do there what it may in erase(). A destructor that throws stops
+    // nothing: every entry of the range dies, and the first exception goes on. A value with no destructor runs nobody's
+    // code: its entries go one by one.
     convertible_to_iterator
     erase(const_iterator begin_it, const_iterator end_it) {
-        while (begin_it.current_bucket != end_it.current_bucket) {
-            begin_it = erase(begin_it);
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            EntryPointer *const last  = end_it.current_bucket;
+            EntryPointer       *link  = begin_it.current_bucket;
+            EntryPointer        range = nullptr, *tail = &range;
+            size_t              count = 0;
+            const auto          take  = [&](EntryPointer *from, EntryPointer stop) { // what `from` leads to, up to `stop`: one entry at least
+                EntryPointer e = *from;
+                *tail = e;
+                *from = stop;
+                do {
+                    ++count;
+                    tail = &e->next;
+                    e    = *tail;
+                } while (e != stop);
+            };
+            while (*link != begin_it.current_element)
+                link = &(*link)->next;
+            for (EntryPointer *bucket = begin_it.current_bucket; bucket != last; link = bucket) { // the slots descending, as the iterators go
+                take(link, nullptr);
+                do
+                    --bucket;
+                while (!*bucket); // it stops at the end's slot at the latest: that one holds an entry, or it is the word before the slots
+            }
+            if (*link != end_it.current_element)
+                take(link, end_it.current_element);
+            *tail = nullptr;
+            num_elements -= count;
+            if (range) {
+                EntryAlloc memory(static_cast<EntryAlloc &>(*this));
+                throw_again(let_chain_go(*this, memory, range));
+            }
+            return {end_it.current_element, last};
+        } else {
+            while (begin_it.current_bucket != end_it.current_bucket) {
+                begin_it = erase(begin_it);
+            }
+            EntryPointer *bucket   = begin_it.current_bucket;
+            EntryPointer *previous = bucket;
+            while (*previous != begin_it.current_element)
+                previous = &(*previous)->next;
+            while (*previous != end_it.current_element) {
+                --num_elements;
+                EntryPointer entry = *previous;
+                *previous          = entry->next;
+                let_go(*this, *this, entry);
+            }
+            return {*previous, bucket};
         }
-        EntryPointer *bucket   = begin_it.current_bucket;
-        EntryPointer *previous = bucket;
-        while (*previous != begin_it.current_element)
-            previous = &(*previous)->next;
-        while (*previous != end_it.current_element) {
-            --num_elements;
-            EntryPointer entry = *previous;
-            *previous          = entry->next;
-            let_go(*this, *this, entry);
-        }
-        return {*previous, bucket};
     }
 
     size_t
@@ -1264,36 +1301,50 @@ private:
         return false;
     }
 
+    // The entries of a chain no table holds any more, let go from its head. A destructor that throws stops nothing: every
+    // entry dies. The first exception is the caller's to throw again.
+    using kept_exception = std::conditional_t<std::is_nothrow_destructible_v<T>, std::nullptr_t, std::exception_ptr>;
+    static void
+    throw_again([[maybe_unused]] kept_exception const &first) {
+        if constexpr (!std::is_nothrow_destructible_v<T>) {
+            if (first)
+                std::rethrow_exception(first);
+        }
+    }
+    static kept_exception
+    let_chain_go(EntryAlloc &destroyer, EntryAlloc &memory, EntryPointer chain) {
+        kept_exception first = nullptr;
+        do {
+            EntryPointer const e = chain;
+            chain                = e->next;
+            if constexpr (std::is_nothrow_destructible_v<T>) {
+                let_go(destroyer, memory, e);
+            } else {
+                try {
+                    let_go(destroyer, memory, e);
+                } catch (...) {
+                    if (!first)
+                        first = std::current_exception();
+                }
+            }
+        } while (chain);
+        return first;
+    }
+
     // The end of a walk whose array the table left: the entries gathered in it die here, in the walk's order -- taken
     // first, so that an outer walk of the array finds none -- and the outer walk frees the array. A destructor that throws
     // stops nothing: every entry dies, the array is freed, and the first exception goes on.
     SKA_NOINLINE(static void)
     end_left_array(EntryAlloc &memory, BucketAllocator &slots_memory, EntryPointer *array, EntryPointer *end,
                    EntryPointer rest, bool outer) {
-        [[maybe_unused]] std::conditional_t<std::is_nothrow_destructible_v<T>, std::nullptr_t, std::exception_ptr> first = nullptr;
+        kept_exception first = nullptr;
         if (rest != left_array_mark()) {
             array[-1] = left_array_mark();
-            do {
-                EntryPointer const e = rest;
-                rest                 = e->next;
-                if constexpr (std::is_nothrow_destructible_v<T>) {
-                    let_go(memory, memory, e);
-                } else {
-                    try {
-                        let_go(memory, memory, e);
-                    } catch (...) {
-                        if (!first)
-                            first = std::current_exception();
-                    }
-                }
-            } while (rest);
+            first     = let_chain_go(memory, memory, rest);
         }
         if (outer)
             BucketAllocatorTraits::deallocate(slots_memory, array - 1, static_cast<size_t>(end - array) + 1);
-        if constexpr (!std::is_nothrow_destructible_v<T>) {
-            if (first)
-                std::rethrow_exception(first);
-        }
+        throw_again(first);
     }
 
     // The outer walk's end when a value's destructor threw out of it. The table that still holds the array keeps the entries

@@ -63,7 +63,8 @@
  *
  * 6. **A value whose destructor reaches its table finds it whole and without its own entry** (Huly QB-1284). The node
  *    map's erase takes an entry out -- counted out, unlinked -- before it destroys its value; a destructor may erase
- *    another entry, and insert during an erase. The fork destroyed the value first, in a node still linked:
+ *    another entry, and insert during an erase; a range erase takes its whole range out before the first of its values
+ *    dies. The fork destroyed the value first, in a node still linked:
  *    `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session twice when its
  *    destructor broadcast. The flat map is not held to this in an erase: a value's destructor must not reach it there.
  *
@@ -3719,5 +3720,415 @@ TEST(UnorderedMapContract, AnInsertionThatPartsTheTableKeepsUnderTheFactor) {
             plain.try_emplace(k, k);
             EXPECT_LE(static_cast<double>(plain.size()), static_cast<double>(plain.bucket_count()) * static_cast<double>(lowered)) << k;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a value's destructor finds, and may do, whichever way it leaves (Huly QB-1284)
+// ---------------------------------------------------------------------------
+//
+// size() is what a walk visits and what find() finds, at every death. The model holds the keys the table should have at
+// that moment; one death, the first, the middle or the last, acts on the table.
+namespace unordered_map_leaving_test {
+
+/// Eight keys a slot: chains in the node table, entries past their own slot in the flat one.
+struct by_eight {
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 8);
+    }
+};
+
+inline long               alive = 0;
+inline std::map<int, int> died;  ///< the deaths of each object, by its number
+inline std::vector<int>   order; ///< the objects, in the order they died
+inline void (*at_death)(int number) = nullptr;
+
+struct object {
+    int number;
+    explicit object(int n)
+        : number(n) {
+        ++alive;
+    }
+    object(object const &)            = delete;
+    object &operator=(object const &) = delete;
+    ~object() {
+        --alive;
+        ++died[number];
+        order.push_back(number);
+        if (at_death)
+            at_death(number);
+    }
+};
+using owner = std::shared_ptr<object>;
+
+struct node_table {
+    template <typename Hash>
+    using map                        = qb::unordered_map<int, owner, Hash>;
+    static constexpr bool one_by_one = true; ///< clear() takes the entries out one at a time
+};
+struct flat_table {
+    template <typename Hash>
+    using map                        = qb::unordered_flat_map<int, owner, Hash>;
+    static constexpr bool one_by_one = false; ///< all at once
+};
+
+enum class leaving {
+    clear,
+    end,
+    copy_assignment,
+    move_assignment,
+    erase_key,
+    erase_at,
+    range_all,
+    range_tail,
+    range_head,
+    range_middle,
+    range_one,
+    range_none
+};
+enum class act {
+    look,
+    erase_other,
+    insert_one,
+    insert_and_erase,
+    insert_its_key,
+    insert_many,
+    clear,
+    swap_out,
+    move_out,
+    move_in,
+    copy_in,
+    reserve,
+    give_back
+};
+
+constexpr int another = 20000; ///< an object put under the key k by a destructor has the number k + another
+
+template <typename Tables, typename Hash>
+struct scene {
+    using map                         = typename Tables::template map<Hash>;
+    static inline map          *table = nullptr;
+    static inline std::set<int> there; ///< the keys the table holds now
+    static inline act           what       = act::look;
+    static inline int           until      = 0; ///< deaths before the one that acts
+    static inline bool          one_by_one = true;
+    static inline std::string   wrong; ///< the first thing that was not as the model says
+
+    static void
+    check(bool ok, char const *text) {
+        if (!ok && wrong.empty())
+            wrong = text;
+    }
+    static void
+    put(map &t, int key, int number) {
+        t.try_emplace(key, std::make_shared<object>(number));
+    }
+    static void
+    compare() {
+        std::set<int> walked;
+        for (auto const &entry : *table) {
+            check(entry.second != nullptr && entry.second->number % another == entry.first, "an entry has not its key's value");
+            check(walked.insert(entry.first).second, "a walk visits a key twice");
+            if (walked.size() > there.size() + 1)
+                break;
+        }
+        check(table->size() == there.size(), "size() is not what the table should hold");
+        check(walked == there, "a walk does not visit what the table should hold");
+        for (const int key : there)
+            check(table->find(key) != table->end(), "a key the table should hold is not found");
+    }
+    static void
+    death(int number) {
+        const int key = number % another;
+        if (there.count(key) && !(number < another && died.count(key + another))) {
+            if (one_by_one)
+                there.erase(key);
+            else
+                there.clear();
+        }
+        compare();
+        if (!there.count(key))
+            check(table->find(key) == table->end(), "a value's destructor finds its own entry");
+        if (until-- == 0)
+            acts(key);
+    }
+    static void
+    acts(int key) {
+        const auto emptied = [] {
+            if (!Tables::one_by_one)
+                there.clear(); // else each death takes its own key out
+        };
+        switch (what) {
+            case act::look:
+                break;
+            case act::erase_other:
+                if (!there.empty()) {
+                    const int other = *there.rbegin();
+                    there.erase(other);
+                    check(table->erase(other) == 1, "erase() did not answer 1 for a key the table holds");
+                }
+                break;
+            case act::insert_one:
+                put(*table, 9000, 9000);
+                there.insert(9000);
+                break;
+            case act::insert_and_erase:
+                put(*table, 9000, 9000);
+                table->erase(9000);
+                break;
+            case act::insert_its_key:
+                put(*table, key, key + another);
+                there.insert(key);
+                break;
+            case act::insert_many:
+                for (int k = 9000; k < 9100; ++k) {
+                    put(*table, k, k);
+                    there.insert(k);
+                }
+                break;
+            case act::clear:
+                emptied();
+                table->clear();
+                check(there.empty(), "clear() let an entry stay");
+                break;
+            case act::swap_out: {
+                map other;
+                there.clear();
+                table->swap(other);
+                break;
+            }
+            case act::move_out: {
+                there.clear();
+                map other(std::move(*table));
+                break;
+            }
+            case act::move_in:
+            case act::copy_in: {
+                map three;
+                for (int k = 9200; k < 9203; ++k)
+                    put(three, k, k);
+                emptied();
+                if (what == act::move_in)
+                    *table = std::move(three);
+                else
+                    *table = three;
+                there = {9200, 9201, 9202};
+                break;
+            }
+            case act::reserve:
+                table->reserve(500);
+                break;
+            case act::give_back:
+                table->rehash(0);
+                break;
+        }
+        compare();
+    }
+
+    /// A table of `entries`, `how` its values leave, the act taken by the death `at`.
+    static void
+    play(leaving how, act w, int entries, int at) {
+        died.clear();
+        order.clear();
+        wrong.clear();
+        there.clear();
+        const long alive_before = alive;
+        {
+            auto held = std::make_unique<map>();
+            map  source;
+            table = held.get();
+            for (int k = 0; k < entries; ++k)
+                put(*table, k, k);
+            for (int k = 9500; k < 9505; ++k)
+                put(source, k, k);
+            std::vector<int> walked;
+            for (auto const &entry : *table)
+                walked.push_back(entry.first);
+            int from = 0, to = entries; // the range, in the order of the walk
+            switch (how) {
+                case leaving::erase_key:
+                case leaving::erase_at:
+                case leaving::range_one:
+                    from = entries / 2, to = from + 1;
+                    break;
+                case leaving::range_tail:
+                    from = entries / 3;
+                    break;
+                case leaving::range_head:
+                    to = entries - entries / 3;
+                    break;
+                case leaving::range_middle:
+                    from = entries / 4, to = entries - entries / 4;
+                    break;
+                case leaving::range_none:
+                    from = to = entries / 2;
+                    break;
+                default:
+                    break;
+            }
+            const std::vector<int> leaves(walked.begin() + from, walked.begin() + to);
+            const auto             slots = table->bucket_count();
+            there.insert(walked.begin(), walked.end());
+            const bool range = how >= leaving::range_all, partial = range && to - from != entries;
+            one_by_one = Tables::one_by_one || partial;
+            const bool at_once =
+                how == leaving::erase_key || how == leaving::erase_at || (Tables::one_by_one && range) || (!Tables::one_by_one && !partial);
+            if (at_once)
+                for (const int key : leaves)
+                    there.erase(key);
+            what                            = w;
+            until                           = at < 0 ? static_cast<int>(leaves.size()) - 1 : at;
+            at_death                        = &scene::death;
+            typename map::iterator next     = table->end();
+            const auto             position = [&](auto returned) { // read when no destructor changed the table: it is valid only then
+                if (w == act::look)
+                    next = returned;
+            };
+            switch (how) {
+                case leaving::clear:
+                    table->clear();
+                    break;
+                case leaving::end:
+                    held.reset();
+                    break;
+                case leaving::copy_assignment:
+                    *table = source;
+                    break;
+                case leaving::move_assignment:
+                    *table = std::move(source);
+                    break;
+                case leaving::erase_key:
+                    check(table->erase(leaves[0]) == 1, "erase() did not answer 1");
+                    break;
+                case leaving::erase_at:
+                    position(table->erase(table->find(leaves[0])));
+                    break;
+                default:
+                    position(table->erase(std::next(table->begin(), from), std::next(table->begin(), to)));
+                    break;
+            }
+            if (how == leaving::end) {
+                there.clear();
+            } else {
+                if (how == leaving::copy_assignment || how == leaving::move_assignment)
+                    there = {9500, 9501, 9502, 9503, 9504};
+                compare();
+                if (w == act::look && (range || how == leaving::erase_at))
+                    check(to == entries ? next == table->end() : next != table->end() && next->first == walked[static_cast<std::size_t>(to)],
+                          "the position returned is not the next entry's");
+                const bool keeps_slots = w == act::look || (w == act::insert_and_erase && !one_by_one); // the larger of two arrays
+                if (keeps_slots && how != leaving::copy_assignment && how != leaving::move_assignment)
+                    check(table->bucket_count() == slots, "the slots are not the ones the table had");
+                for (int k = 9600; k < 9700; ++k) {
+                    put(*table, k, k);
+                    there.insert(k);
+                }
+                compare();
+            }
+            for (const int key : leaves)
+                check(died[key] == 1, "a value that leaves did not die once");
+            if (w == act::look)
+                check(order == leaves, "the values did not die in the order of a walk");
+            at_death = nullptr;
+        }
+        for (auto const &[number, times] : died)
+            check(times == 1, "a value died twice");
+        check(alive == alive_before, "a value was never destroyed");
+        EXPECT_EQ(wrong, "") << "leaving " << static_cast<int>(how) << ", act " << static_cast<int>(w) << " at the death " << at << ", "
+                             << entries << " entries";
+    }
+
+    static void
+    play_all(std::initializer_list<leaving> ways, std::initializer_list<act> acts_taken) {
+        for (const leaving how : ways)
+            for (const act w : acts_taken)
+                for (const int entries : {1, 2, 5, 16, 200})
+                    for (const int at : {0, 1, entries / 3, -1}) {
+                        play(how, w, entries, at);
+                        if (::testing::Test::HasFailure())
+                            return;
+                    }
+    }
+};
+constexpr std::initializer_list<act> all_acts = {act::look,           act::erase_other, act::insert_one, act::insert_and_erase,
+                                                 act::insert_its_key, act::insert_many, act::clear,      act::swap_out,
+                                                 act::move_out,       act::move_in,     act::copy_in,    act::reserve,
+                                                 act::give_back};
+
+template <typename Hash>
+class TableLeaving : public ::testing::Test {};
+using hashes = ::testing::Types<std::hash<int>, by_eight>;
+
+} // namespace unordered_map_leaving_test
+
+using unordered_map_leaving_test::TableLeaving;
+TYPED_TEST_SUITE(TableLeaving, unordered_map_leaving_test::hashes);
+
+TYPED_TEST(TableLeaving, ARangeLeavesTheNodeTableBeforeItsFirstValueDies) {
+    using namespace unordered_map_leaving_test;
+    scene<node_table, TypeParam>::play_all(
+        {leaving::range_all, leaving::range_tail, leaving::range_head, leaving::range_middle, leaving::range_one, leaving::range_none},
+        all_acts);
+}
+
+TYPED_TEST(TableLeaving, AnErasedValueFindsTheNodeTableWithoutIt) {
+    using namespace unordered_map_leaving_test;
+    scene<node_table, TypeParam>::play_all({leaving::erase_key, leaving::erase_at}, all_acts);
+}
+
+namespace unordered_map_leaving_test {
+/// Throws its number when it dies, if it is a multiple of seven.
+struct numbered {
+    static inline std::vector<int> died, thrown;
+    static inline void (*acting)() = nullptr; ///< taken by the first death
+    int number;
+    explicit numbered(int n)
+        : number(n) {}
+    numbered(numbered const &) = default;
+    ~numbered() noexcept(false) {
+        died.push_back(number);
+        if (died.size() == 1 && acting) {
+            acting();
+            return;
+        }
+        if (number % 7 == 0) {
+            thrown.push_back(number);
+            throw int(number);
+        }
+    }
+};
+using numbered_map                  = qb::unordered_map<int, numbered, by_eight>;
+inline numbered_map *numbered_table = nullptr;
+} // namespace unordered_map_leaving_test
+
+// Three destructors throw: every value dies, and the FIRST exception goes on -- out of a range erase, and out of a clear()
+// whose array the table has left, where no entry can stay.
+TEST(UnorderedMapContract, OfTheDestructorsThatThrowTheFirstOneIsHeard) {
+    using namespace unordered_map_leaving_test;
+    for (const bool range : {true, false}) {
+        numbered_map table;
+        numbered_table = &table;
+        for (int k = 1; k <= 24; ++k)
+            table.try_emplace(k, k);
+        numbered::died.clear();
+        numbered::thrown.clear();
+        numbered::acting = range ? nullptr : +[] {
+            numbered_table->try_emplace(100, 100);
+        };
+        int heard        = -1;
+        try {
+            if (range)
+                table.erase(table.begin(), table.end());
+            else
+                table.clear();
+        } catch (int number) {
+            heard = number;
+        }
+        numbered::acting = nullptr;
+        ASSERT_GE(numbered::thrown.size(), 2u);
+        EXPECT_EQ(heard, numbered::thrown.front());
+        EXPECT_EQ(numbered::died.size(), 24u);
+        EXPECT_EQ(table.size(), range ? 0u : 1u);
     }
 }
