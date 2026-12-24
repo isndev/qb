@@ -202,17 +202,12 @@ struct awaiter_base {
         if (resumed_)
             return; // watcher fired after await_resume — ignore
 
-        // Unregister from suspended set before resuming
-        if (scheduler_ && handle_) {
-            unregister_suspended_from(scheduler_, handle_);
-        }
-
 #ifdef QB_DEBUG_COROUTINES
         std::cerr << "[AWAITER] on_event_ready: scheduler=" << scheduler_ << " handle=" << handle_.address() << "\n";
 #endif
 
         if (handle_) {
-            schedule_via_current(handle_); // the loop's scheduler, bound here if none is
+            wake_registered(scheduler_, handle_); // out of the suspended set, into the current scheduler's queue
         }
 #ifdef QB_DEBUG_COROUTINES
         else {
@@ -392,8 +387,8 @@ struct timer_awaiter : awaiter_base {
             ev_timer_stop(loop_, &watcher_);
             started_ = false;
         }
-        // Unregister from suspended set (in case on_event_ready wasn't called)
-        unregister_suspended();
+        if (!ready_)
+            unregister_suspended(); // resumed by other means than its timer, which took it out (`on_event_ready()`)
         awaiter_base::await_resume();
     }
 
@@ -405,7 +400,8 @@ struct timer_awaiter : awaiter_base {
      * use-after-free.
      */
     ~timer_awaiter() override {
-        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
+        if (!resumed_)
+            unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         if (yield_only_) {
             return;
         }
@@ -578,8 +574,8 @@ struct socket_awaiter : awaiter_base {
             ev_io_stop(loop_, &watcher_);
             started_ = false;
         }
-        // Unregister from suspended set (in case on_event_ready wasn't called)
-        unregister_suspended();
+        if (!ready_)
+            unregister_suspended(); // resumed by other means than its watcher, which took it out (`on_event_ready()`)
         awaiter_base::await_resume();
     }
 
@@ -591,7 +587,8 @@ struct socket_awaiter : awaiter_base {
      * use-after-free.
      */
     ~socket_awaiter() override {
-        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
+        if (!resumed_)
+            unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         // Gate only on `started_` (not `ev_is_active`): `ev_io_stop` clears any
         // pending event for this watcher first, then no-ops if already inactive —
         // so a watcher that fired this tick but whose frame is being destroyed
