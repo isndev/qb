@@ -2364,6 +2364,16 @@ policy.
   callback, and remembers the streams a call of ours reset until ngtcp2 closes them. Witnessed in
   `qb-io-test-system-quic-handshake` (`OurOwnStopIsToldOnceAndNothingFollowsTheWholeCloseOfOurReset`, and
   `QuicStreamResetTest`, which holds that the side that reset tells its whole close once).
+- **A QUIC stream is told one whole close, whatever resets it after (Huly QB-1284).** `reset_stream()` told a whole close
+  at each call, and a stream that closes in the same read as its last data was told `finished`, then `reset`, when its
+  session ended on that data (`disconnect()`): a program that frees or counts at `stream_closed` did it twice. In three
+  cases where 3.3.0 told a `stream_closed` with the reason `reset` and the code of the call, the native backend now tells
+  nothing: a second reset of a stream; a reset of a stream that has closed; a reset of an id that was never opened. What
+  the program had queued on the stream is still dropped. The first reset of an open stream tells its whole close at the
+  call, as before, and so does a reset made before the connection exists. Witnessed in
+  `qb-io-test-system-quic-handshake` (`AResetOfAStreamThatHasClosedTellsNothingMoreOfIt`,
+  `AStreamResetTwiceIsToldOneClose`, `AResetThatTellsNothingStillDropsWhatWasSentThere`,
+  `AStreamThatClosesInTheReadItsSessionEndsOnIsToldClosedOnce`).
 - **A QUIC `reset_stream()` or `stop_stream()` that an allocation refuses leaves the stream as it was (Huly QB-1284).**
   Both calls acted, then made the event that tells the stream's close, in 3.3.0 as well: when that allocation failed the
   call threw with the stream already reset, or no longer read, and the close it should have told was not. The native
