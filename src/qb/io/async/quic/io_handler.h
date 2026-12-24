@@ -3379,20 +3379,22 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         else
             return false;
     }
+    /// Asked for one event at a time: MSVC reads the same question under a fold as an error, not as a no.
+    template <typename Facade, typename Event>
+    static constexpr bool dispatches_by = requires { typename std::integral_constant<void (Facade::*)(Event const &), &Derived::dispatch>; };
     template <typename Facade, typename... Events>
-    static constexpr bool dispatches_all_by =
-        (requires { typename std::integral_constant<void (Facade::*)(Events const &), &Derived::dispatch>; } && ...);
+    static constexpr bool dispatches_all_by = (dispatches_by<Facade, Events> && ...);
     /// Whether the program's class leaves a drain to one of qb's facades: its hooks and its dispatches, the members its names
-    /// find. A name of its own there, whatever it is and whoever may reach it, reads as one that replaces it.
+    /// find. A name of its own there, whatever it is and whoever may reach it, reads as one that replaces it. The hooks come
+    /// first: they name the facade, and no question of the other one, a class the program's is not made from, is asked.
     template <typename Facade>
-    static constexpr bool drains_by =
-        requires {
-            requires std::is_same_v<decltype(&Derived::settled), void (Facade::*)()>;
-            requires std::is_same_v<decltype(&Derived::after_dispatch_events), void (endpoint::*)()>;
-        }
-        && dispatches_all_by<Facade, event::connected, event::connection_closed, event::stream_started, event::stream_data,
-                             event::stream_data_acked, event::stream_closed, event::datagram, event::stream_limit_raised,
-                             event::peer_stop_sending>;
+    static constexpr bool drains_by = requires {
+        requires std::is_same_v<decltype(&Derived::settled), void (Facade::*)()>;
+        requires std::is_same_v<decltype(&Derived::after_dispatch_events), void (endpoint::*)()>;
+        requires dispatches_all_by<Facade, event::connected, event::connection_closed, event::stream_started, event::stream_data,
+                                   event::stream_data_acked, event::stream_closed, event::datagram, event::stream_limit_raised,
+                                   event::peer_stop_sending>;
+    };
     /// Whether a drain runs the program's code from qb's facades alone, each of which says so first (`__tells__()`): the
     /// program's class replaces nothing of it, and the object is of that class, not of one derived from it, which may. The
     /// classes are compared by their type_info's address: two copies of one, in two libraries, read as two classes, which
