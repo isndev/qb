@@ -138,6 +138,23 @@
 
 #include "../../shared/log_writer_drain.h"
 #include "../../shared/loop_kill.h"
+#if defined(QB_DATAGRAM_CASES) && QB_DATAGRAM_CASES == 3 && defined(__linux__)
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below refuses them on demand
+
+namespace datagram_own_errors_test {
+/// Every allocation is refused while set: a write pass whose request cannot be made. How many were.
+inline bool        refuses_allocations = false;
+inline std::size_t refused_allocations = 0;
+} // namespace datagram_own_errors_test
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    if (!datagram_own_errors_test::refuses_allocations)
+        return true;
+    ++datagram_own_errors_test::refused_allocations;
+    return false;
+}
+#endif
 
 // ONE source, THREE binaries (Huly QB-1284). The cases of this file wait on purpose -- a
 // loop pumped for 150 ms to see that nothing is asked, a read of nothing for 200 ms --, and one binary ran them all: 57
@@ -7465,6 +7482,103 @@ TEST(UdpDatagramOwnErrors, TheLoopsOtherWatchersAreServedBetweenTwoBurstsOfAData
     }
     qb::io::async::listener::current.clear();
 }
+
+#if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+/// A dozen AF_UNIX sockets that read nothing, a datagram each in turn: none is past the ten datagrams a socket queues
+/// where net.unix.max_dgram_qlen is the kernel's default.
+struct a_dozen_that_read_nothing {
+    std::vector<std::unique_ptr<unix_path>>           paths;
+    std::vector<std::unique_ptr<qb::io::udp::socket>> sockets;
+
+    void
+    open() {
+        for (int i = 0; i < 12; ++i) {
+            paths.push_back(std::make_unique<unix_path>("dozen-" + std::to_string(i)));
+            sockets.push_back(std::make_unique<qb::io::udp::socket>());
+            ASSERT_EQ(sockets.back()->bind_un(paths.back()->path), 0) << "errno " << errno;
+        }
+    }
+    void
+    queue_at(Paced &object, std::size_t datagrams, std::string const &payload) {
+        for (std::size_t i = 0; i < datagrams; ++i)
+            ASSERT_NE(object.publish_to(paths[_next++ % paths.size()]->endpoint(), payload.data(), payload.size()), nullptr);
+    }
+
+private:
+    std::size_t _next = 0;
+};
+
+// A head kept for the object's own full buffer is written again once that buffer has room, never before: its later
+// tries ask first. That holds after a pass which ended on its budget and held the object's reads too: the request that
+// gave the reads back holds none for the tries that follow (held by a mutant: the fire that leaves what gave the reads
+// back in the request feeds a write at every try, nine in 400 ms, each refused).
+TEST(UdpDatagramOwnErrors, AHeadKeptAfterAPassThatHeldTheReadsIsNotWrittenWhileItsBufferIsFull) {
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass);
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        a_dozen_that_read_nothing peers;
+        ASSERT_NO_FATAL_FAILURE(peers.open());
+        unix_path own{"dozen-own"};
+        Paced     object;
+        ASSERT_EQ(object.transport().bind_un(own.path), 0);
+        const int fd = object.transport().native_handle(), asked = 100'000;
+        ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &asked, sizeof(asked)), 0) << "errno " << errno;
+        object.start();
+        ASSERT_NO_FATAL_FAILURE(peers.queue_at(object, budget, "s"));
+        ASSERT_NO_FATAL_FAILURE(peers.queue_at(object, 48, std::string(8000, 'b'))); // more than the buffer holds
+        object.ready_to_write();
+        for (int pass = 0; pass < 50 && object.writes == 0; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(object.writes, budget) << "the first pass did not end on its budget";
+        ASSERT_FALSE(object.is_reading()) << "the first pass did not hold the reads: the case proves nothing";
+        ASSERT_TRUE(pump_until([&] { return object.is_reading() && charged_to(fd) >= send_buffer_of(fd); }, 2000ms))
+            << "the object's buffer never filled: charged " << charged_to(fd) << " of " << send_buffer_of(fd);
+        pump_for(5ms);
+        const std::size_t writes = object.writes;
+        pump_for(400ms);
+        EXPECT_LE(object.writes - writes, 1u) << "the kept head was written into a buffer that has no room";
+        EXPECT_GT(object.pendingWrite(), 0u);
+        EXPECT_TRUE(object.is_reading()) << "the object does not read while its buffer is full";
+        EXPECT_EQ(object.dropped_writes(), 0u);
+        EXPECT_EQ(object.disconnected_events, 0u);
+    }
+}
+
+// The request of a write pass cannot be made -- no memory for it --: nothing is suspended for it. A pass that ends on
+// its budget leaves the reads watched beside the writability, as in 3.3.0; the object reads its peer, and its queue
+// leaves (held by a mutant: the reads held for a pass that was never asked, the object deaf and its queue stuck).
+TEST(UdpDatagramOwnErrors, AnObjectWhoseWritePassCannotBeAskedForReadsOnAndDrains) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "the sanitizer's runtime defines the allocation functions: none can be refused";
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass);
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    {
+        a_dozen_that_read_nothing peers;
+        ASSERT_NO_FATAL_FAILURE(peers.open());
+        unix_path own{"dozen-own"};
+        Paced     object;
+        ASSERT_EQ(object.transport().bind_un(own.path), 0);
+        object.start();
+        ASSERT_NO_FATAL_FAILURE(peers.queue_at(object, 100, "s"));
+        refused_allocations = 0;
+        refuses_allocations = true;
+        object.ready_to_write();
+        for (int pass = 0; pass < 50 && object.writes == 0; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        refuses_allocations = false;
+        ASSERT_GT(refused_allocations, 0u) << "the pass asked for no memory: the case proves nothing";
+        ASSERT_EQ(object.writes, budget) << "the first pass did not end on its budget";
+        EXPECT_TRUE(object.is_reading()) << "the reads are held for a pass that was not asked";
+        ASSERT_EQ(peers.sockets[0]->write("ask", 3, own.endpoint()), 3) << "errno " << errno;
+        EXPECT_TRUE(pump_until([&] { return object.received == 1u && object.pendingWrite() == 0u; }, 2000ms))
+            << "received " << object.received << ", still queued " << object.pendingWrite();
+        EXPECT_EQ(object.dropped_writes(), 0u);
+        EXPECT_EQ(object.disconnected_events, 0u);
+    }
+}
+#endif
 
 // A write that cannot be made never suspends the reads: with more than a pass's budget queued the object writes
 // before it reads again, and a socket that then refuses -- a would-block, the head kept -- has readability watched
