@@ -503,13 +503,17 @@ digest_sign_pem(const std::vector<unsigned char> &data, const std::string &priva
         throw std::runtime_error(errors.reason("Failed to update ", name, " signing context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    size_t sig_len = 0;
-    if (EVP_DigestSignFinal(md_ctx.get(), nullptr, &sig_len) != 1) {
+    // A length OpenSSL answers is held to the key's own bound, and to the room given: when an allocation of its DER
+    // encoder is refused, libcrypto's ECDSA answers success with a length of 4294967295 at either call (3.5.7, 4.0.3).
+    const int    key_bound = EVP_PKEY_get_size(pkey.get());
+    const size_t most      = key_bound > 0 ? static_cast<size_t>(key_bound) : 0;
+    size_t       sig_len   = 0;
+    if (EVP_DigestSignFinal(md_ctx.get(), nullptr, &sig_len) != 1 || sig_len > most) {
         throw std::runtime_error(errors.reason("Failed to determine ", name, " signature size: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> signature(sig_len);
-    if (EVP_DigestSignFinal(md_ctx.get(), signature.data(), &sig_len) != 1) {
+    if (EVP_DigestSignFinal(md_ctx.get(), signature.data(), &sig_len) != 1 || sig_len > signature.size()) {
         throw std::runtime_error(errors.reason(name, " signing failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 

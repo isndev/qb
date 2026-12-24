@@ -4522,6 +4522,16 @@ policy.
   `qb-io-test-system-tls-close-notify`
   (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesTheOldestEntryAndEmptiesTheQueue`).
 
+- **`ec_sign()` and `rsa_sign()` return a signature or throw when OpenSSL is refused an allocation (Huly QB-1284).**
+  With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length of 4294967295, at the
+  call that asks the signature's length and at the one that signs (OpenSSL 3.5 and 4.x): `ec_sign()` returned that
+  many octets, or 72 that verify nothing, as in 3.3.0. The length OpenSSL answers is now held to the key's own bound
+  and to the room given for the signature; past either, the call throws. Witnessed in
+  `qb-io-test-unit-crypto-refused-allocation`, where each allocation is refused in turn
+  (`ASignatureIsARealOneOrAnException`; `ACallOpenSslRefusesForWantOfMemoryLeavesNothing` and
+  `AFailureWhoseTextCannotBeBuiltLeavesNeitherEntryNorMark` hold the queue of the entry above through the same
+  refusals, OpenSSL's allocations and the program's).
+
 - **The `error()` of a refused `ssl::Context` setting names the OpenSSL error of its own call, and the thread's OpenSSL
   error queue keeps what the call found there -- where OpenSSL does not empty it, or drop its oldest past 15 entries,
   itself (Huly QB-1284).** The configuration calls (`min_version()`, `max_version()`, `trust()`, `trust_system()`,
