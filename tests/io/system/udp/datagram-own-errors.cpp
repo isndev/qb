@@ -7372,6 +7372,62 @@ TEST(UdpDatagramOwnErrors, TheLoopsOtherWatchersAreServedBetweenTwoBurstsOfAData
     qb::io::async::listener::current.clear();
 }
 
+// A write that cannot be made never suspends the reads: with more than a pass's budget queued the object writes
+// before it reads again, and a socket that then refuses -- a would-block, the head kept -- has readability watched
+// again: the request that waited is handed over with nothing written meanwhile (red before at the first test, an
+// object that read with a hundred datagrams queued; held by a mutant: the refusal leaves the watch as it was, and the
+// object is deaf for as long as its socket refuses).
+TEST(UdpDatagramOwnErrors, ADatagramObjectWhoseSocketRefusesGoesOnReading) {
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass), per_request = 100;
+    qb::io::async::init();
+    {
+        qb::io::udp::socket client, other;
+        ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+        ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        Paced server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.per_request = per_request;
+        server.start();
+        const auto        server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+        const std::size_t one       = queued_size_of(3);
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(server.received, 1u);
+        ASSERT_EQ(server.writes, budget);
+        ASSERT_FALSE(server.is_reading()) << "the object reads again with more than a pass's budget queued: the case proves nothing";
+
+        server.refuse = 1000; // the socket takes nothing from here on
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        for (int pass = 0; pass < 20 && server.received < 2; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(server.received, 2u) << "the object is deaf while its socket refuses";
+        EXPECT_GT(server.refused, 0u) << "no write was refused: the case proves nothing";
+        EXPECT_EQ(server.writes, budget) << "a datagram left while the socket refused";
+        EXPECT_EQ(server.pendingWrite(), (2 * per_request - budget) * one) << "a refused head was dropped, or written twice";
+        EXPECT_TRUE(server.is_reading());
+        EXPECT_TRUE(server.is_writing()) << "nothing watches for the head the socket refused";
+
+        server.refuse   = 0; // and takes every send again
+        std::size_t got = 0;
+        for (int pass = 0; pass < 200 && server.pendingWrite() != 0; ++pass) {
+            got += take_all(client);
+            qb::io::async::run(EVRUN_NOWAIT);
+        }
+        EXPECT_EQ(server.pendingWrite(), 0u);
+        EXPECT_EQ(server.writes, 2 * per_request) << "one write a datagram queued, refusals apart";
+        EXPECT_TRUE(server.is_reading());
+        EXPECT_FALSE(server.is_writing());
+        got += received_of(client, 2 * per_request - got);
+        EXPECT_EQ(got, 2 * per_request);
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // What the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its
 // pass asked of the loop, as before -- never a writability beside it (a pin; a mutant: the write
