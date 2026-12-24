@@ -573,6 +573,32 @@ TEST(SessionRegistry, AnExtractedHookMayDestroyItsServer) {
     }
 }
 
+// The assignment lets the old sessions go outside the registry's table and then forgot the index a broadcast of theirs
+// may have listed: an old session's destructor that ends the registry being assigned left that a destroyed registry to
+// write. The other old sessions are destroyed all the same, each once; the source keeps its own.
+TEST(SessionRegistry, AnOldSessionsDestructorMayDestroyTheRegistryBeingAssigned) {
+    using tio = session_registry_test::ending_session::transport_io_type;
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server source;
+    for (int i = 0; i < 3; ++i)
+        ASSERT_NE(source.registerSession(tio{}, book), nullptr);
+    auto target = std::make_unique<session_registry_test::ending_server>();
+    for (int i = 0; i < 8; ++i)
+        ASSERT_NE(target->registerSession(tio{}, book), nullptr);
+    book.destroyed  = 0;
+    book.on_destroy = [&] {
+        delete target.release();
+    };
+
+    static_cast<session_registry_test::ending_handler &>(*target) = source;
+    EXPECT_EQ(target, nullptr);
+    EXPECT_EQ(book.destroyed, 8u) << "the assignment destroyed " << book.destroyed << " sessions of the 8 it replaced";
+    EXPECT_EQ(source.session_count(), 3u);
+    source.stream('x');
+    for (auto const &[id, session] : source.sessions())
+        EXPECT_EQ(session->received, 1u);
+}
+
 TEST(SessionRegistry, AClearedRegistryKeepsSessionsRegisteredByTheOldDestructors) {
     session_registry_test::ledger        book;
     session_registry_test::ending_server server;
