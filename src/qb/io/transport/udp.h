@@ -319,8 +319,7 @@ public:
                 }
             }
 
-            if (new_padding)
-                out_buffer.allocate_back(new_padding);
+            out_buffer.allocate_back(new_padding); // zero fits even at the end of the allocation
             auto *p         = reinterpret_cast<pushed_message *>(out_buffer.begin() + place);
             p->size         = new_payload;
             p->storage_size = message_storage_size(new_payload);
