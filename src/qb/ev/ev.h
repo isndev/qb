@@ -645,7 +645,9 @@ ev_is_default_loop (void) EV_NOEXCEPT
     /* you can actually call it at any time, anywhere :) */
     EV_API_DECL void ev_loop_fork(EV_P) EV_NOEXCEPT;
 
-    EV_API_DECL unsigned int ev_backend(EV_P) EV_NOEXCEPT; /* backend in use by loop */
+    /* backend in use by loop -- now: an io_uring or linux aio loop refused one of its calls answers EVBACKEND_EPOLL
+       from its next pass on, so the answer can change during a loop's life */
+    EV_API_DECL unsigned int ev_backend(EV_P) EV_NOEXCEPT;
 
     EV_API_DECL void ev_now_update(EV_P) EV_NOEXCEPT; /* update event loop time */
     EV_API_DECL void ev_now_set(EV_P_ ev_tstamp mono) EV_NOEXCEPT; /* qev: supply this pass's time (an ev_clock_now reading); the next EVRUN_NOWAIT pass reads no clock */
