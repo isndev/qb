@@ -105,6 +105,15 @@ namespace qb::io::async {
 // Forward declaration
 class CoroutineScheduler;
 
+namespace detail {
+/// What `task<void>::promise_type::scheduler_` is since the promise keeps no scheduler: it reads as the pointer it was, to
+/// the calling thread's current scheduler, null with none -- the one a coroutine that runs is resumed by. Defined in scheduler.h.
+struct running_scheduler {
+    inline                     operator CoroutineScheduler *() const noexcept;
+    inline CoroutineScheduler *operator->() const noexcept;
+};
+} // namespace detail
+
 // Defined in scheduler.h. Called from task<T>::final_suspend to hand a completed
 // DETACHED (spawned) coroutine frame to the current scheduler for destruction:
 // final_suspend cannot destroy its own frame (it is suspended in it), and a
@@ -542,8 +551,8 @@ public:
          */
         std::coroutine_handle<> continuation_;
 
-        /// Pointer to the scheduler managing this coroutine
-        CoroutineScheduler *scheduler_ = nullptr;
+        /// Always null, as it always was: a scheduler takes over a `task<void>` alone (`CoroutineScheduler::spawn()`).
+        static constexpr CoroutineScheduler *scheduler_ = nullptr;
 
         /// While a coroutine that does not own this task awaits it (`co_await t` on an lvalue), the awaiter's link to
         /// this promise, which the frame's destruction clears (Huly QB-1243; detail::borrowed_task_awaiter, below).
@@ -597,16 +606,6 @@ public:
         final_suspend() noexcept {
             struct final_awaiter {
                 std::coroutine_handle<> continuation_;
-                CoroutineScheduler     *scheduler_;
-                // The PROMISE, not a copy of its exception_ptr. `final_suspend` runs on every
-                // coroutine completion, and on libc++ `exception_ptr`'s copy constructor and
-                // destructor are declared out of line — so carrying one here would add two real
-                // calls per completion to a hot path, for a value that is null in every run that
-                // does not throw. A raw pointer costs a move; the exception is read only on the
-                // branch that is about to discard it. The frame is alive throughout (we are
-                // suspended IN it, and `defer_frame_destruction` only queues the destroy), so
-                // dereferencing it in `await_suspend` is well defined.
-                promise_type *promise_;
 
                 bool
                 await_ready() const noexcept {
@@ -614,30 +613,20 @@ public:
                 }
 
                 std::coroutine_handle<>
-                await_suspend(std::coroutine_handle<> h) noexcept {
+                await_suspend(std::coroutine_handle<>) noexcept {
                     // Awaited task: symmetric-transfer to the continuation,
                     // avoiding stack overflow in deep chains. The awaiting
-                    // task<T> object owns and frees this frame.
+                    // task<T> object owns and frees this frame. No detached end here: what a
+                    // scheduler takes over is a `task<void>`, whose own final awaiter has it.
                     if (continuation_)
                         return continuation_;
-                    // Detached (spawned) task: no continuation and no task<T>
-                    // owner. Hand the frame to the scheduler to destroy on the
-                    // current run_ready() drain (we cannot destroy it here — we
-                    // are suspended in it). Without this the spawned frame leaks.
-                    if (scheduler_) {
-                        // …and nobody will ever read its result, so an exception stored by
-                        // `unhandled_exception()` is about to be destroyed unobserved. Say so.
-                        if (promise_ && promise_->has_exception())
-                            report_detached_coroutine_exception(promise_->exception());
-                        defer_frame_destruction(h);
-                    }
                     return std::noop_coroutine();
                 }
 
                 void
                 await_resume() noexcept {}
             };
-            return final_awaiter{continuation_, scheduler_, this};
+            return final_awaiter{continuation_};
         }
 
         /**
@@ -946,8 +935,8 @@ public:
         /// Continuation for coroutine composition
         std::coroutine_handle<> continuation_;
 
-        /// Scheduler pointer
-        CoroutineScheduler *scheduler_ = nullptr;
+        /// Reads as the scheduler that resumes this coroutine (see `detail::running_scheduler`).
+        static constexpr detail::running_scheduler scheduler_{};
 
         /// While a coroutine that does not own this task awaits it: the awaiter's link to this promise (see task<T>).
         void **borrower_ = nullptr;
@@ -956,6 +945,9 @@ public:
          * @brief Completion flag
          */
         bool completed_ = false;
+
+        /// A scheduler took the frame over (`spawn_tracked()`): nobody owns it, its end hands it back to be destroyed.
+        bool spawned_ = false;
 
         /// A spawned frame that completed: its index in the deferred destructions of the scheduler current then.
         std::uint32_t deferred_at_ = 0;
@@ -986,9 +978,10 @@ public:
         auto
         final_suspend() noexcept {
             struct void_final_awaiter {
-                std::coroutine_handle<> continuation_;
-                CoroutineScheduler     *scheduler_;
-                promise_type           *promise_; // see the note on task<T>'s final_awaiter
+                // The PROMISE, not a copy of its exception_ptr: on libc++ the copy constructor and the destructor of
+                // `exception_ptr` are out of line, two calls on every completion for a value that is null in every
+                // run that does not throw. The frame is alive throughout: we are suspended IN it.
+                promise_type *promise_;
 #ifdef QB_DEBUG_COROUTINES
                 std::size_t coro_id_;
 #endif
@@ -1007,12 +1000,12 @@ public:
                     // this frame). Detached (spawned): hand the frame to the
                     // scheduler to destroy on the run_ready() drain — it has no
                     // owner and cannot destroy itself here, so it would leak.
-                    if (continuation_)
-                        return continuation_;
-                    if (scheduler_) {
+                    if (promise_->continuation_)
+                        return promise_->continuation_;
+                    if (promise_->spawned_) {
                         // …and no owner means no `await_resume()`, so a stored exception would
                         // be destroyed unobserved. Report it rather than drop it.
-                        if (promise_ && promise_->exception_)
+                        if (promise_->exception_)
                             report_detached_coroutine_exception(promise_->exception_);
                         detail::defer_spawned_frame_destruction(h, promise_->deferred_at_);
                     }
@@ -1023,7 +1016,7 @@ public:
                 await_resume() noexcept {}
             };
             return void_final_awaiter{
-                continuation_, scheduler_, this
+                this
 #ifdef QB_DEBUG_COROUTINES
                 ,
                 coro_id_
