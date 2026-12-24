@@ -3246,9 +3246,8 @@ fd_reify(EV_P) {
      * which could result in an endless loop.
      * to avoid this, we do not dynamically handle fds that were added
      * during fd_reify. that means that for those backends, fdchangecnt
-     * might be non-zero during poll, which must cause them to not block.
-     * to not put too much of a burden on other backends, this detail
-     * needs to be handled in the backend.
+     * might be non-zero during poll, which must cause them to not block:
+     * ev_run does not let such a pass wait (qb Huly QB-1284).
      */
     int changecnt = fdchangecnt;
 
@@ -3326,6 +3325,9 @@ fd_kill(EV_P_ int fd) {
         ev_feed_event(EV_A_(W) w, EV_ERROR | EV_READ | EV_WRITE);
     }
 
+    /* at the end of the change list, whether it has a place there already or not: a pass whose reify killed it has
+     * something to tell and does not wait (ev_run). The reify of the second place finds nothing changed. */
+    anfds[fd].reify = 0;
     fd_change(EV_A_ fd, EV__IOFDSET | EV_ANFD_REIFY);
 }
 
@@ -5013,7 +5015,6 @@ ev_run(EV_P_ int flags) {
     EV_INVOKE_PENDING; /* in case we recurse, ensure ordering stays nice and clean */
 
     do {
-        int reify_told; /* this pass's reify killed a descriptor: its EV_ERROR is pending, the pass does not wait */
 #if EV_VERIFY >= 2
         ev_verify(EV_A);
 #endif
@@ -5058,23 +5059,20 @@ ev_run(EV_P_ int flags) {
          * ELOOP and EINVAL in a build without assertions. That pass has something to invoke, and its wait below is
          * cut to nothing; it waited its whole timeout -- the next timer, or MAX_BLOCKTIME -- before telling it. An
          * EV_ERROR callback that starts its watcher again on a descriptor still refused is told again at the next
-         * pass: fd_kill has the backend asked for it again. Counted only on a pass that could wait,
-         * as what the reify itself added: events a pass leaves pending for later are not this one's to cut the
-         * wait for. Linux aio submits its changes in its poll, which cuts its own wait the same way. */
-        {
-            unsigned int const pending_before = flags & EVRUN_NOWAIT ? 0U : ev_pending_count(EV_A);
-
-            fd_reify(EV_A);
-            reify_told = !(flags & EVRUN_NOWAIT) && ev_pending_count(EV_A) != pending_before;
-        }
+         * pass: fd_kill has the backend asked for it again. What says so is the change list: a reify leaves it empty
+         * but for what was changed while it ran, a killed descriptor always among it (fd_kill; QB-1284: the pending
+         * events were counted before and after every reify that could wait). Events a pass leaves pending for later
+         * cut no wait. Linux aio submits its changes in its poll, which cuts its own wait the same way. */
+        fd_reify(EV_A);
 
         /* calculate blocking time */
         {
             ev_tstamp waittime  = 0.;
             ev_tstamp sleeptime = 0.;
 
-            /* remember old timestamp for io_blocktime calculation */
-            ev_tstamp prev_mn_now = mn_now;
+            /* remember old timestamp for io_blocktime calculation -- qev: set by the pass that can wait, the only one
+             * that reads it (qb Huly QB-1284: read and kept on the stack by every EVRUN_NOWAIT pass) */
+            ev_tstamp prev_mn_now = EV_TS_CONST(0.);
 
             /* qev: a pass that cannot block -- EVRUN_NOWAIT, what an embedder that drives the
              * loop from its own scheduler pays on EVERY pass of a thread that owns one watcher
@@ -5092,6 +5090,8 @@ ev_run(EV_P_ int flags) {
              * g++-14): a NOWAIT pass over a timers-only loop 51 -> 22 ns, over a quiet
              * socket 132 -> 101; qb's `co_await qb::ask<E>()` with a timeout 174 -> 115. */
             if (ecb_expect_true(!(flags & EVRUN_NOWAIT))) {
+                prev_mn_now = mn_now;
+
                 /* update time to cancel out callback processing overhead */
                 time_update(EV_A_ EV_TS_CONST(EV_TSTAMP_HUGE));
 
@@ -5101,7 +5101,7 @@ ev_run(EV_P_ int flags) {
                 ECB_MEMORY_FENCE; /* make sure pipe_write_wanted is visible before we check for potential skips */
             }
 
-            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped) || reify_told))) {
+            if (ecb_expect_true(!(flags & EVRUN_NOWAIT || idleall || !activecnt || EV_WAKE_LOAD(&pipe_write_skipped) || fdchangecnt))) {
                 waittime = EV_TS_CONST(MAX_BLOCKTIME);
 
 #if EV_USE_MONOTONIC
