@@ -705,8 +705,9 @@ TEST(SubscriberList, TheDeadAreReclaimedByTheSamePublicationWhateverWasUnsubscri
             list.add(CountedId{i}, Alive{&dead});
         dead = {3, 30};
         for (int publication = 1; publication <= 2 * 1024; ++publication) {
-            if (publication == way.hole_before)
+            if (publication == way.hole_before) {
                 ASSERT_TRUE(list.remove(CountedId{10}));
+            }
             bool changed = publication != way.change_in;
             list.publish(
                 [&](CountedId const &) {
