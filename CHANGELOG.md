@@ -648,7 +648,7 @@ policy.
 - **What qb does with a session, a client, a server or a file it asks of the program's class, as in 3.3.0, and a class
   that takes a name qb must answer itself is refused (Huly QB-1284).** A class that wraps one of qb's operations by a
   member of its name has it called, wherever 3.3.0's call compiles on it; a member of that name with another purpose --
-  a data member, other arguments -- is the program's own.
+  a data member, other arguments, alone or beside qb's own member that a `using` brings in -- is the program's own.
   Asked: `write()`, `read()`, `flush()`, `eof()`, `in()`, `max_write_buffer_size()` (once an operand),
   `has_reset_on_pending_read`, `shared()` (held beside the server's reference), a file's `close()` and `do_read`, the
   `id()`, `start()` and `disconnect()` of a server's session, and a QUIC session's `flush()`, `max_write_buffer_size()`

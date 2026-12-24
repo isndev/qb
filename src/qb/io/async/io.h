@@ -58,13 +58,23 @@
 
 #define Derived static_cast<_Derived &>(*this)
 
-// Where no pointer to the class's member can be made -- a template, an overload set --, it hides one that can.
-#define QB_GIVEN_BY_THE_COMPONENT(name)                                                                   \
-    {                                                                                                     \
-        if constexpr (requires { typename std::type_identity_t<decltype(&T::name)>; })                    \
-            return detail::given_by<decltype(&T::name), detail::component_t<T>>;                          \
-        else                                                                                              \
-            return !requires { typename std::type_identity_t<decltype(&detail::component_t<T>::name)>; }; \
+// Whether the member that a call without arguments finds in the class is the one its component gives it, whatever other
+// overloads the class adds. A name of one function tells by its type. An overload set has none: the function of it that takes
+// no argument is compared with the component's. `std::bool_constant`: no pointer to a virtual function is compared in a
+// constant expression, and a class that declares one has a member of its own.
+#define QB_IS_THE_COMPONENTS(name, qualifiers)                                                                                            \
+    requires(T &object) {                                                                                                                 \
+        requires std::bool_constant<(static_cast<decltype(object.name()) (T::*)() qualifiers>(&T::name)                                   \
+                                     == static_cast<decltype(object.name()) (T::*)() qualifiers>(&detail::component_t<T>::name))>::value; \
+    }
+#define QB_GIVEN_BY_THE_COMPONENT(name)                                                                      \
+    {                                                                                                        \
+        if constexpr (requires { requires detail::given_by<decltype(&T::name), detail::component_t<T>>; })   \
+            return true;                                                                                     \
+        else if constexpr (requires(T &object) { static_cast<decltype(object.name()) (T::*)()>(&T::name); }) \
+            return QB_IS_THE_COMPONENTS(name, );                                                             \
+        else                                                                                                 \
+            return QB_IS_THE_COMPONENTS(name, const);                                                        \
     }
 
 // What `detail::class_operations` asks of the class on an io base, asked by that base: with its access, which a class may
@@ -6542,5 +6552,6 @@ io<_Derived>::feed_held_input(std::size_t const taken) noexcept {
 
 #undef QB_ASKS_THE_CLASS
 #undef QB_GIVEN_BY_THE_COMPONENT
+#undef QB_IS_THE_COMPONENTS
 #undef Derived
 #endif // QB_IO_ASYNC_IO_H
