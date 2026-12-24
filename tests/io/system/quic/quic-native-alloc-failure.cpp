@@ -1786,15 +1786,27 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
     std::size_t refused = 0;
     std::size_t n       = 1;
     for (; n < kBound; ++n) {
-        quic_native_alloc_failure_test::Trio trio;
-        qb::io::quic::settings               settings;
-        settings.idle_timeout = std::chrono::milliseconds(60);
-        trio.server->configure(settings);
-        ASSERT_TRUE(trio.connect()) << "the in-memory handshakes did not complete";
+        std::unique_ptr<quic_native_alloc_failure_test::Trio> made;
+        for (int attempt = 0; !made; ++attempt) { // a stall longer than the idle timeout ends a handshake, or a connection made first
+            ASSERT_LT(attempt, 50) << "the two connections never outlived their handshakes";
+            made = std::make_unique<quic_native_alloc_failure_test::Trio>();
+            qb::io::quic::settings settings;
+            settings.idle_timeout = std::chrono::milliseconds(60);
+            made->server->configure(settings);
+            if (!made->connect() || made->server->current_stats().active_connections != 2)
+                made.reset();
+        }
+        auto &trio = *made;
         static_cast<void>(trio.server->drain_events());
         for (auto &client : trio.clients)
             static_cast<void>(client->drain_events());
-        std::this_thread::sleep_for(std::chrono::milliseconds(300)); // past both connections' idle timeout
+        // Past both connections' idle timeout, as the library counts it: never less than three probe timeouts (RFC 9000,
+        // section 10.1), each the round trip, four times its variance and 25 ms -- a second for a handshake that a loaded host
+        // stalled 40 ms. The variance is twice the smoothed round trip at most: one late sample gives it a quarter of its excess,
+        // and the round trip an eighth.
+        const std::chrono::microseconds round_trip(trio.server->current_stats().smoothed_rtt_us);
+        std::this_thread::sleep_for(
+            std::max<std::chrono::microseconds>(std::chrono::milliseconds(300), 3 * (9 * round_trip + std::chrono::milliseconds(25))));
         arm(n);
         bool threw = false;
         try {
