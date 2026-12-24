@@ -480,7 +480,8 @@ private:
      * @param event The `event::timer` that was triggered.
      * @details With no activity recorded the fire IS the timeout -- the timer was armed for it, by the constructor or by
      *          hand -- and no clock is read (every `async::callback`). Otherwise, if `_timeout` has passed since `_last_activity`
-     *          on the loop's clock, it calls the `on(event::timer&)` method of the `_Derived` class; if not, it reschedules the
+     *          on the loop's clock, it calls the `on(event::timer&)` method of the `_Derived` class -- the activity spent:
+     *          the fires that follow read no clock until one is recorded again --; if not, it reschedules the
      *          timer for the time left, on that clock: a step of the time of day moves neither (Huly QB-1194).
      *          What the derived handler throws terminated the process under this function's `noexcept` (Huly QB-1283).
      *          An io object's timer -- a session's inactivity timeout -- is one of its handlers: the exception is
@@ -495,7 +496,17 @@ private:
      */
     void
     on(event::timer &event) {
-        const ev_tstamp after = _last_activity == 0. ? 0. : _last_activity - ev_clock_now() + _timeout;
+        ev_tstamp after = 0.;
+        if (_last_activity != 0.) {
+            after = _last_activity - ev_clock_now() + _timeout;
+            // An activity whose timeout this fire finds behind it is spent (Huly QB-1284): the clock only grows and
+            // the timeout changes only with a new activity (`setTimeout()`), so every later fire is behind it too --
+            // the timeout itself, until an activity is recorded again. Cleared before the handler, which may record
+            // one or end the object: a timer its handler arms again by hand read the clock at every fire for an
+            // activity recorded once.
+            if (after <= 0.)
+                _last_activity = 0.;
+        }
 
         if (after <= 0.) {
             // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the handler -- its
