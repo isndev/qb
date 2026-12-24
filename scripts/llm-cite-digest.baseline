@@ -267,7 +267,7 @@ llm/qb.llm.md	async/io.h:207-212	18d9d27368e4	* @note **Thread Safety:** Instanc
 llm/qb.llm.md	async/io.h:227-228	bc5b8adc7b00	base()
 llm/qb.llm.md	async/io.h:236-240	d6470b3638a4	~base() {
 llm/qb.llm.md	async/listener.h:87-99	04faa0f1d4e6	* Each thread has its own listener instance accessible via the thread...
-llm/qb.llm.md	base.h:306-306	b16b009d8fe5	this->not_ok();
+llm/qb.llm.md	base.h:552-552	b16b009d8fe5	this->not_ok();
 llm/qb.llm.md	buffered_io.h:181-183	9e81b04033ae	protocol_pass() noexcept {
 llm/qb.llm.md	channel.h:1585-1585	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
 llm/qb.llm.md	channel.h:250-250	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;

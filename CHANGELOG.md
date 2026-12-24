@@ -604,23 +604,33 @@ policy.
 ### Changed
 
 - **TCP resumes a suspended read through the ordinary framing loop (Huly QB-1284).** The client consumes retained
-  bytes before reading the socket again. For single-byte delimiters the input pipe checks a short prefix inline
-  and searches the remaining bytes with `memchr`, remembering where to resume after a short read. A successful
-  write advances the queue cursor once and a full drain resets the buffer. With no end-of-stream handler, the
-  dispatch can restore readability as its last operation after checking whether the loop stopped the watcher.
-  The bundled event loop keeps change-list allocation out of the usual watcher update path.
+  bytes before reading the socket again. A successful write advances the queue cursor once and a full drain resets
+  the buffer. With no end-of-stream handler, the dispatch restores readability as its last operation, after checking
+  whether the loop stopped the watcher. The bundled event loop keeps change-list allocation out of the usual watcher
+  update path.
 
-- **A plain standalone client's io dispatch runs no cold call on its read path, and costs no more than in 3.3.0 on
-  Apple clang (Huly QB-1284).** The hint on the read test (`[[likely]]` on `EV_READ && ok()`) also weighted the edge
-  `!ok()` takes into the merge after the read, and clang's hot/cold splitting took that merge for cold: `eof()` and
-  `handle_post_read()` of a class that declares `on(event::eof&&)` or `on(event::pending_read&&)` were moved into a
-  cold function the dispatch called on every read. `ok()` is now tested first, the readiness after it, neither with a
-  hint: nothing is split, and the read block is entered without a taken branch, on arm64 and on x86-64. Instructions
-  per dispatch, the io watcher's `invoke()` with its callees (Apple clang 21, arm64, the Release flags), 3.3.0 /
-  before / now: a client declaring every notification handler 263 / 277 / 259 to read one message, 612 / 629 / 611 to
-  read four, 118 / 111 / 111 for a drained write; a client declaring `on(message)` alone 260 / 258 / 256, 609 / 610 /
-  608, 115 / 108 / 108; a server session 1 303 / 323 / 321, 1 652 / 675 / 673, 1 158 / 175 / 175. Behaviour is
-  unchanged.
+- **A message that ends with a delimiter is framed by blocks of octets, no longer one octet at a time (Huly
+  QB-1284).** `qb::protocol::base::byte_terminated`, under the text, command and NUL-terminated JSON protocols, looks
+  at the first octets of its input one by one, compares what follows sixteen at a time with the vectors every x86-64
+  and arm64 processor has, and leaves a long read to the C library's `memchr` -- past 64 octets on x86-64, past 4 KiB
+  on arm64, where glibc and macOS compare no wider. Another architecture compares eight at a time with integer
+  arithmetic. The answers are those of 3.3.0, whatever the delimiter; no octet past the input is read; after a short
+  read the search resumes where it stopped; an input that is no `qb::allocator::pipe<char>` is read octet by octet, as
+  in 3.3.0. Instructions of the dispatch that reads one message, a client that declares `on(message)` alone (Apple
+  clang 21, arm64, the Release flags), 3.3.0 / now: 205 / 185 for an empty body, 211 / 190 for 1 octet, 240 / 219 for
+  8, 272 / 237 for 16, 464 / 244 for 64, 4 304 / 566 for 1 024. The framing call alone, over 65 536 octets and their
+  delimiter: 262 195 / 28 342 there, 221 245 / 6 768 on g++ 14, x86-64.
+
+- **A plain standalone client's io dispatch runs no cold call on its read path (Huly QB-1284).** The dispatch tests
+  `ok()` first and the readiness after it, and the readiness alone carries a hint (`[[likely]]`). One hint over both
+  (`EV_READ && ok()`) also weights the edge `!ok()` takes into the merge after the read, and clang's hot/cold
+  splitting takes that merge for cold: `eof()` and `handle_post_read()` of a class that declares `on(event::eof&&)`
+  or `on(event::pending_read&&)` then sit in a cold function the dispatch calls on every read. As written nothing is
+  split, and the read block is entered without a taken branch, on arm64 and on x86-64. Instructions per dispatch,
+  the io watcher's `invoke()` with its callees, for messages of one octet and their delimiter (Apple clang 21, arm64,
+  the Release flags), 3.3.0 / now: a client declaring every notification handler 214 / 193 to read one message,
+  415 / 373 to read four, 117 / 101 for a drained write; a client declaring `on(message)` alone 211 / 190,
+  413 / 370, 115 / 97; a server session 1 240 / 257, 1 442 / 437, 1 184 / 164. Behaviour is unchanged.
 
 - **`with_deadline()` and `repeat_while()` called without a token allocate no token (Huly QB-1283).** Their default
   token was a new `cancellation_token`, a state allocated at each call that nothing could cancel: neither function
