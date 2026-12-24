@@ -1908,6 +1908,11 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **A timer started on a loop just made never fires before its delay (Huly QB-1284).** The loop's clock was read before
+  its backend was made -- up to 42 ms before the loop was handed over, for a ring on a Linux 5.10 --, and a 20 ms
+  `ev_timer` started there with `ev_timer_start()` could fire at once, in 3.3.0 too; it is read again as the loop is
+  handed over.
+
 - **libev's default loop made again after it was destroyed is a new loop (Huly QB-1284).** Its structure is static, and
   a program that calls `ev_loop_destroy()` on `ev_default_loop()` and makes it again found in the new loop what the old
   one had left: on io_uring and linux aio a count of active watchers one short, so that its run ended at once with the
