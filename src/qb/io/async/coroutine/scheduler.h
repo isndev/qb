@@ -115,14 +115,15 @@ struct thread_loop_t {
     void const         *owner;          ///< the thread's `listener::current`; once it is gone, COMPARED, never followed
     struct ev_loop     *raw;            ///< its loop, from the moment it is built to the listener's destructor; else null
     CoroutineScheduler *scheduler;      ///< its scheduler, from its creation to its destruction; else null
-    unsigned            inline_resumes; ///< coroutines of this thread being resumed outside a `run_ready()` drain
+    std::uint64_t       init_running;   ///< the id of the actor whose `onInit()` its core is resuming by hand, its first part; else 0
+    unsigned            inline_resumes; ///< coroutines of this thread being resumed outside a `run_ready()` drain, that one aside
     thread_loop_phase   phase;
     core_runs_t const  *core_runs; ///< the counters of the core this thread runs; null off a core
 
-    /// A coroutine of this thread is being resumed outside a `run_ready()` drain.
+    /// A coroutine of this thread is being resumed outside a `run_ready()` drain: an `onInit()`, or an `ask` reply's.
     [[nodiscard]] bool
     resuming_inline() const noexcept {
-        return inline_resumes != 0;
+        return init_running != 0 || inline_resumes != 0;
     }
 };
 
@@ -145,7 +146,8 @@ thread_loop() noexcept {
 struct run_mark {
     std::uint64_t count    = 0;       ///< the events, the passes and the replays, each of which only grows
     void const   *callback = nullptr; ///< tells apart the callbacks of one tick phase, which counts nothing
-    unsigned      resumes  = 0;       ///< tells a coroutine resumed by hand -- an `onInit()`, a reply's -- from what resumes it
+    std::uint64_t init     = 0;       ///< tells an `onInit()` from another, and from what adds its actor
+    unsigned      resumes  = 0;       ///< tells a coroutine resumed by hand, a reply's, from what resumes it
     friend bool   operator==(run_mark const &, run_mark const &) = default;
 };
 
@@ -155,7 +157,7 @@ current_run() noexcept {
     if (thread.core_runs == nullptr)
         return {};
     core_runs_t const &runs = *thread.core_runs;
-    return {*runs.events + *runs.passes + *runs.replays, *runs.callback, thread.inline_resumes};
+    return {*runs.events + *runs.passes + *runs.replays, *runs.callback, thread.init_running, thread.inline_resumes};
 }
 
 /// The thread's `listener::current` is destroyed: nothing will pump this thread again.
@@ -190,7 +192,8 @@ void report_refused_scheduler_reset(void const *scheduler) noexcept;
 
 /**
  * @brief For its lifetime, a coroutine of this thread is being resumed OUTSIDE a `run_ready()` drain: inline, by the
- *        handler that routed its `ask` reply (`ask_awaiter::deliver_thunk`) or by the core, for an `onInit()`.
+ *        handler that routed its `ask` reply (`ask_awaiter::deliver_thunk`). The core says it of an `onInit()` by naming
+ *        its actor (`thread_loop_t::init_running`).
  * @details A teardown reached from that coroutine -- `exit()` in its body ends the thread's listener -- then finds a
  *          frame executing, exactly as under a drain, and the scheduler that owns it destroys nothing
  *          (`CoroutineScheduler::must_abandon()`): without the mark it destroyed the frame that was running.
@@ -539,7 +542,7 @@ private:
         if (in_run_ready_)
             return true;
         detail::thread_loop_t const &thread = detail::thread_loop();
-        return thread.inline_resumes != 0 && (thread.scheduler == this || current_ == this);
+        return thread.resuming_inline() && (thread.scheduler == this || current_ == this);
     }
     friend bool detail::resuming_one_of_its_own(CoroutineScheduler const &scheduler) noexcept;
 

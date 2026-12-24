@@ -1240,7 +1240,7 @@ public:
             // `onInit()` ends the listener from inside it -- they pump the loop ALONE: a whole pass would resume the
             // coroutines queued behind the executing one, and each that finished would destroy its locals in the
             // middle of that teardown (Huly QB-1246). Under a drain `run_ready()` refuses by itself.
-            const bool loop_alone = detail::thread_loop().inline_resumes != 0;
+            const bool loop_alone = detail::thread_loop().resuming_inline();
             for (int i = 0; i < 4; ++i) {
                 if (loop_alone) [[unlikely]]
                     _loop.run(EVRUN_NOWAIT);
