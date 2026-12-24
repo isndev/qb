@@ -689,6 +689,9 @@ TEST(CryptoOpensslErrorQueue, AKeyOperationNamesTheQueuesOldestEntryAndLeavesItE
          "Key derivation failed: ", 0},
         {"x25519_key_exchange(), raw, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x.first, zero_key)); },
          "Key derivation failed: ", 0},
+        // A name OpenSSL knows that is no curve: the parameter is taken, and the key generation itself is refused.
+        {"generate_ec_keypair(), a name that is no curve", [&] { static_cast<void>(crypto::generate_ec_keypair("SHA256")); },
+         "EC key generation failed: ", 0},
     });
     // Calls that do not throw: forged signatures refused, well formed and wrong -- OpenSSL queues for each (three
     // entries for RSA, one for EC and for Ed25519 on 3.5.7, 3.6.3 and 4.0.3; none for those two on 3.0.2) --, and a key

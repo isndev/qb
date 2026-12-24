@@ -137,7 +137,7 @@ generate_pem_keypair(int type, const char *name, Configure &&configure) {
 
     EVP_PKEY *generated = NULL;
     if (EVP_PKEY_keygen(ctx.get(), &generated) != 1) {
-        throw std::runtime_error(errors.reason(name, " key generation failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason(name, " key generation failed: ")); // generate_ec_keypair("SHA256")
     }
     const detail::openssl_ptr<EVP_PKEY> pkey{generated};
 
