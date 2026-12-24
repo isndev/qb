@@ -1878,6 +1878,17 @@ protected:
     send(std::string const &datagram) {
         ASSERT_EQ(peer.write(datagram.data(), datagram.size(), to), static_cast<int>(datagram.size()));
     }
+
+    /// One datagram of more requests than a write pass writes answers (`datagrams_a_pass`, Huly QB-1284): the write
+    /// half of the dispatch that read it leaves the last answer queued, and `on(event::pending_write)` is handed. Two
+    /// requests did when a pass wrote one datagram.
+    void
+    send_more_than_a_pass_answers() {
+        std::string requests;
+        for (int request = 0; request <= qb::io::async::detail::datagrams_a_pass; ++request)
+            requests += "one\n";
+        send(requests);
+    }
 };
 
 struct DatagramObjectName {
@@ -1990,12 +2001,12 @@ TYPED_TEST(DestroyedInADatagramHandler, InOnEosThatThenThrows) {
     EXPECT_EQ(this->tally.eoss, 1);
 }
 
-TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteOfTheFirstOfTwoAnswers) {
+TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteOfAPassThatLeftAnAnswerQueued) {
     this->object->answers             = true;
     this->object->hooks.pending_write = [&] {
         this->object.reset();
     };
-    this->send("one\ntwo\n"); // two answers queued, one datagram a write: the first write leaves the second
+    this->send_more_than_a_pass_answers(); // the pass writes its budget of answers and leaves the last
     ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
     settle();
     EXPECT_EQ(this->tally.pending_writes, 1);
@@ -2008,7 +2019,7 @@ TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteThatThenThrows) {
         this->object.reset();
     };
     this->object->hooks.throw_after_pending_write = true;
-    this->send("one\ntwo\n");
+    this->send_more_than_a_pass_answers();
     ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
     settle();
     EXPECT_EQ(this->tally.pending_writes, 1);
@@ -2169,7 +2180,7 @@ TYPED_TEST(DestroyedInADatagramHandler, InOnPendingWriteThatThenThrowsIsLoggedAs
         this->object.reset();
     };
     this->object->hooks.throw_after_pending_write = true;
-    this->send("one\ntwo\n");
+    this->send_more_than_a_pass_answers();
     ASSERT_TRUE(run_until([&] { return this->object == nullptr; })) << "the pending write never came";
     settle();
     expect_logged_as_destroyed(log.drained(), "on(event::pending_write)");

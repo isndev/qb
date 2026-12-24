@@ -1082,28 +1082,34 @@ withdraw_write_pass(Component &component) noexcept {
 inline constexpr int datagrams_a_pass = 64;
 
 /**
- * @brief A datagram object whose queue's head is named to an AF_UNIX destination writes on in the same pass (Huly
- *        QB-1284): Linux reports an AF_UNIX datagram socket writable only under a quarter of its send
- *        buffer charged -- what its peers have not read yet stays charged to it --, while its sends succeed up to the
- *        whole, and a writability that a peer that does not read withholds never comes.
+ * @brief What a write pass of a datagram object writes after its first datagram: the datagrams queued behind it, in
+ *        the same pass, whatever their destinations (Huly QB-1284). A pass wrote ONE datagram to an IP destination:
+ *        a handler that answers in two statements queues two, so with a request waiting at every pass the queue grew
+ *        by a datagram a request, every answer later than the one before, up to `max_write_buffer_size()`, where the
+ *        object ends for every peer (3.3.0 the same for two `publish_to()`; its two statements were one datagram).
  * @details `written` is the pass's first write's answer, counted here into `bytes` with every one after it but the
  *          last, whose answer is returned for the caller's own handling: a datagram written, nothing left, a
- *          would-block kept, an error. `datagrams_a_pass` at most, so that the object's reads and the loop's other
- *          watchers are served between two passes; a pass that ends on that budget with a head that still writes on
- *          asks the loop for the next one (what a pass left waited for the object's next read), and
- *          one that ends on a head kept for a would-block leaves it to its caller, which asks for a later try. As
- *          `noexcept` as the component's `write()`: one of an application's that throws is its caller's to contain,
- *          from the pass's second datagram as from its first.
+ *          would-block kept, an error. `datagrams_a_pass` at most, so that the loop's other watchers are served
+ *          between two passes; what a pass leaves on that budget is written before the object reads again (its
+ *          caller's: `io<>::write_before_the_next_read()`), so the queue of an object that answers every request
+ *          stays under what ONE request queues. A head named to an AF_UNIX destination has the next pass asked of the
+ *          loop here: Linux reports such a socket writable only under a quarter of its send buffer charged -- what
+ *          its peers have not read stays charged to it --, while its sends succeed up to the whole, and a writability
+ *          that a peer that does not read withholds never comes. A pass that ends on a head kept for a would-block
+ *          leaves it to its caller, which asks for a later try. As `noexcept` as the component's `write()`: one of
+ *          an application's that throws is its caller's to contain, from the pass's second datagram as from its first.
  */
 template <typename Component>
-QB_NOINLINE QB_COLD int
+QB_NOINLINE int
 write_on(Component &component, event::io &watcher, int written, std::size_t &bytes) noexcept(noexcept(component.write())) {
-    for (int left = datagrams_a_pass - 1; left > 0 && written >= 0 && datagram_transport(component).head_writes_on(); --left) {
+    const auto next = [&]() noexcept(noexcept(component.write())) {
         bytes += static_cast<std::size_t>(written);
         written = component.write();
         if (written == qb::io::ErrDatagramDropped)
             written = 0;
-    }
+    };
+    for (int left = datagrams_a_pass - 1; left > 0 && written >= 0 && component.pendingWrite() != 0; --left)
+        next();
     if constexpr (asks_write_passes<Component>) {
         if (written >= 0 && datagram_transport(component).head_writes_on())
             ask_write_pass(component, watcher);
@@ -3445,11 +3451,8 @@ private:
                     // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as nothing, the queue goes on.
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
                         ret = 0;
-                    if constexpr (requires { detail::datagram_transport(Derived).head_writes_on(); }) {
-                        if (unlikely(ret >= 0
-                                     && detail::datagram_transport(Derived).head_writes_on())) // an AF_UNIX destination's head: written on
-                            ret = detail::write_on(Derived, this->_async_event, ret, _bytes_written);
-                    }
+                    if (unlikely(ret >= 0 && Derived.pendingWrite() != 0)) // what is queued behind it: written on, in this pass
+                        ret = detail::write_on(Derived, this->_async_event, ret, _bytes_written);
                 }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
@@ -4454,16 +4457,6 @@ private:
         return _on_message && !_protocol_list.ending();
     }
 
-    /// Whether what a write pass left queued has its next pass asked of the loop already: the head of a datagram
-    /// object's queue writes on, and `detail::write_on()` asked for it -- no writability is watched for that head.
-    [[nodiscard]] bool
-    head_has_its_pass() noexcept {
-        if constexpr (detail::asks_write_passes<_Derived>)
-            return detail::datagram_transport(Derived).head_writes_on();
-        else
-            return false;
-    }
-
     /// Writability watched: what `ready_to_write()` does, less the write pass a datagram object may ask of its loop
     /// there.
     void
@@ -4925,8 +4918,8 @@ public:
      *        `publish_to(to, data, size)` then `ready_to_write()`.
      * @details What a handler queues through what asks nothing of the loop -- `publish_to()`, the transport's
      *          `publish(data, size)`, a raw `out()` build -- leaves with the write half of its
-     *          dispatch: the first datagram at once, the others a datagram a pass, writability watched for them
-     *          (they waited for the object's next read). Outside the dispatch of a message nothing asks for them:
+     *          dispatch: every datagram, 64 a pass at most, what is left written before the next read (all but
+     *          the first waited for the object's next read). Outside the dispatch of a message nothing asks for them:
      *          `ready_to_write()` after them.
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
@@ -5286,6 +5279,46 @@ private:
     }
 
     /**
+     * @brief A datagram object's write pass ended on its budget with datagrams left: they are written before the object
+     *        reads again (Huly QB-1284). A handler may queue more than a pass writes -- `datagrams_a_pass` --: read
+     *        again at once, the object queued a request's answers at every pass and wrote a budget of them, its queue
+     *        growing with the number of requests, up to its cap and the object's end.
+     * @details Writability alone is watched, so the passes that follow are write passes, one an iteration -- the
+     *          loop's other watchers are served between two --, and the pass that empties the queue watches
+     *          readability again (`drained()`). For a head named to an AF_UNIX destination the next pass is the one
+     *          `detail::write_on()` asked of the loop, and nothing is watched meanwhile: no writability may come for it
+     *          (when that request could not be made the watch stays as it is: the object's next read, as before). Only
+     *          while the writes succeed: a pass the socket refuses watches readability again
+     *          (`read_under_a_refusal()`). An object that is ending is asked nothing.
+     */
+    QB_NOINLINE QB_COLD void
+    write_before_the_next_read() noexcept {
+        if (!is_connected())
+            return;
+        int watched = EV_WRITE;
+        if constexpr (detail::asks_write_passes<_Derived>) {
+            if (detail::datagram_transport(Derived).head_writes_on()) {
+                if (!detail::write_pass_access::of(Derived))
+                    return;
+                watched = EV_NONE;
+            }
+        }
+        if (this->_async_event.events != watched)
+            this->_async_event.set(watched);
+    }
+
+    /// The socket refused a datagram object's write (a would-block): the object reads again, whatever is queued -- a
+    /// write that cannot be made never suspends the reads (`write_before_the_next_read()` had). Readability as a
+    /// drain restores it: none under `pause_reading()`, none while `close_after_deliver()` drains.
+    QB_NOINLINE QB_COLD void
+    read_under_a_refusal() noexcept {
+        if (!(this->_async_event.events & EV_READ) && _protocol->ok()) {
+            if (const int interest = read_interest())
+                this->_async_event.set(this->_async_event.events | interest);
+        }
+    }
+
+    /**
      * @brief Handles write operations and post-write events.
      * @param restore_read Set when the caller can restore readability after checking for a stopped watcher.
      * @return true if write succeeded, false if an error occurred.
@@ -5301,10 +5334,10 @@ private:
             // other peer for one that could not be reached.
             if (unlikely(raw_ret == qb::io::ErrDatagramDropped))
                 raw_ret = 0;
-            if constexpr (requires { detail::datagram_transport(Derived).head_writes_on(); }) {
-                if (unlikely(raw_ret >= 0 && detail::datagram_transport(Derived).head_writes_on())) // an AF_UNIX destination's head: written on
-                    raw_ret = detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written);
-            }
+            // What is queued behind it is written on, in this pass. Not by an object that is ENDING: its last pass
+            // writes one datagram, as before.
+            if (unlikely(raw_ret >= 0 && Derived.pendingWrite() != 0 && _reason == 0 && this->_async_event.is_active()))
+                raw_ret = detail::write_on(Derived, this->_async_event, raw_ret, _bytes_written);
         }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)
@@ -5326,6 +5359,8 @@ private:
                     // and for a later try when its head writes on: no writability may come for it, and the peers
                     // that filled the buffer may have read by then.
                     watch_writability();
+                    if constexpr (detail::resets_input_per_read<_Derived>)
+                        read_under_a_refusal(); // a write that cannot be made never suspends the reads
                     if constexpr (detail::asks_write_passes<_Derived>) {
                         if (detail::datagram_transport(Derived).head_writes_on())
                             detail::ask_write_pass(Derived, this->_async_event, true);
@@ -5363,20 +5398,21 @@ private:
                 // writability for what the handler queued through what asks nothing of the loop -- a raw `out()` build
                 // on any transport, `publish_to()` and `publish(data, size)` on a datagram's. A STREAM's write is one
                 // send, which may take PART of the queue (a positive count: a would-block returned above, and watches
-                // by itself); a datagram transport writes ONE datagram a call. What was left waited for the object's
-                // next read: for ever from a peer that reads its answer before it sends anything more, and on a quiet
-                // datagram server (Huly QB-1284: before 3.4 too). Writability is watched for it, as a
-                // publish asks -- the mask alone, whatever readability is watched: none under `pause_reading()` --, and
-                // the drain watches `read_interest()` alone again. `close_after_deliver()` sets no reason: its drain
-                // is watched here. Not for a datagram head that writes on, whose pass `write_on()` asked for
-                // (`head_has_its_pass()`). And not for an object that is ENDING: the event its `disconnect()` fed
-                // disposes it when the loop next dispatches it, in this same pass, whatever is queued -- dropped with a
-                // connection, kept for a datagram object's restart --, so a watch would change the watcher's mask for a
-                // write that is never made. (It would drop nothing: `set()` modifies the watcher in place, and the
-                // fed event stays pending -- `output<>`'s writability STARTS its watcher, which is why that base asks
-                // nothing of an ending object.) Tested first: writability already watched -- every pass an EV_WRITE
-                // readiness asked for -- costs this path one test.
-                if (!(this->_async_event.events & EV_WRITE) && is_connected() && !head_has_its_pass())
+                // by itself). What was left waited for the object's next read: for ever from a peer that reads its
+                // answer before it sends anything more (Huly QB-1284: before 3.4 too). Writability is watched for it,
+                // as a publish asks -- the mask alone, whatever readability is watched: none under `pause_reading()`
+                // --, and the drain watches `read_interest()` alone again. `close_after_deliver()` sets no reason: its
+                // drain is watched here. Not for an object that is ENDING: the event its `disconnect()` fed disposes
+                // it when the loop next dispatches it, in this same pass, whatever is queued, so a watch would change
+                // the watcher's mask for a write that is never made. (It would drop nothing: `set()` modifies the
+                // watcher in place, and the fed event stays pending -- `output<>`'s writability STARTS its watcher,
+                // which is why that base asks nothing of an ending object.) Tested first: writability already watched
+                // -- every pass an EV_WRITE readiness asked for -- costs this path one test.
+                // A DATAGRAM object's pass has written on to its budget (`detail::write_on()`), and what it leaves is
+                // written before the object reads again: out of line, `write_before_the_next_read()`.
+                if constexpr (detail::resets_input_per_read<_Derived>)
+                    write_before_the_next_read();
+                else if (!(this->_async_event.events & EV_WRITE) && is_connected())
                     watch_writability();
             }
             if constexpr (qb::has_on<_Derived, event::pending_write>) {
