@@ -543,11 +543,14 @@ iouring_enter_getevents(EV_P) {
  * A reading feeds events and asks for descriptors to be armed again, and it is made wherever a submission is: under
  * fd_reify too, when the submission ring is full (iouring_get_sqe()). fd_reify is written for that: a change made
  * while it runs is kept for the next reify, and an event of a descriptor whose change is still to be made is dropped
- * by fd_event, as always -- that change arms its poll again. What was told must not wait behind a blocking pass: ev_run
- * cuts the wait of a pass whose reify left something pending, and a descriptor armed again here, with no event to
- * feed, leaves nothing pending -- so the loop's own timerfd watcher is fed, whose callback reads the timerfd, finds no
- * expiry and leaves the standing deadline alone. A blocking pass refused in its own submission is told through the
- * timeout and the deadline it handed (iouring_enter_submit_inline()). */
+ * by fd_event, as always -- that change arms its poll again. A reading can also take the completion of the descriptor
+ * whose change is being made, as its POLL_REMOVE asks for an entry: that change and the next reify then arm a poll each,
+ * of one generation, and its handler can be called with nothing to read, which libev allows (ev.pod, "spurious"
+ * readiness notifications). What was told must not wait behind a blocking pass: ev_run cuts the wait of a pass whose
+ * reify left something pending, and a descriptor armed again here, with no event to feed, leaves nothing pending -- so
+ * the loop's own timerfd watcher is fed, whose callback reads the timerfd, finds no expiry and leaves the standing
+ * deadline alone. A blocking pass refused in its own submission is told through the timeout and the deadline it handed
+ * (iouring_enter_submit_inline()). */
 ecb_noinline ecb_cold static unsigned
 iouring_submit_busy(EV_P) {
     int      tfd_fired = 0;
