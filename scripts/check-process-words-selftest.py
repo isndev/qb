@@ -8,11 +8,18 @@ process, `--root`), and requires its verdict:
 
   * each pattern, each of its forms, planted alone -- the hit, at the line it was planted on, under that pattern's
     name in the census, and nothing else;
-  * a phrase split across a comment's line break -- one hit, on the line where it starts;
+  * every word of every list the patterns are made of -- the ordinals, the numbers, the machines, what follows a lot,
+    what stands before a spec --, spelled here and never read from the guard: a line a word in one file, and each line's
+    hit in its own words, so that a word dropped from a list is seen even where a shorter one inside it still matches;
+  * a phrase split across a comment's line break -- one hit, on the line where it starts --, behind each marker that
+    opens a continuation line;
   * each near-miss -- code review, pass by value, the loop's own passes, a round trip, role as an HTTP or a database
     word, and the innocent uses the corpus holds -- planted alone and NOT caught;
   * the vacuous runs refused (exit 2): an empty repository, a tree under its floor, a binary file alone, a floor of
-    zero, a directory git does not know;
+    zero; and git's own refusals, in its words: a directory it does not know, a revision there is not, a blob its store
+    lost, one it cannot read;
+  * a tracked file the working tree no longer holds: counted, and each file behind it read under its own name; the count
+    of the lines read;
   * a hit in a file's name, in a file not yet added, in a text of 16-bit units; a file git ignores left alone;
   * a run from a hook, where git exports GIT_DIR: the guard reads the directory asked for, and this control leaves the
     caller's repository as it was;
@@ -21,7 +28,12 @@ process, `--root`), and requires its verdict:
   * a NUL in a file's first 8000 bytes making it binary and one past them leaving it a text whose plant is read; a
     link and a submodule, as the index and a revision's tree hold them, never read as files;
   * the guard's own files -- its patterns, its docstring, this control and the workflow that runs both -- read clean;
-  * a guard whose pattern no longer reads its own example, or reads a near-miss, refused before it reads a file.
+  * a guard whose pattern no longer reads its own example, each of the thirteen, or reads a near-miss, refused before
+    it reads a file.
+
+What no case can tell, the guard's answer being the same without it: the marker `*` not read before a `/` (the `/` left
+behind it begins no pattern's word, as the `*/` does not), and the two bounds that keep a phrase to its line, moved by
+one onto the blank that joins two lines (no phrase begins or ends with a blank).
 
 Each plant is assembled from pieces at run time, so this file holds none of the phrases it plants (the self case
 proves it), and each is asserted LANDED -- the file holds it, git tracks it -- before the guard is allowed an opinion.
@@ -138,6 +150,34 @@ PLANTS = [
      "dev/" + "analysis/TEMPLATE-LINKAGE-AUDIT-3.0.md"),
 ]
 PATTERNS = sorted({p for p, _, _ in PLANTS})
+
+# Every word of the lists the patterns are made of, spelled here and never read from the guard: (pattern, what stands
+# before the hit, the hit). The words of the hit are compared: `seventh` alone would still be hit in `twenty-seventh`.
+_UNITS = "first second third fourth fifth sixth seventh eighth ninth".split()
+_ORDINALS = (_UNITS + ("tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth "
+                       "nineteenth twentieth thirtieth").split() + [f"{t}-{u}" for t in ("twenty", "thirty")
+                                                                    for u in _UNITS])
+_LOTS = "own mutant mutants measure measures base tree change changes commit commits".split()
+EVERY_WORD = (
+    [("review-ordinal", "the ", w + " " + "review") for w in _ORDINALS + ["31st", "22nd", "23rd", "12th"]]
+    + [("review-ordinal", "the ", "fourth " + w + " " + "reviews") for w in ("independent", "focused")]
+    + [("review-number", "", "review" + " (" + w) for w in ("1st", "2nd", "3rd", "12th")]
+    + [("pass-ordinal", "the ", w + " " + "pass") for w in _ORDINALS if w not in ("first", "second", "third",
+                                                                                  "sixteenth")]
+    + [("pass-ordinal", "the ", "fourth " + "passes")]
+    + [("round-number", "", "round " + w) for w in "three four five six seven eight nine ten eleven twelve".split()]
+    + [("reviewer", "told ", "by " + w + " reviewer") for w in ("the", "a")]
+    + [("machine", "on ", "the " + w + " machine") for w in ("other", "Windows", "Linux", "macOS", "WSL")]
+    + [("work-unit", "red ", w + " " + t + " lot") for w in ("before", "outside", "of") for t in ("the", "this")]
+    + [("work-unit", "", "the " + "lot's " + w) for w in _LOTS]
+    + [("suite-spec", "", w + " " + "spec") for w in ("restructure", "Restructure", "suite", "Suite", "test-suite",
+                                                      "Test-suite")]
+    + [("suite-spec", "", "spec " + w) for w in ("addition", "additions", "strengthening", "strengthenings")]
+    + [("suite-spec", "", "qb" + w + "-c15") for w in ("io", "core")]
+    + [("superproject-doc", "see ", "dev/" + w + "/a.md") for w in ("analysis", "tests-audit")])
+# Each marker that opens a continuation line: a phrase crosses the line end behind every one of them.
+LEADERS = ("//", "///", "//!", "///!", "/*", "/**", "/*!", "*", "**", "#", "##", "--", ";", ";;", ">", ">>", "%", "%%",
+           "")
 # The first plant of a pattern, for the cases below that need one hit of a known pattern.
 FIRST = {p: next(x for x in PLANTS if x[0] == p) for p in PATTERNS}
 
@@ -165,7 +205,7 @@ NEAR_MISSES = [
     "// So round 2 below; rounds of three requests, a round-2 key",
     "// pass by value, never by reference",
     "// the first pass of the loop flushes it",
-    "// a second pass over the buffer",
+    "// a second pass over the buffer; the third pass of the loop reads what the second left",
     "// a two-pass scan of the headers",
     "// the bytes pass through untouched",
     "// the build passes the test suite",
@@ -178,6 +218,9 @@ NEAR_MISSES = [
     "// so that the compiler is the reviewer",
     "## Anything a reviewer should know",
     '{"istio-pilot", "15011"},',
+    "// istio-pilot's port, an autopilot's heading",
+    "// a code-reviewer's bot, a prereviewer's page",
+    "// a re-implementer's choice, a coimplementer's",
     "- **Shipping a native binary to other machines.** It can fault.",
     "// tuned for the machine that built it; a state machine; the M4 Pro",
     "An independent review then found it; nine rounds of independent review, the last clean.",
@@ -315,6 +358,25 @@ def main() -> int:
             ok = rc == 1 and got == [f"src/split.h:2: {words}"]
             r.verdict(ok, "CAUGHT", f"{pattern} split: {text.splitlines()[0].strip()!r}", f"exit {rc}, hits {got}")
 
+        print("every word of each list and every continuation line's marker, a line each in one file:")
+        # An empty line between two, so that none is read into the next.
+        repo = r.repo({"notes/words.md": "".join(at + words + "\n\n" for _, at, words in EVERY_WORD).encode()})
+        rc, out = r.run("--root", repo)
+        want = [f"notes/words.md:{2 * n + 1}: {words}" for n, (_, _, words) in enumerate(EVERY_WORD)]
+        got = hit_lines(out)
+        crc, cout = r.run("--root", repo, "--census")
+        counts = {p: n for p, n in census(cout).items() if n}
+        r.verdict(rc == 1 and got == want and counts == {p: sum(q == p for q, _, _ in EVERY_WORD) for p in counts},
+                  "CAUGHT", f"{len(EVERY_WORD)} words, each hit once, in its own words",
+                  f"exit {rc}, not hit: {sorted(set(want) - set(got))}, hit: {sorted(set(got) - set(want))}, {counts}")
+        text = "".join(f"{m} by the\n  {m} " + "reviewer\n\n" for m in LEADERS)
+        rc, out = r.run("--root", r.repo({"notes/leaders.md": text.encode()}))
+        got = hit_lines(out)
+        want = [f"notes/leaders.md:{3 * n + 1}: " + "by the" + " reviewer" for n in range(len(LEADERS))]
+        r.verdict(rc == 1 and got == want, "CAUGHT",
+                  f"a phrase across a line end behind each of {len(LEADERS)} markers",
+                  f"exit {rc}, not read behind {[m for n, m in enumerate(LEADERS) if want[n] not in got]}")
+
         print("each near-miss planted alone, never caught:")
         for line in NEAR_MISSES:
             repo = r.repo({"notes/miss.md": ("# a page\n" + line + "\n").encode()})
@@ -338,7 +400,44 @@ def main() -> int:
         r.verdict(rc == 2 and "at least 1" in out, "CAUGHT", "a floor of zero is a usage error", f"exit {rc}")
         plain = r.repo({"x.txt": b"x\n"}, git=False)
         rc, out = r.run("--root", plain)
-        r.verdict(rc == 2, "CAUGHT", "a directory git does not know", f"exit {rc}")
+        r.verdict(rc == 2 and "git rev-parse --show-toplevel: " in out, "CAUGHT",
+                  "a directory git does not know, in git's words", f"exit {rc}, {out.strip()[-160:]!r}")
+
+        print("a revision there is not, a blob the store lost, one it cannot read, a file gone from the working tree:")
+        # Text whose object, cut short, still tells its size: git gives up in the middle of it.
+        text = "".join(f"line {k * 7919 % 10007}\n" for k in range(4000)).encode()
+        repo = r.repo({"a.txt": text, "b.txt": b"clean\n"})
+        r.git(repo, "commit", "-q", "-m", "a revision")
+        rc, out = r.run("--root", repo, "--rev", "nosuch")
+        r.verdict(rc == 2 and "git ls-tree -r -z --full-tree nosuch: " in out, "CAUGHT", "a revision there is not",
+                  f"exit {rc}, {out.strip()[-160:]!r}")
+        oid = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD:a.txt"], capture_output=True, check=True,
+                             env=r.env).stdout.decode().strip()
+        held = os.path.join(repo, ".git", "objects", oid[:2], oid[2:])
+        with open(held, "rb") as fh:
+            data = fh.read()
+        for label, words, rest in (("cannot read", "git cat-file --batch failed", data[:len(data) // 2]),
+                                   ("does not hold", f"git cat-file: {oid} is not a blob", None)):
+            os.chmod(held, 0o600)
+            if rest is None:
+                os.remove(held)
+            else:
+                with open(held, "wb") as fh:
+                    fh.write(rest)
+            rc, out = r.run("--root", repo, "--rev", "HEAD")
+            r.verdict(rc == 2 and words in out and "Traceback" not in out, "CAUGHT",
+                      f"a revision's blob the store {label}", f"exit {rc}, {out.strip()[-160:]!r}")
+        repo = r.repo({"a.md": b"one\n", "b.md": b"two\ntwo, its line not ended", "c.md": b"",
+                       "d.md": (FIRST["pilot"][1] + "\n").encode()})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 1 and "4 text files (4 lines) read" in out and "absent" not in out, "CONFIRMED",
+                  "the lines read are counted, the last one ended or not", f"exit {rc}, {out.strip()[-400:]!r}")
+        os.remove(os.path.join(repo, "a.md"))
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 1 and hit_lines(out) == ["d.md:1: " + FIRST["pilot"][2]] and
+                  "3 text files (3 lines) read" in out and ", 1 absent" in out, "CAUGHT",
+                  "a file gone from the working tree is counted, and those behind it keep their own text",
+                  f"exit {rc}, hits {hit_lines(out)}, {out.strip()[-400:]!r}")
 
         print("line ends, binary files, paths, revisions:")
         body = ["// head", FIRST["review-number"][1], "// the " + "thirteenth", "// pass read it",
@@ -518,7 +617,9 @@ def main() -> int:
         clean = r.repo({"ok.txt": b"clean\n"})
         # Each mutation names the guard's own source text: it must occur exactly once (the plant landed) or the case
         # is MISSED, never skipped -- a guard rewritten past this control is a control to rewrite with it.
-        for k, (label, old, new) in enumerate((
+        blind = tuple((f"{p} reads nothing", f'("{p}", re.compile(',
+                       f'("{p}", re.compile("(?!)") if True else re.compile(') for p in PATTERNS)
+        for k, (label, old, new) in enumerate(blind + (
                 ("the role noun's word no longer read", r'pilots?\b|(?<![\w-])pilot" + APOS',
                  r'pil0ts?\b|(?<![\w-])pil0t" + APOS'),
                 ("a number after the word no longer read", r'"(?:\d+[\w-]*|X[A-Z]*', r'"(?:\d{9}[\w-]*|X[A-Z]*'),
