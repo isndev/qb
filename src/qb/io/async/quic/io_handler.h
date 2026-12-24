@@ -645,12 +645,16 @@ protected:
         // Under a call of the endpoint -- the dispatch of a drain, every data event the facades are told -- a call of its
         // own would be no outermost one: that call lets go what a handler held, and the program's code under this one
         // runs under frames of its own, each read as that code returns.
-        if (qb_registry_::a_call_is_open(ep)) [[likely]]
-            return qb_registry_::admit_in_call(*this, ep, ev, server_role);
-        auto       call = qb_registry_::call_on(ep);
-        const bool told = qb_registry_::admit_in_call(*this, ep, ev, server_role);
-        call.finish();
-        return told;
+        if constexpr (detail::on_qbs_endpoint<Endpoint>) {
+            if (qb_registry_::a_call_is_open(ep)) [[likely]]
+                return qb_registry_::admit_in_call(*this, ep, ev, server_role);
+            return qb_registry_::admit_outside_a_call(*this, ep, ev, server_role);
+        } else {
+            auto       call = qb_registry_::call_on(ep);
+            const bool told = qb_registry_::admit_in_call(*this, ep, ev, server_role);
+            call.finish();
+            return told;
+        }
     }
 
     /**
@@ -838,8 +842,19 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             return self.finish_session(ep, *found, server_role);
     }
 
+    /// `admit_in_call()` for data fed to qb's endpoint while no call of it is open: in one of its own. Out of line: the
+    /// path of every read is the other one.
     template <typename Endpoint>
-    [[nodiscard]] static bool
+    [[nodiscard]] QB_NOINLINE QB_COLD static bool
+    admit_outside_a_call(io_handler &self, Endpoint &ep, event::stream_data const &ev, bool server_role) {
+        auto       call = call_on(ep);
+        const bool told = admit_in_call(self, ep, ev, server_role);
+        call.finish();
+        return told;
+    }
+
+    template <typename Endpoint>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
     admit_in_call(io_handler &self, Endpoint &ep, event::stream_data const &ev, bool server_role) {
         // Its acts are this connection's: none after an end of its transport under this call -- a connect() from the
         // close's handler made connection 0 another one.
@@ -1991,7 +2006,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no
     /// other reason than protocol_error set. The NoProtocol sentinel of a raw session is never ok(): it does not count.
     /// ok() is read first: a protocol that goes on -- every read's -- answers there.
-    static bool
+    QB_GNU_ALWAYS_INLINE static bool
     ended_by_its_protocol(StreamSession &session) noexcept {
         if constexpr (requires(StreamSession &s) { session_io(s).protocol(); }) {
             if (session_io(session).protocol()->ok()) [[likely]]
