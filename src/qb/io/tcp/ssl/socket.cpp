@@ -833,6 +833,22 @@ namespace {
 // the io layer is told as a would-block: a blocking connect, for which no step is made again, tells this one.
 // Written by `handCheck()` right before it answers, read by its caller right after.
 thread_local int handshake_kept_error = 0;
+
+/// Whether a handshake step refused with ENOTCONN met a TCP connect still under way, which Linux answers with a
+/// would-block and Windows with this error (so does macOS, where OpenSSL takes it for a would-block by itself): nothing
+/// was ever sent, the system gave the socket its local address, and it holds no error for it. The connect's end is a
+/// writability. Of a connect that failed, the thread is left the connect's own error.
+bool
+connect_under_way(SSL *const ssl, ::socket_type const fd) noexcept {
+    int failed = 0;
+    if (qb::io::socket::get_optval(fd, SOL_SOCKET, SO_ERROR, failed) == 0 && failed != 0) {
+        qb::io::socket::set_last_errno(failed);
+        return false;
+    }
+    const bool under_way = BIO_number_written(SSL_get_wbio(ssl)) == 0 && qb::io::socket::local_endpoint(fd).port() != 0;
+    qb::io::socket::set_last_errno(ENOTCONN);
+    return under_way;
+}
 } // namespace
 
 int
@@ -841,6 +857,9 @@ socket::handCheck() noexcept {
         return 1;
     if (!_ssl_handle)
         return -1;
+    // A read() or a write() that begins the handshake of a connection n_connect() opened: OpenSSL holds no descriptor yet.
+    if (!SSL_get_wbio(ssl_handle()) && !qb::io::ssl::attach_socket(ssl_handle(), native_handle()))
+        return not_attached_();
     // OpenSSL requires an EMPTY thread error queue before an SSL I/O call for SSL_get_error() to be reliable: a stale
     // entry left by an unrelated op on this VirtualCore thread (many TLS sessions share one thread) can turn a benign
     // WANT_READ/WANT_WRITE into SSL_ERROR_SSL and tear down a healthy handshake. Clear it first -- and the system error,
@@ -860,8 +879,10 @@ socket::handCheck() noexcept {
                 // where OpenSSL keeps the handshake: the step is made again when the socket can take a write -- this
                 // side's flight is what such an error meets, and on a writable socket the step is made at once
                 // (handshake_wants_write(); a read's, as read() says). Taken for a reset, it ended a connection OpenSSL
-                // let go on (Huly QB-1270). Where OpenSSL ended it, as below.
-                if (qb::io::socket::not_send_error(qb::io::socket::get_last_errno()) && !ended_by_openssl(ssl_handle())) {
+                // let go on (Huly QB-1270). Where OpenSSL ended it, as below. And the first step on a connect still under way.
+                if ((qb::io::socket::not_send_error(qb::io::socket::get_last_errno())
+                     || (qb::io::socket::get_last_errno() == ENOTCONN && connect_under_way(ssl_handle(), native_handle())))
+                    && !ended_by_openssl(ssl_handle())) {
                     _handshake_retry     = true;
                     handshake_kept_error = qb::io::socket::get_last_errno(); // the call's own, for a caller that is final
                     qb::io::socket::set_last_errno(EWOULDBLOCK);
