@@ -92,6 +92,7 @@ struct {
     std::atomic<int>    opened{0};   ///< openings of ROOT
     std::atomic<int>    searched{0}; ///< searches in ROOT
     std::atomic<int>    asked{0};    ///< chains Windows was asked for
+    std::atomic<int>    shown{0};    ///< certificates it was shown for them
     std::atomic<int>    held{0};     ///< stores, certificates and chains handed out and not given back; ROOT, kept, is not one
     std::atomic<bool>   dated{false};
     FILETIME            date{};
@@ -214,6 +215,8 @@ seam_CertGetCertificateChain(HCERTCHAINENGINE engine, PCCERT_CONTEXT peer, LPFIL
     EXPECT_NE(flags & CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0u) << "a chain could be fetched";
     EXPECT_NE(flags & CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE, 0u) << "an authority could be fetched";
     ++windows.asked;
+    for (PCCERT_CONTEXT one = nullptr; (one = ::CertEnumCertificatesInStore(shown, one)) != nullptr;)
+        ++windows.shown;
     CERT_ENHKEY_USAGE const &uses = para->RequestedUsage.Usage;
     EXPECT_EQ(uses.cUsageIdentifier, 1u) << "a chain is asked for one role";
     ssl_windows_trust_test::chain_of_a_client =
@@ -2427,6 +2430,42 @@ TEST(SslWindowsTrust, AWayDownThatEndsAtAnIssuerOfTheProgramsEndsTheVerification
         EXPECT_EQ(windows.asked, 1);
         ERR_clear_error();
     }
+}
+
+/**
+ * @test A peer whose certificate signed itself, as OpenSSL reads it, and that sends others of its name, any of which could
+ *       have issued it: Windows is shown that one alone, each of the two times OpenSSL searches. What is accepted is what was
+ *       when all were shown: the peer ROOT holds itself, never one by the name of a root, with its key or signed by it
+ */
+TEST(SslWindowsTrust, APeerThatSignedItselfIsShownToWindowsAlone) {
+    identity const        root    = made("a root", nullptr, kind::authority, -day, day);
+    identity const        itself  = made("a root", nullptr, kind::server, -day, day);
+    identity const        its_key = made("a root", nullptr, kind::server, -day, day, &root);
+    identity const        by_root = made("a root", &root, kind::server, -day, day);
+    std::vector<identity> many{root};
+    for (int i = 0; i < 11; ++i)
+        many.push_back(made("a root", nullptr, kind::authority, -day, day));
+    for (auto const &[what, peer, alone] :
+         {std::tuple{"its own key", &itself, true}, std::tuple{"the key of the root", &its_key, true},
+          std::tuple{"its own key, signed by the root", &by_root, false}})
+        for (bool const held : {false, true})
+            for (bool const others : {false, true})
+                for (bool const of_a_client : {false, true}) {
+                    SCOPED_TRACE(std::string(what) + (held ? ", held by ROOT" : ", ROOT holds the root")
+                                 + (others ? ", twelve sent" : ", sent alone") + (of_a_client ? ", a client" : ", a server"));
+                    identity const     one = of_a_client ? made("a root", alone ? nullptr : &root, kind::client, -day, day, peer) : *peer;
+                    a_windows const    here({held ? one : root});
+                    auto const         client = qb::io::ssl::Context::client();
+                    verification const check(client.native(), one, others ? many : std::vector<identity>{});
+                    if (of_a_client)
+                        check.of_a_client();
+                    windows.shown       = 0;
+                    bool const accepted = check.run() == X509_V_OK;
+                    ERR_clear_error();
+                    EXPECT_EQ(accepted, held && alone);
+                    EXPECT_EQ(windows.asked, accepted ? 1 : 2);
+                    EXPECT_EQ(windows.shown, windows.asked);
+                }
 }
 
 /**
