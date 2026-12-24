@@ -2558,12 +2558,12 @@ policy.
   - **a connection ends** -- a stream session, a standalone stream client, a QUIC stream session -- when `on(message)`
     (through any protocol whose `onMessage()` is not itself `noexcept`), `on(pending_read)`, `on(eof)`,
     `on(pending_write)`, `on(eos)` or its own `with_timeout`'s `on(event::timer&)` throws: as if the handler had called
-    `disconnect()` with the new reason `disconnect_reason::handler_error` (`-4`) where it threw, unless it had ended
-    the connection itself before it threw, whose end and reason stand. No further message is dispatched and nothing
-    more is published; the frame finishes its steps -- its write pass sends what the socket takes of the output queued,
-    and the rest is dropped --, and `on(event::disconnected&&)` reads the reason. Ended, not served on: the handler
-    stopped part-way, what it left of the connection is unknown, and a peer that can make it throw would make it throw
-    on every message.
+    `disconnect()` with the new reason `disconnect_reason::handler_error` (`-4`) where it threw. A connection that had
+    ended before the throw -- by that handler, by the program, or by its peer, whose clean end has the reason 0 --
+    keeps that end and its reason. No further message is dispatched and nothing more is published; the frame finishes
+    its steps -- its write pass sends what the socket takes of the output queued, and the rest is dropped --, and
+    `on(event::disconnected&&)` reads the reason. Ended, not served on: the handler stopped part-way, what it left of
+    the connection is unknown, and a peer that can make it throw would make it throw on every message.
   - **a QUIC stream session** that has ended -- a handler that threw, a `disconnect()`, its write bound -- is disposed
     of at its next hand-over (the `stream_data` dispatch it ended in, a flush, a finish): what it still had queued is
     dropped, its stream reset with code 1, and it is not told `on(event::eos)`; in 3.3.0, with output queued it stayed
