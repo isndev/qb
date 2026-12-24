@@ -49,7 +49,7 @@
 #include <gtest/gtest.h>
 
 namespace guaranteed_logger_buffer_test {
-enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated };
+enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated, ring_passed };
 void hook(int phase, unsigned int index);
 
 // Logs from its destructor once armed (Huly QB-1207). Defined BEFORE nanolog.cpp's globals below, so it is

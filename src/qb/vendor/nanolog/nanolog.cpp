@@ -532,6 +532,7 @@ public:
             // Passed by a lap. The oldest record the ring still holds is the next one the producers write over: passed
             // again before it is read, the reader looks 1, 3, 7... records further, up to half the ring.
             m_read_index = m_write_index.load(std::memory_order_relaxed) - m_size + ahead;
+            NANOLOG_TEST_HOOK(ring_passed, 0);
         }
     }
 

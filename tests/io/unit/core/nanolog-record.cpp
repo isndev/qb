@@ -55,6 +55,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip> // read before the fence below: its put_time() is a name the fence holds
 #include <limits>
 #include <locale> // and its time_put
@@ -93,15 +94,19 @@
 #include <qb/vendor/nanolog/nanolog.h>
 
 namespace nanolog_record_test {
-// The phases nanolog.cpp announces to a test that defines NANOLOG_TEST_HOOK (see guaranteed-logger-buffer); only
-// `allocating` acts here: armed, the next growth of a record (kind 2) throws std::bad_alloc, as the allocation would.
-enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated };
-std::atomic<bool> fail_next_growth{false};
+// The phases nanolog.cpp announces to a test that defines NANOLOG_TEST_HOOK (see guaranteed-logger-buffer); two act here:
+// `allocating`, armed, makes the next growth of a record (kind 2) throw std::bad_alloc, as the allocation would; and
+// `ring_passed` runs what a case set for its own thread, each time a reader that was passed has chosen its next record.
+enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated, ring_passed };
+std::atomic<bool>                         fail_next_growth{false};
+thread_local std::function<void()> const *when_passed = nullptr;
 
 inline void
 hook(int phase, unsigned int index) {
     if (phase == allocating && index == 2 && fail_next_growth.exchange(false))
         throw std::bad_alloc();
+    if (phase == ring_passed && when_passed != nullptr)
+        (*when_passed)();
 }
 } // namespace nanolog_record_test
 
@@ -685,6 +690,40 @@ TEST(NonGuaranteedLoggerRing, AfterAnOverrunItGivesTheNewestRecordsInOrder) {
             }
         }
         EXPECT_GT(overruns, 100u) << slots << " slots: the ring was not overrun";
+    }
+}
+
+/**
+ * @test A reader passed again before it reads the record it went to looks further each time, up to half the ring (Huly
+ *       QB-1284): threads that log as fast as it looks do not keep it from every record, and threads that log faster do
+ *       not send it past the newest one.
+ */
+TEST(NonGuaranteedLoggerRing, AReaderPassedAgainLooksFurtherButNeverPastTheNewestRecord) {
+    constexpr int slots = 8, times = 10;
+    for (int const burst : {1, 2, 3, 4, 100}) { // records logged each time the reader is about to look, ten times
+        nanolog::RingBuffer ring(static_cast<std::size_t>(slots));
+        int                 written = 0, passed = 0;
+        auto const          log = [&](int count) {
+            for (; count != 0; --count) {
+                auto line = nanolog_record_test::record();
+                line << written++;
+                ring.push(std::move(line));
+            }
+        };
+        log(3 * slots);
+        std::function<void()> const again = [&] {
+            if (++passed <= times)
+                log(burst);
+        };
+        auto line                        = nanolog_record_test::record();
+        nanolog_record_test::when_passed = &again;
+        bool const got                   = ring.try_pop(line);
+        nanolog_record_test::when_passed = nullptr;
+        ASSERT_TRUE(got) << burst << " at a time: the ring is full, and the reader found nothing";
+        int const n = std::stoi(nanolog_record_test::payload_of(line));
+        EXPECT_GE(n, written - slots) << burst << " at a time";
+        EXPECT_LE(n, written - slots / 2) << burst << " at a time: older records were still there";
+        EXPECT_LE(passed, burst <= slots / 2 ? 4 : times + 1) << burst << " at a time";
     }
 }
 
