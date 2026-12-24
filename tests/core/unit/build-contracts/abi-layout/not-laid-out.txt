@@ -11,4 +11,4 @@
 # that lets a record be made fails the entry only where the unit then lays the body out. The census holds every entry to
 # the tree: one that names no body holding storage there, or one laid out in some mode, fails the entry. A body that can
 # be laid out is laid out by instantiations.h, never listed here.
-qb/core/VirtualCore.h:272 qb::VirtualCore::DefaultEventResolver::resolve()::destroy_on_exit 5ff8c9237079 -- DefaultEventResolver<E> takes only qb::default_events_t (its static_assert), whose five events are trivially destructible: the `if constexpr (!std::is_trivially_destructible_v<E>)` branch that declares it is discarded for every type it accepts
+qb/core/VirtualCore.h:275 qb::VirtualCore::DefaultEventResolver::resolve()::destroy_on_exit 5ff8c9237079 -- DefaultEventResolver<E> takes only qb::default_events_t (its static_assert), whose five events are trivially destructible: the `if constexpr (!std::is_trivially_destructible_v<E>)` branch that declares it is discarded for every type it accepts

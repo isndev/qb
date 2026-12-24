@@ -19,6 +19,7 @@
 # mode; scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default
 # template argument is refused, by name; a function template's is not held (a function has no layout here: a record its
 # default makes it return is compared only where the unit lays that record out).
+qb/core/detail/ordered_table.h qb::detail::ordered_table qb::detail::ordered_table<int,int>
 qb/io/async.h qb::io::use::input qb::io::use<qb_abi_reach::input_stub>::input<>
 qb/io/async.h qb::io::use::io qb::io::use<qb_abi_reach::io_stub>::io<>
 qb/io/async.h qb::io::use::output qb::io::use<qb_abi_reach::output_stub>::output<>

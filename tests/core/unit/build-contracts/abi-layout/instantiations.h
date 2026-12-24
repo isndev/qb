@@ -244,6 +244,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::detail::quorum_state<ask_stub>),
     sizeof(qb::detail::quorum_awaiter<ask_stub>),
     sizeof(qb::detail::spawn_factory<actor_stub>),
+    sizeof(qb::detail::watch_peers<int, int>),
     sizeof(qb::PubSub<event_stub>),
     sizeof(qb::batcher<int>),
     sizeof(qb::dedup_map<int, int>),
@@ -450,6 +451,8 @@ template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_st
 // member itself: it instantiates that class's definition alone, a private one too (an explicit instantiation is not
 // access-checked).
 template struct qb::batcher<int>::state;
+template struct qb::dedup_map<int, int>::unnamed;
+template struct qb::detail::watch_peers<int, int>::entry;
 template struct qb::io::async::cancellable_operation<int>::shared_state;
 template struct qb::io::async::cancellable_operation<int>::awaiter;
 template struct qb::io::async::channel<int>::handoff_failure_slot;
