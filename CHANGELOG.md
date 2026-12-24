@@ -933,8 +933,10 @@ policy.
 - **A native QUIC server's turn costs what its connections with work cost (Huly QB-1284).** A server's
   `current_stats()` costs O(1) whatever its number of connections and of closes listed: the listener keeps the sums and
   the largest round-trip time as each connection changes. Its `next_timeout()` costs O(1), and a timer pass serves the
-  connections due at its time only: each connection's deadline is kept as the library reads it after the connection's
-  last call, in a heap, O(log N) a call on a connection. A drain visits the connections that have work -- a write a read
+  connections due at its time only: each connection's deadline is kept in a heap, as the library reads it after the
+  connection's last call, O(log N) a reading. After a read or a credit that owes the connection a write, the library is
+  read at that write instead, or by the first timer pass or `next_timeout()` before it.
+  A drain visits the connections that have work -- a write a read
   or a credit made due, a reset or a stop not yet written, packets or events they hold --, and a drain of the packets
   also those whose deadline is due at its time, each given a write attempt: every connection when every one is due.
   Bytes that wait for the peer's credit, the congestion window or the pacing instant are not work: a read or the
@@ -943,9 +945,10 @@ policy.
   attempted at each drain. The events of one connection keep their order and the closes are told in the order already
   documented; no order is promised between the events of different connections (3.3.0 told them in its table's order,
   which no text promised). The endpoint keeps its connected peers in a set: O(1) a connection told connected or closed.
-  Each connection's native backend object is 608 bytes larger than in 3.3.0 -- 1 976 bytes on macOS arm64 with libc++,
-  192 of them the listener's own state, which every connection carries --, under 1 % of what the heap holds for a
-  handshaken connection there. A test-only CMake option, `QB_TESTS_QUIC_SERVER_ORACLE` (refused with `QB_INSTALL`),
+  Each connection's native backend object is 632 bytes larger than in 3.3.0 on macOS arm64 with libc++ (2 000 bytes) and
+  on Linux x86-64 with g++ 14 (2 168 bytes), 648 on Windows x64 with MSVC 19.51 in Release (2 096 bytes) -- 200 of them the
+  listener's own state, which every connection carries --, under 1 % of what the heap holds for a handshaken connection
+  on macOS. A test-only CMake option, `QB_TESTS_QUIC_SERVER_ORACLE` (refused with `QB_INSTALL`),
   compiles into qb-io an oracle that checks the listener's kept state after each of its calls; qb's QUIC suites link
   qb-io's hooks variant, which always holds it.
 - **A broadcast reads the sessions registered now, whatever the registry held (Huly QB-1284).** `io_handler::stream()`
