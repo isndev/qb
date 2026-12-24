@@ -321,9 +321,11 @@ Key behaviors verified in the header:
   `handshake_not_completed` qb's own; compare `event.error_code` with them, never an `int`. An io
   object tells the failure in `event::disconnected` — `error_code`, and the reason in `message` —
   where it tells a call's own error, never for a lingering close or an end a reason made; a plain
-  transport records nothing. A transport of one's own that wraps the TLS socket forwards
-  `tls_failure()` and `tls_failure_message()`, or its failures are told
-  `std::errc::protocol_error` in `std::generic_category()`. A connect that fails under the async
+  transport records nothing. A transport of one's own that holds the TLS socket as a member says
+  that it forwards the record, or its failures are told `std::errc::protocol_error` in
+  `std::generic_category()`: see
+  [A transport of one's own over the TLS socket](#a-transport-of-ones-own-over-the-tls-socket).
+  A connect that fails under the async
   connector hands its callback a socket that is never open and carries the record, the thread's
   error the connect's own; a `co_await tcp::connect()` resumes empty, its awaiter's `error()` and
   `message()` saying why. 3.3 told each as the peer's clean end — reason 0, no error — or with the
@@ -688,6 +690,50 @@ nothing could be left behind -- the second read `stcp::read()` then made of `SSL
 never ran, and is gone -- and a cap below the bucket read nothing at all (Huly QB-86).
 
 <!-- src: qb/src/qb/io/transport/stcp.h:44-76 (the transport, its read), :86-90 (held_input), :100-103 (last_read_filled); qb/src/qb/io/async/io.h:6054-6062 (the dispatch it asks for), :6074-6084 (after a read), :2036, :4363 (start() asks once), :2061, :4391 (ready_to_read() too) -->
+
+### A transport of one's own over the TLS socket
+
+qb asks its own TLS socket for what TLS has to say: how a stream ends, what a call waits for, what
+failed. A transport's socket that **derives** from `qb::io::tcp::ssl::socket` is that socket, and is
+served as `transport::stcp` is. One that **holds** it as a member is a socket of the program's own:
+none of its members is asked, whatever they are called -- a class written before 3.4 may have a
+`handshaking()` or a `close_notify()` that means something else.
+
+The record of a failure is the one thing such a wrapper can forward. It says so with a line,
+`using tls_failure_type = qb::io::ssl::error;`, beside `tls_failure()` and `tls_failure_message()`.
+Without that line the two members are not called, and a wrapper that says it is a TLS socket
+(`is_secure()`, a constant, as on every socket of qb's) is told `std::errc::protocol_error`:
+
+```cpp
+class wrapped {
+    qb::io::tcp::ssl::socket _tls;
+
+public:
+    static constexpr bool is_secure() noexcept { return true; }
+    int  read(void *data, std::size_t size) noexcept { return _tls.read(data, size); }
+    int  write(void const *data, std::size_t size) noexcept { return _tls.write(data, size); }
+    int  disconnect() noexcept { return _tls.disconnect(); }
+    void close() noexcept { _tls.close(); }
+    bool is_open() const noexcept { return _tls.is_open(); }
+    auto native_handle() const noexcept { return _tls.native_handle(); }
+    int  set_nonblocking(bool on) noexcept { return _tls.set_nonblocking(on); }
+
+    using tls_failure_type = qb::io::ssl::error; // <qb/io/tcp/ssl/error.h>: the two below are the record's
+    std::error_code tls_failure() const noexcept { return _tls.tls_failure(); }
+    std::string     tls_failure_message() const { return _tls.tls_failure_message(); }
+};
+class wrapped_transport : public qb::io::stream<wrapped> {
+public:
+    static constexpr bool is_secure() noexcept { return true; }
+};
+```
+
+The async bases end such a connection as a plain one: `shutdown()` for one the object ends, with no
+`close_notify` before it -- the program calls its socket's `close_notify()` first where the peer has to know that
+the stream is whole --, the wrapper's `disconnect()` and `close()` for one the peer ended. Under
+`pause_reading()` a first handshake waits for the resume.
+
+<!-- src: qb/src/qb/io/async/teardown.h:483 (forwards_tls_record), :503 (tells_tls_failures), :291 (tls_transport) -->
 
 ### SSL context helpers
 

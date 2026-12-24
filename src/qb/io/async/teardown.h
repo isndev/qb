@@ -288,10 +288,7 @@ close_bound(bool datagram, int reason, qb::duration linger) noexcept {
  *          everything it had queued, whoever ended the connection (`end_cut_stream`, `end_transport`; Huly QB-1270).
  */
 template <typename Transport>
-concept tls_transport = requires(Transport &transport) {
-    { transport.close_notify() } -> std::same_as<bool>;
-    transport.quiet_shutdown();
-};
+concept tls_transport = qb::detail::on_tls_socket<Transport>;
 
 /**
  * @brief End without a word the TLS stream of a connection that does not end as a whole one; nothing on any other
@@ -312,7 +309,7 @@ constexpr void
 end_cut_stream([[maybe_unused]] Transport &transport, [[maybe_unused]] bool complete) noexcept {
     if constexpr (tls_transport<Transport>) {
         if (!complete)
-            transport.quiet_shutdown();
+            qb::detail::tls_part(transport).quiet_shutdown();
     }
 }
 
@@ -326,9 +323,9 @@ end_cut_stream([[maybe_unused]] Transport &transport, [[maybe_unused]] bool comp
 template <typename Transport>
 constexpr void
 mark_cut_stream([[maybe_unused]] Transport &transport, [[maybe_unused]] bool output_queued) noexcept {
-    if constexpr (requires { transport.mark_cut(); }) {
+    if constexpr (tls_transport<Transport>) {
         if (output_queued)
-            transport.mark_cut();
+            qb::detail::tls_part(transport).mark_cut();
     }
 }
 
@@ -343,7 +340,7 @@ template <typename Transport>
 [[nodiscard]] bool
 shutdown_send([[maybe_unused]] Transport &transport, std::remove_cv_t<decltype(qb::io::invalid_socket)> handle) noexcept {
     if constexpr (tls_transport<Transport>)
-        static_cast<void>(transport.close_notify());
+        static_cast<void>(qb::detail::tls_part(transport).close_notify());
     return ::shutdown(handle, QB_SD_SEND) == 0;
 }
 
@@ -433,8 +430,9 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
         // shutdown tells no peer anything, and a socket that takes it refuses the object's sends once started again.
         if (linger < qb::duration::zero())
             return;
-        // Not a listening socket (`accept()`), and not a transport that cannot give its descriptor away.
-        if constexpr (requires { transport.release_handle(); } && !requires { transport.accept(); }) {
+        // qb's stream socket, or a class built on it, which gives its descriptor away: not a listening socket, nor a
+        // transport of the program's own, whatever members it declares.
+        if constexpr (qb::detail::derives_from<qb::io::tcp::socket, Transport>) {
             // A TLS stream this object wrote whole is ended for the peer while the descriptor is still the
             // transport's: one alert, never awaited -- on a socket made non-blocking first, as the closer makes it (a
             // transport never started may still block, and a full send buffer must not hold the close). A stream it
@@ -442,13 +440,18 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
             if constexpr (tls_transport<Transport>) {
                 if (complete) {
                     nonblocking = nonblocking || qb::io::socket::set_nonblocking(handle, true) == 0; // the closer knows it too
-                    static_cast<void>(transport.close_notify());
+                    static_cast<void>(qb::detail::tls_part(transport).close_notify());
                 }
             }
             // The transport lets go of the descriptor first (a TLS socket detaches its SSL object from it there),
             // then is closed as the peer-ended path closes it: it finds no descriptor, and the object keeps nothing
             // that names a number the loop will close and the system hand out again.
-            const handle_type released = transport.release_handle();
+            const handle_type released = [&transport] {
+                if constexpr (tls_transport<Transport>)
+                    return qb::detail::tls_part(transport).release_handle();
+                else
+                    return qb::detail::class_part<qb::io::tcp::socket>(transport).release_handle();
+            }();
             if constexpr (qb::has_disconnect<Transport>)
                 static_cast<void>(transport.disconnect());
             if constexpr (requires { transport.close(); })
@@ -460,33 +463,64 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
     }
 }
 
-/// Whether a transport is a TLS one, which tells its failures with the marker: its `is_secure()` -- a transport of the
-/// application's own that wraps the TLS socket says so too, whether it forwards the record or not.
+/**
+ * @brief A transport of the application's own that wraps qb's TLS socket and forwards its record: it says so by naming
+ *        the type of qb's codes.
+ * @details @code
+ * class Wrapped {
+ *     qb::io::tcp::ssl::socket tls_;
+ * public:
+ *     using tls_failure_type = qb::io::ssl::error; // the two members below are the record's
+ *     std::error_code tls_failure() const noexcept { return tls_.tls_failure(); }
+ *     std::string     tls_failure_message() const { return tls_.tls_failure_message(); }
+ *     // ... the operations of a transport's socket
+ * };
+ * @endcode
+ *          The members alone are not enough: a class written before qb had the record may have one of these names for
+ *          a purpose of its own. A class derived from qb's socket needs no line, and its record is that socket's.
+ */
 template <typename Transport>
-concept tells_tls_failures = requires {
-    { Transport::is_secure() } -> std::convertible_to<bool>;
-} && Transport::is_secure();
+concept forwards_tls_record = requires { requires std::same_as<typename Transport::tls_failure_type, qb::io::ssl::error>; };
+template <typename Transport>
+concept keeps_tls_record = forwards_tls_record<Transport> || tls_transport<Transport>;
+
+/// What `tls_failure()` and `tls_failure_message()` are asked of: the wrapper that says it forwards them, or qb's socket.
+struct tls_record_fn {
+    template <keeps_tls_record Transport>
+    [[nodiscard]] constexpr auto const &
+    operator()(Transport const &transport) const noexcept {
+        if constexpr (forwards_tls_record<Transport>)
+            return transport;
+        else
+            return qb::detail::tls_part(transport);
+    }
+};
+inline constexpr tls_record_fn tls_record{};
+
+/// Whether a transport is a TLS one, which tells its failures with the marker: one that keeps the record, or whose
+/// `is_secure()` is the constant true -- a wrapper of the application's own that does not say that it forwards it.
+template <typename Transport>
+concept tells_tls_failures =
+    keeps_tls_record<Transport> || requires { requires std::bool_constant<static_cast<bool>(Transport::is_secure())>::value; };
 
 /**
  * @brief The event of an end whose call left the TLS marker (`ssl::failure_marker`): the transport's record --
  *        `tls_failure()` and OpenSSL's reason, `tls_failure_message()` -- where it gives one; else
  *        `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform -- a
- *        transport of the application's own that wraps the TLS socket and forwards neither member, a TLS socket with no
- *        record. Never throws: a message that cannot be built leaves the event with its `error_code`
- *        and an empty `message`, and the end is told all the same. Out of line: failure paths alone.
+ *        transport of the application's own that wraps the TLS socket and does not say that it forwards them
+ *        (`forwards_tls_record`), a TLS socket with no record. Never throws: a message that cannot be built leaves the
+ *        event with its `error_code` and an empty `message`, and the end is told all the same. Out of line: failure
+ *        paths alone.
  */
 template <typename Transport>
 QB_NOINLINE QB_COLD auto
 failure_told([[maybe_unused]] Transport const &transport, int reason) noexcept -> event::disconnected {
     event::disconnected told{reason, std::make_error_code(std::errc::protocol_error)};
-    if constexpr (requires {
-                      { transport.tls_failure() } -> std::convertible_to<std::error_code>;
-                      { transport.tls_failure_message() } -> std::convertible_to<std::string>;
-                  }) {
+    if constexpr (keeps_tls_record<Transport>) {
         try {
-            if (std::error_code const failure = transport.tls_failure()) {
+            if (std::error_code const failure = tls_record(transport).tls_failure()) {
                 told.error_code = failure;
-                told.message    = transport.tls_failure_message();
+                told.message    = tls_record(transport).tls_failure_message();
             }
         } catch (...) {
             // the record's text could not be built: the end is told with its code alone

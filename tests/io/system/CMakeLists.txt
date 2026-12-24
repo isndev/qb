@@ -81,6 +81,8 @@ qb_add_test(MODULE qb-io TIER system NAME offload                SOURCES corouti
 qb_add_test(MODULE qb-io TIER system NAME tcp-socket-loopback        SOURCES tcp/tcp-socket-loopback.cpp        DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME socket-error-paths         SOURCES tcp/socket-error-paths.cpp         DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-accept-loopback  SOURCES tcp/transport-accept-loopback.cpp  DEPENDS ${PROJECT_NAME} REQUIRES network)
+# What qb asks of a TLS session is asked of its own TLS socket: a transport of the program's with members of those names.
+qb_add_test(MODULE qb-io TIER system NAME program-transport-names    SOURCES tcp/program-transport-names.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME secure-transport-loopback  SOURCES tcp/secure-transport-loopback.cpp  DEPENDS ${PROJECT_NAME} REQUIRES ssl network) # teardown already ordered (client reads the echo, joins, THEN closes); its exclusion mirrored ssl-socket-loopback's and lifts with it (2026-08-29, Huly QB-5) — Windows confirms at the 3.1 validation
 qb_add_test(MODULE qb-io TIER system NAME tcp-connector-state-machine SOURCES tcp/tcp-connector-state-machine.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS coroutine)
 qb_add_test(MODULE qb-io TIER system NAME connector-async            SOURCES tcp/connector-async.cpp            DEPENDS ${PROJECT_NAME} REQUIRES network)

@@ -977,12 +977,15 @@ policy.
   and its protocol ok, a write the socket refused --, never for a lingering close or an end a reason made. The record
   is the first failure met -- a call made again keeps it --; it is kept after the end and travels with a move, the
   moved-from socket answering none; a connect begun on the socket clears it (each connect entry, and the async
-  connector for a STARTTLS one). A transport of the application's own that wraps the TLS socket (its `is_secure()`
-  true) and forwards neither member is told `std::errc::protocol_error` in `std::generic_category()`, a protocol error
-  by name on every platform. An end whose message cannot be built -- an allocation that fails -- is told with its
-  `error_code` and an empty `message`, never dropped. After a TLS failure an object's `system_error()` answers the
-  marker; its event's `error_code` is the failure. A plain transport records nothing, and its event is built as before:
-  its EPROTO stays the system's.
+  connector for a STARTTLS one). A transport of the application's own that holds the TLS socket as a member (its
+  `is_secure()` true) forwards the record by saying so, `using tls_failure_type = qb::io::ssl::error;`, beside
+  `tls_failure()` and `tls_failure_message()`; without that line neither is called and it is told
+  `std::errc::protocol_error` in `std::generic_category()`, a protocol error by name on every platform. What qb asks of
+  a TLS session is asked of `ssl::socket`, itself or as a base: a socket of the application's own that has a
+  `handshaking()`, a `close_notify()` or a `release_handle()` for a use of its own is served as in 3.3. An end whose
+  message cannot be built -- an allocation that fails -- is told with its `error_code` and an empty `message`, never
+  dropped. After a TLS failure an object's `system_error()` answers the marker; its event's `error_code` is the failure.
+  A plain transport records nothing, and its event is built as before: its EPROTO stays the system's.
 
   A failed connect tells what failed it. The async connector hands its completion a socket that is NEVER open -- the
   empty one it always was -- and that carries, for a TLS handshake that failed, `tls_failure()` and

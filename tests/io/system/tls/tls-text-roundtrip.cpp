@@ -61,6 +61,7 @@
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 
+#include "../../shared/wrapped_tls_socket.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/ssl_fixtures.h"
 #include "../../shared/tls_pump.h"
@@ -859,24 +860,43 @@ public:
     }
 };
 
-/// A transport of the program's own whose socket tells of a later handshake (`rehandshaking()`), never of the first.
-class SilentSocket : public tcp::ssl::socket {
+/// A socket of the program's built on qb's, that has names of its session's calls for uses of its own.
+class NamesakeSocket : public tcp::ssl::socket {
 public:
-    SilentSocket() = default;
-    SilentSocket &
+    static inline int asked = 0;
+
+    NamesakeSocket() = default;
+    NamesakeSocket &
     operator=(tcp::ssl::socket &&taken) noexcept {
         tcp::ssl::socket::operator=(std::move(taken));
         return *this;
     }
-    bool handshaking() const = delete;
-};
-class SilentTransport : public qb::io::stream<SilentSocket> {
-public:
-    static constexpr bool
-    is_secure() noexcept {
+    bool
+    handshaking() const {
+        ++asked;
+        return false;
+    }
+    bool
+    read_wants_write() const {
+        ++asked;
         return true;
     }
+    bool
+    write_wants_read() const {
+        ++asked;
+        return true;
+    }
+    bool rehandshaking() const = delete;
 };
+
+[[nodiscard]] inline SSL *
+ssl_of(tcp::ssl::socket const &socket) {
+    return socket.ssl_handle();
+}
+[[nodiscard]] inline SSL *
+ssl_of(qb::io::test::wrapped_tls_socket &socket) {
+    return socket.tls().ssl_handle();
+}
 
 /// An `OwnNames` on the server's side of a connection with no TLS octet exchanged yet, and its raw client.
 template <typename Transport>
@@ -907,7 +927,7 @@ struct OwnNamesLink {
                    [&] {
                        if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
                            return true;
-                       return pair.client.handshake_complete() && SSL_in_init(object.socket().ssl_handle()) == 0;
+                       return pair.client.handshake_complete() && SSL_in_init(ssl_of(object.socket())) == 0;
                    },
                    budget)
                && pair.client.handshake_complete();
@@ -1035,10 +1055,11 @@ TEST(TlsTextRoundtrip, AReadThatEmptiedItsRecordAsksTheTlsSessionNothing) {
     async::listener::current.clear();
 }
 
-// A transport that tells nothing of its first handshake: under a suspension that handshake waits for the resume.
+// A transport that holds qb's TLS socket as a member tells nothing of its first handshake: under a suspension that
+// handshake waits for the resume.
 TEST(TlsTextRoundtrip, AFirstHandshakeItsTransportDoesNotTellWaitsForTheResume) {
     {
-        tls_text_roundtrip_test::OwnNamesLink<tls_text_roundtrip_test::SilentTransport> link;
+        tls_text_roundtrip_test::OwnNamesLink<qb::io::test::tls_transport_of<qb::io::test::wrapped_tls_socket>> link;
         ASSERT_TRUE(link.open());
         link.object.pause_reading();
         EXPECT_FALSE(link.handshakes(50ms)) << "the reading of a suspended object went on";
@@ -1047,6 +1068,24 @@ TEST(TlsTextRoundtrip, AFirstHandshakeItsTransportDoesNotTellWaitsForTheResume) 
         ASSERT_TRUE(link.sends("ping\n"));
         EXPECT_TRUE(link.receives("ping\n")) << link.received;
     }
+    async::listener::current.clear();
+}
+
+// A socket built on qb's is qb's TLS socket, whatever its own members of those names say: its first handshake goes on
+// under a suspension, its octets are read and written, and none of its members is called.
+TEST(TlsTextRoundtrip, ASocketBuiltOnQbsIsAskedThroughQbs) {
+    using namespace tls_text_roundtrip_test;
+    NamesakeSocket::asked = 0;
+    {
+        OwnNamesLink<qb::io::test::tls_transport_of<NamesakeSocket>> link;
+        ASSERT_TRUE(link.open());
+        link.object.pause_reading();
+        EXPECT_TRUE(link.handshakes());
+        link.object.resume_reading();
+        ASSERT_TRUE(link.sends("ping\n"));
+        EXPECT_TRUE(link.receives("ping\n")) << link.received;
+    }
+    EXPECT_EQ(NamesakeSocket::asked, 0);
     async::listener::current.clear();
 }
 

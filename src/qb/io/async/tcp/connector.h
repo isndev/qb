@@ -283,10 +283,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     /// system's error of the attempt that ended the run, never 0 (`told_error()`).
     [[nodiscard]] std::error_code
     failure_code(Socket_ const &failed) const noexcept {
-        if constexpr (requires {
-                          { failed.tls_failure() } -> std::convertible_to<std::error_code>;
-                      }) {
-            if (std::error_code const recorded = failed.tls_failure())
+        if constexpr (qb::io::async::detail::keeps_tls_record<Socket_>) {
+            if (std::error_code const recorded = qb::io::async::detail::tls_record(failed).tls_failure())
                 return recorded;
         }
         if (resolve_error_)
@@ -299,10 +297,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     /// its connect clearing the record (Huly QB-1284).
     [[nodiscard]] bool
     refused_its_tls_setup() const noexcept {
-        if constexpr (requires(Socket_ const &s) {
-                          { s.tls_failure() } -> std::convertible_to<std::error_code>;
-                      })
-            return static_cast<bool>(socket_.tls_failure());
+        if constexpr (qb::io::async::detail::keeps_tls_record<Socket_>)
+            return static_cast<bool>(qb::io::async::detail::tls_record(socket_).tls_failure());
         else
             return false;
     }
@@ -354,8 +350,8 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     void
     deliver_failed() {
         Socket_ failed{};
-        if constexpr (requires(Socket_ &to, Socket_ const &from) { to.carry_failure_(from); })
-            failed.carry_failure_(socket_);
+        if constexpr (qb::detail::on_tls_socket<Socket_>)
+            qb::detail::tls_part(failed).carry_failure_(socket_);
         qb::io::socket::set_last_errno(told_error());
         deliver(std::move(failed));
     }
@@ -687,8 +683,9 @@ public:
     void
     run() try {
         QB_LOG_DEBUG("Started async connect to " << host_);
-        if constexpr (requires(Socket_ &s) { s.begin_connect_(); })
-            socket_.begin_connect_(); // the record of an earlier connection: a STARTTLS connect reaches the socket at its upgrade
+        // The record of an earlier connection: a STARTTLS connect reaches the socket at its upgrade.
+        if constexpr (qb::detail::on_tls_socket<Socket_>)
+            qb::detail::tls_part(socket_).begin_connect_();
         // Apply the TLS verification policy before the (non-blocking) connect so
         // it is in effect when the handshake starts. No-op for plain sockets.
         if constexpr (requires { socket_.set_insecure(); }) {
@@ -1139,12 +1136,10 @@ struct connect_failure {
     take(Socket_ const &socket, std::error_code const &code) noexcept {
         error = code;
         try {
-            if constexpr (requires {
-                              { socket.tls_failure() } -> std::convertible_to<std::error_code>;
-                              { socket.tls_failure_message() } -> std::convertible_to<std::string>;
-                          }) {
-                if (socket.tls_failure() && socket.tls_failure() == code) {
-                    message = socket.tls_failure_message();
+            if constexpr (qb::io::async::detail::keeps_tls_record<Socket_>) {
+                auto const &record = qb::io::async::detail::tls_record(socket);
+                if (std::error_code const failure = record.tls_failure(); failure && failure == code) {
+                    message = record.tls_failure_message();
                     return;
                 }
             }

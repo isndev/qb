@@ -88,6 +88,12 @@ template <typename Derived, typename Server>
 class client;
 } // namespace quic
 } // namespace qb::io::async
+namespace qb::io::tcp {
+class socket;
+namespace ssl {
+class socket;
+}
+} // namespace qb::io::tcp
 
 namespace qb::detail {
 
@@ -313,6 +319,15 @@ inline constexpr part_fn<Bases...> part{};
 /// derive from it.
 template <typename Base>
 inline constexpr class_part_fn<Base> class_part{};
+
+/// Whether a transport is qb's TLS socket, or a class of the program's built on it: what the io layer asks of a TLS
+/// session -- what a call that could not go on waits for, the end of its stream, its record -- is asked of that socket
+/// (`tls_part()`). A member of such a name in a class of the program's own is the program's (Huly QB-1284).
+template <typename T>
+concept on_tls_socket = derives_from<qb::io::tcp::ssl::socket, std::remove_cvref_t<T>>;
+
+/// A transport as qb's TLS socket, whatever members its class declares; itself when it is not built on it.
+inline constexpr class_part_fn<qb::io::tcp::ssl::socket> tls_part{};
 
 } // namespace qb::detail
 

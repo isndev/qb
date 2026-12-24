@@ -1161,8 +1161,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   differs by OpenSSL version: compare the code. qb-io tells, the protocol decides: tolerate a truncation where your
   framing says the message is whole (a length you read), refuse it for a close-delimited one (RFC 9112 9.8); an
   `SSL_OP_IGNORE_UNEXPECTED_EOF` set on your context makes it the clean end you asked for. Told where a call's own error
-  is told -- never for a lingering `close_after_deliver()` or an end a reason made. A transport of your own over the TLS
-  socket forwards `tls_failure()` and `tls_failure_message()`, or is told `std::errc::protocol_error` (generic). After a
+  is told -- never for a lingering `close_after_deliver()` or an end a reason made. A transport of your own that holds
+  the TLS socket as a member forwards the record by three members, `using tls_failure_type = qb::io::ssl::error;`,
+  `tls_failure()` and `tls_failure_message()`; without the first the two others are not called and it is told
+  `std::errc::protocol_error` (generic). One derived from `ssl::socket` needs none. After a
   TLS failure `system_error()` answers the marker `qb::io::ssl::failure_marker`: read the event's `error_code`. A
   connect that fails hands its callback a socket never open that carries the record, the thread's error the connect's
   own; `co_await tcp::connect()` resumes empty, its awaiter's `error()` / `message()` saying why -- `message()` is

@@ -407,9 +407,9 @@ private:
      */
     void
     quiet_if_cut_() noexcept {
-        if constexpr (requires(_IO_ &io) { io.quiet_shutdown(); }) {
+        if constexpr (qb::detail::on_tls_socket<_IO_>) {
             if (_out_buffer.size() != 0)
-                _out.quiet_shutdown();
+                qb::detail::tls_part(_out).quiet_shutdown();
         }
     }
 };
@@ -599,9 +599,9 @@ private:
      */
     void
     quiet_if_cut_() noexcept {
-        if constexpr (requires(_IO_ &io) { io.quiet_shutdown(); }) {
+        if constexpr (qb::detail::on_tls_socket<_IO_>) {
             if (_out_buffer.size() != 0)
-                this->_in.quiet_shutdown();
+                qb::detail::tls_part(this->_in).quiet_shutdown();
         }
     }
 };

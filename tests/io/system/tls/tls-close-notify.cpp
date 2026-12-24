@@ -90,6 +90,7 @@
 #include <qb/io/transport/stcp.h>
 #include <qb/system/allocator/pipe.h>
 
+#include "../../shared/wrapped_tls_socket.h"
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/ssl_fixtures.h"
@@ -5706,31 +5707,55 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderAnAwaitedConnectIsToldByItsAwaite
 
 namespace tls_close_notify_test {
 
-/// A socket of the application's own over qb's TLS socket that forwards neither member of the record: `tls_failure()`
-/// and `tls_failure_message()` are out of reach.
-struct socket_forwarding_no_record : qb::io::tcp::ssl::socket {
-private:
-    using qb::io::tcp::ssl::socket::tls_failure;
-    using qb::io::tcp::ssl::socket::tls_failure_message;
+/// Sockets of the application's own that hold qb's TLS socket, and say nothing of its record: one has neither member, one
+/// has both and does not say that they are the record's -- they may be anything.
+using socket_forwarding_no_record = qb::io::test::wrapped_tls_socket;
+struct socket_with_namesakes_of_the_record : qb::io::test::wrapped_tls_socket {
+    static inline int asked = 0;
+    [[nodiscard]] std::error_code
+    tls_failure() const {
+        ++asked;
+        return std::make_error_code(std::errc::owner_dead);
+    }
+    [[nodiscard]] std::string
+    tls_failure_message() const {
+        ++asked;
+        return "its own";
+    }
 };
 
-/// One whose message cannot be built: an allocation that fails, planted in the transport.
-struct socket_whose_message_cannot_be_built : qb::io::tcp::ssl::socket {
+/// One that forwards the record, whose message cannot be built: an allocation that fails, planted in the transport.
+struct socket_whose_message_cannot_be_built : qb::io::test::wrapped_tls_socket_with_record {
     [[nodiscard]] std::string
     tls_failure_message() const {
         throw std::bad_alloc();
     }
 };
 
-/// A transport of the application's own: a stream over such a socket.
-template <typename Socket>
-class own_transport : public qb::io::stream<Socket> {
-public:
+/// One that says that it forwards the record, and nothing else: the line is enough.
+struct socket_that_forwards_the_record_alone : qb::io::test::wrapped_tls_socket_with_record {
     static constexpr bool
     is_secure() noexcept {
-        return true;
+        return false;
     }
 };
+
+/// One built on qb's socket, with a member of the record's name for a use of its own.
+struct socket_built_on_qbs : qb::io::tcp::ssl::socket {
+    int tls_failure = 0, tls_failure_message = 0;
+};
+
+[[nodiscard]] inline qb::io::tcp::ssl::socket &
+tls_of(qb::io::tcp::ssl::socket &socket) {
+    return socket;
+}
+[[nodiscard]] inline qb::io::tcp::ssl::socket &
+tls_of(qb::io::test::wrapped_tls_socket &socket) {
+    return socket.tls();
+}
+
+template <typename Socket>
+using own_transport = qb::io::test::tls_transport_of<Socket>;
 
 /// A standalone client on that transport.
 template <typename Socket>
@@ -5755,24 +5780,62 @@ public:
 
 } // namespace tls_close_notify_test
 
-// A transport of the application's own that wraps the TLS socket and forwards neither `tls_failure()` nor
-// `tls_failure_message()`: the end its socket recorded -- a stream cut -- is told `std::errc::protocol_error` in
-// `std::generic_category()`, a protocol error by name on every platform; it was the system category's text for the
-// marker (EPROTO here, the C runtime's 134 on Windows, which `system_category()` reads as a Win32 error).
-TEST_F(TlsCloseNotify, AnEndATransportOfOnesOwnCannotNameIsToldAProtocolErrorByName) {
-    RawContext                                      context{RawContext::role::server};
-    RawPeer                                         peer{context, RawContext::role::server};
-    OwnTransportClient<socket_forwarding_no_record> client;
-    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
-    client.start();
-    pump(20ms);
-    end_the_stream(peer, PeerEnd::fin);
-    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
-    std::cout << "[  OWN TR  ] no record forwarded: " << client.code.category().name() << " " << client.code.value() << " \"" << client.message
-              << "\"\n";
-    EXPECT_EQ(&client.code.category(), &std::generic_category()) << client.code.category().name();
-    EXPECT_EQ(client.code, std::errc::protocol_error);
-    EXPECT_TRUE(client.message.empty()) << client.message;
+// A transport of the application's own that holds the TLS socket and does not say that it forwards the record: the end
+// its socket recorded -- a stream cut -- is told `std::errc::protocol_error` in `std::generic_category()`, a protocol
+// error by name on every platform; it was the system category's text for the marker (EPROTO here, the C runtime's 134 on
+// Windows, which `system_category()` reads as a Win32 error). A member of the record's name that it has is not asked.
+template <typename Socket>
+class TlsOwnTransport : public TlsCloseNotify {
+protected:
+    OwnTransportClient<Socket> client;
+    void
+    is_cut_by_its_peer() {
+        RawContext context{RawContext::role::server};
+        RawPeer    peer{context, RawContext::role::server};
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, tls_of(client.transport())));
+        client.start();
+        pump(20ms);
+        end_the_stream(peer, PeerEnd::fin);
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        std::cout << "[  OWN TR  ] " << client.code.category().name() << " " << client.code.value() << " \"" << client.message << "\"\n";
+    }
+    void
+    is_told_a_protocol_error() {
+        EXPECT_EQ(&client.code.category(), &std::generic_category()) << client.code.category().name();
+        EXPECT_EQ(client.code, std::errc::protocol_error);
+        EXPECT_TRUE(client.message.empty()) << client.message;
+    }
+    void
+    is_told_its_record() {
+        EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << client.code.category().name() << " " << client.code.value();
+        EXPECT_EQ(client.message, "unexpected eof while reading");
+    }
+};
+using TlsOwnTransportWithNoRecord = TlsOwnTransport<socket_forwarding_no_record>;
+TEST_F(TlsOwnTransportWithNoRecord, IsToldAProtocolErrorByName) {
+    ASSERT_NO_FATAL_FAILURE(is_cut_by_its_peer());
+    is_told_a_protocol_error();
+}
+using TlsOwnTransportWithNamesakes = TlsOwnTransport<socket_with_namesakes_of_the_record>;
+TEST_F(TlsOwnTransportWithNamesakes, IsToldAProtocolErrorByNameAndIsNotAsked) {
+    ASSERT_NO_FATAL_FAILURE(is_cut_by_its_peer());
+    is_told_a_protocol_error();
+    EXPECT_EQ(socket_with_namesakes_of_the_record::asked, 0);
+}
+using TlsOwnTransportWithItsRecord = TlsOwnTransport<qb::io::test::wrapped_tls_socket_with_record>;
+TEST_F(TlsOwnTransportWithItsRecord, IsToldIt) {
+    ASSERT_NO_FATAL_FAILURE(is_cut_by_its_peer());
+    is_told_its_record();
+}
+using TlsOwnTransportThatForwardsAlone = TlsOwnTransport<socket_that_forwards_the_record_alone>;
+TEST_F(TlsOwnTransportThatForwardsAlone, IsToldIt) {
+    ASSERT_NO_FATAL_FAILURE(is_cut_by_its_peer());
+    is_told_its_record();
+}
+using TlsOwnTransportBuiltOnQbs = TlsOwnTransport<socket_built_on_qbs>;
+TEST_F(TlsOwnTransportBuiltOnQbs, IsToldTheRecordOfQbsSocket) {
+    ASSERT_NO_FATAL_FAILURE(is_cut_by_its_peer());
+    is_told_its_record();
 }
 
 // A plain transport's EPROTO is the system's: the marker is read only for a transport that tells
@@ -5801,7 +5864,7 @@ TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
     RawContext                                               context{RawContext::role::server};
     RawPeer                                                  peer{context, RawContext::role::server};
     OwnTransportClient<socket_whose_message_cannot_be_built> client;
-    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, tls_of(client.transport())));
     client.start();
     pump(20ms);
     end_the_stream(peer, PeerEnd::fin);

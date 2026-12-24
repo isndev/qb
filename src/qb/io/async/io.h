@@ -204,21 +204,7 @@ concept has_socket_transport = requires(component_t<T> &component) {
  *        read. Every other transport compiles none of it (two bools of `io<>` stay, in its padding).
  */
 template <typename T>
-concept tls_io = requires(component_t<T> &component) {
-    { component.transport().read_wants_write() } -> std::same_as<bool>;
-    { component.transport().write_wants_read() } -> std::same_as<bool>;
-    { component.transport().rehandshaking() } -> std::same_as<bool>;
-};
-
-/**
- * @brief A component whose transport also says that a handshake is under way from the connection's first octet
- *        (`handshaking()`): what it still has to read while its component's reading is suspended. Spelled over the
- *        type, as `tls_io` and `has_socket_transport` are (MSVC 19.51 and requirements written on `*this`).
- */
-template <typename T>
-concept says_handshaking = requires(component_t<T> &component) {
-    { component.transport().handshaking() } -> std::same_as<bool>;
-};
+concept tls_io = requires(component_t<T> &component) { requires qb::detail::on_tls_socket<decltype(component.transport())>; };
 
 /**
  * @brief Where a component's READING stands (`pause_reading()` / `resume_reading()`, Huly QB-1270): one byte, read
@@ -2750,7 +2736,7 @@ private:
             if (unlikely(ret == invalid_ret)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>) {
-                        if (detail::component_of(Derived).transport().read_wants_write())
+                        if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                             watch_write_for_read();
                     }
                     goto dispatched;
@@ -2816,7 +2802,7 @@ private:
     [[nodiscard]] int
     read_events() noexcept {
         if constexpr (detail::tls_io<_Derived>) {
-            if (detail::component_of(Derived).transport().read_wants_write())
+            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
         if (_read_paused == detail::read_suspended && !transport_needs_read()) [[unlikely]]
@@ -2834,14 +2820,11 @@ private:
     // ---- Reading suspended (`pause_reading()`, Huly QB-1270): everything but two tests is here, out of line -------
 
     /// Whether the transport itself needs reads while the application's are suspended: a TLS handshake under way, the
-    /// first or a later one (`handshaking()`). A transport of one's own that declares `rehandshaking()` alone is asked
-    /// that: its first handshake then waits for the resume.
+    /// first or a later one (`handshaking()`).
     [[nodiscard]] bool
     transport_needs_read() noexcept {
-        if constexpr (detail::says_handshaking<_Derived>)
-            return detail::component_of(Derived).transport().handshaking();
-        else if constexpr (detail::tls_io<_Derived>)
-            return detail::component_of(Derived).transport().rehandshaking();
+        if constexpr (detail::tls_io<_Derived>)
+            return qb::detail::tls_part(detail::component_of(Derived).transport()).handshaking();
         else
             return false;
     }
@@ -2872,7 +2855,8 @@ private:
         if (!(this->_async_event.events & EV_READ)) {
             bool read_waits_to_write = false; // a TLS read that waits to write reads again once that write leaves
             if constexpr (detail::tls_io<_Derived>)
-                read_waits_to_write = (this->_async_event.events & EV_WRITE) && detail::component_of(Derived).transport().read_wants_write();
+                read_waits_to_write = (this->_async_event.events & EV_WRITE)
+                                      && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write();
             if (!read_waits_to_write)
                 this->_async_event.set(this->_async_event.events | EV_READ);
         }
@@ -2936,7 +2920,7 @@ private:
             const auto ret = static_cast<std::size_t>(detail::component_of(Derived).read());
             if (ret == static_cast<std::size_t>(-1)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
-                    if (detail::component_of(Derived).transport().read_wants_write())
+                    if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                         watch_write_for_read();
                     return detail::suspended_dispatch::returned;
                 }
@@ -3611,7 +3595,7 @@ private:
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
                     if constexpr (detail::tls_io<_Derived>) {
                         if (ret == 0 && detail::component_of(Derived).pendingWrite()
-                            && detail::component_of(Derived).transport().write_wants_read()) {
+                            && qb::detail::tls_part(detail::component_of(Derived).transport()).write_wants_read()) {
                             wait_read_for_write();
                             goto dispatched;
                         }
@@ -4014,7 +3998,7 @@ class io : public base<io<_Derived>, event::io> {
     [[nodiscard]] int
     start_events() noexcept {
         if constexpr (detail::tls_io<_Derived>) {
-            if (detail::component_of(Derived).transport().read_wants_write())
+            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
         return detail::component_of(Derived).pendingWrite() ? read_interest() | EV_WRITE : read_interest(); // none under a suspension
@@ -4091,14 +4075,11 @@ class io : public base<io<_Derived>, event::io> {
     }
 
     /// Whether the transport itself needs reads while the application's are suspended: a TLS handshake under way, the
-    /// first or a later one (`handshaking()`). A transport of one's own that declares `rehandshaking()` alone is asked
-    /// that: its first handshake then waits for the resume.
+    /// first or a later one (`handshaking()`).
     [[nodiscard]] bool
     transport_needs_read() noexcept {
-        if constexpr (detail::says_handshaking<_Derived>)
-            return detail::component_of(Derived).transport().handshaking();
-        else if constexpr (detail::tls_io<_Derived>)
-            return detail::component_of(Derived).transport().rehandshaking();
+        if constexpr (detail::tls_io<_Derived>)
+            return qb::detail::tls_part(detail::component_of(Derived).transport()).handshaking();
         else
             return false;
     }
@@ -4130,8 +4111,8 @@ class io : public base<io<_Derived>, event::io> {
         if (!(this->_async_event.events & EV_READ)) {
             bool read_waits_to_write = false; // a TLS read that waits to write reads again once that write leaves
             if constexpr (detail::tls_io<_Derived>)
-                read_waits_to_write =
-                    (this->_async_event.events & EV_WRITE) && _protocol->ok() && detail::component_of(Derived).transport().read_wants_write();
+                read_waits_to_write = (this->_async_event.events & EV_WRITE) && _protocol->ok()
+                                      && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write();
             if (!read_waits_to_write)
                 this->_async_event.set(this->_async_event.events | EV_READ);
         }
@@ -4191,7 +4172,7 @@ class io : public base<io<_Derived>, event::io> {
             const auto ret = static_cast<std::size_t>(detail::component_of(Derived).read());
             if (ret == static_cast<std::size_t>(-1)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
-                    if (detail::component_of(Derived).transport().read_wants_write())
+                    if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                         watch_write_for_read();
                     return detail::suspended_dispatch::returned;
                 }
@@ -4233,13 +4214,13 @@ class io : public base<io<_Derived>, event::io> {
                 return false;
             // Writability alone is also what a SUSPENDED component watches when it is asked for an empty arm
             // (`pause_reading()`): that one is answered as any write pass answers it -- the transport says which.
-            if (_read_paused == detail::read_suspended && !detail::component_of(Derived).transport().read_wants_write())
+            if (_read_paused == detail::read_suspended && !qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return false;
             this->_async_event.set(EV_READ);
             this->_async_event.feed_event(EV_READ);
             return !_tls_arm; // an empty arm earns its eos (cleared with it), the read's writability none
         }
-        if (!detail::component_of(Derived).transport().write_wants_read()) {
+        if (!qb::detail::tls_part(detail::component_of(Derived).transport()).write_wants_read()) {
             _tls_held = true; // the write that sends it makes a read follow: tls_held_flushed()
             return false;
         }
@@ -5714,7 +5695,7 @@ private:
             if (unlikely(ret == invalid_ret)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
                     if constexpr (detail::tls_io<_Derived>) {
-                        if (detail::component_of(Derived).transport().read_wants_write()) {
+                        if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write()) {
                             watch_write_for_read();
                             goto dispatched;
                         }
@@ -5818,8 +5799,8 @@ private:
                 // Output queued during a TLS handshake after the first: the read drives it, the output waits for its end
                 // (Huly QB-1270) -- not during a close_after_deliver() drain, whose read pass is off (ok() false). The
                 // queue tested first, the protocol's ok() last: a handshake is rarely under way.
-                if (detail::component_of(Derived).pendingWrite() && detail::component_of(Derived).transport().rehandshaking()
-                    && _protocol->ok()) {
+                if (detail::component_of(Derived).pendingWrite()
+                    && qb::detail::tls_part(detail::component_of(Derived).transport()).rehandshaking() && _protocol->ok()) {
                     tls_read_drives(ok);
                     if constexpr (detail::destructible_object<_Derived> && qb::has_on<_Derived, event::pending_write>) {
                         if (frame.destroyed()) [[unlikely]]
