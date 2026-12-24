@@ -53,7 +53,9 @@ namespace detail {
 
 /// Whether a transport ends as qb's own sockets do: its `disconnect()` is theirs, a `shutdown()` of both directions, and
 /// its `close()` theirs too, which makes that shutdown again before it lets the descriptor go. The members' own types
-/// say it: a transport of the application's that derives from a socket and replaces either is not one.
+/// say it: a transport of the application's that derives from a socket and replaces either is not one. That each of the
+/// three sockets is one is asserted where its transport is defined (`transport/tcp.h`, `stcp.h`, `udp.h`): here they are
+/// declared alone.
 template <typename Transport>
 concept ends_as_a_socket =
     requires {
