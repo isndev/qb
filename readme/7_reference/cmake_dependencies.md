@@ -69,7 +69,11 @@ copy now links as `qb_` + libev's name (above), and the rule for a program that 
 a translation unit that includes qb speaks qb's loop — there `ev_run` names `qb_ev_run` — and one that
 includes nothing of qb's reaches the other libev. `qb-io-test-unit-embedded-loop-prefix` links such a
 stand-in before qb and checks both sides; `qb-io-test-unit-embedded-loop-symbols` reads the built
-archive and fails on any exported `ev_*` left unrenamed.
+archive and fails on any exported `ev_*` left unrenamed. The renaming stays out of your source: in a
+C++ unit no name of the loop is a macro, so a member or a function of yours called `ev_run` is its own
+(`qb-io-test-unit-embedded-loop-names`). One thing no longer compiles, with cl alone: your own second
+`extern "C"` declaration of a function of the loop, or a second one of `ev_default_loop_ptr`, in a unit
+that includes qb's headers; remove it.
 
 **Include guards — no longer collide.** Every header of the fork carries a guard named after the
 fork rather than after upstream: `QB_EV_H_` (`src/qb/ev/ev.h`), `QB_EVPP_H_` (`ev++.h`),

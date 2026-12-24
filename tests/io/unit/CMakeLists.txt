@@ -408,9 +408,46 @@ qb_add_test(MODULE qb-io TIER unit NAME embedded-loop-prefix
             SOURCES build-contracts/embedded-loop-prefix/witness.cpp build-contracts/embedded-loop-prefix/caller.cpp
             DEPENDS qb-io-test-unit-embedded-loop-prefix-foreign ${PROJECT_NAME})
 # embedded-loop-symbols (Huly QB-1139): the census behind that witness -- no symbol libqb-ev DEFINES and exports keeps
-# a libev or wepoll name (ev_*, epoll_*), and some carry qb_ev_ (cmake/qbSymbolPrefix.cmake picks nm or dumpbin).
+# a libev or wepoll name (ev_*, epoll_*, and on Windows libev's SIGFPE_REQ), and some carry qb_ev_
+# (cmake/qbSymbolPrefix.cmake picks nm or dumpbin).
 qb_add_symbol_prefix_test(NAME qb-io-test-unit-embedded-loop-symbols TARGET qev
-                          BANNED ev_ epoll_ REQUIRED qb_ev_ LABELS tier:unit module:qb-io)
+                          BANNED ev_ epoll_ SIGFPE_REQ REQUIRED qb_ev_ LABELS tier:unit module:qb-io)
+# embedded-loop-names (Huly QB-1139): and a program's source sees none of it. loop-declarations.h is every declaration
+# of ev.h under the #if it stands in, which the witness reads with an EV_DECLARE_ of its own that compares each name's
+# type with the declared one; then one #error per name that is a macro after qb's headers, wepoll's five included.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${QB_ROOT_DIR}/src/qb/ev/ev.h")
+file(READ "${QB_ROOT_DIR}/src/qb/ev/ev.h" _qb_loop_text)
+string(REGEX REPLACE "/\\*[^\n]*|;" "" _qb_loop_text "${_qb_loop_text}")
+string(REGEX MATCHALL "\n *(#(if|el|endif)|EV_DECLARE_)[^\n]*" _qb_loop_lines "${_qb_loop_text}")
+set(_qb_loop_text "#undef QB_EV_H_\n")
+set(_qb_loop_names epoll_close epoll_create epoll_create1 epoll_ctl epoll_wait)
+foreach(_qb_loop_line IN LISTS _qb_loop_lines)
+    string(APPEND _qb_loop_text "${_qb_loop_line}")
+    if(_qb_loop_line MATCHES "EV_DECLARE_[A-Z_]*\\([^,]*, (ev_[a-z0-9_]+)")
+        list(APPEND _qb_loop_names ${CMAKE_MATCH_1})
+    endif()
+endforeach()
+list(LENGTH _qb_loop_names _qb_loop_count)
+if(_qb_loop_count LESS 94)
+    message(FATAL_ERROR "ev.h: ${_qb_loop_count} names read, wepoll's five included, at least 94 expected")
+endif()
+foreach(_qb_loop_name IN LISTS _qb_loop_names)
+    string(APPEND _qb_loop_text "\n#ifdef ${_qb_loop_name}\n#error ${_qb_loop_name} is a macro\n#endif")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/embedded-loop-names/loop-declarations.h"
+     CONTENT "${_qb_loop_text}\n" @ONLY)
+qb_add_test(MODULE qb-io TIER unit NAME embedded-loop-names
+            SOURCES build-contracts/embedded-loop-names/witness.cpp build-contracts/embedded-loop-names/with-qb.cpp
+                    build-contracts/embedded-loop-names/without-qb.cpp
+            DEPENDS ${PROJECT_NAME})
+target_include_directories(qb-io-test-unit-embedded-loop-names PRIVATE
+                           "${CMAKE_CURRENT_BINARY_DIR}/embedded-loop-names")
+unset(_qb_loop_text)
+unset(_qb_loop_lines)
+unset(_qb_loop_line)
+unset(_qb_loop_names)
+unset(_qb_loop_name)
+unset(_qb_loop_count)
 # ngtcp2-openssl-listing (Huly QB-1179, QB-1185, QB-1190): FindNgtcp2.cmake's reading of the OpenSSL
 # libngtcp2_crypto_ossl links, on each platform's listing and on the libraries this configure found -- what
 # qbOpenSSL.cmake disables QUIC on, and stops the configure on when qb's own headers, libssl and libcrypto are not one

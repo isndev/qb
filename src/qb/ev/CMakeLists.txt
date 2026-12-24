@@ -341,47 +341,37 @@ set(QB_EV_CONFIG_OUT "${CMAKE_CURRENT_BINARY_DIR}/include/${QB_EV_HEADER_DIR}/ev
 # program can also link a real libev, or a library that bundles one. Before, the two copies shared
 # every name and the link line chose between them without a word: measured on ld64, a foreign
 # archive linked first made qb's loop call the foreign ev_loop_new; GNU ld and MSVC refuse the
-# second definition. Source does not change: a translation unit that includes ev.h still writes
-# `ev_run`, through the `#define`s the generated ev_config.h carries -- the prefix-header form
-# BoringSSL ships. The list is every name ev.h declares with EV_API_DECL / EV_API_DATA_DECL --
-# 89, the watcher families this build leaves out included, so enabling one needs nothing here --
-# but ev_rt_now: ev.h exports it only without EV_MULTIPLICITY, which the generated config pins to
-# 1, and under multiplicity ev.c defines it as the loop member it reads (renaming it breaks ev.c);
-# qb's qb-io-test-unit-embedded-loop-symbols reads the built archive on each toolchain and fails
-# on any exported ev_* this list misses. wepoll's five functions (ev_epoll.c includes wepoll.c on
-# Windows) are renamed inside the library only: nothing outside it calls them, and a consumer's
-# own epoll_* on Linux must keep its name. Standalone, the block is empty: qev's API is libev's.
-set(QB_EV_EXPORTED_NAMES
-    ev_active_count ev_active_count_addr ev_async_send ev_async_start ev_async_stop ev_backend
-    ev_break ev_break_state ev_check_start ev_check_stop ev_child_start ev_child_stop ev_cleanup_start
-    ev_cleanup_stop ev_clear_pending ev_clock_now ev_default_loop ev_default_loop_ptr ev_depth
-    ev_embed_start ev_embed_stop ev_embed_sweep ev_embeddable_backends ev_feed_event
-    ev_feed_fd_event ev_feed_signal ev_feed_signal_event ev_fork_start ev_fork_stop ev_idle_start
-    ev_idle_stop ev_invoke ev_invoke_pending ev_io_count ev_io_count_addr ev_io_fed_addr
-    ev_io_modify ev_io_start ev_io_stop ev_iteration ev_loop_destroy ev_loop_fork ev_loop_new
-    ev_now ev_now_set ev_now_update ev_once ev_pending_count ev_pending_count_addr
-    ev_periodic_again ev_periodic_count_addr ev_periodic_start ev_periodic_stop ev_prepare_start
-    ev_prepare_stop ev_recommended_backends ev_ref ev_resume ev_run ev_set_allocator
-    ev_set_invoke_pending_cb ev_set_io_collect_interval ev_set_loop_release_cb ev_set_syserr_cb
-    ev_set_timeout_collect_interval ev_set_userdata ev_signal_start ev_signal_stop ev_sleep
-    ev_stat_start ev_stat_stat ev_stat_stop ev_supported_backends ev_suspend ev_time
-    ev_timer_again ev_timer_count_addr ev_timer_next ev_timer_remaining ev_timer_start
-    ev_timer_stop ev_unref ev_userdata ev_verify ev_version_major ev_version_minor
-    ev_wake_pending_addr ev_walk ev_win32_socket_fd)
-set(QB_EV_WEPOLL_NAMES epoll_close epoll_create epoll_create1 epoll_ctl epoll_wait)
-if (QB_EV_EMBEDDED)
-    set(QB_EV_LINK_NAMES "")
-    foreach (_qb_ev_name IN LISTS QB_EV_EXPORTED_NAMES)
+# second definition. Source does not change, and in a program's C++ unit no libev name is a macro:
+# QB_EV_EMBEDDED in the generated ev_config.h is what ev.h's EV_DECLARE_ reads -- an asm label on
+# each declaration or, under cl, which has none, an inline C++ function that calls the linked one.
+#
+# The preprocessor is left with Windows, and the text below: one #define per name for a C unit cl
+# compiles, this library's own first, where nothing else gives a definition its link name; and
+# wepoll's five functions (ev_epoll.c includes wepoll.c) and ev_win32.c's SIGFPE_REQ, a variable every
+# libev defines on Windows, renamed inside the library only: nothing outside it uses them. The names are
+# read from ev.h's own EV_DECLARE_ lines, the watcher families this build leaves out included. ev_rt_now
+# is not one of them: ev.h exports it only without EV_MULTIPLICITY, which the generated config pins to
+# 1, and under multiplicity ev.c defines it as the loop member it reads. qb's
+# qb-io-test-unit-embedded-loop-symbols reads the built archive on each toolchain and fails on any
+# exported ev_*. Standalone none of it applies: qev's API is libev's.
+set(QB_EV_LINK_NAMES "/* nothing on this platform: ev.h gives the link names */")
+if (WIN32)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ev.h")
+    file(STRINGS ev.h _qb_ev_lines REGEX "^ *EV_DECLARE_")
+    string(REGEX MATCHALL "EV_DECLARE_(DATA_)?\\([^,]*, ev_[a-z0-9_]+" _qb_ev_names "${_qb_ev_lines}")
+    set(QB_EV_LINK_NAMES "#if !defined(__cplusplus) && !defined(__GNUC__) && !defined(__clang__)\n")
+    foreach (_qb_ev_name IN LISTS _qb_ev_names)
+        string(REGEX REPLACE "^.*, " "" _qb_ev_name "${_qb_ev_name}")
         string(APPEND QB_EV_LINK_NAMES "#define ${_qb_ev_name} qb_${_qb_ev_name}\n")
     endforeach ()
-    string(APPEND QB_EV_LINK_NAMES "#if defined(QB_EV_BUILDING_LIBRARY) && defined(_WIN32)\n")
-    foreach (_qb_ev_name IN LISTS QB_EV_WEPOLL_NAMES)
+    string(APPEND QB_EV_LINK_NAMES "#endif\n#ifdef QB_EV_BUILDING_LIBRARY\n")
+    foreach (_qb_ev_name IN ITEMS epoll_close epoll_create epoll_create1 epoll_ctl epoll_wait SIGFPE_REQ)
         string(APPEND QB_EV_LINK_NAMES "#define ${_qb_ev_name} qb_ev_${_qb_ev_name}\n")
     endforeach ()
     string(APPEND QB_EV_LINK_NAMES "#endif")
+    unset(_qb_ev_lines)
+    unset(_qb_ev_names)
     unset(_qb_ev_name)
-else ()
-    set(QB_EV_LINK_NAMES "/* standalone: libev's own link names, no renaming */")
 endif ()
 
 configure_file(
@@ -997,6 +987,29 @@ if (QB_EV_BUILD_TESTS AND TARGET qev AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tes
         endif ()
         add_test(NAME cxx COMMAND qev-test-cxx)
         set_tests_properties(cxx PROPERTIES TIMEOUT 60)
+        # The names of an embedded copy (qb Huly QB-1139): ev.c built as one (QB_EV_EMBEDDED), in a program that also links
+        # this library, which has libev's own names; each unit says which of the two it speaks. An embedded copy is
+        # always static: a shared build, whose units import the library's variables, has no such program.
+        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-link-names.cpp" AND NOT EV_LIBRARY_TYPE STREQUAL "SHARED")
+            add_library(qev-test-embedded STATIC ev.c)
+            target_include_directories(qev-test-embedded PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/include)
+            target_compile_definitions(qev-test-embedded PRIVATE QB_EV_EMBEDDED QB_EV_BUILDING_LIBRARY=1
+                    QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
+            add_executable(qev-test-link-names tests/test-link-names.cpp tests/test-link-names-libev.cpp
+                    tests/test-link-names-embedded.c)
+            set_source_files_properties(tests/test-link-names.cpp tests/test-link-names-embedded.c PROPERTIES
+                    COMPILE_DEFINITIONS QB_EV_EMBEDDED)
+            target_link_libraries(qev-test-link-names PRIVATE qev-test-embedded qev)
+            target_compile_features(qev-test-link-names PRIVATE cxx_std_17)
+            if (_qev_cxx_san)
+                target_compile_options(qev-test-link-names PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${_qev_cxx_san}>)
+                if (NOT MSVC)
+                    target_link_options(qev-test-link-names PRIVATE ${_qev_cxx_san})
+                endif ()
+            endif ()
+            add_test(NAME link-names COMMAND qev-test-link-names)
+            set_tests_properties(link-names PROPERTIES TIMEOUT 60)
+        endif ()
     else ()
         message(STATUS "[qev] no C++ compiler found: the ev++.h suite (tests/test-cxx.cpp) is not built")
     endif ()

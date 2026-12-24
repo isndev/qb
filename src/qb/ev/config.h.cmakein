@@ -106,11 +106,14 @@
  *
  * Embedded in qb, every function and variable the library exports links as `qb_` + its libev
  * name (`ev_run` is `qb_ev_run` in the archive), so a program may also link a real libev or a
- * library that bundles one. Every translation unit that includes ev.h reads these `#define`s
- * before ev.h declares anything, the library's own included, so source keeps writing `ev_run`.
- * The names and the reasons are in CMakeLists.txt beside QB_EV_EXPORTED_NAMES. A standalone qev
- * keeps libev's own names, and this block says so.
+ * library that bundles one. QB_EV_EMBEDDED is what ev.h's EV_DECLARE_ reads; the `#define`s under
+ * it, on Windows only, are for the C units cl compiles and for the library itself, never for a
+ * program's C++ unit (CMakeLists.txt, beside QB_EV_LINK_NAMES, has the reasons). A standalone qev
+ * keeps libev's own names: QB_EV_EMBEDDED is not defined there.
  */
+#cmakedefine QB_EV_EMBEDDED
+#ifdef QB_EV_EMBEDDED
 @QB_EV_LINK_NAMES@
+#endif
 
 #endif /* QB_EV_GENERATED_CONFIG_H_ */

@@ -231,6 +231,33 @@ typedef EV_TSTAMP_T ev_tstamp;
 #define EV_API_DATA_DECL EV_API_DECL
 #endif
 
+/* qev: how each name this header exports is declared: its type, its name, its parameters, and those parameters as
+   arguments. Standalone that is the declaration and nothing else. In the copy embedded in qb (QB_EV_EMBEDDED, from the
+   generated ev_config.h) each name links as `qb_` + itself, so that a program may also link a real libev, and is no
+   macro in a program's C++ unit: an asm label gives the link name; cl has none, and there a function is an inline C++
+   one that calls the linked one, and the variable a reference bound at compile time (a C unit cl compiles reads one
+   #define per name in ev_config.h). cl reads that reference from memory at each use, so what this header reads itself
+   is EV_LINKED_, the variable. CMakeLists.txt and the tests read the names from these lines, one to a line. */
+#define EV_LINKED_(name) name
+#if !defined(QB_EV_EMBEDDED) || (!defined(__GNUC__) && !defined(__clang__) && !defined(__cplusplus))
+#define EV_DECLARE_(type, name, params, args) EV_API_DECL type name params
+#define EV_DECLARE_DATA_(type, name) EV_API_DATA_DECL type name
+#elif defined(__GNUC__) || defined(__clang__)
+#define EV_LABEL_STR_(prefix) #prefix
+#define EV_LABEL_(prefix, name) __asm__(EV_LABEL_STR_(prefix) "qb_" name)
+#define EV_DECLARE_(type, name, params, args) EV_API_DECL type name params EV_LABEL_(__USER_LABEL_PREFIX__, #name)
+#define EV_DECLARE_DATA_(type, name) EV_API_DATA_DECL type name EV_LABEL_(__USER_LABEL_PREFIX__, #name)
+#else
+#undef EV_LINKED_
+#define EV_LINKED_(name) qb_##name
+#define EV_DECLARE_(type, name, params, args) \
+    EV_API_DECL type qb_##name params;        \
+    extern "C++" inline type name params { return qb_##name args; }
+#define EV_DECLARE_DATA_(type, name)   \
+    EV_API_DATA_DECL type qb_##name; \
+    static constexpr type &name = qb_##name
+#endif
+
 /* EV_PROTOTYPES can be used to switch of prototype declarations */
 #ifndef EV_PROTOTYPES
 #define EV_PROTOTYPES 1
@@ -566,16 +593,16 @@ typedef struct stat ev_statdata;
     };
 
 #if EV_PROTOTYPES
-    EV_API_DECL int ev_version_major(void) EV_NOEXCEPT;
-    EV_API_DECL int ev_version_minor(void) EV_NOEXCEPT;
+    EV_DECLARE_(int, ev_version_major, (void) EV_NOEXCEPT, ());
+    EV_DECLARE_(int, ev_version_minor, (void) EV_NOEXCEPT, ());
 
-    EV_API_DECL unsigned int ev_supported_backends(void) EV_NOEXCEPT;
-    EV_API_DECL unsigned int ev_recommended_backends(void) EV_NOEXCEPT;
-    EV_API_DECL unsigned int ev_embeddable_backends(void) EV_NOEXCEPT;
+    EV_DECLARE_(unsigned int, ev_supported_backends, (void) EV_NOEXCEPT, ());
+    EV_DECLARE_(unsigned int, ev_recommended_backends, (void) EV_NOEXCEPT, ());
+    EV_DECLARE_(unsigned int, ev_embeddable_backends, (void) EV_NOEXCEPT, ());
 
-    EV_API_DECL ev_tstamp ev_time(void) EV_NOEXCEPT;
-    EV_API_DECL ev_tstamp ev_clock_now(void) EV_NOEXCEPT; /* qev: the monotonic clock the loop's timers run on, for ev_now_set / ev_timer_next */
-    EV_API_DECL void      ev_sleep(ev_tstamp delay) EV_NOEXCEPT; /* sleep for a while */
+    EV_DECLARE_(ev_tstamp, ev_time, (void) EV_NOEXCEPT, ());
+    EV_DECLARE_(ev_tstamp, ev_clock_now, (void) EV_NOEXCEPT, ()); /* qev: the monotonic clock the loop's timers run on, for ev_now_set / ev_timer_next */
+    EV_DECLARE_(void, ev_sleep, (ev_tstamp delay) EV_NOEXCEPT, (delay)); /* sleep for a while */
 
     /* Sets the allocation function to use, works like realloc.
      * It is used to allocate and free memory.
@@ -583,27 +610,27 @@ typedef struct stat ev_statdata;
      * or take some potentially destructive action.
      * The default is your system realloc function.
      */
-    EV_API_DECL void ev_set_allocator(void *(*cb)(void *ptr, long size) EV_NOEXCEPT) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_set_allocator, (void *(*cb)(void *ptr, long size) EV_NOEXCEPT) EV_NOEXCEPT, (cb));
 
     /* set the callback function to call on a
      * retryable syscall error
      * (such as failed select, poll, epoll_wait)
      */
-    EV_API_DECL void ev_set_syserr_cb(void (*cb)(const char *msg) EV_NOEXCEPT) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_set_syserr_cb, (void (*cb)(const char *msg) EV_NOEXCEPT) EV_NOEXCEPT, (cb));
 
 #if EV_MULTIPLICITY
 
     /* the default loop is the only one that handles signals and child watchers */
     /* you can call this as often as you like */
-    EV_API_DECL struct ev_loop *ev_default_loop(unsigned int flags EV_CPP(= 0)) EV_NOEXCEPT;
+    EV_DECLARE_(struct ev_loop *, ev_default_loop, (unsigned int flags EV_CPP(= 0)) EV_NOEXCEPT, (flags));
 
     /* qev: declared once at file scope, not as libev's block-scope `extern` inside the inline below --
        a dllimport declaration has no block-scope form, and the one declaration serves every mode
        (static API, static library, shared library). */
-    EV_API_DATA_DECL struct ev_loop *ev_default_loop_ptr;
+    EV_DECLARE_DATA_(struct ev_loop *, ev_default_loop_ptr);
 
     EV_INLINE struct ev_loop *ev_default_loop_uc_(void) EV_NOEXCEPT {
-        return ev_default_loop_ptr;
+        return EV_LINKED_(ev_default_loop_ptr);
     }
 
     EV_INLINE int ev_is_default_loop(EV_P) EV_NOEXCEPT {
@@ -611,9 +638,9 @@ typedef struct stat ev_statdata;
     }
 
     /* create and destroy alternative loops that don't handle signals */
-    EV_API_DECL struct ev_loop *ev_loop_new(unsigned int flags EV_CPP(= 0)) EV_NOEXCEPT;
+    EV_DECLARE_(struct ev_loop *, ev_loop_new, (unsigned int flags EV_CPP(= 0)) EV_NOEXCEPT, (flags));
 
-    EV_API_DECL ev_tstamp ev_now(EV_P) EV_NOEXCEPT; /* time w.r.t. timers and the eventloop, updated after each poll */
+    EV_DECLARE_(ev_tstamp, ev_now, (EV_P) EV_NOEXCEPT, (EV_A)); /* time w.r.t. timers and the eventloop, updated after each poll */
 
 #else
 
@@ -638,26 +665,26 @@ ev_is_default_loop (void) EV_NOEXCEPT
 
     /* destroy event loops, also works for the default loop: made again, that one keeps its user data and its
      * release/acquire callbacks until they are set again, and nothing else (qev) */
-    EV_API_DECL void ev_loop_destroy(EV_P);
+    EV_DECLARE_(void, ev_loop_destroy, (EV_P), (EV_A));
 
     /* this needs to be called after fork, to duplicate the loop */
     /* when you want to re-use it in the child */
     /* you can call it in either the parent or the child */
     /* you can actually call it at any time, anywhere :) */
-    EV_API_DECL void ev_loop_fork(EV_P) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_loop_fork, (EV_P) EV_NOEXCEPT, (EV_A));
 
     /* backend in use by loop -- now: an io_uring or linux aio loop refused one of its calls answers EVBACKEND_EPOLL
        from its next pass on, so the answer can change during a loop's life */
-    EV_API_DECL unsigned int ev_backend(EV_P) EV_NOEXCEPT;
+    EV_DECLARE_(unsigned int, ev_backend, (EV_P) EV_NOEXCEPT, (EV_A));
 
-    EV_API_DECL void ev_now_update(EV_P) EV_NOEXCEPT; /* update event loop time */
-    EV_API_DECL void ev_now_set(EV_P_ ev_tstamp mono) EV_NOEXCEPT; /* qev: supply this pass's time (an ev_clock_now reading); the next EVRUN_NOWAIT pass reads no clock */
+    EV_DECLARE_(void, ev_now_update, (EV_P) EV_NOEXCEPT, (EV_A)); /* update event loop time */
+    EV_DECLARE_(void, ev_now_set, (EV_P_ ev_tstamp mono) EV_NOEXCEPT, (EV_A_ mono)); /* qev: supply this pass's time (an ev_clock_now reading); the next EVRUN_NOWAIT pass reads no clock */
 
 #if EV_WALK_ENABLE
     /* walk (almost) all watchers in the loop of a given type, invoking the */
     /* callback on every such watcher. The callback might stop the watcher, */
     /* but do nothing else with the loop */
-    EV_API_DECL void ev_walk(EV_P_ int types, void (*cb)(EV_P_ int type, void *w)) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_walk, (EV_P_ int types, void (*cb)(EV_P_ int type, void *w)) EV_NOEXCEPT, (EV_A_ types, cb));
 #endif
 
 #endif /* prototypes */
@@ -678,17 +705,17 @@ ev_is_default_loop (void) EV_NOEXCEPT
     };
 
 #if EV_PROTOTYPES
-    EV_API_DECL int  ev_run(EV_P_ int flags EV_CPP(= 0));
-    EV_API_DECL void ev_break(EV_P_ int how EV_CPP(= EVBREAK_ONE)) EV_NOEXCEPT; /* break out of the loop */
-    EV_API_DECL int  ev_break_state(EV_P) EV_NOEXCEPT; /* the break the loop holds: EVBREAK_CANCEL, _ONE or _ALL */
+    EV_DECLARE_(int, ev_run, (EV_P_ int flags EV_CPP(= 0)), (EV_A_ flags));
+    EV_DECLARE_(void, ev_break, (EV_P_ int how EV_CPP(= EVBREAK_ONE)) EV_NOEXCEPT, (EV_A_ how)); /* break out of the loop */
+    EV_DECLARE_(int, ev_break_state, (EV_P) EV_NOEXCEPT, (EV_A)); /* the break the loop holds: EVBREAK_CANCEL, _ONE or _ALL */
 
     /*
      * ref/unref can be used to add or remove a refcount on the mainloop. every watcher
      * keeps one reference. if you have a long-running watcher you never unregister that
      * should not keep ev_loop from running, unref() after starting, and ref() before stopping.
      */
-    EV_API_DECL void ev_ref(EV_P) EV_NOEXCEPT;
-    EV_API_DECL void ev_unref(EV_P) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_ref, (EV_P) EV_NOEXCEPT, (EV_A));
+    EV_DECLARE_(void, ev_unref, (EV_P) EV_NOEXCEPT, (EV_A));
 
     /*
      * One-shot: register temporary I/O and/or a timer, invoke cb once, then tear down.
@@ -696,48 +723,48 @@ ev_is_default_loop (void) EV_NOEXCEPT
      * - timeout >= 0.: one-shot timer after that delay; timeout < 0. skips the timer (no "wait forever" here).
      * - If cb is NULL, or both I/O and timer are skipped, the call does nothing.
      */
-    EV_API_DECL void ev_once(EV_P_ int fd, int events, ev_tstamp timeout, void (*cb)(int revents, void *arg), void *arg) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_once, (EV_P_ int fd, int events, ev_tstamp timeout, void (*cb)(int revents, void *arg), void *arg) EV_NOEXCEPT, (EV_A_ fd, events, timeout, cb, arg));
 
-    EV_API_DECL void ev_invoke_pending(EV_P); /* invoke all pending watchers */
+    EV_DECLARE_(void, ev_invoke_pending, (EV_P), (EV_A)); /* invoke all pending watchers */
 
 #if EV_FEATURE_API
-    EV_API_DECL unsigned int ev_iteration(EV_P) EV_NOEXCEPT; /* number of loop iterations */
-    EV_API_DECL unsigned int ev_depth(EV_P) EV_NOEXCEPT;     /* #ev_loop enters - #ev_loop leaves */
-    EV_API_DECL void         ev_verify(EV_P) EV_NOEXCEPT;    /* abort if loop data corrupted */
+    EV_DECLARE_(unsigned int, ev_iteration, (EV_P) EV_NOEXCEPT, (EV_A)); /* number of loop iterations */
+    EV_DECLARE_(unsigned int, ev_depth, (EV_P) EV_NOEXCEPT, (EV_A));     /* #ev_loop enters - #ev_loop leaves */
+    EV_DECLARE_(void, ev_verify, (EV_P) EV_NOEXCEPT, (EV_A));    /* abort if loop data corrupted */
 
-    EV_API_DECL void ev_set_io_collect_interval(EV_P_ ev_tstamp interval) EV_NOEXCEPT;      /* sleep at least this time, default 0 */
-    EV_API_DECL void ev_set_timeout_collect_interval(EV_P_ ev_tstamp interval) EV_NOEXCEPT; /* sleep at least this time, default 0 */
+    EV_DECLARE_(void, ev_set_io_collect_interval, (EV_P_ ev_tstamp interval) EV_NOEXCEPT, (EV_A_ interval));      /* sleep at least this time, default 0 */
+    EV_DECLARE_(void, ev_set_timeout_collect_interval, (EV_P_ ev_tstamp interval) EV_NOEXCEPT, (EV_A_ interval)); /* sleep at least this time, default 0 */
 
     /* advanced stuff for threading etc. support, see docs */
-    EV_API_DECL void  ev_set_userdata(EV_P_ void *data) EV_NOEXCEPT;
-    EV_API_DECL void *ev_userdata(EV_P) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_set_userdata, (EV_P_ void *data) EV_NOEXCEPT, (EV_A_ data));
+    EV_DECLARE_(void *, ev_userdata, (EV_P) EV_NOEXCEPT, (EV_A));
     typedef void (*ev_loop_callback)(EV_P);
-    EV_API_DECL void ev_set_invoke_pending_cb(EV_P_ ev_loop_callback invoke_pending_cb) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_set_invoke_pending_cb, (EV_P_ ev_loop_callback invoke_pending_cb) EV_NOEXCEPT, (EV_A_ invoke_pending_cb));
     /* C++ doesn't allow the use of the ev_loop_callback typedef here, so we need to spell it out */
-    EV_API_DECL void ev_set_loop_release_cb(EV_P_ void (*release)(EV_P) EV_NOEXCEPT, void (*acquire)(EV_P) EV_NOEXCEPT) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_set_loop_release_cb, (EV_P_ void (*release)(EV_P) EV_NOEXCEPT, void (*acquire)(EV_P) EV_NOEXCEPT) EV_NOEXCEPT, (EV_A_ release, acquire));
 
-    EV_API_DECL unsigned int ev_pending_count(EV_P) EV_NOEXCEPT; /* number of pending events, if any */
-    EV_API_DECL unsigned int ev_active_count(EV_P) EV_NOEXCEPT;  /* number of referenced active watchers (what keeps ev_run looping) */
+    EV_DECLARE_(unsigned int, ev_pending_count, (EV_P) EV_NOEXCEPT, (EV_A)); /* number of pending events, if any */
+    EV_DECLARE_(unsigned int, ev_active_count, (EV_P) EV_NOEXCEPT, (EV_A));  /* number of referenced active watchers (what keeps ev_run looping) */
     /* embedder fast path: read-only aliases of the two counters above, valid for the loop's
      * lifetime, so a scheduler that gates every EVRUN_NOWAIT pass on "is there anything to
      * do" reads them inline instead of paying two calls per pass. *ev_active_count_addr is
      * the raw referenced-active count -- it can read -1 between an ev_unref and the start it
      * pairs with, so test it with > 0 -- and ev_pending_count_addr has EV_NUMPRI entries, one
      * per priority, whose sum is ev_pending_count. Owner thread only, like any loop read. */
-    EV_API_DECL const int *ev_active_count_addr(EV_P) EV_NOEXCEPT;
-    EV_API_DECL const int *ev_pending_count_addr(EV_P) EV_NOEXCEPT; /* EV_NUMPRI entries */
-    EV_API_DECL unsigned int ev_io_count(EV_P) EV_NOEXCEPT; /* active ev_io watchers, the loop's own wake pipe, timerfds and aio epoll fd excluded; 0 = ev_run skips a non-blocking poll */
-    EV_API_DECL const int *ev_io_count_addr(EV_P) EV_NOEXCEPT; /* the same count, read inline; valid until ev_loop_destroy */
-    EV_API_DECL const unsigned int *ev_io_fed_addr(EV_P) EV_NOEXCEPT; /* ready fds the backend reported so far (grows, wraps), read inline: an io cadence stays hot on it */
-    EV_API_DECL const int *ev_timer_count_addr(EV_P) EV_NOEXCEPT; /* qev: active ev_timer watchers, read inline */
-    EV_API_DECL ev_tstamp ev_timer_next(EV_P) EV_NOEXCEPT; /* qev: the earliest timer (or periodic) deadline on ev_clock_now's scale -- with a periodic, no later than the loop's next wall-clock read; EV_TSTAMP_HUGE when none */
-    EV_API_DECL const EV_ATOMIC_T *ev_wake_pending_addr(EV_P) EV_NOEXCEPT; /* qev: a cross-thread wake (ev_async_send, a signal) no pass has delivered yet, read inline */
+    EV_DECLARE_(const int *, ev_active_count_addr, (EV_P) EV_NOEXCEPT, (EV_A));
+    EV_DECLARE_(const int *, ev_pending_count_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* EV_NUMPRI entries */
+    EV_DECLARE_(unsigned int, ev_io_count, (EV_P) EV_NOEXCEPT, (EV_A)); /* active ev_io watchers, the loop's own wake pipe, timerfds and aio epoll fd excluded; 0 = ev_run skips a non-blocking poll */
+    EV_DECLARE_(const int *, ev_io_count_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* the same count, read inline; valid until ev_loop_destroy */
+    EV_DECLARE_(const unsigned int *, ev_io_fed_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* ready fds the backend reported so far (grows, wraps), read inline: an io cadence stays hot on it */
+    EV_DECLARE_(const int *, ev_timer_count_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* qev: active ev_timer watchers, read inline */
+    EV_DECLARE_(ev_tstamp, ev_timer_next, (EV_P) EV_NOEXCEPT, (EV_A)); /* qev: the earliest timer (or periodic) deadline on ev_clock_now's scale -- with a periodic, no later than the loop's next wall-clock read; EV_TSTAMP_HUGE when none */
+    EV_DECLARE_(const EV_ATOMIC_T *, ev_wake_pending_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* qev: a cross-thread wake (ev_async_send, a signal) no pass has delivered yet, read inline */
 
     /*
      * stop/start the timer handling.
      */
-    EV_API_DECL void ev_suspend(EV_P) EV_NOEXCEPT;
-    EV_API_DECL void ev_resume(EV_P) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_suspend, (EV_P) EV_NOEXCEPT, (EV_A));
+    EV_DECLARE_(void, ev_resume, (EV_P) EV_NOEXCEPT, (EV_A));
 #endif
 
 #endif
@@ -756,7 +783,7 @@ ev_is_default_loop (void) EV_NOEXCEPT
  * instead of the old macro that only touched w->events and relied on callers
  * doing a stop/start cycle. Declared with the other ev_io_* prototypes below. */
 #if defined _WIN32
-    EV_API_DECL int ev_win32_socket_fd(uintptr_t handle) EV_NOEXCEPT;
+    EV_DECLARE_(int, ev_win32_socket_fd, (uintptr_t handle) EV_NOEXCEPT, (handle));
 #define ev_io_set(ev, fd_, events_)             \
     do {                                        \
         (ev)->fd     = (fd_);                   \
@@ -921,87 +948,87 @@ ev_is_default_loop (void) EV_NOEXCEPT
 
     /* feeds an event into a watcher as if the event actually occurred */
     /* accepts any ev_watcher type */
-    EV_API_DECL void ev_feed_event(EV_P_ void *w, int revents) EV_NOEXCEPT;
-    EV_API_DECL void ev_feed_fd_event(EV_P_ int fd, int revents) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_feed_event, (EV_P_ void *w, int revents) EV_NOEXCEPT, (EV_A_ w, revents));
+    EV_DECLARE_(void, ev_feed_fd_event, (EV_P_ int fd, int revents) EV_NOEXCEPT, (EV_A_ fd, revents));
 #if EV_SIGNAL_ENABLE
-    EV_API_DECL void ev_feed_signal(int signum) EV_NOEXCEPT;
-    EV_API_DECL void ev_feed_signal_event(EV_P_ int signum) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_feed_signal, (int signum) EV_NOEXCEPT, (signum));
+    EV_DECLARE_(void, ev_feed_signal_event, (EV_P_ int signum) EV_NOEXCEPT, (EV_A_ signum));
 #endif
-    EV_API_DECL void ev_invoke(EV_P_ void *w, int revents);
-    EV_API_DECL int  ev_clear_pending(EV_P_ void *w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_invoke, (EV_P_ void *w, int revents), (EV_A_ w, revents));
+    EV_DECLARE_(int, ev_clear_pending, (EV_P_ void *w) EV_NOEXCEPT, (EV_A_ w));
 
-    EV_API_DECL void ev_io_start(EV_P_ ev_io * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_io_stop(EV_P_ ev_io * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_io_modify(EV_P_ ev_io * w, int events) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_io_start, (EV_P_ ev_io * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_io_stop, (EV_P_ ev_io * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_io_modify, (EV_P_ ev_io * w, int events) EV_NOEXCEPT, (EV_A_ w, events));
 
-    EV_API_DECL void ev_timer_start(EV_P_ ev_timer * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_timer_stop(EV_P_ ev_timer * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_timer_start, (EV_P_ ev_timer * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_timer_stop, (EV_P_ ev_timer * w) EV_NOEXCEPT, (EV_A_ w));
     /* stops if active and no repeat, restarts if active and repeating, starts if inactive and repeating */
-    EV_API_DECL void ev_timer_again(EV_P_ ev_timer * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_timer_again, (EV_P_ ev_timer * w) EV_NOEXCEPT, (EV_A_ w));
     /* return remaining time */
-    EV_API_DECL ev_tstamp ev_timer_remaining(EV_P_ ev_timer * w) EV_NOEXCEPT;
+    EV_DECLARE_(ev_tstamp, ev_timer_remaining, (EV_P_ ev_timer * w) EV_NOEXCEPT, (EV_A_ w));
 
 #if EV_PERIODIC_ENABLE
-    EV_API_DECL void ev_periodic_start(EV_P_ ev_periodic * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_periodic_stop(EV_P_ ev_periodic * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_periodic_again(EV_P_ ev_periodic * w) EV_NOEXCEPT;
-    EV_API_DECL const int *ev_periodic_count_addr(EV_P) EV_NOEXCEPT; /* qev: active ev_periodic watchers, read inline (as ev_timer_count_addr); valid until ev_loop_destroy */
+    EV_DECLARE_(void, ev_periodic_start, (EV_P_ ev_periodic * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_periodic_stop, (EV_P_ ev_periodic * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_periodic_again, (EV_P_ ev_periodic * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(const int *, ev_periodic_count_addr, (EV_P) EV_NOEXCEPT, (EV_A)); /* qev: active ev_periodic watchers, read inline (as ev_timer_count_addr); valid until ev_loop_destroy */
 #endif
 
 /* only supported in the default loop */
 #if EV_SIGNAL_ENABLE
-    EV_API_DECL void ev_signal_start(EV_P_ ev_signal * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_signal_stop(EV_P_ ev_signal * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_signal_start, (EV_P_ ev_signal * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_signal_stop, (EV_P_ ev_signal * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 /* only supported in the default loop */
 #if EV_CHILD_ENABLE
-    EV_API_DECL void ev_child_start(EV_P_ ev_child * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_child_stop(EV_P_ ev_child * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_child_start, (EV_P_ ev_child * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_child_stop, (EV_P_ ev_child * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_STAT_ENABLE
-    EV_API_DECL void ev_stat_start(EV_P_ ev_stat * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_stat_stop(EV_P_ ev_stat * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_stat_stat(EV_P_ ev_stat * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_stat_start, (EV_P_ ev_stat * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_stat_stop, (EV_P_ ev_stat * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_stat_stat, (EV_P_ ev_stat * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_IDLE_ENABLE
-    EV_API_DECL void ev_idle_start(EV_P_ ev_idle * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_idle_stop(EV_P_ ev_idle * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_idle_start, (EV_P_ ev_idle * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_idle_stop, (EV_P_ ev_idle * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_PREPARE_ENABLE
-    EV_API_DECL void ev_prepare_start(EV_P_ ev_prepare * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_prepare_stop(EV_P_ ev_prepare * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_prepare_start, (EV_P_ ev_prepare * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_prepare_stop, (EV_P_ ev_prepare * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_CHECK_ENABLE
-    EV_API_DECL void ev_check_start(EV_P_ ev_check * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_check_stop(EV_P_ ev_check * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_check_start, (EV_P_ ev_check * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_check_stop, (EV_P_ ev_check * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_FORK_ENABLE
-    EV_API_DECL void ev_fork_start(EV_P_ ev_fork * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_fork_stop(EV_P_ ev_fork * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_fork_start, (EV_P_ ev_fork * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_fork_stop, (EV_P_ ev_fork * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_CLEANUP_ENABLE
-    EV_API_DECL void ev_cleanup_start(EV_P_ ev_cleanup * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_cleanup_stop(EV_P_ ev_cleanup * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_cleanup_start, (EV_P_ ev_cleanup * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_cleanup_stop, (EV_P_ ev_cleanup * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_EMBED_ENABLE
     /* only supported when loop to be embedded is in fact embeddable */
-    EV_API_DECL void ev_embed_start(EV_P_ ev_embed * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_embed_stop(EV_P_ ev_embed * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_embed_sweep(EV_P_ ev_embed * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_embed_start, (EV_P_ ev_embed * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_embed_stop, (EV_P_ ev_embed * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_embed_sweep, (EV_P_ ev_embed * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_ASYNC_ENABLE
-    EV_API_DECL void ev_async_start(EV_P_ ev_async * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_async_stop(EV_P_ ev_async * w) EV_NOEXCEPT;
-    EV_API_DECL void ev_async_send(EV_P_ ev_async * w) EV_NOEXCEPT;
+    EV_DECLARE_(void, ev_async_start, (EV_P_ ev_async * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_async_stop, (EV_P_ ev_async * w) EV_NOEXCEPT, (EV_A_ w));
+    EV_DECLARE_(void, ev_async_send, (EV_P_ ev_async * w) EV_NOEXCEPT, (EV_A_ w));
 #endif
 
 #if EV_COMPAT3
