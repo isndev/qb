@@ -42,6 +42,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1360,130 +1361,151 @@ TEST(GuaranteedLoggerFile, ALogWhoseDescriptorTheProgramClosedGoesOnInItsNextFil
     EXPECT_EQ(texts_of(dir.path() / "log.2.log"), (std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7", "8", "9"}));
     EXPECT_EQ(files_in(dir.path()), 2u);
 }
+}
 
 /**
- * @test A log file that is not on a disk -- a link to /dev/null -- never rolls: it has no size.
+ * @test A child that execs has the log's descriptor where it has a std::ofstream's, which the log was written on through 3.3
+ *       (Huly QB-1284): everywhere but on Android, where libc++ closes its files in such a child.
  */
-TEST(GuaranteedLoggerFile, ALogThatIsNoDiskFileNeverRolls) {
-    LogDir const dir;
-    std::filesystem::create_symlink("/dev/null", dir.path() / "log.1.log");
-    nanolog::FileWriter log(dir.path() / "log", 1);
-    ASSERT_TRUE(log.is_open());
-    std::string const padding(100000, 'x');
-    for (int i = 0; i < 30; ++i) {
-        auto record = line();
-        record << padding;
-        log.write(record);
+TEST(GuaranteedLoggerFile, AChildThatExecsHasTheLogsFileWhereItHasAStreams) {
+    LogDir const  dir;
+    auto const    name = dir.path() / "stream";
+    std::ofstream stream(name, std::ofstream::out | std::ofstream::trunc);
+    int const     log = nanolog::SystemFile::open(dir.path() / "log");
+    struct stat   wanted{};
+    int           of_the_stream = -1;
+    ASSERT_GE(log, 0);
+    ASSERT_EQ(::stat(name.c_str(), &wanted), 0);
+    for (int file = 0; file < 1024 && of_the_stream < 0; ++file) {
+        struct stat found{};
+        if (::fstat(file, &found) == 0 && found.st_dev == wanted.st_dev && found.st_ino == wanted.st_ino)
+            of_the_stream = file;
     }
-    EXPECT_EQ(files_in(dir.path()), 1u);
-}
+    ASSERT_GE(of_the_stream, 0) << "the stream's descriptor was not found";
+    EXPECT_EQ(::fcntl(log, F_GETFD) & FD_CLOEXEC, ::fcntl(of_the_stream, F_GETFD) & FD_CLOEXEC);
+    nanolog::SystemFile::close(log);
+
+    /**
+     * @test A log file that is not on a disk -- a link to /dev/null -- never rolls: it has no size.
+     */
+    TEST(GuaranteedLoggerFile, ALogThatIsNoDiskFileNeverRolls) {
+        LogDir const dir;
+        std::filesystem::create_symlink("/dev/null", dir.path() / "log.1.log");
+        nanolog::FileWriter log(dir.path() / "log", 1);
+        ASSERT_TRUE(log.is_open());
+        std::string const padding(100000, 'x');
+        for (int i = 0; i < 30; ++i) {
+            auto record = line();
+            record << padding;
+            log.write(record);
+        }
+        EXPECT_EQ(files_in(dir.path()), 1u);
+    }
 #endif
 
-// `line <n>` for each n < count, through NANO_LOG -- out of EXPECT_EXIT, whose statement would leave the
-// comparison NANO_LOG expands to unused (-Wunused-comparison).
-void
-log_lines(std::uint64_t const count) {
-    for (std::uint64_t n = 0; n < count; ++n)
-        NANO_LOG(nanolog::LogLevel::INFO) << "line " << n;
-}
+    // `line <n>` for each n < count, through NANO_LOG -- out of EXPECT_EXIT, whose statement would leave the
+    // comparison NANO_LOG expands to unused (-Wunused-comparison).
+    void log_lines(std::uint64_t const count) {
+        for (std::uint64_t n = 0; n < count; ++n)
+            NANO_LOG(nanolog::LogLevel::INFO) << "line " << n;
+    }
 
-/**
- * @test At exit the published logger's file is complete, and a static destructor that logs after it is not a crash.
- * @brief The global logger was a std::unique_ptr, destroyed at exit while `atomic_nanologger` still named it: a static
- *        destructor that ran later and logged -- `logs_at_exit`, constructed before nanolog's globals -- pushed into the
- *        destroyed logger. It is now stopped at exit, as destroying it did (its file is complete), and not freed: the
- *        later line goes into a queue nobody writes. The child's writer is held after its first line until a logger
- *        begins to stop, and the child logs a Buffer's worth less one (none retires, none is destroyed): every line is
- *        in the files only if the logger was drained at exit. The child process inherits the directory through the
- *        environment (a "threadsafe" death test runs the test body again in a fresh process).
- */
-TEST(GuaranteedLoggerReplacementDeathTest, AtExitTheLoggerFileIsCompleteAndALaterLineIsNoCrash) {
-    std::string const style = GTEST_FLAG_GET(death_test_style);
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-    constexpr std::uint64_t count = nanolog::Buffer::size - 1; // one Buffer: none is retired, none destroyed
-    // Wide on Windows, so a temporary path outside the ANSI code page goes through.
+    /**
+     * @test At exit the published logger's file is complete, and a static destructor that logs after it is not a crash.
+     * @brief The global logger was a std::unique_ptr, destroyed at exit while `atomic_nanologger` still named it: a static
+     *        destructor that ran later and logged -- `logs_at_exit`, constructed before nanolog's globals -- pushed into the
+     *        destroyed logger. It is now stopped at exit, as destroying it did (its file is complete), and not freed: the
+     *        later line goes into a queue nobody writes. The child's writer is held after its first line until a logger
+     *        begins to stop, and the child logs a Buffer's worth less one (none retires, none is destroyed): every line is
+     *        in the files only if the logger was drained at exit. The child process inherits the directory through the
+     *        environment (a "threadsafe" death test runs the test body again in a fresh process).
+     */
+    TEST(GuaranteedLoggerReplacementDeathTest, AtExitTheLoggerFileIsCompleteAndALaterLineIsNoCrash) {
+        std::string const style = GTEST_FLAG_GET(death_test_style);
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        constexpr std::uint64_t count = nanolog::Buffer::size - 1; // one Buffer: none is retired, none destroyed
+        // Wide on Windows, so a temporary path outside the ANSI code page goes through.
 #ifdef _WIN32
-    constexpr wchar_t const *variable  = L"QB_GUARANTEED_LOGGER_EXIT_DIR";
-    wchar_t const *const     inherited = ::_wgetenv(variable);
+        constexpr wchar_t const *variable  = L"QB_GUARANTEED_LOGGER_EXIT_DIR";
+        wchar_t const *const     inherited = ::_wgetenv(variable);
 #else
     constexpr char const *variable  = "QB_GUARANTEED_LOGGER_EXIT_DIR";
     char const *const     inherited = std::getenv(variable);
 #endif
-    std::unique_ptr<LogDir>     owned;
-    std::filesystem::path const dir = inherited ? std::filesystem::path(inherited) : (owned = std::make_unique<LogDir>())->path();
+        std::unique_ptr<LogDir>     owned;
+        std::filesystem::path const dir = inherited ? std::filesystem::path(inherited) : (owned = std::make_unique<LogDir>())->path();
 #ifdef _WIN32
-    ::_wputenv_s(variable, dir.c_str());
+        ::_wputenv_s(variable, dir.c_str());
 #else
     ::setenv(variable, dir.c_str(), 1);
 #endif
-    EXPECT_EXIT(
-        {
-            hold_writer.store(true, std::memory_order_release);
-            nanolog::initialize(nanolog::GuaranteedLogger(), dir / "exit", 1);
-            log_lines(count);
-            logs_at_exit.armed = true;
-            std::exit(0);
-        },
-        ::testing::ExitedWithCode(0), "");
+        EXPECT_EXIT(
+            {
+                hold_writer.store(true, std::memory_order_release);
+                nanolog::initialize(nanolog::GuaranteedLogger(), dir / "exit", 1);
+                log_lines(count);
+                logs_at_exit.armed = true;
+                std::exit(0);
+            },
+            ::testing::ExitedWithCode(0), "");
 #ifdef _WIN32
-    ::_wputenv_s(variable, L"");
+        ::_wputenv_s(variable, L"");
 #else
     ::unsetenv(variable);
 #endif
-    GTEST_FLAG_SET(death_test_style, style);
-    auto const seen = lines_written(dir, count);
-    for (std::uint64_t n = 0; n < count; ++n)
-        ASSERT_EQ(seen[n], 1) << "line " << n << " was written " << seen[n] << " times: the logger was not drained at exit";
-    EXPECT_EQ(seen[count], 0) << "a line logged after the logger stopped was written";
-}
+        GTEST_FLAG_SET(death_test_style, style);
+        auto const seen = lines_written(dir, count);
+        for (std::uint64_t n = 0; n < count; ++n)
+            ASSERT_EQ(seen[n], 1) << "line " << n << " was written " << seen[n] << " times: the logger was not drained at exit";
+        EXPECT_EQ(seen[count], 0) << "a line logged after the logger stopped was written";
+    }
 
 #if !defined(_WIN32)
-// The forked child's whole life in the test below: destroy the logger its parent built directly, log one line into
-// the published one it inherited, then exit().
-void
-destroy_log_and_exit(nanolog::NanoLogger *direct) {
-    delete direct; // its writer is the parent's, absent here: the delete must neither join it nor terminate
-    NANO_LOG(nanolog::LogLevel::INFO) << "logged by the forked child";
-    std::exit(0);
-}
+    // The forked child's whole life in the test below: destroy the logger its parent built directly, log one line into
+    // the published one it inherited, then exit().
+    void destroy_log_and_exit(nanolog::NanoLogger * direct) {
+        delete direct; // its writer is the parent's, absent here: the delete must neither join it nor terminate
+        NANO_LOG(nanolog::LogLevel::INFO) << "logged by the forked child";
+        std::exit(0);
+    }
 
-/**
- * @test A child of fork() that calls exit() exits without joining its parent's writer (Huly QB-1246).
- * @brief The "fast" death-test style forks and does not exec: the child inherits the published logger, whose writer
- *        thread exists only in the parent, and its exit() ran StopAtExit, which joined that thread -- undefined; libc++
- *        on macOS refuses the join and terminates. The hook makes the stop itself the failure, on every C library: a
- *        child that reaches it exits 4. The parent's writer is idle when the child is forked
- *        (its line is in the file), so the fork meets no line being written (Huly QB-1193). The child writes nothing
- *        into its parent's file, and the parent's logger still writes its own lines. The child also destroys a logger
- *        its parent built directly, never published, whose writer thread, absent there, it must not join.
- */
-TEST(GuaranteedLoggerForkDeathTest, AForkedChildExitsWithoutJoiningItsParentsWriter) {
-    std::string const style = GTEST_FLAG_GET(death_test_style);
-    LogDir const      dir;
-    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "parent", 1);
-    NANO_LOG(nanolog::LogLevel::INFO) << "logged before the fork";
-    for (int i = 0; i < 10000 && read_file(dir.path() / "parent.1.log").find("logged before the fork") == std::string::npos; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    ASSERT_NE(read_file(dir.path() / "parent.1.log").find("logged before the fork"), std::string::npos) << "the writer never wrote";
-    auto *const direct = new nanolog::NanoLogger(nanolog::GuaranteedLogger(), dir.path() / "direct", 1); // never published
+    /**
+     * @test A child of fork() that calls exit() exits without joining its parent's writer (Huly QB-1246).
+     * @brief The "fast" death-test style forks and does not exec: the child inherits the published logger, whose writer
+     *        thread exists only in the parent, and its exit() ran StopAtExit, which joined that thread -- undefined; libc++
+     *        on macOS refuses the join and terminates. The hook makes the stop itself the failure, on every C library: a
+     *        child that reaches it exits 4. The parent's writer is idle when the child is forked
+     *        (its line is in the file), so the fork meets no line being written (Huly QB-1193). The child writes nothing
+     *        into its parent's file, and the parent's logger still writes its own lines. The child also destroys a logger
+     *        its parent built directly, never published, whose writer thread, absent there, it must not join.
+     */
+    TEST(GuaranteedLoggerForkDeathTest, AForkedChildExitsWithoutJoiningItsParentsWriter) {
+        std::string const style = GTEST_FLAG_GET(death_test_style);
+        LogDir const      dir;
+        nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "parent", 1);
+        NANO_LOG(nanolog::LogLevel::INFO) << "logged before the fork";
+        for (int i = 0; i < 10000 && read_file(dir.path() / "parent.1.log").find("logged before the fork") == std::string::npos; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_NE(read_file(dir.path() / "parent.1.log").find("logged before the fork"), std::string::npos) << "the writer never wrote";
+        auto *const direct = new nanolog::NanoLogger(nanolog::GuaranteedLogger(), dir.path() / "direct", 1); // never published
 
-    GTEST_FLAG_SET(death_test_style, "fast"); // fork, no exec: the child keeps the parent's logger
-    fork_test_parent.store(static_cast<long>(::getpid()), std::memory_order_relaxed);
-    EXPECT_EXIT(destroy_log_and_exit(direct), ::testing::ExitedWithCode(0), "") << "4: the child stopped a logger of its parent";
-    fork_test_parent.store(0, std::memory_order_relaxed);
-    GTEST_FLAG_SET(death_test_style, style);
-    delete direct; // here, the writer is this process's: joined
-    // Read before this process writes again: its stream writes at the offset it remembers, over a line the child
-    // would have appended to the file they share.
-    EXPECT_EQ(read_file(dir.path() / "parent.1.log").find("logged by the forked child"), std::string::npos)
-        << "the child wrote into its parent's file";
+        GTEST_FLAG_SET(death_test_style, "fast"); // fork, no exec: the child keeps the parent's logger
+        fork_test_parent.store(static_cast<long>(::getpid()), std::memory_order_relaxed);
+        EXPECT_EXIT(destroy_log_and_exit(direct), ::testing::ExitedWithCode(0), "") << "4: the child stopped a logger of its parent";
+        fork_test_parent.store(0, std::memory_order_relaxed);
+        GTEST_FLAG_SET(death_test_style, style);
+        delete direct; // here, the writer is this process's: joined
+        // Read before this process writes again: its stream writes at the offset it remembers, over a line the child
+        // would have appended to the file they share.
+        EXPECT_EQ(read_file(dir.path() / "parent.1.log").find("logged by the forked child"), std::string::npos)
+            << "the child wrote into its parent's file";
 
-    NANO_LOG(nanolog::LogLevel::INFO) << "logged after the fork";
-    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // completes parent.1.log
-    std::string const text = read_file(dir.path() / "parent.1.log");
-    EXPECT_NE(text.find("logged after the fork"), std::string::npos) << "the parent's logger lost a line after the fork";
-    EXPECT_EQ(text.find("logged before the fork"), text.rfind("logged before the fork")) << "a line was written twice";
-    EXPECT_EQ(text.find("logged by the forked child"), std::string::npos) << "the child wrote into its parent's file";
-}
+        NANO_LOG(nanolog::LogLevel::INFO) << "logged after the fork";
+        nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // completes parent.1.log
+        std::string const text = read_file(dir.path() / "parent.1.log");
+        EXPECT_NE(text.find("logged after the fork"), std::string::npos) << "the parent's logger lost a line after the fork";
+        EXPECT_EQ(text.find("logged before the fork"), text.rfind("logged before the fork")) << "a line was written twice";
+        EXPECT_EQ(text.find("logged by the forked child"), std::string::npos) << "the child wrote into its parent's file";
+    }
 #endif
 } // namespace guaranteed_logger_buffer_test
