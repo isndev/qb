@@ -284,10 +284,8 @@ public:
                     return {false, false};
                 }
                 proxy._last_pushed_offset = out_buffer.size();
-                auto &m                   = out_buffer.template allocate_size<pushed_message>(message_padding_size(0));
-                m.ident                   = proxy._remote_dest;
-                m.size                    = 0;
-                m.storage_size            = message_storage_size(0);
+                out_buffer.template allocate_size<pushed_message>(message_padding_size(0), proxy._remote_dest,
+                                                                 std::size_t{0}, message_storage_size(0));
             }
 
             const auto place = proxy._last_pushed_offset; // what the put below must leave as it is
