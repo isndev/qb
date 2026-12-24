@@ -11,7 +11,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(qb_sanitize_refused LANGUAGES CXX)
 set(QB_CXX_STANDARD 20)
-if(PLANT STREQUAL "no-link")
+if(PLANT STREQUAL "normal-result")
+    set(_qb_sanitizer_unit_compiles TRUE)
+elseif(PLANT STREQUAL "no-link")
     set(CMAKE_EXE_LINKER_FLAGS "--no-linker-has-this-option")
 elseif(PLANT STREQUAL "no-compile")
     string(APPEND CMAKE_CXX_FLAGS " --no-compiler-has-this-option")
@@ -42,6 +44,16 @@ function(qb_check_build_flag flag accepted failed) # qbConfig.cmake's asks by a 
 endfunction()
 
 include("${QB_CMAKE_MODULE_DIR}/qbCompiler.cmake")
+if(PLANT STREQUAL "after-target")
+    add_library(_qb_sanitizers_Debug INTERFACE)
+elseif(PLANT MATCHES "^parent-")
+    if(NOT CMAKE_TRY_COMPILE_CONFIGURATION STREQUAL "Release" OR NOT CMAKE_TRY_COMPILE_TARGET_TYPE STREQUAL "EXECUTABLE"
+       OR NOT _qb_sanitizer_unit_compiles STREQUAL "TRUE" OR NOT "$CACHE{_qb_sanitizer_unit_compiles}" STREQUAL "parent")
+        message(FATAL_ERROR "the parent's variables changed")
+    endif()
+elseif(PLANT STREQUAL "normal-result" AND NOT _qb_sanitizer_unit_compiles STREQUAL "TRUE")
+    message(FATAL_ERROR "the parent's normal variable changed")
+endif()
 file(WRITE "${CMAKE_BINARY_DIR}/verdict.txt" "compile=${QB_SANITIZE_COMPILE_OPTS}\nlink=${QB_SANITIZE_LINK_OPTS}\n"
                                              "ipo=${CMAKE_CXX_COMPILE_OPTIONS_IPO}\n")
 add_library(part STATIC part.cpp)

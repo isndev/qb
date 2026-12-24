@@ -9,18 +9,48 @@
 # beside it (clang's `cfi` -flto, `pointer-compare` -fsanitize=address), and a project may give that option where no
 # configure of qb sees it, to qb's targets once qb is added.
 #
-# The question is one try_compile of an empty program, so under the tree's toolchain file, target, sysroot and
+# The question is a separate configure and build of an empty program under the tree's toolchain file, target, sysroot and
 # CMAKE_CXX_FLAGS, with what a unit of qb has on its line besides: CMAKE_CXX_FLAGS_<CONFIG>, what CMake adds for a
 # visibility preset and for interprocedural optimization, the options of qb's directory (a project's
 # add_compile_options()), qb's own for the configuration, then the sanitizers. The options go to that program as they go
-# to a target, by the usage requirements of an imported library: CMake does the quoting, here as there. A tree with no
+# to a target, in its own project so that no target or cache entry belongs to the caller. A tree with no
 # build type is asked with none; one with several configurations, in each until one takes the value. No program is
 # linked: a tree that links none (bare metal, a cross toolchain with no runtime) is asked the same, and a sanitizer
 # whose runtime is not installed is the linker's to say. Nothing is kept from one configure to the next: the answer
-# belongs to a compiler, an SDK and flags that can change under the same name, and asking costs one compile.
+# belongs to a compiler, an SDK and flags that can change under the same name, and the project builds only an object.
 #
 # Not asked, and said in one line: a generator expression in QB_SANITIZE or among the directory's options, and what the
 # libraries of link_libraries() give. An option of add_definitions() is not shown to this module by CMake.
+
+# Use a separate process even for configuration. A failed generation must not stop the caller. In particular,
+# try_compile at the project's floor stores its answer in the caller's cache.
+function(_qb_compile_unit config options)
+    string(RANDOM LENGTH 16 _id)
+    set(_scratch "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qb-sanitizers-${_id}")
+    set(_platform "")
+    foreach(_var IN ITEMS CMAKE_MAKE_PROGRAM CMAKE_TOOLCHAIN_FILE CMAKE_CXX_COMPILER CMAKE_CXX_COMPILER_ARG1
+                          CMAKE_CXX_COMPILER_TARGET CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN CMAKE_SYSROOT
+                          CMAKE_SYSROOT_COMPILE CMAKE_OSX_ARCHITECTURES CMAKE_OSX_SYSROOT CMAKE_OSX_DEPLOYMENT_TARGET
+                          CMAKE_CXX_STANDARD CMAKE_CXX_STANDARD_REQUIRED CMAKE_CXX_EXTENSIONS
+                          ${CMAKE_TRY_COMPILE_PLATFORM_VARIABLES})
+        if(DEFINED ${_var})
+            string(REPLACE ";" "\;" _value "${${_var}}")
+            list(APPEND _platform "-D${_var}=${_value}")
+        endif()
+    endforeach()
+    string(TOUPPER "${config}" _upper)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/sanitizer" -B "${_scratch}"
+                            -G "${CMAKE_GENERATOR}" ${_platform} "-DCMAKE_BUILD_TYPE=${config}" "-DCONFIG=${config}"
+                            "-DFLAGS=${CMAKE_CXX_FLAGS}" "-DCONFIG_FLAGS=${CMAKE_CXX_FLAGS_${_upper}}" "-DOPTIONS=${options}"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT 30)
+    if(_rc STREQUAL "0")
+        execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_scratch}" --config "${config}" --target unit
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT 30)
+    endif()
+    file(REMOVE_RECURSE "${_scratch}")
+    set(_rc "${_rc}" PARENT_SCOPE)
+    set(_printed "${_printed}" PARENT_SCOPE)
+endfunction()
 
 function(_qb_ask_for_sanitizers)
     set(_unread "")
@@ -48,13 +78,10 @@ function(_qb_ask_for_sanitizers)
     if("${_configs}" STREQUAL "")
         set(_configs "-") # a tree with no build type: no flags of a configuration on its lines
     endif()
-    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-    set(_unit "${CMAKE_BINARY_DIR}/CMakeFiles/qb-sanitizers.cpp")
-    file(WRITE "${_unit}" "int main() { return 0; }\n")
     set(_words "")
     foreach(_config IN LISTS _configs)
-        string(REGEX REPLACE "^-$" "" CMAKE_TRY_COMPILE_CONFIGURATION "${_config}")
-        string(TOUPPER "${CMAKE_TRY_COMPILE_CONFIGURATION}" _upper)
+        string(REGEX REPLACE "^-$" "" _type "${_config}")
+        string(TOUPPER "${_type}" _upper)
         set(_line "${_directory}")
         set(_ipo "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
         if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_${_upper})
@@ -68,16 +95,8 @@ function(_qb_ask_for_sanitizers)
         endif()
         list(APPEND _line ${QB_CXX_FLAGS_BASE} ${QB_CXX_FLAGS_${_upper}} ${QB_SANITIZE_COMPILE_OPTS}
                           -fdiagnostics-color=never) # the words are printed below
-        string(MAKE_C_IDENTIFIER "_qb_sanitizers_${_config}" _library)
-        if(NOT TARGET ${_library}) # this module read twice in one tree
-            add_library(${_library} INTERFACE IMPORTED)
-        endif()
-        set_property(TARGET ${_library} PROPERTY INTERFACE_COMPILE_OPTIONS "${_line}")
-        try_compile(_qb_sanitizer_unit_compiles "${CMAKE_BINARY_DIR}" "${_unit}" LINK_LIBRARIES ${_library}
-                    OUTPUT_VARIABLE _printed)
-        set(_taken "${_qb_sanitizer_unit_compiles}")
-        unset(_qb_sanitizer_unit_compiles CACHE)
-        if(_taken)
+        _qb_compile_unit("${_type}" "${_line}")
+        if(_rc STREQUAL "0")
             if(_unread)
                 qb_status_message("Sanitizers: the compiler was asked without ${_unread}; the build judges")
             endif()
