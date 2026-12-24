@@ -20,8 +20,9 @@
 
 #include <qb/io/tcp/ssl/context.h>
 #include <qb/io/tcp/ssl/socket.h> // qb::io::ssl::Certificate (for VerifyContext::current_certificate)
-#include <qb/io/system/file.h>    // qb::io::sys::resolve_resource
-#include <qb/io/crypto.h>         // qb::detail::openssl_error_scope
+#include <qb/io/tcp/ssl/windows_trust.h>
+#include <qb/io/system/file.h> // qb::io::sys::resolve_resource
+#include <qb/io/crypto.h>      // qb::detail::openssl_error_scope
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <cstring>
@@ -453,7 +454,7 @@ Context::trust(std::filesystem::path ca_file_or_dir) {
 Context &
 Context::trust_system() {
     const qb::detail::openssl_error_scope errors;
-    if (usable() && SSL_CTX_set_default_verify_paths(_ctx.get()) != 1)
+    if (usable() && detail::load_default_trust(_ctx.get()) != 1)
         fail(ctx_with_reason(errors, "SSL_CTX_set_default_verify_paths failed"));
     return *this;
 }

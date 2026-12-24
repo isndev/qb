@@ -114,6 +114,13 @@ endif ()
 if (QB_PLATFORM_WINDOWS)
     list(APPEND IO_DEPENDENCIES ws2_32)
     qb_debug_message("Adding Windows-specific dependency: ws2_32")
+    if (QB_HAS_SSL)
+        # The authorities Windows trusts, for a TLS end that verifies its peer. An object of its own, not a part of io.cpp:
+        # its test links the same source with Windows' store replaced, in place of the archive's.
+        list(APPEND IO_SOURCES tcp/ssl/windows_trust.cpp)
+        list(APPEND IO_DEPENDENCIES crypt32)
+        qb_debug_message("Adding Windows-specific dependency: crypt32")
+    endif ()
 endif ()
 
 # -----------------------------------------------------------------------------
