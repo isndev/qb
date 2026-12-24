@@ -23,10 +23,13 @@
  *  - a Unix path is told whole, whatever alphabet it is written in, and one the system cannot take is an error: neither
  *    ends the process, whose code page on Windows holds few of the names a file may have.
  *
- * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
- * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
- * `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread that asks; the system's otherwise. Its
- * `poll()` and `getsockname()` are the system's, and note what they are asked.
+ * The last two hold through every door: the socket's own connects, timed or not, plain or TLS, and the loop's -- plain,
+ * TLS, STARTTLS --, which finish a non-blocking connect themselves.
+ *
+ * The answers are the system's wherever it gives them. What no host gives on demand -- a connect interrupted, or made at
+ * once, an IPv4 address refused with a would-block, the server's port given to the client, a name with two addresses --
+ * comes from this binary's own `connect()` and `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread
+ * that asks; the system's otherwise. Its `poll()` and `getsockname()` are the system's, and note what they are asked.
  */
 
 #include <atomic>
@@ -38,8 +41,11 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -66,6 +72,7 @@
 #include <sys/select.h>
 #endif
 
+#include "../../shared/coroutine_test_support.h"
 #include "../../shared/unix_socket_path.h"
 
 using namespace std::chrono_literals;
@@ -180,6 +187,8 @@ struct planned_answers {
     planned_answers &operator=(planned_answers const &) = delete;
     ~planned_answers();
     bool             interrupted = false;   ///< a connect that the system started is told interrupted
+    bool             at_once     = false;   ///< a connect that the system started is told once it is made
+    int              own_ports   = 0;       ///< how many of the next connects have the address they reach as their own
     int              told        = 0;       ///< how many connects had a planned answer
     int              names       = 0;       ///< how many times getsockname() was asked
     std::vector<int> polls;                 ///< the timeouts poll() was asked, in milliseconds
@@ -208,8 +217,11 @@ using namespace socket_refusals_test;
 extern "C" int
 connect(int fd, sockaddr const *address, socklen_t length) {
     static auto const systems = reinterpret_cast<int (*)(int, sockaddr const *, socklen_t)>(::dlsym(RTLD_NEXT, "connect"));
-    if (plan != nullptr && address != nullptr && address->sa_family == AF_INET
-        && reinterpret_cast<sockaddr_in const *>(address)->sin_addr.s_addr == ::inet_addr(refusing_address)) {
+    if (plan != nullptr && plan->own_ports > 0 && address != nullptr && address->sa_family == AF_INET) {
+        --plan->own_ports;
+        EXPECT_EQ(::bind(fd, address, length), 0) << "the port is another's";
+    } else if (plan != nullptr && address != nullptr && address->sa_family == AF_INET
+               && reinterpret_cast<sockaddr_in const *>(address)->sin_addr.s_addr == ::inet_addr(refusing_address)) {
         ++plan->told;
         errno = EAGAIN;
         return -1;
@@ -218,6 +230,15 @@ connect(int fd, sockaddr const *address, socklen_t length) {
     if (plan != nullptr && plan->interrupted && answer != 0 && errno == EINPROGRESS) {
         ++plan->told;
         errno = EINTR;
+    }
+    if (plan != nullptr && plan->at_once && answer != 0 && errno == EINPROGRESS) {
+        ++plan->told;
+        pollfd    made{fd, POLLOUT, 0};
+        int       error = 0;
+        socklen_t size  = sizeof(error);
+        if (::poll(&made, 1, 5000) == 1 && ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0)
+            return 0;
+        errno = error;
     }
     return answer;
 }
@@ -1058,5 +1079,271 @@ TEST(SocketRefusals, ASocketGivenTheServersPortTriesAgain) {
     noted.names = 0;
     EXPECT_EQ(error_of(fresh.connect(at, 5s)), 0);
     EXPECT_EQ(noted.names, 1);
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// The loop's connects: both refusals again, through each of its doors
+// ---------------------------------------------------------------------------
+
+namespace socket_refusals_test {
+
+/// A STARTTLS negotiator that keeps the plaintext, and counts how often it was asked.
+struct keeps_plaintext {
+    static constexpr bool enabled = true;
+    static inline int     asked   = 0;
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        ++asked;
+        return qb::io::async::tcp::starttls_action::keep_plaintext;
+    }
+};
+
+struct plain_door {
+    using socket                        = qb::io::tcp::socket;
+    static constexpr char const *name   = "plain";
+    static constexpr bool        secure = false; ///< a handshake follows the TCP connect
+    static void
+    connect(qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::connect<socket>(to, std::move(done), 5s);
+    }
+    static void
+    connect(socket own, qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::connect(std::move(own), to, std::move(done), 5s);
+    }
+};
+
+#ifdef QB_HAS_SSL
+struct tls_door {
+    using socket                        = qb::io::tcp::ssl::socket;
+    static constexpr char const *name   = "tls";
+    static constexpr bool        secure = true;
+    static void
+    connect(qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::connect<socket>(to, std::move(done), 5s, false);
+    }
+    static void
+    connect(socket own, qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::connect(std::move(own), to, std::move(done), 5s, false);
+    }
+};
+
+struct starttls_door {
+    using socket                        = qb::io::tcp::ssl::socket;
+    static constexpr char const *name   = "starttls";
+    static constexpr bool        secure = false; // its negotiator keeps the plaintext
+    static void
+    connect(qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::starttls_connect<socket, keeps_plaintext>(to, std::move(done), 5s, false);
+    }
+    static void
+    connect(socket own, qb::io::uri const &to, auto done) {
+        qb::io::async::tcp::starttls_connect<socket, keeps_plaintext>(std::move(own), to, std::move(done), 5s);
+    }
+};
+
+using loop_doors = ::testing::Types<plain_door, tls_door, starttls_door>;
+#else
+using loop_doors = ::testing::Types<plain_door>;
+#endif
+
+struct door_name {
+    template <typename Door>
+    static std::string
+    GetName(int) {
+        return Door::name;
+    }
+};
+
+/// How a connect of the loop ended.
+struct loop_end {
+    int             calls = 0;
+    bool            open  = false;
+    std::string     peer;
+    std::error_code told;
+};
+
+template <typename Door>
+class LoopConnects : public ::testing::Test {
+protected:
+    void
+    SetUp() override {
+        qb::io::async::init();
+        keeps_plaintext::asked = 0;
+    }
+    void
+    TearDown() override {
+        qb::io::async::listener::current.clear();
+    }
+
+    std::function<void()> in_completion; ///< what the completion does last
+
+    /// Begins a connect; its end is written in what this returns.
+    template <typename... To>
+    [[nodiscard]] std::shared_ptr<loop_end>
+    begin(To &&...to) {
+        auto end = std::make_shared<loop_end>();
+        Door::connect(std::forward<To>(to)..., [this, end](auto &&given, std::error_code const &error) {
+            ++end->calls;
+            end->open = given.is_open();
+            end->peer = given.peer_endpoint().to_string();
+            end->told = error;
+            if (in_completion)
+                in_completion();
+        });
+        return end;
+    }
+
+    static void
+    wait_for(std::shared_ptr<loop_end> const &end) {
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return end->calls > 0; }, 10s)) << "the connect never completed";
+        EXPECT_EQ(end->calls, 1);
+        EXPECT_EQ(end->open, !end->told) << end->told.message();
+    }
+
+    static void
+    expect_refused(loop_end const &end, int error) {
+        EXPECT_FALSE(end.open) << "told connected";
+        EXPECT_EQ(end.told, std::error_code(error, std::system_category())) << end.told.message();
+        EXPECT_EQ(keeps_plaintext::asked, 0) << "a negotiation began on a connect that was refused";
+    }
+};
+
+} // namespace socket_refusals_test
+
+TYPED_TEST_SUITE(LoopConnects, loop_doors, door_name);
+
+/**
+ * @test A socket handed over with the address it is to reach as its own is refused, and its port is free in the completion
+ */
+TYPED_TEST(LoopConnects, ASocketIsNeverConnectedToItself) {
+    typename TypeParam::socket own;
+    ASSERT_EQ(own.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+    auto const            itself = own.local_endpoint();
+    qb::io::tcp::listener server;
+    int                   listening = -1;
+    this->in_completion             = [&] {
+        listening = error_of(server.listen(itself));
+    };
+    auto const end = this->begin(std::move(own), qb::io::uri("tcp://" + itself.to_string()));
+    this->wait_for(end);
+    this->expect_refused(*end, ECONNREFUSED);
+    EXPECT_EQ(listening, 0) << "the port is still taken";
+}
+
+#if defined(__linux__) || defined(_WIN32)
+/**
+ * @test A connect to a Unix server whose backlog is full is told the refusal as it came
+ * @brief On Linux the would-block was taken for a connect under way: the socket polls writable, its SO_ERROR reads 0, and the
+ *        completion was handed an open socket that is not connected, and no error.
+ */
+TYPED_TEST(LoopConnects, AFullUnixBacklogIsToldAsItCame) {
+    full_backlog full("full-loop");
+    ASSERT_EQ(full.refused_with, full_backlog_error);
+    auto const end = this->begin(qb::io::uri(full.at.uri()));
+    this->wait_for(end);
+    this->expect_refused(*end, full_backlog_error);
+}
+#endif
+
+#if defined(__linux__)
+/**
+ * @test An address refused either way leaves its place to the next address of its name; each connect made asks one name
+ */
+TYPED_TEST(LoopConnects, ARefusedAddressLeavesItsPlaceToTheNext) {
+    for (bool const itself : {false, true}) {
+        SCOPED_TRACE(itself ? "the first address is the socket's own" : "the first address is refused with a would-block");
+        qb::io::tcp::listener server;
+        ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(server.set_nonblocking(true), 0);
+        auto const      next = server.local_endpoint();
+        planned_answers planned;
+        planned.own_ports       = itself ? 1 : 0;
+        auto const          end = this->begin(qb::io::uri(std::string("tcp://") + two_addresses + ":" + std::to_string(next.port())));
+        qb::io::tcp::socket taken;
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return server.accept(taken) == 0 || end->calls > 0; }, 10s));
+        EXPECT_TRUE(taken.is_open() || server.accept(taken) == 0) << "the next address was not tried";
+        if (TypeParam::secure)
+            taken.close(); // it has no TLS: the handshake ends there
+        this->wait_for(end);
+        EXPECT_EQ(planned.told, itself ? 0 : 1) << "the first address was not tried";
+        EXPECT_EQ(planned.own_ports, 0);
+        EXPECT_EQ(planned.names, itself ? 2 : 1) << "one for each connect that was made";
+        EXPECT_EQ(end->open, !TypeParam::secure);
+        if (end->open) {
+            EXPECT_EQ(end->peer, next.to_string());
+        }
+    }
+}
+
+/**
+ * @test A connect that is made at once is judged so too: the answer of the socket's own connect
+ */
+TYPED_TEST(LoopConnects, AConnectMadeAtOnceToItselfIsRefused) {
+    std::uint16_t port = 0;
+    {
+        qb::io::tcp::socket free_one;
+        ASSERT_EQ(free_one.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+        port = free_one.local_endpoint().port();
+    }
+    planned_answers planned;
+    planned.at_once   = true;
+    planned.own_ports = 1;
+    auto const end    = this->begin(qb::io::uri("tcp://127.0.0.1:" + std::to_string(port)));
+    this->wait_for(end);
+    EXPECT_EQ(planned.told, 1) << "the connect was not made at once";
+    this->expect_refused(*end, ECONNREFUSED);
+}
+#endif
+
+#if defined(__linux__) || defined(_WIN32)
+namespace socket_refusals_test {
+
+/// One connect of the loop, by coroutine; its failure thrown, as a retry policy counts one.
+qb::io::async::task<qb::io::tcp::socket>
+connect_or_throw(qb::io::uri remote) {
+    auto connecting = qb::io::async::tcp::connect(remote, 2s);
+    auto socket     = co_await connecting;
+    if (!socket)
+        throw std::system_error(connecting.error());
+    co_return std::move(*socket);
+}
+
+} // namespace socket_refusals_test
+
+/**
+ * @test A retry policy counts a full Unix backlog as a failure, and connects once the server takes a connection
+ */
+TEST(SocketRefusals, ARetryPolicyCountsAFullUnixBacklogAsAFailure) {
+    qb::io::async::init();
+    full_backlog full("full-retry");
+    ASSERT_EQ(full.refused_with, full_backlog_error);
+    std::vector<std::error_code>       failures;
+    qb::io::tcp::socket                accepted;
+    std::optional<qb::io::tcp::socket> got;
+    bool                               done = false;
+    qb::io::async::retry_policy        policy{.max_attempts = 5, .base_delay = 5ms};
+    policy.on_retry = [&](std::size_t, std::exception const &failure) {
+        auto const *const told = dynamic_cast<std::system_error const *>(&failure);
+        failures.push_back(told ? told->code() : std::error_code{});
+        if (failures.size() == 2)
+            accepted = full.server.accept(); // the server takes one: there is room for the third attempt
+    };
+    auto const attempt = [&] {
+        return connect_or_throw(qb::io::uri(full.at.uri()));
+    };
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        got  = co_await qb::io::async::with_retry(attempt, policy);
+        done = true;
+    });
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return done; }, 10s)) << "the retried connect never ended";
+    std::error_code const refused(full_backlog_error, std::system_category());
+    EXPECT_EQ(failures, (std::vector{refused, refused}));
+    ASSERT_TRUE(got.has_value());
+    EXPECT_NE(got->peer_endpoint().len(), 0) << "the policy was handed a socket that is not connected";
+    EXPECT_EQ(got->write("hello", 5), 5);
+    qb::io::async::run_for(5ms);
+    qb::io::async::listener::current.reset_coro_scheduler();
+    qb::io::async::listener::current.clear();
 }
 #endif
