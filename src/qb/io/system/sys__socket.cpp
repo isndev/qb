@@ -73,15 +73,6 @@ struct socket::peer_ip_cache {
 
 namespace {
 
-bool
-connect_syscall_in_progress(int err) {
-#if defined(_WIN32)
-    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
-#else
-    return err == EINPROGRESS || err == EWOULDBLOCK;
-#endif
-}
-
 // Suppress SIGPIPE for a descriptor this class owns.
 //
 // Writing to a socket whose peer has closed raises SIGPIPE, whose default
@@ -833,7 +824,7 @@ socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeou
     }
 
     const int connect_errno = socket::get_last_errno();
-    if (!connect_syscall_in_progress(connect_errno)) {
+    if (!connect_in_progress(connect_errno)) {
         // set_nonblocking() issues an QB_IOCTLSOCKET() on Windows, which resets
         // WSAGetLastError() to 0 — wiping the connect error before the caller can
         // read it. Restore it so callers still see the real reason, in particular
