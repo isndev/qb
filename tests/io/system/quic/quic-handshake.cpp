@@ -3798,7 +3798,12 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
     std::uint64_t acked_bytes = 0;
     std::size_t   ack_events  = 0;
     const auto    deadline    = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while ((received.size() < payload.size() || acked_bytes < payload.size()) && std::chrono::steady_clock::now() < deadline) {
+    // Until the loss is told too: the packet dropped is lost once a later one is acknowledged and the library's reordering time
+    // has passed, 9/8 of the round trip.
+    const auto lost = [&] {
+        return server->current_stats().packets_lost > before.packets_lost;
+    };
+    while ((received.size() < payload.size() || acked_bytes < payload.size() || !lost()) && std::chrono::steady_clock::now() < deadline) {
         const auto expiry = server->next_timeout();
         ASSERT_NE(expiry, std::chrono::steady_clock::time_point::max());
         // Either side's timer: the server's loses the packet and sends it again, the client's lets its acknowledgement go.
@@ -3825,7 +3830,7 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
     EXPECT_TRUE(received == payload) << "retransmission used bytes from a retired TX buffer";
     EXPECT_EQ(acked_bytes, payload.size()) << "the retained TX must release when the peer ACKs it";
     EXPECT_EQ(ack_events, 1u) << "a single retransmitted frame must be acknowledged once";
-    EXPECT_GT(server->current_stats().packets_lost, before.packets_lost) << "the payload must have reached the peer through a retransmission";
+    EXPECT_TRUE(lost()) << "the payload must have reached the peer through a retransmission";
 }
 
 namespace {
