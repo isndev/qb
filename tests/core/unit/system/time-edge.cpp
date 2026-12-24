@@ -160,12 +160,13 @@ TEST(WallClockEnds, NanosecondsOfAnInstantStopAtTheInt64) {
         // The clock goes past 1677 and 2262, where an int64 of nanoseconds ends.
         EXPECT_EQ(qb::unix_nanos(qb::wall_time::max()), int64_max);
         EXPECT_EQ(qb::unix_nanos(qb::wall_time::min()), int64_min);
-        EXPECT_EQ(qb::unix_nanos(qb::wall_from_unix_seconds(253'402'300'799)), int64_max); // 9999-12-31T23:59:59Z
-        const auto edge = qb::wall_from_unix_nanos(int64_max);
-        EXPECT_EQ(qb::unix_nanos(edge), qb::unix_micros(edge) * 1000);
+        EXPECT_EQ(qb::unix_nanos(qb::wall_from_unix_seconds(253'402'300'799)), int64_max);      // 9999-12-31T23:59:59Z
+        constexpr std::int64_t tick = std::ratio_divide<qb::wall_time::period, std::nano>::num; // the clock's own, in nanoseconds
+        const auto             edge = qb::wall_from_unix_nanos(int64_max);
+        EXPECT_EQ(qb::unix_nanos(edge), int64_max / tick * tick);
         EXPECT_EQ(qb::unix_nanos(edge + qb::wall_time::duration{1}), int64_max);
         const auto low = qb::wall_from_unix_nanos(int64_min);
-        EXPECT_EQ(qb::unix_nanos(low), qb::unix_micros(low) * 1000);
+        EXPECT_EQ(qb::unix_nanos(low), int64_min / tick * tick);
         EXPECT_EQ(qb::unix_nanos(low - qb::wall_time::duration{1}), int64_min);
     } else {
         EXPECT_EQ(qb::unix_nanos(qb::wall_time::max()), int64_max);
@@ -932,6 +933,18 @@ TEST(FormatUtcEdge, AUtcTextIsUtcWhateverTheZoneOfTheMachine) {
     // Beside a conversion that is strftime's as well.
     EXPECT_EQ(qb::format_utc(afternoon, "%a, %d %b %Y %H:%M:%S %z"), "Sun, 03 Mar 2024 21:06:40 +0000");
     EXPECT_EQ(qb::format_utc(afternoon, "%b %s %Z"), "Mar 1709500000 UTC");
+    // Under C's modifiers and under a flag, which strftime reads: the zone is not the machine's either.
+#if defined(_WIN32)
+    for (const char *name : {"%#Z", "%EZ", "%OZ", "%#EZ", "%#OZ"})
+        EXPECT_EQ(qb::format_utc(afternoon, name), "UTC") << name;
+    for (const char *offset : {"%#z", "%Ez", "%Oz", "%#Ez", "%#Oz"})
+        EXPECT_EQ(qb::format_utc(afternoon, offset), "+0000") << offset;
+#elif defined(__GLIBC__)
+    for (const char *name : {"%^Z", "%-Z", "%_Z", "%0Z", "%EZ", "%OZ"})
+        EXPECT_EQ(qb::format_utc(afternoon, name), "UTC") << name;
+    EXPECT_EQ(qb::format_utc(afternoon, "%#Z"), "utc");
+    EXPECT_EQ(qb::format_utc(afternoon, "%5Z"), "  UTC");
+#endif
     EXPECT_EQ(qb::to_iso8601(afternoon), "2024-03-03T21:06:40Z");
 }
 
@@ -961,10 +974,14 @@ TEST(FormatUtcEdge, WhatMicrosoftsStrftimeRefusesIsNotGivenToIt) {
     for (const char c : std::string_view{"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%"}) {
         EXPECT_TRUE(windows_strftime_returns(std::string{'x', '%', c, 'y'}, 2024)) << c;
         EXPECT_TRUE(windows_strftime_returns(std::string{'%', '#', c}, 2024)) << c;
+        for (const char modifier : {'E', 'O'}) {
+            EXPECT_TRUE(windows_strftime_returns(std::string{'%', modifier, c}, 2024)) << modifier << c;
+            EXPECT_TRUE(windows_strftime_returns(std::string{'%', '#', modifier, c}, 2024)) << '#' << modifier << c;
+        }
     }
     // Known to glibc and to macOS, or to nobody.
-    for (const char *refused :
-         {"%s", "%k", "%l", "%P", "%E", "%Ey", "%Od", "%-d", "%_d", "%5Y", "%N", "%f", "%", "ok %", "%#", "%##d", "%Y %k"})
+    for (const char *refused : {"%s",  "%k",  "%l",  "%P",  "%E", "%O", "%#E", "%EE",  "%EO", "%OE",  "%E#x",
+                                "%Ek", "%-d", "%_d", "%5Y", "%N", "%f", "%",   "ok %", "%#",  "%##d", "%Y %k"})
         EXPECT_FALSE(windows_strftime_returns(refused, 2024)) << refused;
     EXPECT_FALSE(windows_strftime_returns("%G", 0)); // its first of January is of the year -1's last week
     EXPECT_TRUE(windows_strftime_returns("%c", 1));
@@ -977,10 +994,21 @@ TEST(FormatUtcEdge, WhatMicrosoftsStrftimeRefusesIsNotGivenToIt) {
     const auto year_10000 = qb::wall_from_unix_seconds(253'402'300'800);
     EXPECT_EQ(qb::format_utc(year_10000, "%A %Y"), "");
     EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%P"), "");
-    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%A %Ey"), "");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%A %Ek"), "");
     EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%Q"), "");
     EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%"), "");
 #endif
+}
+
+TEST(FormatUtcEdge, CsModifiersChangeNothingInTheCLocale) {
+    // C lets an E or an O stand before the letter, for a locale's other calendar or digits; the C locale has none. Every library
+    // reads them, Microsoft's too, and each conversion C allows them on reads as it does without.
+    const auto at = qb::wall_from_unix_seconds(1'735'048'800); // 2024-12-24T14:00:00Z
+    EXPECT_EQ(qb::format_utc(at, "%EY-%Om-%Od %OH:%OM:%OS"), "2024-12-24 14:00:00");
+    for (const char c : std::string_view{"cCxXyY"})
+        EXPECT_EQ(qb::format_utc(at, std::string{'%', 'E', c}), qb::format_utc(at, std::string{'%', c})) << c;
+    for (const char c : std::string_view{"deHImMSuUVwWy"})
+        EXPECT_EQ(qb::format_utc(at, std::string{'%', 'O', c}), qb::format_utc(at, std::string{'%', c})) << c;
 }
 
 TEST(FormatUtcEdge, PreEpochSubSecondInstantIsLabelledWithTheSecondContainingIt) {
