@@ -1103,8 +1103,8 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
 #ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e writes the thread's pass table and this builder's `checked` mark: values Debug checks alone read
         keep_its_pass();
 #endif
-        if (unlikely(output_access::seal_completes(component())))
-            completed_one();
+        if (unlikely(output_access::seal_completes(component())) && !ending())
+            _object.ready_to_write();
     }
 
     /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
@@ -1265,15 +1265,6 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
             _object.ready_to_write();
         if (_marks & capped)
             end_for_the_cap();
-    }
-
-    /// The construction's seal completed a datagram -- a raw `out()` build, or one another expression began and an
-    /// operand of it interrupted --, which nothing else asks the loop for: this builder does, at once, unless the
-    /// object is ending. Out of line: an expression finds nothing under construction but where one is interrupted.
-    QB_NOINLINE QB_COLD void
-    completed_one() noexcept {
-        if (!ending())
-            _object.ready_to_write();
     }
 
 public:
