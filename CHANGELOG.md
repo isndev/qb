@@ -1908,6 +1908,13 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **libev's default loop made again after it was destroyed is a new loop (Huly QB-1284).** Its structure is static, and
+  a program that calls `ev_loop_destroy()` on `ev_default_loop()` and makes it again found in the new loop what the old
+  one had left: on io_uring and linux aio a count of active watchers one short, so that its run ended at once with the
+  timers unfired, and everywhere a pending fork and the count of iterations. It starts from zeroes now, but for its user
+  data and its release and acquire callbacks, which stay until they are set again. qb's own listeners make loops of
+  their own (`ev_loop_new()`) and never had this. See qev's CHANGELOG.
+
 - **On io_uring, a refused entry for the kernel's backlog no longer loses watchers and burns a processor (Huly
   QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the
   form of `io_uring_enter` that asks for the completions the kernel holds back: the answer was not read, the rest was
