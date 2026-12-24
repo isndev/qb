@@ -2048,9 +2048,12 @@ public:
      *           does not know to be local (on a local one inotify wakes the watcher and this is unused). Floor ~0.107 s.
      * @details Initializes and starts the underlying `ev::stat` watcher for the specified file.
      *          The `on(event::file&)` handler will be called when changes are detected.
-     *          A path the system cannot be told is not watched: `errno` says why. On Windows
-     *          the C library reads the watched name in the process's ANSI code page, and one that page lacks answers
-     *          `EILSEQ` (3.4; it ended the process before).
+     *          A path the system cannot be told is not watched. On Windows the C library reads the watched name in the
+     *          process's ANSI code page: one that page lacks is refused (since 3.4; before, it ended the process).
+     *          Whether the path is watched is asked of the watcher, which this class gives to those that derive from it:
+     *          `_async_event.is_active()`. Where it is not, `errno` says why: `EILSEQ` for such a name, `ENOMEM`. Read it
+     *          after that refusal alone: a start that watches never clears it, and may leave there what the file's own
+     *          `stat()` answered, `ENOENT` for one that does not exist yet.
      */
     void
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {
@@ -2258,7 +2261,8 @@ public:
      * @param interval How often the path is stat()ed where it is polled -- see `file_watcher::start`. Default 100 ms.
      * @details Initializes and starts the underlying `ev::stat` watcher for the specified directory path.
      *          The `on(event::file&)` handler will be called when changes to the directory's attributes are detected.
-     *          A path the system cannot be told is not watched, as `file_watcher::start()` says.
+     *          A path the system cannot be told is not watched, and `_async_event.is_active()` then answers false:
+     *          `file_watcher::start()` says why, and when `errno` may be read.
      */
     void
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {

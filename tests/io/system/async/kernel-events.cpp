@@ -635,6 +635,11 @@ public:
     bool                     throw_in_eof  = false;
     bool                     throw_in_file = false;
 
+    [[nodiscard]] bool
+    watches() const {
+        return this->_async_event.is_active();
+    }
+
     void
     on(Protocol::message &&message) {
         lines.push_back(message.text);
@@ -810,12 +815,14 @@ TEST(KernelEvents, AWatchedNameIsToldOrRefused) {
             kernel_events_test::LineReader reader;
             ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
             ASSERT_GE(reader.transport().open(file), 0);
-            errno = 0;
             reader.start(file, std::chrono::milliseconds(110));
 #ifdef _WIN32
-            if (errno == EILSEQ)
+            if (!reader.watches()) {
+                EXPECT_EQ(errno, EILSEQ);
                 continue; // refused, above
+            }
 #endif
+            EXPECT_TRUE(reader.watches());
             {
                 std::ofstream(file, std::ios::binary | std::ios::app) << "line\n";
             }
