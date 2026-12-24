@@ -23,8 +23,10 @@
  *  - a `const` name, and a callable moved from one -- of a polymorphic class too --, are called through the non-const
  *    call operator of a type that has both;
  *  - `std::ref(name)` shares the caller's object: no copy, and that object answers;
- *  - a name whose type does not copy, a name of a polymorphic class that is not `final` -- answered by the derived
- *    class --, and a volatile name are kept by reference; a polymorphic class that is `final` is copied;
+ *  - a name of a polymorphic class that is not `final` is kept by reference, and the derived class answers through a
+ *    name of its base -- the case a copy turns red: the base's copy answers;
+ *  - a name whose type does not copy and a volatile name are kept by reference; a polymorphic class that is `final`
+ *    is copied;
  *  - a function is kept as a pointer to it;
  *  - the forms a callback connect took before -- a `std::function`, a `std::bind` expression, a generic lambda, a
  *    pointer to function, the two shapes of a completion -- compile and answer.
@@ -413,17 +415,10 @@ public:
 
     template <int Door>
     void
-    names_kept_by_reference() {
+    a_name_of_a_polymorphic_base() {
         SCOPED_TRACE("door " + std::to_string(Door));
         using S = socket_of<Door>;
         counts  = {};
-        MoveOnly<S> pinned;
-        open<Door>(pinned);
-        ASSERT_TRUE(answered()) << "the completion never ran";
-        EXPECT_EQ(pinned.own, 1) << "a name whose type does not copy is the caller's object";
-        EXPECT_EQ(counts.on, static_cast<const void *>(&pinned));
-
-        counts = {};
         Derived<S> object;
         Base<S>   &name = object;
         open<Door>(name);
@@ -432,6 +427,19 @@ public:
         EXPECT_EQ(object.base_answers, 0) << "a copy of the base answered";
         EXPECT_EQ(counts.copies, 0) << "a polymorphic class that is not final was copied through a name of its base";
         EXPECT_EQ(counts.on, static_cast<const void *>(&name));
+    }
+
+    template <int Door>
+    void
+    names_that_do_not_copy() {
+        SCOPED_TRACE("door " + std::to_string(Door));
+        using S = socket_of<Door>;
+        counts  = {};
+        MoveOnly<S> pinned;
+        open<Door>(pinned);
+        ASSERT_TRUE(answered()) << "the completion never ran";
+        EXPECT_EQ(pinned.own, 1) << "a name whose type does not copy is the caller's object";
+        EXPECT_EQ(counts.on, static_cast<const void *>(&pinned));
 
         counts = {};
         volatile Volatile<S> shifting;
@@ -564,8 +572,14 @@ TEST_F(ConnectCallable, StdRefSharesTheCallersObject) {
 // The names kept by reference, and a function
 // ---------------------------------------------------------------------------
 
-TEST_F(ConnectCallable, ANameThatDoesNotCopyABaseAndAVolatileNameAreTheCallersObject) {
-    at_each_door(*this, [](ConnectCallable &self, auto door) { self.names_kept_by_reference<decltype(door)::value>(); });
+// A door that kept a name by reference in 3.3.0 keeps the reference of a polymorphic class that is not final: a copy
+// would be the base's, and the base would answer where the derived class did.
+TEST_F(ConnectCallable, ANameOfAPolymorphicBaseIsAnsweredByTheDerivedClass) {
+    at_each_door(*this, [](ConnectCallable &self, auto door) { self.a_name_of_a_polymorphic_base<decltype(door)::value>(); });
+}
+
+TEST_F(ConnectCallable, ANameThatDoesNotCopyAndAVolatileNameAreTheCallersObject) {
+    at_each_door(*this, [](ConnectCallable &self, auto door) { self.names_that_do_not_copy<decltype(door)::value>(); });
 }
 
 TEST_F(ConnectCallable, AFunctionIsKeptAsAPointer) {
