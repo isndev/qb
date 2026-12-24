@@ -30,14 +30,18 @@
  */
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <qb/io/async.h>
+#include <qb/io/protocol/text.h>
 #include <qb/json.h> // pulls qb::json + the uuids json codec (to_json / from_json)
 #include <qb/system/allocator/pipe.h>
 #include <qb/uuid.h> // qb::uuid + qb::generate_random_uuid
@@ -338,4 +342,82 @@ TEST(JsonPipe, AJsonStreamedIntoAClassThroughItsBasesOperatorReachesThatOperator
     derived_appender sink;
     sink << value;
     EXPECT_EQ(sink.out.str(), R"({"k":1})");
+}
+
+// =============================================================================
+// pipe.h's free operator<< and a class derived from the pipe (Huly QB-1284)
+// =============================================================================
+
+// A named namespace: the datagram object is handed to framework templates (qb/scripts/check-coro-fixture-linkage.py).
+namespace json_pipe_test {
+
+/// A class of an application's built on the pipe, and one whose pipe base is private: a pipe to nobody else.
+struct framed : qb::allocator::pipe<char> {};
+struct hidden : private qb::allocator::pipe<char> {};
+
+/// A datagram object, never started: what its `<<` returns is the datagram as it is built.
+class datagram_object : public qb::io::use<datagram_object>::udp::server {
+public:
+    using Protocol = qb::protocol::text::command<datagram_object>;
+    void
+    on(Protocol::message &&) {}
+};
+using datagram = std::remove_cvref_t<decltype(std::declval<datagram_object &>() << 1)>;
+
+/// Whether pipe.h's operator takes `Operand` sent into `Stream`. Asked of that operator alone -- the template of the
+/// global namespace, named with its two arguments: no member `operator<<` of the stream is a candidate, nor any other
+/// `operator<<` of the global namespace (`qb/json.h` has one for `qb::jsonb`, which a `qb::json` converts to).
+template <typename Stream, typename Operand>
+concept taken_by_the_pipes_operator = requires(Stream &stream, Operand const &operand) { ::operator<< <Stream, Operand>(stream, operand); };
+
+using pipe = qb::allocator::pipe<char>;
+
+// a pipe, and a class derived from it, sent into a stream
+static_assert(taken_by_the_pipes_operator<std::ostream, pipe>);
+static_assert(taken_by_the_pipes_operator<std::ostream, framed>);
+static_assert(taken_by_the_pipes_operator<std::ostringstream, framed>);
+// what converts to a pipe is not one, nor is a class whose pipe base is private
+static_assert(!taken_by_the_pipes_operator<std::ostream, std::reference_wrapper<pipe>>);
+static_assert(!taken_by_the_pipes_operator<std::ostream, qb::json>);
+static_assert(!taken_by_the_pipes_operator<std::ostream, hidden>);
+// never into a pipe nor an async io object: each has an operator<< of its own
+static_assert(!taken_by_the_pipes_operator<pipe, pipe>);
+static_assert(!taken_by_the_pipes_operator<pipe, framed>);
+static_assert(!taken_by_the_pipes_operator<datagram_object, pipe>);
+static_assert(!taken_by_the_pipes_operator<datagram_object, framed>);
+// the datagram a datagram object builds: a candidate for a pipe, as it was -- the datagram's own operator<< for a pipe
+// beats it --, never for a class derived from the pipe, where nothing would and the compilers did not agree
+static_assert(taken_by_the_pipes_operator<datagram, pipe>);
+static_assert(!taken_by_the_pipes_operator<datagram, framed>);
+static_assert(!taken_by_the_pipes_operator<const datagram, framed>);
+
+} // namespace json_pipe_test
+
+/**
+ * @test A class derived from the pipe is sent into a stream as the pipe is: its octets.
+ * @brief pipe.h's free `operator<<(stream &, Pipe const &)` takes a class derived from `pipe<char>`, as it did until
+ *        3.3.0, when its pipe was a parameter of type `pipe<char> const &`: by a name, by a const name, and as what
+ *        is handed over with `std::move`. What it does not take is read by the `static_assert`s above, with no run:
+ *        a `std::reference_wrapper` of a pipe and a `qb::json` (they convert to nothing here), a class whose pipe
+ *        base is private, a pipe and an async io object as the stream -- each has an `operator<<` of its own --, and a
+ *        class derived from the pipe sent into the datagram a datagram object builds: with this operator a candidate
+ *        there, g++ read `*this << a << b << derived` as ambiguous, clang and clang-cl took the datagram's own
+ *        operator, and cl this one.
+ */
+TEST(JsonPipe, AClassDerivedFromThePipeIsSentIntoAStreamAsItsOctets) {
+    json_pipe_test::framed derived;
+    derived << "abc" << 7;
+    json_pipe_test::framed moved;
+    moved << "moved";
+
+    std::ostringstream by_name, by_const_name, handed_over;
+    by_name << derived;
+    by_const_name << std::as_const(derived);
+    handed_over << std::move(moved);
+    EXPECT_EQ(by_name.str(), "abc7");
+    EXPECT_EQ(by_const_name.str(), "abc7");
+    EXPECT_EQ(handed_over.str(), "moved");
+
+    by_name << '/' << derived << '/'; // in a chain: the stream is returned
+    EXPECT_EQ(by_name.str(), "abc7/abc7/");
 }

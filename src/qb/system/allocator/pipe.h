@@ -15,6 +15,7 @@
 #define QB_PIPE_H
 #include <array>
 #include <charconv>
+#include <concepts>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -1040,18 +1041,27 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
 
 /**
  * @brief Stream output operator for pipe<char>
- * @details The pipe is a DEDUCED parameter constrained to `pipe<char>`, so no implicit conversion reaches it: a
- *          parameter of type `pipe<char> const &` was a candidate for every argument the compiler took for
- *          convertible to a pipe -- MSVC takes nlohmann's `qb::json` for one --, and `object << j` on an async io
- *          object was ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284). Never an
- *          async io object's (its class is built on an async base of qb's, whatever member type
- *          `base_io_t` it declares or hides): its own `operator<<` publishes the pipe -- the same octets on a stream
- *          --, where this one, chosen for a const pipe that came first, published it as an expression of its own, and
- *          a datagram object's expression was split there; a non-const pipe was ambiguous between the two.
+ * @details The pipe is a DEDUCED parameter constrained to `pipe<char>` and to the classes derived from it
+ *          (`std::derived_from`: a public base), so no implicit conversion reaches it: a parameter of type `pipe<char>
+ *          const &` was a candidate for every argument the compiler took for convertible to a pipe -- MSVC takes
+ *          nlohmann's `qb::json` for one --, and `object << j` on an async io object was ambiguous there (C2666) with
+ *          the object's own `operator<<` (Huly QB-1284). A class derived from the pipe is sent into a stream as in
+ *          3.3.0; a `std::reference_wrapper` of a pipe converts to one and is not: send `wrapper.get()`. Never an
+ *          async io object's (its class is built on an async base of qb's, whatever member type `base_io_t` it
+ *          declares or hides): its own `operator<<` publishes the pipe -- the same octets on a stream --, where this
+ *          one, chosen for a const pipe that came first, published it as an expression of its own, and a datagram
+ *          object's expression was split there; a non-const pipe was ambiguous between the two. Nor, for a class
+ *          derived from the pipe, the datagram such an object builds (`*this << a << b << derived`): no `operator<<`
+ *          of the datagram's is named for it, and with this one a candidate the compilers did not agree -- g++ 14 read
+ *          the call as ambiguous, clang 19 and clang-cl 22 took the datagram's, cl 19.51 this one --; without it they
+ *          all take the datagram's, which appends a `pipe<char>` and refuses a class derived from it. So do an async
+ *          io object and a pipe, as in 3.3.0: a class derived from the pipe sent into either (`*this << derived`,
+ *          `*this << a << derived`, `pipe << derived`) compiled there with no compiler.
  */
 template <typename stream, typename Pipe>
-requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>
-         && !qb::io::async::detail::puts_pipes_itself<stream>)
+requires((std::is_same_v<Pipe, qb::allocator::pipe<char>>
+          || (std::derived_from<Pipe, qb::allocator::pipe<char>>) )
+         && !std::is_same_v<stream, qb::allocator::pipe<char>> && !qb::io::async::detail::puts_pipes_itself<stream>)
 stream &
 operator<<(stream &os, Pipe const &p) {
     os << std::string_view(p.begin(), p.size());
