@@ -490,12 +490,12 @@ public:
             return;
         }
         if (_conn)
-            take_what_the_read_told(read(datagram), datagram);
+            take_what_the_read_told(read(datagram), datagram.payload.size());
     }
 
-    /// `datagram`, given to the library: its answer.
+    /// `datagram`, given to the library: its answer. By reference: inlined or not, a view passed by value copies two endpoints a packet.
     QB_GNU_ALWAYS_INLINE int
-    read(packet_view datagram) {
+    read(packet_view const &datagram) {
         ngtcp2_path_storage ps;
         ngtcp2_path_storage_init(&ps, reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.local.sa_), datagram.local.len(),
                                  reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_), datagram.remote.len(), nullptr);
@@ -506,10 +506,10 @@ public:
     }
 
     QB_GNU_ALWAYS_INLINE void
-    take_what_the_read_told(int rv, packet_view datagram) {
+    take_what_the_read_told(int rv, std::size_t size) {
         if (rv == 0) {
             ++_stats.packets_received;
-            _stats.bytes_received += datagram.payload.size();
+            _stats.bytes_received += size;
         } else if (rv == NGTCP2_ERR_CLOSING || rv == NGTCP2_ERR_DRAINING) {
             queue_close_event(received_close_reason(_conn), conn_get_ccerr(_conn)->error_code, received_close_phrase(_conn), // as sent
                               received_close_space(_conn));
@@ -1425,7 +1425,7 @@ private:
                 send_retry(datagram, hd);
             return;
         }
-        child->take_what_the_read_told(told, datagram);
+        child->take_what_the_read_told(told, datagram.payload.size());
 
         // Its slots' room first -- settle() allocates nothing --, then its keys and the table: a key or the table that
         // cannot take it (an allocation) takes back the keys entered, so its next Initial is accepted as a first one, never
