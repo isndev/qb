@@ -3281,6 +3281,55 @@ TEST(UnorderedMapContract, AFactorSetFromADestructorDuringClearDoesNotEndTheWalk
     reached = nullptr;
 }
 
+// A policy of the program's own may throw too, under a hash that never does: the table that takes another array is left
+// as it was, at whichever slot it is refused.
+namespace unordered_map_fault_test {
+struct refuses_a_slot : ska::power_of_two_hash_policy {
+    static inline long calls = 0; ///< the call that throws, counted down; none at 0
+    std::size_t
+    index_for_hash(std::size_t hash, std::size_t mask) const {
+        if (calls && !--calls)
+            throw std::runtime_error("no slot");
+        return ska::power_of_two_hash_policy::index_for_hash(hash, mask);
+    }
+};
+struct sure {
+    using hash_policy = refuses_a_slot;
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key);
+    }
+};
+} // namespace unordered_map_fault_test
+
+TEST(UnorderedMapContract, APolicyThatThrowsWhileTheTableTakesAnotherArrayLeavesItAsItWas) {
+    using namespace unordered_map_fault_test;
+    qb::unordered_map<int, int, sure> table;
+    table.max_load_factor(4.0f); // chains, that the larger array takes apart
+    for (int k = 0; k < 20; ++k)
+        table.emplace(k * 3, k);
+    const auto slots = table.bucket_count();
+    ASSERT_EQ(slots, 8u);
+    long at = 0;
+    for (bool threw = true; threw && !HasFailure();) {
+        refuses_a_slot::calls = ++at;
+        threw                 = false;
+        try {
+            table.rehash(8 * slots);
+        } catch (std::runtime_error const &) {
+            threw = true;
+        }
+        refuses_a_slot::calls = 0;
+        SCOPED_TRACE(::testing::Message() << "refused at the call " << at);
+        EXPECT_EQ(table.bucket_count(), threw ? slots : 8 * slots);
+        EXPECT_EQ(table.size(), 20u);
+        EXPECT_EQ(std::distance(table.begin(), table.end()), 20);
+        for (int k = 0; k < 20; ++k)
+            EXPECT_EQ(table.count(k * 3), 1u) << "the key " << k * 3;
+    }
+    EXPECT_EQ(at, 21); // one call an entry, and the rehash that nothing refused
+}
+
 // A hash policy of the program's own, whose sizes are not each their own next size: the table that parts under clear()
 // keeps the array it was given and the policy that sized it.
 namespace unordered_map_fault_test {
