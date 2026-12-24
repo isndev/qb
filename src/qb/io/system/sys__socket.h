@@ -1106,6 +1106,10 @@ public:
      *        addr: Usually is a IPV4 address
      *        port: Server Listenning Port
      *
+     * @details The forms of an object ask the system the socket's own name once more when the connect is made, to refuse a
+     *          TCP connection to itself (`refuse_self_connection()`). They do not know the socket's type, so one opened as
+     *          something else than a stream pays that getsockname() too, once a connect() and never a datagram: the static
+     *          forms, given its handle, ask nothing.
      * @returns:
      *         If no error occurs, returns [0].
      *         Otherwise, it returns SOCKET_ERROR
