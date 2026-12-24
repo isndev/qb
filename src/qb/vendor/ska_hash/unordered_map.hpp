@@ -609,7 +609,10 @@ public:
         std::swap(num_slots_minus_one, num_buckets);
         --num_slots_minus_one;
         hash_policy.commit(new_prime_index);
-        if (!num_buckets)
+        // qb local modification (Huly QB-1284): nothing to rehash and nothing to free when the array left behind is the
+        // static empty one. Upstream asked whether the table had a slot above the first: the power-of-two policy makes
+        // an array of ONE slot (rehash(1) of a table of one entry), whose entry was left behind here with its array.
+        if (new_buckets == Entry::empty_pointer())
             return;
 
         for (EntryPointer *it = new_buckets, *end = it + static_cast<ptrdiff_t>(num_buckets + 1); it != end; ++it) {

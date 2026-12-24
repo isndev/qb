@@ -1653,6 +1653,50 @@ TEST(UnorderedMapContract, AnEmptiedTableBeginsAndClearsWithoutReadingASlot) {
     no_slot_is_read<qb::unordered_flat_map<int, int, std::hash<int>, std::equal_to<int>, Pairs>>("qb::unordered_flat_map", {0}, false);
 }
 
+// A table of ONE slot (Huly QB-1284). The power-of-two policy makes one -- rehash(1) of a table that holds one entry --
+// and "no slot above the first" then no longer says "the static empty array": the entry is found, comes along when the
+// table grows, and dies with the table. The fork left it behind in the growth -- the key lost, the entry and its array
+// never freed -- and 3.3.0 never destroyed it at the table's end.
+TEST(UnorderedMapContract, ATableOfOneSlotKeepsItsEntryWhenItGrowsAndWhenItEnds) {
+    using one_slot_map = qb::unordered_map<int, std::shared_ptr<int>, ska::power_of_two_std_hash<int>>;
+    std::weak_ptr<int> grown, ended;
+    {
+        one_slot_map table;
+        auto         value = std::make_shared<int>(1);
+        grown              = value;
+        table.emplace(1, std::move(value));
+        table.rehash(1);
+        ASSERT_EQ(table.bucket_count(), 1u) << "the policy no longer makes an array of one slot: the case proves nothing";
+        EXPECT_EQ(table.size(), 1u);
+        EXPECT_TRUE(table.find(1) != table.end());
+        table.emplace(2, std::make_shared<int>(2)); // the table grows from its one slot
+        EXPECT_EQ(table.size(), 2u);
+        EXPECT_TRUE(table.find(1) != table.end()) << "the growth left the one slot's entry behind";
+        EXPECT_TRUE(table.find(2) != table.end());
+        std::size_t walked = 0;
+        for ([[maybe_unused]] auto const &entry : table)
+            ++walked;
+        EXPECT_EQ(walked, 2u);
+    }
+    EXPECT_TRUE(grown.expired()) << "the entry of the one slot was never destroyed";
+    {
+        one_slot_map table; // ends with its one slot and its entry
+        auto         value = std::make_shared<int>(3);
+        ended              = value;
+        table.emplace(3, std::move(value));
+        table.rehash(1);
+        ASSERT_EQ(table.bucket_count(), 1u);
+        table.clear();
+        EXPECT_TRUE(ended.expired()) << "clear() left the one slot's entry";
+        value = std::make_shared<int>(4);
+        ended = value;
+        table.emplace(4, std::move(value));
+        table.rehash(1);
+        ASSERT_EQ(table.bucket_count(), 1u);
+    }
+    EXPECT_TRUE(ended.expired()) << "the table ended without destroying the one slot's entry";
+}
+
 // A value whose destructor reaches its table during an erase (Huly QB-1284). The node map's erase takes the entry out
 // of the table -- counted out, unlinked -- before it destroys the value, as std::unordered_map's does: a destructor
 // meets the table whole and without its own entry, may erase another entry and may insert, the table growing. A
