@@ -7316,6 +7316,62 @@ TEST(UdpDatagramOwnErrors, AQueueStaysUnderWhatOneRequestQueuesOverAfUnix) {
 }
 #endif
 
+// Between two bursts of a datagram object the loop's other watchers are served: a thousand datagrams queued by one
+// handler leave `datagrams_a_pass` a pass, a second watcher of the loop served between two passes, and the object
+// does not read meanwhile -- what a pass leaves on its budget is written before the next read (held by two mutants:
+// a pass with no budget; a pass that leaves readability watched).
+TEST(UdpDatagramOwnErrors, TheLoopsOtherWatchersAreServedBetweenTwoBurstsOfADatagramObject) {
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass), queued_datagrams = 1000;
+    qb::io::async::init();
+    {
+        qb::io::udp::socket client, other;
+        ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+        ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        Paced server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.per_request = queued_datagrams;
+        server.start();
+        const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        counts_its_turns second{server};
+        std::size_t      got = 0;
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(server.received, 1u) << "the first pass did not hand the request over";
+        EXPECT_EQ(server.writes, budget) << "the pass that handed the request over did not write its budget";
+        EXPECT_TRUE(server.is_writing()) << "nothing watches for what the pass left";
+        EXPECT_FALSE(server.is_reading()) << "the object reads again with more than a pass's budget queued";
+        // A second request waits from here on: it is read once the first one's answers have left, never before.
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        for (int pass = 0; pass < 200 && server.received < 2; ++pass) {
+            got += take_all(client);
+            qb::io::async::run(EVRUN_NOWAIT);
+            if (server.received < 2) {
+                EXPECT_LE(server.writes, queued_datagrams) << "a datagram was written twice";
+            } else
+                EXPECT_EQ(server.writes, queued_datagrams + budget) << "the second request was read before the first one's answers had left";
+        }
+        ASSERT_EQ(server.received, 2u);
+        for (int pass = 0; pass < 200 && server.pendingWrite() != 0; ++pass) {
+            got += take_all(client);
+            qb::io::async::run(EVRUN_NOWAIT);
+        }
+        EXPECT_EQ(server.pendingWrite(), 0u);
+        EXPECT_EQ(server.writes, 2 * queued_datagrams);
+        EXPECT_LE(second.most_between_two, budget) << "a burst passed the budget of a pass with the second watcher unserved";
+        EXPECT_GE(second.turns, 2 * (queued_datagrams / budget)) << "the second watcher was not served between the passes";
+        EXPECT_TRUE(server.is_reading()) << "the drain did not watch readability again";
+        EXPECT_FALSE(server.is_writing()) << "the drain left writability watched";
+        got += received_of(client, 2 * queued_datagrams - got);
+        EXPECT_EQ(got, 2 * queued_datagrams) << "a datagram the server wrote never arrived";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // What the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its
 // pass asked of the loop, as before -- never a writability beside it (a pin; a mutant: the write
