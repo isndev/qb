@@ -36,8 +36,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <coroutine>
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
@@ -764,3 +768,105 @@ TEST(InitLifecycle, DeadlineCancellationMayInsertActivations) {
 }
 
 } // namespace activation_rehash_test
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The activations that end in one pass end in the order they began, whatever ended them (Huly QB-1284). Three actors
+// begin in this order: X, A, B. In one pass B's onInit() is resumed to its end by hand, and X's stash overflows: the
+// core cancels X's scope as it looks at it, before A, and a hook of that scope ends A's onInit(). A began before B: what
+// was held for it is replayed before what was held for B.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace completion_order_test {
+
+/// Suspends until `fire()` resumes it where it is called.
+struct ByHand {
+    std::coroutine_handle<> h{};
+    [[nodiscard]] bool
+    await_ready() const noexcept {
+        return false;
+    }
+    void
+    await_suspend(std::coroutine_handle<> const c) noexcept {
+        h = c;
+    }
+    void
+    await_resume() const noexcept {}
+    void
+    fire() {
+        ASSERT_TRUE(h);
+        std::exchange(h, {}).resume();
+    }
+};
+ByHand      g_end_a, g_end_b;
+std::string g_order; ///< core 0's thread
+
+struct Tell : qb::Event {};
+struct Filler : qb::Event {};
+
+class X final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Filler>(*this);
+        context().token().on_cancel([] { g_end_a.fire(); });
+        co_await context().until_cancelled();
+        co_return true;
+    }
+    void
+    on(Filler const &) {}
+};
+
+class Told final : public qb::Actor {
+    char const _name;
+
+public:
+    explicit Told(char const name)
+        : _name(name) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Tell>(*this);
+        co_await (_name == 'A' ? g_end_a : g_end_b);
+        co_return true;
+    }
+    void
+    on(Tell const &) {
+        g_order += _name;
+    }
+};
+
+class Root final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _passes = 0;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1) {
+            const auto x = addRefActor<X>().id();
+            push<Tell>(addRefActor<Told>('A').id());
+            push<Tell>(addRefActor<Told>('B').id());
+            for (std::size_t i = 0; i <= qb::VirtualCore::kActivationStashCap; ++i)
+                push<Filler>(x);
+        } else if (_passes == 2) // X's stash has overflowed as this pass received
+            g_end_b.fire();
+        else if (_passes == 12)
+            broadcast<qb::KillEvent>();
+    }
+};
+
+TEST(InitLifecycle, ActivationsThatEndInOnePassEndInTheOrderTheyBegan) {
+    g_order.clear();
+    qb::Main main;
+    main.addActor<Root>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_EQ(g_order, "AB");
+}
+
+} // namespace completion_order_test
