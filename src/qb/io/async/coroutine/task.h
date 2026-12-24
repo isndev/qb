@@ -911,6 +911,7 @@ namespace detail {
 // task<void> frame to the current scheduler for destruction, its index in that scheduler's deferred destructions kept in
 // `at` -- what lets CoroutineScheduler::cancel_spawned() take it out of that list without searching it.
 inline void defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
+inline void defer_spawned_frame_destruction_apart(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
 } // namespace detail
 
 /**
