@@ -355,8 +355,8 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
-  of default ports is a constant. _(uri.cpp:825-841; uri.cpp:1212-1216; uri.h:599-609)_
-- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:632-634; uri.cpp:1157-1165; uri.cpp:1225-1236)_
+  of default ports is a constant. _(uri.cpp:825-841; uri.cpp:1241-1245; uri.h:599-609)_
+- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:632-634; uri.cpp:1186-1194; uri.cpp:1254-1265)_
 
 ```cpp
 auto eps = co_await qb::io::async::offload([](std::string h) {

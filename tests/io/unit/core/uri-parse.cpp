@@ -1092,8 +1092,11 @@ TEST(UriParse, ABracketedHostEndsTheAuthorityOrIsFollowedByAPort) {
     }
 
     // A suffix after the bracket that is not ":port" is not part of any authority: the uri is invalid.
-    for (const char *text : {"http://[::1]junk/p", "http://[::1]junk:80/p", "http://[::1]]/p", "http://[::1][::2]/p", "http://[::1]x"})
-        EXPECT_FALSE(uri(text).is_valid()) << text << ": the text after ']' was dropped instead of rejected";
+    // The literal with no colon in it, and the bracket that does not close, are read by the same rule.
+    for (const char *text :
+         {"http://[::1]junk/p", "http://[::1]junk:80/p", "http://[::1]]/p", "http://[::1][::2]/p", "http://[::1]x", "http://[v1.x]junk/p",
+          "http://[v1.x]]", "http://[v1.x", "http://u@[v1.x/p"})
+        EXPECT_FALSE(uri(text).is_valid()) << text << ": the text after ']', or its absence, was not rejected";
 
     // The port itself: digits only (an out-of-range one parses, and u_port() refuses it), and the bracket must close.
     EXPECT_FALSE(uri("http://[::1]:8a/p").is_valid());
@@ -1281,6 +1284,56 @@ TEST(UriParse, EachReadingHoldsAPathToItsPredicateForEveryByte) {
         EXPECT_EQ(uri::absolute_form("http://h" + path).is_valid(), qb::io::is_request_path_character(byte) || ends_path)
             << "absolute-form, byte " << c;
     }
+}
+
+/**
+ * @test For every byte, an authority is held to is_authority_character(), wherever the byte stands in it -- `/`, `?` and `#`
+ *       end the authority.
+ * @brief parse() reads an authority from a table, one lookup a byte, not from the predicate: this pins the table to it.
+ */
+TEST(UriParse, AnAuthorityIsHeldToItsPredicateForEveryByte) {
+    for (int c = 0; c < 256; ++c) {
+        auto const        byte = static_cast<char>(c);
+        bool const        held = qb::io::is_authority_character(byte) || byte == '/' || byte == '?' || byte == '#';
+        std::string const text = std::string{"http://h"} + byte;
+        EXPECT_EQ(uri{text.substr(5) + "a"}.is_valid(), held) << "byte " << c;
+        EXPECT_EQ(uri{text}.is_valid(), held) << "last, byte " << c;
+        EXPECT_EQ(uri::absolute_form(text + "a").is_valid(), held) << "absolute-form, whose path takes more octets, byte " << c;
+    }
+}
+
+/**
+ * @test A user info, a host and a port are each found whether the two others are there or not: every combination of them.
+ * @brief An authority is searched for the `@` and for the port only when it holds the octets that ask for them.
+ */
+TEST(UriParse, EachPartOfAnAuthorityIsFoundWithAndWithoutTheOthers) {
+    struct User {
+        std::string_view text, user_info;
+    };
+    struct Host {
+        std::string_view text, host;
+        int              af;
+    };
+    struct Port {
+        std::string_view text, port;
+    };
+    for (auto const &user : {User{"", ""}, User{"u@", "u"}, User{"u:p@", "u:p"}, User{"@", ""}})
+        for (auto const &host :
+             {Host{"h", "h", AF_INET}, Host{"[::1]", "::1", AF_INET6}, Host{"[v1.x]", "v1.x", AF_INET6},
+              Host{"a.b.example", "a.b.example", AF_INET}, Host{"", "", AF_INET}})
+            for (auto const &port : {Port{"", "80"}, Port{":", "80"}, Port{":81", "81"}})
+                for (std::string_view const path : {"", "/p", "?q=1", "#f"}) {
+                    std::string const text = std::string{"http://"}.append(user.text).append(host.text).append(port.text).append(path);
+                    uri const         u{text};
+                    ASSERT_TRUE(u.is_valid()) << text;
+                    EXPECT_EQ(u.user_info(), user.user_info) << text;
+                    EXPECT_EQ(u.host(), host.host) << text;
+                    EXPECT_EQ(u.port(), port.port) << text;
+                    EXPECT_EQ(u.path(), path == "/p" ? "/p" : "/") << text;
+                    EXPECT_EQ(u.query("q"), path == "?q=1" ? "1" : "") << text;
+                    EXPECT_EQ(u.fragment(), path == "#f" ? "f" : "") << text;
+                    EXPECT_EQ(u.af(), host.af) << text;
+                }
 }
 
 /**

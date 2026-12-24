@@ -1098,6 +1098,15 @@ policy.
   1 452 -> 1 205 ns, `BM_Uri_Encode/1024` 35 452 -> 18 545 instructions. g++ 13.3: `BM_Uri_Decode/1024` 1 363 -> 583
   ns, `BM_Uri_ParseQueryHeavy` at sixteen keys 1 525 -> 1 180.
 
+- **A `qb::io::uri` costs less to read than in 3.3.0, short or long (Huly QB-1284).** The authority is read once, by a
+  table that also says whether it holds an `@` or a port to look for; 3.3.0 put each octet through a chain of tests,
+  then went over the authority again for the `@` and once more for the port. A reference -- what the constructors
+  read -- and each form of a request target are functions of their own: a reference pays for no test of the others.
+  What each of them answers is not changed by this. Counted in instructions on 1 154 texts, among them every length
+  from 0 to 64 of a host, a user info, a path, a query and a fragment, with g++ 14 and clang 22 on arm64 and x86-64
+  and with Apple clang 21: no text takes more than in 3.3.0. `https://` goes from 396 to 316 with g++ 14 on x86-64,
+  `http://a.b/c` from 575 to 453, and an address of 76 octets that has every part from 3 548 to 2 689.
+
 - **`qb::deadline` is an instant of the monotonic clock (Huly QB-1199).** In 3.3.0 its `at_ns` held a date --
   nanoseconds since the Unix epoch, built from `ctx.time()`, the core's sample of the wall clock -- so a step of the
   time of day spent or extended a chain's budget: 120 s forward, a 60 s budget read 0 left 1 ms in and `ask_by` failed
