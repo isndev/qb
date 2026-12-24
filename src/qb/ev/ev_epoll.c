@@ -381,13 +381,16 @@ epoll_init(EV_P_ int flags) {
     epoll_events   = (struct epoll_event *) ev_malloc(sizeof(struct epoll_event) * epoll_eventmax);
 
 #if EV_USE_EPOLL_PWAIT2
-    /* qev: asked once per loop, of the kernel -- an older one (< 5.11) answers ENOSYS and the loop
-     * keeps the millisecond wait and its minimum. Answered, the minimum wait follows the select
-     * backend's microsecond: a wait shorter than the slack returns when the slack does, late by at
+    /* qev: asked once per loop, and the call serves only if it WORKED here. Refused, whatever the errno, the loop
+     * keeps epoll_wait, the millisecond wait and its minimum: ENOSYS is a kernel older than the call (< 5.11); EPERM,
+     * or the errno it was written with, a seccomp filter older than the call -- a container's default profile, a
+     * service's SystemCallFilter= --, under which a wait through the call fails, and a wait that fails is fatal
+     * (ev_syserr). A call that worked here and fails later is that error still. Where it works, the minimum wait
+     * follows the select backend's microsecond: a wait shorter than the slack returns when the slack does, late by at
      * most that and never early, so a timer a few microseconds away costs one pass, not a spin. */
     {
         struct timespec zero = {0, 0};
-        epoll_have_pwait2 = !(epoll_pwait2(EV_EPOLL_API_HND, epoll_events, epoll_eventmax, &zero, 0) < 0 && errno == ENOSYS);
+        epoll_have_pwait2 = epoll_pwait2(EV_EPOLL_API_HND, epoll_events, epoll_eventmax, &zero, 0) >= 0;
         if (epoll_have_pwait2)
             backend_mintime = EV_TS_CONST(1e-6);
     }

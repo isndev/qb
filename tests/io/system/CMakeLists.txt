@@ -42,6 +42,12 @@ qb_add_test(MODULE qb-io TIER system NAME kernel-events          SOURCES async/k
 # -- on kqueue a kevent() whose changes met an error returned that error alone. POSIX descriptor numbers:
 # WINDOWS_EXCLUDE.
 qb_add_test(MODULE qb-io TIER system NAME closed-descriptor-pass SOURCES async/closed-descriptor-pass.cpp DEPENDS ${PROJECT_NAME} WINDOWS_EXCLUDE)
+# refused-syscall (Huly QB-1284): under a seccomp filter that refuses a call the loop can do without -- epoll_pwait2,
+# io_uring_enter --, the loop takes the path it has for a kernel without it, whatever the errno. A seccomp filter is
+# Linux's: registered there alone, never as a tick on a system that has none.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    qb_add_test(MODULE qb-io TIER system NAME refused-syscall SOURCES async/refused-syscall.cpp DEPENDS ${PROJECT_NAME})
+endif ()
 # Huly QB-1283: what the loop contains -- a deferred callable's, a callback's, a pipeline transform's --
 # is logged.
 if (QB_WITH_LOGGING) # a line to read only with a logger: without one the case would skip, and ctest call it passed

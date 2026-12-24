@@ -113,7 +113,7 @@
 #endif
 
 /* qev: the libc declares epoll_pwait2 (glibc >= 2.35), so the epoll backend may ask the kernel
- * for a wait in nanoseconds (Huly QB-196); whether the kernel answers is asked at loop init. */
+ * for a wait in nanoseconds (Huly QB-196); whether the call works is asked at loop init. */
 #if HAVE_EPOLL_PWAIT2 && HAVE_SYS_EPOLL_H
 #ifndef EV_USE_EPOLL_PWAIT2
 #define EV_USE_EPOLL_PWAIT2 EV_FEATURE_BACKENDS
@@ -3855,13 +3855,19 @@ childcb(EV_P_ ev_signal *sw, int revents) {
 
 static void periodics_reschedule(EV_P);
 
-static void
-timerfdcb(EV_P_ ev_io *iow, int revents) {
+/* Arms the realtime timerfd MAX_BLOCKTIME2 ahead, to be cancelled when the wall clock is set; whether the kernel took
+ * it. ECANCELED is no refusal: the clock was set since the last arming, and this one stands (timerfd_settime(2)). */
+static int
+timerfd_arm(EV_P) {
     struct itimerspec its = {0};
 
     its.it_value.tv_sec = ev_rt_now + (int) MAX_BLOCKTIME2;
-    timerfd_settime(timerfd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &its, 0);
+    return !timerfd_settime(timerfd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &its, 0) || errno == ECANCELED;
+}
 
+/* What follows an arming: the wall clock read again, and the periodics moved when it jumped. */
+static void
+timerfd_armed(EV_P) {
     ev_rt_now = ev_time();
     /* periodics_reschedule only needs ev_rt_now */
     /* but maybe in the future we want the full treatment. */
@@ -3886,10 +3892,26 @@ timerfdcb(EV_P_ ev_io *iow, int revents) {
 #endif
 }
 
+static void
+timerfdcb(EV_P_ ev_io *iow, int revents) {
+    (void) timerfd_arm(EV_A);
+    timerfd_armed(EV_A);
+}
+
 ecb_noinline ecb_cold static void
 evtimerfd_init(EV_P) {
     if (!ev_is_active(&timerfd_w)) {
         timerfd = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+
+        /* qev: the timerfd serves only if its arming WORKED, as epoll_init asks for epoll_pwait2: a loop that has it
+         * sleeps MAX_BLOCKTIME2 and counts on the kernel to wake it when the wall clock is set. Refused, whatever the
+         * errno -- TFD_TIMER_CANCEL_ON_SET is Linux 3.0's, and a seccomp filter may let timerfd_create through and not
+         * timerfd_settime --, the loop has no timerfd: a blocking pass keeps MAX_BLOCKTIME, and time_update() sees
+         * the jump. */
+        if (timerfd >= 0 && !timerfd_arm(EV_A)) {
+            close(timerfd);
+            timerfd = -1;
+        }
 
         if (timerfd >= 0) {
             fd_intern(timerfd); /* just to be sure */
@@ -3899,8 +3921,8 @@ evtimerfd_init(EV_P) {
             ev_io_start(EV_A_ & timerfd_w);
             ev_unref(EV_A); /* watcher should not keep loop alive */
 
-            /* (re-) arm timer */
-            timerfdcb(EV_A_ 0, 0);
+            /* armed above: what a wake does after its arming */
+            timerfd_armed(EV_A);
         }
     }
 }
