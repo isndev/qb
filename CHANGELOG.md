@@ -4593,7 +4593,8 @@ policy.
     read on 4.1.1): the queue's newest entry is taken away when it is that one, and only then. A build against any
     OpenSSL 4 makes that look -- one built against 4.0 runs on a 4.1 library with qb not built again --, one call for
     a refused tag; a build against OpenSSL 3, whose library never queues it, makes none. An entry of the program's
-    that says the very same, left the queue's newest before a refused tag, is not told from OpenSSL's by that look.
+    that says the very same, left the queue's newest before a refused tag, is not told from OpenSSL's by that look,
+    unless it carries a mark: such an entry was there before the call, and stays with its mark.
   - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
     mark.
   - Not reached, in 3.3.0 as now: a call OpenSSL serves can leave an entry of OpenSSL's when an allocation was refused

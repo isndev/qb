@@ -456,7 +456,11 @@ detail::openssl_error_drain::failed() const noexcept {
 void
 detail::openssl_error_drain::refused_tag() const noexcept {
     const unsigned long newest = ERR_peek_last_error();
-    if (ERR_GET_LIB(newest) == ERR_LIB_PROV && ERR_GET_REASON(newest) == PROV_R_BAD_DECRYPT)
+    // An entry that carries a mark was in the queue before the call -- the program set that mark on it --, so it is
+    // never OpenSSL's, and taking it would take the mark: the program's next ERR_pop_to_mark() would then empty its
+    // queue. ERR_count_to_mark() counts the entries above the newest mark, all of them when there is none: 0 for an
+    // entry that carries one. It is asked only when the newest entry says a refused tag.
+    if (ERR_GET_LIB(newest) == ERR_LIB_PROV && ERR_GET_REASON(newest) == PROV_R_BAD_DECRYPT && ERR_count_to_mark() != 0)
         ERR_pop();
 }
 #endif
