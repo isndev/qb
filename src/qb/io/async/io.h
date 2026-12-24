@@ -3965,14 +3965,14 @@ public:
      *         the component, since 3.4. `auto &&r = *this << x;` and `auto r = *this << x;` hold it by name, `const
      *         auto &r` too (no `<<`, its end delayed to that scope's end), past a second `<<` as well; `auto &r` does
      *         not compile: write `auto &&r`. An operand is taken by the datagram's
-     *         own `<<`, which the transport's pipe writes: an application's free `operator<<` TEMPLATE for its type
-     *         receives this component for a const operand that comes first (`return s << a << b;` does not compile, a
-     *         body of statements publishes a datagram a statement); a const operand anywhere else g++, clang and
-     *         clang-cl read as ambiguous, MSVC takes it where it binds the builder (`publish(x)`, a third operand on)
-     *         and fails in the pipe elsewhere (C2665); a non-const operand first is ambiguous, and anywhere else the
-     *         builder's or the pipe's `<<` binds it better and the pipe's generic put fails (`std::to_string`, the
-     *         four compilers alike): specialize `qb::allocator::pipe<char>::put<T>` instead, or format it first. A
-     *         derived class's `operator<<` that forwards to this one publishes a datagram an operand (CHANGELOG 3.4).
+     *         own `<<`, which the transport's pipe writes. An application's free `operator<<` TEMPLATE over its stream
+     *         receives this component for a const operand that comes first -- `return s << a << b;` is one datagram, a
+     *         body of statements one a statement -- and the datagram for one anywhere else, in `publish()` included:
+     *         either body then stays in it. A NON-const operand of such a template that comes first is ambiguous for
+     *         clang, clang-cl and MSVC, and g++ takes it with a warning: pass it const. An application's `operator<<`
+     *         for the component's own CLASS takes the first operand alone: past it such an operand is refused at compile
+     *         time (give the datagram its text). A derived class's `operator<<` that forwards to this one
+     *         publishes a datagram an operand (CHANGELOG 3.4).
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
@@ -5736,10 +5736,10 @@ public:
      * @return The datagram as it is being built, which ends with the full expression: no longer the component, since
      *         3.4. `auto &&r` and `auto r` hold it by name, `const auto &r` too (no `<<`, its end delayed); `auto &r`
      *         does not compile (write `auto &&r`), past a second `<<` as well. An
-     *         application's free `operator<<` TEMPLATE for its type receives this component for a const operand that
-     *         comes first and is ambiguous for one anywhere else (MSVC: not everywhere), a non-const operand past the
-     *         first fails in the pipe (`std::to_string`), and a derived class's `operator<<` that forwards to this one
-     *         publishes a datagram an operand: `output<>::operator<<` says what follows.
+     *         application's free `operator<<` TEMPLATE over its stream receives this component for a const operand that
+     *         comes first, the datagram for one anywhere else; one for the component's own class takes the first
+     *         operand alone (past it: refused at compile time), and a derived class's `operator<<` that forwards to
+     *         this one publishes a datagram an operand: `output<>::operator<<` says what follows.
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
