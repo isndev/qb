@@ -178,11 +178,11 @@ struct session_registry {
     /// The assignment lets the old sessions go outside the registry's table (Huly QB-1284): the incoming table is built
     /// first -- a copy that throws leaves the registry as it was --, then put in place, and the old one dies as a local,
     /// after the cap: a destructor of an old session that registers a session on its server, or takes one out, acts on
-    /// the table the registry holds, never on one being assigned. The table's own assignment cleared it first: a
-    /// successor a destructor registered under its own id went back into the slot being cleared, and was destroyed with
-    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed -- unless one of
-    /// their destructors ended the registry itself: nothing of it is read then, and the reference returned names an
-    /// object that is gone, as the caller's own does.
+    /// the table the registry holds, never on one being assigned: the table's own assignment lets go of all it finds
+    /// until it is empty, a session a destructor registered there meanwhile with the rest. The index is forgotten
+    /// before, and again after them: what a broadcast of theirs listed -- unless one of their destructors ended the
+    /// registry itself: nothing of it is read then, and the reference returned names an object that is gone, as the
+    /// caller's own does.
     session_registry &
     operator=(session_registry const &other) {
         if (this != &other) {
@@ -667,7 +667,7 @@ struct session_registry {
  * as well as utilities for broadcasting data to all or selected sessions.
  *
  * @note **Thread Safety:** This class is designed to be used within a single VirtualCore
- *       (single thread). The `_sessions` map is accessed only from the thread that owns
+ *       (single thread). The sessions map is accessed only from the thread that owns
  *       the `io_handler` instance. When used with `qb-core`, each server actor should
  *       have its own `io_handler` instance on its assigned VirtualCore. If you need
  *       to use this class in a multi-threaded context, each thread must have its own
@@ -700,7 +700,7 @@ protected:
      * Called internally by the session's `dispose()` when a session disconnects.
      * Derived classes that override `disconnected(uuid)` to add custom logic
      * **MUST** call this base implementation to ensure the session is removed
-     * from `_sessions` and its shared_ptr is released.
+     * from the sessions map and its shared_ptr is released.
      *
      * @code
      * void disconnected(qb::uuid id) {
@@ -753,16 +753,17 @@ public:
         return __registry__._sessions;
     }
 
-    /// Drop the current sessions outside the registry's table. A destructor may register
-    /// successors while the old table is released; those successors remain registered.
-    /// Use this instead of sessions().clear() when a session destructor can reach its server.
+    /// Let the current sessions go, all of them out of the registry's table before the first is destroyed. A destructor
+    /// that broadcasts, walks `sessions()` or looks a session up finds none of those still to die: only the sessions
+    /// registered since, which stay. `sessions().clear()` is the table's own, in the same order: a session a destructor
+    /// registers stays there too, but until one does, those still to die are found and sent to.
     void
     clear_sessions() {
         session_map_t old;
         __registry__.forget_listed_();
         __registry__._sessions.swap(old);
         detail::registry_lifetime::frame lifetime{&__registry__._registry_lifetime};
-        old.clear(); // session destructors act on the registry's now-empty table
+        old.clear(); // a local no destructor reaches: that a successor stays is owed to the swap alone
         if (!lifetime.destroyed())
             __registry__.forget_listed_(); // a destructor may have broadcast while the old table was released
     }
@@ -827,7 +828,7 @@ public:
      *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
      *         until its next dispatch disposes of it.
      *
-     * @note **Session limit / DoS hardening.** If `_max_sessions > 0` and the registry is
+     * @note **Session limit / DoS hardening.** If `max_sessions() > 0` and the registry is
      *       already full, this method closes `new_io` *before* any allocation takes place
      *       and returns `nullptr`. The previous implementation allocated and registered a
      *       `_Session` just to immediately `disconnect()` it, which amplified the cost of
