@@ -58,7 +58,7 @@ class acceptor
     friend class input<acceptor<_Derived, _Prot>>;
     /// What the functions of qb that run the program's code for an accepted socket read before they read the acceptor
     /// again (`detail::registry_lifetime`): a member, reached through `detail::registry_lifetime_access` alone.
-    ::qb::io::async::detail::registry_lifetime _acceptor_lifetime;
+    ::qb::io::async::detail::registry_lifetime __lifetime__;
     friend struct ::qb::io::async::detail::registry_lifetime_access;
     using base_t   = input<acceptor<_Derived, _Prot>>;
     using Protocol = protocol::accept<acceptor, typename _Prot::socket_type>; /**< Protocol type for accepting

@@ -487,9 +487,9 @@ template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi
 template struct qb::io::transport::udp::ProxyOut::cut_unless_taken<true>;
 template struct qb::io::transport::udp::ProxyOut::cut_unless_taken<false>;
 template struct qb::io::async::Timeout<qb_abi_reach::callable_stub>::FreeList;
-template struct qb::io::async::io_handler<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub>::broadcast_mark;
-template struct qb::io::async::io_handler<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub>::broadcast_pass;
-template struct qb::io::async::io_handler<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub>::nested_pass;
+template struct qb::io::async::detail::session_registry<qb_abi_reach::tcp_session_stub>::broadcast_mark;
+template struct qb::io::async::detail::session_registry<qb_abi_reach::tcp_session_stub>::broadcast_pass;
+template struct qb::io::async::detail::session_registry<qb_abi_reach::tcp_session_stub>::nested_pass;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::eos_frame;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::feed_frame;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::taken_out;

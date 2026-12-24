@@ -241,7 +241,7 @@ public:
 
 private:
     friend struct qb::io::async::detail::registry_link_access;
-    qb::io::async::detail::registry_link<client> _registry_link; /**< Its place on its registry's list (io_handler) */
+    qb::io::async::detail::registry_link<client> __registry_link__; /**< Its place on its registry's list (io_handler) */
 };
 
 /**

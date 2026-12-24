@@ -436,24 +436,24 @@ struct io_handler_test_peer<plan_test::walk_server> {
     using handler = io_handler<plan_test::walk_server, plan_test::walk_session>;
     static bool
     kept(handler const &h) {
-        return h._listed_kept;
+        return h.__registry__._listed_kept;
     }
     static std::size_t
     listed(handler const &h) {
-        return h._listed.size();
+        return h.__registry__._listed.size();
     }
     static bool
     lists(handler const &h, qb::uuid const &id) {
-        return h._listed.contains(id);
+        return h.__registry__._listed.contains(id);
     }
     /// The slots the index holds: one dropped holds what a new one does.
     static std::size_t
     slots(handler const &h) {
-        return h._listed.bucket_count();
+        return h.__registry__._listed.bucket_count();
     }
     static std::size_t
     slots_of_a_new_index() {
-        return decltype(handler::_listed){}.bucket_count();
+        return decltype(handler::__registry__._listed){}.bucket_count();
     }
 };
 } // namespace qb::io::async

@@ -41,6 +41,8 @@ namespace qb::io::async {
 
 template <typename _Derived>
 class with_timeout; // io.h: the inactivity timer a session may have (`use<T>::timeout`)
+template <typename _Derived, typename _Session>
+class io_handler;
 
 namespace inactivity_name_ {
 /// The `with_timeout` a named type is, or has as its one base, found by deduction: the timer the extraction stops,
@@ -80,7 +82,7 @@ struct names_a_timer_t : std::bool_constant<names_a_timer<_Session>> {};
 
 namespace detail {
 
-/// The sessions of a registry that ends, let go outside its table (`io_handler::end_()`), one at a time and in the
+/// The sessions of a registry that ends, let go outside its table (`session_registry::end_()`), one at a time and in the
 /// order the table's own `clear()` destroys them (its slots ascending, each slot's head taken again): the table is
 /// taken out for two sessions or more; each owner leaves its entry, the entry is erased with nothing in it, and the
 /// owner is dropped last -- the one session of a table the same way, in place. Each owner is shown to `leaving` just
@@ -111,84 +113,21 @@ let_sessions_go(Table &sessions, Leaving const &leaving) noexcept {
     }
 }
 
-} // namespace detail
-
-/**
- * @class io_handler
- * @ingroup Async
- * @brief Session manager for asynchronous IO
- *
- * This template class manages sessions for asynchronous IO operations.
- * It provides methods for registering, tracking, and unregistering sessions,
- * as well as utilities for broadcasting data to all or selected sessions.
- *
- * @note **Thread Safety:** This class is designed to be used within a single VirtualCore
- *       (single thread). The `_sessions` map is accessed only from the thread that owns
- *       the `io_handler` instance. When used with `qb-core`, each server actor should
- *       have its own `io_handler` instance on its assigned VirtualCore. If you need
- *       to use this class in a multi-threaded context, each thread must have its own
- *       instance and sessions must not be shared between threads.
- *
- * @tparam _Derived The derived class type (CRTP pattern)
- * @tparam _Session The session class type
- */
-template <typename _Derived, typename _Session>
-class io_handler {
-    /// What the functions of qb that run a session's code read before they read the registry again
-    /// (`detail::registry_lifetime`): a member, the first, reached through `detail::registry_lifetime_access` alone.
-    detail::registry_lifetime _registry_lifetime;
-    friend struct detail::registry_lifetime_access;
-
-    /**
-     * @brief Friendship declaration for the io base of the session class
-     * @details
-     * This gives the base I/O class of the session access to private members
-     * of the io_handler, particularly the disconnected() method: the one of
-     * - qb::io::async::io<_Derived>
-     * - qb::io::async::input<_Derived>
-     * - qb::io::async::output<_Derived>
-     * - qb::io::async::file_watcher<_Derived>, directory_watcher<_Derived> or buffered_io<_Derived>
-     * the session's class is built on -- found among its bases (`detail::session_io_base_t`), not by the member type
-     * `base_io_t` of that class, which the program may have declared for something of its own (Huly QB-1284). A session
-     * class built on none of qb's names its io base by that member type, as it was, or is the friend itself.
-     */
-    friend detail::session_io_base_t<_Session>;
-
-protected:
-    /**
-     * @brief Handle a disconnected session - removes it from the sessions map.
-     *
-     * Called internally by the session's `dispose()` when a session disconnects.
-     * Derived classes that override `disconnected(uuid)` to add custom logic
-     * **MUST** call this base implementation to ensure the session is removed
-     * from `_sessions` and its shared_ptr is released.
-     *
-     * @code
-     * void disconnected(qb::uuid id) {
-     *     // custom logic...
-     *     io_handler<MyServer, MySession>::disconnected(id); // required
-     * }
-     * @endcode
-     *
-     * @param ident The UUID of the disconnected session
-     */
-    void
-    disconnected(uuid ident) {
-        erase_session_(ident);
-    }
-
-public:
-    /**
-     * @brief Type alias for the map of sessions
-     *
-     * Maps session UUIDs to shared pointers of session objects.
-     */
+/// The registry of an `io_handler`: its table and its cap, and all it holds and does besides. One object of the handler,
+/// its private member `__registry__`, and no more: the program's server derives from the handler, so that every name the
+/// handler declares is found, private or not, by an unqualified use in the server's class before a name the program
+/// declared outside it -- a server whose program had a type `place` or `owner_t` no longer compiled where it used it
+/// (Huly QB-1284). What follows is found by no class of the program's. All of it is public: the handler alone, and qb's
+/// tests through its test peer, reach the member.
+template <typename _Session>
+struct session_registry {
     using session_map_t = qb::unordered_map<uuid, std::shared_ptr<_Session>>;
+    using owner_t       = std::shared_ptr<_Session>;
 
-private:
-    session_map_t _sessions;                               /**< Map of active sessions */
-    std::size_t   _max_sessions = QB_DEFAULT_MAX_SESSIONS; /**< Maximum number of sessions allowed */
-    using owner_t               = std::shared_ptr<_Session>;
+    /// What the functions of qb that run a session's code read before they read the registry again.
+    detail::registry_lifetime _registry_lifetime;
+    session_map_t             _sessions;                               /**< Map of active sessions */
+    std::size_t               _max_sessions = QB_DEFAULT_MAX_SESSIONS; /**< Maximum number of sessions allowed */
     /// What a broadcast reads once code of the program's it ran has returned: where its sending stops. The end of the
     /// owners it snapshot -- or their start, from the moment the registry is destroyed under it: no session after the one
     /// being served is asked or given anything, and a stop that is no longer the end of the owners is how the broadcast
@@ -213,276 +152,52 @@ private:
     mutable std::size_t     _scratch_room = 0;
     mutable broadcast_mark *_broadcast    = nullptr;
 
-public:
-    /**
-     * @brief Type alias for the session class
-     */
-    using IOSession = _Session;
+    session_registry() = default;
 
-    /**
-     * @brief Default constructor
-     */
-    io_handler() = default;
-
-    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()) -- the
-    /// broadcast's block among it: a destructor that broadcasts there takes it when no broadcast is under way. Then the
-    /// block: freed, or left to the broadcast this registry is destroyed under, whose mark says so -- its stop moved to
-    /// the start of the block, which is where that broadcast's owners begin: it serves no session more.
-    ~io_handler() {
-        end_();
+    /// After `end_()`: the broadcast's block, which a destructor of a session's that broadcasts there takes when no
+    /// broadcast is under way, freed -- or left to the broadcast this registry is destroyed under, whose mark says so: its
+    /// stop moved to the start of the block, which is where that broadcast's owners begin. It serves no session more.
+    /// Inlined in the handler's own, whose end it is: g++ kept it a call from there.
+    QB_GNU_ALWAYS_INLINE ~session_registry() {
         if (_broadcast)
             _broadcast->stop = _scratch; // a broadcast is under way: it stops, and the block is its own from here
         else if (_scratch)
             std::allocator<owner_t>().deallocate(_scratch, _scratch_room);
     }
 
-    /**
-     * @brief Get the map of active sessions
-     * @details A session the program takes out of it -- erased, moved out of its entry, the whole map swapped away, put
-     *          in another server's map -- is still a session of its server, as one extracted through extractSession()
-     *          is: held past that server's end, it ends with it, and nothing it is asked then reads the
-     *          server. So does a session the program made and put in it, unless another server registered it.
-     * @return Reference to the sessions map
-     */
-    [[nodiscard]] session_map_t &
-    sessions() {
-        return _sessions;
-    }
+    /// A registry copied carries its sessions and its cap, and no index (Huly QB-1284): the index's places name one
+    /// another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
+    /// destination lists its sessions again at its first broadcast that walks a sparse table; the broadcast's block is
+    /// not carried either, nor a broadcast under way. No move operation is declared: a move copies, as in 3.3.0, whose declared
+    /// destructor left none -- the source keeps its sessions, whose server() names it and whose end it must find, and
+    /// its index with them.
+    session_registry(session_registry const &other)
+        : _sessions(other._sessions)
+        , _max_sessions(other._max_sessions) {}
 
-    /// Drop the current sessions outside the registry's table. A destructor may register
-    /// successors while the old table is released; those successors remain registered.
-    /// Use this instead of sessions().clear() when a session destructor can reach its server.
-    void
-    clear_sessions() {
-        session_map_t old;
-        forget_listed_();
-        _sessions.swap(old);
-        detail::registry_lifetime::frame lifetime{&_registry_lifetime};
-        old.clear(); // session destructors act on the registry's now-empty table
-        if (!lifetime.destroyed())
-            forget_listed_(); // a destructor may have broadcast while the old table was released
-    }
-
-    /**
-     * @brief Get the current number of active sessions.
-     * @return The number of sessions currently registered.
-     */
-    [[nodiscard]] std::size_t
-    session_count() const noexcept {
-        return _sessions.size();
-    }
-
-    /**
-     * @brief Get the maximum number of sessions allowed.
-     * @return The maximum number of sessions, or 0 if unlimited.
-     */
-    [[nodiscard]] std::size_t
-    max_sessions() const noexcept {
-        return _max_sessions;
-    }
-
-    /**
-     * @brief Set the maximum number of sessions allowed.
-     * @param max The maximum number of sessions. Set to 0 to disable the limit (not recommended for production).
-     * @note This limit is checked when registering new sessions via `registerSession()`.
-     *       If the limit is reached, `registerSession()` closes the incoming I/O and
-     *       returns `nullptr` (it does not throw).
-     */
-    void
-    set_max_sessions(std::size_t max) noexcept {
-        _max_sessions = max;
-    }
-
-    /**
-     * @brief Get a session by its UUID
-     *
-     * @param id The UUID of the session to retrieve
-     * @return Shared pointer to the session, or nullptr if not found
-     */
-    [[nodiscard]] std::shared_ptr<_Session>
-    session(uuid id) {
-        auto it = _sessions.find(id);
-        return (it != std::end(_sessions)) ? it->second : nullptr;
-    }
-
-    /**
-     * @brief Register a new session.
-     *
-     * Creates and registers a new session backed by the given transport I/O object and
-     * additional constructor arguments. The session is started immediately after
-     * registration.
-     *
-     * @tparam Args Types of additional arguments forwarded to the session constructor.
-     * @param new_io The transport I/O object (e.g. accepted socket) for the new session.
-     * @param args  Additional arguments forwarded to the session constructor.
-     * @return Pointer to the newly created session on success, or `nullptr` if the session limit has been reached
-     *         or the registry is being destroyed (Huly QB-1284; in either case `new_io` is closed and no session is
-     *         allocated), or the session's constructor ended this registry's server (see below), or the
-     *         `on(_Session&)` hook extracted or replaced it, or threw -- the session
-     *         then ends (`handler_error`, or the reason the hook ended it with before it threw; Huly
-     *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
-     *         until its next dispatch disposes of it.
-     *
-     * @note **Session limit / DoS hardening.** If `_max_sessions > 0` and the registry is
-     *       already full, this method closes `new_io` *before* any allocation takes place
-     *       and returns `nullptr`. The previous implementation allocated and registered a
-     *       `_Session` just to immediately `disconnect()` it, which amplified the cost of
-     *       each rejected connection under a connection-flood scenario.
-     *
-     * @note **Usage.** The session limit can be configured via `set_max_sessions()` or by
-     *       defining `QB_DEFAULT_MAX_SESSIONS` before including this header. The default is
-     *       `0` (unlimited) for backward compatibility.
-     *
-     * @note **The session is constructed BEFORE it owns a socket.** The order below is
-     *       fixed and is the only one possible — the session must exist before the accepted
-     *       socket can be moved into it:
-     *         1. `std::make_shared<_Session>(...)` — the session **constructor** runs here,
-     *            against a default-constructed transport whose descriptor is `-1`;
-     *         2. the accepted socket is moved into the transport of the session's `tcp::client` part — the real
-     *            socket arrives, whatever the session's class declares under the name `transport`;
-     *         3. that part's `start()` — the session is wired into the event loop;
-     *         4. `_Derived::on(_Session&)` — called if the server defines it.
-     *       So **anything that touches the descriptor must not go in the session's
-     *       constructor**: `set_optval` (`TCP_NODELAY`, `SO_*`, keep-alive), `getsockname`,
-     *       peer lookup and TLS handle access all silently address fd `-1` there — they
-     *       fail, and nothing reports it. Do that work in the server's `on(_Session&)` hook
-     *       (step 4), which exists for exactly this and runs with the socket installed.
-     * @note **A hook that throws** (Huly QB-1283) is contained here: logged, its session ended --
-     *       `disconnect_reason::handler_error`, disposed of at its next dispatch -- and registration returns `nullptr`,
-     *       as when the cap refuses. The caller goes on: an acceptor listening, an actor that hands sockets over
-     *       serving the next -- a rethrow reached that actor's handler, and qb-core's fail-stop stopped its whole core.
-     * @note **A session's constructor may end the server it is given** (Huly QB-1284), and so may its protocol's: nothing
-     *       of the registry is read after it, the hook is not called, and registration returns `nullptr`. The session
-     *       ends with that server and dies as this returns. `new_io` is left as it is -- it may be the server's own, an
-     *       acceptor's accepted socket, and gone with it --: a socket of the caller's is still the caller's, open.
-     */
-    template <typename... Args>
-    _Session *
-    registerSession(typename qb::detail::part_t<_Session, tcp::client>::transport_io_type &&new_io, Args &&...args) {
-        if (_ending) // a registry being destroyed takes no session in, refused as past the cap (end_(), Huly QB-1284)
-            return new_io.close(), nullptr;
-        // DoS hardening: the cap enforced *before* allocating -- `new_io` owns an open FD (and an `SSL*`), closed in O(1).
-        if (_max_sessions > 0 && _sessions.size() >= _max_sessions) {
-            new_io.close();
-            return nullptr;
-        }
-
-        // The session's constructor -- its protocol's runs in it -- is given its server and may end it, as the hook below
-        // may: one frame across both, declared before the session, which may die as this returns.
-        detail::registry_lifetime::frame registry_frame{&_registry_lifetime};
-        const auto                       session = std::make_shared<_Session>(static_cast<_Derived &>(*this), std::forward<Args>(args)...);
-        if (registry_frame.destroyed()) [[unlikely]] {
-            end_with_its_server_(*session);
-            return nullptr;
-        }
-        auto [it, inserted] = emplace_session_(session);
-
-        if (!inserted) {
-            new_io.close();
-            return nullptr;
-        }
-        auto &registered = *session;
-        auto &client     = qb::detail::part<tcp::client>(registered);
-        if constexpr (listing_)
-            detail::registry_link_access::link(client, _registered);
-        client.transport() = std::move(new_io);
-        client.start();
-        if constexpr (qb::has_on<_Derived, _Session &>) {
-            // A hook that throws leaves a session registered, started and half-configured: it is ended
-            // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
-            try {
-                static_cast<_Derived &>(*this).on(registered);
-            } catch (...) {
-                if (registry_frame.destroyed())
-                    return nullptr;
-                qb::io::async::detail::log_handler_exception("a server's on(Session&)",
-                                                             "the session ends (handler_error), registration returns nullptr");
-                // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
-                // declare a `disconnect()` of its own that means something else, or has another signature -- and so
-                // its reason, read on the same base. A hook that ended it before it threw keeps that end
-                // and its reason.
-                auto &session_io = static_cast<detail::session_io_base_t<_Session> &>(registered);
-                if (session_io.disconnection_reason() == 0)
-                    session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
-                return nullptr;
-            }
-            if (registry_frame.destroyed())
-                return nullptr;
-            // The hook may have extracted or replaced the session: `session` alone keeps it alive
-            // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
-            const auto still = _sessions.find(client.id());
-            if (still == _sessions.cend() || still->second != session)
-                return nullptr;
-        }
-        return std::addressof(registered);
-    }
-
-    /**
-     * @brief Unregister a session
-     *
-     * Disconnects and eventually removes the session with the given UUID.
-     *
-     * @param ident The UUID of the session to unregister
-     */
-    void
-    unregisterSession(uuid const &ident) {
-        auto it = _sessions.find(ident);
-        if (it != _sessions.cend())
-            qb::detail::part<tcp::client>(*it->second).disconnect();
-    }
-
-    /**
-     * @brief Extract a session's IO object
-     *
-     * Removes the session with the given UUID and returns its IO object. The session stops watching the
-     * descriptor before it gives it away, and its inactivity timer stops -- the one it names (a public type
-     * `inactivity_timer_t` naming a public base that is a `with_timeout`, or has exactly one as a base, stopped through
-     * that `with_timeout`: a base a pointer to the session converts to -- one naming the session itself, or a type it
-     * only converts to, does not compile --; any other member of that name -- one that names no `with_timeout`, a data
-     * member, a private one -- is the program's, as in 3.3.0, and is left alone), else its public `use<T>::timeout`
-     * base, else a base template's; `getTimeout()` reads 0 after: one that
-     * is still held somewhere is never dispatched for it again, nor timed out (its own `disconnect()` still ends it).
-     * What it had read and not consumed stays in its buffer -- only the IO object leaves.
-     *
-     * @param ident The UUID of the session to extract
-     * @return A pair containing the IO object and a boolean indicating success
-     */
-    [[nodiscard]] std::pair<typename qb::detail::part_t<_Session, tcp::client>::transport_io_type, bool>
-    extractSession(uuid const &ident) {
-        const auto it = _sessions.find(ident);
-        if (it == _sessions.cend())
-            return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
-        auto keep_alive = it->second;
-        // A session in a lingering close (io::close_after_deliver()) leaves it: its bound must not end the
-        // session under its new owner (Huly QB-1089).
-        if constexpr (requires { qb::detail::part<tcp::client>(*keep_alive).cancel_linger(); })
-            qb::detail::part<tcp::client>(*keep_alive).cancel_linger();
-        const bool queued = output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
-        if constexpr (qb::has_on<_Session, qb::io::async::event::extracted>) {
-            // The hook may register or extract sessions: no iterator survives it (a rehash frees the
-            // bucket array, an erase frees the node -- Huly QB-306). Look the session up again -- in a registry the
-            // hook left alive: one that ended its server leaves nothing to read, and nothing was extracted from it
-            // (Huly QB-1284); the session, which `keep_alive` alone still holds, dies with its transport as this returns.
+    /// The assignment lets the old sessions go outside the registry's table (Huly QB-1284): the incoming table is built
+    /// first -- a copy that throws leaves the registry as it was --, then put in place, and the old one dies as a local,
+    /// after the cap: a destructor of an old session that registers a session on its server, or takes one out, acts on
+    /// the table the registry holds, never on one being assigned. The table's own assignment cleared it first: a
+    /// successor a destructor registered under its own id went back into the slot being cleared, and was destroyed with
+    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed -- unless one of
+    /// their destructors ended the registry itself: nothing of it is read then, and the reference returned names an
+    /// object that is gone, as the caller's own does.
+    session_registry &
+    operator=(session_registry const &other) {
+        if (this != &other) {
+            session_map_t incoming(other._sessions);
+            forget_listed_();
+            _sessions.swap(incoming);
+            _max_sessions = other._max_sessions;
             detail::registry_lifetime::frame lifetime{&_registry_lifetime};
-            keep_alive->on(qb::io::async::event::extracted{});
-            if (lifetime.destroyed())
-                return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
-            const auto still = _sessions.find(ident);
-            if (still == _sessions.cend() || still->second != keep_alive)
-                return {
-                    typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false
-                }; // extracted or replaced inside its hook
-            auto t_io = take_transport_(*keep_alive, queued);
-            erase_session_(still);
-            return {std::move(t_io), true};
-        } else {
-            auto t_io = take_transport_(*keep_alive, queued);
-            erase_session_(it);
-            return {std::move(t_io), true};
+            incoming.clear(); // the old sessions die here, outside the registry's table
+            if (!lifetime.destroyed())
+                forget_listed_();
         }
+        return *this;
     }
 
-private:
     /// Whether a session has output queued: the queue its `tcp::client` base exposes, whatever `out()` its class has.
     [[nodiscard]] static bool
     output_queued_([[maybe_unused]] _Session &session) noexcept {
@@ -538,17 +253,16 @@ private:
 
     /// This registry ends, and somebody else still owns `session`, which its table held: the session ends with it
     /// (`detail::server_end_access`: what that means, in one place) and its inactivity timer stops -- no event of the
-    /// loop reaches it again, and nothing it is asked reads the server. Only a session whose server this registry is: a
+    /// loop reaches it again, and nothing it is asked reads the server. Only a session of `server`, this registry's: a
     /// registry that was copied holds the sessions of its source, whose server lives, and tells them nothing. A session
     /// class built on none of qb's io bases has no dispatch of qb's, and is told nothing either.
-    void
-    end_held_([[maybe_unused]] _Session &session) noexcept {
+    static void
+    end_held_([[maybe_unused]] _Session &session, [[maybe_unused]] const volatile void *server) noexcept {
         if constexpr (requires { detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session)); }) {
             if (detail::server_end_access::told(static_cast<detail::session_io_base_t<_Session> &>(session)))
                 return; // told once
             if constexpr (requires { detail::component_of(session).server(); }) {
-                if (static_cast<const volatile void *>(std::addressof(detail::component_of(session).server()))
-                    != static_cast<const volatile void *>(static_cast<_Derived *>(this)))
+                if (static_cast<const volatile void *>(std::addressof(detail::component_of(session).server())) != server)
                     return;
             }
             end_with_its_server_(session);
@@ -577,7 +291,6 @@ private:
         timer.setTimeout(qb::duration::zero());
     }
 
-private:
     /// The block for `count` owners: the one the registry keeps, made larger first when it holds fewer. An allocation
     /// that fails throws from here, before anything of the broadcast is in place.
     [[nodiscard]] owner_t *
@@ -603,15 +316,15 @@ private:
     /// go up to their own end, from its own copy of the block's address -- a session's destructor may run there and end
     /// the registry -- and reads the mark before anything of the registry.
     struct broadcast_pass {
-        io_handler    *registry;
-        owner_t       *first;
-        std::size_t    room;
-        owner_t       *last;
-        broadcast_mark mark;
+        session_registry *registry;
+        owner_t          *first;
+        std::size_t       room;
+        owner_t          *last;
+        broadcast_mark    mark;
 
         /// The owners are snapshot first -- which runs no code of the program's -- and the mark, whole, is given to the
         /// registry after: its stop is written once.
-        QB_GNU_ALWAYS_INLINE explicit broadcast_pass(io_handler &of)
+        QB_GNU_ALWAYS_INLINE explicit broadcast_pass(session_registry &of)
             : registry(&of)
             , first(of.scratch_for_(of._sessions.size()))
             , room(of._scratch_room)
@@ -651,7 +364,7 @@ private:
         owner_t                         *last  = nullptr;
         const std::size_t                room;
 
-        explicit nested_pass(io_handler &of)
+        explicit nested_pass(session_registry &of)
             : lifetime{&of._registry_lifetime}
             , room(of._sessions.size()) {
             if (room)
@@ -673,69 +386,6 @@ private:
         }
     };
 
-public:
-    /**
-     * @brief Broadcast data to all sessions
-     *
-     * Sends the provided data to the sessions registered when the broadcast starts -- one that leaves during it is
-     * still sent to -- until the registry ends: a session's `operator<<` that ends its server ends the broadcast, the
-     * session being served given every operand and no other session anything. Each operand is given to a session
-     * through its class's `operator<<`: a session class that declares one of its own receives the broadcast there, as
-     * in 3.3 -- the writes qb makes for a session itself never go through it.
-     *
-     * @tparam _Args Types of data to send
-     * @param args Data to send to all sessions
-     * @return Reference to the derived object for method chaining
-     */
-    template <typename... _Args>
-    _Derived &
-    stream(_Args &&...args) {
-        auto *const self = static_cast<_Derived *>(this);
-        if (_broadcast) [[unlikely]] {
-            nested_pass pass{*this};
-            for (owner_t *at = pass.first; pass.sending(at); ++at)
-                (**at << ... << args);
-            return *self;
-        }
-
-        broadcast_pass pass{*this};
-        for (owner_t *at = pass.first; at < pass.mark.stop; ++at)
-            (**at << ... << args);
-        return *self;
-    }
-
-    /**
-     * @brief Broadcast data to selected sessions
-     *
-     * Sends the provided data to sessions that match the given predicate, as stream() does and until the registry
-     * ends: no session is asked the predicate, or given anything, after the one under which the server ended.
-     *
-     * @tparam _Func Type of the selection predicate
-     * @tparam _Args Types of data to send
-     * @param func Predicate to select sessions to receive the data
-     * @param args Data to send to selected sessions
-     * @return Reference to the derived object for method chaining
-     */
-    template <typename _Func, typename... _Args>
-    _Derived &
-    stream_if(_Func const &func, _Args &&...args) {
-        auto *const self = static_cast<_Derived *>(this);
-        if (_broadcast) [[unlikely]] {
-            nested_pass pass{*this};
-            for (owner_t *at = pass.first; pass.sending(at); ++at)
-                if (func(**at))
-                    (**at << ... << args);
-            return *self;
-        }
-
-        broadcast_pass pass{*this};
-        for (owner_t *at = pass.first; at < pass.mark.stop; ++at)
-            if (func(**at))
-                (**at << ... << args);
-        return *self;
-    }
-
-private:
     // The registry's table keeps every slot it grew to, and a walk of it reads them all: after a burst of sessions that
     // left, a broadcast would read the slots the burst filled. A broadcast that walks the table and finds it holding far
     // more slots than sessions -- 64 a session and 1024 more -- lists its sessions' ids in an index beside it, in the
@@ -767,9 +417,6 @@ private:
     static constexpr bool listing_ = requires(linked_t &part) { detail::registry_link_access::of(part); };
     struct no_list {};
     std::conditional_t<listing_, linked_t *, no_list> _registered{};
-
-    template <typename>
-    friend struct io_handler_test_peer;
 
     [[nodiscard]] bool
     table_sparse_() const noexcept {
@@ -946,25 +593,36 @@ private:
     /// one never lets the registry finish.
     /// A registry with no session lets none go: its destructor keeps two tests, and the rest is out of line
     /// (`detail::let_sessions_go`, `end_registered_()`).
-    void
-    end_() noexcept {
+    /// Given the handler, whose member the registry is and whose class is the server's: the one argument both are read of.
+    template <typename _Derived>
+    static void
+    end_(io_handler<_Derived, _Session> &handler) noexcept {
+        session_registry &registry = handler.__registry__;
         if constexpr (listing_) {
-            if (!_sessions.empty()) {
-                _ending = true;
-                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept { list_held_(owner); });
-                if (_registered || !_sessions.empty()) [[unlikely]]
-                    end_registered_();
-            } else if (_registered) [[unlikely]]
-                end_registered_();
-        } else if (!_sessions.empty()) {
-            _ending = true;
+            if (!registry._sessions.empty()) {
+                registry._ending = true;
+                detail::let_sessions_go(registry._sessions, [&registry](owner_t const &owner) noexcept { registry.list_held_(owner); });
+                if (registry._registered || !registry._sessions.empty()) [[unlikely]]
+                    end_registered_(handler);
+            } else if (registry._registered) [[unlikely]]
+                end_registered_(handler);
+        } else if (!registry._sessions.empty()) {
+            registry._ending = true;
             do
-                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
+                detail::let_sessions_go(registry._sessions, [&handler](owner_t const &owner) noexcept {
                     if (owner.use_count() > 1) [[unlikely]]
-                        end_held_(*owner);
+                        end_held_(*owner, server_of_(handler));
                 });
-            while (!_sessions.empty()); // a destructor put one in: let go as the others
+            while (!registry._sessions.empty()); // a destructor put one in: let go as the others
         }
+    }
+
+    /// The server a handler is the base of, as an address to compare. A cast that asks for no access to that base: a server
+    /// may keep it private and befriend the handler alone.
+    template <typename _Derived>
+    [[nodiscard]] static const volatile void *
+    server_of_(io_handler<_Derived, _Session> &handler) noexcept {
+        return (_Derived *) std::addressof(handler);
     }
 
     /// A session the table lets go at the end that somebody else holds, and that is on no list -- one the program made
@@ -983,50 +641,426 @@ private:
     /// end, its registration, refused here -- leaves the list whole. What a destructor or a telling put in the table
     /// meanwhile, through sessions() or an assignment, is let go in turn, while all of the registry lives, until the
     /// table and the list are empty: a destructor that puts a session in at every end of one never lets it finish.
-    QB_NOINLINE QB_COLD void
-    end_registered_() noexcept {
-        _ending = true; // what telling one runs registers nothing here
+    template <typename _Derived>
+    QB_NOINLINE QB_COLD static void
+    end_registered_(io_handler<_Derived, _Session> &handler) noexcept {
+        session_registry &registry = handler.__registry__;
+        registry._ending           = true; // what telling one runs registers nothing here
         do {
-            while (linked_t *const part = detail::registry_link_access::take_first(_registered))
-                end_held_(static_cast<_Session &>(*part));
-            if (!_sessions.empty())
-                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept { list_held_(owner); });
-        } while (_registered || !_sessions.empty());
+            while (linked_t *const part = detail::registry_link_access::take_first(registry._registered))
+                end_held_(static_cast<_Session &>(*part), server_of_(handler));
+            if (!registry._sessions.empty())
+                detail::let_sessions_go(registry._sessions, [&registry](owner_t const &owner) noexcept { registry.list_held_(owner); });
+        } while (registry._registered || !registry._sessions.empty());
+    }
+};
+
+} // namespace detail
+
+/**
+ * @class io_handler
+ * @ingroup Async
+ * @brief Session manager for asynchronous IO
+ *
+ * This template class manages sessions for asynchronous IO operations.
+ * It provides methods for registering, tracking, and unregistering sessions,
+ * as well as utilities for broadcasting data to all or selected sessions.
+ *
+ * @note **Thread Safety:** This class is designed to be used within a single VirtualCore
+ *       (single thread). The `_sessions` map is accessed only from the thread that owns
+ *       the `io_handler` instance. When used with `qb-core`, each server actor should
+ *       have its own `io_handler` instance on its assigned VirtualCore. If you need
+ *       to use this class in a multi-threaded context, each thread must have its own
+ *       instance and sessions must not be shared between threads.
+ *
+ * @tparam _Derived The derived class type (CRTP pattern)
+ * @tparam _Session The session class type
+ */
+template <typename _Derived, typename _Session>
+class io_handler {
+    /**
+     * @brief Friendship declaration for the io base of the session class
+     * @details
+     * This gives the base I/O class of the session access to private members
+     * of the io_handler, particularly the disconnected() method: the one of
+     * - qb::io::async::io<_Derived>
+     * - qb::io::async::input<_Derived>
+     * - qb::io::async::output<_Derived>
+     * - qb::io::async::file_watcher<_Derived>, directory_watcher<_Derived> or buffered_io<_Derived>
+     * the session's class is built on -- found among its bases (`detail::session_io_base_t`), not by the member type
+     * `base_io_t` of that class, which the program may have declared for something of its own (Huly QB-1284). A session
+     * class built on none of qb's names its io base by that member type, as it was, or is the friend itself.
+     */
+    friend detail::session_io_base_t<_Session>;
+
+protected:
+    /**
+     * @brief Handle a disconnected session - removes it from the sessions map.
+     *
+     * Called internally by the session's `dispose()` when a session disconnects.
+     * Derived classes that override `disconnected(uuid)` to add custom logic
+     * **MUST** call this base implementation to ensure the session is removed
+     * from `_sessions` and its shared_ptr is released.
+     *
+     * @code
+     * void disconnected(qb::uuid id) {
+     *     // custom logic...
+     *     io_handler<MyServer, MySession>::disconnected(id); // required
+     * }
+     * @endcode
+     *
+     * @param ident The UUID of the disconnected session
+     */
+    void
+    disconnected(uuid ident) {
+        __registry__.erase_session_(ident);
     }
 
 public:
-    /// A registry copied carries its sessions and its cap, and no index (Huly QB-1284): the index's places name one
-    /// another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
-    /// destination lists its sessions again at its first broadcast that walks a sparse table; the broadcast's block is
-    /// not carried either, nor a broadcast under way. No move operation is declared: a move copies, as in 3.3.0, whose declared
-    /// destructor left none -- the source keeps its sessions, whose server() names it and whose end it must find, and
-    /// its index with them.
-    io_handler(io_handler const &other)
-        : _sessions(other._sessions)
-        , _max_sessions(other._max_sessions) {}
+    /**
+     * @brief Type alias for the map of sessions
+     *
+     * Maps session UUIDs to shared pointers of session objects.
+     */
+    using session_map_t = qb::unordered_map<uuid, std::shared_ptr<_Session>>;
 
-    /// The assignment lets the old sessions go outside the registry's table (Huly QB-1284): the incoming table is built
-    /// first -- a copy that throws leaves the registry as it was --, then put in place, and the old one dies as a local,
-    /// after the cap: a destructor of an old session that registers a session on its server, or takes one out, acts on
-    /// the table the registry holds, never on one being assigned. The table's own assignment cleared it first: a
-    /// successor a destructor registered under its own id went back into the slot being cleared, and was destroyed with
-    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed -- unless one of
-    /// their destructors ended the registry itself: nothing of it is read then, and the reference returned names an
-    /// object that is gone, as the caller's own does.
-    io_handler &
-    operator=(io_handler const &other) {
-        if (this != &other) {
-            session_map_t incoming(other._sessions);
-            forget_listed_();
-            _sessions.swap(incoming);
-            _max_sessions = other._max_sessions;
-            detail::registry_lifetime::frame lifetime{&_registry_lifetime};
-            incoming.clear(); // the old sessions die here, outside the registry's table
-            if (!lifetime.destroyed())
-                forget_listed_();
-        }
-        return *this;
+    /**
+     * @brief Type alias for the session class
+     */
+    using IOSession = _Session;
+
+    /**
+     * @brief Default constructor
+     */
+    io_handler() = default;
+
+    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives
+    /// (`detail::session_registry::end_()`); then the registry.
+    ~io_handler() {
+        detail::session_registry<_Session>::end_(*this);
     }
+
+    /**
+     * @brief Get the map of active sessions
+     * @details A session the program takes out of it -- erased, moved out of its entry, the whole map swapped away, put
+     *          in another server's map -- is still a session of its server, as one extracted through extractSession()
+     *          is: held past that server's end, it ends with it, and nothing it is asked then reads the
+     *          server. So does a session the program made and put in it, unless another server registered it.
+     * @return Reference to the sessions map
+     */
+    [[nodiscard]] session_map_t &
+    sessions() {
+        return __registry__._sessions;
+    }
+
+    /// Drop the current sessions outside the registry's table. A destructor may register
+    /// successors while the old table is released; those successors remain registered.
+    /// Use this instead of sessions().clear() when a session destructor can reach its server.
+    void
+    clear_sessions() {
+        session_map_t old;
+        __registry__.forget_listed_();
+        __registry__._sessions.swap(old);
+        detail::registry_lifetime::frame lifetime{&__registry__._registry_lifetime};
+        old.clear(); // session destructors act on the registry's now-empty table
+        if (!lifetime.destroyed())
+            __registry__.forget_listed_(); // a destructor may have broadcast while the old table was released
+    }
+
+    /**
+     * @brief Get the current number of active sessions.
+     * @return The number of sessions currently registered.
+     */
+    [[nodiscard]] std::size_t
+    session_count() const noexcept {
+        return __registry__._sessions.size();
+    }
+
+    /**
+     * @brief Get the maximum number of sessions allowed.
+     * @return The maximum number of sessions, or 0 if unlimited.
+     */
+    [[nodiscard]] std::size_t
+    max_sessions() const noexcept {
+        return __registry__._max_sessions;
+    }
+
+    /**
+     * @brief Set the maximum number of sessions allowed.
+     * @param max The maximum number of sessions. Set to 0 to disable the limit (not recommended for production).
+     * @note This limit is checked when registering new sessions via `registerSession()`.
+     *       If the limit is reached, `registerSession()` closes the incoming I/O and
+     *       returns `nullptr` (it does not throw).
+     */
+    void
+    set_max_sessions(std::size_t max) noexcept {
+        __registry__._max_sessions = max;
+    }
+
+    /**
+     * @brief Get a session by its UUID
+     *
+     * @param id The UUID of the session to retrieve
+     * @return Shared pointer to the session, or nullptr if not found
+     */
+    [[nodiscard]] std::shared_ptr<_Session>
+    session(uuid id) {
+        auto it = __registry__._sessions.find(id);
+        return (it != std::end(__registry__._sessions)) ? it->second : nullptr;
+    }
+
+    /**
+     * @brief Register a new session.
+     *
+     * Creates and registers a new session backed by the given transport I/O object and
+     * additional constructor arguments. The session is started immediately after
+     * registration.
+     *
+     * @tparam Args Types of additional arguments forwarded to the session constructor.
+     * @param new_io The transport I/O object (e.g. accepted socket) for the new session.
+     * @param args  Additional arguments forwarded to the session constructor.
+     * @return Pointer to the newly created session on success, or `nullptr` if the session limit has been reached
+     *         or the registry is being destroyed (Huly QB-1284; in either case `new_io` is closed and no session is
+     *         allocated), or the session's constructor ended this registry's server (see below), or the
+     *         `on(_Session&)` hook extracted or replaced it, or threw -- the session
+     *         then ends (`handler_error`, or the reason the hook ended it with before it threw; Huly
+     *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
+     *         until its next dispatch disposes of it.
+     *
+     * @note **Session limit / DoS hardening.** If `_max_sessions > 0` and the registry is
+     *       already full, this method closes `new_io` *before* any allocation takes place
+     *       and returns `nullptr`. The previous implementation allocated and registered a
+     *       `_Session` just to immediately `disconnect()` it, which amplified the cost of
+     *       each rejected connection under a connection-flood scenario.
+     *
+     * @note **Usage.** The session limit can be configured via `set_max_sessions()` or by
+     *       defining `QB_DEFAULT_MAX_SESSIONS` before including this header. The default is
+     *       `0` (unlimited) for backward compatibility.
+     *
+     * @note **The session is constructed BEFORE it owns a socket.** The order below is
+     *       fixed and is the only one possible — the session must exist before the accepted
+     *       socket can be moved into it:
+     *         1. `std::make_shared<_Session>(...)` — the session **constructor** runs here,
+     *            against a default-constructed transport whose descriptor is `-1`;
+     *         2. the accepted socket is moved into the transport of the session's `tcp::client` part — the real
+     *            socket arrives, whatever the session's class declares under the name `transport`;
+     *         3. that part's `start()` — the session is wired into the event loop;
+     *         4. `_Derived::on(_Session&)` — called if the server defines it.
+     *       So **anything that touches the descriptor must not go in the session's
+     *       constructor**: `set_optval` (`TCP_NODELAY`, `SO_*`, keep-alive), `getsockname`,
+     *       peer lookup and TLS handle access all silently address fd `-1` there — they
+     *       fail, and nothing reports it. Do that work in the server's `on(_Session&)` hook
+     *       (step 4), which exists for exactly this and runs with the socket installed.
+     * @note **A hook that throws** (Huly QB-1283) is contained here: logged, its session ended --
+     *       `disconnect_reason::handler_error`, disposed of at its next dispatch -- and registration returns `nullptr`,
+     *       as when the cap refuses. The caller goes on: an acceptor listening, an actor that hands sockets over
+     *       serving the next -- a rethrow reached that actor's handler, and qb-core's fail-stop stopped its whole core.
+     * @note **A session's constructor may end the server it is given** (Huly QB-1284), and so may its protocol's: nothing
+     *       of the registry is read after it, the hook is not called, and registration returns `nullptr`. The session
+     *       ends with that server and dies as this returns. `new_io` is left as it is -- it may be the server's own, an
+     *       acceptor's accepted socket, and gone with it --: a socket of the caller's is still the caller's, open.
+     */
+    template <typename... Args>
+    _Session *
+    registerSession(typename qb::detail::part_t<_Session, tcp::client>::transport_io_type &&new_io, Args &&...args) {
+        if (__registry__._ending) // a registry being destroyed takes no session in, refused as past the cap (end_(), Huly QB-1284)
+            return new_io.close(), nullptr;
+        // DoS hardening: the cap enforced *before* allocating -- `new_io` owns an open FD (and an `SSL*`), closed in O(1).
+        if (__registry__._max_sessions > 0 && __registry__._sessions.size() >= __registry__._max_sessions) {
+            new_io.close();
+            return nullptr;
+        }
+
+        // The session's constructor -- its protocol's runs in it -- is given its server and may end it, as the hook below
+        // may: one frame across both, declared before the session, which may die as this returns.
+        detail::registry_lifetime::frame registry_frame{&__registry__._registry_lifetime};
+        const auto                       session = std::make_shared<_Session>(static_cast<_Derived &>(*this), std::forward<Args>(args)...);
+        if (registry_frame.destroyed()) [[unlikely]] {
+            __registry__.end_with_its_server_(*session);
+            return nullptr;
+        }
+        auto [it, inserted] = __registry__.emplace_session_(session);
+
+        if (!inserted) {
+            new_io.close();
+            return nullptr;
+        }
+        auto &registered = *session;
+        auto &client     = qb::detail::part<tcp::client>(registered);
+        if constexpr (detail::session_registry<_Session>::listing_)
+            detail::registry_link_access::link(client, __registry__._registered);
+        client.transport() = std::move(new_io);
+        client.start();
+        if constexpr (qb::has_on<_Derived, _Session &>) {
+            // A hook that throws leaves a session registered, started and half-configured: it is ended
+            // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
+            try {
+                static_cast<_Derived &>(*this).on(registered);
+            } catch (...) {
+                if (registry_frame.destroyed())
+                    return nullptr;
+                qb::io::async::detail::log_handler_exception("a server's on(Session&)",
+                                                             "the session ends (handler_error), registration returns nullptr");
+                // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
+                // declare a `disconnect()` of its own that means something else, or has another signature -- and so
+                // its reason, read on the same base. A hook that ended it before it threw keeps that end
+                // and its reason.
+                auto &session_io = static_cast<detail::session_io_base_t<_Session> &>(registered);
+                if (session_io.disconnection_reason() == 0)
+                    session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+                return nullptr;
+            }
+            if (registry_frame.destroyed())
+                return nullptr;
+            // The hook may have extracted or replaced the session: `session` alone keeps it alive
+            // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
+            const auto still = __registry__._sessions.find(client.id());
+            if (still == __registry__._sessions.cend() || still->second != session)
+                return nullptr;
+        }
+        return std::addressof(registered);
+    }
+
+    /**
+     * @brief Unregister a session
+     *
+     * Disconnects and eventually removes the session with the given UUID.
+     *
+     * @param ident The UUID of the session to unregister
+     */
+    void
+    unregisterSession(uuid const &ident) {
+        auto it = __registry__._sessions.find(ident);
+        if (it != __registry__._sessions.cend())
+            qb::detail::part<tcp::client>(*it->second).disconnect();
+    }
+
+    /**
+     * @brief Extract a session's IO object
+     *
+     * Removes the session with the given UUID and returns its IO object. The session stops watching the
+     * descriptor before it gives it away, and its inactivity timer stops -- the one it names (a public type
+     * `inactivity_timer_t` naming a public base that is a `with_timeout`, or has exactly one as a base, stopped through
+     * that `with_timeout`: a base a pointer to the session converts to -- one naming the session itself, or a type it
+     * only converts to, does not compile --; any other member of that name -- one that names no `with_timeout`, a data
+     * member, a private one -- is the program's, as in 3.3.0, and is left alone), else its public `use<T>::timeout`
+     * base, else a base template's; `getTimeout()` reads 0 after: one that
+     * is still held somewhere is never dispatched for it again, nor timed out (its own `disconnect()` still ends it).
+     * What it had read and not consumed stays in its buffer -- only the IO object leaves.
+     *
+     * @param ident The UUID of the session to extract
+     * @return A pair containing the IO object and a boolean indicating success
+     */
+    [[nodiscard]] std::pair<typename qb::detail::part_t<_Session, tcp::client>::transport_io_type, bool>
+    extractSession(uuid const &ident) {
+        const auto it = __registry__._sessions.find(ident);
+        if (it == __registry__._sessions.cend())
+            return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
+        auto keep_alive = it->second;
+        // A session in a lingering close (io::close_after_deliver()) leaves it: its bound must not end the
+        // session under its new owner (Huly QB-1089).
+        if constexpr (requires { qb::detail::part<tcp::client>(*keep_alive).cancel_linger(); })
+            qb::detail::part<tcp::client>(*keep_alive).cancel_linger();
+        const bool queued = __registry__.output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
+        if constexpr (qb::has_on<_Session, qb::io::async::event::extracted>) {
+            // The hook may register or extract sessions: no iterator survives it (a rehash frees the
+            // bucket array, an erase frees the node -- Huly QB-306). Look the session up again -- in a registry the
+            // hook left alive: one that ended its server leaves nothing to read, and nothing was extracted from it
+            // (Huly QB-1284); the session, which `keep_alive` alone still holds, dies with its transport as this returns.
+            detail::registry_lifetime::frame lifetime{&__registry__._registry_lifetime};
+            keep_alive->on(qb::io::async::event::extracted{});
+            if (lifetime.destroyed())
+                return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
+            const auto still = __registry__._sessions.find(ident);
+            if (still == __registry__._sessions.cend() || still->second != keep_alive)
+                return {
+                    typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false
+                }; // extracted or replaced inside its hook
+            auto t_io = __registry__.take_transport_(*keep_alive, queued);
+            __registry__.erase_session_(still);
+            return {std::move(t_io), true};
+        } else {
+            auto t_io = __registry__.take_transport_(*keep_alive, queued);
+            __registry__.erase_session_(it);
+            return {std::move(t_io), true};
+        }
+    }
+
+public:
+    /**
+     * @brief Broadcast data to all sessions
+     *
+     * Sends the provided data to the sessions registered when the broadcast starts -- one that leaves during it is
+     * still sent to -- until the registry ends: a session's `operator<<` that ends its server ends the broadcast, the
+     * session being served given every operand and no other session anything. Each operand is given to a session
+     * through its class's `operator<<`: a session class that declares one of its own receives the broadcast there, as
+     * in 3.3 -- the writes qb makes for a session itself never go through it.
+     *
+     * @tparam _Args Types of data to send
+     * @param args Data to send to all sessions
+     * @return Reference to the derived object for method chaining
+     */
+    template <typename... _Args>
+    _Derived &
+    stream(_Args &&...args) {
+        auto *const self = static_cast<_Derived *>(this);
+        if (__registry__._broadcast) [[unlikely]] {
+            typename detail::session_registry<_Session>::nested_pass pass{__registry__};
+            for (auto *at = pass.first; pass.sending(at); ++at)
+                (**at << ... << args);
+            return *self;
+        }
+
+        typename detail::session_registry<_Session>::broadcast_pass pass{__registry__};
+        for (auto *at = pass.first; at < pass.mark.stop; ++at)
+            (**at << ... << args);
+        return *self;
+    }
+
+    /**
+     * @brief Broadcast data to selected sessions
+     *
+     * Sends the provided data to sessions that match the given predicate, as stream() does and until the registry
+     * ends: no session is asked the predicate, or given anything, after the one under which the server ended.
+     *
+     * @tparam _Func Type of the selection predicate
+     * @tparam _Args Types of data to send
+     * @param func Predicate to select sessions to receive the data
+     * @param args Data to send to selected sessions
+     * @return Reference to the derived object for method chaining
+     */
+    template <typename _Func, typename... _Args>
+    _Derived &
+    stream_if(_Func const &func, _Args &&...args) {
+        auto *const self = static_cast<_Derived *>(this);
+        if (__registry__._broadcast) [[unlikely]] {
+            typename detail::session_registry<_Session>::nested_pass pass{__registry__};
+            for (auto *at = pass.first; pass.sending(at); ++at)
+                if (func(**at))
+                    (**at << ... << args);
+            return *self;
+        }
+
+        typename detail::session_registry<_Session>::broadcast_pass pass{__registry__};
+        for (auto *at = pass.first; at < pass.mark.stop; ++at)
+            if (func(**at))
+                (**at << ... << args);
+        return *self;
+    }
+
+    /// A registry copied carries its sessions and its cap, and an assignment lets the old sessions go outside the table
+    /// (`detail::session_registry`). No move operation is declared: a move copies, as in 3.3.0, whose declared
+    /// destructor left none -- the source keeps its sessions, whose server() names it and whose end it must find.
+    io_handler(io_handler const &)            = default;
+    io_handler &operator=(io_handler const &) = default;
+
+private:
+    detail::session_registry<_Session> __registry__; /**< All of the handler's state, under one name (`detail::session_registry`) */
+
+    template <typename>
+    friend struct detail::session_registry; // its end is given the handler
+    template <typename>
+    friend struct io_handler_test_peer;
 };
 
 /// A door into a handler's registry for qb's own tests, declared here and defined by them alone; the product has no
