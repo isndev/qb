@@ -83,7 +83,7 @@ public:
             std::ostringstream os;
             os << data;
             if (os)
-                *this << os.str();
+                append_text_of(os);
             else // the stream's own verdict: an exception its inserter caught, or a value it could not insert
                 cut(cut_format);
         } catch (std::bad_alloc const &) {
@@ -204,6 +204,17 @@ private:
         } else {
             encode_c_string(text, length);
         }
+    }
+
+    // The text a field's operator<< gave its stream, copied into the record from where the stream holds it: no string is
+    // made of it on the way (Huly QB-1284), but with a standard library whose string streams have no view().
+    template <typename Stream>
+    void
+    append_text_of(Stream const &os) {
+        if constexpr (requires { os.view(); })
+            *this << os.view();
+        else
+            *this << os.str();
     }
 
 private:
