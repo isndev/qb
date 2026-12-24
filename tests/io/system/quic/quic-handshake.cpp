@@ -7382,6 +7382,53 @@ TEST(QuicFirstAnswer, ARetryWithoutRetryProvesItsAddressAlone) {
 }
 
 /**
+ * @test A client that comes back with its token once the close of its first attempt was told is connected, and that close is told once
+ * @brief The late first datagram's connection is closed by the server, its close told and listed: the next drain of events lets it go. The
+ *        token comes before that drain, and leaves it to it.
+ */
+TEST(QuicFirstAnswer, ATokenAfterTheCloseOfItsFirstAttemptWasTold) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::counted_server                     s(false);
+    std::vector<std::unique_ptr<t::peer>> peers;
+    auto                                 &p      = *peers.emplace_back(std::make_unique<t::peer>(54321, t::names_for_two_datagrams()));
+    const auto                            flight = t::flight_to_accept(s, p, false);
+    ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: the case proves nothing";
+    s.hand_unread(flight.back(), flight.back().payload);
+    const auto retry = s.server->drain_packets();
+    ASSERT_EQ(retry.size(), 1u);
+    s.hand(flight.front());
+    s.server->close_connection(1, 0, "not now");
+    std::map<std::uint64_t, int> closes;
+    const auto                   tell = [&] {
+        bool told = false;
+        for (auto const &event : s.server->drain_events()) {
+            told = told || event.type == t::kind::connected;
+            closes[event.connection_id] += event.type == t::kind::connection_closed;
+        }
+        return told;
+    };
+    ASSERT_FALSE(tell());
+    ASSERT_EQ(closes[1], 1) << "no close is listed: the case proves nothing";
+    p.take(retry.front());
+    bool told = false;
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+         !(p.connected && told) && std::chrono::steady_clock::now() < give_up;) {
+        t::serve_timer(*p.client);
+        for (auto const &datagram : p.client->drain_packets())
+            s.hand_unread(datagram, datagram.payload);
+        told = tell() || told;
+        t::serve_timer(*s.server);
+        t::route(*s.server, peers);
+        for (auto const &event : p.client->drain_events())
+            p.connected = p.connected || event.type == t::kind::connected;
+    }
+    EXPECT_TRUE(p.connected && told);
+    EXPECT_EQ(closes[1], 1);
+    EXPECT_EQ(s.server->current_stats().active_connections, 1u);
+}
+
+/**
  * @test A client that is connected does not lose its connection to the token of a Retry its first flight met
  * @brief The last datagram of its first flight comes first and a Retry answers it, which it never gets: it connects by the first flight. An
  *        Initial with that Retry's token then comes from its address: the token checks, and names that connection's first id. The connection
