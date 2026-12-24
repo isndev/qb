@@ -2944,13 +2944,14 @@ policy.
   `std::allocator<char>` declares, and MSVC does not check that access there --, so `object << j` on an
   `async::output<>`, `async::io<>` or `async::buffered_io<>` object, over every transport, was ambiguous there between
   that operator and the object's own `operator<<` (error C2666); g++, clang and clang-cl compiled it. The pipe is now a
-  DEDUCED parameter constrained to `pipe<char>`, which no conversion reaches; every call with a pipe argument reads as
-  before. And the operator never takes an async io object (one whose class is built on an async base of qb's, read
+  DEDUCED parameter constrained to `pipe<char>` and to the classes derived from it, which no conversion reaches; every
+  call with a pipe argument, or with an object of a class derived from the pipe, reads as before. And the operator
+  never takes an async io object (one whose class is built on an async base of qb's, read
   from its bases): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
   or a pipe rvalue as first operand, ambiguous between the two on every compiler, compiles now. Witnessed in
   `qb-io-test-system-session-json` (`*this << j` over TCP), the datagram suites' json cases (`object << j` on
   `async::output<>` and `async::io<>` objects) and `qb-io-test-unit-json-pipe` (a json streamed into a class whose
-  `operator<<` is its base's member, which MSVC read as ambiguous).
+  `operator<<` is its base's member, which MSVC read as ambiguous; a class derived from the pipe sent into a stream).
 
 - **`QB_ENABLE_NATIVE_ARCH` and `QB_ENABLE_LTO`: a check that fails is said as a check that failed, never as a switch
   the compiler lacks (Huly QB-1284).** `cmake/qbCompiler.cmake` asks the compiler about `-march=native`, `-mcpu=native`
