@@ -1908,6 +1908,11 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **On Windows a child process no longer inherits the pair a loop wakes itself through (Huly QB-1284).** The two
+  connected sockets behind every loop's wake-up were inheritable handles: a child created with `bInheritHandles` got
+  both ends and kept them open after its parent's loop had ended. They are made not inheritable. The case is in qev's
+  suite (`test-win32-internals`).
+
 - **A server that ends in its timer handler and then throws is no longer read after its end (Huly QB-1284).** The
   timer of an object that serves every peer -- an acceptor, a datagram object -- is armed again when its
   `on(event::timer&)` throws, which reads the object after its handler. 3.3.0 read nothing after that handler, so an
