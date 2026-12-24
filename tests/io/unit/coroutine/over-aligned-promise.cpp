@@ -833,17 +833,12 @@ TEST_F(OverAlignedPromise, GeneratorOfAValueAlignedPastTheCacheLineHasAnAlignedP
  *       promise types take a realigned block instead of a pool block.
  */
 TEST_F(OverAlignedPromise, TaskOfAValueAlignedPastTheCacheLineHasAnAlignedPromise) {
-    std::atomic<bool>           done{false};
-    std::atomic<std::size_t>    values{0};
+    std::size_t                 values = 0;
     std::vector<std::uintptr_t> promises(kFrames, 0);
-    auto                        done_ptr     = &done;
-    auto                        values_ptr   = &values;
-    auto                        promises_ptr = &promises;
-    std::atomic<long>           counted_alive{-1};
-    std::atomic<long>           counted_after{-1};
-    auto                        alive_ptr = &counted_alive;
-    auto                        after_ptr = &counted_after;
-    coro_scheduler().spawn([done_ptr, values_ptr, promises_ptr, alive_ptr, after_ptr]() -> task<void> {
+    long                        counted_alive = -1;
+    long                        counted_after = -1;
+    // The values are read in a frame aligned as they are (`Observed128`).
+    auto const consumer = [](std::size_t *values_at, std::uintptr_t *promises_at, long *alive, long *after) -> task<Observed128> {
         using detail::CoroutineFrameAllocator;
         long const               before = CoroutineFrameAllocator::live_frames;
         std::vector<task<Wider>> tasks;
@@ -851,65 +846,56 @@ TEST_F(OverAlignedPromise, TaskOfAValueAlignedPastTheCacheLineHasAnAlignedPromis
         tasks.reserve(kFrames);
         between.reserve(kFrames);
         for (std::uint64_t i = 0; i < kFrames; ++i) {
-            tasks.push_back(produce_wider(i, &(*promises_ptr)[i]));
+            tasks.push_back(produce_wider(i, promises_at + i));
             between.push_back(std::make_unique<std::uint64_t>(i));
         }
-        alive_ptr->store(CoroutineFrameAllocator::live_frames - before);
-        std::size_t n = 0;
+        *alive = CoroutineFrameAllocator::live_frames - before;
         for (std::uint64_t i = 0; i < kFrames; ++i) {
             const Wider w = co_await std::move(tasks[i]);
             if (w.words[0] == i)
-                ++n;
+                ++*values_at;
         }
         tasks.clear(); // every frame destroyed
-        after_ptr->store(CoroutineFrameAllocator::live_frames - before);
-        values_ptr->store(n);
-        done_ptr->store(true);
-        co_return;
-    });
-    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "the spawned coroutine never completed";
-    EXPECT_EQ(values.load(), kFrames);
+        *after = CoroutineFrameAllocator::live_frames - before;
+        co_return Observed128{};
+    }(&values, promises.data(), &counted_alive, &counted_after);
+    ASSERT_NE(run_to_end(consumer), nullptr) << "the consumer did not end with a value";
+    EXPECT_EQ(values, kFrames);
     alignment_census census;
     for (auto const a : promises)
         census.record(a, alignof(task<Wider>::promise_type));
     EXPECT_TRUE(all_aligned(census, kFrames, alignof(task<Wider>::promise_type)));
     // Past the line the frames are not pool blocks, and the pool's per-thread count still sees them -- the leak check
     // qb's tests rely on: kFrames while they live, back where it was once they are gone.
-    EXPECT_EQ(counted_alive.load(), static_cast<long>(kFrames));
-    EXPECT_EQ(counted_after.load(), 0);
+    EXPECT_EQ(counted_alive, static_cast<long>(kFrames));
+    EXPECT_EQ(counted_after, 0);
 }
 
 /**
  * @test An `async_generator<Wider>` has its promise at the promise's alignment, frame after frame.
  */
 TEST_F(OverAlignedPromise, AsyncGeneratorOfAValueAlignedPastTheCacheLineHasAnAlignedPromise) {
-    std::atomic<bool>           done{false};
-    std::atomic<std::size_t>    values{0};
+    std::size_t                 values = 0;
     std::vector<std::uintptr_t> promises(kFrames, 0);
-    auto                        done_ptr     = &done;
-    auto                        values_ptr   = &values;
-    auto                        promises_ptr = &promises;
-    coro_scheduler().spawn([done_ptr, values_ptr, promises_ptr]() -> task<void> {
+    // The values are read in a frame aligned as they are (`Observed128`).
+    auto const consumer = [](std::size_t *values_at, std::uintptr_t *promises_at) -> task<Observed128> {
         std::vector<async_generator<Wider>> gens;
         spacers                             between;
         gens.reserve(kFrames);
         between.reserve(kFrames);
         for (std::uint64_t i = 0; i < kFrames; ++i) {
-            gens.push_back(wider_values_async(i, &(*promises_ptr)[i]));
+            gens.push_back(wider_values_async(i, promises_at + i));
             between.push_back(std::make_unique<std::uint64_t>(i));
         }
-        std::size_t n = 0;
         for (std::uint64_t i = 0; i < kFrames; ++i) {
             std::optional<Wider> const v = co_await gens[i].next();
             if (v && v->words[0] == i)
-                ++n;
+                ++*values_at;
         }
-        values_ptr->store(n);
-        done_ptr->store(true);
-        co_return;
-    });
-    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "the spawned coroutine never completed";
-    EXPECT_EQ(values.load(), kFrames);
+        co_return Observed128{};
+    }(&values, promises.data());
+    ASSERT_NE(run_to_end(consumer), nullptr) << "the consumer did not end with a value";
+    EXPECT_EQ(values, kFrames);
     alignment_census census;
     for (auto const a : promises)
         census.record(a, alignof(async_generator<Wider>::promise_type));
