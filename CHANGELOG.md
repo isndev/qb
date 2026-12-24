@@ -4499,7 +4499,10 @@ policy.
     holds it for every call. It runs what it ran in 3.3.0: counted (callgrind, x86-64, OpenSSL 3.5.7, g++ 14.2 and
     clang 19.1), a 64-octet AES-256-CBC or ChaCha20-Poly1305 decryption runs the instructions of 3.3.0 one for one
     (5 406 and 7 770 with g++). The one-shot digests of a string (`md5()`, `sha1()`, `sha256()`, `sha512()`), which
-    ignored OpenSSL's answer, look at the last round's once: two to four instructions a call, none a round.
+    ignored OpenSSL's answer, look once at its answer for the last iteration: two to four instructions a call, none an
+    iteration. A stream digest OpenSSL refused -- the empty string these calls answer -- is no longer iterated: with
+    `iterations` above 1, each iteration wrote a whole digest where that empty string starts, past its end for every
+    digest longer than the string's own buffer.
   - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
     key, an empty stream digest -- reads the queue's OLDEST entry and leaves the queue EMPTY (see Changed). From a queue
     that was empty, that entry is the call's own first, and the message is 3.3.0's, word for word: "rsa routines::digest
@@ -4554,7 +4557,8 @@ policy.
   what it had found. Witnessed in `qb-io-test-unit-ssl-context-guards`
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, with `ciphersuites()` and `dh_params()`;
   `AServedConfigurationLeavesTheQueueAsItFoundIt`; `ARefusalNamesItsReasonWhenTheThreadAlreadyHoldsTheSameOne`;
-  `AnIdentityRefusedAfterTheSameRefusalNamesItsReason`; `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`;
+  `AnIdentityRefusedAfterTheSameRefusalNamesItsReason`;
+  `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`;
   `ErrorScopeRecognizesAReplacementAtTheSameAddress`) and `qb-io-test-unit-crypto-reachable-edges`
   (`AScopeNamesAnEntryThatRepeatsTheOneItFound`, `AScopeNamesWhatACallQueuedAfterItEmptiedTheQueue`,
   `AScopeKeepsWhatItFoundUnderAnEntryWithNoCode`).
