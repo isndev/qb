@@ -135,7 +135,7 @@ end_on_handler_exception(Io &io, char const *handler, int reason_before = 0) noe
     // handler that sets the very reason qb-io had set (protocol_error, on a QUIC stream session's on(eos)) and then
     // throws cannot be told apart, and ends with handler_error too.
     // So does the end its peer had made, whose reason is 0: a client kept after its connection, its timer still running.
-    bool ended = has_ended(io);
+    bool ended = detail::has_ended(io);
     if constexpr (requires { io.disconnection_reason(); })
         ended = ended && (reason_before == 0 || io.disconnection_reason() != reason_before);
     if (ended) {
@@ -231,7 +231,7 @@ run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noe
                 log_handler_exception(handler, "the object goes on: it serves every peer");
                 return true;
             } else {
-                end_on_handler_exception(io, handler);
+                detail::end_on_handler_exception(io, handler);
                 return false;
             }
         }
@@ -244,7 +244,7 @@ run_session_handler([[maybe_unused]] Io &io, char const *handler, Run &&run) noe
                 log_handler_exception(handler, "the object goes on: it serves every peer");
                 return true;
             } else {
-                end_on_handler_exception(io, handler);
+                detail::end_on_handler_exception(io, handler);
                 return false;
             }
         }
@@ -414,7 +414,7 @@ template <typename Transport>
 QB_NOINLINE QB_COLD void
 end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool complete, qb::duration linger,
               [[maybe_unused]] bool nonblocking = false) noexcept {
-    end_cut_stream(transport, complete); // output dropped since the stream was judged (a hook that queued more)
+    detail::end_cut_stream(transport, complete); // output dropped since the stream was judged (a hook that queued more)
     if (ended_by_peer) {
         if constexpr (qb::has_disconnect<Transport>)
             static_cast<void>(transport.disconnect());
@@ -513,7 +513,7 @@ template <typename Transport>
 disconnected_of([[maybe_unused]] Transport const &transport, int reason, int system_error) {
     if constexpr (detail::tells_tls_failures<Transport>) { // a plain transport's EPROTO is the system's
         if (system_error == qb::io::ssl::failure_marker) [[unlikely]]
-            return failure_told(transport, reason);
+            return detail::failure_told(transport, reason);
     }
     return event::disconnected::with_error(reason, system_error);
 }

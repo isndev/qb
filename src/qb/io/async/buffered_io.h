@@ -204,7 +204,7 @@ public:
     _Protocol *
     switch_protocol(_Args &&...args) {
         auto up = std::make_unique<_Protocol>(std::forward<_Args>(args)...);
-        if (static_cast<IProtocol &>(*up).ok()) {
+        if (static_cast<IProtocol *>(up.get())->ok()) {
             auto *raw = up.get();
             _protocol_list.push_back(std::move(up));
             _protocol = raw;

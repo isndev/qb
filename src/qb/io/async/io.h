@@ -114,7 +114,7 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
     log_handler_exception("on(message)", "the rest of the datagram is dropped, the datagram object goes on");
     component_of(component).in().reset();
     protocol.reset();
-    cut_datagram_under_construction(component);
+    detail::cut_datagram_under_construction(component);
 }
 
 /// Whether `Base<...>` is a base of `T` that ends (`disconnect(int)`).
@@ -159,7 +159,7 @@ template <typename T>
 goes_on_after_its_timer(T &object) noexcept {
     if constexpr (timeout_of_two_io_bases<T>) {
         bool connected = false;
-        each_ending_base(object, [&connected](auto &base) { connected = connected || !has_ended(base); });
+        detail::each_ending_base(object, [&connected](auto &base) { connected = connected || !detail::has_ended(base); });
         return connected;
     } else
         return qb::detail::reach<session_io_base_t<T>>(object).is_connected();
@@ -172,11 +172,11 @@ template <typename T>
 QB_NOINLINE QB_COLD void
 end_each_base_on_timer_exception(T &object) noexcept {
     bool ends = false;
-    each_ending_base(object, [&ends](auto &base) { ends = ends || !has_ended(base); });
+    detail::each_ending_base(object, [&ends](auto &base) { ends = ends || !detail::has_ended(base); });
     log_handler_exception("on(event::timer)", ends ? "the object ends (handler_error), on each io base that had not ended"
                                                    : "the object ends: it had ended before its handler threw");
-    each_ending_base(object, [](auto &base) {
-        if (!has_ended(base))
+    detail::each_ending_base(object, [](auto &base) {
+        if (!detail::has_ended(base))
             base.disconnect(static_cast<int>(event::disconnect_reason::handler_error));
     });
 }

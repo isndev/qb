@@ -69,6 +69,14 @@ ctest --preset debug
 | `release-native` | `Release` | inherits `release` + `QB_ENABLE_NATIVE_ARCH=ON` (the only preset that turns native arch back ON — `base` pins it OFF) | `CMakePresets.json:142-150` |
 | `release-portable` | `Release` | inherits `release` + `QB_ENABLE_NATIVE_ARCH=OFF` (portable, distributable binaries) | `CMakePresets.json:151-159` |
 
+On Windows, build qb and the program that links it with the same compiler. cl 19.51 and clang-cl 22.1 do not return
+`std::strong_ordering`, `std::weak_ordering` and `std::partial_ordering` in the same place -- cl in a register, clang-cl
+through a pointer the caller gives --, and a Debug build inlines none of the standard library's comparisons. A Debug
+program that clang-cl compiled, linked with a library that cl compiled, then compares two times wrongly inside
+`std::this_thread::sleep_for`: the logger's thread crashes, or sleeps for a day and the program hangs at its end, in
+every version of qb that has been run so. The Release programs run in the same mix were clean: those comparisons are
+inlined there.
+
 ### Build and test presets
 
 `buildPresets`: `debug`, `dev`, `debug-cxx23`, `dev-cxx23`, `relwithdebinfo`, `release`,
