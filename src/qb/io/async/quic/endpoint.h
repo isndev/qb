@@ -2882,13 +2882,20 @@ private:
             drain_backend_events();
     }
 
-    /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284).
+    /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284). Its words
+    /// are built first, apart from the telling: where they cannot be -- a second allocation that fails --, the close is
+    /// told without them. Built in the try that tells, they lost the close: the transport failed, nobody told.
     void
     dispatch_a_failed_transports_close(const detail::endpoint_own_mark frame, std::uint64_t error_code, std::string_view reason,
                                        qb::io::quic::close_code_space space) {
+        std::string words;
+        try {
+            words.assign(reason);
+        } catch (...) { // told without its words
+        }
         try {
             tell_a_close(frame, qb::io::async::quic::event::connection_closed{
-                                    0, qb::io::quic::disconnect_reason::transport_error, error_code, std::string(reason), space
+                                    0, qb::io::quic::disconnect_reason::transport_error, error_code, std::move(words), space
                                 });
         } catch (...) {
             hold("a QUIC endpoint's on(connection_closed) for its failed transport");
