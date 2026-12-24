@@ -27,15 +27,20 @@
  *     value is in, cleared, destroyed with the map or moved over once nothing names it; clear() and the destructor
  *     allocate nothing; a key that cannot be assigned still evicts; a put() out of memory leaves a map that works on.
  *   - a put() that throws, whatever threw, leaves for each key the old reply or the new one, within the capacity.
+ *   - a reply whose type says it dies quietly leaves the map the same: a model of it, and what throws, agree.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <gtest/gtest.h>
 #include <memory_resource>
 #include <new>
 #include <qb/core/patterns.h>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -762,4 +767,129 @@ TEST(DedupMap, AReplyKeptInAMemoryResourceThatRunsOutIsNeverLeftEmpty) {
     auto const *const now = replies.find(1);
     ASSERT_NE(now, nullptr);
     EXPECT_EQ(*now, threw ? first : second);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A reply that says it dies quietly (Huly QB-1284): what the compiler tells by itself, what a program says of its own
+// type, and that the map answers the same with it.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace dedup_map_quiet_test {
+
+struct Number {
+    int    code;
+    double amount;
+};
+struct Said {
+    int         code;
+    std::string note;
+    bool        operator==(Said const &) const = default;
+};
+struct Unsaid {
+    int         code;
+    std::string note;
+    bool        operator==(Unsaid const &) const = default;
+};
+
+} // namespace dedup_map_quiet_test
+
+template <>
+inline constexpr bool qb::dedup_reply_dies_quietly<dedup_map_quiet_test::Said> = true;
+
+namespace dedup_map_quiet_test {
+
+template <typename... Replies>
+inline constexpr bool all_quiet = (qb::dedup_reply_dies_quietly<Replies> && ...);
+template <typename... Replies>
+inline constexpr bool none_quiet = (!qb::dedup_reply_dies_quietly<Replies> && ...);
+
+static_assert(all_quiet<int, double, Number, void *, std::string, std::wstring, std::vector<int>, std::vector<std::string>,
+                        std::vector<std::vector<Number>>, Said, std::vector<Said>>);
+static_assert(none_quiet<Unsaid, std::vector<Unsaid>, std::pmr::string, std::pmr::vector<int>, std::shared_ptr<int>, std::unique_ptr<int>,
+                         std::function<void()>, std::vector<std::shared_ptr<int>>>);
+
+/// The map beside the plainest LRU there is, a vector of pairs, least recently used first: they agree at every step.
+template <typename Reply>
+void
+agrees_with_a_model() {
+    std::minstd_rand                   random(7);
+    qb::dedup_map<int, Reply>          map(8);
+    std::vector<std::pair<int, Reply>> model;
+    auto const                         place = [&](int const key) {
+        return std::find_if(model.begin(), model.end(), [key](auto const &entry) { return entry.first == key; });
+    };
+    for (int step = 0; step < 20'000; ++step) {
+        SCOPED_TRACE(step);
+        int const  key  = static_cast<int>(random() % 12);
+        auto const what = random() % 64;
+        auto       held = place(key);
+        if (what == 0) {
+            map.clear();
+            model.clear();
+        } else if (what == 1) {
+            auto other = std::move(map);
+            map        = std::move(other);
+        } else if (what < 24) {
+            auto const *const found = map.find(key);
+            ASSERT_EQ(found != nullptr, held != model.end());
+            if (found != nullptr) {
+                ASSERT_EQ(*found, held->second);
+                std::rotate(held, held + 1, model.end());
+            }
+        } else {
+            Reply reply{step, std::string(random() % 40, static_cast<char>('a' + step % 26))}; // in the string, or on the heap
+            map.put(key, reply);
+            if (held != model.end())
+                model.erase(held);
+            else if (model.size() == 8)
+                model.erase(model.begin());
+            model.emplace_back(key, std::move(reply));
+        }
+        ASSERT_EQ(map.size(), model.size());
+        for (int other = 0; other < 12; ++other)
+            ASSERT_EQ(map.contains(other), place(other) != model.end()) << other;
+    }
+}
+
+} // namespace dedup_map_quiet_test
+
+TEST(DedupMap, AReplyThatSaysItDiesQuietlyLeavesTheMapTheSame) {
+    {
+        SCOPED_TRACE("it says it");
+        dedup_map_quiet_test::agrees_with_a_model<dedup_map_quiet_test::Said>();
+    }
+    {
+        SCOPED_TRACE("it does not");
+        dedup_map_quiet_test::agrees_with_a_model<dedup_map_quiet_test::Unsaid>();
+    }
+}
+
+// A put() that memory is refused to, the reply a std::string: the compiler tells that one, and it is moved in place.
+TEST(DedupMap, AQuietReplyIsNeverLeftEmptyByAPutThatThrows) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "the global allocation functions are not this program's";
+    std::string const first(60, 'a'), second(60, 'b');
+    for (int const key : {1, 2, 3}) // held, held, new in a full map
+        for (std::size_t n = 1;; ++n) {
+            SCOPED_TRACE(::testing::Message() << "key " << key << ", allocation " << n << " refused");
+            ASSERT_LT(n, 16u);
+            qb::dedup_map<int, std::string> replies(2);
+            replies.put(1, first);
+            replies.put(2, first);
+            std::string value = second;
+            bool        threw = false;
+            dedup_map_alloc::refuse.store(n);
+            try {
+                replies.put(key, std::move(value));
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            bool const refused = dedup_map_alloc::refuse.exchange(0) == 0;
+            EXPECT_EQ(threw, refused);
+            EXPECT_LE(replies.size(), 2u);
+            for (int held = 1; held <= 3; ++held)
+                if (auto const *const now = replies.find(held))
+                    EXPECT_EQ(*now, held == key && !threw ? second : first) << held;
+            if (!refused)
+                break;
+        }
 }
