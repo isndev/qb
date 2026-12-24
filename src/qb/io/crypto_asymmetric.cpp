@@ -51,8 +51,8 @@ namespace qb {
 // that succeeds makes no call into the thread's OpenSSL queue and runs what it ran in 3.3.0. One that OpenSSL refuses
 // -- it throws, or a signature does not verify -- names the queue's first entry, its own first when the queue was empty
 // (3.3.0's words), and empties the queue: none of its entries stays, and entries another call left there before it go
-// with them. errors.reason() empties the queue before it builds its text. The scope that keeps a call's entries apart
-// from those it found (detail::openssl_error_scope, defined at the end of this file) is for the calls paid once a
+// with them. errors.reason() empties the queue before it builds its text. The scope that tells a call's entries from
+// those it found by a mark (detail::openssl_error_scope, defined at the end of this file) is for the calls paid once a
 // context: qb::io::ssl::Context's configuration.
 
 // Helper to convert EVP_PKEY to string
@@ -572,38 +572,18 @@ crypto::ec_verify(const std::vector<unsigned char> &data, const std::vector<unsi
 }
 
 // detail::openssl_error_scope (crypto.h; Huly QB-1284): a mark on the newest entry the scope finds keeps what the call
-// queues apart from it. Defined here, after every other function, so that adding it moved none of the lines the
-// documentation cites.
-
-namespace {
-unsigned long long
-error_text_fingerprint(const char *text) noexcept {
-    if (!text)
-        return 0;
-    unsigned long long hash = 14695981039346656037ull;
-    for (auto *byte = reinterpret_cast<const unsigned char *>(text); *byte; ++byte) {
-        hash ^= *byte;
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-} // namespace
+// queues apart from it.
 
 detail::openssl_error_scope::openssl_error_scope() noexcept {
     // Read BEFORE the mark is set: the read drops what OpenSSL leaves to be cleared later (its constant-time paths flag
-    // an entry so), which would take a mark set on it along.
-    const char *file = nullptr, *func = nullptr, *data = nullptr;
-    _code = ERR_peek_last_error_all(&file, &_line, &func, &data, &_flags);
-    if (_code != 0) {
-        _file = error_text_fingerprint(file);
-        _func = error_text_fingerprint(func);
-        _data = (_flags & ERR_TXT_STRING) ? error_text_fingerprint(data) : 0;
-        ERR_set_mark(); // on the entry just read: what is queued from here is the call's
-    }
+    // an entry so), which would take a mark set on it along. An empty queue takes no mark, and answers 0.
+    _code   = ERR_peek_last_error_all(&_file, &_line, &_func, &_data, &_flags);
+    _marked = ERR_set_mark() == 1; // on the newest entry, whatever its code: what is queued from here is the call's
 }
 
 detail::openssl_error_scope::~openssl_error_scope() {
-    // What was queued since the mark, and the mark with it; with none set -- the queue was empty -- the whole queue.
+    // What was queued since the mark, and the mark with it. With no mark -- the queue was empty, or OpenSSL dropped
+    // the marked entry and with it every older one -- the whole queue, all of it queued since.
     ERR_pop_to_mark();
 }
 
@@ -612,11 +592,28 @@ detail::openssl_error_scope::code() const noexcept {
     const char         *file = nullptr, *func = nullptr, *data = nullptr;
     int                 line = 0, flags = 0;
     const unsigned long newest = ERR_peek_last_error_all(&file, &line, &func, &data, &flags);
-    if (newest == 0 || _code == 0)
+    if (!_marked || newest == 0)
+        return newest; // the queue was empty when the scope began: all of it is the call's
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+    // What stands above the mark is the call's, whatever it says -- an entry that repeats the one found included. With
+    // the mark gone the count is the whole queue's, all of it the call's. (Read first, above: the read drops what
+    // OpenSSL left to be cleared later, which the count would take in.)
+    return ERR_count_to_mark() == 0 ? 0 : newest;
+#else
+    // No count before OpenSSL 3.2. Each entry holds its own copy of its file, function and text: two entries in the
+    // queue at once never share an address, so the newest is the one found when it says the same from the same place.
+    if (newest != _code || line != _line || flags != _flags || file != _file || func != _func || data != _data)
         return newest;
-    const bool found = newest == _code && line == _line && flags == _flags && error_text_fingerprint(file) == _file
-                       && error_text_fingerprint(func) == _func && ((flags & ERR_TXT_STRING) ? error_text_fingerprint(data) : 0) == _data;
-    return found ? 0 : newest; // the entry the scope found is the newest: nothing was queued since
+    // The same at the same addresses: the entry found, nothing queued since -- or, when the call emptied the queue (a
+    // chain loader does, before it reads), an entry of its own built where the one found stood. The mark tells them
+    // apart: it went with the entry found. Asked for, it is taken off; set again on the entry found.
+    if (ERR_pop_to_mark() == 1) {
+        ERR_set_mark();
+        return 0;
+    }
+    _marked = false; // no mark was left: the queue was the call's alone, and asking emptied it
+    return newest;
+#endif
 }
 
 std::string
