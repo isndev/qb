@@ -6967,8 +6967,9 @@ struct counted_server {
     std::uint64_t            packets = 0;
     std::uint64_t            bytes   = 0;
 
-    counted_server(bool retry, std::filesystem::path const &certificate = ssl_resource_path("cert.pem")) {
+    counted_server(bool retry, std::filesystem::path const &certificate = ssl_resource_path("cert.pem"), std::uint64_t max_connections = 0) {
         qb::io::quic::settings settings;
+        settings.max_connections        = max_connections;
         settings.enable_stateless_retry = retry;
         settings.handshake_timeout      = std::chrono::seconds(60);
         settings.idle_timeout           = std::chrono::seconds(60);
@@ -7009,7 +7010,7 @@ struct peer {
     std::unique_ptr<backend> client    = qb::io::quic::make_native_backend();
     bool                     connected = false;
 
-    explicit peer(std::uint16_t from, char const *protocol = "h3")
+    explicit peer(std::uint16_t from, std::vector<std::string> const &protocols = {"h3"})
         : port(from) {
         qb::io::quic::settings settings;
         settings.handshake_timeout = std::chrono::seconds(60);
@@ -7018,7 +7019,7 @@ struct peer {
         tls.server_name = "localhost";
         tls.verify_peer = false;
         client->configure(settings);
-        client->start_client(qb::io::endpoint{"127.0.0.1", port}, server_address(), {protocol}, tls);
+        client->start_client(qb::io::endpoint{"127.0.0.1", port}, server_address(), protocols, tls);
     }
 
     void
@@ -7034,6 +7035,15 @@ struct peer {
         return sent;
     }
 };
+
+/// Protocols enough for a first flight of two datagrams, whatever key shares the library sends.
+std::vector<std::string>
+names_for_two_datagrams() {
+    std::vector<std::string> names{"h3"};
+    for (char const c : {'a', 'b', 'c', 'd', 'e'})
+        names.emplace_back(240, c);
+    return names;
+}
 
 /// The server's packets to the peers, each to the one it is addressed to.
 void
@@ -7223,10 +7233,12 @@ TEST_P(QuicFirstExchange, TheStatisticsAreThoseOfTheDatagramsGiven) {
 }
 
 /**
- * @test A first datagram altered on the way is counted by no connection, and tells one close; the client's own, after it, is counted once
- * @brief The altered datagram's packet does not decrypt: its connection ends in the read, nothing is sent for it, one close is told.
+ * @test A first datagram altered on the way makes no connection: counted by none, nothing told, nothing sent; the client's own, after it, is
+ *       counted once
+ * @brief Its packet does not decrypt: the library asks to drop the connection made for it (NGTCP2_ERR_DROP_CONN). 3.3.0 told the close of a
+ *        connection nobody had been told of.
  */
-TEST_P(QuicFirstExchange, AnAlteredFirstDatagramTellsOneClose) {
+TEST_P(QuicFirstExchange, AnAlteredFirstDatagramMakesNoConnection) {
     namespace t = quic_first_exchange_test;
     ASSERT_TRUE(require_ssl_files());
     t::counted_server                     s(GetParam());
@@ -7239,17 +7251,185 @@ TEST_P(QuicFirstExchange, AnAlteredFirstDatagramTellsOneClose) {
     s.hand_unread(flight.front(), altered);
     EXPECT_TRUE(s.says_what_it_was_given());
     EXPECT_TRUE(s.server->drain_packets().empty());
-    int closes = 0, others = 0;
-    for (int drain = 0; drain < 3; ++drain) // the drain after the close's lets the connection go
-        for (auto const &event : s.server->drain_events())
-            ++(event.type == t::kind::connection_closed ? closes : others);
-    EXPECT_EQ(closes, 1);
-    EXPECT_EQ(others, 0);
+    EXPECT_TRUE(s.server->drain_events().empty()) << "a close told of a connection never told";
+    EXPECT_EQ(s.server->current_stats().active_connections, 0u);
+    EXPECT_EQ(s.server->next_timeout(), std::chrono::steady_clock::time_point::max()) << "it left a deadline";
     for (auto const &datagram : flight) {
         s.hand(datagram);
         ASSERT_TRUE(s.says_what_it_was_given()) << "the client's own datagram";
     }
     EXPECT_TRUE(t::exchange(s, peers, [&] { return p.connected; }));
+}
+
+/**
+ * @test A client whose first flight takes several datagrams is connected without its probe when the first is lost, or comes last
+ * @brief What the server reads first is then a later part of the ClientHello, from an address nothing proves with Retry off: the library asks
+ *        for a Retry and for the connection to be dropped (NGTCP2_ERR_RETRY). One Retry a datagram, under a tenth of it, no connection, nothing
+ *        told; the client's flight with the token is a connection's. With Retry on, that is the flight the case disturbs: the token proves the
+ *        address, and the server keeps the part until the rest comes. A client's first probe is a second away: it is not waited for.
+ */
+TEST_P(QuicFirstExchange, AFirstFlightWhoseFirstDatagramIsLostOrLast) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    enum class first { lost, last, after_the_answer, once_connected };
+    for (const auto how : {first::lost, first::last, first::after_the_answer, first::once_connected}) {
+        SCOPED_TRACE(how == first::lost               ? "lost"
+                     : how == first::last             ? "last"
+                     : how == first::after_the_answer ? "after the server's answer to the others"
+                                                      : "once both are connected");
+        // A connection at most: the one a late first datagram made gives its place back to its client.
+        t::counted_server                     s(GetParam(), ssl_resource_path("cert.pem"), how == first::once_connected ? 0 : 1);
+        std::vector<std::unique_ptr<t::peer>> peers;
+        auto                                 &p      = *peers.emplace_back(std::make_unique<t::peer>(54321, t::names_for_two_datagrams()));
+        const auto                            flight = t::flight_to_accept(s, p, GetParam());
+        ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: the case proves nothing";
+        std::vector<qb::io::quic::packet> answers;
+        for (auto datagram = flight.begin() + 1; datagram != flight.end(); ++datagram) {
+            if (GetParam()) {
+                s.hand(*datagram);
+                continue;
+            }
+            s.hand_unread(*datagram, datagram->payload);
+            EXPECT_EQ(s.server->current_stats().active_connections, 0u);
+            EXPECT_EQ(s.server->next_timeout(), std::chrono::steady_clock::time_point::max()) << "a connection's deadline was left";
+            EXPECT_TRUE(s.server->drain_events().empty()) << "told of a connection never told";
+            EXPECT_TRUE(qb::io::quic::test::retry_secret_ready(*s.server) && !qb::io::quic::test::retry_secret_zeroed(*s.server));
+            if (how == first::last)
+                continue; // answered with the first, read before the drain
+            auto retry = s.server->drain_packets();
+            ASSERT_EQ(retry.size(), 1u);
+            EXPECT_LT(retry.front().payload.size(), datagram->payload.size() / 10);
+            answers.push_back(std::move(retry.front()));
+        }
+        EXPECT_TRUE(s.says_what_it_was_given());
+        if (how == first::last || how == first::after_the_answer)
+            s.hand(flight.front());
+        for (auto const &datagram : answers)
+            p.take(datagram);
+        std::map<std::uint64_t, int> told_connected;
+        int                          closes = 0;
+        for (int round = 0; round < 10 && !(p.connected && !told_connected.empty()); ++round) {
+            for (auto const &datagram : t::unanswered(*s.server, t::kPaced))
+                p.take(datagram);
+            for (auto const &event : p.client->drain_events()) {
+                p.connected = p.connected || event.type == t::kind::connected;
+                closes += event.type == t::kind::connection_closed;
+            }
+            for (auto const &datagram : t::unanswered(*p.client, t::kPaced))
+                s.hand_unread(datagram, datagram.payload);
+            for (auto const &event : s.server->drain_events()) {
+                told_connected[event.connection_id] += event.type == t::kind::connected;
+                closes += event.type == t::kind::connection_closed;
+            }
+        }
+        EXPECT_TRUE(p.connected) << "the client waits for its probe";
+        ASSERT_EQ(told_connected.size(), 1u);
+        EXPECT_EQ(told_connected.begin()->second, 1);
+        EXPECT_EQ(closes, 0);
+        if (how == first::once_connected)
+            s.hand_unread(flight.front(), flight.front().payload);
+        EXPECT_EQ(s.server->current_stats().active_connections, 1u) << "the late datagram's connection is left to its timeout";
+        p.client->close(0, "done");
+        for (auto const &datagram : p.client->drain_packets())
+            s.hand_unread(datagram, datagram.payload);
+        closes = 0;
+        for (int drain = 0; drain < 2; ++drain) // the second lets it go, the keys that route to it with it: the server's oracle holds it
+            for (auto const &event : s.server->drain_events())
+                closes += event.type == t::kind::connection_closed;
+        EXPECT_EQ(closes, 1);
+        EXPECT_EQ(s.server->current_stats().active_connections, 0u);
+    }
+}
+
+/**
+ * @test The Retry of a server without Retry proves the address it was sent to, and lets no other address's connection go
+ * @brief The last datagram of a first flight comes first: a Retry answers it. The client's flight with the token, come from another port, is
+ *        any client's: three times its bytes at most. Come from its own while the first datagram, late, made a connection of another port, it
+ *        leaves that one alone, and is refused when that one is all the server's cap allows.
+ */
+TEST(QuicFirstAnswer, ARetryWithoutRetryProvesItsAddressAlone) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    enum class from_another_port { the_token, the_first_datagram, the_first_datagram_at_the_cap };
+    using enum from_another_port;
+    const t::long_chain chain(24);
+    for (const auto row : {the_token, the_first_datagram, the_first_datagram_at_the_cap}) {
+        SCOPED_TRACE(row == the_token ? "the token" : row == the_first_datagram ? "the first datagram" : "the first datagram, a cap of one");
+        t::counted_server s(false, chain.path(), row == the_first_datagram_at_the_cap ? 1 : 0);
+        t::peer           p(54321, t::names_for_two_datagrams());
+        auto              flight = t::flight_to_accept(s, p, false);
+        ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: the case proves nothing";
+        s.hand_unread(flight.back(), flight.back().payload);
+        const auto retry = s.server->drain_packets();
+        ASSERT_EQ(retry.size(), 1u);
+        if (row != the_token) {
+            flight.front().local = qb::io::endpoint{"127.0.0.1", 54399};
+            s.hand(flight.front());
+            ASSERT_EQ(s.server->current_stats().active_connections, 1u);
+        }
+        p.take(retry.front());
+        if (row == the_token)
+            p.seen_from = 54399;
+        auto again = p.translated(t::unanswered(*p.client, t::kPaced));
+        ASSERT_FALSE(again.empty() || t::token_in(again.front().payload).empty()) << "the client did not take the Retry";
+        for (auto const &datagram : again)
+            s.hand(datagram);
+        EXPECT_EQ(s.server->current_stats().active_connections, row == the_first_datagram ? 2u : 1u);
+        if (row == the_token) {
+            EXPECT_EQ(t::bytes_in(t::unanswered(*s.server, t::kProbes)), 3 * s.bytes);
+        }
+    }
+}
+
+/**
+ * @test A client that is connected does not lose its connection to the token of a Retry its first flight met
+ * @brief The last datagram of its first flight comes first and a Retry answers it, which it never gets: it connects by the first flight. An
+ *        Initial with that Retry's token then comes from its address: the token checks, and names that connection's first id. The connection
+ *        was told: let go there, the program would hear of no close.
+ */
+TEST(QuicFirstAnswer, ATokenOfItsFirstFlightLeavesAConnectedClientItsConnection) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::counted_server                     s(false);
+    std::vector<std::unique_ptr<t::peer>> peers;
+    auto                                 &p      = *peers.emplace_back(std::make_unique<t::peer>(54321, t::names_for_two_datagrams()));
+    const auto                            flight = t::flight_to_accept(s, p, false);
+    ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: the case proves nothing";
+    s.hand_unread(flight.back(), flight.back().payload);
+    const auto retry = s.server->drain_packets();
+    ASSERT_EQ(retry.size(), 1u);
+    for (auto const &datagram : flight)
+        s.hand(datagram);
+    bool told = false;
+    ASSERT_TRUE(t::exchange(s, peers, [&] {
+        for (auto const &event : s.server->drain_events())
+            told = told || event.type == t::kind::connected;
+        return p.connected && told;
+    }));
+
+    // The Retry: a first byte, the version, the client's id, the server's, each behind its length, the token, a tag of 16 bytes (RFC 9000
+    // §17.2.5). The Initial: to the server's id, from the client's, the token behind its length, the rest behind its own.
+    auto const       &said   = retry.front().payload;
+    const std::size_t to     = 5 + 1 + std::to_integer<std::size_t>(said.at(5));
+    const std::size_t rest   = to + 1 + std::to_integer<std::size_t>(said.at(to));
+    const auto        size   = said.size() - 16 - rest;
+    auto              forged = flight.front();
+    auto             &bytes  = forged.payload;
+    const auto        length = [&bytes](std::size_t n) { // a variable-length integer of two bytes
+        bytes.push_back(std::byte(0x40 | n >> 8));
+        bytes.push_back(std::byte(n & 0xff));
+    };
+    bytes.assign(1, std::byte{0xc3});
+    bytes.insert(bytes.end(), said.begin() + 1, said.begin() + 5);
+    bytes.insert(bytes.end(), said.begin() + to, said.begin() + rest);
+    bytes.insert(bytes.end(), said.begin() + 5, said.begin() + to);
+    length(size);
+    bytes.insert(bytes.end(), said.begin() + rest, said.begin() + rest + size);
+    length(1200 - bytes.size() - 2);
+    bytes.resize(1200);
+    s.hand_unread(forged, bytes);
+    EXPECT_EQ(s.server->current_stats().active_connections, 1u) << "the connection went, and no close was told";
+    EXPECT_TRUE(s.server->drain_events().empty());
 }
 
 /**
@@ -7261,7 +7441,7 @@ TEST_P(QuicFirstExchange, NoSharedProtocolTellsOneClose) {
     ASSERT_TRUE(require_ssl_files());
     t::counted_server                     s(GetParam());
     std::vector<std::unique_ptr<t::peer>> peers;
-    auto                                 &p      = *peers.emplace_back(std::make_unique<t::peer>(54321, "other"));
+    auto                                 &p      = *peers.emplace_back(std::make_unique<t::peer>(54321, std::vector<std::string>{"other"}));
     int                                   closes = 0, others = 0;
     auto                                  flight = t::flight_to_accept(s, p, GetParam());
     for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
