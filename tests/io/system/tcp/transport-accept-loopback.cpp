@@ -590,7 +590,7 @@ namespace {
 
 class NamedRegistry;
 
-// A session can have a second socket and a program-level identity. Neither belongs to the TCP registry.
+// A session can have a second socket, which is not the registry's, and an identity of the program's, which is its key there.
 class NamedConnection : public qb::io::use<NamedConnection>::tcp::client<NamedRegistry> {
     qb::io::tcp::socket _other;
 
@@ -631,7 +631,7 @@ public:
 
 } // namespace
 
-TEST(IoHandler, ATcpSessionKeepsItsRegistryKeyAndSocketWhenItNamesItsOwn) {
+TEST(IoHandler, ATcpSessionKeepsItsSocketWhenItNamesAnotherAndIsRegisteredUnderItsOwnId) {
     qb::io::async::init();
     qb::io::tcp::listener listener;
     ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
@@ -644,11 +644,10 @@ TEST(IoHandler, ATcpSessionKeepsItsRegistryKeyAndSocketWhenItNamesItsOwn) {
         const auto  handle  = accepted.native_handle();
         auto *const session = registry.registerSession(std::move(accepted));
         ASSERT_NE(session, nullptr) << "the session must still be found after the registration hook";
-        const auto ident = session->client::id();
-        ASSERT_NE(ident, session->id());
+        const auto ident = session->id();
+        EXPECT_EQ(ident, session->client::id()) << "its part keeps the key it is registered under";
         EXPECT_EQ(session->client::transport().native_handle(), handle);
         EXPECT_FALSE(session->transport().is_open());
-        EXPECT_FALSE(registry.session(session->id()));
         ASSERT_EQ(registry.session(ident).get(), session);
 
         if (extract) {

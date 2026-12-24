@@ -428,9 +428,40 @@ struct session_registry {
         return _sessions.bucket_count() <= 16 * _sessions.size() + 1024;
     }
 
+    /// Whether `owner` is the owner of the session that `part` is a base of.
+    [[nodiscard]] static bool
+    owns_(owner_t const &owner, linked_t const &part) noexcept {
+        return owner && std::addressof(qb::detail::part<tcp::client>(*owner)) == std::addressof(part);
+    }
+
+    /// The key that the end of a session whose class names its id() is told by (Huly QB-1284): `ident`, the id it gives,
+    /// where the table holds the session there -- or its part's id, the key it was registered under
+    /// (`registry_key::keep()`). An id alone does not tell: another session may have it since.
+    [[nodiscard]] uuid
+    key_at_its_end_(uuid const &ident, linked_t const &part) {
+        if (const auto at = _sessions.find(ident); at != _sessions.end() && owns_(at->second, part))
+            return ident;
+        if (const auto at = _sessions.find(part.id()); at != _sessions.end() && owns_(at->second, part))
+            return part.id();
+        return key_elsewhere_(ident, part);
+    }
+    /// The same, of a session under neither: the program moved it in sessions(), or took it out. One it moved is looked
+    /// for, once. One that is not there takes nobody out: its server is told its id(), as in 3.3.0, unless another
+    /// session is registered under that id; then its part's id -- the one its constructor drew, or the key it was
+    /// registered under --, and where that is another's too, an id that is nobody's.
+    [[nodiscard]] QB_NOINLINE QB_COLD uuid
+    key_elsewhere_(uuid const &ident, linked_t const &part) {
+        for (auto const &[key, owner] : _sessions)
+            if (owns_(owner, part))
+                return key;
+        if (!_sessions.contains(ident))
+            return ident;
+        return _sessions.contains(part.id()) ? generate_random_uuid() : part.id();
+    }
+
     std::pair<typename session_map_t::iterator, bool>
-    emplace_session_(std::shared_ptr<_Session> const &session) {
-        auto placed = _sessions.emplace(qb::detail::part<tcp::client>(*session).id(), session);
+    emplace_session_(uuid const &ident, std::shared_ptr<_Session> const &session) {
+        auto placed = _sessions.emplace(ident, session);
         if (placed.second && _listed_kept) {
             if (table_dense_())
                 forget_listed_();
@@ -716,6 +747,43 @@ protected:
         __registry__.erase_session_(ident);
     }
 
+private:
+    friend struct detail::registry_key;
+
+    /// Whether a session's class names its id itself. 3.3.0 registered a session by `session->id()`, and told its end by
+    /// it: an id() that can be called and gives a uuid is the class's; any other is the program's, for something else.
+    template <typename S>
+    [[nodiscard]] static constexpr bool
+    __names_its_id__() noexcept {
+        if constexpr (std::is_same_v<qb::detail::part_t<S, tcp::client>, S>)
+            return false; // a session built on none of qb's: its id() is the only one
+        else if constexpr (requires(S &session) {
+                               { session.id() } -> std::convertible_to<uuid>;
+                           })
+            return !requires { requires std::is_same_v<decltype(&S::id), decltype(&qb::detail::part_t<S, tcp::client>::id)>; };
+        else
+            return false;
+    }
+    /// The id a session is registered under: its class's own, or its `tcp::client<>` part's.
+    template <typename S>
+    [[nodiscard]] static decltype(auto)
+    __id_of__(S &session) {
+        if constexpr (__names_its_id__<S>())
+            return static_cast<uuid>(session.id());
+        else
+            return qb::detail::part<tcp::client>(session).id();
+    }
+    /// The key of a session, asked of the one who has it: at its end, and after its registration's hook. `S` is the class its io base names, a
+    /// base of the session's at times.
+    template <typename S>
+    [[nodiscard]] decltype(auto)
+    __key_at_its_end__(S &session) {
+        if constexpr (__names_its_id__<_Session>())
+            return __registry__.key_at_its_end_(__id_of__(session), qb::detail::part<tcp::client>(session));
+        else
+            return qb::detail::part<tcp::client>(session).id();
+    }
+
 public:
     /**
      * @brief Type alias for the map of sessions
@@ -880,7 +948,7 @@ public:
             __registry__.end_with_its_server_(*session);
             return nullptr;
         }
-        auto [it, inserted] = __registry__.emplace_session_(session);
+        auto [it, inserted] = __registry__.emplace_session_(__id_of__(*session), session);
 
         if (!inserted) {
             new_io.close();
@@ -888,10 +956,17 @@ public:
         }
         auto &registered = *session;
         auto &client     = qb::detail::part<tcp::client>(registered);
+        // Its class may name its id() itself: the key is kept, for whoever has the session once that id() gives another.
+        if constexpr (__names_its_id__<_Session>())
+            detail::registry_key::keep(registered, client, it->first);
         if constexpr (detail::session_registry<_Session>::listing_)
             detail::registry_link_access::link(client, __registry__._registered);
         client.transport() = std::move(new_io);
-        client.start();
+        // The class's own start(), as in 3.3.0, where it has one.
+        if constexpr (requires { registered.start(); })
+            registered.start();
+        else
+            client.start();
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
             // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
@@ -915,7 +990,7 @@ public:
                 return nullptr;
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
             // until this returns, so a pointer to it would dangle in the caller (Huly QB-306).
-            const auto still = __registry__._sessions.find(client.id());
+            const auto still = __registry__._sessions.find(__key_at_its_end__(registered));
             if (still == __registry__._sessions.cend() || still->second != session)
                 return nullptr;
         }
@@ -932,8 +1007,13 @@ public:
     void
     unregisterSession(uuid const &ident) {
         auto it = __registry__._sessions.find(ident);
-        if (it != __registry__._sessions.cend())
-            qb::detail::part<tcp::client>(*it->second).disconnect();
+        if (it != __registry__._sessions.cend()) {
+            // The class's own disconnect(), as in 3.3.0, where it has one.
+            if constexpr (requires { it->second->disconnect(); })
+                it->second->disconnect();
+            else
+                qb::detail::part<tcp::client>(*it->second).disconnect();
+        }
     }
 
     /**
