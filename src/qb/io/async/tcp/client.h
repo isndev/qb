@@ -238,6 +238,10 @@ public:
     port() const {
         return transport().peer_endpoint().port();
     }
+
+private:
+    friend struct qb::io::async::detail::registry_link_access;
+    qb::io::async::detail::registry_link<client> _registry_link; /**< Its place on its registry's list (io_handler) */
 };
 
 /**

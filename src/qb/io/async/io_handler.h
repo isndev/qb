@@ -100,33 +100,31 @@ namespace detail {
 /// The sessions of a registry that ends, let go outside its table (`io_handler::end_()`), one at a time and in the
 /// order the table's own `clear()` destroys them (its slots ascending, each slot's head taken again): the table is
 /// taken out for two sessions or more; each owner leaves its entry, the entry is erased with nothing in it, and the
-/// owner is dropped last -- the one session of a table the same way, in place. An owner that is not the session's last
-/// is `told` first: somebody else holds that session -- the dispatch it is under, a broadcast, the program --, and it
-/// ends with its server (`detail::server_end_access`). The count is read as the owner is dropped, never before: a
-/// destructor run here that takes an owner of a session still to come is seen when that session's turn comes.
+/// owner is dropped last -- the one session of a table the same way, in place. Each owner is shown to `leaving` just
+/// before it is dropped: the registry asks there whether somebody else still holds that session -- the dispatch it is
+/// under, a broadcast, the program --, as the owner's count says then, never before: a destructor run here that takes
+/// an owner of a session still to come is seen when that session's turn comes.
 /// Out of line: a registry that ends with no session pays a test, and its destructor stays small enough to be inlined
 /// where it was.
-template <typename Table, typename Told>
+template <typename Table, typename Leaving>
 QB_NOINLINE void
-let_sessions_go(Table &sessions, Told const &told) noexcept {
+let_sessions_go(Table &sessions, Leaving const &leaving) noexcept {
     if (sessions.size() > 1) {
-        Table leaving;
-        sessions.swap(leaving);
-        for (std::size_t slot = 0, slots = leaving.bucket_count(); slot != slots; ++slot) {
-            for (auto at = ska::detailv10::slot_access::head(leaving, slot); at != leaving.end();
-                 at      = ska::detailv10::slot_access::head(leaving, slot)) {
+        Table rest;
+        sessions.swap(rest);
+        for (std::size_t slot = 0, slots = rest.bucket_count(); slot != slots; ++slot) {
+            for (auto at = ska::detailv10::slot_access::head(rest, slot); at != rest.end();
+                 at      = ska::detailv10::slot_access::head(rest, slot)) {
                 const auto owner(std::move(at->second));
-                leaving.erase(at); // nothing of the program's runs in it: its value holds no owner
-                if (owner.use_count() > 1) [[unlikely]]
-                    told(*owner);
+                rest.erase(at); // nothing of the program's runs in it: its value holds no owner
+                leaving(owner);
             }
         }
     } else {
         const auto only = sessions.begin();
         const auto owner(std::move(only->second));
         sessions.erase(only);
-        if (owner.use_count() > 1) [[unlikely]]
-            told(*owner);
+        leaving(owner);
     }
 }
 
@@ -257,6 +255,10 @@ public:
 
     /**
      * @brief Get the map of active sessions
+     * @details A session the program takes out of it -- erased, moved out of its entry, the whole map swapped away, put
+     *          in another server's map -- is still a session of its server, as one extracted through extractSession()
+     *          is: held past that server's end, it ends with it, and nothing it is asked then reads the
+     *          server. So does a session the program made and put in it, unless another server registered it.
      * @return Reference to the sessions map
      */
     [[nodiscard]] session_map_t &
@@ -384,8 +386,10 @@ public:
             new_io.close();
             return nullptr;
         }
-        auto &registered   = *session;
-        auto &client       = qb::detail::part<tcp::client>(registered);
+        auto &registered = *session;
+        auto &client     = qb::detail::part<tcp::client>(registered);
+        if constexpr (listing_)
+            detail::registry_link_access::link(client, _registered);
         client.transport() = std::move(new_io);
         client.start();
         if constexpr (qb::has_on<_Derived, _Session &>) {
@@ -548,6 +552,8 @@ private:
     void
     end_held_([[maybe_unused]] _Session &session) noexcept {
         if constexpr (requires { detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session)); }) {
+            if (detail::server_end_access::told(static_cast<detail::session_io_base_t<_Session> &>(session)))
+                return; // told once
             if constexpr (requires { detail::component_of(session).server(); }) {
                 if (static_cast<const volatile void *>(std::addressof(detail::component_of(session).server()))
                     != static_cast<const volatile void *>(static_cast<_Derived *>(this)))
@@ -752,6 +758,13 @@ private:
     bool                           _listed_kept = false;
     bool                           _ending      = false; ///< the registry is being destroyed: it registers nothing
 
+    /// The part of a session that holds its place on the registry's list (`detail::registry_link`), when the session's
+    /// class has one -- its `tcp::client<>` part --: the sessions this registry registered, as long as each lives.
+    using linked_t                 = qb::detail::part_t<_Session, tcp::client>;
+    static constexpr bool listing_ = requires(linked_t &part) { detail::registry_link_access::of(part); };
+    struct no_list {};
+    std::conditional_t<listing_, linked_t *, no_list> _registered{};
+
     template <typename>
     friend struct io_handler_test_peer;
 
@@ -919,14 +932,45 @@ private:
     /// whatever it asks of it. And no session registered from then on: one a destructor registered there would die
     /// after what it reaches. registerSession() refuses it as past the cap: its transport closed, nothing allocated,
     /// nullptr.
-    /// A session somebody else still owns does not die here: it ENDS here, with its server (`end_held_()`).
-    /// A registry with no session lets none go: its destructor keeps that one test, and the rest is out of line
-    /// (`detail::let_sessions_go`).
+    /// A session somebody else still owns does not die here: it ENDS here, with its server (`end_held_()`) -- once the
+    /// table let all of its own go, each session found as it was in 3.3.0 by the destructors that run there. Those are
+    /// the sessions on the registry's list (`end_registered_()`): every session it registered and that lives, whichever
+    /// way it left the table, and a session the program put in the table itself and somebody else holds, listed as the
+    /// table lets it go -- unless it is on another registry's list already, whose end it is. A session class with no
+    /// place on a list (no `tcp::client<>` part) is told as the table lets it go.
+    /// A registry with no session lets none go: its destructor keeps two tests, and the rest is out of line
+    /// (`detail::let_sessions_go`, `end_registered_()`).
     void
     end_() noexcept {
-        _ending = true;
-        if (!_sessions.empty())
-            detail::let_sessions_go(_sessions, [this](_Session &session) noexcept { end_held_(session); });
+        if constexpr (listing_) {
+            if (!_sessions.empty()) {
+                _ending = true;
+                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
+                    auto &part = qb::detail::part<tcp::client>(*owner);
+                    if (!detail::registry_link_access::listed(part) && owner.use_count() > 1) [[unlikely]]
+                        detail::registry_link_access::link(part, _registered);
+                });
+            }
+            if (_registered) [[unlikely]]
+                end_registered_();
+        } else if (!_sessions.empty()) {
+            _ending = true;
+            detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
+                if (owner.use_count() > 1) [[unlikely]]
+                    end_held_(*owner);
+            });
+        }
+    }
+
+    /// The sessions on this registry's list once its table let go of its own: somebody else owns each -- taken out of the
+    /// table through the registry or by the program, put in another table, held across this end. Each is taken off the
+    /// list, then told (`end_held_()`): the first of the list each time, so that what telling one does to another -- its
+    /// end, its registration, refused here -- leaves the list whole.
+    QB_NOINLINE QB_COLD void
+    end_registered_() noexcept {
+        _ending = true; // what telling one runs registers nothing here
+        while (linked_t *const part = detail::registry_link_access::take_first(_registered))
+            end_held_(static_cast<_Session &>(*part));
     }
 
 public:

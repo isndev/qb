@@ -936,6 +936,24 @@ TEST(SessionRegistry, TheOneSessionOfARegistryThatEndsFindsNoSessionAndIsRunOnce
         }
 }
 
+// A registry that ends with exactly TWO sessions: its table is taken out as for three, and the destructor of neither
+// finds the other -- two is the boundary of the way a lone session is let go.
+TEST(SessionRegistry, NeitherSessionOfARegistryThatEndsWithTwoFindsTheOther) {
+    for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up}) {
+        SCOPED_TRACE(testing::Message() << "act " << static_cast<int>(act));
+        session_registry_test::ledger book;
+        {
+            session_registry_test::ending_server server;
+            for (int i = 0; i < 2; ++i)
+                ASSERT_NE(server.registerSession(session_registry_test::ending_session::transport_io_type{}, book), nullptr);
+            book.armed = act;
+        }
+        EXPECT_EQ(book.destroyed, 2u) << "a session destroyed twice, or not at all";
+        EXPECT_EQ(book.sent, 0u) << "the destructor's broadcast reached the other session";
+        EXPECT_EQ(book.read, 0u) << "the destructor found the other session";
+    }
+}
+
 // The registry emptied by clear_sessions(): the same -- its sessions die outside its table, and find it with none.
 TEST(SessionRegistry, ADestructorWhileTheRegistryIsEmptiedFindsNoSessionAndIsRunOnce) {
     for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
