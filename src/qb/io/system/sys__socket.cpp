@@ -166,6 +166,51 @@ held_address_length(const endpoint &ep, socklen_t reported) noexcept {
     return kAddressNotHeld;
 }
 
+/// What a timed call waits for.
+enum class readiness { read, write, either };
+
+#if !defined(_WIN32)
+/// The wait of a timed call on a descriptor past FD_SETSIZE, for which an fd_set has no bit: poll(), with select()'s
+/// answers -- the count, 0 with ETIMEDOUT once `left` has passed, -1 with the error --, a signal hidden as there. poll()
+/// counts whole milliseconds: rounded up, so that no wait ends before its time nor spins through its last one.
+[[nodiscard]] int
+poll_ready(socket_type s, readiness wanted, qb::duration left) noexcept {
+    pollfd one{};
+    one.fd     = s;
+    one.events = wanted == readiness::read ? POLLIN : wanted == readiness::write ? POLLOUT : POLLIN | POLLOUT;
+    for (;;) {
+        const auto whole = std::chrono::ceil<std::chrono::milliseconds>(std::max(left, qb::duration::zero())).count();
+        const auto start = std::chrono::steady_clock::now();
+        const int  n     = ::poll(&one, 1, static_cast<int>(std::min<decltype(whole)>(whole, (std::numeric_limits<int>::max)())));
+        if (n > 0 && (one.revents & POLLNVAL)) { // select() refuses a descriptor that is not open
+            socket::set_last_errno(EBADF);
+            return -1;
+        }
+        if (n > 0 || (n < 0 && socket::get_last_errno() != EINTR))
+            return n;
+        left -= std::chrono::duration_cast<qb::duration>(std::chrono::steady_clock::now() - start);
+        if (left <= qb::duration::zero()) {
+            socket::set_last_errno(ETIMEDOUT);
+            return 0;
+        }
+    }
+}
+#endif
+
+/// The wait of every timed call: select() where its sets hold the descriptor -- every one on Windows, those under
+/// FD_SETSIZE elsewhere --, poll() past it. select() alone refused those (EINVAL): in a process that holds more than a
+/// thousand descriptors no timed connect, send, receive nor readiness wait worked (Huly QB-1284).
+[[nodiscard]] int
+wait_ready(socket_type s, readiness wanted, qb::duration timeout) {
+#if !defined(_WIN32)
+    if (s >= FD_SETSIZE) [[unlikely]]
+        return poll_ready(s, wanted, timeout);
+#endif
+    fd_set readfds, writefds;
+    return socket::select(s, wanted != readiness::write ? &readfds : nullptr, wanted != readiness::read ? &writefds : nullptr, nullptr,
+                          timeout);
+}
+
 // The answer of a call given an endpoint whose Unix path does not fit (`endpoint::path_too_long()`).
 [[nodiscard]] int
 refuse_long_path() noexcept {
@@ -855,14 +900,7 @@ socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeou
 
     auto remaining = qb::duration(std::max<qb::duration::rep>(wtimeout.count(), 0));
 
-    // Do NOT FD_ZERO/FD_SET(s) here: socket::select() applies the FD_SETSIZE bound and
-    // (re)initialises both sets itself via reregister_descriptor(). Setting s here bypasses
-    // that guard, so for a high descriptor (s >= FD_SETSIZE — a process holding > 1024 fds)
-    // it is an out-of-bounds stack write on the fixed-size POSIX fd_set (CWE-787). The sets
-    // are pure out-parameters of socket::select().
-    fd_set    readfds;
-    fd_set    writefds;
-    const int sel = socket::select(s, &readfds, &writefds, nullptr, remaining);
+    const int sel = wait_ready(s, readiness::either, remaining);
     if (sel <= 0) {
         // The deadline (ETIMEDOUT), or the wait's own failure: kept across set_nonblocking(), which clears the last error
         // on Windows -- a timed connect whose deadline elapsed told 0 there (Huly QB-1284).
@@ -1084,8 +1122,7 @@ socket::handle_write_ready(const qb::duration &wtimeout) const {
 }
 int
 socket::handle_write_ready(socket_type s, const qb::duration &wtimeout) {
-    fd_set writefds;
-    return socket::select(s, nullptr, &writefds, nullptr, wtimeout);
+    return wait_ready(s, readiness::write, wtimeout);
 }
 
 int
@@ -1094,8 +1131,7 @@ socket::handle_read_ready(const qb::duration &wtimeout) const {
 }
 int
 socket::handle_read_ready(socket_type s, const qb::duration &wtimeout) {
-    fd_set readfds;
-    return socket::select(s, &readfds, nullptr, nullptr, wtimeout);
+    return wait_ready(s, readiness::read, wtimeout);
 }
 
 int
@@ -1106,8 +1142,9 @@ socket::select(socket_type s, fd_set *readfds, fd_set *writefds, fd_set *exceptf
     // On POSIX an `fd_set` is a fixed FD_SETSIZE-bit stack bitmap, so `FD_SET(s)`
     // with `s >= FD_SETSIZE` (a server easily holds > 1024 fds) is an
     // out-of-bounds stack write (CWE-787). Fail loudly instead of corrupting the
-    // stack — callers needing a high fd must take a poll-based path. (Windows'
-    // `fd_set` is a count+array of sockets, unaffected by the fd value.)
+    // stack: the caller's sets cannot hold the answer. The timed calls wait for such
+    // a descriptor with poll() (wait_ready()). (Windows' `fd_set` is a count+array of
+    // sockets, unaffected by the fd value.)
     if (s < 0 || s >= FD_SETSIZE) {
         socket::set_last_errno(EINVAL);
         return -1;
