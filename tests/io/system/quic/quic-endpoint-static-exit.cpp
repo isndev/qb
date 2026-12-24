@@ -165,7 +165,7 @@ protected:
     }
 };
 
-/// Ends the child with the endpoint closed, its close untold and its timer armed to tell it: half a second away, so that
+/// Ends the child with the endpoint closed, its close untold and its timer armed to tell it: a second away, so that
 /// no pass before the end reaches it.
 [[noreturn]] void
 run_a_close_left_to_the_timer(site const where) {
@@ -185,13 +185,13 @@ run_a_close_left_to_the_timer(site const where) {
         // the failed drain's, which goes on from the program's call
     }
     qb::io::async::event::timer *const timer = client.*qb::io::test::private_member<endpoint_timer_event>::pointer;
-    for (int failures = 1; failures < 10; ++failures) { // the retries that fail too: the tenth waits 512 ms
+    for (int failures = 1; failures < 11; ++failures) { // the retries that fail too: the eleventh waits 1024 ms
         if (!timer || !timer->is_active())
             setup_failed("no retry is armed");
-        timer->stop(); // its instant come at once, as the loop runs an expired timer
+        timer->stop(); // its instant come at once, as the loop runs an expired timer -- once, whatever the clock says
         timer->feed_event(EV_TIMER);
         raw->throw_on_next_event_drain = true;
-        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+        ev_invoke_pending(timer->loop);
     }
     if (client.current_state() != State::closed || g.calls != 0 || raw->throw_on_next_event_drain || !timer->is_active())
         setup_failed("the close is not left to the timer");
