@@ -17,6 +17,8 @@ verdict: the exit status, the place of every finding and its words, and that not
     the head says moves it (the annotation stale) and every change it says does not (the unit still pinned);
   * the script's own table over qb's two files it pins: answered, stale, two files at its path, pinned twice;
   * roots, contexts and usage: what is judged, what is only read, the vacuous runs refused (exit 2);
+  * the texts beside what the reading looks for, ordinary and not, and what a run tells its reader to do;
+  * the script's table again, with rows of this file's own in a copy of the guard;
   * the tree's own run, last: the headers the guard says it scanned under this repository's `src` counted again here
     by another reader, and its annotations counted again as comments -- the two must agree, so a guard that walks
     less of the tree fails here on the day it does, and no number in this file moves when a header is added.
@@ -36,6 +38,7 @@ Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the co
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import os
 import re
@@ -206,8 +209,11 @@ class Control:
         return top
 
     def run(self, top: str, *args: str) -> Result:
-        res = subprocess.run([sys.executable, self.guard] + list(args or ("src",)), cwd=top, capture_output=True,
-                             env=self.env)
+        try:
+            res = subprocess.run([sys.executable, self.guard] + list(args or ("src",)), cwd=top, capture_output=True,
+                                 env=self.env, timeout=120)
+        except subprocess.TimeoutExpired:  # a guard whose scan does not end fails its case, never holds the lane
+            return Result(124, "the guard did not end in 120 s")
         return Result(res.returncode, (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n"))
 
     def verdict(self, ok: bool, kind: str, label: str, detail: str = "") -> bool:
@@ -287,6 +293,14 @@ class Control:
               and (derived is None or res.derived() == derived) and res.last.startswith(SUMMARY + "OK -- "))
         self.verdict(ok, "CONFIRMED", label, res.brief() + ", %d pinned" % res.number("pinned"))
         return res
+
+    def said(self, label: str, files: dict[str, str | bytes], want: tuple[str, ...], *args: str,
+             absent: tuple[str, ...] = (), exit_code: int = 1) -> None:
+        """A tree of its own: the output holds each of `want` and none of `absent` -- what a reader is told to do."""
+        res = self.run(self.tree(files), *args)
+        lost, stray = [w for w in want if w not in res.out], [w for w in absent if w in res.out]
+        self.verdict(res.rc == exit_code and not lost and not stray, "CAUGHT" if exit_code else "CONFIRMED", label,
+                     "%s; not said %s, said %s" % (res.brief(), lost, stray))
 
     def usage(self, label: str, files: dict[str, str | bytes], words: str, *args: str) -> None:
         res = self.run(self.tree(files), *args)
@@ -1031,6 +1045,227 @@ def roots_and_usage(r: Control) -> None:
     r.verdict(res2.returncode == 2, "CAUGHT", "an output its reader closed is exit 2", "exit %d" % res2.returncode)
 
 
+def beside_the_reading(r: Control) -> None:
+    """Texts that stand beside what the reading looks for: a condition of the reading taken away, one at a time, leaves
+    every case above green and changes the verdict on one of these."""
+    slashes = whole("a header-name holds `//`")
+    r.batch("ordinary texts beside what the reading looks for", [
+        Case("an indented #include whose name holds //", "  #include <a//b.h>\n", slashes),
+        Case("a constant that ends in E at a line's end, an #include below it",
+             "#define QB_MASK 0xFE\n#include <a//b.h>\n", slashes),
+        Case("an apostrophe in an #error, an #include below it", "#error don't\n#include <a//b.h>\n", slashes),
+        Case("near it: a quoted name that holds //", '#include "../qb//io.h"\n'),
+        Case("near it: a quoted name that holds an apostrophe", "#include \"it's.h\"\n"),
+        Case("a comment directly behind a constant that ends in E", "int q = 0xE/* NDEBUG */;\n"),
+        Case("a number of two digits plus a character, then the name", "int q = 12+'a'; int level = NDEBUG;\n",
+             own(1, "NDEBUG")),
+        Case("a raw string directly behind a number and a comma, then the name",
+             'void g() { f(1,R"(")"); int level = NDEBUG; }\n', own(1, "NDEBUG")),
+        Case("a variable named embed, first on its line", "void f(int embed) {\n    embed = 3;\n}\n"),
+        Case("a division by a number, then the name", "int half = n/2; int level = NDEBUG;\n",
+             own(1, "NDEBUG")),
+        Case("a wide string that opens a parenthesis, then the name", 'const wchar_t *w = L"x("; int level = NDEBUG;\n',
+             own(1, "NDEBUG")),
+        Case("code behind a block comment that began on the line above", "int a; /* x\n y */ int level = NDEBUG;\n",
+             own(2, "NDEBUG")),
+        Case("a nested #ifdef that names __pragma is no pragma",
+             "#ifdef NDEBUG " + allow("pr.h", "#ifdef NDEBUG", "#ifdef __pragma", "#endif", "int a;")
+             + "\n#ifdef __pragma\n#endif\nint a;\n#endif\n", name="pr.h", pinned=1),
+        Case("a #define that ends in `return`, a `;` on the next line", "#ifdef NDEBUG\n#define QB_R return\n;\n#endif\n",
+             closed(1, 2, "under `#ifdef NDEBUG`", "returns")),
+        Case("a governed #error whose text says `return a value`",
+             "#ifdef NDEBUG\n#error this function must return a value\n#endif\n", under(1, "#ifdef NDEBUG")),
+        Case("a blank line inside an `assert` that writes is not in its digest",
+             fn("    assert(n == 1 &&", "", "           ++n); " + allow("bl.h", "assert(n == 1 &&", "++n);")),
+             name="bl.h", pinned=1),
+        Case("a branch that holds a pragma and a name CMake defines: the pragma is said",
+             "#ifdef NDEBUG\n#pragma pack(1)\nint a = QB_C;\n#endif\n",
+             closed(1, 2, "under `#ifdef NDEBUG`", "pragma")),
+        Case("the template that defines it", "#pragma once\n#cmakedefine QB_C\n", name="tc.h.cmakein"),
+        Case("a template's #pragma once defines no `once`",
+             "#ifdef NDEBUG " + allow("on.h", "#ifdef NDEBUG", "int once;") + "\nint once;\n#endif\n", name="on.h",
+             pinned=1),
+        Case("a template's conditional whose own line holds an @VAR@",
+             "#if defined(NDEBUG) && @QB_FLAG@\nint a;\n#endif\n", under(1, "#if defined(NDEBUG) && @QB_FLAG@"),
+             name="tv.h.cmakein"),
+    ])
+    r.batch("texts a compiler takes and few headers hold", [
+        Case("a name that ends in R behind a `$`, before a string", 'const char *s = $R"x(";\nint level = NDEBUG;\n',
+             own(2, "NDEBUG")),
+        Case("a string's suffix named R", 'auto a = "x"R;\nint b;\n'),
+        Case("a # inside a line of code no compiler reads", "#if 0\nx # include <a//b.h>\n#endif\n"),
+        Case("__has_include outside a directive, in code no compiler reads",
+             "#if 0\nint q = __has_include(<a//b.h>);\n#endif\n"),
+        Case("a string behind R that is no raw string, in code no compiler reads",
+             '#if 0\nconst char *s = R"a b"; int level = NDEBUG;\n#endif\n', own(2, "NDEBUG")),
+        Case("an #include never closed on its line, a `>` below it",
+             "#if 0\n#include <a\nint level = NDEBUG; bool more = 1 > 0;\n#endif\n", own(3, "NDEBUG")),
+        Case("a number whose exponent's sign is followed by a prefix, as a macro's argument",
+             'const char *q = QB_S(0xE+R"("NDEBUG")");\n', own(1, "NDEBUG")),
+        Case("a blank as a character directly behind a digit, a string directly behind it",
+             "const char *q = QB_S(1' '\"x\"); int level = NDEBUG;\n", own(1, "NDEBUG")),
+        Case("a backslash that ends the file's last line", "int level = NDEBUG \\\n", own(1, "NDEBUG")),
+        Case("the name behind an #else, which a compiler reads past", "#ifdef QB_X\nint a;\n#else NDEBUG\nint b;\n#endif\n"),
+        Case("the name behind an #undef's, which a compiler reads past",
+             "#undef QB_U NDEBUG\n#ifdef QB_U\nint a;\n#endif\n"),
+        Case("a #cmakedefine in a header that is no template, in lines no compiler reads",
+             "#if 0\n#cmakedefine QB_P\n#endif\n#ifdef NDEBUG "
+             + allow("cm.h", "#ifdef NDEBUG", "int a = QB_P;") + "\nint a = QB_P;\n#endif\n", name="cm.h", pinned=1),
+        Case("a template's #undef with an @VAR@ behind it", "#undef QB_V @QB_W@\n", name="tu.h.cmakein"),
+        Case("the name it undefines is no name CMake defines",
+             "#ifdef NDEBUG " + allow("un.h", "#ifdef NDEBUG", "int a = QB_V;", "#undef QB_V @QB_W@")
+             + "\nint a = QB_V;\n#endif\n", name="un.h", pinned=1),
+        Case("a nested conditional that governs and names __COUNTER__: one refusal, the outer's",
+             "#ifdef NDEBUG\n#if DEBUG + __COUNTER__\nint a;\n#endif\n#endif\n",
+             closed(1, 2, "under `#ifdef NDEBUG`", "counter")),
+    ])
+    r.batch("texts no compiler takes: the scan ends, and says what it says of the rest", [
+        Case("two backslashes at the end of an unclosed literal, a blank line below",
+             "#error don't\\\\\n\nint level = NDEBUG;\n", own(3, "NDEBUG")),
+        Case("a quote behind a number, the file's last character", "#error 6'"),
+        Case("a raw string never closed", 'const char *s = R"(abc\nint level = NDEBUG;\n'),
+        Case("an `assert` never closed", "void f(int n) {\n    assert(++n", writes(2)),
+        Case("a comment that holds a conditional, then one never closed: the first refusal is said",
+             "/*\n#ifdef QB_X\n*/\n#if QB_Y\nint a;\n", whole("line 2 begins with a conditional's directive")),
+    ])
+    r.refused("a macro defined as itself in a governed branch: the scan ends",
+              {"src/a.h": "#ifdef NDEBUG\n#define QB_L QB_L\n#endif\n"}, {"src/a.h": [under(1, "#ifdef NDEBUG")]},
+              derived=["QB_L"])
+    r.refused("a header refused whole derives nothing",
+              {"src/a.h": "#ifdef NDEBUG\n#define QB_Z 1\n", "src/b.h": "#ifdef QB_Z\nint z;\n#endif\n"},
+              {"src/a.h": [whole("line 1: a conditional never closed")]}, derived=[])
+    r.accepted("--units-to before --context, the order the usage line prints",
+               {"src/a.h": "int a;\n", "ctx/b.h": "int b;\n"}, "--units-to", "u.tsv", "--context", "ctx", "src")
+    r.usage("an empty path", {"src/a.h": "int a;\n"}, "no other option but -h", "")
+    top = r.tree({"src/a.h": "int level = NDEBUG; // caf\u00e9\n"})
+    kept, r.env = r.env, {k: v for k, v in r.env.items() if k != "PYTHONUTF8"}
+    r.env.update(PYTHONIOENCODING="ascii")
+    try:
+        res = r.run(top)
+    finally:
+        r.env = kept
+    r.verdict(res.rc == 1 and len(res.findings) == 1, "CAUGHT", "a line that is not ASCII, the output's encoding ASCII",
+              res.brief())
+    if os.name == "posix":
+        top = r.tree({"src/a.h": "int a;\n"})
+        res2 = subprocess.run(["/bin/sh", "-c", 'exec "$@" >&-', "sh", sys.executable, r.guard, "src"], cwd=top,
+                              capture_output=True, env=r.env, timeout=120)
+        r.verdict(res2.returncode == 2, "CAUGHT", "a clean tree, the output closed: exit 2, never a pass",
+                  "exit %d: %s" % (res2.returncode, res2.stderr[-200:]))
+    else:
+        r.skip("a clean tree, the output closed: exit 2, never a pass", "no shell to close it")
+
+
+def what_is_said(r: Control) -> None:
+    """The words a reader acts on: where the comment goes, what the lines are, which advice closes the run."""
+    print("what a run says beside its findings:")
+    comments, rewriting = "A line a build mode alone compiles is refused", "A finding that prints no comment to write"
+    r.said("a refusal a comment answers: the advice on comments, and no other", {"src/a.h": "int level = NDEBUG;\n"},
+           (comments, "to keep it, end line 1 with: "), absent=(rewriting,))
+    r.said("a refusal no comment answers: the advice on rewriting, and no other",
+           {"src/a.h": "#ifdef NDEBUG\n#pragma pack(1)\n#endif\n"}, (rewriting,), absent=(comments, "to keep it"))
+    r.said("a // comment on another line leaves the place's instruction alone",
+           {"src/a.h": "// top\nint level = NDEBUG;\n"}, ("to keep it, end line 2 with: ",))
+    r.said("a block comment that ends the place is not replaced", {"src/a.h": "int level = NDEBUG; /* why */\n"},
+           ("to keep it, end line 1 with: ",))
+    r.said("a // comment that ends the place, begun on it, is replaced", {"src/a.h": "int level = NDEBUG; // why\n"},
+           ("to keep it, replace the `//` comment that ends line 1 with: ",))
+    r.said("a line that names a macro and whose `assert` writes: both are said",
+           {"src/a.h": fn("    int x = NDEBUG; assert(++n);")},
+           ("a line that names `NDEBUG`: it expands, or selects, differently by build mode, and whose `assert` argument "
+            "writes",))
+    r.said("an #error is no code: `debug` in it is not named", {"src/a.h": "#error NDEBUG debug\n"},
+           ("a line that names `NDEBUG`: it expands",))
+    r.said("the lines of a refused branch are shown", {"src/a.h": "#ifdef NDEBUG\nint a;\n#endif\n"},
+           ("     2 | int a;",), absent=("     1 | #ifdef NDEBUG",))
+    r.said("a refused directive with no line under it is shown", {"src/a.h": "#if NDEBUG + __COUNTER__\n#endif\n"},
+           ("     1 | #if NDEBUG + __COUNTER__",))
+    r.said("a line end that is a carriage return: its escape", {"src/a.h": "int a;\rint b;\n"}, ("escape, `\\r`",))
+    r.said("a line end that is U+0085: its escape", {"src/a.h": "int a;\u0085int b;\n"}, ("escape, `\\u0085`",))
+    # A digest written out: one asked for otherwise would void the pins a header already holds.
+    r.said("code behind a block comment that began above: its own line is shown, and its digest asked for",
+           {"src/a.h": "int a; /* x\n y */ int level = NDEBUG;\n"},
+           ("     2 |  y */ int level = NDEBUG;", "abi-lint: allow b561f4ea02b5 "), absent=("     1 | int a;",))
+    r.said("a backslash that ends the file's last line: the digest of that line alone",
+           {"src/a.h": "int level = NDEBUG \\\n"}, ("abi-lint: allow e57cdc26b326 ",))
+    pinned = "#ifndef NDEBUG " + allow("a.h", "#ifndef NDEBUG", "int dbg;")
+    alone = "int level = NDEBUG;"
+    r.said("a pinned unit is listed with its lines, and a branch's with its directive",
+           {"src/a.h": member(pinned), "src/b.h": "%s %s\n" % (alone, allow("b.h", alone))},
+           ("1 governed line(s) (4-4) under `#ifndef NDEBUG`: " + REASON, "1 governed line(s) (1-1): " + REASON,
+            "0 derived macro(s)."), exit_code=0)
+    stale = "are stale at once"
+    old = member("#ifndef NDEBUG // abi-lint: allow 0123456789ab " + REASON)
+    r.said("one annotation stale alone is no word on the root", {"src/x.h": old}, ("1 finding(s)",), absent=(stale,))
+    r.said("two stale beside three that stand are no word on the root", dict(
+        {"src/x.h": old, "src/y.h": old}, **{"src/%s.h" % n: member("#ifndef NDEBUG " + allow(
+            n + ".h", "#ifndef NDEBUG", "int dbg;")) for n in "abc"}), ("2 finding(s)",), absent=(stale,))
+    if os.name != "posix":
+        r.skip("the system's own words on what cannot be read", "another system's words")
+        return
+
+    def because(number: int) -> str:
+        return ": %s\n" % os.strerror(number)
+
+    r.usage("a list of units that cannot be written: the system's reason, once", {"src/a.h": "int a;\n"},
+            "to nowhere/units.tsv" + because(errno.ENOENT), "--units-to", "nowhere/units.tsv", "src")
+    top = r.tree({"src/a.h": "int a;\n"})
+    os.symlink("round.h", os.path.join(top, "src", "round.h"))
+    res = r.run(top)
+    r.verdict(res.rc == 2 and "src/round.h is" + because(errno.ELOOP) in res.out, "CAUGHT",
+              "a link to itself: the system's reason, once", res.brief())
+
+
+def own_table(r: Control, guard: str) -> None:
+    """The script's table with rows of this control's own, in a copy of the guard: what each row does, on texts made
+    for it."""
+    print("the script's own table, with rows made here:")
+    with open(guard, encoding="utf-8") as fh:
+        source = fh.read()
+    table = re.compile(r"^PINNED_IN_SCRIPT = \(\n.*?^\)\n", re.S | re.M)
+    if len(table.findall(source)) != 1 or 'NOT_DERIVED = ("EV_FEATURES",)' not in source:
+        raise CannotRun("the guard's table is not where this control reads it")
+    name = os.path.basename(guard)
+    body = "#ifdef NDEBUG\n%s\n#endif\n"
+    defines = "#define EV_FEATURES (NDEBUG + 1)"
+    x, y = body % defines, body % "int y;"
+    row_x = ("a/x.h", digest("a/x.h", "#ifdef NDEBUG", defines, "#ifdef NDEBUG\n" + defines))
+    row_y = ("a/y.h", digest("a/y.h", "#ifdef NDEBUG", "int y;"))
+    pack = ("a/p.h", digest("a/p.h", "#ifdef NDEBUG", "#pragma pack(1)"))
+    flat = ("x.h", digest("x.h", "#ifdef NDEBUG", "int x;"))
+    user = {"src/user.h": "#ifdef EV_FEATURES\nint u;\n#endif\n"}
+
+    def with_rows(*rows: tuple[str, str]) -> None:
+        r.guard = os.path.join(r.work, "table", name)
+        os.makedirs(os.path.dirname(r.guard), exist_ok=True)
+        with open(r.guard, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(table.sub(lambda _m: "PINNED_IN_SCRIPT = (\n%s)\n" % "".join(
+                "    (%r, %r, %r),\n" % (path, d, REASON) for path, d in rows), source))
+
+    kept = r.guard
+    try:
+        with_rows(row_x, row_y)
+        r.accepted("two files pinned: the rows of one ask nothing of the other, and its macro derives nothing, even "
+                   "defined by a build-mode macro", dict({"src/a/x.h": x, "src/a/y.h": y}, **user), pinned=2,
+                   derived=[])
+        with_rows(row_x)
+        r.refused("two files at a row's path: the row answers neither",
+                  {"src/a/x.h": x, "ctx/a/x.h": x.replace("+ 1", "+ 2")},
+                  {name: [(0, "and 2 files are read at that path"), (0, "a stale pin never stays")],
+                   "src/a/x.h": [under(1, "#ifdef NDEBUG")]}, "--context", "ctx", "src")
+        with_rows(pack)
+        r.refused("a row that pins a line no reason answers: the line is refused, the row is not stale",
+                  {"src/a/p.h": body % "#pragma pack(1)"},
+                  {"src/a/p.h": [closed(1, 2, "under `#ifdef NDEBUG`", "pragma")]})
+        with_rows(flat)
+        r.accepted("a row whose path has no directory answers the file under a root", {"src/x.h": body % "int x;"},
+                   pinned=1)
+        r.refused("the same file given by its path is read under no root: the row does not answer it",
+                  {"src/x.h": body % "int x;"}, {"src/x.h": [under(1, "#ifdef NDEBUG")]}, "src/x.h")
+    finally:
+        r.guard = kept
+
+
 def links_and_permissions(r: Control) -> None:
     print("links and what cannot be read:")
     member_text = member("#ifndef NDEBUG")
@@ -1068,6 +1303,11 @@ def links_and_permissions(r: Control) -> None:
         res = r.run(top)
         r.verdict(res.rc == 2 and "a link to nothing" in res.out, "CAUGHT", "a link to nothing is an error",
                   res.brief())
+        top = r.tree({"src/a.h": "int a;\n", "LICENSE": "x\n"})
+        os.symlink("../LICENSE", os.path.join(top, "src", "LICENSE"))
+        res = r.run(top)
+        r.verdict(res.rc == 0 and res.number("headers") == 1, "CONFIRMED",
+                  "a link to a file that is no header is passed over", res.brief())
         top = r.tree({"src/a.h": "int a;\n"})
         os.symlink("nothing", os.path.join(top, "src", "sub"))
         res = r.run(top)
@@ -1075,6 +1315,10 @@ def links_and_permissions(r: Control) -> None:
                   "a link to nothing, whose name is no header's, may have been a directory: an error", res.brief())
     if hasattr(os, "mkfifo"):
         top = r.tree({"src/a.h": "int a;\n"})
+        os.mkfifo(os.path.join(top, "src", "pipe"))
+        res = r.run(top)
+        r.verdict(res.rc == 0 and res.number("headers") == 1, "CONFIRMED",
+                  "a pipe whose name is no header's is passed over", res.brief())
         os.mkfifo(os.path.join(top, "src", "b.h"))
         res = r.run(top)
         r.verdict(res.rc == 2 and "or no file" in res.out, "CAUGHT", "a pipe with a header's name is an error",
@@ -1090,7 +1334,7 @@ def links_and_permissions(r: Control) -> None:
         res = r.run(top)
     finally:
         os.chmod(os.path.join(top, "src", "locked.h"), 0o600)
-    r.verdict(res.rc == 2 and "cannot read src/locked.h" in res.out, "CAUGHT", "a file that cannot be read is an error",
+    r.verdict(res.rc == 2 and "cannot read src/locked.h: %s\n" % os.strerror(errno.EACCES) in res.out, "CAUGHT", "a file that cannot be read is an error",
               res.brief())
     top = r.tree({"src/a.h": "int a;\n", "src/locked/b.h": "int b;\n"})
     os.chmod(os.path.join(top, "src", "locked"), 0)
@@ -1098,7 +1342,7 @@ def links_and_permissions(r: Control) -> None:
         res = r.run(top)
     finally:
         os.chmod(os.path.join(top, "src", "locked"), 0o700)
-    r.verdict(res.rc == 2 and "cannot list the directory src/locked" in res.out, "CAUGHT",
+    r.verdict(res.rc == 2 and "cannot list the directory src/locked: %s\n" % os.strerror(errno.EACCES) in res.out, "CAUGHT",
               "a directory that cannot be listed is an error", res.brief())
 
 
@@ -1171,6 +1415,9 @@ def main() -> int:
         digests(r)
         script_table(r, guard)
         roots_and_usage(r)
+        beside_the_reading(r)
+        what_is_said(r)
+        own_table(r, guard)
         links_and_permissions(r)
         own_tree(r, args.tree)
         total = r.caught + r.confirmed + len(r.missed)
