@@ -49,6 +49,7 @@ What survives a no-SSL build is everything declared before the first `#ifdef QB_
 std::string h = qb::crypto::sha256("payload");          // 32 raw bytes
 std::string m = qb::crypto::md5("payload");             // 16 raw bytes
 //   also: qb::crypto::sha1 (20), qb::crypto::sha512 (64)
+//   An EMPTY string means the digest was not computed (OpenSSL refused it): refuse it when comparing two digests.
 
 // Hex is a separate step, and the default range is UPPERCASE.
 std::string hex = qb::crypto::to_hex_string(h, qb::crypto::range_hex_lower);
