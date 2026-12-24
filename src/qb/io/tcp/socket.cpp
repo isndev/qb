@@ -27,6 +27,7 @@
 #include <limits>
 #include <qb/io/async/lingering_close.h> /* async::detail::out_of_descriptors, release_closing_sockets */
 #include <qb/io/tcp/socket.h>
+#include <qb/utility/branch_hints.h> // QB_NOINLINE, QB_COLD
 
 namespace qb::io::tcp {
 
@@ -46,6 +47,15 @@ tcp_open_family_refuses(socket const &self, qb::io::endpoint const &ep) noexcept
     io::socket::set_last_errno(ep.path_too_long() ? socket_error_name_too_long : EAFNOSUPPORT);
     return true;
 }
+
+// No descriptor left for `self`. The sockets this thread's loop is closing after their peer hold some, as a courtesy to
+// those peers: they are closed at once, oldest first, and the socket is asked for again -- the loop's cap must never cost
+// the process a descriptor it needs (Huly QB-1270). Out of line: in line, every init() kept a frame for it.
+[[nodiscard]] QB_NOINLINE QB_COLD bool
+opened_in_a_closing_sockets_place(io::socket &self, int af) noexcept {
+    return async::detail::out_of_descriptors(io::socket::get_last_errno()) && async::detail::release_closing_sockets() != 0
+           && self.open(af, SOCK_STREAM, 0);
+}
 } // namespace
 
 socket::socket(io::socket &&sock) noexcept
@@ -62,14 +72,8 @@ socket::operator=(io::socket &&sock) noexcept {
 
 int
 socket::init(int af) noexcept {
-    if (!io::socket::open(af, SOCK_STREAM, 0)) {
-        // No descriptor left for this socket. The sockets this thread's loop is closing after their peer hold some,
-        // as a courtesy to those peers: they are closed at once, oldest first, and the socket is asked for again --
-        // the loop's cap must never cost the process a descriptor it needs (Huly QB-1270).
-        if (!async::detail::out_of_descriptors(io::socket::get_last_errno()) || async::detail::release_closing_sockets() == 0
-            || !io::socket::open(af, SOCK_STREAM, 0))
-            return -1;
-    }
+    if (!io::socket::open(af, SOCK_STREAM, 0) && !opened_in_a_closing_sockets_place(*this, af)) [[unlikely]]
+        return -1;
     if (af != AF_UNIX) // a Unix socket has no TCP option: refused on every system
         set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
     return 0;
