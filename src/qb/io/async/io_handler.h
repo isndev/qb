@@ -171,9 +171,12 @@ private:
     session_map_t _sessions;                               /**< Map of active sessions */
     std::size_t   _max_sessions = QB_DEFAULT_MAX_SESSIONS; /**< Maximum number of sessions allowed */
     using owner_t               = std::shared_ptr<_Session>;
-    /// What a broadcast reads once the code it ran has returned: whether the registry was destroyed under it.
+    /// What a broadcast reads once code of the program's it ran has returned: where its sending stops. The end of the
+    /// owners it snapshot -- or their start, from the moment the registry is destroyed under it: no session after the one
+    /// being served is asked or given anything, and a stop that is no longer the end of the owners is how the broadcast
+    /// knows its registry is gone. A broadcast with no owner runs no code under which the registry could end.
     struct broadcast_mark {
-        bool destroyed = false;
+        owner_t *stop = nullptr;
     };
     /**
      * @brief The block a broadcast snapshots the sessions' owners into, kept from one broadcast to the next.
@@ -183,8 +186,9 @@ private:
      * them that the registry keeps by this one pointer; outside a broadcast it holds none. The broadcast under way
      * leaves the address of its mark in `_broadcast` -- which is also what tells a broadcast made under it to snapshot
      * into a block of its own -- and lets its owners go from its own copy of the pointer: the last owner of a session
-     * that left runs that session's destructor there, which may end the registry. The registry's destructor then sets
-     * the mark and leaves the block to that broadcast, which frees it and reads nothing of the registry.
+     * that left runs that session's destructor there, which may end the registry. The registry's destructor then moves
+     * the mark's stop to the start of the block -- the broadcast gives nothing to another session -- and leaves the block
+     * to that broadcast, which frees it and reads nothing of the registry.
      * @note Thread-affine: this handler is single-threaded by design (see class docs).
      */
     mutable owner_t        *_scratch      = nullptr;
@@ -204,11 +208,12 @@ public:
 
     /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()) -- the
     /// broadcast's block among it: a destructor that broadcasts there takes it when no broadcast is under way. Then the
-    /// block: freed, or left to the broadcast this registry is destroyed under, whose mark says so.
+    /// block: freed, or left to the broadcast this registry is destroyed under, whose mark says so -- its stop moved to
+    /// the start of the block, which is where that broadcast's owners begin: it serves no session more.
     ~io_handler() {
         end_();
         if (_broadcast)
-            _broadcast->destroyed = true; // a broadcast is under way: the block is its own from here, and it frees it
+            _broadcast->stop = _scratch; // a broadcast is under way: it stops, and the block is its own from here
         else if (_scratch)
             std::allocator<owner_t>().deallocate(_scratch, _scratch_room);
     }
@@ -522,19 +527,25 @@ private:
     }
 
     /// One broadcast that no other is under: the owners of the sessions registered now, in the registry's block, and
-    /// the mark the registry's destructor sets. Its end lets the owners go from its own copy of the block's address --
-    /// a session's destructor may run there and end the registry -- and reads the mark before anything of the registry.
+    /// the mark the registry's destructor moves. It sends up to the mark's stop, read again after each session: a
+    /// comparison by order, since a stop moved to the start is behind the session being served. Its end lets the owners
+    /// go up to their own end, from its own copy of the block's address -- a session's destructor may run there and end
+    /// the registry -- and reads the mark before anything of the registry.
     struct broadcast_pass {
         io_handler    *registry;
         owner_t       *first;
-        owner_t       *last;
         std::size_t    room;
+        owner_t       *last;
         broadcast_mark mark;
 
+        /// The owners are snapshot first -- which runs no code of the program's -- and the mark, whole, is given to the
+        /// registry after: its stop is written once.
         QB_GNU_ALWAYS_INLINE explicit broadcast_pass(io_handler &of)
             : registry(&of)
             , first(of.scratch_for_(of._sessions.size()))
-            , room(of._scratch_room) {
+            , room(of._scratch_room)
+            , last(of.snapshot_into_(first))
+            , mark{last} {
             // The address of a mark on the stack, stored in the registry: g++ 12 and later (-Wdangling-pointer, in -Wall)
             // cannot see that the pass takes it back at its end -- or that the registry is gone when it does not. A
             // false positive, silenced at this one store, as the frames of destructible.h do.
@@ -546,29 +557,32 @@ private:
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
-            last = of.snapshot_into_(first);
         }
         broadcast_pass(broadcast_pass const &)            = delete;
         broadcast_pass &operator=(broadcast_pass const &) = delete;
         QB_GNU_ALWAYS_INLINE ~broadcast_pass() noexcept {
             for (owner_t *at = first; at != last; ++at)
                 at->~owner_t(); // the last owner of a session that left: its destructor runs here
-            if (mark.destroyed) [[unlikely]]
-                std::allocator<owner_t>().deallocate(first, room);
+            if (mark.stop != last) [[unlikely]]
+                std::allocator<owner_t>().deallocate(first, room); // the registry is gone: the block is this broadcast's
             else
                 registry->_broadcast = nullptr;
         }
     };
 
     /// A broadcast made under another -- from a session's handler or destructor that the first one ran --: its owners
-    /// in a block of its own, freed at its end. Nothing of the registry is read after the code it runs.
+    /// in a block of its own, freed at its end, and a frame on the registry's lifetime, which the registry's mark does
+    /// not reach: it serves a session only while the registry lives (`sending()`), asked before each. Nothing of the
+    /// registry is read after the code it runs.
     struct nested_pass {
-        owner_t          *first = nullptr;
-        owner_t          *last  = nullptr;
-        const std::size_t room;
+        detail::registry_lifetime::frame lifetime;
+        owner_t                         *first = nullptr;
+        owner_t                         *last  = nullptr;
+        const std::size_t                room;
 
         explicit nested_pass(io_handler &of)
-            : room(of._sessions.size()) {
+            : lifetime{&of._registry_lifetime}
+            , room(of._sessions.size()) {
             if (room)
                 first = std::allocator<owner_t>().allocate(room);
             last = of.snapshot_into_(first);
@@ -581,15 +595,22 @@ private:
             if (first)
                 std::allocator<owner_t>().deallocate(first, room);
         }
+        /// Whether `at` is a session still to serve: one of the owners, in a registry that lives.
+        [[nodiscard]] bool
+        sending(owner_t const *at) const noexcept {
+            return at != last && !lifetime.destroyed();
+        }
     };
 
 public:
     /**
      * @brief Broadcast data to all sessions
      *
-     * Sends the provided data to all active sessions. Each operand is given to a session through its class's
-     * `operator<<`: a session class that declares one of its own receives the broadcast there, as in 3.3 -- the writes
-     * qb makes for a session itself never go through it.
+     * Sends the provided data to the sessions registered when the broadcast starts -- one that leaves during it is
+     * still sent to -- until the registry ends: a session's `operator<<` that ends its server ends the broadcast, the
+     * session being served given every operand and no other session anything. Each operand is given to a session
+     * through its class's `operator<<`: a session class that declares one of its own receives the broadcast there, as
+     * in 3.3 -- the writes qb makes for a session itself never go through it.
      *
      * @tparam _Args Types of data to send
      * @param args Data to send to all sessions
@@ -601,13 +622,13 @@ public:
         auto *const self = static_cast<_Derived *>(this);
         if (_broadcast) [[unlikely]] {
             nested_pass pass{*this};
-            for (owner_t *at = pass.first; at != pass.last; ++at)
+            for (owner_t *at = pass.first; pass.sending(at); ++at)
                 (**at << ... << args);
             return *self;
         }
 
         broadcast_pass pass{*this};
-        for (owner_t *at = pass.first; at != pass.last; ++at)
+        for (owner_t *at = pass.first; at < pass.mark.stop; ++at)
             (**at << ... << args);
         return *self;
     }
@@ -615,7 +636,8 @@ public:
     /**
      * @brief Broadcast data to selected sessions
      *
-     * Sends the provided data to sessions that match the given predicate.
+     * Sends the provided data to sessions that match the given predicate, as stream() does and until the registry
+     * ends: no session is asked the predicate, or given anything, after the one under which the server ended.
      *
      * @tparam _Func Type of the selection predicate
      * @tparam _Args Types of data to send
@@ -629,14 +651,14 @@ public:
         auto *const self = static_cast<_Derived *>(this);
         if (_broadcast) [[unlikely]] {
             nested_pass pass{*this};
-            for (owner_t *at = pass.first; at != pass.last; ++at)
+            for (owner_t *at = pass.first; pass.sending(at); ++at)
                 if (func(**at))
                     (**at << ... << args);
             return *self;
         }
 
         broadcast_pass pass{*this};
-        for (owner_t *at = pass.first; at != pass.last; ++at)
+        for (owner_t *at = pass.first; at < pass.mark.stop; ++at)
             if (func(**at))
                 (**at << ... << args);
         return *self;
