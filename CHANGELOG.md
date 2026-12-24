@@ -1957,7 +1957,6 @@ policy.
   stayed in its server, or took out the one registered under the id it now had, and `shared()` gave that one. The key
   is kept beside qb's own `id()` underneath, which stays the one drawn as the session was made: its end takes that
   session out and no other. Case: `qb-io-test-system-program-registry`.
-
 - **A session whose destructor reaches its server is destroyed once (Huly QB-1284).** `qb::unordered_map` destroyed an
   entry's value before it unlinked the node -- in `erase()`, `clear()` and its destructor -- and `io_handler`'s table
   holds a session's last owner where a program erases or clears through `sessions()`, where the server is destroyed with
