@@ -325,9 +325,9 @@ NanoLogLine::stringify(std::ostream &os) {
     stringify(os, b, end);
 
     // qb fork (Huly QB-1283): a record cut short says so, and why -- what it holds is the line up to the cut.
-    if (m_cut == cut_memory)
+    if (m_buffer_size == cut_memory)
         os << " [cut: memory exhausted]";
-    else if (m_cut == cut_format)
+    else if (m_buffer_size == cut_format)
         os << " [cut: a field could not be formatted]";
 
     os << std::endl;
@@ -402,16 +402,19 @@ NanoLogLine::stringify(std::ostream &os, char *start, char const *const end) {
 }
 
 namespace {
-// qb fork (Huly QB-1283): where a record's next field goes, `bytes` bytes free after it -- in a larger buffer when the
-// record's does not hold them, as is nearly always so here. Null when that one cannot be allocated: the record's buffer
-// stands, and cut() takes back the capacity written just before, which it never had. qb fork (Huly QB-1284): inline in the
-// two writers below -- as a call it saved and restored registers that a long text did not pay for in 3.3.
+// qb fork (Huly QB-1283): where a record's next field goes, its `bytes` bytes counted in `used` -- in a larger buffer when
+// the record's does not hold them, as is nearly always so here. Null when that one cannot be allocated: the record's buffer
+// and `used` stand, and cut() writes over the capacity it never had. qb fork (Huly QB-1284): inline in the two writers
+// below -- as a call it saved and restored registers that a long text did not pay for in 3.3.
 QB_GNU_ALWAYS_INLINE char *
-make_room(size_t const bytes, size_t const used, size_t &capacity, std::unique_ptr<char[]> &heap, char *const stack) noexcept {
+make_room(size_t const bytes, size_t &used, size_t &capacity, std::unique_ptr<char[]> &heap, char *const stack) noexcept {
     char *const  own      = heap.get();
-    size_t const required = used + bytes;
-    if (required <= capacity) [[unlikely]]
-        return (own ? own : stack) + used;
+    size_t const before   = used;
+    size_t const required = before + bytes;
+    if (required <= capacity) [[unlikely]] {
+        used = required;
+        return (own ? own : stack) + before;
+    }
     capacity = std::max(own ? 2 * capacity : size_t{512}, required);
     char *larger;
     try {
@@ -420,11 +423,12 @@ make_room(size_t const bytes, size_t const used, size_t &capacity, std::unique_p
     } catch (...) { // std::bad_alloc
         return nullptr;
     }
+    used = required;
     (void) heap.release(); // `own`, read below, then freed
     heap.reset(larger);
-    std::memcpy(larger, own ? own : stack, used);
+    std::memcpy(larger, own ? own : stack, before);
     delete[] own;
-    return larger + used;
+    return larger + before;
 }
 } // namespace
 
@@ -440,7 +444,7 @@ NanoLogLine::encode_scalar(void const *value, size_t size, Tag tag) noexcept {
     static_assert(TupleIndex<double, SupportedTypes>::value == tag_double, "tag_double");
     static_assert(TupleIndex<string_literal_t, SupportedTypes>::value == tag_literal, "tag_literal");
     static_assert(TupleIndex<char *, SupportedTypes>::value == tag_text, "tag_text");
-    if (m_cut != cut_none)
+    if (is_cut())
         return; // qb fork (Huly QB-1283): a cut record takes no field
     char *const b = make_room(1 + size, m_bytes_used, m_buffer_size, m_heap_buffer, m_stack_buffer);
     if (b == nullptr) {
@@ -449,7 +453,6 @@ NanoLogLine::encode_scalar(void const *value, size_t size, Tag tag) noexcept {
     }
     b[0] = static_cast<char>(tag);
     std::memcpy(b + 1, value, size);
-    m_bytes_used += 1 + size;
 }
 
 // qb fork (Huly QB-367): a text field is its type tag, its length on 32 bits, then its bytes -- all of them, NUL bytes
@@ -458,26 +461,22 @@ NanoLogLine::encode_scalar(void const *value, size_t size, Tag tag) noexcept {
 // read back as the same bytes. Out of line: the buffer could not hold the field (append_text, nanolog.h).
 void
 NanoLogLine::encode_c_string(char const *arg, size_t length) noexcept {
-    if (m_cut != cut_none)
-        return; // qb fork (Huly QB-1283): a cut record takes no field
-    for (;;) {
-        auto const field = static_cast<uint32_t>(length < max_text_field ? length : max_text_field);
-        if (!field)
-            return;
-        char *const b = make_room(text_field_overhead + field, m_bytes_used, m_buffer_size, m_heap_buffer, m_stack_buffer);
-        if (b == nullptr) {
-            cut(cut_memory); // the text's earlier fields, past 4 GiB, stand: the line says where it was cut
-            return;
-        }
-        b[0] = static_cast<char>(tag_text);
-        std::memcpy(b + 1, &field, sizeof(field));
-        std::memcpy(b + text_field_overhead, arg, field);
-        m_bytes_used += text_field_overhead + field;
-        if (field == length) [[likely]]
-            return;
-        arg += field;
-        length -= field;
+    if (length > max_text_field) [[unlikely]] {
+        encode_c_string(arg, max_text_field);
+        encode_c_string(arg + max_text_field, length - max_text_field);
+        return;
     }
+    if (is_cut())
+        return; // qb fork (Huly QB-1283): a cut record takes no field
+    char *const b = make_room(text_field_overhead + length, m_bytes_used, m_buffer_size, m_heap_buffer, m_stack_buffer);
+    if (b == nullptr) {
+        cut(cut_memory); // the text's earlier fields, past 4 GiB, stand: the line says where it was cut
+        return;
+    }
+    auto const field = static_cast<uint32_t>(length);
+    b[0]             = static_cast<char>(tag_text);
+    std::memcpy(b + 1, &field, sizeof(field));
+    std::memcpy(b + text_field_overhead, arg, length);
 }
 
 namespace {

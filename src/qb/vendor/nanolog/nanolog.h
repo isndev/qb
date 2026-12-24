@@ -76,7 +76,7 @@ public:
     template <typename T>
     NanoLogLine &
     operator<<(T const &data) {
-        if (m_cut != cut_none)
+        if (is_cut())
             return *this; // cut: its operator<< is not run for a field that would not be recorded
         Handled handled;
         try {
@@ -183,15 +183,20 @@ private:
         static void  resume();
     };
 
-    // qb fork (Huly QB-1283): why the record was cut, which stringify() writes at its end. A cut record takes no field:
-    // its capacity becomes what it holds, so every inline path below goes out of line, where the cut is read.
-    enum Cut : uint8_t { cut_none = 0, cut_memory = 1, cut_format = 2 };
+    // qb fork (Huly QB-1283): why the record was cut, which stringify() writes at its end. A cut record takes no field.
+    // qb fork (Huly QB-1284): the reason is its capacity, which nothing else needs any more: under the size of every
+    // record, so every inline path below goes out of line, where the cut is read.
+    enum Cut : size_t { cut_memory = 0, cut_format = 1 };
+
+    bool
+    is_cut() const noexcept {
+        return m_buffer_size <= cut_format;
+    }
 
     void
     cut(Cut why) noexcept {
-        if (m_cut == cut_none)
-            m_cut = why;
-        m_buffer_size = m_bytes_used;
+        if (!is_cut())
+            m_buffer_size = why;
     }
 
     char *
@@ -235,10 +240,9 @@ private:
 
 private:
     size_t                  m_bytes_used;
-    size_t                  m_buffer_size;
+    size_t                  m_buffer_size; // qb fork (Huly QB-1284): or the reason of its cut (see Cut)
     std::unique_ptr<char[]> m_heap_buffer;
-    char                    m_stack_buffer[256 - 2 * sizeof(size_t) - sizeof(decltype(m_heap_buffer)) - 8 /* Reserved */ - 1 /* m_cut */];
-    Cut                     m_cut = cut_none; // qb fork (Huly QB-1283): a byte the stack buffer gave, the record's size unchanged
+    char                    m_stack_buffer[256 - 2 * sizeof(size_t) - sizeof(decltype(m_heap_buffer)) - 8 /* Reserved */];
 };
 
 // The fields the record encodes directly -- the rest go through the ostringstream of the primary template. Inline, so
