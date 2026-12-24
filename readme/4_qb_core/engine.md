@@ -269,7 +269,7 @@ while (!_actor_to_remove.empty()) {
 ```
 <!-- src: qb/src/qb/core/VirtualCore.cpp:2248-2253 -->
 
-It terminates because only user code refills the queue and each actor can be removed at most once — after an id leaves `_actors`, `removeActor` destroys nothing. Pinned by `KillDuringReap.ActorKilledFromAnotherDestructorIsStillReaped` (`qb/tests/core/system/lifecycle/kill-during-reap.cpp`). A callback whose actor was killed earlier **in the same pass** is skipped rather than ticked one last time, because the tick loop consults `_actor_to_remove` before every call (`src/qb/core/VirtualCore.cpp:2228-2232`).
+It terminates because only user code refills the queue and each actor can be removed at most once — after an id leaves `_actors`, `removeActor` destroys nothing. Pinned by `KillDuringReap.ActorKilledFromAnotherDestructorIsStillReaped` (`qb/tests/core/system/lifecycle/kill-during-reap.cpp`). A callback whose actor was killed earlier **in the same pass** is skipped rather than ticked one last time, because the first kill of a tick phase ends its plain walk, and the rest of it asks each actor whether it is alive (`src/qb/core/VirtualCore.cpp:2228-2232`).
 
 ## Backpressure: why the flush always terminates
 
