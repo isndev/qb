@@ -909,6 +909,33 @@ TEST(SessionRegistry, ADestructorAtItsServersEndFindsNoSessionAndIsRunOnce) {
         }
 }
 
+// The same for a registry that ends with ONE session: the session leaves the table as in an erase, and finds none --
+// in the registry's end itself, while the index lives: through a table a burst left sparse, a session let go later,
+// with the table, would walk an index destroyed before it.
+TEST(SessionRegistry, TheOneSessionOfARegistryThatEndsFindsNoSessionAndIsRunOnce) {
+    for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
+        for (bool sparse : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "act " << static_cast<int>(act) << (sparse ? ", through the index" : ", the table walked"));
+            session_registry_test::ledger book;
+            {
+                session_registry_test::ending_server server;
+                std::vector<qb::uuid>                ids;
+                for (std::size_t i = 0; i < (sparse ? 4096u : 1u); ++i)
+                    ids.push_back(server.registerSession(session_registry_test::ending_session::transport_io_type{}, book)->id());
+                for (std::size_t i = 1; i < ids.size(); ++i)
+                    server.unregisterSession(ids[i]);
+                server.stream('w');
+                ASSERT_EQ(qb::io::async::io_handler_test_peer<session_registry_test::ending_server>::kept(server), sparse);
+                ASSERT_EQ(server.session_count(), 1u);
+                book.destroyed = 0;
+                book.armed     = act;
+            }
+            EXPECT_EQ(book.destroyed, 1u) << "the session destroyed twice, or not at all";
+            EXPECT_EQ(book.sent, 0u);
+            EXPECT_EQ(book.read, 0u) << "the destructor read a session of a registry that is ending: itself";
+        }
+}
+
 // The registry emptied by clear_sessions(): the same -- its sessions die outside its table, and find it with none.
 TEST(SessionRegistry, ADestructorWhileTheRegistryIsEmptiedFindsNoSessionAndIsRunOnce) {
     for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
