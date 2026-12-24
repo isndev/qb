@@ -848,7 +848,9 @@ empty_error_queue() noexcept {
 /// way, which Linux answers with a would-block and Windows with ENOTCONN (so does macOS, where OpenSSL takes it for a
 /// would-block by itself): the system gave the socket its local address, and holds no error for it. The connect's end is
 /// a writability. Of a connect that failed, the thread is left the connect's own error: macOS answers EPIPE to every send
-/// made after it, and keeps that error for SO_ERROR.
+/// made after it, and keeps that error for SO_ERROR. Reading it there empties it, as the send itself does on Linux
+/// (Windows keeps it): whoever asks this socket for SO_ERROR after the step reads 0, and the step alone tells the error.
+/// The connector asks before its first TLS step, and over STARTTLS at each event: a step that told this one is its last.
 bool
 connect_under_way(SSL *const ssl, ::socket_type const fd) noexcept {
     const int refused = qb::io::socket::get_last_errno();
