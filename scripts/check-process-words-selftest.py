@@ -225,6 +225,7 @@ SPLITS = [
 # Not targets: near-misses of each pattern, then the innocent uses the corpus holds. Literal on purpose -- they must not
 # trip the guard, here as anywhere.
 NEAR_MISSES = [
+    "// **the** `MAC`, _third_ **pass**, a __reviewer__, round *3.14*",
     "// sent for code review before it lands",
     "// a peer review of the protocol",
     "// one review (2 files), a preview-12 build, no review at all",
@@ -354,6 +355,32 @@ def census(out: str) -> dict[str, int]:
     return counts
 
 
+def emphasis(r: Runner) -> None:
+    """Each word alone, then all of them. The diagnostic still starts on the first line of the phrase."""
+    for banned, phrases in (
+            (True, [("the", "pilot"), ("by", "the", "reviewer"), ("the", "implementer"), ("fourth", "pass"),
+                    ("review", "12"), ("review", "#12"), ("review", "(12th)"), ("round", "three"), ("the", "Mac"),
+                    ("the", "other", "machine"), ("first", "focused", "review"), ("finding", "2.B.5"),
+                    ("perf", "lot"), ("per", "the", "spec"), ("the", "spec", "calls", "for")]),
+            (False, [("the", "MAC"), ("a", "reviewer"), ("third", "pass"), ("round", "3.14"),
+                     ("s_review", "12"), ("a", "lot", "2")])):
+        lines = []
+        for words in phrases:
+            for mark in ("*", "**", "_", "__", "`"):
+                for pos in range(len(words) + 1):
+                    lines.append(" ".join(mark + w + mark if i == pos or pos == len(words) else w
+                                          for i, w in enumerate(words)))
+        rc, out = r.run("--root", r.repo({"words.md": ("\n\n".join(lines) + "\n").encode()}))
+        got = [int(hit.split(":")[1]) for hit in hit_lines(out)]
+        want = list(range(1, 2 * len(lines), 2)) if banned else []
+        missed = [lines[n // 2] for n in sorted(set(want) ^ set(got))]
+        r.verdict(rc == int(banned) and got == want, "CAUGHT" if banned else "CONFIRMED",
+                  f"{len(lines)} phrases with emphasis", f"exit {rc}, {len(got)} hits, differences {missed[:8]}")
+    rc, out = r.run("--root", r.repo({"split.md": b"// **by** _the_\n// `reviewer`\n"}))
+    r.verdict(rc == 1 and hit_lines(out) == ["split.md:1: by** _the_ `reviewer"], "CAUGHT",
+              "mixed emphasis over a comment break, in the original spelling", f"exit {rc}, hits {hit_lines(out)}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog=PROG)
     ap.add_argument("--guard", default=os.path.join(HERE, GUARD_NAME), help="the guard to control (default: beside "
@@ -367,6 +394,7 @@ def main() -> int:
     print(f"{PROG}: controlling {guard}")
     with tempfile.TemporaryDirectory(prefix="process-words-selftest-") as work:
         r = Runner(guard, work)
+        emphasis(r)
 
         print("each pattern, each form, planted alone:")
         for pattern, line, words in PLANTS:

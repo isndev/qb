@@ -298,14 +298,34 @@ NEAR_MISSES = [
 LEADER = re.compile(r"^[ \t]*(?:///?!?|/\*+!?|\*+(?!/)|#+|--|;+|>+|%+)?[ \t]*")
 
 
+# A pair around a word, including a dotted number or a hyphenated word. Leave identifiers intact.
+EMPHASIS = re.compile(r"(?<!\w)(\*\*?|__?|``?)([#§]?[\w.’'-]+|\(\w+\)|§)\1(?!\w)")
+
+
+def visible(line: str) -> tuple[str, range | list[int]]:
+    """The words to match and the source position of each character, for diagnostics and exceptions."""
+    positions = []
+    end = 0
+    for m in EMPHASIS.finditer(line):
+        positions.extend(range(end, m.start()))
+        positions.extend(range(m.start(2), m.end(2)))
+        end = m.end()
+    if not end:
+        return line, range(len(line))
+    positions.extend(range(end, len(line)))
+    return "".join(line[i] for i in positions), positions
+
+
 def scan_text(text: str) -> list[tuple[int, str, str]]:
     """Every hit of a text: (line number, pattern name, the words). A phrase may run over one line break."""
     lines = text.split("\n")
     lines = [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
     hits: list[tuple[int, str, str]] = []
     told = 0  # how much of this line a phrase begun on the line above already covers
-    for i, line in enumerate(lines):
-        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+    nxt, after = visible(lines[0])
+    for i, source in enumerate(lines):
+        line, at = nxt, after
+        nxt, after = visible(lines[i + 1] if i + 1 < len(lines) else "")
         lead = LEADER.match(nxt).end() if nxt else 0
         tail = nxt[lead:]
         joined = line + " " + tail if tail else line
@@ -320,9 +340,15 @@ def scan_text(text: str) -> list[tuple[int, str, str]]:
             for m in rx.finditer(joined):
                 if m.start() >= len(line) or m.start() < told:
                     continue  # begins on the next line (reported there), or inside a phrase reported above
-                hits.append((i + 1, name, m.group(0)))
                 if m.end() > len(line) + 1:
-                    covers = max(covers, lead + m.end() - len(line) - 1)
+                    end = lead + m.end() - len(line) - 1
+                    covers = max(covers, end)
+                    start = at[m.start()]
+                    raw_lead = after[lead - 1] + 1 if lead else 0
+                    words = source[start:] + " " + lines[i + 1][raw_lead:after[end - 1] + 1]
+                else:
+                    words = source[at[m.start()]:at[m.end() - 1] + 1]
+                hits.append((i + 1, name, words))
         told = covers
     return hits
 
