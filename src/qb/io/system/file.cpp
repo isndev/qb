@@ -196,7 +196,8 @@ file::open(std::filesystem::path const &fname, int const flags, int const mode) 
     }
     (void) mode;
 #else
-    _handle = ::open(fname.c_str(), flags, mode);
+    // Not given to a program this process launches (Huly QB-1284): what CreateFileW() without security attributes does.
+    _handle = ::open(fname.c_str(), flags | O_CLOEXEC, mode);
 #endif
     return _handle;
 }

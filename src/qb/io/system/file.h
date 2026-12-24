@@ -134,7 +134,8 @@ public:
      * @param mode File creation mode (permissions) if `O_CREAT` is used (e.g., `0644`).
      *             Defaults to `0644` (rw-r--r--). Ignored if `O_CREAT` is not in flags.
      * @return The native file descriptor if successful, or `-1` on error (errno is set).
-     * @details If the file object already holds an open descriptor, it is closed first.
+     * @details If the file object already holds an open descriptor, it is closed first. A program this process launches is
+     *          not given the file, as for a socket (`qb::io::socket::open()`, Huly QB-1284).
      */
     int open(std::filesystem::path const &fname, int flags = O_RDWR, int mode = 0644) noexcept;
 

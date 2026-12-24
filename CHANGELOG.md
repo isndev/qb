@@ -648,6 +648,19 @@ policy.
 - **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
   call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
   signatures are the same.
+- **A program this process launches is not given the sockets qb opened, nor the files of `sys::file` (Huly QB-1284).**
+  In 3.3.0 it was given each of them on Linux and macOS, and on Windows each socket when it was launched to inherit
+  handles. A child still running then kept, once its parent was gone, the listening port -- the server started again
+  got EADDRINUSE -- and the connections, whose peers did not see the end; on Windows it kept the port of a listener
+  the parent had closed, too. `socket::open()`, `open_ex()`, `accept()` and `accept_n()`, which every TCP, TLS, UDP,
+  QUIC and Unix socket of qb comes from, and `sys::file::open(path)` now ask the system to close it at the launch: on
+  Linux and the BSDs in the call that opens, at no call more; on Windows in the call that opens, and by one
+  `SetHandleInformation()` for a socket it accepts; on macOS, which has no such flag for a socket, by one `fcntl()`
+  after it. What the program opened and gave to qb stays as it is, and a `fork()` that launches nothing changes
+  nothing. A program that hands a socket to its child on purpose says so before the launch: `fcntl(s.native_handle(),
+  F_SETFD, 0)`, or on Windows `SetHandleInformation(reinterpret_cast<HANDLE>(s.native_handle()), HANDLE_FLAG_INHERIT,
+  HANDLE_FLAG_INHERIT)`; one it puts at another number with `dup2()`, the child's standard input for instance, needs
+  nothing.
 - **`endpoint::operator bool` is false for a Unix path too long for an address (Huly QB-1284).** It was true in 3.3.0,
   of an endpoint whose path `as_un()` had cut, and which named another socket. A program that tests the endpoint before
   it uses it now takes its refusal there, before any call; `endpoint::path_too_long()` tells it from an empty one (under

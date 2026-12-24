@@ -992,6 +992,9 @@ public:
      * @param type Socket type (SOCK_STREAM, SOCK_DGRAM)
      * @param protocol Protocol to use (typically 0)
      * @return true if socket was successfully opened
+     * @details A program this process launches is not given it (Huly QB-1284). One that must be: say so before the launch,
+     *          `fcntl(native_handle(), F_SETFD, 0)`, or on Windows `SetHandleInformation(reinterpret_cast<HANDLE>(
+     *          native_handle()), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)`.
      */
     QB__DECL bool open(int af = AF_INET, int type = SOCK_STREAM, int protocol = 0);
     /**
