@@ -375,7 +375,37 @@ public:
         return allocate_back_slow(size);
     }
 
+    /**
+     * @brief `allocate_back(size)` for a caller that cannot throw: a growth the system refuses is an answer (Huly QB-1284).
+     *
+     * @param size  Number of elements to allocate.
+     * @param place Out: the beginning of the allocated space; null when the growth is refused.
+     * @return Whether the space was allocated. Refused, the pipe is as it was: its elements, its capacity, and what it
+     *         asks for at its next growth.
+     */
+    [[nodiscard]] inline bool
+    take_back(std::size_t const size, T *&place) noexcept {
+        if (likely(size <= _capacity - _end && _end <= _capacity)) {
+            const auto save_index = _end;
+            _end += size;
+            place = _data + save_index;
+            return true;
+        }
+        place = take_back_slow(size);
+        return place != nullptr;
+    }
+
 private:
+    /// `take_back()` with no room after the last element: `allocate_back_slow()`, its `std::bad_alloc` answered by null.
+    QB_NOINLINE QB_COLD T *
+    take_back_slow(std::size_t const size) noexcept {
+        try {
+            return allocate_back_slow(size);
+        } catch (std::bad_alloc const &) {
+            return nullptr;
+        }
+    }
+
     /// `allocate_back()` with no room after the last element: the live elements compacted to the front
     /// (`reorder()`), or moved to a larger allocation.
     QB_NOINLINE QB_COLD T *
@@ -387,12 +417,13 @@ private:
             _end += size;
             return _data + nb_item;
         } else {
-            std::size_t new_capacity = 0; // from the null state (moved from, any copy) the first growth is _SIZE (QB-1248)
+            std::size_t factor       = _factor; // the pipe's once the memory is there: a refused growth asks for no more next time
+            std::size_t new_capacity = 0;       // from the null state (moved from, any copy) the first growth is _SIZE (QB-1248)
             do {
-                if (unlikely(_factor >= (std::size_t{1} << (sizeof(std::size_t) * 4))))
+                if (unlikely(factor >= (std::size_t{1} << (sizeof(std::size_t) * 4))))
                     throw std::bad_alloc();
-                _factor <<= (new_capacity != 0u || _capacity != 0u) ? 1u : 0u; // it was 2 * _SIZE: doubled before the first step
-                new_capacity = _factor * _SIZE;
+                factor <<= (new_capacity != 0u || _capacity != 0u) ? 1u : 0u; // it was 2 * _SIZE: doubled before the first step
+                new_capacity = factor * _SIZE;
             } while (new_capacity > nb_item && new_capacity - nb_item < size);
 
             if (unlikely(new_capacity <= nb_item || nb_item + size > new_capacity))
@@ -407,6 +438,7 @@ private:
             _begin    = 0;
             _end      = nb_item + size;
             _capacity = new_capacity;
+            _factor   = factor;
             _data     = new_data;
         }
         return _data + nb_item;
