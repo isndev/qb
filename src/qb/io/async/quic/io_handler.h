@@ -884,7 +884,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         if (!self.qb_registry_._ended_streams.empty()) [[unlikely]] {
             if (const auto it = self.qb_registry_._ended_streams.find({ev.connection_id, ev.id});
                 it != self.qb_registry_._ended_streams.end()) {
-                drop_ended_stream_data(self, ep, it, ev, server_role);
+                drop_ended_stream_data(ep, it, ev, server_role);
                 return false;
             }
         }
@@ -1106,7 +1106,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         if constexpr (tracks_stream()) {
             if (!self.qb_registry_._taken_out.empty() && !self._sessions.contains({ev.connection_id, ev.id})) [[unlikely]] {
                 if (const auto at = self.qb_registry_._taken_out.find({ev.connection_id, ev.id}); at != self.qb_registry_._taken_out.end()) {
-                    if (left_unended(self, at->second)) {
+                    if (left_unended(at->second)) {
                         // Its session left it unended -- dropped by its holder, disposed of outside its end:
                         // remembered as ended, what its input held given back. A stream whose FIN left
                         // is finished: what came dropped and given back; another the facade resets, then gives back
@@ -1285,26 +1285,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         return fed::taken;
     }
 
-    /// The hand-over of a facade: the session's output given to the endpoint (`drain_stream_output()`, which drops what
-    /// a session whose stream is gone, or whose FIN went out, still has), then its stream reset with the refusal code 1
-    /// when it had ended, or finished (FIN) when its protocol ended it and the stream has a half of ours -- neither for
-    /// a stream that is gone: it closed before the hand-over or under its sends, or its connection's sessions were
-    /// cleared. Its ids are read first: a server-associated session's `dispose()` hands it back
-    /// to its server. Every caller holds the session across it (a lookup of its own was a second one of the
-    /// registry per data event).
-    ///
-    /// A session with nothing to hand over is answered in line (`nothing_to_hand_over()`): after each data event of a
-    /// stream that only reads, the hand-over found nothing in two calls.
-    template <typename Endpoint>
-    QB_GNU_ALWAYS_INLINE static detail::stream_end
-    hand_over(io_handler &self, Endpoint &ep, StreamSession &session, bool server_role) {
-        if (nothing_to_hand_over(session)) [[likely]]
-            return detail::stream_end::open;
-        return hand_over_what_it_holds(self, ep, session, server_role);
-    }
-
     /// Whether a hand-over of the session would send nothing, tell nothing and end nothing -- what
-    /// `drain_stream_output()` then answers `detail::stream_end::open` for, and `hand_over()` after it: the session is
+    /// `drain_stream_output()` then answers `detail::stream_end::open` for: asked after each data event, in line. The session is
     /// connected and not disposed of, its output is empty, its protocol has not ended it, and it has no
     /// `on(event::eos)`, which every hand-over tells. A session on no io base of qb's has no such state: its output
     /// alone answers. One whose `pendingWrite()` may throw is handed over in full, which settles what it throws.
@@ -1395,7 +1377,13 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     static constexpr bool sends_itself<endpoints_send<Endpoint>> =
         detail::on_qbs_endpoint<Endpoint> && std::is_same_v<Endpoint, detail::endpoint_of<Endpoint>>;
 
-    /// `hand_over()` of a session that has something to hand over, or to end.
+    /// The hand-over of a facade: the session's output given to the endpoint (`drain_stream_output()`, which drops what
+    /// a session whose stream is gone, or whose FIN went out, still has), then its stream reset with the refusal code 1
+    /// when it had ended, or finished (FIN) when its protocol ended it and the stream has a half of ours -- neither for
+    /// a stream that is gone: it closed before the hand-over or under its sends, or its connection's sessions were
+    /// cleared. Its ids are read first: a server-associated session's `dispose()` hands it back
+    /// to its server. Every caller holds the session across it (a lookup of its own was a second one of the
+    /// registry per data event).
     template <typename Endpoint>
     static detail::stream_end
     hand_over_what_it_holds(io_handler &self, Endpoint &ep, StreamSession &session, bool server_role) {
@@ -1659,7 +1647,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// Whether a taken-out session left its stream unended: it was destroyed, or disposed of outside its end -- told by
     /// its `dispose()` (`disposed_unended()`), or found disposed: a session with no server hands nothing back.
     [[nodiscard]] static bool
-    left_unended(io_handler &self, taken_out const &entry) noexcept {
+    left_unended(taken_out const &entry) noexcept {
         if (entry.disposed)
             return true;
         const auto held = entry.session.lock();
@@ -1750,7 +1738,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             if (epoch_of(ep) != epoch) [[unlikely]]
                 break; // a reset's drain ended the transport: what is left named the old connection, cleared with it
             const auto at = self.qb_registry_._taken_out.find(key);
-            if (at == self.qb_registry_._taken_out.end() || !left_unended(self, at->second))
+            if (at == self.qb_registry_._taken_out.end() || !left_unended(at->second))
                 continue;
             try {
                 abandon_taken_out(self, at, reset, give);
@@ -1858,7 +1846,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     static void
     taken_out_half_closed(io_handler &self, Endpoint &ep, stream_key const &key, bool server_role) {
         const auto at = self.qb_registry_._taken_out.find(key);
-        if (at == self.qb_registry_._taken_out.end() || !left_unended(self, at->second))
+        if (at == self.qb_registry_._taken_out.end() || !left_unended(at->second))
             return;
         const auto epoch = epoch_of(ep);
         const auto give  = [&ep, server_role, epoch](std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
@@ -1877,7 +1865,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     taken_out_settled(io_handler &self, typename taken_out_map_t::iterator at, Credit &credit) {
         const stream_key key    = at->first;
         const bool       owed   = at->second.input_owed;
-        const bool       left   = left_unended(self, at->second);
+        const bool       left   = left_unended(at->second);
         std::size_t      unread = left && owed ? at->second.unread : 0;
         const auto       taken  = std::move(at->second.session); // an owner for its marks alone, none across the credit
         self.qb_registry_._taken_out.erase(at);
@@ -2084,7 +2072,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// stopped at its first data that does not end the peer's half.
     template <typename Endpoint>
     static void
-    drop_ended_stream_data(io_handler &self, Endpoint &ep, typename ended_map_t::iterator it, event::stream_data const &ev, bool server_role) {
+    drop_ended_stream_data(Endpoint &ep, typename ended_map_t::iterator it, event::stream_data const &ev, bool server_role) {
         const auto epoch = epoch_of(ep);
         const bool stop  = it->second == ended_stream::finished && !ev.fin;
         if (stop)
@@ -2803,7 +2791,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         std::vector<stream_key> left;
         try {
             for (auto const &[key, taken] : self.qb_registry_._taken_out)
-                if (left_unended(self, taken))
+                if (left_unended(taken))
                     left.push_back(key);
         } catch (...) {
             ++*self.qb_registry_._taken_out_deaths; // the list could not be made whole: the next drain settles again
