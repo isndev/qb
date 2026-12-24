@@ -610,16 +610,18 @@ policy.
   update path.
 
 - **A message that ends with a delimiter is framed by blocks of octets, no longer one octet at a time (Huly
-  QB-1284).** `qb::protocol::base::byte_terminated`, under the text, command and NUL-terminated JSON protocols, looks
-  at the first octets of its input one by one, compares what follows sixteen at a time with the vectors every x86-64
-  and arm64 processor has, and leaves a long read to the C library's `memchr` -- past 64 octets on x86-64, past 4 KiB
-  on arm64, where glibc and macOS compare no wider. Another architecture compares eight at a time with integer
-  arithmetic. The answers are those of 3.3.0, whatever the delimiter; no octet past the input is read; after a short
-  read the search resumes where it stopped; an input that is no `qb::allocator::pipe<char>` is read octet by octet, as
-  in 3.3.0. Instructions of the dispatch that reads one message, a client that declares `on(message)` alone (Apple
-  clang 21, arm64, the Release flags), 3.3.0 / now: 205 / 185 for an empty body, 211 / 190 for 1 octet, 240 / 219 for
-  8, 272 / 237 for 16, 464 / 244 for 64, 4 304 / 566 for 1 024. The framing call alone, over 65 536 octets and their
-  delimiter: 262 195 / 28 342 there, 221 245 / 6 768 on g++ 14, x86-64.
+  QB-1284).** `qb::protocol::base::byte_terminated`, under the text, command and NUL-terminated JSON protocols,
+  compares sixteen octets at a time with the vectors every x86-64 and arm64 processor has, and leaves a long read to
+  the C library's `memchr` -- past 64 octets on x86-64, past 4 KiB on arm64, where glibc and macOS compare no wider.
+  The first octets are read one by one where a predicted branch is cheaper than a compare: in a read of up to 64
+  octets, and on arm64 in any read. A read of more than 64 octets on x86-64 may be one long message or many short
+  ones: one compare of sixteen comes first, and the library is called only when it finds nothing. Another architecture
+  compares eight at a time with integer arithmetic. The answers are those of 3.3.0, whatever the delimiter; no octet
+  past the input is read; after a short read the search resumes where it stopped; an input that is no
+  `qb::allocator::pipe<char>` is read octet by octet, as in 3.3.0. Instructions of the framing alone, a message, when
+  a read holds 64 of them, 3.3.0 / now, g++ 14 on x86-64: 40.7 / 29.8 for 1 octet, 44.9 / 37.6 for 3, 67.7 / 55.0 for
+  9, 92.3 / 65.6 for 16, 254.3 / 78.3 for 64. Of 1 to 64 octets and 1 to 256 messages a read, no length takes more
+  than in 3.3.0 there, with g++ 14 or clang 22; an empty line does with clang when a read holds 256 (25.8 for 25.1).
 
 - **A plain standalone client's io dispatch runs no cold call on its read path (Huly QB-1284).** The dispatch tests
   `ok()` first and the readiness after it, and the readiness alone carries a hint (`[[likely]]`). One hint over both

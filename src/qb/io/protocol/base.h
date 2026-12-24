@@ -40,7 +40,7 @@
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #define QB_OCTET_BLOCKS_SSE2 1
-#elif (defined(__aarch64__) && !defined(__AARCH64EB__)) || defined(_M_ARM64)
+#elif (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)) || defined(_M_ARM64)
 #if defined(_MSC_VER)
 #include <arm64_neon.h>
 #else
@@ -57,18 +57,24 @@ namespace detail {
  * @brief Blocks of eight, sixteen and sixty-four octets compared with one value, on any architecture.
  * @details `eight()` and `sixteen()` answer a mask: zero when no octet of the block is `end`, else `eight_bits`
  *          (`sixteen_bits`) bits an octet, the first octet in the lowest ones, set where the octet is `end`. Each reads the
- *          octets of its name and none past them, at any alignment. `octet_blocks` names the version the build uses.
+ *          octets of its name and none past them, at any alignment. `octet_blocks` names the version the unit uses: a type of
+ *          another name for each, since two units of a program may be built with vectors and without.
  */
 struct portable_octet_blocks {
-    static constexpr unsigned    eight_bits   = 1;
-    static constexpr unsigned    sixteen_bits = 1;
-    static constexpr std::size_t inline_steps = 0; /**< Steps of sixty-four octets before `memchr` takes over; 0: none */
+    static constexpr unsigned    eight_bits    = 1;
+    static constexpr unsigned    sixteen_bits  = 1;
+    static constexpr std::size_t inline_steps  = 0;     /**< Steps of sixty-four octets before `memchr` takes over; 0: none */
+    static constexpr bool        sixteen_first = false; /**< A read of more than 64 octets: `sixteen()` first, a bit an octet */
 
     QB_GNU_ALWAYS_INLINE static std::uint64_t
     eight(const char *const p, const char end) noexcept {
-        std::uint64_t word = 0;
-        for (unsigned i = 0; i != 8; ++i)
-            word |= static_cast<std::uint64_t>(static_cast<unsigned char>(p[i])) << (8 * i);
+        std::uint64_t word = 0; // the first octet in the lowest bits, whatever the order of the octets of a word
+        if constexpr (std::endian::native == std::endian::little)
+            std::memcpy(&word, p, sizeof word);
+        else {
+            for (unsigned i = 0; i != 8; ++i)
+                word |= static_cast<std::uint64_t>(static_cast<unsigned char>(p[i])) << (8 * i);
+        }
         constexpr std::uint64_t low = 0x7f7f7f7f7f7f7f7fu;
         word ^= 0x0101010101010101u * static_cast<unsigned char>(end);
         // The high bit of each octet that is zero, and of no other: the sum carries out of no octet.
@@ -90,9 +96,10 @@ struct portable_octet_blocks {
 #if defined(QB_OCTET_BLOCKS_SSE2)
 /// `portable_octet_blocks` with the sixteen-octet vectors of x86-64.
 struct octet_blocks {
-    static constexpr unsigned    eight_bits   = 1;
-    static constexpr unsigned    sixteen_bits = 1;
-    static constexpr std::size_t inline_steps = 0;
+    static constexpr unsigned    eight_bits    = 1;
+    static constexpr unsigned    sixteen_bits  = 1;
+    static constexpr std::size_t inline_steps  = 0;
+    static constexpr bool        sixteen_first = true;
 
     QB_GNU_ALWAYS_INLINE static __m128i
     equal(const char *const p, const __m128i ends) noexcept {
@@ -121,9 +128,10 @@ struct octet_blocks {
 #elif defined(QB_OCTET_BLOCKS_NEON)
 /// `portable_octet_blocks` with the sixteen-octet vectors of arm64.
 struct octet_blocks {
-    static constexpr unsigned    eight_bits   = 8;
-    static constexpr unsigned    sixteen_bits = 4;
-    static constexpr std::size_t inline_steps = 64;
+    static constexpr unsigned    eight_bits    = 8;
+    static constexpr unsigned    sixteen_bits  = 4;
+    static constexpr std::size_t inline_steps  = 64;
+    static constexpr bool        sixteen_first = false;
 
     QB_GNU_ALWAYS_INLINE static uint8x16_t
     equal(const char *const p, const uint8x16_t ends) noexcept {
@@ -178,38 +186,46 @@ template <typename _IO_, char _EndByte = '\0'>
 class byte_terminated : public io::async::AProtocol<_IO_> {
     std::size_t _offset = 0u; /**< Position to resume delimiter search */
 
-    using blocks = detail::octet_blocks;
+    // A program derives its protocol from this class and names its members as it likes: the search's members have names of the
+    // kind the language keeps from a program, and `getMessageSize()` declares no other.
 
     /// The message's size when a compare that began at `from` answered `mask`, `bits` bits an octet.
     template <unsigned bits>
     [[nodiscard]] static std::size_t
-    size_at(const std::size_t from, const std::uint64_t mask) noexcept {
+    __size_at__(const std::size_t from, const std::uint64_t mask) noexcept {
         return from + static_cast<unsigned>(std::countr_zero(mask)) / bits + delimiter_size;
     }
 
     /// No delimiter in the `size` octets received: the next call starts after them.
     std::size_t
-    none_in(const std::size_t size) noexcept {
+    __none_in__(const std::size_t size) noexcept {
         _offset = size;
         return 0;
     }
 
-    /// The library's search of what follows the first `from` octets. `size` comes first and the object last, here and in
-    /// `find_past()`: an empty answer or a delimiter that ends the read finds the size in the register it is returned in.
+    /// The library's search of the `size` octets at `from`, which end the input. The answer is read from the buffer again:
+    /// nothing but the object is kept across the call.
+    QB_NOINLINE inline std::size_t
+    __find_in_library__(const char *const from, const std::size_t size) noexcept {
+        const auto *const hit    = static_cast<const char *>(std::memchr(from, _EndByte, size));
+        const auto       &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        return hit != nullptr ? static_cast<std::size_t>(hit - buffer.begin()) + delimiter_size : __none_in__(buffer.size());
+    }
+
+    /// The same for `__find_past__()`, whose arguments come in this order: a read that ends there moves none for this call.
     QB_NOINLINE static std::size_t
-    find_in_library(const std::size_t size, const char *const first, const std::size_t from, byte_terminated &self) noexcept {
-        const auto *const hit = static_cast<const char *>(std::memchr(first + from, _EndByte, size - from));
-        return hit != nullptr ? static_cast<std::size_t>(hit - first) + delimiter_size : self.none_in(size);
+    __hand_over__(const std::size_t size, const char *const from, byte_terminated &self) noexcept {
+        return self.__find_in_library__(from, size);
     }
 
     /// The search of a message that arrives in several reads: from the octets not yet looked at.
-    QB_NOINLINE std::size_t
-                resume(const qb::allocator::pipe<char> &buffer) noexcept {
+    QB_NOINLINE inline std::size_t
+    __resume__(const qb::allocator::pipe<char> &buffer) noexcept {
         const std::size_t size  = buffer.size();
         const char *const first = buffer.begin();
         std::size_t       found = 0;
         if (size - _offset > 16)
-            found = find_in_library(size, first, _offset, *this);
+            found = __find_in_library__(first + _offset, size - _offset);
         else {
             for (std::size_t i = _offset; i != size && found == 0; ++i) {
                 if (first[i] == _EndByte)
@@ -221,44 +237,53 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
     }
 
     /**
-     * What `getMessageSize()` leaves: a read of more than 64 octets with no delimiter in the first 4, or a shorter one with
-     * none in the first 16. A block that would pass the last octet is replaced by the sixteen that end the read: some
-     * octets are compared twice, none past the read is touched.
+     * What `getMessageSize()` leaves: a read of up to 64 octets with no delimiter in the first 16, or a longer one with none
+     * in the octets it looked at -- 4 where steps of 64 are compared here, 16 elsewhere. A block that would pass the last
+     * octet is replaced by the sixteen that end the read: some octets are compared twice, none past the read is touched.
+     * @tparam Blocks `detail::octet_blocks`, named so that units built with vectors and without do not share this function.
      */
+    template <typename Blocks>
     QB_NOINLINE static std::size_t
-    find_past(const std::size_t size, const char *const first, byte_terminated &self) noexcept {
+    __find_past__(const std::size_t size, const char *const first, byte_terminated &self) noexcept {
         if (size <= 16)
-            return self.none_in(size);
-        std::size_t i = 16;
-        if constexpr (blocks::inline_steps != 0) {
+            return self.__none_in__(size);
+        if constexpr (Blocks::inline_steps == 0 && !Blocks::sixteen_first) {
             if (size > 64) {
-                if (const auto mask = blocks::sixteen(first + 4, _EndByte))
-                    return size_at<blocks::sixteen_bits>(4, mask);
+                if (const auto mask = Blocks::eight(first + 16, _EndByte))
+                    return __size_at__<Blocks::eight_bits>(16, mask);
+                return self.__find_in_library__(first + 24, size - 24);
+            }
+        }
+        std::size_t i = 16;
+        if constexpr (Blocks::inline_steps != 0) {
+            if (size > 64) {
+                if (const auto mask = Blocks::sixteen(first + 4, _EndByte))
+                    return __size_at__<Blocks::sixteen_bits>(4, mask);
                 for (i = 4 + 16; size - i > 64; i += 64) {
-                    if (i == 4 + 16 + 64 * blocks::inline_steps)
-                        return find_in_library(size, first, i, self);
-                    if (blocks::any_of_64(first + i, _EndByte)) {
+                    if (i == 4 + 16 + 64 * Blocks::inline_steps)
+                        return __hand_over__(size - i, first + i, self);
+                    if (Blocks::any_of_64(first + i, _EndByte)) {
                         // One of the four holds it. Written out: clang's unrolled loop over them takes twice the cycles for the second.
-                        if (const auto mask = blocks::sixteen(first + i, _EndByte))
-                            return size_at<blocks::sixteen_bits>(i, mask);
-                        if (const auto mask = blocks::sixteen(first + i + 16, _EndByte))
-                            return size_at<blocks::sixteen_bits>(i + 16, mask);
-                        if (const auto mask = blocks::sixteen(first + i + 32, _EndByte))
-                            return size_at<blocks::sixteen_bits>(i + 32, mask);
-                        if (const auto mask = blocks::sixteen(first + i + 48, _EndByte))
-                            return size_at<blocks::sixteen_bits>(i + 48, mask);
+                        if (const auto mask = Blocks::sixteen(first + i, _EndByte))
+                            return __size_at__<Blocks::sixteen_bits>(i, mask);
+                        if (const auto mask = Blocks::sixteen(first + i + 16, _EndByte))
+                            return __size_at__<Blocks::sixteen_bits>(i + 16, mask);
+                        if (const auto mask = Blocks::sixteen(first + i + 32, _EndByte))
+                            return __size_at__<Blocks::sixteen_bits>(i + 32, mask);
+                        if (const auto mask = Blocks::sixteen(first + i + 48, _EndByte))
+                            return __size_at__<Blocks::sixteen_bits>(i + 48, mask);
                     }
                 }
             }
         }
         const std::size_t last = size - 16;
         for (; i < last; i += 16) {
-            if (const auto mask = blocks::sixteen(first + i, _EndByte))
-                return size_at<blocks::sixteen_bits>(i, mask);
+            if (const auto mask = Blocks::sixteen(first + i, _EndByte))
+                return __size_at__<Blocks::sixteen_bits>(i, mask);
         }
-        if (const auto mask = blocks::sixteen(first + last, _EndByte))
-            return size_at<blocks::sixteen_bits>(last, mask);
-        return self.none_in(size);
+        if (const auto mask = Blocks::sixteen(first + last, _EndByte))
+            return __size_at__<Blocks::sixteen_bits>(last, mask);
+        return self.__none_in__(size);
     }
 
 public:
@@ -306,21 +331,43 @@ public:
         const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
             if (_offset != 0)
-                return resume(buffer);
+                return __resume__(buffer);
+            using blocks           = detail::octet_blocks;
             const std::size_t size = buffer.size();
             if (size == 0)
                 return 0;
             const char *const first = buffer.begin();
+            if constexpr (blocks::sixteen_first) {
+                if (size > 64) {
+                    // Several short messages, or a long one: one compare, whose answer the library's search does not repeat.
+                    // A branch for each of the first eight octets: it is predicted, and the next message waits for no mask.
+                    if (const auto mask = blocks::sixteen(first, _EndByte)) {
+                        if (mask & 0x01)
+                            return 1;
+                        if (mask & 0x02)
+                            return 2;
+                        if (mask & 0x04)
+                            return 3;
+                        if (mask & 0x08)
+                            return 4;
+                        if (mask & 0x10)
+                            return 5;
+                        if (mask & 0x20)
+                            return 6;
+                        if (mask & 0x40)
+                            return 7;
+                        if (mask & 0x80)
+                            return 8;
+                        return __size_at__<1>(0, mask);
+                    }
+                    return __find_in_library__(first + 16, size - 16);
+                }
+            }
             // The first eight octets one by one: a branch each is predicted, and the next message's place waits for no mask.
             if (first[0] == _EndByte)
                 return 1;
             if (size > 1 && first[1] == _EndByte)
                 return 2;
-            // Where the library compares blocks wider than these, it takes every read of more than sixty-four octets.
-            if constexpr (blocks::inline_steps == 0) {
-                if (size > 64)
-                    return find_in_library(size, first, 2, *this);
-            }
             if (size < 8) {
                 if (size > 2 && first[2] == _EndByte)
                     return 3;
@@ -339,7 +386,7 @@ public:
                     return 4;
                 if constexpr (blocks::inline_steps != 0) {
                     if (size > 64)
-                        return find_past(size, first, *this);
+                        return __find_past__<blocks>(size, first, *this);
                 }
                 if (first[4] == _EndByte)
                     return 5;
@@ -365,10 +412,10 @@ public:
                     if (size > 14 && first[14] == _EndByte)
                         return 15;
                 } else if (const auto mask = blocks::eight(first + 8, _EndByte)) {
-                    return size_at<blocks::eight_bits>(8, mask);
+                    return __size_at__<blocks::eight_bits>(8, mask);
                 }
             }
-            return find_past(size, first, *this);
+            return __find_past__<blocks>(size, first, *this);
         } else {
             // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
             auto it = buffer.begin() + _offset;
@@ -595,5 +642,8 @@ public:
 };
 
 } // namespace qb::protocol::base
+
+#undef QB_OCTET_BLOCKS_SSE2
+#undef QB_OCTET_BLOCKS_NEON
 
 #endif // QB_IO_PROT_BASE_H_

@@ -20,6 +20,8 @@
  *   - a QUIC session and its server (`buffered_io::dispose()`): `has_server`, `server()`, `connection_id()`, `id()`;
  *   - a class and its io base: `base_io_t` (`io_handler`, pipe.h's `operator<<`), `max_message_size()` (the varint
  *     and netstring framers);
+ *   - a protocol built on `byte_terminated`, whose search of the delimiter is members of that base: `resume()`, `blocks`,
+ *     `size_at()`, `none_in()`, `find_past()`, `find_in_library()` -- the class's own, another base's or its namespace's;
  *   - a TCP session and its output (`io_handler::extractSession()`): `out()`;
  *   - a QUIC session and its registry (`quic::io_handler`): `connection_id()`, `id()`, `pendingRead()`,
  *     `pendingWrite()`, `out()`, `append()`, `process()`, `is_connected()`, `is_disposed()`, `dispose()`, the
@@ -298,6 +300,110 @@ struct take_transport {
 };
 
 // =============================================================================
+// A protocol framed by a delimiter
+// =============================================================================
+
+/// A transcript printed line by line, in blocks between two pauses: words a program would use, and that a search of a
+/// delimiter would too. They are functions and types of the program's namespace, members of another base, or the class's.
+namespace transcript {
+struct input : async::buffered_io<input> {
+    qb::allocator::pipe<char> octets;
+    [[nodiscard]] qb::allocator::pipe<char> &
+    in() noexcept {
+        return octets;
+    }
+};
+struct blocks {
+    int lines = 0;
+};
+inline int resumed = 0;
+inline void
+resume(int pauses) {
+    resumed += pauses;
+}
+inline std::size_t
+size_at(blocks const &printed) {
+    return static_cast<std::size_t>(printed.lines);
+}
+inline bool
+none_in(blocks const &printed) {
+    return printed.lines == 0;
+}
+inline int
+find_past(blocks const &printed) {
+    return printed.lines;
+}
+inline int
+find_in_library(blocks const &printed) {
+    return printed.lines;
+}
+
+/// The names of the namespace, unqualified in a member: a name of the base's would hide them.
+struct by_the_namespace : qb::protocol::base::byte_terminated<input, '\n'> {
+    using byte_terminated::byte_terminated;
+    std::size_t printed = 0;
+    void
+    onMessage(std::size_t) noexcept final {
+        blocks one{1};
+        resume(1);
+        if (!none_in(one) && find_past(one) == find_in_library(one))
+            printed += size_at(one);
+    }
+};
+
+/// The names of another base: one of the delimiter's search would make them ambiguous.
+struct printer {
+    using blocks         = int;
+    std::size_t resumes  = 0;
+    blocks      finished = 0;
+    void
+    resume() noexcept {
+        ++resumes;
+    }
+    [[nodiscard]] blocks
+    size_at() const noexcept {
+        return finished;
+    }
+    void
+    none_in() noexcept {}
+    void
+    find_past() noexcept {}
+    void
+    find_in_library() noexcept {}
+};
+struct by_another_base
+    : qb::protocol::base::byte_terminated<input, '\n'>
+    , printer {
+    using byte_terminated::byte_terminated;
+    void
+    onMessage(std::size_t) noexcept final {
+        const blocks before = size_at();
+        resume();
+        none_in();
+        find_past();
+        find_in_library();
+        finished = before + 1;
+    }
+};
+
+/// The names of the class itself: `resume()` is the program's, and qb goes on with its own search.
+struct by_itself : qb::protocol::base::byte_terminated<input, '\n'> {
+    using byte_terminated::byte_terminated;
+    std::size_t resumes = 0;
+    std::size_t blocks  = 0;
+    void
+    resume() noexcept {
+        ++resumes;
+    }
+    void
+    onMessage(std::size_t) noexcept final {
+        ++blocks;
+        resume();
+    }
+};
+} // namespace transcript
+
+// =============================================================================
 // A TCP session and its output
 // =============================================================================
 
@@ -571,6 +677,50 @@ TEST(ProgramNames, AThrowingRegistrationHookEndsTheIoBaseWithHandlerError) {
     const auto &session = *registry.sessions().begin()->second;
     EXPECT_EQ(session.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
     EXPECT_EQ(session.own_reason, 0);
+}
+
+// =============================================================================
+// A protocol framed by a delimiter
+// =============================================================================
+
+/**
+ * @test A protocol built on `byte_terminated` names its members, and uses the names of its namespace and of its other bases,
+ *       as if the search of the delimiter had none
+ * @brief Huly QB-1284: a name of a base, private too, is found before a namespace's and is ambiguous with another base's.
+ *        A member of the search called `resume()` would stop a protocol that calls the program's from compiling: the search
+ *        has names no program may write. Each protocol here reads two lines, the second in two reads: qb's search resumes.
+ */
+TEST(ProgramNames, AProtocolFramedByADelimiterMeetsNoNameOfItsSearch) {
+    namespace n       = program_names_test::transcript;
+    const auto framed = [](auto &protocol, n::input &io) {
+        io.octets << "first\nsec";
+        std::size_t messages = program_names_test::drive(protocol, io);
+        io.octets << "ond\n";
+        messages += program_names_test::drive(protocol, io);
+        return messages;
+    };
+    {
+        n::input            io;
+        n::by_the_namespace protocol{io};
+        n::resumed = 0;
+        EXPECT_EQ(framed(protocol, io), 2u);
+        EXPECT_EQ(protocol.printed, 2u);
+        EXPECT_EQ(n::resumed, 2);
+    }
+    {
+        n::input           io;
+        n::by_another_base protocol{io};
+        EXPECT_EQ(framed(protocol, io), 2u);
+        EXPECT_EQ(protocol.finished, 2);
+        EXPECT_EQ(protocol.resumes, 2u);
+    }
+    {
+        n::input     io;
+        n::by_itself protocol{io};
+        EXPECT_EQ(framed(protocol, io), 2u);
+        EXPECT_EQ(protocol.blocks, 2u);
+        EXPECT_EQ(protocol.resumes, 2u);
+    }
 }
 
 // =============================================================================
