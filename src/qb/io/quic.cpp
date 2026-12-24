@@ -718,7 +718,13 @@ public:
             for (native_backend *child = _ready_head; child;) {
                 native_backend *const next = child->_ready_next; // its settle() may unlink it, never another one
                 QB_IO_QUIC_VISITED();
-                auto events = access(*child)->drain_events();
+                std::vector<backend_event> events;
+                if (!child->close_told_last()) [[likely]] {
+                    // No close to tell: its events are all that leaves it. Its statistics and its deadline read none of them.
+                    events.swap(child->_events);
+                    settle_work(*child);
+                } else
+                    events = access(*child)->drain_events();
                 if (events.empty()) {
                     child = next;
                     continue;
@@ -730,8 +736,10 @@ public:
                 // child its events back whole, for the next drain. Pushed one by one, a push that failed lost the rest
                 // of the child's events -- received bytes, its close --, and a close that failed to be recorded left
                 // the child among the connections, never erased (Huly QB-1283).
+                const bool whole = _events.empty(); // the first list goes as it is: no copy of it, no room to make
                 try {
-                    make_room(_events, events.size());
+                    if (!whole)
+                        make_room(_events, events.size());
                     make_room(_server_closed_connections, closes);
                 } catch (...) {
                     child->_events = std::move(events);
@@ -745,8 +753,11 @@ public:
                         child->_close_listed = true; // marked where it is listed: no reader scans the list
                         settle(*child);              // its statistics leave the listener's
                     }
-                    _events.push_back(std::move(event));
+                    if (!whole)
+                        _events.push_back(std::move(event));
                 }
+                if (whole)
+                    _events.swap(events);
                 child = next;
             }
             told_in_the_order_of_their_ids(_events);
