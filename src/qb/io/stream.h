@@ -82,17 +82,15 @@ end_and_close(Transport &transport) noexcept {
         transport.close();
 }
 
+/// What a transport answers when the system refuses the memory its buffer needs: -1, the last error ENOMEM
+/// (`socket_error_no_memory`: WSAENOBUFS on Windows, whose `errno` is ENOMEM too). Here, not in a `detail` of `qb::io`'s
+/// own: that name would be ambiguous with a program's `detail` beside `using namespace qb::io;`.
+QB_COLD int refused_growth() noexcept;
 } // namespace qb::detail
 
 namespace qb::io {
 
 static constexpr int ErrBufferLimitExceeded = -2;
-
-namespace detail {
-/// What a transport answers when the system refuses the memory its buffer needs: -1, the last error ENOMEM
-/// (`socket_error_no_memory`: WSAENOBUFS on Windows, whose `errno` is ENOMEM too).
-QB_COLD int refused_growth() noexcept;
-} // namespace detail
 
 /**
  * @brief A datagram transport's read or write took ONE datagram and delivered or sent nothing -- never a failure of the
@@ -245,7 +243,7 @@ public:
 
         char *place;
         if (!_in_buffer.take_back(read_size, place)) [[unlikely]]
-            return detail::refused_growth();
+            return qb::detail::refused_growth();
         const auto ret = _in.read(place, read_size);
         if (ret >= 0)
             _in_buffer.free_back(read_size - static_cast<std::size_t>(ret));
@@ -428,7 +426,7 @@ public:
 
         char *place;
         if (!_out_buffer.take_back(size, place)) [[unlikely]] {
-            static_cast<void>(detail::refused_growth());
+            static_cast<void>(qb::detail::refused_growth());
             return nullptr;
         }
         return static_cast<char *>(std::memcpy(place, data, size));
@@ -626,7 +624,7 @@ public:
 
         char *place;
         if (!_out_buffer.take_back(size, place)) [[unlikely]] {
-            static_cast<void>(detail::refused_growth());
+            static_cast<void>(qb::detail::refused_growth());
             return nullptr;
         }
         return static_cast<char *>(std::memcpy(place, data, size));
