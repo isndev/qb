@@ -92,10 +92,11 @@ attach_socket(SSL *ssl, ::socket_type native_socket) {
 
     // Already attached to this descriptor, both ways: nothing to do. SSL_set_fd makes a new socket BIO on every call
     // and frees the one it replaces, and handshake_status() attaches on every poll until the handshake completes --
-    // one BIO per poll, on the client and on the accepted server socket alike (Huly QB-1004). A new client connection
-    // starts with no BIO (setup_client_ssl lets the last one go), so a reused descriptor number is attached afresh.
+    // one BIO per poll, on the client and on the accepted server socket alike (Huly QB-1004). A session with no BIO --
+    // a new client connection (setup_client_ssl lets the last one go, so a reused descriptor number is attached
+    // afresh), a connection just accepted -- is not asked its descriptor: SSL_get_rfd() queues an error for it.
     const int fd = static_cast<int>(native_socket);
-    if (SSL_get_rfd(ssl) == fd && SSL_get_wfd(ssl) == fd)
+    if (SSL_get_rbio(ssl) != nullptr && SSL_get_wbio(ssl) != nullptr && SSL_get_rfd(ssl) == fd && SSL_get_wfd(ssl) == fd)
         return true;
     return SSL_set_fd(ssl, fd) == 1;
 }
@@ -1069,7 +1070,9 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
 
 int
 socket::setup_client_ssl(std::string const &hostname) noexcept {
-    ERR_clear_error(); // what OpenSSL queues from here is this setup's reason
+    // What OpenSSL queues from here is this setup's reason: the queue is emptied first, as each handshake step, read and
+    // write of the connection empties it -- and as 3.3.0's own client set-up lost it, in the store its context loads.
+    ERR_clear_error();
     if (!ensure_client_ssl_())
         return setup_refused_(_ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused);
     const auto h_ssl = ssl_handle();
@@ -1087,7 +1090,14 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     // socket owns the policy; for a bound ssl::Context it respects the context's verify mode. A prior
     // set_insecure() disables verification either way.
     apply_client_verification_(_pending_sni_hostname);
+    // SSL_set_connect_state() returns nothing: an allocation refused inside it is told by the queue alone, and leaves a
+    // session whose next use reads a null pointer inside libssl -- such a session is let go of, the set-up refused.
+    const unsigned long served = ERR_peek_last_error(); // what a served step above left, were one to leave any
     SSL_set_connect_state(h_ssl);
+    if (ERR_peek_last_error() != served) {
+        _ssl_handle.reset(nullptr);
+        return setup_refused_(setup_session_refused);
+    }
     return 0;
 }
 

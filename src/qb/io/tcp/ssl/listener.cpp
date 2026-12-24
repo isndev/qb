@@ -21,7 +21,8 @@
  */
 
 #include <utility>
-#include <qb/io.h> // QB_LOG_CRIT, QB_LOG_DEBUG: a refused session's line
+#include <qb/io.h>        // QB_LOG_CRIT, QB_LOG_DEBUG: a refused session's line
+#include <qb/io/crypto.h> // qb::detail::openssl_error_scope
 #include <qb/io/tcp/ssl/listener.h>
 #include <openssl/err.h> // a refused session's reason
 
@@ -58,16 +59,16 @@ listener::reload_context(qb::io::ssl::Context ctx) noexcept {
 
 namespace {
 
-/// An accepted connection whose TLS session was refused -- `SSL_new()` or the socket's attach --: logged with OpenSSL's
-/// reason, the queue then cleared so that the reason does not travel to the next connection's failure, the connection
-/// closed, and THEN the thread's error set to ECONNABORTED -- what `accept()` means by a connection aborted before the
-/// acceptor got it, true whatever refused the session; the acceptor goes on with the next. A listener given no context
-/// refuses every connection, and a peer opens them at will: its misconfiguration is one critical line, at its first
-/// refusal (`told`); every later one, and a refusal of a connection's own (an allocation, an attach), a debug line
-/// (Huly QB-1284). Returns -1, as 3.3.0 did for a refused session: the value told is the slot's alone.
+/// An accepted connection whose TLS session was refused -- `SSL_new()`, the server state or the socket's attach --:
+/// logged with OpenSSL's reason (`reason`: accepted_session() read it and removed it from the queue, so that it does
+/// not travel to the next connection's failure), the connection closed, and THEN the thread's error set to
+/// ECONNABORTED -- what `accept()` means by a connection aborted before the acceptor got it, true whatever refused the
+/// session; the acceptor goes on with the next. A listener given no context refuses every connection, and a peer opens
+/// them at will: its misconfiguration is one critical line, at its first refusal (`told`); every later one, and a
+/// refusal of a connection's own (an allocation, an attach), a debug line (Huly QB-1284). Returns -1, as 3.3.0 did for a
+/// refused session: the value told is the slot's alone.
 int
-abort_accepted(tcp::socket &sock, bool const no_context, bool &told) noexcept {
-    const unsigned long reason = ERR_peek_last_error();
+abort_accepted(tcp::socket &sock, unsigned long const reason, bool const no_context, bool &told) noexcept {
     try {
         const char *const text = reason != 0 ? ERR_reason_error_string(reason) : nullptr;
         if (no_context && !told) {
@@ -80,10 +81,30 @@ abort_accepted(tcp::socket &sock, bool const no_context, bool &told) noexcept {
     } catch (...) {
         // the line could not be built: the abort goes on
     }
-    ERR_clear_error();
     sock.close();
     qb::io::socket::set_last_errno(ECONNABORTED);
     return -1;
+}
+
+/// The TLS session of an accepted connection, in the server state and attached to `descriptor`; nullptr when OpenSSL
+/// refuses it, `reason` then the newest entry it queued. Under a scope -- a mark, paid once a connection (crypto.h) --:
+/// what OpenSSL queues here is the session's and goes with the scope, so a connection accepted or refused leaves the
+/// thread's queue as it found it. 3.3.0 left an entry there for each one accepted, and a thread that only accepts
+/// never emptied it. SSL_set_accept_state() returns nothing: an allocation refused inside it is told by the queue
+/// alone, and leaves a session whose next use reads a null pointer inside libssl -- such a session is let go of.
+SSL *
+accepted_session(SSL_CTX *const context, ::socket_type const descriptor, unsigned long &reason) noexcept {
+    const qb::detail::openssl_error_scope errors;
+    SSL *const                            session = SSL_new(context);
+    if (session != nullptr) {
+        const unsigned long served = errors.code(); // what a served SSL_new() left, were it to leave any
+        SSL_set_accept_state(session);
+        if (errors.code() == served && qb::io::ssl::attach_socket(session, descriptor))
+            return session;
+    }
+    reason = errors.code();
+    SSL_free(session);
+    return nullptr;
 }
 
 } // namespace
@@ -93,19 +114,12 @@ listener::accept() const noexcept {
     auto sock = tcp::listener::accept();
     if (!sock.is_open())
         return {};
-    ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
-    auto *ctx = SSL_new(ssl_handle());
-    if (!ctx) {
-        static_cast<void>(abort_accepted(sock, ssl_handle() == nullptr, _no_context_told));
-        return {};
-    }
-    if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
-        SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        static_cast<void>(abort_accepted(sock, false, _no_context_told));
-        return {};
-    }
-    SSL_set_accept_state(ctx);
-    return {ctx, sock};
+    unsigned long reason  = 0;
+    auto *const   session = accepted_session(ssl_handle(), sock.native_handle(), reason);
+    if (session != nullptr)
+        return {session, sock};
+    static_cast<void>(abort_accepted(sock, reason, ssl_handle() == nullptr, _no_context_told));
+    return {};
 }
 
 int
@@ -113,16 +127,11 @@ listener::accept(ssl::socket &ssock) const noexcept {
     tcp::socket sock;
     auto        ret = tcp::listener::accept(sock);
     if (!ret) {
-        ERR_clear_error(); // what OpenSSL queues from here is this session's refusal
-        auto *ctx = SSL_new(ssl_handle());
-        if (!ctx)
-            return abort_accepted(sock, ssl_handle() == nullptr, _no_context_told);
-        SSL_set_accept_state(ctx);
-        if (!qb::io::ssl::attach_socket(ctx, sock.native_handle())) {
-            SSL_free(ctx); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            return abort_accepted(sock, false, _no_context_told);
-        }
-        ssock = ssl::socket{ctx, sock};
+        unsigned long reason  = 0;
+        auto *const   session = accepted_session(ssl_handle(), sock.native_handle(), reason);
+        if (session == nullptr)
+            return abort_accepted(sock, reason, ssl_handle() == nullptr, _no_context_told);
+        ssock = ssl::socket{session, sock};
     }
     return ret;
 }

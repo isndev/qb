@@ -53,7 +53,7 @@ namespace qb {
 // (3.3.0's words), and empties the queue: none of its entries stays, and entries another call left there before it go
 // with them. errors.reason() empties the queue before it builds its text. The scope that tells a call's entries from
 // those it found by a mark (detail::openssl_error_scope, defined at the end of this file) is for the calls paid once a
-// context: qb::io::ssl::Context's configuration.
+// connection: qb::io::ssl::Context's, and a TLS listener's accept.
 
 // Helper to convert EVP_PKEY to string
 static std::string
