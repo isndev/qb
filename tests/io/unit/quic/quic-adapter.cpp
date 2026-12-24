@@ -16937,11 +16937,10 @@ TEST(QuicAdapterServer, AFinishAHookEndsDrainsThePacketsOfWhatItGave) {
     auto *const session = server.register_stream_session(5, 0);
     ASSERT_NE(session, nullptr);
     session->publish("data", std::size_t{4});
-    int drained = -1;
     server.step = [&] {
-        drained = raw->drain_packets_calls;
         server.clearSessions();
     };
+    const auto drained = raw->drain_packets_calls;
     EXPECT_FALSE(server.finish_stream_session(*session));
     EXPECT_EQ(raw->sent_stream_bytes, 4u);
     EXPECT_EQ(raw->fin_calls, 0);
