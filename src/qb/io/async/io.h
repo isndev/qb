@@ -779,11 +779,20 @@ inline constexpr bool names_types = false;
 template <template <typename...> class Template, typename... Types>
 inline constexpr bool names_types<Template<Types...>> = true;
 
+/// Whether the program has a free `operator<<` that takes `Builder` itself for its stream and this operand, const: a
+/// template over the stream. Found by the operand's namespace alone (a call by its name, as no expression spells it), and
+/// told from an operator for the object's class, which a builder converts to, by what it returns.
+template <typename Builder, typename T>
+concept put_by_its_program = requires(Builder &builder, std::remove_reference_t<T> const &operand) {
+    { operator<<(builder, operand) } -> std::same_as<Builder &>;
+};
+
 /// The `<<` of a datagram's builder, in a base of it: an operator of the program's own for any stream is preferred to
 /// it, as it is to the object's.
 template <typename Builder>
 struct takes_operands {
     template <typename T>
+    requires(!put_by_its_program<Builder, T>)
     Builder &
     operator<<(T &&operand) & {
         static_assert(!Builder::template is_the_objects_own<T>(),
