@@ -1230,22 +1230,18 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
 
     /// The end by unwinding: the datagram cut, then sealed -- what follows begins its own --, and the loop asked for
     /// what a seal not its own completed of it before, unless the object is ending or the queue is empty.
-    QB_NOINLINE QB_COLD void
+    QB_GNU_ALWAYS_INLINE void
     unwound() noexcept {
         mind_its_take();
         output_access::cut(component());
         output_access::seal(component());
-        if (_kept && !ending() && component().pendingWrite() != 0)
-            _object.ready_to_write();
-        if (_marks & capped)
-            end_for_the_cap();
+        took_nothing();
     }
 
-    /// The normal end of an expression with nothing of its own in the datagram it sealed: every operand refused, or
-    /// none. The loop is asked for what a seal not its own completed of it before (`_kept`), unless the object is
-    /// ending or the queue is empty, and a refusal for the write-buffer cap ends the object. Out of line: an
-    /// expression that takes its operands tests neither.
-    QB_NOINLINE QB_COLD void
+    /// Nothing of this builder's is left in the record it sealed. An earlier seal may have kept a datagram
+    /// of its own (`_kept`), and a refusal for the cap ends the object last. Inline both ends with the destructor:
+    /// even a cold call that takes the builder made a single operand spill its record and test `given` (clang).
+    QB_GNU_ALWAYS_INLINE void
     took_nothing() noexcept {
         if (_kept && !ending() && component().pendingWrite() != 0)
             _object.ready_to_write();
@@ -1267,7 +1263,7 @@ public:
         return static_cast<Object &>(_object);
     }
 
-    ~type() {
+    QB_GNU_ALWAYS_INLINE ~type() {
         if (_marks & given)
             return;
         if (unlikely(exceptions_in_flight() > _unwinding)) {
@@ -1283,7 +1279,7 @@ public:
 #endif
         output_access::seal(component());
         // What it took is queued: nothing of it was refused -- a refusal takes back what was taken, the cap's too
-        // (`refuse()`) --, so the two questions of an expression that took nothing are asked out of line.
+        // (`refuse()`) --, so only an expression that took nothing has to ask about earlier seals and the cap.
         if (unlikely(!_took)) {
             took_nothing();
             return;
