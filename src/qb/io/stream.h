@@ -410,7 +410,8 @@ public:
 
     /**
      * @brief Add data to the output buffer for later writing
-     * @param data Pointer to the data to add
+     * @param data Pointer to the data to add; it may lie in this same output buffer: the copy reads it where it is once
+     *             the room is made (Huly QB-1284)
      * @param size Size of the data to add
      * @return Pointer to the copied data in the output buffer, or nullptr, nothing queued: the buffer limit would be exceeded,
      *         or the system refused the memory, the last error ENOMEM (WSAENOBUFS on Windows; Huly QB-1284)
@@ -425,7 +426,7 @@ public:
         }
 
         char *place;
-        if (!_out_buffer.take_back(size, place)) [[unlikely]] {
+        if (!_out_buffer.take_back_from(size, data, place)) [[unlikely]] {
             static_cast<void>(qb::detail::refused_growth());
             return nullptr;
         }
@@ -604,7 +605,8 @@ public:
 
     /**
      * @brief Add data to the output buffer for later writing
-     * @param data Pointer to the data to add
+     * @param data Pointer to the data to add; it may lie in this same output buffer: the copy reads it where it is once
+     *             the room is made (Huly QB-1284)
      * @param size Size of the data to add
      * @return Pointer to the copied data in the output buffer, or nullptr, nothing queued: the buffer limit would be exceeded,
      *         or the system refused the memory, the last error ENOMEM (WSAENOBUFS on Windows; Huly QB-1284)
@@ -623,7 +625,7 @@ public:
         }
 
         char *place;
-        if (!_out_buffer.take_back(size, place)) [[unlikely]] {
+        if (!_out_buffer.take_back_from(size, data, place)) [[unlikely]] {
             static_cast<void>(qb::detail::refused_growth());
             return nullptr;
         }

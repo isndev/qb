@@ -28,6 +28,8 @@
  *   - ostream: partial writes drain the buffer in scripted steps and preserve the exact wire image;
  *     `LimitedScriptedOStream` proves publish() rejects (nullptr) once the cap would be crossed;
  *     an injected write failure keeps the pending bytes intact.
+ *   - ostream, stream: publish(data, size) of octets the output itself holds queues them right -- with room, when the buffer
+ *     compacts, when it grows (the last two read moved or freed memory: a sanitizer is their witness; Huly QB-1284).
  *   - stream (bidirectional): partial writes + over-limit publish rejection + close()→disconnect+close.
  *   - NullDevice: the degenerate /dev/null stream (write claims success, read is EOF).
  *   - (revived) large chunked transfer through the scripted transport with no byte loss.
@@ -292,6 +294,69 @@ TEST(StreamTemplates, OutputWriteFailureKeepsPendingData) {
     EXPECT_EQ(output.pendingWrite(), 4u);
     EXPECT_TRUE(output.transport().written.empty());
 }
+
+// =============================================================================
+// ostream, stream — publish(data, size) of octets its own output holds (Huly QB-1284).
+// =============================================================================
+//
+// With no room after the last octet, the output buffer compacts what it holds or moves it to a larger allocation before it
+// queues, and the copy read the octets where they used to be: freed memory after a growth (ASan: heap-use-after-free),
+// their old place, which the appended span overlaps, after a compaction (ASan: memcpy-param-overlap). Without a sanitizer
+// a compaction copies the right octets anyway, and a growth does when the freed block keeps them. Each case asserts which
+// of the three the buffer did.
+
+namespace stream_templates_test {
+
+/// Queues what `output` holds, but its first four and its last two octets, behind itself.
+template <typename Output>
+void
+expect_its_own_octets_queued(Output &output) {
+    const std::string held(output.out().begin(), output.out().size());
+    const auto        size = held.size() - 6;
+    char *const       at   = output.publish(output.out().begin() + 4, size);
+    ASSERT_NE(at, nullptr);
+    EXPECT_EQ(at, output.out().end() - size);
+    EXPECT_EQ(std::string(output.out().begin(), output.out().size()), held + held.substr(4, size)) << "read where they used to be";
+}
+
+template <typename Output>
+class StreamTemplatesOwnOutput : public ::testing::Test {};
+using Outputs = ::testing::Types<qb::io::ostream<ScriptedStreamTransport>, qb::io::stream<ScriptedStreamTransport>>;
+TYPED_TEST_SUITE(StreamTemplatesOwnOutput, Outputs);
+
+TYPED_TEST(StreamTemplatesOwnOutput, WhatItHoldsIsQueuedAgainWithRoomForIt) {
+    TypeParam output;
+    ASSERT_NE(output.publish("0123456789", 10u), nullptr);
+    const char *const begin = output.out().begin();
+    expect_its_own_octets_queued(output);
+    EXPECT_EQ(output.out().begin(), begin) << "the case is for the buffer that has room";
+}
+
+TYPED_TEST(StreamTemplatesOwnOutput, WhatItHoldsIsQueuedAgainWhenTheBufferCompacts) {
+    TypeParam  output;
+    const auto capacity = output.out().capacity();
+    const auto live     = patterned(capacity / 2 - 52);
+    const auto sent     = patterned(capacity - live.size());
+    ASSERT_NE(output.publish(sent.data(), sent.size()), nullptr);
+    ASSERT_NE(output.publish(live.data(), live.size()), nullptr);
+    output.transport() = ScriptedStreamTransport{"", {sent.size()}};
+    ASSERT_EQ(output.write(), static_cast<int>(sent.size()));
+    const char *const begin = output.out().begin();
+    expect_its_own_octets_queued(output);
+    EXPECT_NE(output.out().begin(), begin) << "the case is for the buffer that compacts";
+    EXPECT_EQ(output.out().capacity(), capacity) << "the case is for the buffer that compacts";
+}
+
+TYPED_TEST(StreamTemplatesOwnOutput, WhatItHoldsIsQueuedAgainWhenTheBufferGrows) {
+    TypeParam  output;
+    const auto capacity = output.out().capacity();
+    const auto live     = patterned(capacity);
+    ASSERT_NE(output.publish(live.data(), live.size()), nullptr);
+    expect_its_own_octets_queued(output);
+    EXPECT_GT(output.out().capacity(), capacity) << "the case is for the buffer that grows";
+}
+
+} // namespace stream_templates_test
 
 // =============================================================================
 // stream — bidirectional partial writes, write-limit, teardown.

@@ -191,7 +191,7 @@ qbm-redis holds it until the client is ready, up to its command timeout; qbm-pgs
 The three stream templates live in `qb/io/stream.h`. Each is parameterized by the underlying I/O type `_IO_`:
 
 - **`qb::io::istream<_IO_>`** — owns the I/O object (`_in`) plus an input buffer. `read()` pulls bytes from the transport into the buffer; `flush(size)` drops `size` consumed bytes from the front; `pendingRead()` reports buffered bytes.
-- **`qb::io::ostream<_IO_>`** — owns its own I/O object (`_out`) plus an output buffer, for output-only streams. `publish(data, size)` copies bytes into the buffer; `write()` drains the buffer to the transport.
+- **`qb::io::ostream<_IO_>`** — owns its own I/O object (`_out`) plus an output buffer, for output-only streams. `publish(data, size)` copies bytes into the buffer -- its own too: `data` may point into `out()` (3.4) --; `write()` drains the buffer to the transport.
 - **`qb::io::stream<_IO_>`** — combines both for bidirectional channels, reusing the single `_in` I/O object inherited from `istream` for both directions (the usual socket case). This is the base for `transport::tcp`, `transport::udp`, and `transport::stcp`.
 
 `stream::write()` calls `this->_in.write(...)`, so a bidirectional stream sends through the same socket it reads from. Reading and writing both go through buffers, so partial reads and partial writes are handled by the stream, not by your code.

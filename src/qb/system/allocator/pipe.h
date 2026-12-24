@@ -395,7 +395,49 @@ public:
         return place != nullptr;
     }
 
+    /**
+     * @brief `take_back(size, place)` for a copy whose SOURCE may lie inside this pipe: `allocate_back_from()`'s guarantee
+     *        for a caller that cannot throw (Huly QB-1284).
+     *
+     * @param size   Number of elements to allocate.
+     * @param source In: where the elements to copy are. Out: where they are now, as `allocate_back_from()` says.
+     * @param place  Out: the beginning of the allocated space; null when the growth is refused.
+     * @return Whether the space was allocated. Refused, the pipe and `source` are as they were.
+     * @details With room after the last element it does what `take_back()` does: nothing moves, the source is not looked at.
+     */
+    [[nodiscard]] inline bool
+    take_back_from(std::size_t const size, T const *&source, T *&place) noexcept {
+        if (likely(size <= _capacity - _end && _end <= _capacity)) {
+            const auto save_index = _end;
+            _end += size;
+            place = _data + save_index;
+            return true;
+        }
+        const copy_places at = take_back_from_slow(size, source);
+        source               = at.from;
+        place                = at.to;
+        return place != nullptr;
+    }
+
 private:
+    /// Where a copy is written, null when the growth is refused, and where it is read. By value: the address of a caller's
+    /// local would cost the caller that has room its tail call to `memcpy` (clang) and a larger frame.
+    struct copy_places {
+        T       *to;
+        T const *from;
+    };
+
+    /// `take_back_from()` with no room after the last element: `allocate_back_from()`, its `std::bad_alloc` answered by null.
+    QB_NOINLINE QB_COLD copy_places
+    take_back_from_slow(std::size_t const size, T const *source) noexcept {
+        try {
+            T *const to = allocate_back_from(size, source);
+            return {to, source};
+        } catch (std::bad_alloc const &) {
+            return {nullptr, source};
+        }
+    }
+
     /// `take_back()` with no room after the last element: `allocate_back_slow()`, its `std::bad_alloc` answered by null.
     QB_NOINLINE QB_COLD T *
     take_back_slow(std::size_t const size) noexcept {
