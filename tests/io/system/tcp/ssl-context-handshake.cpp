@@ -571,6 +571,47 @@ TEST(SslFirstStep, AFirstReadOrWriteOnAConnectThatFailedTellsTheConnectsError) {
     }
 }
 
+// ...and the step alone tells it. Reading SO_ERROR empties it, as the step's own send does on Linux (3.3.0's
+// handshake_status() too): a program that asks the socket for its error after the refused step reads 0 -- that error on
+// Windows, which keeps it. The call made again fails again: a connect that failed is never waited for.
+TEST(SslFirstStep, AfterAFirstStepToldTheConnectsErrorTheSocketHoldsItNoMoreAndTheNextStepFailsToo) {
+    using namespace ssl_context_handshake_test;
+    qb::io::inet::socket nobody; // a port nobody listens on
+    ASSERT_TRUE(nobody.open());
+    ASSERT_EQ(nobody.bind("127.0.0.1", 0), 0);
+    const qb::io::endpoint endpoint{"127.0.0.1", nobody.local_endpoint().port()};
+#if defined(__APPLE__)
+    nobody.close(); // held, macOS drops the SYN and the connect lasts 7.8 s; let go, it is refused at once
+#endif
+    qb::io::tcp::ssl::socket clients[2]; // connected together: Windows tells the refusal after two seconds
+    for (auto &client : clients) {
+        client.set_insecure();
+        static_cast<void>(client.n_connect(endpoint, "localhost"));
+    }
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        auto &client = clients[call == first_call::read ? 0 : 1];
+        auto  told   = make(call, client);
+        while (goes_on(told) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+            told = make(call, client);
+        }
+        ASSERT_FALSE(goes_on(told)) << "the case proves nothing: the connect did not fail";
+        int left = -1;
+        ASSERT_EQ(client.get_optval(SOL_SOCKET, SO_ERROR, left), 0);
+#if defined(_WIN32)
+        EXPECT_EQ(left, told.error);
+#else
+        EXPECT_EQ(left, 0);
+#endif
+        const auto again = make(call, client);
+        EXPECT_EQ(again.value, -1);
+        EXPECT_FALSE(goes_on(again)) << "a connect that failed is waited for, error " << again.error;
+        client.close();
+    }
+}
+
 #if defined(_WIN32)
 // A socket nobody connected has no connect to wait for, and a connection that has sent something is past its own: "not
 // connected" is the end of both. Elsewhere OpenSSL takes ENOTCONN for a would-block before qb is told of it.

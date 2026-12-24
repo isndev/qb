@@ -4247,7 +4247,8 @@ policy.
   is still under way, Windows refuses that step with ENOTCONN, which ended the connection, `handshake_status()` included:
   it is now a "try again", as on the other systems, and `handshake_wants_write()` says to wait for the socket's
   writability. A connect that failed tells its own error, on macOS too, where every send after it answers EPIPE and the
-  system keeps the connect's error apart. Cases: `SslFirstStep` (`qb-io-test-system-ssl-context-handshake`),
+  system keeps the connect's error apart; the socket's `SO_ERROR` reads 0 once a call told it, except on Windows. Cases:
+  `SslFirstStep` (`qb-io-test-system-ssl-context-handshake`),
   `AStepThatFailsWithABrokenPipeTellsTheErrorOfTheConnectThatFailed` (`qb-io-test-system-tls-read-wants-write`).
 
 - **An object started on qb's TLS socket ends its handshake, whichever half and whichever side it is
