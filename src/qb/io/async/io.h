@@ -973,7 +973,8 @@ class datagram_builder {
         if constexpr (to_its_own_queue())
             put_in_its_own_queue();
         else {
-            if (!admits())
+            std::size_t cap;
+            if (!admits(cap))
                 return;
             if (unlikely(output_access::begins_past_the_cap(component()))) {
                 refuse(true);
@@ -982,6 +983,8 @@ class datagram_builder {
             static_cast<void>(component().out());
             _took   = true;
             _record = output_access::place(component());
+            if (unlikely(passes_its_own(cap)))
+                refuse(true);
         }
     }
 
@@ -1003,21 +1006,31 @@ class datagram_builder {
         _marks |= static_cast<std::uint8_t>(for_the_cap); // `capped`, or nothing
     }
 
-    /// `publish()`'s admission, for each operand and for the record `publish()` with no operand begins.
+    /// `publish()`'s admission, for each operand and for the record `publish()` with no operand begins. The `cap` is asked
+    /// here, once: the class's own where it names one, as in 3.3.0, or its transport's.
     [[nodiscard]] bool
-    admits() noexcept {
+    admits(std::size_t &cap) noexcept {
         if (unlikely(_refused))
             return false;
         if (unlikely(ending())) {
             refuse(false);
             return false;
         }
-        const auto max_write = component().max_write_buffer_size();
-        if (unlikely(max_write != static_cast<std::size_t>(-1) && component().pendingWrite() >= max_write)) {
+        cap = Base::qb_write_cap(qb::detail::reach<Object>(_object));
+        if (unlikely(cap != static_cast<std::size_t>(-1) && component().pendingWrite() >= cap)) {
             refuse(true);
             return false;
         }
         return true;
+    }
+
+    /// Whether what was just appended passes a cap that the class names itself: the transport's put holds its own alone.
+    [[nodiscard]] bool
+    passes_its_own([[maybe_unused]] std::size_t const cap) noexcept {
+        if constexpr (Base::template qb_names_its_write_cap<Object>())
+            return cap != static_cast<std::size_t>(-1) && component().pendingWrite() > cap;
+        else
+            return false;
     }
 
     /// The object ends for the write-buffer cap, as a stream object's publish past it does.
@@ -1110,7 +1123,7 @@ public:
 #endif
         if constexpr (to_its_own_queue())
             put_in_its_own_queue(std::forward<T>(operand));
-        else if (likely(admits())) {
+        else if (std::size_t cap; likely(admits(cap))) {
             mind_its_take();
             until_put  whole{*this};
             const auto answer = output_access::appended(output_access::as_it_stands(component()), std::forward<T>(operand));
@@ -1120,7 +1133,8 @@ public:
             if (unlikely(!answer.taken)) {
                 _refused = true;
                 _marks |= static_cast<std::uint8_t>(answer.capped); // `capped`, or nothing
-            }
+            } else if (unlikely(passes_its_own(cap)))
+                refuse(true);
         }
         return *this;
     }
@@ -3203,6 +3217,22 @@ protected:
 template <typename _Derived>
 class output : public base<output<_Derived>, event::io> {
     friend struct detail::class_operations;
+    /// As `io<>`'s two.
+    template <typename T>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static std::size_t
+    qb_write_cap(T &object) {
+        return static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(object).max_write_buffer_size());
+    }
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    qb_names_its_write_cap() noexcept {
+        using transport = std::remove_reference_t<decltype(detail::datagram_transport(detail::component_of(std::declval<T &>())))>;
+        if constexpr (requires { typename std::type_identity_t<decltype(&T::max_write_buffer_size)>; })
+            return detail::class_operations::answered<detail::operation::max_write_buffer_size, T>()
+                   && !detail::given_by<decltype(&T::max_write_buffer_size), transport>;
+        else // a template, an overload set
+            return detail::class_operations::answered<detail::operation::max_write_buffer_size, T>();
+    }
     /// As `io<>`'s: one `write()`, with this base's access.
     template <typename T>
     QB_GNU_ALWAYS_INLINE static auto
@@ -3513,8 +3543,7 @@ public:
     publish(_Args &&...args) {
         if (unlikely(_is_disposed || _reason))
             return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
-        const auto max_write =
-            static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(Derived).max_write_buffer_size());
+        const auto max_write = qb_write_cap(Derived);
         if (unlikely(max_write != static_cast<std::size_t>(-1)
                      && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() >= max_write)) {
             _system_error = 0;
@@ -3977,8 +4006,7 @@ class io : public base<io<_Derived>, event::io> {
         if (unlikely(_is_disposed || _reason))
             return qb_output_as_it_stands(); // refused: nothing is begun for it
         // The class's own cap where it names one, as in 3.3.0; the transport's, where a `tcp::client`'s has one.
-        const auto max_write =
-            static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(Derived).max_write_buffer_size());
+        const auto max_write = qb_write_cap(Derived);
         if (unlikely(max_write != static_cast<std::size_t>(-1)
                      && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() >= max_write)) {
             _system_error = 0;
@@ -4053,6 +4081,23 @@ class io : public base<io<_Derived>, event::io> {
         }
     }
 
+    /// The write cap `publish()` holds: the class's own where it names one, as in 3.3.0; its transport's otherwise.
+    template <typename T>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static std::size_t
+    qb_write_cap(T &object) {
+        return static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(object).max_write_buffer_size());
+    }
+    /// Whether a datagram object names that cap itself.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    qb_names_its_write_cap() noexcept {
+        using transport = std::remove_reference_t<decltype(detail::datagram_transport(detail::component_of(std::declval<T &>())))>;
+        if constexpr (requires { typename std::type_identity_t<decltype(&T::max_write_buffer_size)>; })
+            return detail::class_operations::answered<detail::operation::max_write_buffer_size, T>()
+                   && !detail::given_by<decltype(&T::max_write_buffer_size), transport>;
+        else // a template, an overload set
+            return detail::class_operations::answered<detail::operation::max_write_buffer_size, T>();
+    }
     /// One `write()`, the class's or its component's, with this base's access: its answer as a number.
     template <typename T>
     QB_GNU_ALWAYS_INLINE static auto
