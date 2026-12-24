@@ -9,11 +9,11 @@
 
 /**
  * @file unit/coroutine/channel-sync-ops.cpp
- * @brief `qb::io::async::channel<T>` synchronous surface — no coroutine, no event loop.
+ * @brief Channel operations and the lifetime of a wake on the coroutine ready queue.
  *
  * The unit half of the former monolithic test-coroutine-channel.cpp split (the async half
  * lives in system/coroutine/channel-async.cpp; the UAF/lifetime regressions in
- * system/coroutine/channel-lifetime.cpp). Everything here exercises the channel's
+ * system/coroutine/channel-lifetime.cpp). The first group exercises the channel's
  * *spawn-free synchronous methods* — the paths that complete entirely on the calling
  * thread without ever suspending a coroutine: `try_send` (copy + move overloads),
  * `try_recv`, `size`/`capacity`/`empty`, `close`/`is_closed`, the non-blocking
@@ -1272,3 +1272,157 @@ TEST_F(ChannelLoopOps, AParkedReceiveWhoseOwnTakeThrowsIsToldAndTheValueEndsWith
     EXPECT_EQ(ch.waiter_census().receivers, 0u);
     EXPECT_FALSE(ch.try_recv().has_value()) << "the value came back to the channel";
 }
+
+// A wait that queued its coroutine, resumed by its handle before the drain (Huly QB-1284).
+namespace channel_sync_ops_test {
+
+struct two_waits {
+    int                     result    = -100;
+    int                     went_on   = 0;
+    int                     came_back = 0;
+    std::coroutine_handle<> leaf{}; // recv_for and send_for park their own frame
+
+    template <typename T>
+    task<T>
+    keep_handle(task<T> t) {
+        leaf = t.handle();
+        return t;
+    }
+
+    void
+    record(int value) {
+        result = value;
+    }
+    void
+    record(std::optional<int> value) {
+        result = value.value_or(0);
+    }
+    void
+    record(select_result value) {
+        result = value.closed ? 0 : value.get<int>() + 10 * static_cast<int>(value.index);
+    }
+
+    // The local stays alive across the second suspension, even when the first wait threw.
+    template <typename Start>
+    task<void>
+    wait_then_park(Start start, bool named) {
+        constexpr bool no_result = std::is_void_v<decltype(start().await_resume())>;
+        if (named) {
+            auto first = start();
+            try {
+                if constexpr (no_result) {
+                    co_await first;
+                    result = 1;
+                } else {
+                    record(co_await first);
+                }
+            } catch (cancelled_error const &) {
+                result = -1;
+            } catch (channel_closed const &) {
+                result = -2;
+            } catch (move_refused const &) {
+                result = -3;
+            }
+            ++went_on;
+            co_await std::suspend_always{};
+        } else {
+            try {
+                if constexpr (no_result) {
+                    co_await start();
+                    result = 1;
+                } else {
+                    record(co_await start());
+                }
+            } catch (cancelled_error const &) {
+                result = -1;
+            } catch (channel_closed const &) {
+                result = -2;
+            } catch (move_refused const &) {
+                result = -3;
+            }
+            ++went_on;
+            co_await std::suspend_always{};
+        }
+        ++came_back;
+    }
+};
+
+TEST_F(ChannelLoopOps, AGrantedPermitGoesToTheNextWaiterOnlyOnce) {
+    semaphore sem;
+    ASSERT_TRUE(sem.try_acquire());
+    two_waits first, second;
+    auto      a = first.wait_then_park([&] { return sem.acquire(); }, true);
+    auto      b = second.wait_then_park([&] { return sem.acquire(); }, false);
+    a.handle().resume();
+    b.handle().resume();
+    sem.release();
+    ASSERT_EQ(coro_scheduler().pending_count(), 1u);
+    a = {}; // destroyed with the grant, before the drain
+    EXPECT_EQ(coro_scheduler().run_ready(), 1u);
+    EXPECT_EQ(first.went_on, 0);
+    EXPECT_EQ(second.went_on, 1);
+    EXPECT_FALSE(sem.try_acquire());
+    sem.release();
+    EXPECT_EQ(sem.available_permits(), 1u);
+}
+
+TEST_F(ChannelLoopOps, AReceiverDestroyedAfterDeliveryHandsItsValueToTheNextOne) {
+    channel<int> ch;
+    two_waits    first, second;
+    auto         a = first.wait_then_park([&] { return ch.recv(); }, false);
+    auto         b = second.wait_then_park([&] { return ch.recv(); }, true);
+    a.handle().resume();
+    b.handle().resume();
+    ASSERT_TRUE(ch.try_send(7));
+    ASSERT_EQ(coro_scheduler().pending_count(), 1u);
+    a = {};
+    EXPECT_EQ(coro_scheduler().run_ready(), 1u);
+    EXPECT_EQ(second.result, 7);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_F(ChannelLoopOps, AWaitOutlivesTheSchedulerOfItsWake) {
+    async_event event;
+    two_waits   w;
+    auto        held = w.wait_then_park([&] { return event.wait(); }, true);
+    held.handle().resume();
+    auto &own = coro_scheduler();
+    {
+        CoroutineScheduler other;
+        CoroutineScheduler::set_current(&other);
+        event.set();
+        CoroutineScheduler::set_current(&own);
+        ASSERT_EQ(other.pending_count(), 1u);
+    }
+    held.handle().resume();
+    EXPECT_EQ(w.went_on, 1);
+    EXPECT_EQ(own.run_ready(), 0u);
+    EXPECT_EQ(w.came_back, 0);
+}
+
+TEST_F(ChannelLoopOps, AQueuedLockReturnedByADestroyedWaiterIsGrantedInOrder) {
+    async_mutex m;
+    ASSERT_TRUE(m.try_lock());
+    two_waits first, second, third;
+    auto      lock = [&] {
+        return m.lock();
+    };
+    auto a = first.wait_then_park(lock, false);
+    auto b = second.wait_then_park(lock, true);
+    auto c = third.wait_then_park(lock, false);
+    a.handle().resume();
+    b.handle().resume();
+    c.handle().resume();
+    m.unlock();
+    a = {};
+    EXPECT_EQ(coro_scheduler().run_ready(), 1u);
+    EXPECT_EQ(second.went_on, 1);
+    EXPECT_EQ(third.went_on, 0);
+    m.unlock();
+    EXPECT_EQ(coro_scheduler().run_ready(), 1u);
+    EXPECT_EQ(third.went_on, 1);
+    m.unlock();
+    EXPECT_FALSE(m.is_locked());
+}
+
+} // namespace channel_sync_ops_test
