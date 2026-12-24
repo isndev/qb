@@ -3612,6 +3612,17 @@ struct reader_host : quic::server<reader_host<Session>, Session> {
     }
 };
 
+/// One whose only handler takes a variant that names one of the two.
+template <typename Session>
+struct ledger_host : quic::server<ledger_host<Session>, Session> {
+    using quic::server<ledger_host<Session>, Session>::server;
+    int written = 0;
+    void
+    on(std::variant<quic::event::stream_closed, quic::event::stream_limit_raised> const &) {
+        ++written;
+    }
+};
+
 /// The two events that came after 3.3.0, told by the backend.
 template <typename Facade>
 void
@@ -3787,5 +3798,11 @@ TEST(ProgramNames, AQuicHandlerOfAnyTypeIsNotToldTheEventsThatCameAfterIt) {
         EXPECT_EQ(rig.host.any, any);
         EXPECT_EQ(rig.host.raised, 1);
         EXPECT_EQ(rig.host.stopped, 1);
+    }
+    {
+        t::quic_rig<n::walker, n::ledger_host> rig;
+        const auto                             written = rig.host.written;
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        EXPECT_EQ(rig.host.written, written + 1);
     }
 }

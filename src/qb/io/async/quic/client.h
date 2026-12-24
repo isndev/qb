@@ -87,10 +87,11 @@ protected:
             derived.on(event);
             derived.on({event});
         };
-        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::stream_limit_raised> const &any) {
-            derived.on({any});
-            derived.on(any);
-        };
+        constexpr bool of_any_type =
+            requires(Derived &derived, detail::no_event<void> const &nothing, detail::no_event<event::stream_limit_raised> const &any) {
+                derived.on({nothing});
+                derived.on(any);
+            };
         if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
@@ -101,10 +102,11 @@ protected:
             derived.on(event);
             derived.on({event});
         };
-        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::peer_stop_sending> const &any) {
-            derived.on({any});
-            derived.on(any);
-        };
+        constexpr bool of_any_type =
+            requires(Derived &derived, detail::no_event<void> const &nothing, detail::no_event<event::peer_stop_sending> const &any) {
+                derived.on({nothing});
+                derived.on(any);
+            };
         if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
@@ -235,10 +237,11 @@ protected:
             derived.on(event);
             derived.on({event});
         };
-        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::stream_limit_raised> const &any) {
-            derived.on({any});
-            derived.on(any);
-        };
+        constexpr bool of_any_type =
+            requires(Derived &derived, detail::no_event<void> const &nothing, detail::no_event<event::stream_limit_raised> const &any) {
+                derived.on({nothing});
+                derived.on(any);
+            };
         if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
@@ -249,10 +252,11 @@ protected:
             derived.on(event);
             derived.on({event});
         };
-        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::peer_stop_sending> const &any) {
-            derived.on({any});
-            derived.on(any);
-        };
+        constexpr bool of_any_type =
+            requires(Derived &derived, detail::no_event<void> const &nothing, detail::no_event<event::peer_stop_sending> const &any) {
+                derived.on({nothing});
+                derived.on(any);
+            };
         if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
