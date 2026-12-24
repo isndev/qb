@@ -310,8 +310,8 @@ class native_backend final : public backend {
     qb::unordered_map<std::uint64_t, std::uint64_t> _inflight_datagrams;
     qb::unordered_map<std::uint64_t, std::uint64_t> _next_stream_offsets;
     qb::unordered_map<std::uint64_t, bool>          _stream_fin_seen;
-    qb::unordered_set<std::uint64_t>                _reset_here;  ///< the streams a call of ours reset, until ngtcp2 closes them (QB-1284)
-    qb::unordered_set<std::uint64_t>                _peer_opened; ///< the peer's streams ngtcp2 called stream_open for, until it closes them
+    std::vector<std::uint64_t>       _reset_here;  ///< the streams a call of ours reset, by id, until ngtcp2 closes them (QB-1284)
+    qb::unordered_set<std::uint64_t> _peer_opened; ///< the peer's streams ngtcp2 called stream_open for, until it closes them
     qb::unordered_map<std::uint64_t, std::unique_ptr<native_backend>> _server_connections;
     qb::unordered_map<std::string, std::uint64_t>                     _server_cid_index;
     std::vector<ngtcp2_cid>                                           _scid_scratch;    // reused by reconcile_server_cids (no per-packet alloc)
@@ -906,7 +906,7 @@ public:
     reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                access(*connection)->reset_stream(0, stream_id, application_error_code);
+                access_to_end_a_stream(*connection)->reset_stream(0, stream_id, application_error_code);
             return;
         }
         if (names_another_connection(connection_id) || close_told_last())
@@ -924,7 +924,8 @@ public:
         queue_stream_close_event(stream_id, stream_close_reason::reset, application_error_code, "stream reset");
         if (_conn) {
             try {
-                _reset_here.insert(stream_id); // its whole close is told: nothing more of it until ngtcp2 closes it, which erases it
+                // Its whole close is told: nothing more of it until ngtcp2 closes it, which erases the mark.
+                _reset_here.insert(reset_mark(stream_id), stream_id);
             } catch (...) {
                 _events.pop_back();
                 throw;
@@ -939,7 +940,7 @@ public:
     stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) override {
         if (_server_parent) {
             if (auto *connection = server_connection(connection_id))
-                access(*connection)->stop_stream(0, stream_id, application_error_code);
+                access_to_end_a_stream(*connection)->stop_stream(0, stream_id, application_error_code);
             return;
         }
         if (names_another_connection(connection_id) || close_told_last())
@@ -1148,7 +1149,14 @@ private:
     /// Whether a call of ours reset stream `id` -- its whole close told at the call: nothing more is told of it (Huly QB-1284).
     [[nodiscard]] bool
     reset_here(std::uint64_t id) const noexcept {
-        return _reset_here.find(id) != _reset_here.end();
+        return !_reset_here.empty() && id <= _reset_here.back() && std::binary_search(_reset_here.begin(), _reset_here.end(), id);
+    }
+
+    /// Where the mark of stream `id` is, or goes: at the end when a program resets its streams in the order it opened them.
+    [[nodiscard]] std::vector<std::uint64_t>::iterator
+    reset_mark(std::uint64_t id) noexcept {
+        return _reset_here.empty() || _reset_here.back() < id ? _reset_here.end()
+                                                              : std::lower_bound(_reset_here.begin(), _reset_here.end(), id);
     }
 
     /// Whether this connection's close is queued (or kept, to be queued): a reset or a stop made after it -- from that
@@ -2458,8 +2466,10 @@ private:
         self->_stream_fin_seen.erase(id);
         self->erase_queued_stream_data(id);
         self->_next_stream_offsets.erase(id);
-        if (self->_reset_here.erase(id) != 0)
+        if (self->reset_here(id)) {
+            self->_reset_here.erase(self->reset_mark(id));
             return 0; // a stream a call of ours reset: its whole close was told at the call (Huly QB-1284)
+        }
         self->queue_stream_close_event(static_cast<std::uint64_t>(stream_id),
                                        reset ? stream_close_reason::reset : stream_close_reason::finished, app_error_code, {});
         return 0;
@@ -2752,9 +2762,9 @@ private:
     stats                         _children_counted{};
     std::vector<native_backend *> _rtt_heap;
     /// A child's last sampled deadline, heap slot and link in the timer's list of due connections.
-    /// A read or a credit can leave the sample old until the write it made pending, or until refresh_expiries(), which next_timeout()
-    /// and a timer pass call first. One decision is taken on an old one: a packet drain's, which gives that connection its one attempt
-    /// whatever the sample says. The heap is in the order of the samples kept, old ones among them.
+    /// A read, a credit, a reset or a stop can leave the sample old until the write it made due, or until refresh_expiries(), which
+    /// next_timeout() and a timer pass call first. One decision is taken on an old one: a packet drain's, which gives that connection its one
+    /// attempt whatever the sample says. The heap is in the order of the samples kept, old ones among them.
     std::chrono::steady_clock::time_point _deadline      = std::chrono::steady_clock::time_point::max();
     std::size_t                           _deadline_slot = static_cast<std::size_t>(-1);
     native_backend                       *_due_next      = nullptr;
@@ -2784,6 +2794,8 @@ private:
     // child on return or on an exception. Accept and close listing settle it directly. A successful
     // credit return on an already pending write changes neither the statistics nor the ready list.
     // The RTT heap and sums therefore also serve a caller between a read and a drain (QB-1284).
+    // A reset or a stop moves no statistic: `Statistics` is false for it, and the sums are left as they are.
+    template <bool Statistics>
     class child_access {
     public:
         child_access(native_backend &listener, native_backend &child) noexcept
@@ -2792,7 +2804,10 @@ private:
         child_access(child_access const &)            = delete;
         child_access &operator=(child_access const &) = delete;
         ~child_access() {
-            _listener.settle(_child);
+            if constexpr (Statistics)
+                _listener.settle(_child);
+            else
+                _listener.settle_work_and_deadline(_child);
         }
         native_backend *
         operator->() const noexcept {
@@ -2804,8 +2819,14 @@ private:
         native_backend &_child;
     };
 
-    [[nodiscard]] child_access
+    [[nodiscard]] child_access<true>
     access(native_backend &child) noexcept {
+        return {*this, child};
+    }
+
+    /// `access()` for a reset or a stop.
+    [[nodiscard]] child_access<false>
+    access_to_end_a_stream(native_backend &child) noexcept {
         return {*this, child};
     }
 
@@ -2879,9 +2900,22 @@ private:
             rtt_heap_push(child); // at accept, its room made there
         else if (previous_rtt != rtt_of(&child))
             rtt_heap_sift(child._rtt_slot);
-        // A read or a credit leaves an unconditional write pending. Defer the library call, including
+        settle_deadline(child);
+    }
+
+    /// A child not listed, after a call that moved none of its statistics.
+    void
+    settle_work_and_deadline(native_backend &child) noexcept {
+        assert(!child._close_listed && "a listed close has no stream left to end");
+        settle_work(child);
+        settle_deadline(child);
+    }
+
+    void
+    settle_deadline(native_backend &child) noexcept {
+        // A read or a credit leaves an unconditional write pending, a reset or a stop an attempt owed. Defer the library call, including
         // through a drain of events, but keep the heap slot. A close uses qb's own deadline immediately.
-        if (child._transport_pending && child._expiry_dirty && !child.close_told_last()) {
+        if (child._expiry_dirty && (child._transport_pending || child._attempt_owed) && !child.close_told_last()) {
             if (!child._expiry_link) {
                 child._expiry_next = _expiry_head;
                 if (_expiry_head)
@@ -3110,8 +3144,8 @@ public:
         std::size_t deferred = 0, pending = 0;
         for (auto **link = &_expiry_head; *link; link = &(*link)->_expiry_next) {
             const auto &child = **link;
-            if (++deferred > _server_connections.size() || child._expiry_link != link || !child._expiry_dirty || !child._transport_pending
-                || !child._ready || child._close_listed || child.close_told_last())
+            if (++deferred > _server_connections.size() || child._expiry_link != link || !child._expiry_dirty
+                || (!child._transport_pending && !child._attempt_owed) || !child._ready || child._close_listed || child.close_told_last())
                 broken("a deferred deadline has no pending writer or its list is broken", child._connection_id);
         }
         stats       walked{};
@@ -3165,6 +3199,11 @@ public:
                 broken("a connection's slot in the deadline heap is wrong", entry.first);
             if (child._due_next)
                 broken("a connection is left in a timer pass's list of the due", entry.first);
+            if (!std::is_sorted(child._reset_here.begin(), child._reset_here.end()))
+                broken("the notes of the streams a connection reset are out of order", entry.first);
+            if (child._conn
+                && !std::all_of(child._reset_here.begin(), child._reset_here.end(), [&](auto id) { return entry.second->holds_stream(id); }))
+                broken("the note of a stream reset outlived the stream", entry.first);
             ++in_heap;
         }
         if (marked != _server_closed_connections.size())
