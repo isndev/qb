@@ -655,10 +655,12 @@ policy.
   assignment of `qb::unordered_map` or `qb::unordered_set` destroys the values, an entry is out of the table --
   unlinked, counted out -- before its value's destructor runs, and the table holds the others: that destructor may
   search and walk the table, read its size, erase another entry by its key or by a position it holds, insert, reserve,
-  `clear()` again, swap, move or assign the table, or end it. An insertion, a reserve or a rehash made there parts the
-  table from the entries still to die, which die in `clear()`: `find()` no longer sees them, and a position held to
-  one of them is no longer valid, as after any rehash. 3.3.0 destroyed each value in an entry still linked and
-  counted, and freed under its walk what an insertion, a second `clear()` or the table's end let go. The cost, in
+  `clear()` again, swap, move or assign the table -- and end it, during `clear()` only. An insertion, a reserve or a
+  rehash made there parts the table from the entries still to die, which die in `clear()`: `find()` no longer sees them,
+  and a position held to one of them is no longer valid, as after any rehash. What is inserted during the destructor or
+  an assignment dies there too: a value whose destructor always puts its own key back never lets them finish. 3.3.0
+  destroyed each value in an entry still linked and counted, and freed under its walk what an insertion, a second
+  `clear()` or the table's end let go. The cost, in
   instructions counted on x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have a
   destructor, and buys a `size()`, a `find()` and an `erase()` that are right inside every such destructor: about half
   an instruction an entry in `clear()` and in the destruction of 1 000 entries (the count is kept an entry at a time),
@@ -1788,6 +1790,32 @@ policy.
   finds nothing 1 407 where it took 2 085. Cases: `SslErrorQueue` (`qb-io-test-system-ssl-context-handshake`).
 
 ### Fixed
+
+- **A `qb::unordered_map` is whole after a hash, a comparison, an allocation or a value's destructor that throws, and
+  loses no entry to its maximum load factor (Huly QB-1284).** In 3.3.0, and for `qb::unordered_set` too:
+  - A hash that threw while the table took another array -- an insertion that grew it, `rehash()`, `reserve()` -- left
+    the entries not yet moved in an array nobody held, never destroyed nor freed, and `size()` counting them. The table
+    now holds the entries it held, in the array it had. Under `ska::prime_number_hash_policy`, or a policy of the
+    program's own, the entries that go back are hashed again, and one whose hash throws again is destroyed, once, and
+    counted out.
+  - A value's destructor that threw out of `erase()` left its entry in the table, no longer counted, to be destroyed
+    again with the table; out of `clear()`, a slot kept entries already freed. The entry is freed, and those `clear()`
+    had not reached stay in the table, found and counted.
+  - `max_load_factor(f)` with an infinite `f`, then `rehash(0)`: the table dropped its array with every entry in it. A
+    table that holds entries keeps one slot at least. The magnitude of `f` is what the table keeps, and a NaN as
+    infinity; `max_load_factor()` answers the factor the table uses. A negative factor made an insertion double the array
+    until an allocation was refused, or never return.
+  - A number of slots that no `size_t` holds -- under a factor of 0, or for `reserve(SIZE_MAX)` -- was converted all the
+    same, and read 0 on one compiler and 2^63 on another. `rehash()` and `reserve()` go on without it on every
+    compiler; an insertion that must grow the table is refused at once, where it could double the array until an
+    allocation was refused.
+  - `ska::power_of_two_hash_policy` made an array of no slot for more than 2^63 of them, which the next search read past
+    its end, in `qb::unordered_flat_map` too: the allocation now refuses it. The default policy makes two slots of such
+    a count, as before.
+
+  Witnessed in `qb-core-test-unit-unordered-map-contract` (`AHashThatThrowsWhileTheTableTakesAnotherArrayLeavesItAsItWas`,
+  `WhicheverStepThrowsTheTableIsWholeAndNothingIsLeaked`, `WhateverTheMaximumLoadFactorATableKeepsItsEntries`,
+  `ADestructorThatThrowsOutOfTheTableLeavesItWhole` and seven more).
 
 - **A `qb::unordered_map` of one slot keeps its entry when it grows (Huly QB-1284).** With the power-of-two policy
   (`ska::power_of_two_std_hash`), `rehash(1)` of a map or a set that holds one entry makes an array of one slot; the

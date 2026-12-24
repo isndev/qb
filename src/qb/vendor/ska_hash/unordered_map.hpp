@@ -11,7 +11,9 @@
 #include <cmath> // qb local modification: std::signbit, std::fabs for the walk's mark (Huly QB-1284)
 #include <cstddef>
 #include <cstdint>
+#include <exception> // qb local modification: std::exception_ptr for a destructor that throws (Huly QB-1284)
 #include <iterator>
+#include <limits> // qb local modification: the factor's infinity (Huly QB-1284)
 #include <tuple> // qb local modification: std::forward_as_tuple for try_emplace (Huly QB-369)
 #include <type_traits>
 #include <utility>
@@ -582,67 +584,79 @@ public:
     // table has, it does nothing, as 3.3.0; for another count the table parts with the array.
     SKA_NOINLINE(void)
     rehash_under_a_walk(size_t num_buckets) {
-        const auto needed = static_cast<size_t>(std::ceil(num_elements / static_cast<double>(max_load_factor())));
-        num_buckets       = std::max(num_buckets, needed);
+        num_buckets = std::max(num_buckets, slots_needed_for(num_elements));
         if (num_buckets)
             hash_policy.next_size_over(num_buckets);
         if (num_buckets != bucket_count())
             new_array_under_a_walk(num_buckets);
     }
 
-    // rehash() of a table no clear() walks: 3.3.0's.
+    // rehash() of a table no clear() walks.
+    // qb local modification (Huly QB-1284): the table takes the new array once every entry is in it. An allocation refused
+    // leaves it as it was; so does a hash that throws, which 3.3.0 let through with the entries not yet moved lost, their
+    // array never freed and size() counting them.
+    template <bool Growing = false>
     void
     rehash_out_of_a_walk(size_t num_buckets) {
-        num_buckets = std::max(num_buckets, static_cast<size_t>(std::ceil(num_elements / static_cast<double>(_max_load_factor))));
+        num_buckets = std::max(num_buckets, slots_needed_for<Growing>(num_elements));
         if (num_buckets == 0) {
-            reset_to_empty_state();
-            return;
+            if (!num_elements) {
+                reset_to_empty_state();
+                return;
+            }
+            num_buckets = 1; // qb: a factor that asks for no slot (infinity): the entries need one (Huly QB-1284)
         }
-        auto new_prime_index = hash_policy.next_size_over(num_buckets);
+        auto policy = hash_policy;
+        policy.commit(policy.next_size_over(num_buckets));
         if (num_buckets == bucket_count())
             return;
-        EntryPointer *new_buckets(&*BucketAllocatorTraits::allocate(*this, num_buckets + 1));
-        EntryPointer *end_it = new_buckets + static_cast<ptrdiff_t>(num_buckets + 1);
-        *new_buckets         = EntryPointer(1);
-        ++new_buckets;
-        std::fill(new_buckets, end_it, nullptr);
-        std::swap(entries, new_buckets);
-        std::swap(num_slots_minus_one, num_buckets);
-        --num_slots_minus_one;
-        hash_policy.commit(new_prime_index);
+        EntryPointer *fresh(&*BucketAllocatorTraits::allocate(*this, num_buckets + 1));
+        *fresh = held_array_mark();
+        ++fresh;
+        std::fill(fresh, fresh + static_cast<ptrdiff_t>(num_buckets), nullptr);
         // qb local modification (Huly QB-1284): nothing to rehash and nothing to free when the array left behind is the
         // static empty one. Upstream asked whether the table had a slot above the first, which says so only under a
         // policy that never sizes a table at ONE slot: the Fibonacci and the prime policies -- they keep upstream's
         // test, and its code. The power-of-two policy makes an array of one slot (rehash(1) of a table of one entry),
         // whose entry upstream left behind here with its array: any other policy is asked what the array is.
+        bool holds_an_array;
         if constexpr (std::is_same_v<decltype(hash_policy), fibonacci_hash_policy>
-                      || std::is_same_v<decltype(hash_policy), prime_number_hash_policy>) {
-            if (!num_buckets)
-                return;
-        } else if (new_buckets == Entry::empty_pointer()) {
-            return;
-        }
-
-        for (EntryPointer *it = new_buckets, *end = it + static_cast<ptrdiff_t>(num_buckets + 1); it != end; ++it) {
-            for (EntryPointer e = *it; e;) {
-                EntryPointer  next     = e->next;
-                size_t        index    = hash_policy.index_for_hash(hash_object(e->value), num_slots_minus_one);
-                EntryPointer &new_slot = entries[index];
-                e->next                = new_slot;
-                new_slot               = e;
-                e                      = next;
+                      || std::is_same_v<decltype(hash_policy), prime_number_hash_policy>)
+            holds_an_array = num_slots_minus_one != 0;
+        else
+            holds_an_array = entries != Entry::empty_pointer();
+        if (holds_an_array) {
+            EntryPointer *it = entries;
+            EntryPointer  e  = nullptr;
+            try {
+                for (EntryPointer *const end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
+                    for (e = *it; e;) {
+                        EntryPointer  next     = e->next;
+                        size_t        index    = policy.index_for_hash(hash_object(e->value), num_buckets - 1);
+                        EntryPointer &new_slot = fresh[index];
+                        e->next                = new_slot;
+                        new_slot               = e;
+                        e                      = next;
+                    }
+                }
+            } catch (...) {
+                take_entries_back(fresh, num_buckets, it, e);
+                throw;
             }
+            BucketAllocatorTraits::deallocate(*this, entries - 1, num_slots_minus_one + 2);
         }
-        BucketAllocatorTraits::deallocate(*this, new_buckets - 1, num_buckets + 2);
+        entries             = fresh;
+        num_slots_minus_one = num_buckets - 1;
+        hash_policy         = policy;
     }
 
     void
-    reserve(size_t num_elements) {
-        if (!num_elements)
+    reserve(size_t count) {
+        if (!count)
             return;
-        num_elements = static_cast<size_t>(std::ceil(num_elements / static_cast<double>(max_load_factor())));
-        if (num_elements > bucket_count())
-            rehash(num_elements);
+        const size_t slots = slots_needed_for(count);
+        if (slots > bucket_count())
+            rehash(slots);
     }
 
     // the return value is a type that can be converted to an iterator
@@ -664,8 +678,7 @@ public:
         EntryPointer const erased = to_erase.current_element;
         EntryPointer const next   = erased->next;
         *previous                 = next;
-        AllocatorTraits::destroy(*this, std::addressof(erased->value));
-        AllocatorTraits::deallocate(*this, erased, 1);
+        let_go(*this, erased);
         return {next, to_erase.current_bucket};
     }
 
@@ -684,8 +697,7 @@ public:
             --num_elements;
             EntryPointer entry = *previous;
             *previous          = entry->next;
-            AllocatorTraits::destroy(*this, std::addressof(entry->value));
-            AllocatorTraits::deallocate(*this, entry, 1);
+            let_go(*this, entry);
         }
         return {*previous, bucket};
     }
@@ -709,7 +721,12 @@ public:
     // THE RULE: an insertion, a reserve or a rehash made while clear() runs parts the table from the entries still to
     // die -- find() no longer sees them, size() counts what was put in since, and a position held to one of them is no
     // longer valid, as after any rehash. They die in clear(), in its order; a swap and a move part the table from them
-    // the same way. The destructor and the assignments let the entries go as clear() does.
+    // the same way.
+    // The destructor and the assignments let the entries go as clear() does, but they go on after it: the table must not
+    // be ended there, and what a destructor inserts dies as well, in a further turn -- a value whose destructor always
+    // puts its own key back never lets them finish.
+    // A destructor that throws out of clear() leaves the table whole, with the entries the walk had not reached; those
+    // the table had parted from die first.
     // A value with no destructor runs nobody's code: its entries are freed where they are and the count is settled
     // once, as in 3.3.0.
     void
@@ -735,7 +752,7 @@ public:
         if (BucketAllocatorTraits::propagate_on_container_swap::value)
             swap(static_cast<BucketAllocator &>(*this), static_cast<BucketAllocator &>(other));
         if constexpr (!std::is_trivially_destructible_v<T>) {
-            if (std::signbit(_max_load_factor) | std::signbit(other._max_load_factor)) [[unlikely]]
+            if ((std::bit_cast<std::uint32_t>(_max_load_factor) | std::bit_cast<std::uint32_t>(other._max_load_factor)) & walk_bit) [[unlikely]]
                 swapped_a_walked_array(other);
         }
     }
@@ -773,13 +790,12 @@ public:
             return 0;
     }
     // qb local modification (Huly QB-1284): the factor's SIGN says that a clear() is walking this table's array
-    // (let_entries_go): the setter keeps it, the getter hides it, by the sign bit.
+    // (let_entries_go). It is the walk's alone: the setter stores the magnitude of what it is given -- a NaN, which no
+    // insertion ever found exceeded, as infinity -- and keeps the sign; the getter hides it, and answers the factor the
+    // table uses.
     void
     max_load_factor(float value) {
-        if constexpr (std::is_trivially_destructible_v<T>)
-            _max_load_factor = value;
-        else
-            _max_load_factor = std::signbit(_max_load_factor) ? -std::fabs(value) : value;
+        _max_load_factor = std::copysign(std::isnan(value) ? std::numeric_limits<float>::infinity() : value, _max_load_factor);
     }
     float
     max_load_factor() const {
@@ -854,9 +870,15 @@ private:
     float                                           _max_load_factor = 1.0f;
     size_t                                          num_elements     = 0;
 
+    // qb local modification (Huly QB-1284): reserve() for the entries of a table. They are about to be inserted: slots out
+    // of reach are refused here, as by an insertion
     void
     rehash_for_other_container(const sherwood_v10_table &other) {
-        reserve(other.size());
+        if (!other.num_elements)
+            return;
+        const size_t slots = slots_needed_for<true>(other.num_elements);
+        if (slots > bucket_count())
+            rehash(slots);
     }
 
     void
@@ -899,10 +921,92 @@ private:
             return num_elements + 1 > (num_slots_minus_one + 1) * static_cast<double>(_max_load_factor);
     }
 
+    // qb local modification (Huly QB-1284): the slots `count` entries need under the table's factor. A quotient that no
+    // size_t holds -- a factor of 0 or near it, a count out of reach -- was converted all the same, and read 0 on one
+    // compiler, 2^63 on another. It is 0 here: rehash() and reserve() go on without it. An insertion that grows a table
+    // cannot -- no array would do, and it would double the table's for ever --: it asks for 2^63 slots, which no
+    // allocation gives.
+    template <bool Growing = false>
+    size_t
+    slots_needed_for(size_t count) const {
+        constexpr auto reach = static_cast<double>(detailv3::greatest_power_of_two); // half of what a size_t holds
+        const double   slots = std::ceil(count / static_cast<double>(max_load_factor()));
+        if (slots < reach) [[likely]]
+            return static_cast<size_t>(static_cast<ptrdiff_t>(slots));
+        if constexpr (Growing)
+            return detailv3::greatest_power_of_two;
+        else
+            return slots < 2 * reach ? static_cast<size_t>(slots) : 0;
+    }
+
+    // qb local modification (Huly QB-1284): the hash threw for `failed`, an entry of the slot `at`, while rehash() moved
+    // the entries to the `slots` slots at `fresh`. The table is still on its own array, whose slots name the heads they
+    // had: every entry moved goes back to the slot it came from, and `fresh` is freed. Where a slot of the smaller of two
+    // arrays follows from the slot of the larger -- the Fibonacci and the power-of-two policies -- no hash is asked: the
+    // table holds what it held. Another policy hashes again; an entry whose hash throws again is let go, counted out, once
+    // the table is whole.
+    SKA_NOINLINE(void)
+    take_entries_back(EntryPointer *fresh, size_t slots, EntryPointer *at, EntryPointer failed) noexcept {
+        constexpr bool slot_tells = std::is_same_v<decltype(hash_policy), fibonacci_hash_policy>
+                                    || std::is_same_v<decltype(hash_policy), power_of_two_hash_policy>;
+        const size_t   had        = bucket_count();
+        EntryPointer   lost       = nullptr;
+        if (slot_tells && slots < had) {
+            // several slots went to one: its chain is theirs, one after the other, the last entry moved first
+            for (EntryPointer *slot = at;; --slot) {
+                EntryPointer &from  = fresh[slot_in_fewer(static_cast<size_t>(slot - entries), had, slots)];
+                EntryPointer  chain = slot == at ? failed : nullptr;
+                while (chain != *slot) {
+                    EntryPointer const e = from;
+                    from                 = e->next;
+                    e->next              = chain;
+                    chain                = e;
+                }
+                if (slot == entries)
+                    break;
+            }
+        } else {
+            std::fill(entries, at, nullptr);
+            *at = failed;
+            for (size_t slot = 0; slot != slots; ++slot) {
+                while (EntryPointer const e = fresh[slot]) {
+                    fresh[slot]       = e->next;
+                    EntryPointer *home = &lost;
+                    if constexpr (slot_tells) {
+                        home = entries + static_cast<ptrdiff_t>(slot_in_fewer(slot, slots, had));
+                    } else {
+                        try {
+                            home = entries + static_cast<ptrdiff_t>(hash_policy.index_for_hash(hash_object(e->value), num_slots_minus_one));
+                        } catch (...) {
+                            --num_elements;
+                        }
+                    }
+                    e->next = *home;
+                    *home   = e;
+                }
+            }
+        }
+        BucketAllocatorTraits::deallocate(*this, fresh - 1, slots + 1);
+        while (EntryPointer const e = lost) {
+            lost = e->next;
+            let_go(*this, e);
+        }
+    }
+
+    // The slot, in a table of `fewer` slots, of an entry that has `slot` in a table of `slots`: the same bits of its hash,
+    // fewer of them -- the lowest ones under the power-of-two policy, the highest of the product under the Fibonacci one.
+    static size_t
+    slot_in_fewer(size_t slot, size_t slots, size_t fewer) {
+        if constexpr (std::is_same_v<decltype(hash_policy), power_of_two_hash_policy>)
+            return slot & (fewer - 1);
+        else
+            return slot / (slots / fewer);
+    }
+
     void
     grow() {
         if constexpr (std::is_trivially_destructible_v<T>)
-            rehash(std::max(size_t(4), 2 * bucket_count()));
+            rehash_out_of_a_walk<true>(std::max(size_t(4), 2 * bucket_count()));
         else
             grow_or_part();
     }
@@ -916,7 +1020,7 @@ private:
             new_array_under_a_walk(bucket_count());
             return;
         }
-        rehash_out_of_a_walk(std::max(size_t(4), 2 * bucket_count()));
+        rehash_out_of_a_walk<true>(std::max(size_t(4), 2 * bucket_count()));
     }
 
     void
@@ -954,6 +1058,23 @@ private:
             num_slots_minus_one = 0;
             hash_policy.reset();
             _max_load_factor = std::fabs(_max_load_factor); // the walk's sign, which a table that ends leaves set
+        }
+    }
+
+    // qb local modification (Huly QB-1284): the value of an entry the table no longer holds destroyed, and the entry freed
+    // -- also when the destructor throws, which 3.3.0 answered with an entry never freed.
+    static void
+    let_go(EntryAlloc &memory, EntryPointer entry) {
+        if constexpr (std::is_nothrow_destructible_v<T>) {
+            AllocatorTraits::destroy(memory, std::addressof(entry->value));
+            AllocatorTraits::deallocate(memory, entry, 1);
+        } else {
+            struct freed_at_the_end {
+                EntryAlloc  &memory;
+                EntryPointer entry;
+                ~freed_at_the_end() { AllocatorTraits::deallocate(memory, entry, 1); }
+            } const freed{memory, entry};
+            AllocatorTraits::destroy(memory, std::addressof(entry->value));
         }
     }
 
@@ -1052,9 +1173,18 @@ private:
             while (EntryPointer const e = *it) {
                 *it = e->next;
                 --num_elements;
-                AllocatorTraits::destroy(memory, std::addressof(e->value));
-                AllocatorTraits::deallocate(memory, e, 1);
+                let_go(memory, e);
             }
+        }
+    }
+
+    SKA_EMPTYING_WALK_IN_A_TRY(void)
+    let_go_of_slots_that_throw(EntryAlloc &memory, BucketAllocator &slots_memory, EntryPointer *const array, EntryPointer *const end) {
+        try {
+            let_go_of_slots(memory, array, end);
+        } catch (...) {
+            end_interrupted_walk(memory, slots_memory, array, end);
+            throw;
         }
     }
 
@@ -1068,7 +1198,10 @@ private:
         EntryPointer *const array = entries;
         EntryPointer *const end   = array + static_cast<ptrdiff_t>(num_slots_minus_one + 1);
         _max_load_factor          = std::bit_cast<float>(std::bit_cast<std::uint32_t>(_max_load_factor) | walk_bit);
-        let_go_of_slots(memory, array, end);
+        if constexpr (std::is_nothrow_destructible_v<T>)
+            let_go_of_slots(memory, array, end);
+        else
+            let_go_of_slots_that_throw(memory, slots_memory, array, end);
         const EntryPointer rest = array[-1];
         if (rest == held_array_mark()) [[likely]] {
             if constexpr (Dying) // held: the table lives, and says how many slots it has
@@ -1099,31 +1232,60 @@ private:
     }
 
     // The end of a walk whose array the table left: the entries gathered in it die here, in the walk's order -- taken
-    // first, so that an outer walk of the array finds none -- and the outer walk frees the array.
+    // first, so that an outer walk of the array finds none -- and the outer walk frees the array. A destructor that throws
+    // stops nothing: every entry dies, the array is freed, and the first exception goes on.
     SKA_NOINLINE(static void)
     end_left_array(EntryAlloc &memory, BucketAllocator &slots_memory, EntryPointer *array, EntryPointer *end,
                    EntryPointer rest, bool outer) {
+        [[maybe_unused]] std::conditional_t<std::is_nothrow_destructible_v<T>, std::nullptr_t, std::exception_ptr> first = nullptr;
         if (rest != left_array_mark()) {
             array[-1] = left_array_mark();
             do {
-                EntryPointer const next = rest->next;
-                AllocatorTraits::destroy(memory, std::addressof(rest->value));
-                AllocatorTraits::deallocate(memory, rest, 1);
-                rest = next;
+                EntryPointer const e = rest;
+                rest                 = e->next;
+                if constexpr (std::is_nothrow_destructible_v<T>) {
+                    let_go(memory, e);
+                } else {
+                    try {
+                        let_go(memory, e);
+                    } catch (...) {
+                        if (!first)
+                            first = std::current_exception();
+                    }
+                }
             } while (rest);
         }
         if (outer)
             BucketAllocatorTraits::deallocate(slots_memory, array - 1, static_cast<size_t>(end - array) + 1);
+        if constexpr (!std::is_nothrow_destructible_v<T>) {
+            if (first)
+                std::rethrow_exception(first);
+        }
+    }
+
+    // The outer walk's end when a value's destructor threw out of it. The table that still holds the array keeps the entries
+    // the walk had not reached, and no walk is on it any more; a table that left the array is not touched -- it may have
+    // ended --: the entries it left there die here, and the array is freed.
+    SKA_NOINLINE(void)
+    end_interrupted_walk(EntryAlloc &memory, BucketAllocator &slots_memory, EntryPointer *array, EntryPointer *end) {
+        if (array[-1] == held_array_mark()) {
+            _max_load_factor = std::fabs(_max_load_factor);
+            return;
+        }
+        try {
+            end_left_array(memory, slots_memory, array, end, array[-1], true);
+        } catch (...) { // the exception that ended the walk goes on, not this one
+        }
     }
 
     // qb local modification (Huly QB-1284): a table whose array a clear() walks parts with that array. The array is
     // LEFT to the walk, not freed: the entries still in it are gathered into one chain -- the slots ascending, each
     // chain from its head: the order the walk would have met them in -- hung at the word before the slots, and every
     // slot is null. While a table holds a walked array no slot gains an entry (every insertion parts), so nothing
-    // stands behind the walk: the gathering needs no order of its own. The table goes on with `slots` slots at
-    // `fresh` (the static empty array when null), holding nothing, its factor's sign plain again.
+    // stands behind the walk: the gathering needs no order of its own. The table goes on on the static empty array,
+    // holding nothing, its factor's sign plain again.
     SKA_NOINLINE(void)
-    leave_array_to_its_walk(EntryPointer *fresh, size_t slots) noexcept {
+    leave_array_to_its_walk() noexcept {
         EntryPointer rest = left_array_mark();
         if (num_elements) {
             EntryPointer *tail = &rest;
@@ -1139,16 +1301,10 @@ private:
                 tail = &e->next;
             }
         }
-        entries[-1] = rest;
-        if (fresh) {
-            entries             = fresh;
-            num_slots_minus_one = slots - 1;
-            hash_policy.commit(hash_policy.next_size_over(slots));
-        } else {
-            entries             = Entry::empty_pointer();
-            num_slots_minus_one = 0;
-            hash_policy.reset();
-        }
+        entries[-1]         = rest;
+        entries             = Entry::empty_pointer();
+        num_slots_minus_one = 0;
+        hash_policy.reset();
         num_elements     = 0;
         _max_load_factor = std::fabs(_max_load_factor);
     }
@@ -1159,15 +1315,19 @@ private:
     SKA_NOINLINE(void)
     new_array_under_a_walk(size_t wanted) {
         if (!wanted) {
-            leave_array_to_its_walk(nullptr, 0);
+            leave_array_to_its_walk();
             return;
         }
-        hash_policy.next_size_over(wanted); // rounds `wanted` to a size of the policy's
+        auto policy = hash_policy;
+        policy.commit(policy.next_size_over(wanted)); // rounds `wanted` to a size of the policy's
         EntryPointer *fresh = &*BucketAllocatorTraits::allocate(*this, wanted + 1);
         *fresh              = held_array_mark();
         ++fresh;
         std::fill(fresh, fresh + static_cast<ptrdiff_t>(wanted), nullptr);
-        leave_array_to_its_walk(fresh, wanted);
+        leave_array_to_its_walk();
+        entries             = fresh;
+        num_slots_minus_one = wanted - 1;
+        hash_policy         = policy;
     }
 
     // qb local modification (Huly QB-1284): a move, a move assignment and a swap are the plain exchange of the two
@@ -1183,7 +1343,7 @@ private:
     }
     SKA_NOINLINE(void)
     took_a_walked_array(sherwood_v10_table &other) noexcept {
-        leave_array_to_its_walk(nullptr, 0);
+        leave_array_to_its_walk();
         // a move constructor copied the factor, sign and all: the table it took from is at rest again
         other._max_load_factor = std::fabs(other._max_load_factor);
     }
@@ -1199,7 +1359,7 @@ private:
     out_of_a_walk(sherwood_v10_table &table) {
         if constexpr (!std::is_trivially_destructible_v<T>) {
             if (std::signbit(table._max_load_factor))
-                table.leave_array_to_its_walk(nullptr, 0);
+                table.leave_array_to_its_walk();
         }
         return table;
     }
