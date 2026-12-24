@@ -141,15 +141,10 @@ struct hidden_part {
     };
 };
 
-/// Whether a class is a template's, of types alone.
-template <typename T>
-inline constexpr bool of_a_template = false;
-template <template <typename...> class Of, typename... Args>
-inline constexpr bool of_a_template<Of<Args...>> = true;
-
-/// The class whose bases are looked into: the one asked. For a template's, one below it that is none, so that the types it
-/// was given are not looked into -- one of them may be an error to instantiate --, unless nothing can be below it. The
-/// destructor is declared: the implicit one is deleted below a virtual base that is not public, and may not override.
+/// The class whose bases are looked into: one below the class asked, so that the types a template's was given are not
+/// looked into -- one of them may be an error to instantiate. The class asked where nothing can be below it: it is final,
+/// or its destructor is virtual, and may be final. The destructor is declared: the implicit one is deleted below a virtual
+/// base that is not public.
 template <typename T>
 struct hidden_place : std::type_identity<T> {};
 #ifdef _MSC_VER
@@ -157,7 +152,7 @@ struct hidden_place : std::type_identity<T> {};
 #pragma warning(disable : 4594) // no object of it is made
 #endif
 template <typename T>
-requires(of_a_template<T> && !std::is_final_v<T>)
+requires(!std::is_final_v<T> && !std::has_virtual_destructor_v<T>)
 struct hidden_place<T> {
     struct type : T {
         ~type();

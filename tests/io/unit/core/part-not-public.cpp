@@ -157,9 +157,12 @@ template <typename T>
 struct of_an_argument_and_last final : private async::output<of_an_argument_and_last<T>> {};
 static_assert(std::is_same_v<bases::io_base_t<of_an_argument<never<int>>>, async::output<of_an_argument<never<int>>>>);
 static_assert(std::is_same_v<bases::io_base_t<of_an_argument_and_last<int>>, async::output<of_an_argument_and_last<int>>>);
+template <typename T, int N>
+struct session_of_a_value : private tcp_client<session_of_a_value<T, N>> {};
+static_assert(std::is_same_v<bases::component_t<session_of_a_value<never<int>, 1>>, tcp_client<session_of_a_value<never<int>, 1>>>);
 
 // Classes nothing is well built on: a virtual base of their own that is not public, a destructor that is virtual, final or
-// private. A template's have a class below them, never made; no other class has.
+// private. A class is below each, never made, but for a final one, and one whose destructor is virtual, which may be final.
 struct own {
     int kept = 1;
 };
@@ -181,6 +184,35 @@ template <typename T>
 struct of_types_destroyed_by_its_base
     : private async::output<of_types_destroyed_by_its_base<T>>
     , protected virtual own_destroyed_by_its_base {};
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfinal-dtor-non-final-class" // it advises to mark the class: these are not, on purpose
+#endif
+struct destroyed_last
+    : private async::output<destroyed_last>
+    , own_destroyed_by_its_base {
+    ~destroyed_last() final = default;
+};
+template <typename T>
+struct of_types_destroyed_last
+    : private async::output<of_types_destroyed_last<T>>
+    , own_destroyed_by_its_base {
+    ~of_types_destroyed_last() final = default;
+};
+struct session_destroyed_last
+    : private tcp_client<session_destroyed_last>
+    , own_destroyed_by_its_base {
+    ~session_destroyed_last() final = default;
+};
+template <typename T>
+struct session_of_types_destroyed_last
+    : private tcp_client<session_of_types_destroyed_last<T>>
+    , own_destroyed_by_its_base {
+    ~session_of_types_destroyed_last() final = default;
+};
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 class destroys_itself : private async::output<destroys_itself> {
     ~destroys_itself() = default;
 };
@@ -188,7 +220,7 @@ template <typename T>
 class of_types_destroys_itself : private async::output<of_types_destroys_itself<T>> {
     ~of_types_destroys_itself() = default;
 };
-/// Of a value too: its arguments are looked into, and it is found.
+/// Of a value too: it is found, given a class built on another base of qb's.
 template <typename T, int N>
 struct of_a_value : private async::output<of_a_value<T, N>> {};
 struct enclosing {
@@ -198,6 +230,11 @@ template <typename T>
 inline constexpr bool found_on_its_output = std::is_same_v<bases::io_base_t<T>, async::output<T>>;
 static_assert(found_on_its_output<on_a_virtual_base> && found_on_its_output<destroyed_by_its_base>);
 static_assert(found_on_its_output<of_types_on_a_virtual_base<int>> && found_on_its_output<of_types_destroyed_by_its_base<int>>);
+template <typename T>
+inline constexpr bool found_on_its_client =
+    std::is_same_v<bases::component_t<T>, tcp_client<T>> && std::is_same_v<bases::io_base_t<T>, async::io<T>>;
+static_assert(found_on_its_output<destroyed_last> && found_on_its_output<of_types_destroyed_last<int>>);
+static_assert(found_on_its_client<session_destroyed_last> && found_on_its_client<session_of_types_destroyed_last<int>>);
 static_assert(found_on_its_output<destroys_itself> && found_on_its_output<of_types_destroys_itself<int>>);
 static_assert(found_on_its_output<of_a_value<own, 1>> && found_on_its_output<enclosing::member>);
 // The bases of a class it is given, which are looked into with it, are none of its own.
