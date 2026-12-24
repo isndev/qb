@@ -681,12 +681,7 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     flush_session(Endpoint &ep, StreamSession &session, bool server_role) {
-        auto       call       = call_on(ep); // the sends under it release their bytes before anything goes on
-        const auto keep_alive = held(session);
-        // In full: a flush is asked for a session that published.
-        const bool goes_on = hand_over_what_it_holds(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
-        call.finish();
-        return goes_on;
+        return flush_kept(ep, session, held(session), server_role);
     }
 
     /// `finish_stream_session(StreamSession &)`: the output handed over, then the stream finished (FIN). @return
@@ -699,29 +694,7 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] bool
     finish_session(Endpoint &ep, StreamSession &session, bool server_role) {
-        auto                  call          = call_on(ep);
-        const auto            epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened
-        const auto            keep_alive    = held(session);
-        const auto            connection_id = detail::session_part(session).connection_id();
-        const auto            stream_id     = detail::session_part(session).id();
-        const bool            ours          = halves_of(stream_id, server_role).send;
-        finish_frame          frame{std::addressof(session), false, _finishing};
-        const finishing_scope finishing{*this, frame}; // _finishing put back on every way out
-        if (hand_over_what_it_holds(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
-            && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
-            try {
-                send_fin(ep, session, connection_id, stream_id); // counted before it is sent: a finish under that send sends none
-            } catch (...) {
-                const auto give = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
-                    if (epoch_of(ep) == epoch)
-                        give_back(ep, cid, sid, bytes, server_role);
-                };
-                refused_send_ends(ep, session, connection_id, stream_id, give, epoch); // its refusal settled here
-                throw;
-            }
-        }
-        call.finish();
-        return frame.fin_sent;
+        return finish_kept(ep, session, held(session), server_role);
     }
 
     /**
@@ -779,6 +752,65 @@ protected:
     }
 
 private:
+    /// `flush_session()` with the session's owner in hand, kept across the hand-over: by reference the registry's, by
+    /// identifiers the one they found (`flush_found()`).
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    flush_kept(Endpoint &ep, StreamSession &session, std::shared_ptr<StreamSession> const &keep_alive, bool server_role) {
+        auto call = call_on(ep); // the sends under it release their bytes before anything goes on
+        // In full: a flush is asked for a session that published.
+        const bool goes_on = hand_over_what_it_holds(ep, session, server_role) == stream_end::open && stream_goes_on(session, keep_alive);
+        call.finish();
+        return goes_on;
+    }
+
+    /// `finish_session()`, the same.
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    finish_kept(Endpoint &ep, StreamSession &session, std::shared_ptr<StreamSession> const &keep_alive, bool server_role) {
+        auto                  call          = call_on(ep);
+        const auto            epoch         = epoch_of(ep); // no FIN on a connection a handler under it opened
+        const auto            connection_id = detail::session_part(session).connection_id();
+        const auto            stream_id     = detail::session_part(session).id();
+        const bool            ours          = halves_of(stream_id, server_role).send;
+        finish_frame          frame{std::addressof(session), false, _finishing};
+        const finishing_scope finishing{*this, frame}; // _finishing put back on every way out
+        if (hand_over_what_it_holds(ep, session, server_role) == stream_end::open && ours && !frame.fin_sent && !fin_already_sent(session)
+            && stream_goes_on(session, keep_alive) && epoch_of(ep) == epoch) {
+            try {
+                send_fin(ep, session, connection_id, stream_id); // counted before it is sent: a finish under that send sends none
+            } catch (...) {
+                const auto give = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+                    if (epoch_of(ep) == epoch)
+                        give_back(ep, cid, sid, bytes, server_role);
+                };
+                refused_send_ends(ep, session, connection_id, stream_id, give, epoch); // its refusal settled here
+                throw;
+            }
+        }
+        call.finish();
+        return frame.fin_sent;
+    }
+
+    /// The forms by identifiers: one search, one owner. For a session of qb's base alone: one of a type of one's own may be
+    /// registered under other ids than those it says, and `stream_goes_on()` compares what `held()` finds before and after.
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    flush_found(Endpoint &ep, std::shared_ptr<StreamSession> const &found, bool server_role) {
+        if constexpr (tracks_stream())
+            return flush_kept(ep, *found, found, server_role);
+        else
+            return flush_session(ep, *found, server_role);
+    }
+    template <typename Endpoint>
+    [[nodiscard]] bool
+    finish_found(Endpoint &ep, std::shared_ptr<StreamSession> const &found, bool server_role) {
+        if constexpr (tracks_stream())
+            return finish_kept(ep, *found, found, server_role);
+        else
+            return finish_session(ep, *found, server_role);
+    }
+
     template <typename Endpoint>
     [[nodiscard]] bool
     admit_in_call(Endpoint &ep, event::stream_data const &ev, bool server_role) {
@@ -1203,6 +1235,27 @@ private:
             return {};
     }
 
+    /// The send of a hand-over: the endpoint's `send_stream_data()`, nothing once the transport it began on ended.
+    template <typename Endpoint>
+    struct endpoints_send {
+        Endpoint     &ep;
+        std::uint64_t epoch;
+
+        void
+        operator()(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) const {
+            if (epoch_of(ep) == epoch)
+                ep.send_stream_data(connection_id, stream_id, data, fin);
+        }
+    };
+    /// Whether a `Send` is a call of qb's endpoint itself, which reads its stack's mark as the program's code under it
+    /// returns: no frame of the registry around it (`send_under_a_frame()`). Not a send of one's own, nor one made on a
+    /// class derived from that endpoint, whose `send_stream_data()` may be the program's.
+    template <typename Send>
+    static constexpr bool sends_itself = false;
+    template <typename Endpoint>
+    static constexpr bool sends_itself<endpoints_send<Endpoint>> =
+        detail::on_qbs_endpoint<Endpoint> && std::is_same_v<Endpoint, detail::endpoint_of<Endpoint>>;
+
     /// `hand_over()` of a session that has something to hand over, or to end.
     template <typename Endpoint>
     stream_end
@@ -1216,13 +1269,7 @@ private:
                 give_back(ep, cid, sid, bytes, server_role);
         };
         try {
-            const auto end = drain_stream_output(
-                session,
-                [&ep, epoch](std::uint64_t cid, std::uint64_t sid, std::span<const std::byte> data, bool fin) {
-                    if (epoch_of(ep) == epoch)
-                        ep.send_stream_data(cid, sid, data, fin);
-                },
-                give);
+            const auto end = drain_stream_output(session, endpoints_send<Endpoint>{ep, epoch}, give);
             if (stream_gone(session) || epoch_of(ep) != epoch) [[unlikely]]
                 return end; // nothing of its stream is ours: no reset of a closed stream (its close told twice), no FIN
             if (end == stream_end::ended)
@@ -2229,11 +2276,17 @@ private:
         return {*this, call};
     }
 
-    /// A chunk of a session's output handed to `send` -- qb's facades', or a facade of one's own's -- under a frame.
+    /// A chunk of a session's output handed to `send`, under a frame -- but for the endpoint's own (`sends_itself`).
     template <typename Send>
     void
     send_under_a_frame(Send &send, StreamSession &session, std::span<const std::byte> chunk) {
-        under_a_frame([&] { send(detail::session_part(session).connection_id(), detail::session_part(session).id(), chunk, false); });
+        const auto sent = [&] {
+            send(detail::session_part(session).connection_id(), detail::session_part(session).id(), chunk, false);
+        };
+        if constexpr (sends_itself<std::remove_cvref_t<Send>>)
+            sent();
+        else
+            under_a_frame(sent);
     }
 
     /// The registry lets a session go: out of the registry first, then its owner released under a frame of its own -- the
@@ -2855,13 +2908,13 @@ public:
     bool
     flush_stream_session(std::uint64_t stream_id) {
         const auto session = handler_type::owner_of(stream_id);
-        return session && flush_stream_session(*session);
+        return session && handler_type::flush_found(as_endpoint(), session, this->server_role());
     }
 
     bool
     flush_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
         const auto session = handler_type::owner_of(connection_id, stream_id);
-        return session && flush_stream_session(*session);
+        return session && handler_type::flush_found(as_endpoint(), session, this->server_role());
     }
 
     /// Hands the session's output over. @return Whether the session goes on: false when it had ended -- its stream
@@ -2877,13 +2930,13 @@ public:
     bool
     finish_stream_session(std::uint64_t stream_id) {
         const auto session = handler_type::owner_of(stream_id);
-        return session && finish_stream_session(*session);
+        return session && handler_type::finish_found(as_endpoint(), session, this->server_role());
     }
 
     bool
     finish_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
         const auto session = handler_type::owner_of(connection_id, stream_id);
-        return session && finish_stream_session(*session);
+        return session && handler_type::finish_found(as_endpoint(), session, this->server_role());
     }
 
     /// Hands the session's output over, then finishes its stream (FIN). @return Whether a FIN was sent for it in this

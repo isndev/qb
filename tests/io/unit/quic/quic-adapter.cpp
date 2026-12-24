@@ -16185,6 +16185,123 @@ TEST(QuicAdapterServer, ARegistrationReturnsTheSessionOfATypeThatSaysNoIdsOrOthe
 }
 
 // =============================================================================
+// QB-1284: ONE OWNER A HAND-OVER BY IDENTIFIERS, AND WHOSE SEND IS FRAMED
+// =============================================================================
+
+namespace quic_adapter_hand_over_owner_test {
+/// A server that reads, under a send of a hand-over, how many owners its one session has.
+class Counting : public qb::io::async::quic::server<Counting, qb::io::test::DummyQuicStreamSession> {
+public:
+    using server::server;
+
+    long owners = 0; ///< the most seen under a send
+
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        for (auto const &[key, session] : sessions())
+            owners = std::max(owners, session.use_count());
+    }
+};
+
+/// A server whose class hands its sessions' output over with a send of its own, and has a `send_stream_data()` that
+/// is not the endpoint's: each runs a step.
+class Sending : public qb::io::async::quic::server<Sending, qb::io::test::DummyQuicStreamSession> {
+public:
+    using server::server;
+
+    std::function<void()> at_send;
+
+    void
+    send_stream_data(std::uint64_t, std::uint64_t, std::span<const std::byte>, bool = false) {
+        std::exchange(at_send, nullptr)();
+    }
+    void
+    hand_over_with_its_send(qb::io::test::DummyQuicStreamSession &session) {
+        static_cast<void>(drain_stream_output(
+            session, [this](std::uint64_t, std::uint64_t, std::span<const std::byte>, bool) { std::exchange(at_send, nullptr)(); }));
+    }
+    void
+    hand_over_with_its_class(qb::io::test::DummyQuicStreamSession &session) {
+        static_cast<void>(flush_session(*this, session, server_role()));
+    }
+};
+} // namespace quic_adapter_hand_over_owner_test
+
+/**
+ * @test A flush and a finish by identifiers keep one owner of their session
+ * @brief Huly QB-1284: the owner the identifiers found is the one kept across the hand-over. A second one was copied after
+ *        a second search of the registry, and released.
+ */
+TEST(QuicAdapterServer, AFlushAndAFinishByIdentifiersKeepOneOwnerOfTheirSession) {
+    namespace t = quic_adapter_hand_over_owner_test;
+    for (const int form : {0, 1, 2, 3}) {
+        SCOPED_TRACE("form " + std::to_string(form));
+        FakeQuicBackend *raw = nullptr;
+        t::Counting      server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto *const session = server.register_stream_session(5, 0);
+        ASSERT_NE(session, nullptr);
+        session->publish("data", std::size_t{4});
+        raw->ack_on_send_stream_data = true; // the ack told under the send
+        const bool done              = form == 0   ? server.flush_stream_session(5, 0)
+                                       : form == 1 ? server.flush_stream_session(0)
+                                       : form == 2 ? server.finish_stream_session(5, 0)
+                                                   : server.finish_stream_session(0);
+        EXPECT_TRUE(done);
+        EXPECT_EQ(raw->sent_stream_bytes, 4u);
+        EXPECT_EQ(server.owners, 2) << "the registry's, and the hand-over's";
+    }
+}
+
+/**
+ * @test A session of a type of one's own flushed and finished under the identifiers it is registered under goes on
+ * @brief Huly QB-1284: whether such a session goes on is read from the registry by the ids it says. It says others than
+ *        those it is registered under: the registry held none under them before the hand-over, and holds none after.
+ */
+TEST(QuicAdapterServer, AnOwnTypesSessionThatSaysOtherIdsIsFlushedAndFinishedByItsOwn) {
+    FakeQuicBackend                            *raw = nullptr;
+    quic_adapter_own_ids_test::RenumberedServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("data");
+    EXPECT_TRUE(server.flush_stream_session(5, 0)) << "a session still registered was said to be gone";
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    EXPECT_TRUE(server.finish_stream_session(5, 0)) << "no FIN went out for a session still registered";
+    EXPECT_EQ(raw->fin_calls, 1);
+}
+
+/**
+ * @test A server destroyed under a send of its class's own is refused there
+ * @brief Huly QB-1284: the endpoint's own send reads the mark of the endpoint's destruction itself, and is made with no
+ *        frame around it. A send of one's own does not: the one a facade hands in, and the `send_stream_data()` its class
+ *        declares, found when the class hands itself in as the endpoint.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedUnderASendOfItsClasssOwnIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t         = quic_adapter_hand_over_owner_test;
+    namespace lifetime  = quic_adapter_lifetime_test;
+    const auto destroys = [](bool its_class) {
+        FakeQuicBackend *raw    = nullptr;
+        auto             server = std::make_unique<t::Sending>(make_fake(raw));
+        lifetime::require(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""), "the server listens");
+        auto *const session = server->register_stream_session(5, 0);
+        lifetime::require(session != nullptr, "a session is registered");
+        session->publish("data", std::size_t{4});
+        server->at_send = [&server] {
+            server.reset();
+        };
+        if (its_class)
+            server->hand_over_with_its_class(*session);
+        else
+            server->hand_over_with_its_send(*session);
+        lifetime::require(false, "the destruction stopped the process");
+    };
+    EXPECT_DEATH(destroys(false), lifetime::refused_cleanly()) << "the send handed in";
+    EXPECT_DEATH(destroys(true), lifetime::refused_cleanly()) << "the class's own send_stream_data()";
+}
+
+// =============================================================================
 // The mark of a refused stream goes with the stream's close (Huly QB-1284)
 // =============================================================================
 
