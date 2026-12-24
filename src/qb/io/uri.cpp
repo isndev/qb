@@ -29,6 +29,9 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
+#include <limits>
+#include <utility>
 
 namespace qb::io {
 DISABLE_WARNING_PUSH
@@ -45,8 +48,10 @@ const signed char uri::tbl[256] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -
                                    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 DISABLE_WARNING_POP
 
-// Standard ports for common schemes
-static const qb::unordered_map<std::string_view, std::string_view> default_ports{
+// Standard ports for common schemes. The compiler builds the table, and its index below: a uri at namespace scope is
+// parsed before main, and one that a static object's destructor makes is parsed after it, when a table with a constructor
+// may not be built yet, or may be gone (Huly QB-1284). Of two lines for one scheme, the first is read.
+constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     // Web, HTTP and related protocols
     {"h2", "443"},
     {"h3", "443"},
@@ -756,15 +761,82 @@ static const qb::unordered_map<std::string_view, std::string_view> default_ports
     {"z39.50", "210"}
 };
 
-// Compute the actual limit once with the immutable table. Long unknown schemes
-// can then skip the fallback scan without excluding future longer table keys.
-static const std::size_t default_port_max_scheme_size = []() noexcept {
+// The longest scheme of default_ports: a longer one is not looked up.
+constexpr std::size_t default_port_max_scheme_size = [] {
     std::size_t max_size = 0;
     for (auto const &entry : default_ports)
-        if (entry.first.size() > max_size)
-            max_size = entry.first.size();
+        max_size = std::max(max_size, entry.first.size());
     return max_size;
 }();
+
+// The bit that is clear in the upper case letters alone, of the octets a scheme holds: letters, digits, '+', '-' and '.'
+// (is_scheme_character()). Set in an octet of a scheme, it gives the octet in lower case.
+constexpr std::uint8_t lower_case_bit = 0x20;
+
+// Where the search for a scheme begins in default_port_index: from its size and its first, middle and last octets,
+// whatever their case. The factors were searched for: nine schemes of the table in ten are in that slot, and none is
+// past the fourth.
+constexpr std::size_t default_port_slots = 2048;
+
+constexpr std::size_t
+default_port_slot(std::string_view scheme) noexcept {
+    const auto octet = [scheme](std::size_t at) noexcept {
+        return static_cast<std::size_t>(static_cast<std::uint8_t>(scheme[at]) | lower_case_bit);
+    };
+    const std::size_t size = scheme.size();
+    return (octet(0) * 1893 + octet(size / 2) * 1907 + octet(size - 1) * 95 + size * 109) % default_port_slots;
+}
+
+// Each scheme's line in default_ports, plus one, in the first slot that was free from its default_port_slot() on; 0 in a
+// free slot, where the search for a scheme ends.
+constexpr auto default_port_index = [] {
+    std::array<std::uint16_t, default_port_slots> index{};
+    std::uint16_t                                 line = 0;
+    for (auto const &entry : default_ports) {
+        ++line;
+        std::size_t slot = default_port_slot(entry.first);
+        while (index[slot] && default_ports[index[slot] - 1].first != entry.first)
+            slot = (slot + 1) % default_port_slots;
+        if (!index[slot])
+            index[slot] = line;
+    }
+    return index;
+}();
+
+// True when `scheme`, in lower case, is `name`; both hold `size` octets, a Word or more. A Word at a time, then the last.
+template <typename Word>
+inline bool
+same_scheme(const char *name, const char *scheme, std::size_t size) noexcept {
+    const auto same_at = [name, scheme](std::size_t at) noexcept {
+        Word known, read;
+        std::memcpy(&known, name + at, sizeof(Word));
+        std::memcpy(&read, scheme + at, sizeof(Word));
+        constexpr auto lower_case_bits = static_cast<Word>(std::numeric_limits<Word>::max() / 0xFF * lower_case_bit);
+        return known == static_cast<Word>(read | lower_case_bits);
+    };
+    for (std::size_t at = 0; at + sizeof(Word) < size; at += sizeof(Word))
+        if (!same_at(at))
+            return false;
+    return same_at(size - sizeof(Word));
+}
+
+// The default port of a scheme that is not empty, whatever its case (RFC 3986 §3.1): a view of default_ports, or an empty
+// one for a scheme it does not hold. Out of line: a text that names its port, or has no scheme, does not pay for it.
+static QB_NOINLINE std::string_view
+default_port(std::string_view scheme) noexcept {
+    const std::size_t size = scheme.size();
+    if (size > default_port_max_scheme_size)
+        return {};
+    for (std::size_t slot = default_port_slot(scheme); default_port_index[slot]; slot = (slot + 1) % default_port_slots) {
+        auto const &[name, port] = default_ports[default_port_index[slot] - 1];
+        if (name.size() == size
+            && (size >= 8   ? same_scheme<std::uint64_t>(name.data(), scheme.data(), size)
+                : size >= 4 ? same_scheme<std::uint32_t>(name.data(), scheme.data(), size)
+                            : same_scheme<std::uint16_t>(name.data(), scheme.data(), size)))
+            return port;
+    }
+    return {};
+}
 
 // Helper function to check if a character is a digit
 inline bool
@@ -1140,42 +1212,7 @@ uri::parse(reading const how) noexcept {
     if (port_begin && port_begin < port_end) {
         _port = make_string_view(port_begin, port_end);
     } else if (!_scheme.empty()) {
-        // Keep the common lowercase lookup unchanged. Scheme spelling is retained
-        // in _source/_scheme, but RFC schemes compare without ASCII case: only a
-        // missed lookup with uppercase bytes needs a folded, allocation-free key.
-        auto it = default_ports.find(_scheme);
-        if (it == std::end(default_ports) && _scheme.size() <= default_port_max_scheme_size) {
-            const auto ascii_lower = [](char c) noexcept {
-                return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
-            };
-            bool had_uppercase = false;
-            for (char c : _scheme)
-                had_uppercase = had_uppercase || (c >= 'A' && c <= 'Z');
-            if (had_uppercase && _scheme.size() <= 64) {
-                std::array<char, 64> folded{}; // current longest default_ports key is 23 bytes
-                for (std::size_t i = 0; i < _scheme.size(); ++i)
-                    folded[i] = ascii_lower(_scheme[i]);
-                it = default_ports.find(std::string_view(folded.data(), _scheme.size()));
-            } else if (had_uppercase) {
-                // No allocation in parse() noexcept, even for an exceptional long
-                // scheme. Skip lengths beyond the longest table key; a future
-                // >64-byte key still compares without ASCII case.
-                for (auto const &[name, port] : default_ports) {
-                    if (name.size() != _scheme.size())
-                        continue;
-                    bool same = true;
-                    for (std::size_t i = 0; i < name.size(); ++i)
-                        same = same && ascii_lower(_scheme[i]) == name[i];
-                    if (same) {
-                        _port = port;
-                        break;
-                    }
-                }
-            }
-        }
-        if (it != std::end(default_ports)) {
-            _port = it->second;
-        }
+        _port = default_port(_scheme);
     }
 
     // Always ensure path has a value - default is "/"
