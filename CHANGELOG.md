@@ -657,7 +657,7 @@ policy.
     6 360.
   - A coroutine spawned that ends at once: 735 against 840. `when_all()` of two that wait: 4 263 against 4 643,
     `when_any()` of two: 4 322 against 4 584.
-  - An actor created and destroyed: 861 against 876 (macOS arm64).
+  - An actor created and destroyed: 857 against 876 (macOS arm64).
 
 - **Three members that no document named are not what they were (Huly QB-1284).**
   `task<void>::promise_type::scheduler_`, which a program reaches through a coroutine handle, no longer holds a
