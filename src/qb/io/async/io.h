@@ -772,6 +772,13 @@ exceptions_in_flight() noexcept {
 #endif
 }
 
+/// Whether a class is a template's over types: a call that looks a name up among the namespaces and classes of an object
+/// of such a class completes those types, which the class may only name.
+template <typename T>
+inline constexpr bool names_types = false;
+template <template <typename...> class Template, typename... Types>
+inline constexpr bool names_types<Template<Types...>> = true;
+
 /// The `<<` of a datagram's builder, in a base of it: an operator of the program's own for any stream is preferred to
 /// it, as it is to the object's.
 template <typename Builder>
@@ -779,6 +786,11 @@ struct takes_operands {
     template <typename T>
     Builder &
     operator<<(T &&operand) & {
+        static_assert(!Builder::template is_the_objects_own<T>(),
+                      "this class has an operator<< of its own for this operand, which takes the object: past the first operand "
+                      "of `object << a << b` the operand is given to the datagram, no longer to the object (3.4). Give the "
+                      "datagram the text that operator writes; or, for a type of the program's, write the operator beside the "
+                      "type as a template over its stream -- template <class S> S &operator<<(S &, T const &)");
         return static_cast<Builder &>(*this).take(std::forward<T>(operand));
     }
     /// What `publish()` or the object's `<<` returned is a value, which no `Stream &` binds: the operand is put into it as
@@ -869,16 +881,19 @@ struct takes_operands {
  *     into where an operand is put into it.
  * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
  * @tparam Object The datagram object, derived from `Base`.
+ * @tparam ByTheObject The object's `<<` began it -- in 3.3.0 that returned the object, whose own operators took what
+ *         followed --, not `publish()`, which returned the raw output. In the type: nothing of it is stored or tested.
  */
-template <typename Base, typename Object>
+template <typename Base, typename Object, bool ByTheObject = false>
 struct datagram_builder_of {
     class type;
 };
-template <typename Base, typename Object>
-using datagram_builder = typename datagram_builder_of<Base, Object>::type;
+template <typename Base, typename Object, bool ByTheObject = false>
+using datagram_builder = typename datagram_builder_of<Base, Object, ByTheObject>::type;
 
-template <typename Base, typename Object>
-class datagram_builder_of<Base, Object>::type : public takes_operands<typename datagram_builder_of<Base, Object>::type> {
+template <typename Base, typename Object, bool ByTheObject>
+class datagram_builder_of<Base, Object, ByTheObject>::type
+    : public takes_operands<typename datagram_builder_of<Base, Object, ByTheObject>::type> {
     Base       &_object;
     std::size_t _record = 0;      ///< The place of the datagram under construction its last take went to (`mind_its_take()`).
     int         _unwinding;       ///< `std::uncaught_exceptions()` at the construction: what tells an end by unwinding.
@@ -1056,7 +1071,24 @@ class datagram_builder_of<Base, Object>::type : public takes_operands<typename d
     template <typename... T>
     type(operands_t, Base &object, T &&...operands)
         : type(object) {
-        static_cast<void>((*this << ... << std::forward<T>(operands)));
+        if constexpr (ByTheObject)
+            (begin_with(std::forward<T>(operands)), ...);
+        else
+            static_cast<void>((*this << ... << std::forward<T>(operands)));
+    }
+
+    /// The operand `object << operand` begins with: qb's `<<` was named for it, in the body of the object's own operator
+    /// perhaps (`io<Mine>::operator<<(x)`), so nothing is asked of the object's. Given to the program's operator for any
+    /// stream where there is one, taken otherwise.
+    template <typename T>
+    void
+    begin_with(T &&operand) {
+        if constexpr (requires(type &builder, std::remove_reference_t<T> const &put) {
+                          { operator<<(builder, put) } -> std::same_as<type &>;
+                      })
+            static_cast<void>(*this << std::forward<T>(operand));
+        else
+            static_cast<void>(take(std::forward<T>(operand)));
     }
 
     /// `publish()` with no operand BEGINS the datagram -- alone, `publish();` queues an empty one --, for what the
@@ -1221,6 +1253,32 @@ public:
         }
         if (likely(!ending() && component().pendingWrite() != 0))
             ask_the_loop(_object);
+    }
+
+    /// Whether `object << operand` is an operator of the program's own, which 3.3.0 called in a chain the object's `<<`
+    /// began: qb's returns this class. Asked of each operand's type at compile time; of an object whose class is a
+    /// template's over types, of its members alone (`names_types`).
+    ///
+    /// Refused, not called in the middle of a datagram: what such an operator publishes on the object is a datagram of its
+    /// own, and joining it to the one under construction breaks it in four places. One that throws after it published
+    /// has asked the loop for a datagram the cut then takes back (an `event::eos` for nothing); a `write()` in it moves the
+    /// queue under the place that was kept; an operand too large in it goes unseen, and the rest leaves without it;
+    /// another destination set in it loses both. A chain begun on the base, `base() << a << b`, is refused too: 3.3.0's
+    /// `<<` returned the object there as well, and an operator that only forwards has the declaration of one that does not.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    is_the_objects_own() noexcept {
+        if constexpr (!ByTheObject)
+            return false;
+        else if constexpr (names_types<Object>) {
+            if constexpr (requires(Object &object, T &&operand) { object.operator<<(std::forward<T>(operand)); })
+                return !std::is_same_v<decltype(std::declval<Object &>().operator<<(std::declval<T>())), type>;
+            else
+                return false;
+        } else if constexpr (requires(Object &object, T &&operand) { object << std::forward<T>(operand); })
+            return !std::is_same_v<decltype(std::declval<Object &>() << std::declval<T>()), type>;
+        else
+            return false;
     }
 
     /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it. A put
@@ -3428,6 +3486,7 @@ class output : public base<output<_Derived>, event::io> {
 
     /// A datagram's admission and its end (Huly QB-1284).
     friend detail::datagram_builder<output, _Derived>;
+    friend detail::datagram_builder<output, _Derived, true>;
 
 public:
     using base_io_t                        = output<_Derived>; /**< Base I/O type alias for CRTP. */
@@ -3860,9 +3919,9 @@ public:
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
-    detail::datagram_builder<output, _Derived>
+    detail::datagram_builder<output, _Derived, true>
     operator<<(T &&data) {
-        return detail::datagram_builder<output, _Derived>::of(*this, std::forward<T>(data));
+        return detail::datagram_builder<output, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
     /**
@@ -4317,6 +4376,7 @@ class io : public base<io<_Derived>, event::io> {
 
     /// A datagram's admission and its end (Huly QB-1284).
     friend detail::datagram_builder<io, _Derived>;
+    friend detail::datagram_builder<io, _Derived, true>;
 
     /**
      * @brief The bound of a lingering close (Huly QB-1089): armed when a server session's close_after_deliver()
@@ -5626,9 +5686,9 @@ public:
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
-    detail::datagram_builder<io, _Derived>
+    detail::datagram_builder<io, _Derived, true>
     operator<<(T &&data) {
-        return detail::datagram_builder<io, _Derived>::of(*this, std::forward<T>(data));
+        return detail::datagram_builder<io, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
     /**
