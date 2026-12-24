@@ -176,6 +176,10 @@ VirtualCore::~VirtualCore() noexcept {
     listener.recycle_coro_scheduler();
     listener.clear();
     listener.recycle_coro_scheduler();
+    // A deadline still armed is a wait's whose frame the program holds itself: it dies after this core, between two
+    // engines or under another on this thread. It leaves the order here, unfired, so that no node names one that is gone.
+    while (detail::request_deadline *const left = _deadlines.first)
+        detail::deadline_disarm(*left);
     // Main owns the initializer until after its worker joins. Return all generations only
     // after actor/frame/user destruction; startup failures also retire abandoned promises.
     _ids.clear_reservations();
