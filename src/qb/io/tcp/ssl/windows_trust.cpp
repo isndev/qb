@@ -148,31 +148,17 @@ date_of(X509_STORE_CTX *ctx) noexcept {
     return X509_VERIFY_PARAM_get_time(param);
 }
 
-/// What a verification keeps, freed with it: what was found for one certificate, those sent with it, one role and one date.
+/// What a verification keeps, freed with it: Windows is asked once for its searches.
 struct kept {
-    owned<X509>           peer;
-    owned<STACK_OF(X509)> sent;
-    bool                  of_a_client = false;
-    std::int64_t          date        = today;
-    owned<STACK_OF(X509)> roots;         ///< those Windows trusts the peer for, or null: none
-    bool                  given = false; ///< one of them was given, and is in the chain OpenSSL builds
+    owned<STACK_OF(X509)> roots;        ///< those Windows trusts the peer for, or null: none
+    bool                  down = false; ///< the next search of this verification is lower in the chain: more_below()
 
     owned<X509> held;           ///< the authority of the context's found by looking ahead, or null
     X509       *last = nullptr; ///< the certificate it issued
     X509       *at   = nullptr; ///< the last one whose issuer OpenSSL searched for
-
-    [[nodiscard]] bool
-    is_for(X509_STORE_CTX *ctx, SSL const *connection) const noexcept {
-        STACK_OF(X509) *const those = X509_STORE_CTX_get0_untrusted(ctx);
-        int const             count = sk_X509_num(sent.get());
-        bool                  same  = peer.get() == X509_STORE_CTX_get0_cert(ctx) && count == (those == nullptr ? 0 : sk_X509_num(those));
-        for (int i = 0; same && i < count; ++i) // each is held here: an address is one certificate's
-            same = sk_X509_value(sent.get(), i) == sk_X509_value(those, i);
-        return same && of_a_client == (SSL_is_server(connection) != 0) && date == date_of(ctx);
-    }
 };
 
-/// The end of a verification: OpenSSL frees what it kept.
+/// The end of an X509_STORE_CTX: OpenSSL frees what its last verification kept.
 void
 forget(void *, void *what, CRYPTO_EX_DATA *, int, long, void *) noexcept {
     delete static_cast<kept *>(what);
@@ -200,20 +186,11 @@ place() noexcept {
     return index;
 }
 
-/// What `ctx` keeps from here for the peer it verifies, empty; null when there is no memory for it.
+/// What `ctx` keeps from here for its verification, empty; null when there is no memory for it.
 kept *
-kept_from_here(X509_STORE_CTX *ctx, SSL const *connection) noexcept {
+kept_from_here(X509_STORE_CTX *ctx) noexcept {
     std::unique_ptr<kept> made{new (std::nothrow) kept};
-    X509 *const           peer = X509_STORE_CTX_get0_cert(ctx);
-    if (!made || peer == nullptr || X509_up_ref(peer) != 1)
-        return nullptr;
-    made->peer.reset(peer);
-    made->sent.reset(X509_chain_up_ref(X509_STORE_CTX_get0_untrusted(ctx)));
-    if (!made->sent)
-        return nullptr;
-    made->of_a_client = SSL_is_server(connection) != 0;
-    made->date        = date_of(ctx);
-    return X509_STORE_CTX_set_ex_data(ctx, place(), made.get()) == 1 ? made.release() : nullptr;
+    return made && X509_STORE_CTX_set_ex_data(ctx, place(), made.get()) == 1 ? made.release() : nullptr;
 }
 
 /// The first certificate the peer sent that issued `of`, or null.
@@ -243,14 +220,14 @@ more_than_taken(X509_STORE_CTX *ctx, SSL *connection) noexcept {
 /// context trusts. These are the searches OpenSSL is about to make, in its order: what they find is kept for it, and
 /// answered_ahead() gives it, so that a program that names its own authorities pays no search more than before.
 bool
-leads_to_a_held_authority(X509_STORE_CTX *ctx, kept &mine) noexcept {
+leads_to_a_held_authority(X509_STORE_CTX *ctx, bool of_a_client, kept &mine) noexcept {
     X509 *of = X509_STORE_CTX_get0_cert(ctx);
     for (int left = sk_X509_num(X509_STORE_CTX_get0_untrusted(ctx)); left > 0; --left) {
         X509 *const next = sent_issuer(ctx, of);
         if (next == nullptr || next == of)
             return false;
         bool ends = false;
-        if (auto issuer = held_issuer(ctx, next, mine.of_a_client, ends); issuer || ends) {
+        if (auto issuer = held_issuer(ctx, next, of_a_client, ends); issuer || ends) {
             if (ends && issuer) {
                 mine.held = std::move(issuer);
                 mine.last = next;
@@ -313,9 +290,10 @@ chain_of_the_peer(X509_STORE_CTX *ctx, bool of_a_client) noexcept {
 ///
 /// Proof: OpenSSL may verify another chain than this one, through another certificate of the same issuer. The peer's own is
 /// in each of them, and OpenSSL reads its dates. A date on any other, the root included, is one OpenSSL may never read: no
-/// root is given for it. At a date the program chose Windows compares the peer's certificate alone, and the others with
-/// today: they are compared here, by the second. Each is good at `at` and at `next`, the second after: OpenSSL holds a
-/// certificate expired from the second it ends at, Windows only from the one after.
+/// root is given for it. At a date the program chose Windows reports the peer's certificate alone, and is silent on the
+/// others: all are compared here, by the second. Each is good at `at` and at `next`, the second after: OpenSSL holds a
+/// certificate expired from the second it ends at, Windows only from the one after. An error of one of them is the chain's
+/// too, where a date alone passes.
 owned<X509>
 root_trusted_by(CERT_CHAIN_CONTEXT const *chain, HCERTSTORE roots, bool of_a_client, FILETIME at, FILETIME next) noexcept {
     if (chain->cChain != 1 || (chain->TrustStatus.dwErrorStatus & ~static_cast<DWORD>(CERT_TRUST_IS_NOT_TIME_VALID)) != 0)
@@ -323,8 +301,7 @@ root_trusted_by(CERT_CHAIN_CONTEXT const *chain, HCERTSTORE roots, bool of_a_cli
     // From the peer's certificate to the root, one alone being both. A second path would be that of a signed list's signer.
     CERT_SIMPLE_CHAIN const *const path = chain->rgpChain[0];
     for (DWORD i = 1; i < path->cElement; ++i)
-        if (path->rgpElement[i]->TrustStatus.dwErrorStatus != 0
-            || ::CertVerifyTimeValidity(&at, path->rgpElement[i]->pCertContext->pCertInfo) != 0
+        if (::CertVerifyTimeValidity(&at, path->rgpElement[i]->pCertContext->pCertInfo) != 0
             || ::CertVerifyTimeValidity(&next, path->rgpElement[i]->pCertContext->pCertInfo) != 0)
             return nullptr;
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA tls{}; // with no server name: OpenSSL compares it, with its own code
@@ -354,7 +331,7 @@ as_windows_takes(std::int64_t second) noexcept {
     return {static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
 }
 
-/// The roots Windows trusts the peer for, or null: none, or a failure. Windows is asked once a verification.
+/// The roots Windows trusts the peer for, or null: none, or a failure.
 owned<STACK_OF(X509)>
 roots_windows_trusts(X509_STORE_CTX *ctx, bool of_a_client, std::int64_t date) noexcept {
     auto const chain_certificates = chain_of_the_peer(ctx, of_a_client);
@@ -415,25 +392,45 @@ roots_windows_trusts(X509_STORE_CTX *ctx, bool of_a_client, std::int64_t date) n
     return trusted;
 }
 
-/// The search for the issuer of `of`, a certificate of the chain OpenSSL builds. `Certificate` is const from OpenSSL 4.0.
+/// Whether OpenSSL looks at the authorities it trusts before the certificates sent, as by default.
+bool
+trusted_first(X509_STORE_CTX *ctx) noexcept {
+    return (X509_VERIFY_PARAM_get_flags(X509_STORE_CTX_get0_param(ctx)) & X509_V_FLAG_TRUSTED_FIRST) != 0;
+}
+
+/// Whether nobody trusts a certificate of the chain OpenSSL builds yet. The chain itself is hidden from a search; OpenSSL
+/// sets the depth of its last certificate before each one, and counts those nobody trusts.
+bool
+nobody_trusted_yet(X509_STORE_CTX *ctx) noexcept {
+    return X509_STORE_CTX_get_num_untrusted(ctx) > X509_STORE_CTX_get_error_depth(ctx);
+}
+
+/// Whether this search is the first of a verification. A program can verify again with the same X509_STORE_CTX, and nothing
+/// kept by one verification may answer another: the peer, the date or ROOT itself can have changed. This is told by the
+/// order of the searches, OpenSSL's own from 3.0 to 4.0, and by nothing a program sets between two verifications.
+///
+/// Trusted first, a verification begins with the peer's own certificate alone in the chain, and the chain then only grows.
+/// The same search is made again when the peer sent no issuer of its own certificate: Windows is asked twice then.
+/// Otherwise it begins at the top of a chain made of what was sent. When nothing is found there, OpenSSL goes down that chain,
+/// a certificate a search: these are the others made while nobody is trusted yet.
+bool
+begins(X509_STORE_CTX *ctx, kept const &mine) noexcept {
+    if (trusted_first(ctx))
+        return X509_STORE_CTX_get_error_depth(ctx) == 0;
+    return nobody_trusted_yet(ctx) && !mine.down;
+}
+
+/// Whether OpenSSL, that found no issuer of `of`, goes on lower in the chain: down to the peer's own certificate.
+bool
+more_below(X509_STORE_CTX *ctx, X509 const *of) noexcept {
+    return !trusted_first(ctx) && (X509_VERIFY_PARAM_get_flags(X509_STORE_CTX_get0_param(ctx)) & X509_V_FLAG_NO_ALT_CHAINS) == 0
+           && nobody_trusted_yet(ctx) && of != X509_STORE_CTX_get0_cert(ctx);
+}
+
+/// The issuer of `of` that the context holds, then the root Windows trusts the peer for; `mine` is null until Windows is asked.
 template <typename Certificate>
 int
-find_issuer(X509 **issuer, X509_STORE_CTX *ctx, Certificate *of) noexcept {
-    auto *const connection = static_cast<SSL *>(X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
-    if (connection == nullptr) // no peer, and no bound to hold it to: a chain of this side's, or one the program verifies itself
-        return X509_STORE_CTX_get1_issuer(issuer, ctx, of);
-    // An answer is for one verification, and a program can verify again with the same X509_STORE_CTX. OpenSSL names the
-    // certificate a verification ended on, accepted or refused, and none while it builds a chain: one here is an earlier one's.
-    // A verify function of the program's may leave none. But a root that was given stays in its chain, above the certificates
-    // nobody trusts: where the chain holds those alone, that root was an earlier verification's.
-    auto      *mine   = static_cast<kept *>(X509_STORE_CTX_get_ex_data(ctx, place()));
-    bool const begins = X509_STORE_CTX_get_current_cert(ctx) != nullptr
-                        || (mine != nullptr && mine->given && X509_STORE_CTX_get_num_untrusted(ctx) > X509_STORE_CTX_get_error_depth(ctx));
-    X509_STORE_CTX_set_current_cert(ctx, nullptr);
-    if (mine != nullptr && (begins || !mine->is_for(ctx, connection))) {
-        X509_STORE_CTX_set_ex_data(ctx, place(), nullptr);
-        delete std::exchange(mine, nullptr);
-    }
+issuer_or_root(X509 **issuer, X509_STORE_CTX *ctx, Certificate *of, SSL *connection, kept *&mine) noexcept {
     if (mine != nullptr)
         if (int const known = answered_ahead(issuer, ctx, of, *mine); known >= 0)
             return known;
@@ -444,9 +441,10 @@ find_issuer(X509 **issuer, X509_STORE_CTX *ctx, Certificate *of) noexcept {
         DWORD const last_error = ::GetLastError();
         {
             qb::detail::openssl_error_scope const errors;
-            mine = kept_from_here(ctx, connection);
-            if (mine != nullptr && !more_than_taken(ctx, connection) && !leads_to_a_held_authority(ctx, *mine))
-                mine->roots = roots_windows_trusts(ctx, mine->of_a_client, mine->date);
+            bool const                            of_a_client = SSL_is_server(connection) != 0;
+            mine                                              = kept_from_here(ctx);
+            if (mine != nullptr && !more_than_taken(ctx, connection) && !leads_to_a_held_authority(ctx, of_a_client, *mine))
+                mine->roots = roots_windows_trusts(ctx, of_a_client, date_of(ctx));
         }
         ::SetLastError(last_error);
         if (mine == nullptr)
@@ -458,11 +456,28 @@ find_issuer(X509 **issuer, X509_STORE_CTX *ctx, Certificate *of) noexcept {
     for (int i = 0; i < sk_X509_num(mine->roots.get()); ++i)
         if (X509 *const root = sk_X509_value(mine->roots.get(), i);
             issued(ctx, of, root) == 1 && (!itself || X509_cmp(of, root) == 0) && X509_up_ref(root) == 1) {
-            *issuer     = root;
-            mine->given = true;
+            *issuer = root;
             return 1;
         }
     return 0;
+}
+
+/// The search for the issuer of `of`, a certificate of the chain OpenSSL builds. `Certificate` is const from OpenSSL 4.0.
+template <typename Certificate>
+int
+find_issuer(X509 **issuer, X509_STORE_CTX *ctx, Certificate *of) noexcept {
+    auto *const connection = static_cast<SSL *>(X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
+    if (connection == nullptr) // no peer, and no bound to hold it to: a chain of this side's, or one the program verifies itself
+        return X509_STORE_CTX_get1_issuer(issuer, ctx, of);
+    auto *mine = static_cast<kept *>(X509_STORE_CTX_get_ex_data(ctx, place()));
+    if (mine != nullptr && begins(ctx, *mine)) {
+        X509_STORE_CTX_set_ex_data(ctx, place(), nullptr);
+        delete std::exchange(mine, nullptr);
+    }
+    int const answer = issuer_or_root(issuer, ctx, of, connection, mine);
+    if (mine != nullptr)
+        mine->down = answer == 0 && more_below(ctx, of);
+    return answer;
 }
 
 } // namespace
