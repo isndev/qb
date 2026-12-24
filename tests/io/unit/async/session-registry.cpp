@@ -466,12 +466,15 @@ struct hooked_server;
 struct hooked_session {
     using base_io_t = hooked_session;
     struct transport_io_type {
+        int *closed = nullptr;
         void
-        close() noexcept {}
+        close() noexcept {
+            if (closed)
+                ++*closed;
+        }
     };
 
-    hooked_session(hooked_server &, std::size_t &destroyed) noexcept
-        : _destroyed(destroyed) {}
+    hooked_session(hooked_server &server, std::size_t &destroyed);
     ~hooked_session() {
         ++_destroyed;
     }
@@ -505,9 +508,10 @@ private:
     qb::uuid          _id = qb::generate_random_uuid();
 };
 
-/// A registry whose registration hook runs what a case asks, once.
+/// A registry whose registration hook, or the constructor of the session it makes, runs what a case asks, once.
 struct hooked_server : public qb::io::async::io_handler<hooked_server, hooked_session> {
     std::function<void()> hook;
+    std::function<void()> on_made;
 
     void
     on(hooked_session &) {
@@ -520,6 +524,12 @@ struct hooked_server : public qb::io::async::io_handler<hooked_server, hooked_se
         qb::test::bury(block, size);
     }
 };
+
+inline hooked_session::hooked_session(hooked_server &server, std::size_t &destroyed)
+    : _destroyed(destroyed) {
+    if (auto act = std::exchange(server.on_made, {}))
+        act();
+}
 
 } // namespace session_registry_test
 
@@ -803,6 +813,43 @@ TEST(SessionRegistry, ARegistrationHookMayDestroyItsServer) {
         EXPECT_EQ(registered, nullptr) << "a session reported registered in a registry its hook ended";
         EXPECT_EQ(server, nullptr);
         EXPECT_EQ(destroyed, 2u);
+        EXPECT_TRUE(qb::test::buried_intact());
+    }
+}
+
+// registerSession() constructs the session with the server it is for, and put it in the table next: a constructor that
+// ends that server left it a destroyed table to write (3.3.0 too). The registration reports no session, runs no hook,
+// and leaves the transport it was given to the caller -- it may be the server's own --, not closed: `closed` counts. A
+// constructor that throws after it ended the server is heard by the caller, as one that throws in a live server is.
+TEST(SessionRegistry, ASessionsConstructorMayDestroyItsServer) {
+    for (const bool then_throws : {false, true}) {
+        SCOPED_TRACE(then_throws ? "and throws" : "and returns");
+        std::size_t destroyed = 0;
+        int         closed    = 0;
+        int         hooks     = 0;
+        auto        server    = std::make_unique<session_registry_test::hooked_server>();
+        ASSERT_NE(server->registerSession({}, destroyed), nullptr);
+        server->hook = [&] {
+            ++hooks;
+        };
+        server->on_made = [&] {
+            delete server.release();
+            if (then_throws)
+                throw std::runtime_error("the constructor throws after it ended its server");
+        };
+        session_registry_test::hooked_session *registered = nullptr;
+        bool                                   thrown     = false;
+        try {
+            registered = server->registerSession({&closed}, destroyed);
+        } catch (std::runtime_error const &) {
+            thrown = true;
+        }
+        EXPECT_EQ(registered, nullptr) << "a session reported registered in a registry its constructor ended";
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(thrown, then_throws);
+        EXPECT_EQ(destroyed, then_throws ? 1u : 2u);
+        EXPECT_EQ(closed, 0) << "the caller's transport was touched after the server's end";
+        EXPECT_EQ(hooks, 0);
         EXPECT_TRUE(qb::test::buried_intact());
     }
 }

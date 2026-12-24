@@ -40,9 +40,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1279,10 +1281,12 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassReadsAPeerStillSe
 namespace session_close_after_peer_test {
 
 struct EndBook {
-    std::function<void()> act;                ///< what the door's handler runs, once
-    std::string           door;               ///< the handler that runs it: "message", "disconnected", "destructor", "timer", "end"
-    void                 *under    = nullptr; ///< the session whose handler of a message is running
-    int                   messages = 0, disconnected = 0, eof = 0, pending_read = 0, eos = 0, timeouts = 0, destroyed = 0, told = 0;
+    std::function<void()> act;  ///< what the door's handler runs, once
+    std::string           door; ///< the handler that runs it: "message", "disconnected", "destructor", "timer", "end"
+                                ///< -- or, as a session is made, "constructor" and "protocol"
+    void *under    = nullptr;   ///< the session whose handler of a message is running
+    int   messages = 0, disconnected = 0, eof = 0, pending_read = 0, eos = 0, timeouts = 0, destroyed = 0, told = 0;
+    int   made = 0, registered = 0;
 
     void
     at(std::string_view here) {
@@ -1386,6 +1390,70 @@ public:
     }
 };
 
+/// A session that does in its constructor what one may do there -- an inactivity timer, a greeting queued before it has
+/// a socket --, then runs the case's act, or its protocol's constructor does before it. The destructor of the second
+/// one made ends its connection itself.
+template <typename Session>
+class BeginningProtocol : public qb::protocol::text::command<Session> {
+public:
+    explicit BeginningProtocol(Session &session)
+        : qb::protocol::text::command<Session>(session) {
+        g_end->at("protocol");
+    }
+};
+template <typename ServerT>
+class BeginningSession
+    : public qb::io::async::tcp::client<BeginningSession<ServerT>, qb::io::transport::tcp, ServerT>
+    , public qb::io::async::with_timeout<BeginningSession<ServerT>> {
+    using client_t = qb::io::async::tcp::client<BeginningSession<ServerT>, qb::io::transport::tcp, ServerT>;
+    const bool _ends_itself;
+
+public:
+    using Protocol = BeginningProtocol<BeginningSession>;
+    explicit BeginningSession(ServerT &server)
+        : client_t(server)
+        , _ends_itself(++g_end->made == 2) {
+        this->setTimeout(1ms);
+        this->publish("hello\n", 6);
+        g_end->at("constructor");
+    }
+    ~BeginningSession() {
+        ++g_end->destroyed;
+        if (_ends_itself)
+            this->dispose();
+    }
+    void
+    on(typename Protocol::message &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++g_end->disconnected;
+    }
+    void
+    on(qb::io::async::event::timer const &) {
+        ++g_end->timeouts;
+    }
+};
+class BeginningServer : public qb::io::async::tcp::server<BeginningServer, BeginningSession<BeginningServer>, qb::io::transport::accept> {
+public:
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+/// The same with the registration hook.
+class HookedBeginningServer
+    : public qb::io::async::tcp::server<HookedBeginningServer, BeginningSession<HookedBeginningServer>, qb::io::transport::accept> {
+public:
+    void
+    on(BeginningSession<HookedBeginningServer> &) {
+        ++g_end->registered;
+    }
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
 /// A server on two registries whose session classes are both built on ONE class named to qb's client template: the
 /// class of a session does not say which registry holds it, and no lookup among the server's bases can.
 class ServerOfTwoLeaves;
@@ -1476,6 +1544,52 @@ protected:
         EXPECT_EQ(peers.emplace_back().connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
         EXPECT_EQ(listener.accept(taken), qb::io::SocketStatus::Done);
         return taken;
+    }
+
+    /// A server that holds one session makes a second -- of a connection it accepts, or of a socket the program hands
+    /// it --, and the constructor of that one, or its protocol's, ends the server.
+    template <typename ServerT>
+    void
+    the_second_session_ends_the_server_as_it_is_made(std::string door, bool handed_over, bool throws) {
+        book              = EndBook{};
+        ServerT   *server = serving<ServerT>(1);
+        const auto port   = server->transport().local_endpoint().port();
+        const int  held   = book.registered;
+        book.door         = std::move(door);
+        book.act          = [&] {
+            delete std::exchange(server, nullptr);
+            if (throws)
+                throw std::runtime_error("the constructor throws after it ended its server");
+        };
+        book.timeouts = 0;
+        if (handed_over) {
+            auto  socket = accepted();
+            void *made   = &socket;
+            bool  thrown = false;
+            try {
+                made = server->registerSession(std::move(socket));
+            } catch (std::runtime_error const &) {
+                thrown = true;
+            }
+            EXPECT_EQ(thrown, throws);
+            if (!throws)
+                EXPECT_EQ(made, nullptr) << "a session reported registered in a server that had ended";
+            EXPECT_TRUE(socket.is_open()) << "the caller's socket was touched after the server's end";
+        } else {
+            EXPECT_EQ(peers.emplace_back().connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+        }
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return !server; })) << "the second session was never made";
+        EXPECT_EQ(book.destroyed, throws ? 1 : 2) << "a constructor that throws makes no session to destroy";
+        EXPECT_EQ(book.registered, held) << "the hook was given a session of a server that had ended";
+        EXPECT_EQ(book.disconnected, 0);
+        const int timeouts = book.timeouts;
+        for (int pass = 0; pass < 10; ++pass) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_EQ(book.timeouts, timeouts) << "the timer of a session that was gone was served";
+        for (auto &peer : peers)
+            EXPECT_TRUE(reads_its_end(peer)) << "a peer of a server that ended did not read its end";
     }
 
     /// Whether `peer` reads the end of its connection: an end of stream, or a reset.
@@ -1631,6 +1745,21 @@ TEST_F(ASessionEndsWithItsServer, ASessionTheProgramHoldsEndsWithItsServerAndRea
     EXPECT_EQ(book.disconnected, 0);
     held.reset();
     EXPECT_EQ(book.destroyed, 2);
+}
+
+// The constructor of a session is given its server, and so, through the session, is its protocol's: either may end it.
+// The registration put the session in the freed table next (3.3.0 too), at each of its doors -- a connection the server
+// accepts, a socket the program hands it, a server with the registration hook or without. The session ends with that
+// server: it is registered nowhere, its hook is not called, and its destructor, which ends its connection itself, asks
+// nothing of the server.
+TEST_F(ASessionEndsWithItsServer, ASessionsConstructorMayEndTheServerItIsGiven) {
+    for (const char *door : {"constructor", "protocol"})
+        for (const bool handed_over : {false, true})
+            for (const bool throws : {false, true}) {
+                SCOPED_TRACE(std::string(door) + (handed_over ? ", handed over" : ", accepted") + (throws ? ", and throws" : ""));
+                ASSERT_NO_FATAL_FAILURE(the_second_session_ends_the_server_as_it_is_made<BeginningServer>(door, handed_over, throws));
+                ASSERT_NO_FATAL_FAILURE(the_second_session_ends_the_server_as_it_is_made<HookedBeginningServer>(door, handed_over, throws));
+            }
 }
 
 // The handler of a message ends the server: it is the last handler of its session, whatever follows the message in
