@@ -709,15 +709,6 @@ socket::translate_sockaddrs(PVOID lpOutputBuffer, DWORD dwReceiveDataLength, DWO
 
 #endif
 
-bool
-socket::is_open(void) const {
-    return this->fd != invalid_socket;
-}
-
-socket_type
-socket::native_handle(void) const {
-    return this->fd;
-}
 socket_type
 socket::release_handle(void) {
     socket_type result = this->fd;
