@@ -2338,6 +2338,15 @@ policy.
   `qb-io-test-unit-nanolog-record` (a text and a scalar the record cannot hold, a field whose `operator<<` throws or
   fails its stream) and `qb-io-test-unit-stdout-log-fallback`.
 
+- **A full disk no longer makes a log file for each line (Huly QB-1284).** A write the log file refused -- no room left,
+  a quota, the process's file size limit -- was counted as bytes, below zero, which read as past every roll size: each
+  later line opened a next file, empty, or, where that one could not be opened, ended the log for good. The line is
+  dropped and counted now, each one after it costs one attempt, no file is made, and the log says how many are missing,
+  at CRIT, where they are, once it writes again -- by itself, or at a last attempt when the logger stops. A file at its
+  size limit, or whose descriptor the program closed, is left for the next one, and the line goes there. The logger
+  writes on a descriptor of its own instead of a `std::ofstream`. Witnessed in
+  `qb-io-test-unit-guaranteed-logger-buffer`.
+
 - **The logger prints a line's timestamp itself, without `strftime()` (Huly QB-1283).** nanolog's writer thread
   formatted the UTC breakdown of each line's time with `strftime("%Y-%m-%d %T.")`, and `strftime()` is the C library's
   door to the time zone: on macOS the writer thread's first call opened `/etc/localtime` and

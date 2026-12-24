@@ -23,18 +23,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <ios>
+#include <locale>
 #include <mutex>
 #include <new>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
+#include <csignal>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -53,6 +58,14 @@ struct LogsAtExit {
     ~LogsAtExit();
 };
 LogsAtExit logs_at_exit;
+
+// The disk nanolog.cpp opens and writes its log files on (Huly QB-1284): the system's, until a case makes its calls fail.
+struct Disk {
+    static int            open(std::filesystem::path const &name) noexcept;
+    static std::ptrdiff_t write(int file, char const *text, std::size_t size) noexcept;
+    static bool           on_disk(int file) noexcept;
+    static void           close(int file) noexcept;
+};
 } // namespace guaranteed_logger_buffer_test
 
 // Compile the private queue in this test translation unit so the pause lands exactly between
@@ -60,6 +73,7 @@ LogsAtExit logs_at_exit;
 // logger global, file writer or scheduling guess; the GuaranteedLoggerReplacement cases (Huly QB-1207) drive this copy's
 // global logger, never qb-io's. The production build compiles these hooks away.
 #define NANOLOG_TEST_HOOK(phase, index) ::guaranteed_logger_buffer_test::hook(::guaranteed_logger_buffer_test::phase, index)
+#define NANOLOG_TEST_FILE ::guaranteed_logger_buffer_test::Disk
 #include <qb/vendor/nanolog/nanolog.cpp>
 
 namespace guaranteed_logger_buffer_test {
@@ -98,6 +112,76 @@ struct hooks_disarmed_at_exit {
     ~hooks_disarmed_at_exit() {
         fail_allocations(0, 0);
         once_rotated.store(nullptr);
+    }
+};
+
+// The disk's state: how many bytes it still takes (under 0: all of them) and the errno of a write past them, how many it
+// takes at once (0: all), whether a signal interrupts every other write, the errno an open() fails with (0: none does);
+// and the calls made since a case began to count them, the last descriptor opened.
+std::atomic<long long> disk_room{-1};
+std::atomic<int>       disk_write_error{ENOSPC};
+std::atomic<int>       disk_at_once{0};
+std::atomic<bool>      disk_interrupted{false};
+std::atomic<int>       disk_open_error{0};
+std::atomic<int>       disk_writes{0};
+std::atomic<int>       disk_opens{0};
+std::atomic<int>       disk_last_opened{-1};
+
+int
+Disk::open(std::filesystem::path const &name) noexcept {
+    disk_opens.fetch_add(1);
+    if (int const error = disk_open_error.load()) {
+        errno = error;
+        return -1;
+    }
+    int const file = nanolog::SystemFile::open(name);
+    disk_last_opened.store(file);
+    return file;
+}
+
+std::ptrdiff_t
+Disk::write(int const file, char const *const text, std::size_t size) noexcept {
+    if (disk_writes.fetch_add(1) % 2 == 0 && disk_interrupted.load()) {
+        errno = EINTR;
+        return -1;
+    }
+    if (int const most = disk_at_once.load(); most != 0)
+        size = std::min(size, static_cast<std::size_t>(most));
+    if (long long const room = disk_room.load(); room >= 0) {
+        if (room == 0) {
+            errno = disk_write_error.load();
+            return -1;
+        }
+        size = std::min(size, static_cast<std::size_t>(room));
+        disk_room.fetch_sub(static_cast<long long>(size));
+    }
+    return nanolog::SystemFile::write(file, text, size);
+}
+
+bool
+Disk::on_disk(int const file) noexcept {
+    return nanolog::SystemFile::on_disk(file);
+}
+
+void
+Disk::close(int const file) noexcept {
+    nanolog::SystemFile::close(file);
+}
+
+// The disk takes everything again when a case ends, whatever it ended with.
+struct disk_mended_at_exit {
+    disk_mended_at_exit() {
+        disk_opens.store(0);
+        disk_writes.store(0);
+    }
+    disk_mended_at_exit(disk_mended_at_exit const &)            = delete;
+    disk_mended_at_exit &operator=(disk_mended_at_exit const &) = delete;
+    ~disk_mended_at_exit() {
+        disk_room.store(-1);
+        disk_write_error.store(ENOSPC);
+        disk_at_once.store(0);
+        disk_interrupted.store(false);
+        disk_open_error.store(0);
     }
 };
 
@@ -545,7 +629,7 @@ private:
 
 std::string
 read_file(std::filesystem::path const &path) {
-    std::ifstream      in(path, std::ios::binary);
+    std::ifstream      in(path); // as text: a line of the log ends as the platform's text files do
     std::ostringstream content;
     content << in.rdbuf();
     return content.str();
@@ -878,10 +962,274 @@ TEST(GuaranteedLoggerReplacement, TheLoggerStoppedLongestAgoIsTakenBackFirst) {
 }
 
 // =============================================================================
-// A LOG FILE THAT CANNOT BE OPENED (Huly QB-1284)
+// A LOG FILE THAT CANNOT BE OPENED, OR DOES NOT TAKE A LINE (Huly QB-1284)
 // =============================================================================
-// A roll opened its next file and never asked whether it was open, then closed the current one: at the descriptor limit
-// the log was lost for good.
+// A roll opened its next file before it closed the current one and never asked whether it was open: at the descriptor
+// limit the log was lost for good. A failed write was counted as bytes, under 0, read as unsigned past every roll size:
+// each line opened a next file, or, where that one could not be opened, ended the log.
+
+// The lines of a log file, without their header; a line with none is given whole.
+std::vector<std::string>
+texts_of(std::filesystem::path const &file) {
+    std::vector<std::string> texts;
+    std::istringstream       in(read_file(file));
+    for (std::string text; std::getline(in, text);) {
+        auto const at = text.find("] ");
+        texts.push_back(at == std::string::npos ? text : text.substr(at + 2));
+    }
+    return texts;
+}
+
+std::size_t
+files_in(std::filesystem::path const &dir) {
+    return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator()));
+}
+
+/**
+ * @test A roll whose next file cannot be opened loses no line: the current file is written on, the roll is tried again
+ *       64 KiB further, and made once it can be.
+ * @brief The refusal is the descriptor limit's. Tried again a line, a next file that never opens would cost a call a
+ *        line for ever.
+ */
+TEST(GuaranteedLoggerFile, ARollThatCannotOpenItsNextFileWritesOnAndIsTriedAgainLater) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::FileWriter       log(dir.path() / "log", 1);
+    std::string const         padding(1000, 'x');
+    std::uint64_t             n    = 0;
+    auto const                logs = [&](std::uint64_t const count) {
+        for (std::uint64_t const end = n + count; n < end; ++n) {
+            auto record = line();
+            record << ' ' << padding << "] line " << n;
+            log.write(record);
+        }
+    };
+    logs(900);
+    ASSERT_EQ(disk_opens.exchange(0), 1) << "the first file, and no roll yet";
+    disk_open_error.store(EMFILE);
+    logs(500); // past 1 MiB, then about 300 lines of 1 KiB further: a try each 64 KiB
+    EXPECT_GE(disk_opens.load(), 2) << "the roll was not tried again";
+    EXPECT_LE(disk_opens.load(), 8) << "the roll was tried at each line";
+    EXPECT_EQ(files_in(dir.path()), 1u);
+    disk_open_error.store(0);
+    logs(100);
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "log.2.log")) << "the roll was never made";
+    EXPECT_EQ(files_in(dir.path()), 2u);
+    auto const seen = lines_written(dir.path(), n);
+    for (std::uint64_t i = 0; i < n; ++i)
+        ASSERT_EQ(seen[i], 1) << "line " << i << " was written " << seen[i] << " times";
+    EXPECT_EQ(seen[n], 0) << "lines that are none of this case's";
+}
+
+/**
+ * @test While the disk is full, a line costs one write that fails, and no file; the lines not written are counted, and
+ *       told once there is room again -- after the end of the one the disk took the beginning of --; every later line is
+ *       written.
+ */
+TEST(GuaranteedLoggerFile, AFullDiskDropsLinesAndTheLogSaysHowManyOnceItWritesAgain) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::FileWriter       log(dir.path() / "log", 1);
+    auto const                logs = [&](std::uint64_t const from, std::uint64_t const to) {
+        for (std::uint64_t n = from; n < to; ++n) {
+            auto record = line(n);
+            log.write(record);
+        }
+    };
+    logs(0, 3);
+    disk_writes.store(0);
+    disk_opens.store(0);
+    disk_room.store(40); // the beginning of a line, and no more
+    logs(3, 1003);
+    EXPECT_EQ(disk_opens.load(), 0) << "a full disk was asked for more files";
+    EXPECT_EQ(disk_writes.load(), 1001) << "one write a line, two for the one written in part";
+    EXPECT_EQ(files_in(dir.path()), 1u);
+    EXPECT_NE(read_file(dir.path() / "log.1.log").back(), '\n') << "the case wrote no line in part";
+
+    disk_room.store(-1);
+    logs(1003, 1006);
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 8u) << read_file(dir.path() / "log.1.log");
+    EXPECT_EQ(texts[2], "2");
+    std::string const cut = " [cut: the log file could not be written]";
+    ASSERT_GT(texts[3].size(), cut.size());
+    EXPECT_EQ(texts[3].substr(texts[3].size() - cut.size()), cut) << "a line written in part is not said to be: " << texts[3];
+    EXPECT_EQ(texts[4], "[nanolog] 1000 log line(s) dropped: the log file could not be written, errno " + std::to_string(ENOSPC));
+    EXPECT_EQ(texts[5], "1003");
+    EXPECT_EQ(texts[6], "1004");
+    EXPECT_EQ(texts[7], "1005");
+}
+
+/**
+ * @test A line taken in part is said to be, wherever it was cut: right after a newline of its own text too.
+ */
+TEST(GuaranteedLoggerFile, ALineCutAtANewlineOfItsOwnTextIsMarkedToo) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::FileWriter       log(dir.path() / "log", 1);
+    std::ostringstream        header;
+    line().stringify(header);
+    auto two = line(), next = line(2);
+    two << "first\nsecond";
+    disk_room.store(static_cast<long long>(header.str().size() - 1 + std::strlen("first\n")));
+    log.write(two);
+    disk_room.store(-1);
+    log.write(next);
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 4u) << read_file(dir.path() / "log.1.log");
+    EXPECT_EQ(texts[0], "0first");
+    EXPECT_EQ(texts[1], " [cut: the log file could not be written]");
+    EXPECT_NE(texts[2].find("[nanolog] 1 log line(s) dropped"), std::string::npos) << texts[2];
+    EXPECT_EQ(texts[3], "2");
+}
+
+/**
+ * @test A line is written whole whatever its length and however few bytes a write takes, interrupted or not.
+ */
+TEST(GuaranteedLoggerFile, ALineOfAnyLengthIsWrittenWhole) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::FileWriter       log(dir.path() / "log", 64);
+    std::string               expected;
+    auto const                logs = [&](std::size_t const length) {
+        std::string text(length, ' ');
+        for (std::size_t i = 0; i < length; ++i)
+            text[i] = static_cast<char>('a' + (i * 7 + length) % 26);
+        auto record = line();
+        record << text << length;
+        std::ostringstream whole;
+        record.stringify(whole);
+        expected += whole.str();
+        log.write(record);
+    };
+    for (std::size_t length = 7900; length < 8300; ++length) // the buffer's 8192 bytes, header, text and number
+        logs(length);
+    logs(100000);
+    disk_interrupted.store(true);
+    for (int const at_once : {1, 7, 8191}) {
+        disk_at_once.store(at_once);
+        logs(50);
+        logs(20000);
+    }
+    EXPECT_EQ(read_file(dir.path() / "log.1.log"), expected);
+}
+
+/**
+ * @test The count of the lines a file did not take is told in it when its logger stops, no line logged since.
+ */
+TEST(GuaranteedLoggerFile, TheLinesAFullDiskDroppedAreToldWhenTheLoggerStops) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "log", 1);
+    disk_room.store(0);
+    std::uint64_t const handled = records_handled.load();
+    for (int i = 0; i < 5; ++i)
+        NANO_LOG(nanolog::LogLevel::INFO) << "line " << i;
+    for (int i = 0; i < 10000 && records_handled.load(std::memory_order_acquire) < handled + 5; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_GE(records_handled.load(), handled + 5) << "the writer never came to the lines";
+    disk_room.store(-1);
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // stops the first
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 1u) << read_file(dir.path() / "log.1.log");
+    EXPECT_NE(texts[0].find("[nanolog] 5 log line(s) dropped"), std::string::npos) << texts[0];
+}
+
+/**
+ * @test A record that says N lines were dropped, dropped in its turn, counts for N.
+ */
+TEST(GuaranteedLoggerFile, ACountTheFileDoesNotTakeStandsForItsLines) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    EXPECT_EQ(line(7).lines(), 1u);
+    auto same_text = nanolog::NanoLogLine{nanolog::LogLevel::CRIT, "", "line", 0};
+    same_text << nanolog::NanoLogLine::string_literal_t("a literal") << std::uint64_t{7} << " log line(s) dropped";
+    EXPECT_EQ(same_text.lines(), 1u) << "a line of the program was read as a count";
+    nanolog::FileWriter log(dir.path() / "log", 1);
+    disk_room.store(0);
+    auto first = line(1), count = nanolog::dropped_record(41, " log line(s) dropped: by the queue"), last = line(2);
+    log.write(first);
+    log.write(count);
+    disk_room.store(-1);
+    log.write(last);
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 2u) << read_file(dir.path() / "log.1.log");
+    EXPECT_NE(texts[0].find("[nanolog] 42 log line(s) dropped"), std::string::npos) << texts[0];
+}
+
+/**
+ * @test A file whose own trouble refuses a line -- not its disk's -- is left for the next one, which the line goes to;
+ *       a file that took no line is not left, so no file is made for each line where none can be written.
+ */
+TEST(GuaranteedLoggerFile, AFileThatFailsAloneIsLeftForTheNextOneOnceAndOnlyWhenItHoldsALine) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    disk_write_error.store(EIO);
+    nanolog::FileWriter log(dir.path() / "log", 1);
+    for (std::uint64_t n = 0; n < 2; ++n) {
+        auto record = line(n);
+        log.write(record);
+    }
+    disk_opens.store(0);
+    disk_room.store(0); // and the next file fails too
+    for (std::uint64_t n = 2; n < 1002; ++n) {
+        auto record = line(n);
+        log.write(record);
+    }
+    EXPECT_EQ(disk_opens.load(), 1) << "a file that took no line was left";
+    EXPECT_EQ(files_in(dir.path()), 2u);
+    disk_room.store(-1);
+    auto record = line(1002);
+    log.write(record);
+    auto const texts = texts_of(dir.path() / "log.2.log");
+    ASSERT_EQ(texts.size(), 2u) << read_file(dir.path() / "log.2.log");
+    EXPECT_NE(texts[0].find("[nanolog] 1000 log line(s) dropped"), std::string::npos) << texts[0];
+    EXPECT_EQ(texts[1], "1002");
+
+    // A next file that cannot be opened leaves the size the log rolls at where it was.
+    disk_open_error.store(EMFILE);
+    disk_room.store(0);
+    auto refused = line(1003);
+    log.write(refused);
+    disk_room.store(-1);
+    disk_open_error.store(0);
+    disk_opens.store(0);
+    for (std::uint64_t n = 0; n < 2000; ++n) { // about 100 KiB, under the 1 MiB
+        auto more = line(n);
+        log.write(more);
+    }
+    EXPECT_EQ(disk_opens.load(), 0) << "the log rolled before its size";
+}
+
+namespace {
+// Formats no floating number: what std::num_put throws, the stream that called it takes for its own failure.
+struct RefusesNumbers : std::num_put<char> {
+    iter_type
+    do_put(iter_type, std::ios_base &, char_type, double) const override {
+        throw std::runtime_error("no number here");
+    }
+};
+} // namespace
+
+/**
+ * @test A field the writer's stream fails on cuts its line, marked, and nothing else: the file is not at fault.
+ */
+TEST(GuaranteedLoggerFile, AFieldTheWriterCannotFormatCutsItsLineOnly) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    std::locale const         before = std::locale::global(std::locale(std::locale(), new RefusesNumbers));
+    nanolog::FileWriter       log(dir.path() / "log", 1);
+    std::locale::global(before);
+    auto cut = line(1), whole = line(2);
+    cut << ' ' << 2.5 << " after";
+    log.write(cut);
+    log.write(whole);
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 2u) << read_file(dir.path() / "log.1.log");
+    EXPECT_EQ(texts[0], "1  [cut: a field could not be formatted]");
+    EXPECT_EQ(texts[1], "2");
+    EXPECT_EQ(files_in(dir.path()), 1u);
+}
 
 #if !defined(_WIN32)
 namespace {
@@ -951,6 +1299,84 @@ TEST(GuaranteedLoggerFile, ARollAtTheProcesssDescriptorLimitLosesNoLine) {
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "log.3.log"));
 }
 
+/**
+ * @test At the process's file size limit the log goes on in its next file and loses no line; under a limit no file can
+ *       hold a line under, it makes one file more, not one a line, and writes again once the limit is raised.
+ */
+TEST(GuaranteedLoggerFile, AtTheProcesssFileSizeLimitTheLogGoesOnInItsNextFile) {
+    LogDir const dir;
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "log", 1);
+    auto *const signal = std::signal(SIGXFSZ, SIG_IGN); // the limit's default end is the process's
+    auto const  logs   = [](std::uint64_t const from, std::uint64_t const to) {
+        std::uint64_t const before = records_handled.load();
+        for (std::uint64_t n = from; n < to; ++n)
+            NANO_LOG(nanolog::LogLevel::INFO) << "] line " << n;
+        await_records(before, to - from);
+    };
+    {
+        Limit const small(RLIMIT_FSIZE, 32 * 1024);
+        logs(0, 1000);
+    }
+    std::size_t const files = files_in(dir.path());
+    EXPECT_GE(files, 2u);
+    EXPECT_LE(files, 6u) << "about 90 KiB, 32 KiB a file";
+    {
+        Limit const none(RLIMIT_FSIZE, 0);
+        logs(100000, 101000);
+        EXPECT_LE(files_in(dir.path()), files + 1);
+    }
+    logs(1000, 1010);
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "flush", 1);
+    std::signal(SIGXFSZ, signal);
+    std::string all;
+    for (auto const &entry : std::filesystem::directory_iterator(dir.path()))
+        all += read_file(entry.path());
+    for (int n = 0; n < 1010; ++n) {
+        std::string const text = "] line " + std::to_string(n) + '\n';
+        ASSERT_NE(all.find(text), std::string::npos) << "line " << n << " was not written";
+        ASSERT_EQ(all.find(text), all.rfind(text)) << "line " << n << " was written twice";
+    }
+    EXPECT_NE(all.find("[nanolog] 1000 log line(s) dropped"), std::string::npos) << "the lines no file could hold are not told";
+}
+
+/**
+ * @test A program that closes every descriptor it does not know, as a daemon does, closes the log's: the next line goes
+ *       to the next log file, which the system gives the same number, and that file stays open.
+ */
+TEST(GuaranteedLoggerFile, ALogWhoseDescriptorTheProgramClosedGoesOnInItsNextFile) {
+    LogDir const              dir;
+    disk_mended_at_exit const mended;
+    nanolog::FileWriter       log(dir.path() / "log", 1);
+    auto                      first = line(0);
+    log.write(first);
+    int const closed = disk_last_opened.load();
+    ASSERT_EQ(::close(closed), 0);
+    for (std::uint64_t n = 1; n < 10; ++n) {
+        auto record = line(n);
+        log.write(record);
+    }
+    EXPECT_EQ(disk_last_opened.load(), closed) << "the case is the one of the same number";
+    EXPECT_EQ(texts_of(dir.path() / "log.1.log"), std::vector<std::string>{"0"});
+    EXPECT_EQ(texts_of(dir.path() / "log.2.log"), (std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7", "8", "9"}));
+    EXPECT_EQ(files_in(dir.path()), 2u);
+}
+
+/**
+ * @test A log file that is not on a disk -- a link to /dev/null -- never rolls: it has no size.
+ */
+TEST(GuaranteedLoggerFile, ALogThatIsNoDiskFileNeverRolls) {
+    LogDir const dir;
+    std::filesystem::create_symlink("/dev/null", dir.path() / "log.1.log");
+    nanolog::FileWriter log(dir.path() / "log", 1);
+    ASSERT_TRUE(log.is_open());
+    std::string const padding(100000, 'x');
+    for (int i = 0; i < 30; ++i) {
+        auto record = line();
+        record << padding;
+        log.write(record);
+    }
+    EXPECT_EQ(files_in(dir.path()), 1u);
+}
 #endif
 
 // `line <n>` for each n < count, through NANO_LOG -- out of EXPECT_EXIT, whose statement would leave the
