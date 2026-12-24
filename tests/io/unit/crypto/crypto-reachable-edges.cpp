@@ -27,9 +27,10 @@
  *   - the thread's OpenSSL error queue around `qb::crypto` (Huly QB-1284). A call that succeeds makes no call into
  *     it: what the application or a failed TLS call left there stays, in order, under its marks. A call OpenSSL refuses
  *     names the queue's OLDEST entry -- its own first from an empty queue, the words 3.3.0 gave -- and leaves the queue
- *     empty, the entries it found included; so does a refusal told by value. A census holds that no call that succeeds
- *     leaves an entry. `qb::detail::openssl_error_scope`, which a context's configuration opens, names only what was
- *     queued since it began, and removes it.
+ *     empty, the entries it found included; so does a refusal told by value that OpenSSL queued a reason for. A refusal
+ *     it queues nothing for -- an AEAD tag, a signature that is not DER -- leaves the queue as it was. A census holds
+ *     that no call that succeeds leaves an entry. `qb::detail::openssl_error_scope`, which a context's configuration
+ *     opens, names only what was queued since it began, and removes it.
  *
  * No event loop, no socket, no daemon: a `unit` test (libcrypto is a link-time dependency).
  *
@@ -518,12 +519,15 @@ TEST(CryptoOpensslErrorQueue, ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesI
     expect_the_entries_found(kept);
 }
 
-// An AEAD tag that does not verify -- the peer sends such at will -- is answered by value, an empty result, and the
-// queue is empty after it: as it was when the program had left nothing there, emptied when it had. The token and the
-// envelope built on it answer a forged one the same way.
-TEST(CryptoOpensslErrorQueue, ARefusedTagLeavesTheQueueEmpty) {
+// A refusal OpenSSL queues nothing for leaves the thread's queue as it was, with no call into it, as 3.3.0 did: an
+// AEAD tag that does not verify -- the peer sends such at will --, the token and the two envelopes built on it, and an
+// ECDSA signature that is not DER. Each is answered by value. From an empty queue the queue is empty after; over what a
+// program left -- one entry, one entry under a mark, a full ring, the entries of a failed TLS call under two marks --
+// every entry and every mark is read back. (OpenSSL 3.5.7, 3.6.3 and 4.0.3 queue nothing for these; a version that
+// does turns the first check of its row red, here.)
+TEST(CryptoOpensslErrorQueue, ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItWas) {
     using crypto = qb::crypto;
-    const std::vector<unsigned char> key(32, 0x11), nonce(12, 0x22), data{'q', 'b'};
+    const std::vector<unsigned char> key(32, 0x11), nonce(12, 0x22), data{'q', 'b'}, not_der(70, 0x41);
     std::string                      forged_token = crypto::generate_token("payload", key, std::chrono::seconds(60));
     std::string                      forged_seal  = crypto::encrypt_with_metadata(data, key, "m");
     const std::string                field        = "\"ciphertext\":\"";
@@ -539,6 +543,10 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagLeavesTheQueueEmpty) {
     std::vector<unsigned char> forged_chacha = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::CHACHA20_POLY1305);
     forged_gcm.back() ^= 0x01;
     forged_chacha.back() ^= 0x01;
+    const auto x      = crypto::generate_x25519_keypair_bytes(); // private, public
+    auto       sealed = crypto::ecies_encrypt(data, x.second);   // the sender's ephemeral public key, the ciphertext
+    sealed.second.back() ^= 0x01;
+    const auto                                           ec     = crypto::generate_ec_keypair();
     const std::pair<const char *, std::function<void()>> rows[] = {
         {"decrypt(), AES-256-GCM",
          [&] { EXPECT_TRUE(crypto::decrypt(forged_gcm, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM).empty()); }},
@@ -546,15 +554,45 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagLeavesTheQueueEmpty) {
          [&] { EXPECT_TRUE(crypto::decrypt(forged_chacha, key, nonce, crypto::SymmetricAlgorithm::CHACHA20_POLY1305).empty()); }},
         {"verify_token()", [&] { EXPECT_EQ(crypto::verify_token(forged_token, key), ""); }},
         {"decrypt_with_metadata()", [&] { EXPECT_FALSE(crypto::decrypt_with_metadata(forged_seal, key).has_value()); }},
+        {"ecies_decrypt(), AES-GCM", [&] { EXPECT_TRUE(crypto::ecies_decrypt(sealed.second, sealed.first, x.first).empty()); }},
+        {"ec_verify(), a signature that is not DER", [&] { EXPECT_FALSE(crypto::ec_verify(data, not_der, ec.second)); }},
     };
     for (auto const &row : rows) {
         SCOPED_TRACE(row.first);
         ERR_clear_error();
         row.second();
-        expect_the_queue_a_refusal_leaves();
-        static_cast<void>(leave_entries_as_a_failed_tls_call_leaves());
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "OpenSSL queued an entry for this refusal: " << openssl_text(ERR_peek_error());
+        // One entry of the program's.
+        ERR_clear_error();
+        ERR_raise(ERR_LIB_USER, 41);
         row.second();
-        expect_the_queue_a_refusal_leaves();
+        EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{the_applications_entry}) << "over one entry";
+        // One entry under a mark.
+        ERR_raise(ERR_LIB_USER, 41);
+        ASSERT_EQ(ERR_set_mark(), 1);
+        row.second();
+        EXPECT_EQ(ERR_peek_last_error(), the_applications_entry) << "over one entry under a mark: an entry stands above it";
+        EXPECT_EQ(ERR_pop_to_mark(), 1) << "over one entry under a mark: the mark is gone";
+        EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{the_applications_entry}) << "over one entry under a mark";
+        // A full ring: sixteen raised, of which OpenSSL keeps the newest fifteen.
+        std::vector<unsigned long> ring;
+        for (int reason = 101; reason <= 116; ++reason) {
+            ERR_raise(ERR_LIB_USER, reason);
+            if (reason > 101)
+                ring.push_back(ERR_PACK(ERR_LIB_USER, 0, reason));
+        }
+        row.second();
+        // OpenSSL itself queues an entry and takes it back inside some of these calls (a key it parses, a point it
+        // decodes): a full ring drops its oldest entry for it. What the ring kept is read back, in order.
+        const std::vector<unsigned long> kept_of_ring = take_the_queue();
+        ASSERT_LE(kept_of_ring.size(), ring.size());
+        EXPECT_GE(kept_of_ring.size() + 2, ring.size()) << "over a full ring: the program's entries were taken";
+        EXPECT_EQ(kept_of_ring, std::vector<unsigned long>(ring.end() - static_cast<std::ptrdiff_t>(kept_of_ring.size()), ring.end()))
+            << "over a full ring";
+        // The entries a failed TLS call leaves, under the program's own, a mark on each.
+        const unsigned long kept = leave_entries_as_a_failed_tls_call_leaves();
+        row.second();
+        expect_the_entries_found(kept);
     }
 }
 
@@ -614,13 +652,12 @@ TEST(CryptoOpensslErrorQueue, AKeyOperationNamesTheQueuesOldestEntryAndLeavesItE
         {"x25519_key_exchange(), raw, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x.first, zero_key)); },
          "Key derivation failed: ", 0},
     });
-    // Calls that do not throw: forged signatures refused -- OpenSSL queues for each (three entries for RSA, one for EC
-    // and for Ed25519 on 3.5.7, 3.6.3 and 4.0.3; none for those two on 3.0.2) --, and a key pair, a signature and its
-    // check that succeed.
+    // Calls that do not throw: forged signatures refused, well formed and wrong -- OpenSSL queues for each (three
+    // entries for RSA, one for EC and for Ed25519 on 3.5.7, 3.6.3 and 4.0.3; none for those two on 3.0.2) --, and a key
+    // pair, a signature and its check that succeed.
     const std::pair<const char *, std::function<void()>> refused[] = {
         {"rsa_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::rsa_verify(data, rsa_forged, rsa.second)); }},
         {"ec_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::ec_verify(data, ec_forged, ec.second)); }},
-        {"ec_verify(), a signature that is no DER", [&] { EXPECT_FALSE(crypto::ec_verify(data, short_key, ec.second)); }},
         {"ed25519_verify(), PEM, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged_pem, ed_pem.second)); }},
         {"ed25519_verify(), raw, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged, ed.second)); }},
     };
