@@ -159,7 +159,7 @@ engine.core(0).setLatency(qb::duration::zero()); // hot loop, 100% CPU on core 0
 engine.core(1).setLatency(200us);                // park up to 200 us when idle
 ```
 
-`std::chrono::microseconds` (`200us`) and `std::chrono::milliseconds` (`1ms`) convert implicitly to `qb::duration`, which is `std::chrono::nanoseconds` (`src/qb/system/time.h:93`).
+`std::chrono::microseconds` (`200us`) and `std::chrono::milliseconds` (`1ms`) convert implicitly to `qb::duration`, which is `std::chrono::nanoseconds` (`src/qb/system/time.h:94`).
 
 A per-core `setLatency` is idempotent — calling it more than once on the same core overwrites the previous value (`src/qb/core/Main.cpp:76-79`). `Main::setLatency` applies unconditionally to all registered cores (`src/qb/core/Main.cpp:802-805`), so a per-core override must follow it, not precede it. `setIdleSpin` follows both rules (`src/qb/core/Main.cpp:82-85`, `src/qb/core/Main.cpp:808-811`).
 
