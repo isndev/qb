@@ -10068,21 +10068,21 @@ TEST(QuicAdapterConnector, ADeadlineAHandlerBringsCloserIsArmedBeforeTheCallRetu
         d::Endpoint      ep{make_fake(raw)};
         ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
         qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-        const auto far       = clock::now() + 5s;
-        raw->next_timeout_at = far;
+        const auto later     = clock::now() + 5s; // not `far`, not `near`: the Windows headers define both as macros
+        raw->next_timeout_at = later;
         const auto first     = d::poll(ep);
-        ASSERT_TRUE(t::armed_at(ep, first.before, first.after, far));
+        ASSERT_TRUE(t::armed_at(ep, first.before, first.after, later));
 
-        clock::time_point near;
+        clock::time_point sooner;
         ep.under_data = [&] {
-            near                 = clock::now() + 40ms;
-            raw->next_timeout_at = near; // what a send does to a transport's deadline: a loss timer
+            sooner               = clock::now() + 40ms;
+            raw->next_timeout_at = sooner; // what a send does to a transport's deadline: a loss timer
             if (sends)
                 ep.send_stream_data(0, std::string_view{"x"});
         };
         raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
         const auto at = d::poll(ep);
-        EXPECT_TRUE(t::armed_at(ep, at.before, at.after, near)) << "the timer is still set for the deadline the call began with";
+        EXPECT_TRUE(t::armed_at(ep, at.before, at.after, sooner)) << "the timer is still set for the deadline the call began with";
     }
 }
 
