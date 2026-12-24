@@ -448,7 +448,7 @@ template <typename T>
 using session_io_base_t = typename session_io_base<T>::type;
 
 /// An operation of qb's component that a class of the program's may declare for itself, under the same name.
-enum class operation : unsigned char { shared };
+enum class operation : unsigned char { shared, write, max_write_buffer_size, read, flush, eof, reset_input, close, do_read };
 
 /**
  * @brief Of whom qb asks an operation that the class on a component declares too (Huly QB-1284).
@@ -481,7 +481,41 @@ struct class_operations {
         else
             return answered<Asked, T>() && !io_base_t<T>::template qb_component_answers<Asked, T>();
     }
+
+    /// `write()`, and what empties the input, for a function that is no member of the io base: the base makes the call.
+    template <typename Base, typename T>
+    QB_GNU_ALWAYS_INLINE static auto
+    write(T &object) noexcept(noexcept(Base::qb_write(object))) {
+        return Base::qb_write(object);
+    }
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static void
+    reset_input(T &object) noexcept {
+        if constexpr (std::is_same_v<component_t<T>, T>)
+            object.in().reset();
+        else
+            io_base_t<T>::qb_reset_input(object);
+    }
 };
+
+/// The object an operation is asked of, the class or its component: an object, called, as `component_of` is.
+template <operation Asked>
+struct asked_fn {
+    template <typename T>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr auto &
+    operator()(T &object) const noexcept {
+        if constexpr (class_operations::answered<Asked, T>())
+            return object;
+        else
+            return component_of(object);
+    }
+};
+template <operation Asked>
+inline constexpr asked_fn<Asked> asked{};
+
+/// The type an operation that is a constant is read of.
+template <operation Asked, typename T>
+using asked_t = std::remove_reference_t<decltype(asked<Asked>(std::declval<T &>()))>;
 
 } // namespace qb::io::async::detail
 

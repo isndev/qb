@@ -153,7 +153,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = qb::detail::reach<qb::io::async::detail::stream_part_t<_IO_>>(this->_io).in();
+        const auto &buffer = qb::io::async::detail::framed_input(this->_io);
         const auto  size   = buffer.size();
         const char *begin  = buffer.cbegin();
         if (!_header) {
@@ -218,7 +218,7 @@ public:
      */
     void
     onMessage(std::size_t size) final {
-        const char *data = qb::detail::reach<qb::io::async::detail::stream_part_t<_IO_>>(this->_io).in().cbegin() + _frame_header;
+        const char *data = qb::io::async::detail::framed_input(this->_io).cbegin() + _frame_header;
         const auto  n    = shiftSize(size);
         this->_io.on(message{n, data, {data, n}});
     }

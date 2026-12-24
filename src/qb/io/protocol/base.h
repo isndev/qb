@@ -209,7 +209,7 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
     QB_NOINLINE inline std::size_t
     __find_in_library__(const char *const from, const std::size_t size) noexcept {
         const auto *const hit    = static_cast<const char *>(std::memchr(from, _EndByte, size));
-        const auto       &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        const auto       &buffer = qb::io::async::detail::framed_input(this->_io);
         return hit != nullptr ? static_cast<std::size_t>(hit - buffer.begin()) + delimiter_size : __none_in__(buffer.size());
     }
 
@@ -329,7 +329,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        const auto &buffer = qb::io::async::detail::framed_input(this->_io);
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
             if (_offset != 0)
                 return __resume__(buffer);
@@ -504,7 +504,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        const auto &buffer = qb::io::async::detail::framed_input(this->_io);
         auto        i      = buffer.begin() + _offset;
 
         if (static_cast<std::size_t>(buffer.end() - i) < _SizeBytes)
@@ -585,7 +585,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        auto             &buffer  = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        auto             &buffer  = qb::io::async::detail::framed_input(this->_io);
         const std::size_t pending = buffer.size();
         // `_size` is the size of a message whose header came in an earlier read; a message received whole does not set it.
         if (_size) {
