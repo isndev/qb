@@ -2492,9 +2492,10 @@ policy.
     *this << body;` -- is now several datagrams: build it in ONE expression, `*this << header << body;`, or one named
     builder, which is one datagram while nothing else touches the object's datagram during its scope. `operator<<` and
     `publish()` of a datagram object return the datagram as it is built (an internal
-    `async::detail::datagram_builder`, neither copied nor moved), no longer the component nor its raw output:
-    `auto &&r`, `auto r` and `const auto &r` hold it by name, `auto &r = *this << x;` does not compile, and a name bound
-    past a second `<<` names a builder that ended with its statement; `publish(x) << y` admits `y` as it admits `x`. A
+    `async::detail::datagram_builder`, never copied), no longer the component nor its raw output:
+    `auto &&r`, `auto r` and `const auto &r` hold it by name, past a second `<<` as well, and `auto &r = *this << x;`
+    or `auto &r = *this << x << y;` does not compile: write `auto &&r`, and what `r << z;` adds goes into the same
+    datagram, as it did; `publish(x) << y` admits `y` as it admits `x`. A
     statement of operands the pipe writes -- text, numbers, a CONST `pipe<char>` at any position, a `qb::json` --
     compiles as it did and is one datagram, and a non-const pipe or a pipe rvalue first, ambiguous before on every
     compiler, compiles now. An application's free `operator<<` TEMPLATE for its own type

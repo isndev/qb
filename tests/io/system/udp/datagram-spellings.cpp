@@ -224,6 +224,30 @@ public:
     }
 };
 
+/// An object whose members keep a name past a second operand.
+class KeptByName : public OwnWriter {
+public:
+    void
+    spell_every_text() {
+        static_assert(!std::is_reference_v<decltype(*this << "a" << "b" << 'c')>, "`auto &r` would name a datagram that ended");
+        static_assert(!std::is_reference_v<decltype(publish("a") << "b")>);
+        {
+            auto &&datagram = *this << std::string_view("a") << std::string_view("b");
+            datagram << std::string_view("c");
+        } // "abc"
+        {
+            auto datagram = publish("d", 'e') << std::string_view("f") << std::string_view("g");
+            datagram << std::string_view("h") << std::string_view("i");
+        } // "defghi"
+        {
+            auto &&datagram = *this << std::string_view("j");
+            static_cast<void>(std::move(datagram) << std::string_view("k")); // "jk": given on, it ends with the statement
+            datagram << std::string_view("lost");                            // the name holds nothing any more
+        }
+        pendingWrite() != 0 ? *this << std::string_view("l") << 'm' : *this << std::string_view("no"); // "lm"
+    }
+};
+
 /// ... and a class that writes NO using-declaration: the name stays ambiguous there, as the texts say -- only `*this <<
 /// x`, a member of the async base alone, publishes.
 class Unspelled
@@ -611,6 +635,22 @@ TEST(UdpDatagramSpellings, AnApplicationsOwnClassBringsItsBasesPublishIntoItsSco
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         each_spelling_is_one_datagram(writer, peer, {"abc", "d", "on=0", "xy", "ef"});
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A name bound to what a chain returned past its second operand holds the datagram: 3.3.0's octets for `auto &&r =
+// object << a << b; r << c;`. A `<<` that returned a reference to the temporary left the name to a datagram that had ended.
+TEST(UdpDatagramSpellings, ANameBoundPastASecondOperandHoldsTheDatagram) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        KeptByName writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        each_spelling_is_one_datagram(writer, peer, {"abc", "defghi", "jk", "lm"});
     }
     qb::io::async::listener::current.clear();
 }

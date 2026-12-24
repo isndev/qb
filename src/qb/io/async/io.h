@@ -793,14 +793,16 @@ struct takes_operands {
                       "type as a template over its stream -- template <class S> S &operator<<(S &, T const &)");
         return static_cast<Builder &>(*this).take(std::forward<T>(operand));
     }
-    /// What `publish()` or the object's `<<` returned is a value, which no `Stream &` binds: the operand is put into it as
-    /// into the lvalue it is from here on, by the program's operator where it has one.
+    /// What `publish()` or a `<<` of the expression returned is a value, which no `Stream &` binds: the operand is put into
+    /// it as into an lvalue, by the program's operator where it has one, and the datagram goes on in the value returned. A
+    /// name bound to that -- `auto &&d = object << a << b;` -- holds the datagram, as one bound to `object << a` does, and
+    /// `auto &d` compiles for neither.
     template <typename T>
-    Builder &
+    QB_GNU_ALWAYS_INLINE Builder
     operator<<(T &&operand) && {
         auto &builder = static_cast<Builder &>(*this);
         static_cast<void>(builder << std::forward<T>(operand));
-        return builder;
+        return Builder(std::move(builder));
     }
 };
 
@@ -812,8 +814,9 @@ struct takes_operands {
  *        as a prvalue: it ends with the full expression, or with the scope of the name it is bound to. `auto &&d` and
  *        `auto d` (guaranteed elision) hold it by name as `publish()` returns it; `const auto &d` holds it too, takes
  *        no `<<`, and delays its end -- the writability it asks, the cap's end -- to that scope's end; `auto &d` does
- *        not compile; and a name bound to what a `<<` on it returns (`auto &&d = publish() << a;`, a reference to the
- *        temporary) outlives it. Neither copied nor moved, and not for applications to name -- what they do with it
+ *        not compile. A `<<` on what an expression holds gives the datagram on BY VALUE, so a name bound past a second
+ *        operand is one of these too: `auto &&d = *this << a << b; d << c;` is one datagram, `auto &d` compiles nowhere.
+ *        Never copied, moved by that `<<` alone, and not for applications to name -- what they do with it
  *        is `<<`. `publish` unqualified is the async base's where a class brings it into its scope:
  *        `async::udp::server` and `client` do; a class of an application's own over an async base and the transport,
  *        which both declare the name, writes `using qb::io::async::io<Mine>::publish;` (or `output<Mine>`) -- and
@@ -903,17 +906,19 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// Two marks in ONE octet, which every constructor clears with the three flags above (one store of four octets, as
     /// before): `capped` -- the refusal was for the write-buffer cap, and the object ends with the builder --, and
     /// `checked` -- a constructor compiled WITHOUT NDEBUG kept this builder's pass (`keep_its_pass()`), so what the
-    /// debug check reads is this builder's own entry, or nothing. One octet for the two: the builder keeps
+    /// debug check reads is this builder's own entry, or nothing --, and `given` -- a `<<` gave the datagram on by value:
+    /// this one refuses what follows and its end does nothing. One octet for them: the builder keeps
     /// its 24 octets in every build mode, and a release build executes no instruction more (counted, g++ 14 and clang
     /// 19: a flag of its own made it 32 octets, a state of three values and two bit-fields cost clang one to two
     /// instructions on the path that refuses nothing).
     std::uint8_t                  _marks = 0;
-    static constexpr std::uint8_t capped = 1, checked = 2;
+    static constexpr std::uint8_t capped = 1, checked = 2, given = 4;
     static_assert(capped == 1, "the cap's mark is written as static_cast<std::uint8_t>(bool)");
 
     struct operands_t {};
     struct begin_t {};
     friend Base;
+    friend takes_operands<type>;
 
     [[nodiscard]] auto &
     component() noexcept {
@@ -975,6 +980,18 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// (`scripts/check-cross-compiler-statics.sh`). Constant-initialized, trivially destructible.
     QB_ABI_ANCHOR static inline thread_local passes_t _passes{};
 
+    /// The entries of THIS address, a builder's that has ended: dropped (`keep_its_pass()`).
+    void
+    forget_what_this_address_left() noexcept {
+        auto        &kept = _passes;
+        unsigned int live = 0;
+        for (unsigned int i = 0; i != kept.count; ++i) {
+            if (kept.at[i].builder != this)
+                kept.at[live++] = kept.at[i];
+        }
+        kept.count = live;
+    }
+
     /// A build without NDEBUG: the pass this builder begins in, kept (`_passes`), unless the table is full -- and the
     /// builder MARKED (`checked`) when it is kept: the two functions below read the table for a marked builder alone.
     /// Every entry of THIS address goes first: a builder is being constructed here, so the one such an entry names has
@@ -988,16 +1005,29 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// at its address.
     void
     keep_its_pass() noexcept {
-        auto        &kept = _passes;
-        unsigned int live = 0;
-        for (unsigned int i = 0; i != kept.count; ++i) {
-            if (kept.at[i].builder != this)
-                kept.at[live++] = kept.at[i];
-        }
-        kept.count = live;
+        auto &kept = _passes;
+        forget_what_this_address_left();
         if (kept.count != sizeof(kept.at) / sizeof(kept.at[0])) {
             kept.at[kept.count++] = began_at{this, loop_iteration()};
             _marks |= checked;
+        }
+    }
+
+    /// A build without NDEBUG: the pass `from` began in is this builder's, which its datagram is given to.
+    void
+    keep_the_pass_of(type &from) noexcept {
+        if (!(from._marks & checked))
+            return;
+        auto &kept = _passes;
+        for (auto i = kept.count; i-- != 0;) {
+            if (kept.at[i].builder == &from) {
+                auto const pass = kept.at[i].pass;
+                from.forget_its_pass();
+                forget_what_this_address_left();
+                kept.at[kept.count++] = began_at{this, pass};
+                _marks |= checked;
+                return;
+            }
         }
     }
 
@@ -1114,6 +1144,23 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
         }
     }
 
+    /// The datagram given on to the value a `<<` returns: `from` refuses what follows, and its end does nothing. The mark
+    /// `checked` is not copied: the entry of the pass table it speaks of is of `from`'s address.
+    type(type &&from) noexcept
+        : _object(from._object)
+        , _record(from._record)
+        , _unwinding(from._unwinding)
+        , _took(from._took)
+        , _kept(from._kept)
+        , _refused(from._refused)
+        , _marks(static_cast<std::uint8_t>(from._marks & capped)) {
+#ifndef NDEBUG // abi-lint: allow 485b4e786d3c moves this datagram's entry in the thread's pass table: a value Debug checks alone read
+        keep_the_pass_of(from);
+#endif
+        from._refused = true;
+        from._marks   = given;
+    }
+
     template <typename... T>
     static type
     of(Base &object, T &&...operands) {
@@ -1218,8 +1265,7 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     }
 
 public:
-    type(type const &)            = delete;
-    type(type &&)                 = delete;
+    type(type const &)            = delete; // the move is private: a `<<` gives the datagram on, nothing else does
     type &operator=(type const &) = delete;
     type &operator=(type &&)      = delete;
 
@@ -1233,6 +1279,8 @@ public:
     }
 
     ~type() {
+        if (_marks & given)
+            return;
         if (unlikely(exceptions_in_flight() > _unwinding)) {
             unwound();
 #ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 removes this builder's entry from the thread's pass table: a value Debug checks alone read
@@ -3818,7 +3866,7 @@ public:
      *         `publish(data, size)` -- a pointer to `char` and an integer that is no character type nor `bool` -- are
      *         refused at compile time (below).
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
-     *         the name it is bound to, never through what a `<<` on it returns --: chain `<<` to it. `auto &&d =
+     *         the name it is bound to, `auto &&d = publish() << a;` included --: chain `<<` to it. `auto &&d =
      *         publish();` or `auto d = publish();` holds it by name (`d << a; d << b;`); `const auto &d` holds it too,
      *         takes no `<<` and delays its end to that scope's end; `auto &d` does not compile. Since 3.4 it is no
      *         longer the raw output; its `<<` admits every operand as this call does the first.
@@ -3906,8 +3954,8 @@ public:
      *        The expression must not contain a `co_await`, nor an operand that runs the loop (`publish()` above).
      * @return The datagram as it is being built, which ends with the full expression (`publish()` above): no longer
      *         the component, since 3.4. `auto &&r = *this << x;` and `auto r = *this << x;` hold it by name, `const
-     *         auto &r` too (no `<<`, its end delayed to that scope's end); `auto &r` does not compile, and a name bound
-     *         past a second `<<` names a builder that ended with its statement. An operand is taken by the datagram's
+     *         auto &r` too (no `<<`, its end delayed to that scope's end), past a second `<<` as well; `auto &r` does
+     *         not compile: write `auto &&r`. An operand is taken by the datagram's
      *         own `<<`, which the transport's pipe writes: an application's free `operator<<` TEMPLATE for its type
      *         receives this component for a const operand that comes first (`return s << a << b;` does not compile, a
      *         body of statements publishes a datagram a statement); a const operand anywhere else g++, clang and
@@ -5634,7 +5682,7 @@ public:
      * @tparam _Args The datagram's operands, in order; none BEGINS a datagram, for what is chained.
      * @return The datagram as it is being built, a prvalue that ends with the full expression -- or with the scope of
      *         the name it is bound to (`auto &&d` or `auto d`; `const auto &d`, which takes no `<<` and delays its
-     *         end; never `auto &d`), never through what a `<<` on it returns --: chain `<<` to it.
+     *         end; never `auto &d`), past a second `<<` as well --: chain `<<` to it.
      * @note In a class over this base and `transport::udp` the name `publish` alone is found in both:
      *       `async::udp::server` / `client` bring this one into their scope, and a class of an application's own writes
      *       `using qb::io::async::io<Mine>::publish;` (`output<>::publish()`).
@@ -5678,7 +5726,7 @@ public:
      *        `co_await`, nor an operand that runs the loop (`publish()` above: the source saved before an await).
      * @return The datagram as it is being built, which ends with the full expression: no longer the component, since
      *         3.4. `auto &&r` and `auto r` hold it by name, `const auto &r` too (no `<<`, its end delayed); `auto &r`
-     *         does not compile, and a name bound past a second `<<` names a builder that ended with its statement. An
+     *         does not compile (write `auto &&r`), past a second `<<` as well. An
      *         application's free `operator<<` TEMPLATE for its type receives this component for a const operand that
      *         comes first and is ambiguous for one anywhere else (MSVC: not everywhere), a non-const operand past the
      *         first fails in the pipe (`std::to_string`), and a derived class's `operator<<` that forwards to this one

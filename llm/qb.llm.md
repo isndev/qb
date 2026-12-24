@@ -512,8 +512,8 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`
   of a datagram object
   return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
-  returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
-  second `<<` a name binds a builder that ended with its statement. An operand is taken by the datagram's own `<<` and
+  returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), past a second `<<` as
+  well; `auto &r` does not compile (write `auto &&r`). An operand is taken by the datagram's own `<<` and
   written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<` TEMPLATE
   for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves a datagram object again: a
   const operand after the first of a chain -- 3.3.0's octets, in the expression's one datagram --, an operand of
