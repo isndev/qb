@@ -267,18 +267,17 @@ across its live children and is not substituted for a missing peer estimate. A s
 same whatever its number of connections and of closes listed: the listener keeps the sums and the largest RTT as each
 connection changes, and a per-connection call finds a connection whose close is listed by a mark on it (3.4). Its
 `next_timeout()` costs the same too, and a timer pass serves the connections due at its time only: each connection's
-deadline is kept in a heap (3.4). The listener samples ngtcp2 after a batch of writes, a stream operation or
-a timer call. A packet read or a credit that owes the connection a write leaves the sample to that write, or to the first
-timer pass or `next_timeout()` before it. A drain visits connections with packets, events or a write
+deadline is kept in a heap (3.4). The listener samples ngtcp2 after a batch of writes, the opening of a stream or
+a timer call. A packet read, a credit, a reset or a stop that owes the connection a write leaves the sample to that write,
+or to the first timer pass or `next_timeout()` before it. A drain visits connections with packets, events or a write
 due. The packet drain also gives each connection due at its start one write attempt. If a send has already
 produced packets and no write is due, the listener collects those packets without calling the writer again.
 Bytes that wait for the peer's credit, the congestion window or
 the pacing instant are not work: a read or the library's expiry makes the connection due. A due connection gets the
 attempts of one loop pass's packet drains at most before the endpoint's timer serves it; while that timer retries after
 a failed pass, the due connections are attempted at each drain (3.4). Each connection's events keep their order and the closes are told as before; no order is promised between
-the events of different connections. Each connection's native backend object is 2 000 bytes on macOS arm64 with
-libc++ and 2 168 on Linux x86-64 with g++ 14, 632 more than in 3.3.0 on both, and 2 096 on Windows x64 with MSVC 19.51 in
-Release, 648 more -- 200 of them the listener's own state, which every connection carries --. The growth is under 1 % of
+the events of different connections. Each connection's native backend object is 2 160 bytes on Linux x86-64 with
+g++ 14, 624 more than in 3.3.0, and 2 080 on Windows x64 with MSVC 19.51 in Release, 632 more -- 200 of them the listener's own state, which every connection carries --. The growth is under 1 % of
 what the heap holds for a handshaken connection on macOS (about 89 KB) (3.4).
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1496-1500 (smoothed_rtt); qb/src/qb/io/quic.cpp:1000-1029 (aggregate and per-connection RTT), :575-618 (collecting packets and servicing due writes), :2626-2658 (refreshing the heaps) -->
 

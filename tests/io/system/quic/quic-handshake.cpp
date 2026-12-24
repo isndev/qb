@@ -5679,7 +5679,7 @@ protected:
     /// Everything exchanged and acknowledged both ways, each timer served when due: the server's next deadline is then its
     /// idle timeout, thirty seconds after the last packet.
     void
-    quiet() {
+    quiet(std::vector<qb::io::quic::backend_event> *told = nullptr) { // what the server tells meanwhile
         const auto give_up = clock::now() + kHang;
         for (;;) {
             for (auto *const side : {&client(), p.server.get()})
@@ -5688,7 +5688,9 @@ protected:
             qb::io::test::deliver_quic_packets(client(), *p.server);
             qb::io::test::deliver_quic_packets(*p.server, client());
             static_cast<void>(client().drain_events());
-            static_cast<void>(p.server->drain_events());
+            auto events = p.server->drain_events();
+            if (told)
+                std::move(events.begin(), events.end(), std::back_inserter(*told));
             const auto now = clock::now();
             ASSERT_LT(now, give_up) << "the connection never went quiet";
             if (client().wants_write() || p.server->wants_write())
@@ -5826,6 +5828,56 @@ TEST_F(QuicServerExpiry, Stop) {
     stale();
     p.server->stop_stream(id, stream, 1);
     expect_due(before);
+}
+
+/**
+ * @test Resets and stops made in any order share the sample of the write they owe, and each is told once
+ * @brief QB-1284: each call read the library's deadline and settled every statistic of the listener, which no reset and no
+ *        stop moves. Six streams of the server ended out of the order of their ids, one stopped then reset, one reset
+ *        twice: no sample until the packet drain, one there, the statistics as they were, and one whole close for each
+ *        stream reset, at its call, with nothing after it: only the stream stopped alone is told its peer's answer.
+ */
+TEST_F(QuicServerExpiry, ResetsAndStopsInAnyOrderShareOneSampleAndAreToldOnce) {
+    using told_close = std::pair<std::uint64_t, bool>; // a stream, and whether one half of it alone closed
+    std::vector<std::uint64_t> opened;
+    for (int i = 0; i < 6; ++i) {
+        opened.push_back(p.server->open_stream(id, direction::bidirectional));
+        p.server->send_stream_data(id, opened.back(), bytes, false);
+    }
+    ASSERT_NO_FATAL_FAILURE(quiet());
+    const auto before = reads();
+    const auto counts = p.server->current_stats();
+    for (const std::size_t i : {3u, 0u, 5u, 1u, 5u})
+        p.server->reset_stream(id, opened[i], 7);
+    for (const std::size_t i : {4u, 2u})
+        p.server->stop_stream(id, opened[i], 7);
+    p.server->reset_stream(id, opened[2], 7);
+    const auto closes = [](std::vector<qb::io::quic::backend_event> const &events) {
+        std::vector<told_close> of;
+        for (auto const &event : events)
+            if (event.type == qb::io::quic::backend_event::kind::stream_closed)
+                of.emplace_back(event.stream_id, event.one_half);
+        return of;
+    };
+    EXPECT_EQ(closes(p.server->drain_events()), (std::vector<told_close>{
+                                                    {opened[3], false},
+                                                    {opened[0], false},
+                                                    {opened[5], false},
+                                                    {opened[1], false},
+                                                    {opened[4], true},
+                                                    {opened[2], true},
+                                                    {opened[2], false}
+                                                }));
+    EXPECT_EQ(reads(), before) << "a call, or the drain of events, sampled the deadline";
+    EXPECT_EQ(p.server->current_stats().active_streams, counts.active_streams);
+    EXPECT_EQ(p.server->current_stats().bytes_sent, counts.bytes_sent);
+    const auto writes = attempts();
+    qb::io::test::deliver_quic_packets(*p.server, client());
+    EXPECT_GT(attempts(), writes) << "what the calls owed was not written";
+    EXPECT_EQ(reads(), before + 1);
+    std::vector<qb::io::quic::backend_event> after;
+    ASSERT_NO_FATAL_FAILURE(quiet(&after));
+    EXPECT_EQ(closes(after), (std::vector<told_close>{{opened[4], true}})) << "told more than the peer's reset of the half we stopped";
 }
 
 /**
