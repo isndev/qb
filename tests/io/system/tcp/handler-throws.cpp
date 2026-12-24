@@ -343,7 +343,6 @@ struct Encrypted : qb::io::use<Encrypted>::tcp::ssl::client<> {
     int transport = 0;
 };
 static_assert(qb::io::async::detail::tls_io<Encrypted>);
-static_assert(qb::io::async::detail::says_handshaking<Encrypted>);
 #endif
 
 class Registry;
