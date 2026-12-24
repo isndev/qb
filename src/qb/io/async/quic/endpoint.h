@@ -1581,8 +1581,8 @@ private:
         auto *const first = batch.data(); // no handler adds to a batch: its events and their end are read once
         auto *const end   = first + batch.size();
         telling     row{&batch, first + at, end};
-        if (_transport_failed || _state == state::closed) [[unlikely]]
-            row.until = first;        // a batch that begins on a failed or closed endpoint tells no event in a row
+        if (_state == state::closed) [[unlikely]]
+            row.until = first;        // a batch that begins on a closed endpoint -- a failed transport closed it -- tells no event in a row
         bool peer_not_listed = false; // set where a listing's failure is caught (tell_event())
         _telling             = &row;
         for (auto *event = first + at;; ++event) {
