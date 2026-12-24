@@ -2333,9 +2333,11 @@ policy.
   it. A roll of the log file whose next file cannot be allocated or opened (its directory gone) writes on into the
   current one and is tried again 64 KiB further, where it closed the current file first: the `std::bad_alloc` ended the
   program from the writer thread, and a file that did not open took every later line with it, in silence. The
-  `QB_STDOUT_LOGGING` fallback puts each statement in a `try`: nothing thrown inside it leaves it, and every cut a throw
-  makes there is marked as the line writers mark theirs (`qb::io::cout()`, below). So a log line whose fields cannot
-  throw -- literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. Witnessed, the
+  `QB_STDOUT_LOGGING` fallback puts each statement in a `try`: an exception derived from `std::exception` stays in the
+  statement, which cuts the line -- one the evaluation of a field's own expression throws included --, and anything else
+  leaves it as before, no handler of it entered. Every cut a throw makes there is marked as the line writers mark theirs
+  (`qb::io::cout()`, below); a line cut by the end of its thread has no mark. So a log line whose fields cannot throw --
+  literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. Witnessed, the
   allocation failures made through nanolog's test-only hook, in `qb-io-test-unit-guaranteed-logger-buffer` (a rotation
   that cannot allocate, alone and under four producers; a count line that cannot be queued; a roll that cannot; one in
   a process with no descriptor left),

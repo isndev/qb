@@ -199,49 +199,49 @@ public:
 
 #ifndef QB_WITH_LOGGING
 #ifdef QB_STDOUT_LOGGING
-/// @brief Debug-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly
-///        QB-1283)
+/// @brief Debug-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_DEBUG(X)                       \
     do {                                      \
         try {                                 \
             qb::io::cout() << X << std::endl; \
-        } catch (...) {                       \
+        } catch (std::exception const &) {    \
         }                                     \
     } while (false)
-/// @brief Verbose-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost
-///        (Huly QB-1283)
+/// @brief Verbose-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_VERB(X)                        \
     do {                                      \
         try {                                 \
             qb::io::cout() << X << std::endl; \
-        } catch (...) {                       \
+        } catch (std::exception const &) {    \
         }                                     \
     } while (false)
-/// @brief Info-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost (Huly
-///        QB-1283)
+/// @brief Info-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_INFO(X)                        \
     do {                                      \
         try {                                 \
             qb::io::cout() << X << std::endl; \
-        } catch (...) {                       \
+        } catch (std::exception const &) {    \
         }                                     \
     } while (false)
-/// @brief Warning-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost
-///        (Huly QB-1283)
+/// @brief Warning-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_WARN(X)                        \
     do {                                      \
         try {                                 \
             qb::io::cout() << X << std::endl; \
-        } catch (...) {                       \
+        } catch (std::exception const &) {    \
         }                                     \
     } while (false)
-/// @brief Critical-level log macro, through `qb::io::cout()`: never throws -- a line that cannot be written is lost
-///        (Huly QB-1283)
+/// @brief Critical-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_CRIT(X)                        \
     do {                                      \
         try {                                 \
             qb::io::cout() << X << std::endl; \
-        } catch (...) {                       \
+        } catch (std::exception const &) {    \
         }                                     \
     } while (false)
 #else
