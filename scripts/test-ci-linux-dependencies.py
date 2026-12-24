@@ -101,8 +101,8 @@ VERSION = "22"
 # Signed-By and Trusted merge, then a counter file (timeout, lock, index-race,
 # index-not-yet, index-failing, index-throttled, index-failing-body, index-unanswered, index-unsigned-n,
 # index-unsigned-503-n) fails that many
-# fetches, a flag file (index-refused, index-forbidden, index-unsigned, key-missing, key-expired, key-tampered, key-sqv)
-# every one --
+# fetches, a flag file (index-refused, index-forbidden, index-unsigned, key-missing, key-expired, key-tampered,
+# key-revoked, key-sqv, key-unbound; key-second-line: the second of the two lines of a key error, alone) every one --
 # candidate-other-uri and candidate-other-uri-lldb hold the candidate under another source of apt.llvm.org -- and a keyring that
 # does not verify is NO_PUBKEY -- in W: lines alone, exit 0, once the source's lists of an earlier fetch are there
 # (`release`), where a refusal says "no longer has a Release file" and an unsigned Release "is no longer signed"; a
@@ -538,24 +538,31 @@ def fetch(entries):
         print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Ign:1 {u} {SUITE} InRelease")
         say(f"W: GPG error: {u} {SUITE} InRelease: The following signatures couldn't be verified because the public key is not "
             "available: NO_PUBKEY 15CF4D18AF4F7421", f"W: Erreur de GPG : {u} {SUITE} InRelease : NO_PUBKEY 15CF4D18AF4F7421")
-    elif flag("key-missing") or flag("key-expired") or flag("key-tampered") or flag("key-sqv") or not verifies(key):
+    elif (any(map(flag, ("key-missing", "key-expired", "key-tampered", "key-revoked", "key-sqv", "key-unbound")))
+          or not verifies(key)):
         # with the lists of an earlier fetch there, trusted=yes or not: the W: lines and the old index (measured)
         print(f"Get:1 {u} {SUITE} InRelease [5560 B]"); print(f"Err:1 {u} {SUITE} InRelease")
         if flag("key-expired"):
             why = "The following signatures were invalid: EXPKEYSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
         elif flag("key-tampered"):  # the signed text is not the one the key signed: gpgv's BADSIG, the key's id and name
             why = "The following signatures were invalid: BADSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
+        elif flag("key-revoked"):  # gpgv's status for a revoked key: apt words it as it words the two above
+            why = "The following signatures were invalid: REVKEYSIG 15CF4D18AF4F7421 Sylvestre Ledru - Debian LLVM packages"
         elif flag("key-sqv"):
             why = (f"Sub-process /usr/bin/sqv returned an error code (1), error message is: Missing key {PIN}, which is "
                    "needed to verify signature.")
+        elif flag("key-unbound"):  # sqv holds the key and refuses it, a hash its policy no longer takes for one
+            why = (f"Sub-process /usr/bin/sqv returned an error code (1), error message is: Signing key on {PIN} is not "
+                   "bound")
         else:
             why = "The following signatures couldn't be verified because the public key is not available: NO_PUBKEY 15CF4D18AF4F7421"
         print(f"  {why}")
-        gpg_error = ("OpenPGP signature verification failed" if flag("key-sqv") else "GPG error")
+        gpg_error = ("OpenPGP signature verification failed" if flag("key-sqv") or flag("key-unbound") else "GPG error")
         if kept:  # apt 2.8.4, measured: W: lines alone and exit 0, the previous index kept
-            say(f"W: An error occurred during the signature verification. The repository is not updated and the previous "
-                f"index files will be used. {gpg_error}: {u} {SUITE} InRelease: {why}",
-                f"W: Une erreur s'est produite lors de la verification de la signature. {gpg_error}: {u} {SUITE} InRelease: {why}")
+            if not flag("key-second-line"):  # with it, the second line alone: only its status word tells a key error
+                say(f"W: An error occurred during the signature verification. The repository is not updated and the previous "
+                    f"index files will be used. {gpg_error}: {u} {SUITE} InRelease: {why}",
+                    f"W: Une erreur s'est produite lors de la verification de la signature. {gpg_error}: {u} {SUITE} InRelease: {why}")
             say(f"W: Failed to fetch {D}/InRelease  {why}", f"W: Impossible de recuperer {D}/InRelease  {why}")
             say("W: Some index files failed to download. They have been ignored, or old ones used instead.",
                 "W: Le telechargement de quelques fichiers d'index a echoue.")
@@ -946,6 +953,12 @@ def main() -> int:
     if not script.is_file():
         parser.error(f"installer not found: {script}")
     key_file = script.with_name(KEY_NAME)
+    lacks = [what for what, there in (("/etc/os-release", Path("/etc/os-release").is_file()), ("gpg", shutil.which("gpg")),
+                                      ("bash", shutil.which("bash"))) if not there]
+    if lacks:  # the installer is for Debian and Ubuntu; so is this
+        print(f"::error::{Path(__file__).name}: cannot run: no {', no '.join(lacks)} here -- the installer runs on Debian "
+              "and Ubuntu, and its test with it", file=sys.stderr)
+        return 2
     code = codename()
     if not code:
         parser.error("/etc/os-release names no codename")
@@ -1131,6 +1144,21 @@ def main() -> int:
           run(script, state_file("key-tampered")),
           **dict(refused, says=[key_error.format("W: GPG error: .*The following signatures were invalid: BADSIG")],
                  never=[r"refused it"]))
+    check("a key its owner revoked (gpgv's REVKEYSIG, a status the installer does not name): told by 'GPG error'",
+          run(script, state_file("key-revoked")),
+          **dict(refused, says=[key_error.format("W: GPG error: .*REVKEYSIG")], never=[r"refused it"]))
+    check("a key sqv holds and refuses (none of the status words): told by 'signature verification'",
+          run(script, state_file("key-unbound")),
+          **dict(refused, says=[key_error.format("W: OpenPGP signature verification failed: .*is not bound")],
+                 never=[r"refused it"]))
+    # apt says a key error twice once the lists of an earlier fetch are there. Each status word is read for itself: the
+    # second line, "Failed to fetch", names nothing else.
+    for state, word in (("key-missing", "NO_PUBKEY"), ("key-expired", "EXPKEYSIG"), ("key-tampered", "BADSIG"),
+                        ("key-sqv", "Missing key")):
+        check(f"a key error told by its second line alone: {word} is read",
+              run(script, both(state_file("release"), state_file("index", f"{uri} {suite}\n"), state_file(state),
+                               state_file("key-second-line"))),
+              **dict(refused, says=[key_error.format(f"W: Failed to fetch {index_url}InRelease  .*{word}")]))
     check("a key apt does not hold (apt 3.0's sqv, 'Missing key'): told at once by its W: line",
           run(script, state_file("key-sqv")),
           **dict(refused, says=[key_error.format(r"W: OpenPGP signature verification failed: .*Missing key")]))
