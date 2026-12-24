@@ -191,11 +191,17 @@ def reading(c: Control) -> None:
     c.case("a title again, in capitals no lower case has", CLEAN[:last] + "### Stra\u00dfe\n\n" + entry + "\n### STRASSE\n\n" +
            entry.replace("One", "Two") + "\n" + CLEAN[last:], ("a second section `### STRASSE`",))
     c.case("a release that stands twice", CLEAN + "\n## [2.0.0]\n\n" + entry, ("a second block `## [2.0.0]`",))
-    c.case("[Unreleased] twice", CLEAN + "\n## [Unreleased]\n\n" + entry, ("2 [Unreleased] sections",))
+    c.case("[Unreleased] twice", CLEAN + "\n## [Unreleased]\n\n" + entry, ("a second block `## [Unreleased]`, the first at line 3",))
     small, block = f"## [unreleased]\n\n{entry}\n", "## [Unreleased]"
     c.case("[unreleased] after [Unreleased]", CLEAN + "\n" + small, ("a second block `## [unreleased]`",))
     c.case("[unreleased] before [Unreleased]", CLEAN.replace(block, small + block, 1),
            ("a second block `## [Unreleased]`",))
+    for first, second in (("unreleased", "Unreleased"), ("Unreleased", "unreleased")):
+        c.case(f"[{first}] with nothing in it, before [{second}]", f"## [{first}]\n## [{second}]\n" + entry,
+               (f"CHANGELOG.md:2: a second block `## [{second}]`, the first at line 1",))
+    c.case("a release with two spellings", CLEAN + "## [Stra\u00dfe]\n## [STRASSE]\n",
+           ("a second block `## [STRASSE]`",))
+    c.passes("two distinct releases", CLEAN + "## [v1]\n## [V2]\n")
 
     print("a file is UTF-8 text:")
     c.passes("with the mark some editors put before it", "\ufeff" + CLEAN[len("# Changelog\n\n"):])
@@ -351,6 +357,16 @@ def base(c: Control) -> None:
     text = CLEAN.replace(first, "", 1)
     text = text.replace("### Changed\n\n- **Released", "### Changed\n\n" + first + "- **Released", 1)
     c.case("an entry moved into a release the base holds", text, ("Changed, the first entry.",), *given)
+    one = "## [Unreleased]\n- **First.** Text.\n"
+    two = "- **Second.** Text.\n"
+    for old, current in (("v1", "V1"), ("V1", "v1"), ("Stra\u00dfe", "STRASSE")):
+        original = one + two + f"## [{old}]\n" + two
+        present = one + f"## [{current}]\n" + two
+        args = ("--base", c.write("old.md", original))
+        c.case(f"[{old}] respelled [{current}] cannot account for a loss", present,
+               (gone.format(3, "Second."),), *args, was=original)
+        c.passes(f"the entry moved to a new release beside [{current}]", present + "## [V2]\n" + two, *args,
+                 words=("2 entries of the base, none lost",))
     plain = CLEAN.replace(first, first + "- An entry with no headline, which the other rules refuse.\n", 1)
     c.case("an entry with no headline taken out", CLEAN, ("An entry with no headline",), "--base",
            c.write("plain.md", plain), was=plain)
