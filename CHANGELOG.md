@@ -2374,6 +2374,12 @@ policy.
   `qb-io-test-system-quic-handshake` (`AResetOfAStreamThatHasClosedTellsNothingMoreOfIt`,
   `AStreamResetTwiceIsToldOneClose`, `AResetThatTellsNothingStillDropsWhatWasSentThere`,
   `AStreamThatClosesInTheReadItsSessionEndsOnIsToldClosedOnce`).
+- **A QUIC `stop_stream()` tells nothing after its stream's whole close (Huly QB-1284).** It told a `stream_closed` with
+  the reason `stop_sending` whether or not the stream was still there: a program that had freed the stream at its whole
+  close was told one more event of it. In three cases where 3.3.0 told that event with the code of the call, the native
+  backend now tells nothing: a stop of a stream that has closed; a stop of a stream `reset_stream()` reset; a stop of an
+  id that was never opened. A stop of an open stream is told at the call and the whole close after it, as before.
+  Witnessed in `qb-io-test-system-quic-handshake` (`AStopIsToldBeforeTheWholeCloseNeverAfterIt`).
 - **A QUIC `reset_stream()` or `stop_stream()` that an allocation refuses leaves the stream as it was (Huly QB-1284).**
   Both calls acted, then made the event that tells the stream's close, in 3.3.0 as well: when that allocation failed the
   call threw with the stream already reset, or no longer read, and the close it should have told was not. The native

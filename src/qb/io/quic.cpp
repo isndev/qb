@@ -909,6 +909,10 @@ public:
         }
         if (names_another_connection(connection_id) || close_told_last())
             return; // an id naming no connection of this one acts on nothing; nothing is told after its close (Huly QB-1284)
+        // Nor after the stream's whole close, where nothing is left to stop: it closed, a call of ours reset it, or it was
+        // never opened -- as a reset (Huly QB-1284).
+        if (_conn && (!holds_stream(stream_id) || reset_here(stream_id)))
+            return;
         // The event first, as a reset's: a stop that throws stopped nothing.
         queue_stream_close_event(stream_id, stream_close_reason::stop_sending, application_error_code, "stream stopped",
                                  true); // our read stopped: our sending half goes on
