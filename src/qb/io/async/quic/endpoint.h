@@ -2128,13 +2128,17 @@ public:
                         hold("a QUIC endpoint's packet drain");
                     }
                 }
-                // An event drain that failed, or one spent on an earlier retained batch: drain once more -- the timer
-                // is set aside, so nothing else would before the end.
-                // A failed backend event drain gets one retry here. A peer that cannot be listed while closing is
-                // skipped instead, so it cannot hide the closes of peers already announced or of the listener.
-                // The first pass may have spent itself on a batch retained from an earlier
-                // drain. Fetch the closes queued by this close in a second pass in that case.
-                if ((had_kept_batch || _event_drain_failures > 0) && _backend)
+                // The drain above may have spent its pass on a batch kept from an earlier drain, and asked the backend
+                // nothing: the closes this close queued are fetched by a pass of their own. A peer that cannot be listed
+                // while closing is skipped instead of kept, so it cannot hide the closes of peers already announced or
+                // of the listener.
+                if (had_kept_batch && _backend)
+                    drain_events_under(call.frame());
+                // The backend's drain of events that failed is made once more -- the timer is set aside and the watchers
+                // stop next, so nothing else would before the end, nor after it unless the program calls again --,
+                // whichever pass met the failure: with one pass for both, the failure of the pass after a kept batch had
+                // no retry, and close() returned with every close untold (Huly QB-1284).
+                if (_event_drain_failures > 0 && _backend)
                     drain_events_under(call.frame());
             } else if (closes_pending()) {
                 timer_aside const aside{*this};
