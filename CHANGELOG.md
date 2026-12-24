@@ -1908,6 +1908,12 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **On io_uring, a refused entry for the kernel's backlog no longer loses watchers and burns a processor (Huly
+  QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the
+  form of `io_uring_enter` that asks for the completions the kernel holds back: the answer was not read, the rest was
+  never told, and the blocking pass spun until its deadline; 3.3.0 lost the same watchers. The refusal is noted and
+  the loop goes on as an epoll loop, as for its other entries. The cases are in qev's suite.
+
 - **With `QB_EV_USE_TIMERFD=ON`, a forked loop whose child cannot make its realtime timerfd again ends its run
   (Huly QB-1284).** The child's loop kept one active watcher too many for good when `timerfd_create` or its arming
   was refused there, or no descriptor was left: a run that should have ended never did, which 3.3.0's did. Not in a
