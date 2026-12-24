@@ -35,6 +35,9 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+#include <cxxabi.h> /* abi::__cxa_uncaught_exceptions(): detail::exceptions_in_flight() */
+#endif
 #include <qb/system/time.h>
 #include <qb/utility/part.h>
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
@@ -546,6 +549,21 @@ cut_datagram_under_construction(Component &component) noexcept {
 }
 
 /**
+ * @brief The exceptions in flight on this thread: `std::uncaught_exceptions()`, which a publish expression of a
+ *        datagram object reads twice (where it begins, where it ends). On Apple's platforms the standard's function
+ *        calls libc++abi's `__cxa_uncaught_exceptions()`, public in its `<cxxabi.h>`: called here it is five
+ *        instructions fewer a read (single-stepped, arm64). Everywhere else the standard's own.
+ */
+[[nodiscard]] inline int
+exceptions_in_flight() noexcept {
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+    return static_cast<int>(abi::__cxa_uncaught_exceptions());
+#else
+    return std::uncaught_exceptions();
+#endif
+}
+
+/**
  * @brief ONE datagram of a datagram object: what one publish expression appends -- `*this << a << b`, `publish(a, b)
  *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
  *        << b;`), whole or not at all (Huly QB-1284). What `operator<<` and `publish()` of a
@@ -773,7 +791,7 @@ class datagram_builder {
     /// The target of the two constructors below: what was open is sealed, and what that completed asked for.
     explicit datagram_builder(Base &object) noexcept
         : _object(object)
-        , _unwinding(std::uncaught_exceptions()) {
+        , _unwinding(exceptions_in_flight()) {
 #ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e writes the thread's pass table and this builder's `checked` mark: values Debug checks alone read
         keep_its_pass();
 #endif
@@ -898,7 +916,7 @@ public:
     datagram_builder &operator=(datagram_builder &&)      = delete;
 
     ~datagram_builder() {
-        if (unlikely(std::uncaught_exceptions() > _unwinding)) {
+        if (unlikely(exceptions_in_flight() > _unwinding)) {
             unwound();
 #ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 removes this builder's entry from the thread's pass table: a value Debug checks alone read
             forget_its_pass();
