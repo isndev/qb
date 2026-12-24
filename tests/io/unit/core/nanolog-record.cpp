@@ -86,6 +86,7 @@
 // Every header nanolog.cpp includes is included here, before it: below, `strftime` and its kin are made names nothing
 // declares for nanolog.cpp's own text, and a header may declare or call them -- qb/system/time.h's format_utc() does.
 #include <qb/system/time.h>
+#include <qb/utility/branch_hints.h>
 #include <qb/utility/build_macros.h>
 #include <qb/vendor/nanolog/nanolog.h>
 

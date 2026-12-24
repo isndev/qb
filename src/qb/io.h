@@ -67,7 +67,7 @@ void setLevel(Level lvl);
  * @brief Initialize the logging system
  *
  * Sets up the logging system with the specified file path and roll size.
- * This must be called before any logging operations can be performed.
+ * Until it is called, lines go to the default log, "./qb.1.log", which qb opens before main().
  *
  * @param file_path Path to the log file
  * @param roll_MB Maximum size of a log file in MB before rolling to a new file

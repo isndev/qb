@@ -20,7 +20,7 @@
 
 namespace qb::io::test {
 
-// A build without NDEBUG logs from DEBUG up by default (LogInitializer, qb/io/logger.cpp), to ./qb.1.log, and nanolog
+// A build without NDEBUG logs from DEBUG up by default (loglevel, in nanolog.cpp), to ./qb.1.log, and nanolog
 // drops no line: what a case queues faster than the writer thread formats it is written out when the process ends,
 // after the last case. A population of 200 000 actors logs eight lifecycle lines an actor -- 1.6 million lines, 200 MiB
 // -- and its binary, 0.06 s in a Release build, took 16 s alone under MSVC Debug and 92 s of the system tier's 120 s

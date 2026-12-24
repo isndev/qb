@@ -333,6 +333,13 @@ if(QB_WITH_LOGGING)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/logger-startup-diagnostic.cmake")
     set_tests_properties(qb-io-test-unit-logger-startup-diagnostic PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
 endif()
+# logger-before-main (Huly QB-1284): a global object of the program logs from its constructor, before qb-io's static object
+# opened the default log; and one opens a log of its own there, which stays.
+if(QB_WITH_LOGGING)
+    qb_add_test(MODULE qb-io TIER unit NAME logger-before-main SOURCES core/logger-before-main.cpp DEPENDS ${PROJECT_NAME})
+    qb_add_test(MODULE qb-io TIER unit NAME logger-before-main-own SOURCES core/logger-before-main.cpp DEPENDS ${PROJECT_NAME}
+                DEFINES QB_TEST_OWN_LOG)
+endif()
 # target-arch (Huly QB-1004): QB_ARCH / QB_ARCH_ARM64 and the definitions follow the COMPILER's target -- an MSVC-family
 # compiler's CMAKE_CXX_COMPILER_ARCHITECTURE_ID, else CMAKE_SYSTEM_PROCESSOR -- not the host's processor. A languageless
 # fixture CONFIGURED with the toolchain identity fabricated per case, like find-gperftools: no compiler, no build.
