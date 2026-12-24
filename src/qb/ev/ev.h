@@ -636,7 +636,8 @@ ev_is_default_loop (void) EV_NOEXCEPT
 
 #endif /* multiplicity */
 
-    /* destroy event loops, also works for the default loop */
+    /* destroy event loops, also works for the default loop: made again, that one keeps its user data and its
+     * release/acquire callbacks until they are set again, and nothing else (qev) */
     EV_API_DECL void ev_loop_destroy(EV_P);
 
     /* this needs to be called after fork, to duplicate the loop */

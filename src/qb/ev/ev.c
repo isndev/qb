@@ -4132,6 +4132,37 @@ ev_set_loop_release_cb(EV_P_ void (*release)(EV_P) EV_NOEXCEPT, void (*acquire)(
 }
 #endif
 
+/* qev (qb Huly QB-1284): the default loop's structure is static: made again after ev_loop_destroy(), it came back as
+ * the loop before left it. A count of active watchers one short, where io_uring or linux aio had stopped a watcher
+ * of its own, ended every run at once, the timers unfired; a realtime timerfd's watcher that still read as started
+ * kept the new loop from one, and ev_loop_fork() stopped it by the old loop's descriptor; a pending fork and the
+ * count of iterations were the new loop's. ev_loop_new() starts from zeroes; so does the default loop, each time it
+ * is made: every field of ev_vars.h, by the list itself. What the program set through the interface stays, as
+ * upstream's: the user data and the release and acquire callbacks -- a program that guards this loop with a lock and
+ * makes it again without a word on them would have lost the lock. */
+ecb_noinline ecb_cold static void
+loop_reset(EV_P) {
+#if EV_FEATURE_API
+    void *const data = userdata;
+    void (*const release)(EV_P) EV_NOEXCEPT = release_cb;
+    void (*const acquire)(EV_P) EV_NOEXCEPT = acquire_cb;
+#endif
+
+#if EV_MULTIPLICITY
+    memset(EV_A, 0, sizeof(struct ev_loop));
+#else
+#define VAR(name, decl) memset((void *) &name, 0, sizeof(name));
+#include "ev_vars.h"
+#undef VAR
+#endif
+
+#if EV_FEATURE_API
+    userdata   = data;
+    release_cb = release;
+    acquire_cb = acquire;
+#endif
+}
+
 /* initialise a loop structure, must be zero-initialised */
 ecb_noinline ecb_cold static void
 loop_init(EV_P_ unsigned int flags) EV_NOEXCEPT {
@@ -4624,6 +4655,7 @@ ev_default_loop(unsigned int flags) EV_NOEXCEPT {
         ev_default_loop_ptr = 1;
 #endif
 
+        loop_reset(EV_A);
         loop_init(EV_A_ flags);
 
         if (ev_backend(EV_A)) {
@@ -6757,8 +6789,7 @@ once_reclaim(EV_P) {
  * ev_loop_destroy still tests those, and they are freed with it. A signal or a child watcher sits on a
  * process-wide list that names its loop: those are stopped for real, which takes the loop out of that list and
  * gives the signal back its default action once no watcher is left on it. What the loop counted of them is reset
- * (activecnt, iocnt, idleall, the inotify hash): the default loop's structure is static and comes back as it was
- * left, and a count of watchers that are gone made its next ev_run wait for nothing, for ever.
+ * with them (activecnt, iocnt, idleall, the inotify hash).
  *
  * THE PRICE: the loop now WRITES to every such watcher (active = 0, pending = 0), so a watcher that is started or
  * pending when its loop is destroyed must still be allocated at that moment. Free it AFTER ev_loop_destroy, or
