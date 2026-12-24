@@ -948,6 +948,7 @@ public:
      * @param password The password to hash
      * @param variant Argon2 variant to use
      * @return String containing the formatted hash with parameters
+     * @throws std::runtime_error if the password cannot be hashed: Argon2 takes 64 MiB, and there may be none left
      */
     static std::string hash_password(const std::string &password, Argon2Variant variant = Argon2Variant::Argon2id);
 
@@ -956,7 +957,9 @@ public:
      *
      * @param password The password to verify
      * @param hash The stored hash
-     * @return True if the password matches the hash
+     * @return True if the password matches the hash; false if it does not, or if `hash` is no hash
+     * @throws std::runtime_error if the password could not be judged, for want of the memory (64 MiB for a hash
+     *         hash_password() made) or of a thread: that is no answer about the password
      */
     static bool verify_password(const std::string &password, const std::string &hash);
 

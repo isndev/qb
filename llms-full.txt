@@ -2442,8 +2442,8 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `static std::string base64url_encode(const std::vector<unsigned char>&)`, `static std::vector<unsigned char> base64url_decode(const std::string&)`.
 
 ### Hashing & MAC
-*   `static std::string evp(std::istream&, const EVP_MD*) noexcept` — streaming digest → hex.
-*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1) noexcept` (+ `std::istream` overloads).
+*   `static std::string evp(std::istream&, const EVP_MD*) noexcept` — streaming digest → the raw digest octets, not hex (`to_hex_string()` encodes them); empty when OpenSSL refused the digest.
+*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1) noexcept` (+ `std::istream` overloads) — the raw digest octets. An empty string means the digest was not computed (OpenSSL refused it): refuse it when comparing two digests.
 *   `static std::vector<unsigned char> sha256(const std::vector<unsigned char>& data)` — raw-bytes overload.
 *   `static std::vector<unsigned char> hash(const std::vector<unsigned char>& data, DigestAlgorithm)` — generic.
 *   `static std::vector<unsigned char> hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, DigestAlgorithm)`
@@ -2467,7 +2467,7 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `static std::vector<unsigned char> hkdf(const std::vector<unsigned char>& ikm, const std::vector<unsigned char>& salt, const std::vector<unsigned char>& info, size_t output_length, DigestAlgorithm = DigestAlgorithm::SHA256)`
 *   `static std::vector<unsigned char> derive_key(const std::string& password, const std::vector<unsigned char>& salt, size_t key_length, KdfAlgorithm = KdfAlgorithm::Argon2, int iterations = 10000, const Argon2Params& = Argon2Params())`
 *   `static std::string hash_password(const std::string& password, Argon2Variant = Argon2Variant::Argon2id)` — Argon2 hash-with-params string.
-*   `static bool verify_password(const std::string& password, const std::string& hash)`
+*   `static bool verify_password(const std::string& password, const std::string& hash)` — false for a wrong password and for a text that is no hash. Throws `std::runtime_error` when the password could not be judged (no memory left -- Argon2 takes 64 MiB -- or no thread): never take that for a wrong password.
 
 ### Asymmetric crypto & signatures (PEM unless noted)
 *   `static std::pair<std::string,std::string> generate_rsa_keypair(int bits = 2048)` — `{private, public}`.

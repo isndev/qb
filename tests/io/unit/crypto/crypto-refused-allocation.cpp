@@ -13,13 +13,17 @@
  *        (Huly QB-1284).
  *
  *   - a signature is a real one or an exception. With an allocation of its DER encoder refused, libcrypto's ECDSA
- *     answers success with a length of 4294967295: `ec_sign()` returned that many octets, or 72 that verify nothing;
+ *     answers success with a length of 0 when it is asked the length, and of 4294967295 when it signs: `ec_sign()`
+ *     returned no octet, that many, or 72 that verify nothing;
+ *   - a password is judged or the call throws: `verify_password()` answered false for the right one when Argon2, or the
+ *     PBKDF2 a build without it falls back to, had no memory left to judge it;
  *   - a call OpenSSL refuses for want of memory leaves nothing in the thread's OpenSSL error queue, like any refusal;
  *   - an allocation of the program's refused while a failure's text is built leaves neither an entry nor a mark: the
  *     queue is emptied before the text is built.
  *
  * OpenSSL's allocator is replaced before OpenSSL allocates, and the global allocation functions are the shared
- * replacement (tests/shared/qb_test_global_allocation.h): this binary owns every allocation it makes.
+ * replacement (tests/shared/qb_test_global_allocation.h). Argon2 calls std::malloc() itself: the system refuses it the
+ * memory, under a limit on the process (Linux, Windows).
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -31,6 +35,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <new>
 #include <sstream>
 #include <stdexcept>
@@ -48,26 +53,56 @@
 
 #include "qb_test_global_allocation.h"
 
+// The process can be held to the memory it has: not under a sanitizer, whose allocator ends the process it cannot serve,
+// and not on macOS, which holds a process to no such limit.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(hwaddress_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define QB_TEST_UNDER_AN_ALLOCATOR_THAT_ENDS_THE_PROCESS 1
+#endif
+#endif
+#if !defined(QB_TEST_UNDER_AN_ALLOCATOR_THAT_ENDS_THE_PROCESS) && (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__))
+#define QB_TEST_UNDER_AN_ALLOCATOR_THAT_ENDS_THE_PROCESS 1
+#endif
+#if defined(QB_HAS_ARGON2) && !defined(QB_TEST_UNDER_AN_ALLOCATOR_THAT_ENDS_THE_PROCESS) && (defined(__linux__) || defined(_WIN32))
+#define QB_TEST_ARGON2_CAN_BE_REFUSED_MEMORY 1
+#if defined(_WIN32)
+#include <windows.h>
+
+#include <psapi.h>
+#else
+#include <fstream>
+#include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+#endif
+
 namespace crypto_refused_allocation_test {
 
-/// A countdown to the one allocation that is refused; -1: none is.
+/// A countdown to the allocation that is refused, alone or with every one after it; -1: none is.
 struct countdown {
-    long left    = -1;
-    bool refused = false;
+    long left     = -1;
+    bool refused  = false;
+    bool for_good = false;
 
     bool
     grants() noexcept {
         if (left < 0)
             return true;
-        if (left-- != 0)
+        if (left != 0) {
+            --left;
             return true;
+        }
+        if (!for_good)
+            left = -1;
         refused = true;
         return false;
     }
     void
-    arm(long const after) noexcept {
-        left    = after;
-        refused = false;
+    arm(long const after, bool const and_every_one_after_it = false) noexcept {
+        left     = after;
+        refused  = false;
+        for_good = and_every_one_after_it;
     }
     void
     disarm() noexcept {
@@ -165,9 +200,11 @@ the_programs_entries_are_there() {
     return there;
 }
 
-// libcrypto's ECDSA answers success with a length of 4294967295 when an allocation of its DER encoder is refused, at
-// the call that asks the length and at the one that signs. Each allocation OpenSSL makes for a signature is refused in
-// turn: what ec_sign() returns verifies, or it throws. The same sweep for RSA and for Ed25519.
+// libcrypto's ECDSA answers success when an allocation of its DER encoder is refused: with a length of 0 at the call that
+// asks the length, of 4294967295 at the one that signs (3.0.2, 3.5.7, 3.6.3, 4.0.3). Each allocation OpenSSL makes for a
+// signature is refused in turn, alone and with every one after it -- memory that ran out and did not come back: given no
+// room, the call that signs asks the length again, and its second 0 was a signature of no octet. What ec_sign() returns
+// verifies, or it throws. The same sweep for RSA and for Ed25519.
 TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
     const bytes data(64, 7);
@@ -186,12 +223,15 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
         {"ed25519_sign(), PEM", [&] { return crypto::ed25519_sign(data, ed.first); },
          [&](bytes const &s) { return crypto::ed25519_verify(data, s, ed.second); }, 64},
         // ed25519_sign() signs with the key its PEM holds: handed an EC key it makes an ECDSA signature, by the same two
-        // calls of OpenSSL, whose answers need the same two bounds.
+        // calls of OpenSSL, whose answers need the same two checks.
         {"ed25519_sign(), the PEM of an EC key", [&] { return crypto::ed25519_sign(data, ec.first); },
          [&](bytes const &s) { return crypto::ec_verify(data, s, ec.second); }, 72},
     };
-    for (auto const &r : rows) {
-        SCOPED_TRACE(r.name);
+    for (int half = 0; half < 2 * static_cast<int>(std::size(rows)); ++half) {
+        const row  &r        = rows[half / 2];
+        const bool  for_good = half % 2 != 0;
+        const char *how      = for_good ? ", with every one after it" : "";
+        SCOPED_TRACE(std::string(r.name) + how);
         ASSERT_TRUE(r.verifies(r.sign())) << "the signature does not verify with every allocation granted";
         long places = 0, thrown = 0, wrong = 0;
         for (long n = 0;; ++n) {
@@ -199,7 +239,7 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
             bool  threw = false;
             ERR_clear_error();
             largest_asked = 0;
-            of_openssl.arm(n);
+            of_openssl.arm(n, for_good);
             try {
                 signature = r.sign();
             } catch (std::exception const &) {
@@ -207,8 +247,8 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
             }
             of_openssl.disarm();
             const unsigned long left = ERR_peek_error();
-            // The length OpenSSL answers when asked for the signature's size is the room the call then asks of the
-            // program: 4294967295 octets, were it taken as answered.
+            // The length OpenSSL answers when it signs is the size the signature is then given: 4294967295 octets asked of
+            // the program, were it taken as answered.
             EXPECT_LE(largest_asked, std::size_t{1} << 16)
                 << "allocation " << n << ": the signature asked the program for one block of " << largest_asked << " octets";
             if (!of_openssl.refused) {
@@ -227,11 +267,181 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
             ERR_clear_error();
             ASSERT_LT(n, 100000) << "the sweep does not end";
         }
-        std::cout << "[  ALLOC   ] " << r.name << ": " << places << " allocations refused in turn, " << thrown << " signatures refused, "
-                  << wrong << " wrong\n";
+        std::cout << "[  ALLOC   ] " << r.name << ": " << places << " allocations refused in turn" << how << ", " << thrown
+                  << " signatures refused, " << wrong << " wrong\n";
         EXPECT_GT(thrown, 0) << "no refused allocation refused a signature: the case proves nothing";
     }
 }
+
+/// What verify_password() answers: "true", "false", or what it threw.
+std::string
+judged(const std::string &password, const std::string &hash) {
+    try {
+        return crypto::verify_password(password, hash) ? "true" : "false";
+    } catch (std::exception const &e) {
+        return e.what();
+    }
+}
+
+#if defined(QB_TEST_ARGON2_CAN_BE_REFUSED_MEMORY)
+/// While it lives, the process is given no more than `room` octets of memory beyond those it holds.
+class no_more_memory_than {
+public:
+#if defined(_WIN32)
+    explicit no_more_memory_than(std::size_t const room) {
+        PROCESS_MEMORY_COUNTERS_EX now{};
+        now.cb = sizeof(now);
+        held   = _job != nullptr && GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&now), sizeof(now))
+                 && AssignProcessToJobObject(_job, GetCurrentProcess()) && limit(now.PrivateUsage + room);
+    }
+    ~no_more_memory_than() {
+        limit(0);
+        CloseHandle(_job);
+    }
+#else
+    explicit no_more_memory_than(std::size_t const room) {
+        rlim_t        pages = 0;
+        std::ifstream statm("/proc/self/statm");
+        rlimit        now{};
+        if (!(statm >> pages) || getrlimit(RLIMIT_AS, &_before) != 0)
+            return;
+        now          = _before;
+        now.rlim_cur = pages * static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) + room;
+        held         = setrlimit(RLIMIT_AS, &now) == 0;
+    }
+    ~no_more_memory_than() {
+        if (held)
+            setrlimit(RLIMIT_AS, &_before);
+    }
+#endif
+    no_more_memory_than(no_more_memory_than const &)            = delete;
+    no_more_memory_than &operator=(no_more_memory_than const &) = delete;
+
+    bool held = false; ///< whether the system took the limit
+
+private:
+#if defined(_WIN32)
+    bool
+    limit(std::size_t const most) noexcept {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = most != 0 ? JOB_OBJECT_LIMIT_PROCESS_MEMORY : 0;
+        info.ProcessMemoryLimit               = most;
+        return SetInformationJobObject(_job, JobObjectExtendedLimitInformation, &info, sizeof(info)) != 0;
+    }
+    HANDLE _job = CreateJobObjectW(nullptr, nullptr); // the process stays in it, unlimited, once it is closed
+#else
+    rlimit _before{};
+#endif
+};
+
+// Argon2 takes 64 MiB to judge a password hash_password() hashed. Refused them it judged nothing, and the answer was
+// false: the right password was a wrong one while the host was short of memory (3.3.0 too).
+TEST(CryptoRefusedAllocation, ARightPasswordIsNoWrongOneForWantOfMemory) {
+    const std::string password = "test_password", hash = crypto::hash_password(password);
+    std::string       right, wrong, no_hash;
+    bool              held = false, no_room = false;
+    {
+        no_more_memory_than const limit(32u << 20);
+        held                       = limit.held;
+        void *volatile const block = std::malloc(64u << 20); // volatile: the pair is not optimized away
+        no_room                    = block == nullptr;
+        std::free(block);
+        right   = judged(password, hash);
+        wrong   = judged("wrong_password", hash);
+        no_hash = judged(password, "invalid_hash_format");
+        EXPECT_THROW((void) crypto::hash_password(password), std::runtime_error);
+    }
+    ASSERT_TRUE(held && no_room) << "the process was given 64 MiB under its limit: the case proves nothing";
+    EXPECT_EQ(right, "Password verification failed: Memory allocation error");
+    EXPECT_EQ(wrong, "Password verification failed: Memory allocation error");
+    EXPECT_EQ(no_hash, "false"); // told without the 64 MiB
+    EXPECT_EQ(judged(password, hash), "true");
+    EXPECT_EQ(judged("wrong_password", hash), "false");
+}
+
+#if defined(__linux__)
+// A hash may ask for lanes, each filled by a thread of Argon2's. Refused one it judged nothing either. The threads are
+// given a stack the limit has no room for, larger than any the C library kept from an earlier thread.
+TEST(CryptoRefusedAllocation, ARightPasswordIsNoWrongOneForWantOfAThread) {
+    const std::string password = "test_password";
+    // argon2_hash(1 pass, 32 KiB, 4 lanes, that password, the salt "sixteen octets!!", 32 octets)
+    const std::string hash = "$argon2id$v=19$m=32,t=1,p=4$c2l4dGVlbiBvY3RldHMhIQ$NVBHKE9RDxvD6QRZTREVbf7iIWl16VTS62uOSQa1lZc";
+    pthread_attr_t    before, large;
+    ASSERT_EQ(pthread_getattr_default_np(&before), 0);
+    ASSERT_EQ(pthread_attr_init(&large), 0);
+    ASSERT_EQ(pthread_attr_setstacksize(&large, 64u << 20), 0);
+    std::string right;
+    bool        held = false;
+    ASSERT_EQ(pthread_setattr_default_np(&large), 0);
+    {
+        no_more_memory_than const limit(1u << 20);
+        held  = limit.held;
+        right = judged(password, hash);
+    }
+    EXPECT_EQ(pthread_setattr_default_np(&before), 0);
+    pthread_attr_destroy(&large);
+    pthread_attr_destroy(&before);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(right, "Password verification failed: Threading failure");
+    EXPECT_EQ(judged(password, hash), "true");
+    EXPECT_EQ(judged("wrong_password", hash), "false");
+}
+#endif
+#endif
+
+#if !defined(QB_HAS_ARGON2)
+// A build without Argon2 hashes with OpenSSL's PBKDF2. Each allocation OpenSSL makes to judge the right password is
+// refused in turn, alone and with every one after it, then each the program makes: it is judged right, or the call
+// throws. What the hash's own text gets wrong stays an answer: false.
+TEST(CryptoRefusedAllocation, ARightPasswordIsNoWrongOneForWantOfMemory) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    const std::string password = "test_password", made = crypto::hash_password(password);
+    // The same of one iteration, the sweep judging it hundreds of times. A salt of 16 octets, as hash_password() draws it.
+    const std::string salt(16, '\7');
+    const auto        key = crypto::derive_key(password, {salt.begin(), salt.end()}, 32, crypto::KdfAlgorithm::PBKDF2, 1);
+    const std::string derived(key.begin(), key.end());
+    const std::string s = crypto::base64::encode(salt), h = crypto::base64::encode(derived), hash = "$pbkdf2-sha256$i=1$" + s + "$" + h;
+    ASSERT_EQ(judged(password, made), "true");
+    ASSERT_EQ(judged(password, hash), "true");
+    for (int mode = 0; mode < 3; ++mode) {
+        if (mode == 2 && !qb::test::global_allocation::replaced)
+            break;
+        countdown &refuser = mode == 2 ? of_program : of_openssl;
+        SCOPED_TRACE(mode == 0 ? "one of OpenSSL's" : mode == 1 ? "one of OpenSSL's and every one after it" : "one of the program's");
+        long places = 0, thrown = 0;
+        for (long n = 0;; ++n) {
+            bool right = false, threw = false;
+            ERR_clear_error();
+            refuser.arm(n, mode == 1);
+            try {
+                right = crypto::verify_password(password, hash);
+            } catch (std::exception const &) {
+                threw = true;
+            }
+            refuser.disarm();
+            const unsigned long left = ERR_peek_error();
+            if (!refuser.refused) {
+                ASSERT_TRUE(right);
+                break;
+            }
+            ++places;
+            thrown += threw ? 1 : 0;
+            EXPECT_TRUE(right || threw) << "allocation " << n << ": the right password is a wrong one";
+            if (threw) {
+                EXPECT_EQ(left, 0ul) << "allocation " << n << ": the refused call left " << openssl_text(left);
+            }
+            ASSERT_LT(n, 100000) << "the sweep does not end";
+        }
+        std::cout << "[  ALLOC   ] verify_password(): " << places << " allocations refused in turn, " << thrown << " exceptions\n";
+        EXPECT_GT(thrown, 0) << "no refused allocation refused the call: the case proves nothing";
+    }
+    for (const std::string &text :
+         {"$pbkdf2-sha256$i=0$" + s + "$" + h, "$pbkdf2-sha256$i=-1$" + s + "$" + h, "$pbkdf2-sha256$i=1$" + s + "$",
+          "$pbkdf2-sha256$i=1$" + s.substr(1) + "$" + h, "$pbkdf2-sha256$i=1$" + s + "$" + h.substr(1), "$pbkdf2-sha256$i=1$" + s + "$====",
+          "$pbkdf2-sha256$i=1$" + s + "$ab=c" + h, "$pbkdf2-sha256$i=1$" + s + "$" + std::string(44, '!'), std::string("invalid_hash_format")})
+        EXPECT_EQ(judged(password, text), "false") << text;
+}
+#endif
 
 // A call OpenSSL refuses because it was refused memory is a refusal like another: it throws, or answers by value, and
 // nothing is left in the queue -- the entries the program had left included. Each allocation of each call is refused
