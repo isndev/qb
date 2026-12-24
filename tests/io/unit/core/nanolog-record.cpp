@@ -45,7 +45,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -58,16 +60,25 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <ostream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <tuple>
-#ifndef _WIN32
+#include <utility>
+#include <fcntl.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <share.h>
+#else
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 #include <gtest/gtest.h>

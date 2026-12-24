@@ -27,25 +27,41 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <algorithm>
 #include <atomic>
 #include <new> // std::align_val_t for the over-aligned ring allocation
+#include <cerrno> // qb fork (Huly QB-1284): why a log file did not take a line
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <ctime>
-#include <fstream>
 #include <limits>
+#include <locale>
 #include <mutex> // qb fork (Huly QB-1207)
 #include <qb/system/time.h>
 #include <qb/utility/build_macros.h>
+#include <ostream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <system_error> // qb fork (Huly QB-1246): the writer thread's start and join errors
 #include <thread>
 #include <tuple>
-#ifndef _WIN32
+#include <utility>
+#include <fcntl.h> // qb fork (Huly QB-1284), with the next four: a log file is a descriptor (see SystemFile)
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <share.h>
+#else
 #include <pthread.h> // qb fork (Huly QB-1246): pthread_atfork, and the writer thread
+#include <unistd.h>
 #endif
 
 #ifndef NANOLOG_TEST_HOOK
 #define NANOLOG_TEST_HOOK(phase, index) ((void) 0)
+#endif
+// qb fork (Huly QB-1284): what opens and writes a log file: a test names a class of its own, whose calls fail as a full
+// disk's or a process's at its descriptor limit do.
+#ifndef NANOLOG_TEST_FILE
+#define NANOLOG_TEST_FILE SystemFile
 #endif
 
 namespace {
@@ -165,6 +181,10 @@ to_string(LogLevel loglevel) {
 }
 
 namespace {
+// What NanoLogLine's constructor writes before the first field.
+constexpr std::size_t header_size =
+    sizeof(uint64_t) + sizeof(std::thread::id) + 2 * sizeof(NanoLogLine::string_literal_t) + sizeof(uint32_t) + sizeof(LogLevel);
+
 template <typename T>
 char *
 put(char *b, T const &value) {
@@ -178,9 +198,7 @@ NanoLogLine::NanoLogLine(LogLevel level, char const *file, char const *function,
     , m_buffer_size(sizeof(m_stack_buffer)) {
     // The header, straight into the stack buffer -- a new record has no heap buffer, and the header always fits -- in
     // the order stringify(std::ostream &) reads it back (Huly QB-1004: it was six encodes, each selecting the buffer).
-    static_assert(sizeof(uint64_t) + sizeof(std::thread::id) + 2 * sizeof(string_literal_t) + sizeof(uint32_t) + sizeof(LogLevel)
-                      <= sizeof(m_stack_buffer),
-                  "the record header fits the stack buffer");
+    static_assert(header_size <= sizeof(m_stack_buffer), "the record header fits the stack buffer");
     char *b      = m_stack_buffer;
     b            = put(b, timestamp_now());
     b            = put(b, this_thread_id());
@@ -373,6 +391,35 @@ NanoLogLine::encode_c_string(char const *arg, size_t length) noexcept {
         arg += field;
         length -= field;
     }
+}
+
+namespace {
+// qb fork (Huly QB-1283): the line that says how many lines were dropped, and why, at CRIT, which every level shows --
+// built in the record's own buffer, nothing allocated. NanoLogLine::lines() knows it by the address of this text.
+constexpr char dropped_prefix[] = "[nanolog] ";
+
+NanoLogLine
+dropped_record(std::uint64_t const dropped, char const *const why) noexcept {
+    NanoLogLine record(LogLevel::CRIT, __FILE__, __func__, __LINE__);
+    record << NanoLogLine::string_literal_t(dropped_prefix) << dropped << NanoLogLine::string_literal_t(why);
+    return record;
+}
+} // namespace
+
+// qb fork (Huly QB-1284): a record that says N lines were dropped stands for them: dropped in its turn, where the log file
+// does not take it, it counts for N.
+std::uint64_t
+NanoLogLine::lines() const noexcept {
+    char const      *b = (m_heap_buffer ? m_heap_buffer.get() : m_stack_buffer) + header_size;
+    string_literal_t text(nullptr);
+    std::uint64_t    dropped = 1;
+    if (m_bytes_used < header_size + 1 + sizeof(text) + 1 + sizeof(dropped) || b[0] != static_cast<char>(tag_literal))
+        return 1;
+    std::memcpy(&text, b + 1, sizeof(text));
+    if (text.m_s != dropped_prefix)
+        return 1;
+    std::memcpy(&dropped, b + 1 + sizeof(text) + 1, sizeof(dropped));
+    return dropped;
 }
 
 struct BufferBase {
@@ -645,7 +692,8 @@ private:
         }
         NANOLOG_TEST_HOOK(rotated, 0);
         if (std::uint64_t const dropped = m_dropped.exchange(0, std::memory_order_relaxed); dropped != 0)
-            push_standing_for(dropped_record(dropped), dropped);
+            push_standing_for(dropped_record(dropped, " log line(s) dropped: the memory of the logger's next buffer could not be had"),
+                              dropped);
         return true;
     }
 
@@ -675,16 +723,6 @@ private:
         return m_first;
     }
 
-    // qb fork (Huly QB-1283): the line that says how many records were dropped, at CRIT, which every level shows --
-    // built in the record's own buffer, nothing allocated.
-    static NanoLogLine
-    dropped_record(std::uint64_t const dropped) noexcept {
-        NanoLogLine record(LogLevel::CRIT, __FILE__, __func__, __LINE__);
-        record << NanoLogLine::string_literal_t("[nanolog] ") << dropped
-               << NanoLogLine::string_literal_t(" log line(s) dropped: the memory of the logger's next buffer could not be had");
-        return record;
-    }
-
 private:
     Buffer                    *m_first = nullptr; // the oldest Buffer, the writer thread's next, under m_flag
     Buffer                    *m_last  = nullptr; // the newest, under m_flag
@@ -712,6 +750,191 @@ ring_buffer_items(uint32_t ring_buffer_size_mb) {
     return static_cast<std::size_t>(items);
 }
 
+// qb fork (Huly QB-1284): the system's file calls. A log file is written on a descriptor of its own, no longer through a
+// std::ofstream: a stream whose write failed can only be thrown away -- cleared and written again, libstdc++'s filebuf
+// writes past its buffer --, and its file then has to be found again by its name, which names another file, or none, once
+// the program called chdir() (qb's own log has a relative name), changed its user, or has no descriptor left. A
+// descriptor stays what it is: the write after the one that failed is like any other.
+struct SystemFile {
+    // `name`, emptied, open for writing -- with the mode, the sharing and the text translation std::ofstream gave it --,
+    // or -1. Not noexcept, nor what calls it: a thread cancelled inside initialize() is ended in open(), by an unwinding of
+    // its stack on glibc.
+    static int
+    open(std::filesystem::path const &name) {
+#ifdef _WIN32
+        int file = -1;
+        return ::_wsopen_s(&file, name.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE) == 0 ? file : -1;
+#else
+        int file;
+        do
+            file = ::open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        while (file < 0 && errno == EINTR);
+        return file;
+#endif
+    }
+
+    // How many of the first `size` bytes of `text` the file took, or -1 and errno.
+    static std::ptrdiff_t
+    write(int const file, char const *const text, std::size_t const size) noexcept {
+#ifdef _WIN32
+        return ::_write(file, text, static_cast<unsigned int>(size));
+#else
+        return ::write(file, text, size);
+#endif
+    }
+
+    // Whether `file` is a file on a disk: not a pipe, a terminal or /dev/null, which have no size to roll at.
+    static bool
+    on_disk(int const file) noexcept {
+#ifdef _WIN32
+        struct _stat64 status;
+        return ::_fstat64(file, &status) == 0 && (status.st_mode & _S_IFMT) == _S_IFREG;
+#else
+        struct stat status;
+        return ::fstat(file, &status) == 0 && S_ISREG(status.st_mode);
+#endif
+    }
+
+    static void
+    close(int const file) noexcept {
+#ifdef _WIN32
+        ::_close(file);
+#else
+        ::close(file);
+#endif
+    }
+};
+
+// qb fork (Huly QB-1284): the buffer a log line is formatted into, and the file it goes to. The stream over it never sees
+// a write fail: from the first one that does, what is formatted is thrown away, until failure() is asked -- once a line.
+class LogFile final : public std::streambuf {
+public:
+    LogFile() {
+        setp(m_buffer, m_buffer + sizeof m_buffer);
+    }
+
+    ~LogFile() override {
+        close();
+    }
+
+    LogFile(LogFile const &)            = delete;
+    LogFile &operator=(LogFile const &) = delete;
+
+    bool
+    is_open() const noexcept {
+        return m_file >= 0;
+    }
+
+    // `name` in the place of the current file, which is closed once the other is open: false, and the current file kept,
+    // when it cannot be.
+    bool
+    open(std::filesystem::path const &name) {
+        int const file = NANOLOG_TEST_FILE::open(name);
+        if (file < 0)
+            return false;
+        if (file != m_file) // the same number: the program had closed the current file's, and the next one was given it
+            close();
+        m_file    = file;
+        m_on_disk = NANOLOG_TEST_FILE::on_disk(file);
+        m_size    = 0;
+        m_ended   = true;
+        m_failure = 0;
+        return true;
+    }
+
+    // Why the file did not take all that was flushed since the last call -- an errno --, or 0: it did.
+    int
+    failure() noexcept {
+        if (m_failure == 0)
+            m_ended = true;
+        return std::exchange(m_failure, 0);
+    }
+
+    bool
+    on_disk() const noexcept {
+        return m_on_disk;
+    }
+
+    // What was written to a file on a disk, 0 for any other.
+    std::uint64_t
+    size() const noexcept {
+        return m_size;
+    }
+
+    // Whether the file ends with a whole line, as of failure(): a write that failed may have left the beginning of one.
+    bool
+    ended() const noexcept {
+        return m_ended;
+    }
+
+protected:
+    std::streamsize
+    xsputn(char const *const text, std::streamsize const count) override {
+        auto const size = static_cast<std::size_t>(count);
+        if (size > static_cast<std::size_t>(epptr() - pptr())) {
+            sync();
+            if (size >= sizeof m_buffer) {
+                write(text, size);
+                return count;
+            }
+        }
+        std::memcpy(pptr(), text, size);
+        pbump(static_cast<int>(size));
+        return count;
+    }
+
+    int_type
+    overflow(int_type const next) override {
+        sync();
+        if (!traits_type::eq_int_type(next, traits_type::eof()))
+            sputc(traits_type::to_char_type(next));
+        return traits_type::not_eof(next);
+    }
+
+    int
+    sync() override {
+        write(pbase(), static_cast<std::size_t>(pptr() - pbase()));
+        setp(m_buffer, m_buffer + sizeof m_buffer);
+        return 0;
+    }
+
+private:
+    void
+    write(char const *text, std::size_t size) noexcept {
+        while (size != 0 && m_failure == 0) {
+            // At most 1 GiB a call: macOS refuses one past INT_MAX bytes, and Windows counts them on 32 bits.
+            errno                        = 0;
+            std::ptrdiff_t const written = NANOLOG_TEST_FILE::write(m_file, text, std::min(size, std::size_t{1} << 30));
+            if (written > 0) {
+                text += written;
+                size -= static_cast<std::size_t>(written);
+                m_ended = false; // until failure() finds none
+                if (m_on_disk)
+                    m_size += static_cast<std::uint64_t>(written);
+#ifdef _WIN32
+                if (m_on_disk) // a text file: each '\n' is written as two bytes
+                    m_size += static_cast<std::uint64_t>(std::count(text - written, text, '\n'));
+#endif
+            } else if (errno != EINTR) {
+                m_failure = errno != 0 ? errno : ENOSPC; // nothing written, no reason given: taken for a full disk
+            }
+        }
+    }
+
+    void
+    close() noexcept {
+        if (m_file >= 0)
+            NANOLOG_TEST_FILE::close(m_file);
+    }
+
+    int           m_file    = -1;
+    int           m_failure = 0;
+    bool          m_on_disk = false;
+    bool          m_ended   = true;
+    std::uint64_t m_size    = 0;
+    char          m_buffer[8192]; // most lines are one write
+};
+
 class FileWriter {
 public:
     FileWriter(std::filesystem::path log_file_path, uint32_t log_file_roll_size_mb)
@@ -720,72 +943,123 @@ public:
         // zero) byte budget that rolls the file on almost every write.
         : m_log_file_roll_size_bytes(static_cast<uint64_t>(log_file_roll_size_mb) * 1024 * 1024)
         , m_name(std::move(log_file_path))
-        , m_os(open_next()) { // the first file: a failed allocation throws, as the logger's construction does
-        ++m_file_number;
+        , m_os(&m_file) {
+        open_next(); // the first file: a failed allocation throws, as the logger's construction does
     }
 
-    // qb fork (Huly QB-327): whether the file being written was opened. The constructor's roll opens the first one.
+    // qb fork (Huly QB-327): whether the file being written was opened. The constructor opens the first one.
     bool
     is_open() const noexcept {
-        return m_os && m_os->is_open();
+        return m_file.is_open();
     }
 
+    // qb fork (Huly QB-1284): a line the file does not take -- the disk or a quota full, a size limit reached -- is
+    // dropped and counted, and so is each one after it until the file takes the count, which is all a line tries then: one
+    // record formatted, one write. Until 3.4 a failed write was counted as bytes, under 0, which read as unsigned is past
+    // every roll size: each line opened a next file, or, where that file could not be opened, ended the log.
     void
     write(NanoLogLine &logline) {
-        auto pos = m_os->tellp();
-        logline.stringify(*m_os);
-        m_bytes_written += m_os->tellp() - pos;
-        // m_bytes_written (std::streamoff, signed) is always >= 0 here; cast to
-        // match the unsigned roll-size and avoid a signed/unsigned comparison
-        // warning (the roll size became uint64_t to fix the >=4GB overflow).
-        if (static_cast<std::uint64_t>(m_bytes_written) > m_roll_at) {
-            roll_file();
+        if (!m_file.is_open())
+            return; // the first file was not opened, as log_file_opened() says: every line is discarded
+        while (!tell_dropped() || !put(logline)) {
+            if (!leave_file()) {
+                m_dropped += logline.lines();
+                return;
+            }
         }
+        m_holds_a_line = true;
+        if (m_file.size() > m_roll_at)
+            roll_file();
+    }
+
+    // qb fork (Huly QB-1284): writes how many lines the file did not take, if any, where they are missing -- after the
+    // end of the one it took the beginning of. False when it does not take that either: the count is kept.
+    bool
+    tell_dropped() {
+        if (m_dropped == 0)
+            return true;
+        if (!m_file.ended())
+            m_os << " [cut: the log file could not be written]\n";
+        NanoLogLine count = dropped_record(m_dropped, " log line(s) dropped: the log file could not be written, errno ");
+        count << m_failure;
+        if (!put(count))
+            return false;
+        m_dropped = 0;
+        return true;
     }
 
 private:
-    // qb fork (Huly QB-1284): the next file is opened before the current one is closed, and one that cannot be -- no
-    // descriptor left, its directory gone, held by another process on Windows, no memory for its stream (Huly QB-1283)
-    // -- leaves the current one written on: the roll is tried again 64 KiB further. It closed the current file without
-    // asking whether the next was open, and the log ended there, in silence.
-    void
-    roll_file() noexcept {
-        std::unique_ptr<std::ofstream> next;
-        try {
-            next = open_next();
-        } catch (...) { // std::bad_alloc
+    // Formats the line into the file; false when the file did not take all of it.
+    bool
+    put(NanoLogLine &logline) {
+        logline.stringify(m_os);
+        if (!m_os) { // the stream's own verdict on a field: what failed in it is not the file
+            m_os.clear();
+            m_os << " [cut: a field could not be formatted]" << std::endl;
         }
-        if (!next || !next->is_open()) {
-            m_roll_at = static_cast<std::uint64_t>(m_bytes_written) + 64 * 1024;
-            return;
-        }
-        ++m_file_number;
-        m_os            = std::move(next); // the current file is flushed and closed here
-        m_bytes_written = 0;
-        m_roll_at       = m_log_file_roll_size_bytes;
+        int const failure = m_file.failure();
+        if (failure != 0)
+            m_failure = failure;
+        return failure == 0;
     }
 
-    // `<name>.<n>.log`, n the next file's number, opened -- or not: the caller asks. The number moves with a roll that is
-    // made: one tried again tries the same name.
-    std::unique_ptr<std::ofstream>
+    // qb fork (Huly QB-1284): after a write that failed, the next file, when the trouble is the current file's own -- at
+    // its size limit (`ulimit -f`), its descriptor closed by the program, its server gone --, not its disk's or its
+    // quota's, which the next file would share. Never from a file that took no line, so files are not made in a row where
+    // none can be written; nor from a pipe or a device, whose reader may come back.
+    bool
+    leave_file() noexcept {
+        if (!m_holds_a_line || !m_file.on_disk() || m_failure == ENOSPC)
+            return false;
+#ifdef EDQUOT
+        if (m_failure == EDQUOT)
+            return false;
+#endif
+        return roll_file();
+    }
+
+    // qb fork (Huly QB-1284): the next file is opened before the current one is closed, and one that cannot be -- no
+    // descriptor left, its directory gone, held by another process on Windows, no memory for its name (Huly QB-1283) --
+    // leaves the current one written on: the roll is tried again 64 KiB further.
+    bool
+    roll_file() noexcept {
+        try {
+            if (open_next())
+                return true;
+        } catch (...) { // std::bad_alloc
+        }
+        m_roll_at = std::max(m_roll_at, m_file.size() + 64 * 1024); // never sooner than the size it rolls at
+        return false;
+    }
+
+    // `<name>.<n>.log`, n the next file's number, made the current file. The number moves only then: a roll tried again
+    // tries the same name.
+    bool
     open_next() {
         NANOLOG_TEST_HOOK(allocating, 3);
-        auto                  os            = std::make_unique<std::ofstream>();
         std::filesystem::path log_file_name = m_name;
         log_file_name += ".";
         log_file_name += std::to_string(m_file_number + 1);
         log_file_name += ".log";
-        os->open(log_file_name, std::ofstream::out | std::ofstream::trunc);
-        return os;
+        if (!m_file.open(log_file_name))
+            return false;
+        ++m_file_number;
+        m_roll_at      = m_log_file_roll_size_bytes;
+        m_holds_a_line = false;
+        m_os.imbue(std::locale()); // the program's of that moment, as a new std::ofstream took it
+        return true;
     }
 
 private:
-    uint32_t                       m_file_number   = 0;
-    std::streamoff                 m_bytes_written = 0;
-    uint64_t const                 m_log_file_roll_size_bytes;
-    uint64_t                       m_roll_at = m_log_file_roll_size_bytes; // the size past which a roll is tried
-    std::filesystem::path const    m_name;
-    std::unique_ptr<std::ofstream> m_os; // after m_name and m_file_number: the constructor opens it from them
+    uint32_t                    m_file_number = 0;
+    uint64_t const              m_log_file_roll_size_bytes;
+    uint64_t                    m_roll_at = 0; // the size past which a roll is tried
+    std::filesystem::path const m_name;
+    LogFile                     m_file;
+    std::ostream                m_os;                   // over m_file
+    std::uint64_t               m_dropped      = 0;     // lines the file did not take, not told yet
+    int                         m_failure      = 0;     // the errno of its last write that failed
+    bool                        m_holds_a_line = false; // the current file took one whole
 };
 
 class NanoLogger {
@@ -823,9 +1097,9 @@ public:
 
     ~NanoLogger() {
         // qb fork (Huly QB-1207): a logger initialize() created is never destroyed; one built directly is. qb fork (Huly
-        // QB-1246): destroyed in a child of fork(), its members still flush and close the copy of its parent's writer,
-        // and free the copy of its writer's record -- consistent only if the fork did not catch that writer inside a
-        // record, which no inherited logger survives either (see initialize(), nanolog.h).
+        // QB-1246): destroyed in a child of fork(), its members close the copy of its parent's file, writing nothing to
+        // it (Huly QB-1284), and free the copy of its writer's record -- consistent only if the fork did not catch that
+        // writer inside a record, which no inherited logger survives either (see initialize(), nanolog.h).
         stop();
     }
 
@@ -912,6 +1186,7 @@ public:
         while (m_buffer_base->try_pop(logline)) {
             m_file_writer->write(logline); // qb fork (Huly QB-1207): through the pointer restart() replaces
         }
+        m_file_writer->tell_dropped(); // qb fork (Huly QB-1284): the last time: a file still full keeps no trace of them
         // qb fork (Huly QB-1246): a stopped logger keeps no record's buffer, as when the record was pop()'s own.
         logline = NanoLogLine(LogLevel::INFO, nullptr, nullptr, 0);
     }
@@ -1118,3 +1393,4 @@ is_logged(LogLevel level) noexcept {
 } // namespace nanolog
 
 #undef NANOLOG_TEST_HOOK
+#undef NANOLOG_TEST_FILE
