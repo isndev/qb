@@ -651,6 +651,15 @@ policy.
   their marks too, and the oldest of them is the one the failure names, as in 3.3.0: a program reads its own entries
   before it calls `qb::crypto`. A call that succeeds touches nothing (see Fixed).
 
+- **A digest OpenSSL refuses is an empty string, for `md5()`, `sha1()`, `sha256()` and `sha512()` of a string as of a
+  stream (Huly QB-1284).** An empty string means the digest was not computed: a program that compares two digests
+  must refuse the empty one. The stream forms answered so already. The string forms ignored OpenSSL's answer and
+  returned the hash as it stood: zero-filled when the first digest was refused -- the same 20, 32 or 64 octets for
+  every input, on a host whose provider does not serve the digest or under a refused allocation --, the digest of
+  the iteration before when a later one was. A refusal at any iteration now answers the empty string, never the
+  digest of the iteration before it. `md5()` of a string has nothing to be refused today (its one-shot is OpenSSL's
+  own MD5), and follows the same rule.
+
 - **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
   call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
   signatures are the same.
