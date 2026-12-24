@@ -5,7 +5,8 @@
 
 #include <qb/io/quic/backend.h>
 
-#include <qb/io.h> /* QB_LOG_WARN */
+#include <qb/io.h>        /* QB_LOG_WARN */
+#include <qb/io/crypto.h> // detail::openssl_error_scope
 
 #include <algorithm>
 #include <array>
@@ -393,16 +394,22 @@ public:
     }
 
     ~native_backend() override {
-        if (_ssl) {
-            SSL_set_app_data(_ssl, nullptr);
-            SSL_free(_ssl);
+        free_native();
+    }
+
+    /// The TLS session and the ngtcp2 connection, whole or as far as a refused start made them; none is left.
+    void
+    free_native() noexcept {
+        if (auto *const ssl = std::exchange(_ssl, nullptr)) {
+            SSL_set_app_data(ssl, nullptr);
+            SSL_free(ssl);
         }
-        if (_ssl_ctx)
-            SSL_CTX_free(_ssl_ctx);
-        if (_conn)
-            ngtcp2_conn_del(_conn);
-        if (_crypto_ctx)
-            ngtcp2_crypto_ossl_ctx_del(_crypto_ctx);
+        if (auto *const ctx = std::exchange(_ssl_ctx, nullptr))
+            SSL_CTX_free(ctx);
+        if (auto *const conn = std::exchange(_conn, nullptr))
+            ngtcp2_conn_del(conn);
+        if (auto *const crypto = std::exchange(_crypto_ctx, nullptr))
+            ngtcp2_crypto_ossl_ctx_del(crypto);
     }
 
     void
@@ -443,14 +450,19 @@ public:
                  tls_config const &tls) override {
         refuse_a_second_start();
         auto wire_alpn = make_wire_alpn(alpn_protocols); // validated before any member changes
-        _ever_started  = true;                           // its native resources open from here
         _server        = false;
         _local         = local;
         _remote        = remote;
         _alpn          = alpn_protocols;
         _wire_alpn     = std::move(wire_alpn);
-        make_ssl_context(tls, false);
-        make_client_connection();
+        try {
+            make_ssl_context(tls, false);
+            make_client_connection();
+        } catch (...) {
+            free_native(); // nothing half-built is kept, and the start does not count (Huly QB-1284)
+            throw;
+        }
+        _ever_started = true;
         ngtcp2_conn_set_tls_native_handle(_conn, _crypto_ctx);
         _closing            = false;
         _close_event_queued = false;
@@ -1402,8 +1414,8 @@ private:
     /// One start per native backend (Huly QB-1283): a second one built a new ngtcp2 connection over the
     /// first, which leaked, and kept its queues, its offsets and its events -- the old connection's data went out, and
     /// its events were told, on the new one. The endpoint refreshes a backend it made itself; one the caller attached
-    /// is the caller's to replace. A start its own validation refused (an ALPN list, the server's TLS files) opened
-    /// nothing, and does not count.
+    /// is the caller's to replace. A start that was refused -- by its own validation (an ALPN list, the server's TLS files),
+    /// or by OpenSSL or ngtcp2 as it made the client's session and connection -- keeps nothing, and does not count.
     void
     refuse_a_second_start() const {
         if (_ever_started)
@@ -1415,7 +1427,8 @@ private:
     validate_server_tls_config(tls_config const &tls) {
         if (tls.certificate_file.empty() || tls.private_key_file.empty())
             throw std::invalid_argument("QUIC server requires certificate and private key files");
-        SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+        const qb::detail::openssl_error_scope errors; // a refused file's entries go with the refusal
+        SSL_CTX                              *ctx = SSL_CTX_new(TLS_method());
         if (!ctx)
             throw std::runtime_error("SSL_CTX_new failed for QUIC server validation");
         SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
@@ -1429,8 +1442,20 @@ private:
             throw std::runtime_error("Failed to load QUIC server private key");
     }
 
+    /// The start refused as a refused SSL_new() refuses it, with OpenSSL's reason.
+    [[noreturn]] static void
+    refuse_the_session(char const *call, qb::detail::openssl_error_scope const &errors) {
+        throw std::runtime_error(std::string{call} + " failed for QUIC: " + errors.reason());
+    }
+
+    /// Each call OpenSSL can refuse is read, the trust store's alone excepted: a session set up in part went on (Huly
+    /// QB-1284) -- a client connected without its server name, and a server held a connection its callbacks could not find
+    /// until its handshake timed out. What a refused call queues goes with the refusal, and the entries the thread's queue
+    /// held stay -- but OpenSSL empties the queue itself as it loads a server's certificate chain, or the trust store of a
+    /// client that verifies its peer.
     void
     make_ssl_context(tls_config const &tls, bool server) {
+        const qb::detail::openssl_error_scope errors;
         _ssl_ctx = SSL_CTX_new(TLS_method());
         if (!_ssl_ctx)
             throw std::runtime_error("SSL_CTX_new failed for QUIC");
@@ -1446,7 +1471,8 @@ private:
             SSL_CTX_set_alpn_select_cb(_ssl_ctx, alpn_select_cb, &_wire_alpn);
         } else if (tls.verify_peer) {
             SSL_CTX_set_verify(_ssl_ctx, SSL_VERIFY_PEER, nullptr);
-            qb::io::ssl::detail::load_default_trust(_ssl_ctx);
+            // A store that does not load refuses no start: the handshake refuses each peer it cannot verify.
+            static_cast<void>(qb::io::ssl::detail::load_default_trust(_ssl_ctx));
         } else {
             SSL_CTX_set_verify(_ssl_ctx, SSL_VERIFY_NONE, nullptr);
         }
@@ -1462,26 +1488,39 @@ private:
         if (server) {
             if (ngtcp2_crypto_ossl_configure_server_session(_ssl) != 0)
                 throw std::runtime_error("ngtcp2 server TLS session configuration failed");
-            SSL_set_accept_state(_ssl);
         } else {
             if (ngtcp2_crypto_ossl_configure_client_session(_ssl) != 0)
                 throw std::runtime_error("ngtcp2 client TLS session configuration failed");
             if (const char *host = tls.server_name.c_str(); !tls.server_name.empty()) {
-                SSL_set_tlsext_host_name(_ssl, host);
+                if (SSL_set_tlsext_host_name(_ssl, host) != 1) [[unlikely]]
+                    refuse_the_session("SSL_set_tlsext_host_name", errors);
                 // Bind hostname verification (the chain alone accepts any CA-trusted certificate for any host): an IP
-                // literal as an IP, else a DNS name. A target OpenSSL refuses (4.0 validates names) fails closed.
+                // literal as an IP, else a DNS name. A target OpenSSL refuses (4.0 validates names) fails closed: it queues
+                // nothing for one, an allocation refused does.
                 if (X509_VERIFY_PARAM *param = SSL_get0_param(_ssl); tls.verify_peer) {
+                    const qb::detail::openssl_error_scope checks; // these calls' entries alone
                     SSL_set_hostflags(_ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
                     if (X509_VERIFY_PARAM_set1_ip_asc(param, host) != 1 && X509_VERIFY_PARAM_set1_host(param, host, 0) != 1)
                         SSL_set_verify(_ssl, SSL_VERIFY_PEER, [](int, X509_STORE_CTX *) -> int { return 0; });
+                    if (checks.code() != 0) [[unlikely]]
+                        refuse_the_session("X509_VERIFY_PARAM set-up", checks);
                 }
             }
-            SSL_set_alpn_protos(_ssl, _wire_alpn.data(), static_cast<unsigned int>(_wire_alpn.size()));
-            SSL_set_connect_state(_ssl);
+            if (SSL_set_alpn_protos(_ssl, _wire_alpn.data(), static_cast<unsigned int>(_wire_alpn.size())) != 0) [[unlikely]]
+                refuse_the_session("SSL_set_alpn_protos", errors); // 0 is its success
+        }
+        {
+            // The role. Both calls return nothing: a refused allocation is told by the entries they queue alone, and leaves
+            // the session without its record layer. Their own entries: a call above may queue one and succeed.
+            const qb::detail::openssl_error_scope role;
+            server ? SSL_set_accept_state(_ssl) : SSL_set_connect_state(_ssl);
+            if (role.code() != 0) [[unlikely]]
+                refuse_the_session(server ? "SSL_set_accept_state" : "SSL_set_connect_state", role);
         }
         _conn_ref.get_conn  = get_conn_cb;
         _conn_ref.user_data = &_conn;
-        SSL_set_app_data(_ssl, &_conn_ref);
+        if (SSL_set_app_data(_ssl, &_conn_ref) != 1) [[unlikely]]
+            refuse_the_session("SSL_set_app_data", errors);
     }
 
     ngtcp2_settings

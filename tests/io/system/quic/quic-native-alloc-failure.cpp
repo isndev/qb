@@ -25,6 +25,8 @@
  *   told a callback failure, and the connection ends. Each send is followed by a sentinel on the same stream, given in
  * order. MSVC's debug STL allocates in operations the standard makes noexcept: a failure injected there terminates in
  * the library, so the sweeps skip there (qbm-http's alloc-failure binaries give the same reason).
+ * OpenSSL's own allocations go through functions of this binary too (CRYPTO_set_mem_functions()), for the set-up of a
+ * connection's TLS session: those run under every library.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -47,6 +49,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <iterator>
@@ -62,6 +65,9 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 #include <qb/io/quic.h>
@@ -2631,4 +2637,495 @@ TEST(QuicNativeAllocFailureDeathTest, AnEndpointDestroyedByTheCloseItsFailedTran
         std::_Exit(3);
     };
     EXPECT_DEATH(destroyed(), ::testing::MakeMatcher(new t::refused_before_any_report)) << "allocation " << in_place;
+}
+
+namespace quic_session_set_up_test {
+
+/// The TLS session made last, and what OpenSSL allocated while qb set it up: from its creation until qb gave it its
+/// connection (its application data), the set-up's last call. Or its context's own set-up: from its creation until its
+/// session's.
+struct set_up {
+    bool                     on         = false; ///< a case below runs: the sessions of the others are not watched
+    bool                     of_context = false; ///< the context's set-up is the one watched
+    SSL_CTX                 *context    = nullptr;
+    SSL                     *session    = nullptr;
+    std::vector<std::size_t> sizes;       ///< of each allocation, in order
+    std::size_t              refuse  = 0; ///< refuses the allocation of this rank, from 1; 0: none
+    bool                     refused = false;
+} watched;
+
+/// Every allocation OpenSSL makes on `counting`, wherever it is made: set by a case that measures one call.
+std::size_t *counting = nullptr;
+
+bool
+refuses(std::size_t const size) {
+    if (counting)
+        ++*counting;
+    if (watched.of_context ? !watched.context || watched.session : !watched.session || SSL_get_app_data(watched.session))
+        return false;
+    watched.sizes.push_back(size);
+    if (watched.sizes.size() != watched.refuse)
+        return false;
+    return watched.refused = true;
+}
+
+void *
+allocate(std::size_t size, char const *, int) {
+    return refuses(size) ? nullptr : std::malloc(size);
+}
+
+void *
+reallocate(void *at, std::size_t size, char const *, int) {
+    return refuses(size) ? nullptr : std::realloc(at, size);
+}
+
+void
+release(void *at, char const *, int) {
+    std::free(at);
+}
+
+/// Before OpenSSL's first allocation, or OpenSSL refuses them.
+const bool allocations_are_ours = CRYPTO_set_mem_functions(allocate, reallocate, release) == 1;
+
+void
+made(void *session, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (!watched.on)
+        return;
+    watched.session = static_cast<SSL *>(session);
+    if (!watched.of_context)
+        watched.sizes.clear();
+}
+
+void
+context_made(void *context, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (!watched.on)
+        return;
+    watched.context = static_cast<SSL_CTX *>(context);
+    if (watched.of_context)
+        watched.sizes.clear();
+}
+
+void
+gone(void *session, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (watched.session == session)
+        watched.session = nullptr;
+}
+
+void
+context_gone(void *context, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (watched.context == context)
+        watched.context = nullptr;
+}
+
+/// The allocation of rank `rank` in the next session's set-up, or in its context's, is refused; 0: none is.
+void
+refuse(std::size_t const rank, bool const of_context = false) {
+    static const int session = SSL_get_ex_new_index(0, nullptr, made, nullptr, gone);
+    static const int context = SSL_CTX_get_ex_new_index(0, nullptr, context_made, nullptr, context_gone);
+    ASSERT_TRUE(session >= 0 && context >= 0);
+    watched            = {};
+    watched.on         = true;
+    watched.of_context = of_context;
+    watched.refuse     = rank;
+}
+
+enum class call { server_name, host_check, address_check, alpn, client_role, client_connection, server_role, server_connection };
+
+/// The call as OpenSSL names it: what the refused start says.
+inline char const *
+spelled(call c) {
+    switch (c) {
+        case call::server_name:
+            return "SSL_set_tlsext_host_name";
+        case call::host_check:
+        case call::address_check:
+            return "X509_VERIFY_PARAM set-up";
+        case call::alpn:
+            return "SSL_set_alpn_protos";
+        case call::client_role:
+            return "SSL_set_connect_state";
+        case call::server_role:
+            return "SSL_set_accept_state";
+        case call::client_connection:
+        case call::server_connection:
+            return "SSL_set_app_data";
+    }
+    return "?";
+}
+
+const qb::io::endpoint server_endpoint{"127.0.0.1", 4433};
+const qb::io::endpoint client_endpoint{"127.0.0.1", 54321};
+/// Of odd lengths with their terminator or prefix, which no object OpenSSL allocates has.
+const std::string name     = std::string(61, 'a') + "." + std::string(60, 'b') + ".example";
+const std::string protocol = std::string(212, 'q');
+
+/// Whether the call is made for a client that verifies its peer alone.
+inline bool
+verifies(call c) {
+    return c == call::host_check || c == call::address_check;
+}
+
+qb::io::quic::tls_config
+client_tls(call c, bool const verify) {
+    qb::io::quic::tls_config tls;
+    tls.server_name = c == call::address_check ? "127.0.0.1" : name;
+    tls.verify_peer = verify;
+    return tls;
+}
+
+std::unique_ptr<qb::io::quic::backend>
+listener(std::string const &certificate = qb::io::test::ssl_resource_path("cert.pem"),
+         std::string const &key         = qb::io::test::ssl_resource_path("key.pem")) {
+    auto                     server = qb::io::quic::make_native_backend();
+    qb::io::quic::settings   no_retry; // the client's first flight makes the connection
+    qb::io::quic::tls_config tls;
+    no_retry.enable_stateless_retry = false;
+    tls.certificate_file            = certificate;
+    tls.private_key_file            = key;
+    server->configure(no_retry);
+    server->start_server(server_endpoint, {protocol}, tls);
+    return server;
+}
+
+/// The ranks, in its session's set-up, of the allocations of each call.
+struct ranks {
+    std::size_t first = 0, last = 0; ///< [first, last)
+};
+
+/// What OpenSSL allocated as `of` started: in its session's set-up, or in its context's.
+inline std::vector<std::size_t>
+sizes_of(qb::io::quic::backend &of, qb::io::quic::tls_config const &tls, bool const of_context = false) {
+    refuse(0, of_context);
+    of.start_client(client_endpoint, server_endpoint, {protocol}, tls);
+    return watched.sizes;
+}
+
+/// The ranks, in its context's set-up, of the allocations of the trust store of a client that verifies: what it allocates
+/// more than one that does not, before the session.
+inline ranks
+ranks_of_the_trust_store(qb::io::quic::tls_config tls) {
+    static_cast<void>(sizes_of(*qb::io::quic::make_native_backend(), tls, true)); // what OpenSSL allocates once and keeps
+    const auto verified   = sizes_of(*qb::io::quic::make_native_backend(), tls, true);
+    tls.verify_peer       = false;
+    const auto unverified = sizes_of(*qb::io::quic::make_native_backend(), tls, true);
+    if (verified.size() <= unverified.size())
+        return {};
+    const auto at    = std::mismatch(unverified.begin(), unverified.end(), verified.begin());
+    const auto after = static_cast<std::size_t>(unverified.end() - at.first); // the session's own creation
+    if (!std::equal(at.first, unverified.end(), verified.end() - static_cast<std::ptrdiff_t>(after)))
+        return {};
+    return {static_cast<std::size_t>(at.second - verified.begin()) + 1, verified.size() - after + 1};
+}
+
+inline ranks
+ranks_of(call c) {
+    const auto rank_of = [](std::vector<std::size_t> const &sizes, std::size_t size, std::size_t from) {
+        return static_cast<std::size_t>(std::find(sizes.begin() + static_cast<std::ptrdiff_t>(from), sizes.end(), size) - sizes.begin()) + 1;
+    };
+    // The last call's, counted on a session of the case's own.
+    std::size_t connection = 0;
+    {
+        const std::unique_ptr<SSL_CTX, void (*)(SSL_CTX *)> context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
+        const std::unique_ptr<SSL, void (*)(SSL *)>         session(SSL_new(context.get()), SSL_free);
+        int                                                 anything = 0;
+        counting                                                     = &connection;
+        SSL_set_app_data(session.get(), &anything);
+        counting = nullptr;
+    }
+    auto       client     = qb::io::quic::make_native_backend();
+    const auto sizes      = sizes_of(*client, client_tls(call::server_name, false));
+    const auto after      = sizes.size() + 1;
+    const auto named      = rank_of(sizes, name.size() + 1, 0);
+    const auto negotiated = rank_of(sizes, protocol.size() + 1, named);
+    if (named >= after || negotiated >= after || negotiated + connection >= after)
+        return {}; // not the set-up this case knows
+    switch (c) {
+        case call::server_name:
+            return {named, named + 1};
+        case call::host_check:
+        case call::address_check: { // right after the name: what a client that verifies allocates more
+            const auto unverified = sizes_of(*qb::io::quic::make_native_backend(), client_tls(c, false)).size();
+            const auto verified   = sizes_of(*qb::io::quic::make_native_backend(), client_tls(c, true)).size();
+            return {named + 1, named + 1 + verified - unverified};
+        }
+        case call::alpn:
+            return {negotiated, negotiated + 1};
+        case call::client_role:
+            return {negotiated + 1, after - connection};
+        case call::client_connection:
+            return {after - connection, after};
+        case call::server_role:
+        case call::server_connection:
+            break;
+    }
+    // A server's role allocates what a client's does, just before the last call too.
+    const auto role   = after - connection - (negotiated + 1);
+    auto       server = listener();
+    const auto flight = client->drain_packets();
+    refuse(0);
+    for (auto const &packet : flight)
+        server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+    const auto end = watched.sizes.size() + 1;
+    if (end <= connection + role
+        || !std::equal(sizes.begin() + static_cast<std::ptrdiff_t>(negotiated), sizes.end(),
+                       watched.sizes.end() - static_cast<std::ptrdiff_t>(role + connection)))
+        return {};
+    return c == call::server_role ? ranks{end - connection - role, end - connection} : ranks{end - connection, end};
+}
+
+/// What a program left in the thread's OpenSSL queue: an entry, under a mark, another above it.
+void
+leave_two_entries() {
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 41);
+    ERR_set_mark();
+    ERR_raise(ERR_LIB_USER, 42);
+}
+
+/// The queue's reasons, oldest first, its mark's place given by "|"; the queue is empty after.
+std::string
+taken_queue() {
+    std::string all;
+    const auto  last = ERR_peek_last_error();
+    const bool  kept = ERR_pop_to_mark() == 1;
+    while (const auto entry = ERR_get_error())
+        all += (ERR_GET_LIB(entry) == ERR_LIB_USER ? "" : "not the program's ") + std::to_string(ERR_GET_REASON(entry)) + " ";
+    if (kept)
+        all += "| " + std::string(ERR_GET_LIB(last) == ERR_LIB_USER ? "" : "not the program's ") + std::to_string(ERR_GET_REASON(last));
+    return all;
+}
+
+/// Both sides driven until both were told connected, or one a close, or three seconds went.
+std::string
+connect(qb::io::quic::backend &client, qb::io::quic::backend &server, std::uint64_t &id) {
+    using kind           = qb::io::quic::backend_event::kind;
+    bool       client_up = false, server_up = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!(client_up && server_up) && std::chrono::steady_clock::now() < deadline) {
+        for (auto *const side : {&client, &server})
+            if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
+                side->on_timeout(now);
+        qb::io::test::deliver_quic_packets(client, server);
+        qb::io::test::deliver_quic_packets(server, client);
+        for (auto const &event : client.drain_events()) {
+            client_up |= event.type == kind::connected;
+            if (event.type == kind::connection_closed)
+                return "the client was told a close: " + event.text;
+        }
+        for (auto const &event : server.drain_events()) {
+            if (event.type == kind::connected) {
+                server_up = true;
+                id        = event.connection_id;
+            }
+            if (event.type == kind::connection_closed)
+                return "the server was told a close: " + event.text;
+        }
+    }
+    return client_up && server_up ? "connected" : "neither connected nor told";
+}
+
+class QuicSessionSetUp : public ::testing::TestWithParam<call> {
+protected:
+    void
+    SetUp() override {
+        ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+        ASSERT_TRUE(allocations_are_ours) << "OpenSSL allocated before this binary's functions were given to it";
+    }
+    void
+    TearDown() override {
+        watched = {};
+        ERR_clear_error();
+    }
+};
+
+} // namespace quic_session_set_up_test
+
+using quic_session_set_up_test::QuicSessionSetUp;
+
+/**
+ * @test A start whose TLS session an OpenSSL call refused is refused, and leaves nothing: a client's throws and can be made
+ *       again; a server holds no connection, and the client's next Initial is accepted
+ * @brief Huly QB-1284: the set-up read what some of its calls answered. An allocation refused in another -- one case each --
+ *        left a session set up in part, and the start went on: a client connected without its server name; one was told
+ *        that the peer agreed no protocol, when it had offered none; one lost its role, and was told a close at its
+ *        first write; a server held a connection its callbacks could not find until its handshake timed out. Every
+ *        allocation of the call is refused in turn. The start's error names the call, and the program's own entries in the
+ *        thread's OpenSSL queue stay, in order, their mark too -- OpenSSL empties the queue itself as it loads a server's
+ *        certificate chain, or the trust store of a client that verifies its peer: there, none of the set-up's is left.
+ */
+TEST_P(QuicSessionSetUp, ACallOpensslRefusesRefusesTheStartAndLeavesNothing) {
+    namespace t      = quic_session_set_up_test;
+    const auto  each = t::ranks_of(GetParam());
+    std::string refusal;
+    const bool  accepted = GetParam() == t::call::server_role || GetParam() == t::call::server_connection;
+    ASSERT_LT(each.first, each.last) << "the set-up makes no such call, or not where it did";
+    for (auto rank = each.first; rank < each.last; ++rank) {
+        SCOPED_TRACE("allocation " + std::to_string(rank - each.first + 1) + " of " + std::to_string(each.last - each.first));
+        auto          client = qb::io::quic::make_native_backend(), server = t::listener();
+        std::uint64_t id = 0;
+        refusal.clear();
+        if (!accepted) {
+            t::leave_two_entries();
+            t::refuse(rank);
+            try {
+                client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, t::client_tls(GetParam(), t::verifies(GetParam())));
+            } catch (std::runtime_error const &e) {
+                refusal = e.what();
+            }
+            ASSERT_TRUE(t::watched.refused) << "the case refused nothing";
+            ASSERT_NE(refusal, "") << "the start went on with a session set up in part";
+            EXPECT_TRUE(!t::watched.session && !t::watched.context) << "the session set up in part is kept";
+            const auto left = t::taken_queue();
+            EXPECT_EQ(left.find("not the program's"), std::string::npos) << left;
+            EXPECT_TRUE(t::verifies(GetParam()) || left == "41 | 42") << left;
+            EXPECT_EQ(client->next_timeout(), std::chrono::steady_clock::time_point::max());
+            EXPECT_TRUE(client->drain_packets().empty() && client->drain_events().empty());
+            t::refuse(0);
+            client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, t::client_tls(GetParam(), false)); // the same object
+        } else {
+            client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, t::client_tls(GetParam(), false));
+            const auto flight    = client->drain_packets();
+            const auto hand_over = [&] {
+                for (auto const &packet : flight)
+                    server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+            };
+            const auto before = server->current_stats();
+            t::leave_two_entries();
+            t::refuse(rank);
+            try {
+                hand_over();
+            } catch (std::runtime_error const &e) {
+                refusal = e.what();
+            }
+            ASSERT_TRUE(t::watched.refused) << "the case refused nothing";
+            ASSERT_NE(refusal, "") << "the server went on with a session set up in part";
+            EXPECT_TRUE(!t::watched.session && !t::watched.context) << "the session set up in part is kept";
+            const auto left = t::taken_queue();
+            EXPECT_EQ(left.find("not the program's"), std::string::npos) << left;
+            const auto after = server->current_stats();
+            EXPECT_EQ(after.active_connections, 0u) << "a connection is held";
+            EXPECT_EQ(std::memcmp(&before, &after, sizeof before), 0) << "a counter moved";
+            EXPECT_EQ(server->next_timeout(), std::chrono::steady_clock::time_point::max());
+            EXPECT_TRUE(server->drain_packets().empty() && server->drain_events().empty());
+            t::refuse(0);
+            hand_over(); // the client's next Initial carries the same ids
+        }
+        EXPECT_NE(refusal.find(t::spelled(GetParam())), std::string::npos) << refusal;
+        ASSERT_EQ(t::connect(*client, *server, id), "connected");
+        EXPECT_EQ(id, 1u) << "the refused connection took an id";
+        // The session made last is the server's: the name it was sent.
+        const char *const sent = t::watched.session ? SSL_get_servername(t::watched.session, TLSEXT_NAMETYPE_host_name) : nullptr;
+        EXPECT_EQ(std::string(sent ? sent : ""), t::client_tls(GetParam(), false).server_name) << "the server was not sent the client's name";
+        EXPECT_EQ(server->current_stats().active_connections, 1u);
+    }
+    std::cout << "[  SET-UP  ] " << each.last - each.first << " allocation(s) refused in turn; the last start said: " << refusal << '\n';
+}
+
+INSTANTIATE_TEST_SUITE_P(OpenSSL, QuicSessionSetUp,
+                         ::testing::Values(quic_session_set_up_test::call::server_name, quic_session_set_up_test::call::host_check,
+                                           quic_session_set_up_test::call::address_check, quic_session_set_up_test::call::alpn,
+                                           quic_session_set_up_test::call::client_role, quic_session_set_up_test::call::client_connection,
+                                           quic_session_set_up_test::call::server_role, quic_session_set_up_test::call::server_connection),
+                         [](auto const &info) -> std::string {
+                             switch (info.param) {
+                                 case quic_session_set_up_test::call::server_name:
+                                     return "ServerName";
+                                 case quic_session_set_up_test::call::host_check:
+                                     return "HostCheck";
+                                 case quic_session_set_up_test::call::address_check:
+                                     return "AddressCheck";
+                                 case quic_session_set_up_test::call::alpn:
+                                     return "Alpn";
+                                 case quic_session_set_up_test::call::client_role:
+                                     return "ClientRole";
+                                 case quic_session_set_up_test::call::client_connection:
+                                     return "ClientConnection";
+                                 case quic_session_set_up_test::call::server_role:
+                                     return "ServerRole";
+                                 default:
+                                     return "ServerConnection";
+                             }
+                         });
+
+/**
+ * @test A server's name TLS cannot carry refuses the start; a certificate that is not one refuses the listen; neither leaves an
+ *       entry of its own in the thread's OpenSSL queue
+ * @brief Huly QB-1284: a name longer than 255 octets was dropped, and the client connected without one. A name OpenSSL will
+ *        not check a certificate against (4.0 validates it) starts all the same: no certificate is accepted for it.
+ */
+TEST(QuicNativeAllocFailure, WhatTheProgramGaveWrongIsRefusedAndLeavesNoOpensslEntryOfItsOwn) {
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t     = quic_session_set_up_test;
+    auto client     = qb::io::quic::make_native_backend();
+    auto tls        = t::client_tls(t::call::server_name, false);
+    tls.server_name = std::string(256, 'n');
+    t::leave_two_entries();
+    EXPECT_THROW(client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, tls), std::runtime_error);
+    EXPECT_EQ(t::taken_queue(), "41 | 42");
+    tls.server_name = "not a host's name";
+    tls.verify_peer = true;
+    EXPECT_NO_THROW(client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, tls));
+    EXPECT_EQ(ERR_peek_error(), 0ul);
+
+    auto                     server = qb::io::quic::make_native_backend();
+    qb::io::quic::tls_config wrong;
+    wrong.certificate_file = qb::io::test::ssl_resource_path("key.pem"); // no certificate in it
+    wrong.private_key_file = qb::io::test::ssl_resource_path("key.pem");
+    EXPECT_THROW(server->start_server(t::server_endpoint, {t::protocol}, wrong), std::runtime_error);
+    EXPECT_EQ(ERR_peek_error(), 0ul) << "the refused certificate's entries stay in the thread's queue";
+    ERR_clear_error();
+}
+
+/**
+ * @test A trust store that an allocation refused, in part or whole, refuses no start, and no peer is accepted whose
+ *       certificate the store does not hold
+ * @brief Huly QB-1284: SSL_CTX_set_default_verify_paths()'s answer is not read, as in 3.3.0: it says 1 for a file it could
+ *        not load too, and the handshake decides. Each allocation of the call is refused in turn, the environment naming
+ *        the certificate the server presents; none refused, the client connects. The store is read once the client started,
+ *        and no entry of the call's stays in the thread's OpenSSL queue. A certificate the store holds may be refused all
+ *        the same: what the refused allocation was to hold of it is missing.
+ */
+TEST(QuicNativeAllocFailure, ATrustStoreAnAllocationRefusedRefusesNoStartAndEveryPeerItCannotVerify) {
+    namespace t            = quic_session_set_up_test;
+    const auto committed   = std::filesystem::path(__FILE__).lexically_normal().parent_path().parent_path() / "resources" / "ssl";
+    const auto certificate = (committed / "cert.pem").string(), key = (committed / "key.pem").string(); // they name localhost
+    struct stop_watching {
+        ~stop_watching() {
+            t::watched = {};
+            ERR_clear_error();
+        }
+    } const at_end;
+    ASSERT_TRUE(t::allocations_are_ours && std::filesystem::exists(certificate) && std::filesystem::exists(key));
+    const qb::io::test::scoped_ssl_cert_file trusted{certificate};
+    qb::io::quic::tls_config                 tls;
+    tls.server_name = "localhost";
+    const auto each = t::ranks_of_the_trust_store(tls);
+    ASSERT_LT(each.first, each.last) << "the set-up loads no store, or not where it did";
+    std::size_t up = 0, refused = 0;
+    const auto  start = [&](std::size_t const rank) {
+        SCOPED_TRACE("allocation " + std::to_string(rank));
+        auto          client = qb::io::quic::make_native_backend(), server = t::listener(certificate, key);
+        std::uint64_t id = 0;
+        t::leave_two_entries();
+        t::refuse(rank, true);
+        ASSERT_NO_THROW(client->start_client(t::client_endpoint, t::server_endpoint, {t::protocol}, tls));
+        ASSERT_EQ(t::watched.refused, rank != 0) << "the case refused nothing";
+        const auto left = t::taken_queue();
+        EXPECT_EQ(left.find("not the program's"), std::string::npos) << left;
+        auto *const held = X509_STORE_get1_all_certs(SSL_CTX_get_cert_store(t::watched.context));
+        const bool  has  = sk_X509_num(held) > 0;
+        sk_X509_pop_free(held, X509_free);
+        t::refuse(0);
+        const auto told = t::connect(*client, *server, id);
+        EXPECT_NE(told, "neither connected nor told");
+        EXPECT_TRUE(has || told != "connected") << "a peer was accepted that the client's store does not know";
+        ++(told == "connected" ? up : refused);
+    };
+    ASSERT_NO_FATAL_FAILURE(start(0));
+    ASSERT_EQ(up, 1u) << "the store that nothing refused does not hold the server's certificate: the case proves nothing";
+    for (auto rank = each.first; rank < each.last; ++rank)
+        ASSERT_NO_FATAL_FAILURE(start(rank));
+    EXPECT_GT(refused, 0u) << "every refused allocation left the certificate loaded";
+    std::cout << "[  STORE   ] " << each.last - each.first << " allocations refused in turn: " << refused << " peers refused, " << up - 1
+              << " accepted, their certificate loaded all the same\n";
 }
