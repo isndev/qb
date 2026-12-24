@@ -1716,6 +1716,13 @@ policy.
 
 ### Fixed
 
+- **A TCP connect that reaches the socket itself is refused (Huly QB-1284).** TCP lets a socket connect to the address it
+  is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives out as
+  a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written, and the
+  server could not bind its port again. Every connect of the TCP and TLS sockets, timed or not, now compares its two ends
+  and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. A program that completes a
+  non-blocking connect itself asks `qb::io::socket::refuse_self_connection(handle, port)`, new. One system call a
+  connection. A socket the program bound to the port it then connects to is refused too.
 - **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
   non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
   its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two

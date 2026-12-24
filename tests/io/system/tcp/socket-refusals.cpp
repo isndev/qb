@@ -18,17 +18,19 @@
  *    nothing is created, and neither the socket at the path cut to what fits nor a connected socket's peer hears of it;
  *  - the timed calls wait for any descriptor: one past FD_SETSIZE, which no fd_set holds, is no refusal of theirs;
  *  - a timed connect that is refused says so when the system knows it: at once on POSIX, after about two seconds on
- *    Windows, which sends its SYN again -- not at the deadline, as a timeout.
+ *    Windows, which sends its SYN again -- not at the deadline, as a timeout;
+ *  - a TCP socket is never connected to itself: nobody listens at the address it is bound to.
  *
  * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
  * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
  * `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread that asks; the system's otherwise. Its
- * `poll()` is the system's, and notes what it is asked.
+ * `poll()` and `getsockname()` are the system's, and note what they are asked.
  */
 
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -37,6 +39,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -176,6 +179,7 @@ struct planned_answers {
     ~planned_answers();
     bool             interrupted = false;   ///< a connect that the system started is told interrupted
     int              told        = 0;       ///< how many connects had a planned answer
+    int              names       = 0;       ///< how many times getsockname() was asked
     std::vector<int> polls;                 ///< the timeouts poll() was asked, in milliseconds
     int              interrupted_polls = 0; ///< how many of the next ones a signal ends, ten milliseconds in
 };
@@ -214,6 +218,14 @@ connect(int fd, sockaddr const *address, socklen_t length) {
         errno = EINTR;
     }
     return answer;
+}
+
+extern "C" int
+getsockname(int fd, sockaddr *address, socklen_t *length) noexcept {
+    static auto const systems = reinterpret_cast<int (*)(int, sockaddr *, socklen_t *)>(::dlsym(RTLD_NEXT, "getsockname"));
+    if (plan != nullptr)
+        ++plan->names;
+    return systems(fd, address, length);
 }
 
 // Under another name in this file: a fortified <poll.h> defines `poll` inline.
@@ -851,3 +863,126 @@ TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
     EXPECT_EQ(next.peer_endpoint().to_string(), server.local_endpoint().to_string());
     EXPECT_LT(std::chrono::steady_clock::now() - start, 20s) << "the refused address kept its share of the deadline";
 }
+
+// ---------------------------------------------------------------------------
+// A socket connected to itself
+// ---------------------------------------------------------------------------
+
+/**
+ * @test A TCP connect that reaches the socket itself is refused by every form, and leaves the port free
+ * @brief TCP lets a socket connect to the address it is bound to. A client that keeps trying a server of its own machine that
+ *        is down is one day given the server's port as its own: it was told connected, read what it wrote, and the server could
+ *        not start again. The port is bound here, so that the first connect meets it.
+ */
+TEST(SocketRefusals, ATcpSocketIsNeverConnectedToItself) {
+    for (char const *const address : {"127.0.0.1", "::1"}) {
+        SCOPED_TRACE(address);
+        {
+            qb::io::tcp::socket probe;
+            if (probe.bind(qb::io::endpoint(address, 0)) != 0)
+                continue; // no IPv6 loopback here
+        }
+        auto const refused = [&](char const *what, auto &&socket, auto const &connects) {
+            SCOPED_TRACE(what);
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(socket)>, qb::io::socket>) {
+                ASSERT_TRUE(socket.open(std::strchr(address, ':') ? AF_INET6 : AF_INET, SOCK_STREAM, 0));
+            }
+            ASSERT_EQ(socket.bind(qb::io::endpoint(address, 0)), 0);
+            auto const itself = socket.local_endpoint();
+            EXPECT_EQ(error_of(connects(socket, itself)), ECONNREFUSED);
+            EXPECT_EQ(socket.peer_endpoint().len(), 0) << "connected to itself";
+#if defined(__linux__) // where the descriptor serves another connect, which asks for its error
+            int left = -1;
+            EXPECT_EQ(qb::io::socket::get_optval(socket.native_handle(), SOL_SOCKET, SO_ERROR, left), 0);
+            EXPECT_EQ(left, 0) << "the undone connection left its reset to the next";
+#endif
+            socket.close();
+            qb::io::tcp::listener server;
+            EXPECT_EQ(error_of(server.listen(itself)), 0) << "the port is still taken";
+        };
+        using raw = qb::io::socket;
+        using tcp = qb::io::tcp::socket;
+        refused("socket::connect(endpoint)", raw{}, [](auto &s, auto const &at) { return s.connect(at); });
+        refused("socket::connect_n(endpoint, deadline)", raw{}, [](auto &s, auto const &at) { return s.connect_n(at, 5s); });
+        refused("connect(endpoint)", tcp{}, [](auto &s, auto const &at) { return s.connect(at); });
+        refused("connect(endpoint, deadline)", tcp{}, [](auto &s, auto const &at) { return s.connect(at, 5s); });
+        refused("connect(endpoints, deadline)", tcp{}, [](auto &s, auto const &at) { return s.connect(std::vector{at}, 5s); });
+        refused("n_connect(endpoint), its end asked", tcp{}, [](auto &s, auto const &at) {
+            if (s.n_connect(at) != 0) {
+                EXPECT_TRUE(qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()));
+                EXPECT_EQ(qb::io::socket::handle_write_ready(s.native_handle(), 5s), 1);
+                EXPECT_TRUE(qb::io::socket::refuse_self_connection(s.native_handle(), at.port()));
+                auto const told = qb::io::socket::get_last_errno();
+#if !defined(__linux__)
+                s.close(QB_SD_NONE); // what makes it a reset
+#endif
+                qb::io::socket::set_last_errno(told);
+            }
+            return -1;
+        });
+#ifdef QB_HAS_SSL
+        using tls = qb::io::tcp::ssl::socket;
+        refused("TLS connect(endpoint, host, deadline)", tls{}, [](auto &s, auto const &at) {
+            auto const answer = s.connect(at, "", 5s);
+            EXPECT_EQ(s.ssl_handle(), nullptr) << "a TLS handshake with itself";
+            return answer;
+        });
+#endif
+    }
+}
+
+/**
+ * @test A connection between two sockets is no such thing, though they have one port: nor is a datagram socket's association
+ */
+TEST(SocketRefusals, AConnectionFromTheSamePortOfAnotherAddressStands) {
+#if defined(__linux__) || defined(_WIN32) // where the whole of 127/8 is this host
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::tcp::socket client;
+    ASSERT_EQ(client.bind(qb::io::endpoint("127.0.0.2", server.local_endpoint().port())), 0);
+    EXPECT_EQ(error_of(client.connect(server.local_endpoint(), 5s)), 0);
+    EXPECT_EQ(client.peer_endpoint().to_string(), server.local_endpoint().to_string());
+#endif
+    qb::io::socket datagrams;
+    ASSERT_TRUE(datagrams.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(datagrams.bind("127.0.0.1", 0), 0);
+    EXPECT_EQ(error_of(datagrams.connect(datagrams.local_endpoint())), 0) << "a datagram socket may send to itself";
+    EXPECT_EQ(datagrams.send("self", 4), 4);
+    char buffer[8] = {};
+    EXPECT_EQ(datagrams.recv(buffer, sizeof(buffer)), 4);
+}
+
+#if defined(__linux__)
+/**
+ * @test On Linux the refused socket is one a refusal leaves: its descriptor connects again, and the port the SYSTEM gave it
+ *       is the server's while it is still open. An ordinary connect asks the system one name more.
+ */
+TEST(SocketRefusals, ASocketGivenTheServersPortTriesAgain) {
+    std::uint16_t port = 0;
+    {
+        qb::io::tcp::socket free_one;
+        ASSERT_EQ(free_one.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+        port = free_one.local_endpoint().port();
+    }
+    qb::io::endpoint const at("127.0.0.1", port);
+    qb::io::tcp::socket    client;
+    ASSERT_EQ(client.init(AF_INET), 0);
+    constexpr int local_port_range = 51; // IP_LOCAL_PORT_RANGE, Linux 6.3: the ports connect() chooses from
+    if (client.set_optval(IPPROTO_IP, local_port_range, (static_cast<std::uint32_t>(port) << 16u) | port) != 0)
+        GTEST_SKIP() << "this kernel lets no socket choose the range of its local ports (error " << errno << ")";
+    EXPECT_EQ(error_of(client.connect(at, 5s)), ECONNREFUSED);
+    ASSERT_TRUE(client.is_open());
+    int const             descriptor = client.native_handle();
+    qb::io::tcp::listener server;
+    ASSERT_EQ(error_of(server.listen(at)), 0) << "the server's port is still the client's";
+    ASSERT_EQ(client.set_optval(IPPROTO_IP, local_port_range, std::uint32_t{0}), 0);
+    planned_answers noted;
+    EXPECT_EQ(error_of(client.connect(at, 5s)), 0);
+    EXPECT_EQ(noted.names, 2) << "the open socket's family, then whether it reached itself";
+    EXPECT_EQ(client.native_handle(), descriptor);
+    qb::io::tcp::socket fresh;
+    noted.names = 0;
+    EXPECT_EQ(error_of(fresh.connect(at, 5s)), 0);
+    EXPECT_EQ(noted.names, 1);
+}
+#endif
