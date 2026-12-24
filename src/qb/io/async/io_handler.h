@@ -404,8 +404,13 @@ public:
         const bool queued = output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
         if constexpr (qb::has_on<_Session, qb::io::async::event::extracted>) {
             // The hook may register or extract sessions: no iterator survives it (a rehash frees the
-            // bucket array, an erase frees the node -- Huly QB-306). Look the session up again.
+            // bucket array, an erase frees the node -- Huly QB-306). Look the session up again -- in a registry the
+            // hook left alive: one that ended its server leaves nothing to read, and nothing was extracted from it
+            // (Huly QB-1284); the session, which `keep_alive` alone still holds, dies with its transport as this returns.
+            detail::registry_lifetime::frame lifetime{this};
             keep_alive->on(qb::io::async::event::extracted{});
+            if (lifetime.destroyed())
+                return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
             const auto still = _sessions.find(ident);
             if (still == _sessions.cend() || still->second != keep_alive)
                 return {
