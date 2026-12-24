@@ -1828,7 +1828,7 @@ struct ThrowingHooks {
             static_cast<void>(endpoint.finish_stream_session(ev.connection_id, ev.id));
         if (std::exchange(open_on_data, false)) {
             static_cast<void>(endpoint.open_bidirectional_stream_session(42)); // the fake opens bidirectional stream 0
-            ended_after_open = endpoint.is_ended_stream(42, 0);
+            ended_after_open = endpoint.__is_ended_stream__(42, 0);
         }
     }
     void
@@ -1852,10 +1852,10 @@ public:
     feed(qb::io::async::quic::event::stream_data const &ev) {
         return feed_stream_data(ev);
     }
-    /// admit_stream_data() called directly, outside any dispatch, as a facade of one's own may call it.
+    /// __admit_stream_data__() called directly, outside any dispatch, as a facade of one's own may call it.
     bool
     admit(qb::io::async::quic::event::stream_data const &ev) {
-        return admit_stream_data(*this, ev, server_role());
+        return __admit_stream_data__(*this, ev, server_role());
     }
     /// The same, its credit counted.
     bool
@@ -2045,7 +2045,7 @@ TEST(QuicAdapterServer, AStreamSessionWhoseHandlerThrowsEndsAndItsStreamIsReset)
     // Disposed of; the backend reports its stream closed on its own connection, in the same poll: the registry forgets
     // the session there, and the stream's end with it.
     EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the ended session outlived its stream's close";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the end of a stream that closed was kept";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "the end of a stream that closed was kept";
     EXPECT_EQ(raw->send_stream_data_calls, 1) << "only the next stream's answer is handed over: the ended session's is dropped";
     EXPECT_EQ(quic_adapter_test::quic_eos, 1) << "on(eos) was told to the ended session";
     auto *next = server.stream_session(5, 4);
@@ -2523,7 +2523,7 @@ TEST(QuicAdapterServer, AFinishedStreamIsStoppedAtThePeersNextDataAndWhatItDrops
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!"); // answers, then asks to end: FIN
     server.poll();
     ASSERT_TRUE(raw->sent_stream_fin);
-    ASSERT_TRUE(server.is_ended_stream(5, 0));
+    ASSERT_TRUE(server.__is_ended_stream__(5, 0));
     ASSERT_EQ(raw->extended_bytes, 4u);
 
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "more!"); // the peer still sends: one batch
@@ -2537,7 +2537,7 @@ TEST(QuicAdapterServer, AFinishedStreamIsStoppedAtThePeersNextDataAndWhatItDrops
     EXPECT_EQ(raw->extended_bytes, 14u) << "the bytes dropped for the finished stream were not given back";
     EXPECT_EQ(server.hooks, 1) << "a new session was admitted for the finished stream";
     EXPECT_EQ(server.received, "") << "the endpoint was told data for the finished stream";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stop's own close did not forget the stream";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "the stop's own close did not forget the stream";
 }
 
 /**
@@ -2557,10 +2557,10 @@ TEST(QuicAdapterServer, AFinishedStreamWhosePeerFinishesItsHalfIsNotStopped) {
     server.poll();
     EXPECT_EQ(raw->stop_stream_calls, 0) << "a stream whose peer finished its half was stopped";
     EXPECT_EQ(raw->extended_bytes, 8u);
-    EXPECT_TRUE(server.is_ended_stream(5, 0)) << "the finished stream was forgotten before it closed";
+    EXPECT_TRUE(server.__is_ended_stream__(5, 0)) << "the finished stream was forgotten before it closed";
     quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::finished);
     server.poll();
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stream's full close did not forget it";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "the stream's full close did not forget it";
 }
 
 /**
@@ -2692,7 +2692,7 @@ TEST(QuicAdapterServer, APeerInitiatedUnidirectionalStreamGetsNoFin) {
     EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
     EXPECT_EQ(raw->send_stream_data_calls, 0) << "a FIN went out on a stream with no half of ours";
     EXPECT_FALSE(raw->sent_stream_fin);
-    EXPECT_TRUE(server.is_ended_stream(5, 2));
+    EXPECT_TRUE(server.__is_ended_stream__(5, 2));
     quic_adapter_test::queue_stream_data(*raw, 5, 2, "more");
     server.poll();
     EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer's half of a finished unidirectional stream was not stopped";
@@ -2705,7 +2705,7 @@ TEST(QuicAdapterServer, APeerInitiatedUnidirectionalStreamGetsNoFin) {
 
 /**
  * @test A STOP_SENDING close of a finished stream stops our read before the stream is forgotten
- * @brief forget_stream() ran on every stream_closed, half closes included: a stop_sending close of a
+ * @brief __forget_stream__() ran on every stream_closed, half closes included: a stop_sending close of a
  *        stream our side had finished -- the peer's half may still send -- forgot it, and the peer's next data admitted
  *        a new session mid-stream. Our read is stopped first now, and the stream forgotten at that stop's own close.
  */
@@ -2717,7 +2717,7 @@ TEST(QuicAdapterServer, AStopSendingCloseOfAFinishedStreamStopsOurReadBeforeTheS
 
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "bye!");
     server.poll();
-    ASSERT_TRUE(server.is_ended_stream(5, 0));
+    ASSERT_TRUE(server.__is_ended_stream__(5, 0));
 
     quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::stop_sending);
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "more"); // behind it: before our stop's own close
@@ -2726,15 +2726,15 @@ TEST(QuicAdapterServer, AStopSendingCloseOfAFinishedStreamStopsOurReadBeforeTheS
     EXPECT_EQ(server.hooks, 1) << "the peer's data after the half close admitted a new session mid-stream";
     EXPECT_EQ(server.received, "");
     EXPECT_EQ(raw->extended_bytes, 8u);
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "the stop's own close did not forget the stream";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "the stop's own close did not forget the stream";
 
     // A reset close of a finished stream -- the peer's half ended -- forgets it at once.
     quic_adapter_test::queue_stream_data(*raw, 5, 4, "bye!");
     server.poll();
-    ASSERT_TRUE(server.is_ended_stream(5, 4));
+    ASSERT_TRUE(server.__is_ended_stream__(5, 4));
     quic_adapter_test::queue_stream_closed(*raw, 5, 4, qb::io::quic::stream_close_reason::reset);
     server.poll();
-    EXPECT_FALSE(server.is_ended_stream(5, 4));
+    EXPECT_FALSE(server.__is_ended_stream__(5, 4));
     EXPECT_EQ(raw->stop_stream_calls, 1) << "a stream whose peer reset its half was stopped";
 }
 
@@ -2811,7 +2811,7 @@ TEST(QuicAdapterServer, AStreamTheApplicationOpensWhoseSessionIsRefusedIsRemembe
     EXPECT_EQ(server.hooks, 2) << "the batch's data for the refused stream admitted a new session";
     EXPECT_EQ(server.received, "open") << "the endpoint was told data for the refused stream";
     EXPECT_EQ(raw->extended_bytes, 8u) << "the data dropped for the refused stream was not given back";
-    EXPECT_FALSE(server.is_ended_stream(42, 0)) << "the reset's own close did not forget the refused stream";
+    EXPECT_FALSE(server.__is_ended_stream__(42, 0)) << "the reset's own close did not forget the refused stream";
 }
 
 /**
@@ -2958,7 +2958,7 @@ TEST(QuicAdapterServer, ASessionTheApplicationTookOutOfTheRegistryIsStillFlushed
 
 /**
  * @test A stream that closes under a session still going on gives back what the session's input held
- * @brief forget_stream() erased a live session with no credit: what its input held -- half a frame -- was
+ * @brief __forget_stream__() erased a live session with no credit: what its input held -- half a frame -- was
  *        received, and no one would read it; ngtcp2 credits only what it never delivered. Its connection's window
  *        shrank by it.
  */
@@ -3043,7 +3043,7 @@ TEST(QuicAdapterServer, ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds) {
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
     EXPECT_EQ(raw->reset_stream_calls, 0);
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a session past its stream's close left a mark no close will erase";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a session past its stream's close left a mark no close will erase";
     EXPECT_EQ(raw->extended_bytes, 6u) << "its input was given back twice, or never";
 }
 
@@ -3067,7 +3067,7 @@ TEST(QuicAdapterServer, AStreamThatClosesUnderTheDeliveryOfAnEndedSessionGetsNoF
     EXPECT_FALSE(server.finish_stream_session(*session)) << "the finish said it sent a FIN on a stream that had closed";
     EXPECT_EQ(raw->fin_calls, 0) << "a FIN went out on a stream that had closed";
     EXPECT_EQ(raw->sent_stream_bytes, 4u) << "what the session published before its stream closed was not delivered";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a stream that had closed was remembered as ended";
 }
 
 /**
@@ -3139,7 +3139,7 @@ TEST(QuicAdapterServer, ASessionForgottenAtItsStreamsCloseIsNeitherResetNorSentO
     held->disconnect();
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that had closed was reset";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a stream that had closed was remembered as ended";
 }
 
 /**
@@ -3478,7 +3478,7 @@ TEST(QuicAdapterServer, ASessionTakenOutOfTheRegistryIsToldWhenItsStreamClosesWh
     held->disconnect();
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that had closed was reset";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream that had closed was remembered as ended";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a stream that had closed was remembered as ended";
 }
 
 /**
@@ -3537,7 +3537,7 @@ TEST(QuicAdapterServer, ASessionTakenOutWhoseStreamIsRegisteredAgainIsToldItsStr
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_EQ(raw->reset_stream_calls, 0) << "the end of the session taken out reset the stream of the new one";
     EXPECT_EQ(server.stream_session(5, 0), second);
-    EXPECT_FALSE(server.is_ended_stream(5, 0));
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0));
 }
 
 /**
@@ -3593,7 +3593,7 @@ TEST(QuicAdapterServer, DataForTheStreamOfATakenOutSessionItsHolderDroppedResets
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
     ASSERT_NE(held, nullptr);
-    ASSERT_EQ(server.taken_out_count(), 1u);
+    ASSERT_EQ(server.__taken_out_count__(), 1u);
     held.reset(); // dropped by its holder, unended
 
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
@@ -3602,7 +3602,7 @@ TEST(QuicAdapterServer, DataForTheStreamOfATakenOutSessionItsHolderDroppedResets
     EXPECT_EQ(server.stream_session(5, 0), nullptr);
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the abandoned stream was not reset";
     EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what the session held, or what came, was not given back";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3623,7 +3623,7 @@ TEST(QuicAdapterServer, TheCloseOfTheStreamOfATakenOutSessionItsHolderDroppedGiv
     server.poll();
     EXPECT_EQ(raw->extended_bytes, 6u) << "what the session held was lost to the connection's window";
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a closed stream was reset";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3645,7 +3645,7 @@ TEST(QuicAdapterServer, AHalfCloseOfTheStreamOfATakenOutSessionItsHolderDroppedR
     server.poll();
     EXPECT_EQ(raw->reset_stream_calls, 1) << "our half of the abandoned stream was left open: the peer waits for it";
     EXPECT_EQ(raw->extended_bytes, 6u) << "what the session held was lost to the connection's window";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3671,14 +3671,14 @@ TEST(QuicAdapterServer, ATakenOutSessionWhoseStreamIsRegisteredAgainGivesBackWha
         EXPECT_EQ(raw->extended_bytes, 6u) << "what the first session held was not given back at the registration";
         const auto second = server.session_handle(5, 0);
         server.unregisterSession(5, 0); // the second taken out in turn: its entry where the first one's was
-        EXPECT_EQ(server.taken_out_count(), 1u);
+        EXPECT_EQ(server.__taken_out_count__(), 1u);
         if (!dropped) {
             held->disconnect();
             EXPECT_FALSE(server.flush_stream_session(*held));
         }
         EXPECT_EQ(raw->extended_bytes, 6u) << "what the first session held was given back twice";
         EXPECT_EQ(raw->reset_stream_calls, 0) << "the first session's end reset the second one's stream";
-        EXPECT_EQ(server.taken_out_count(), 1u) << "the second session's entry was lost";
+        EXPECT_EQ(server.__taken_out_count__(), 1u) << "the second session's entry was lost";
     }
 }
 
@@ -3706,14 +3706,14 @@ TEST(QuicAdapterServer, ASessionItsOwnReadTookOutThenDroppedGivesBackWhatItHeldA
     server.poll();
     quic_adapter_test::quic_frame_hook = nullptr;
     ASSERT_NE(taken, nullptr);
-    ASSERT_EQ(server.taken_out_count(), 1u);
+    ASSERT_EQ(server.__taken_out_count__(), 1u);
     ASSERT_EQ(raw->extended_bytes, 4u);
     taken.reset(); // dropped, unended
 
     quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset);
     server.poll();
     EXPECT_EQ(raw->extended_bytes, 6u) << "what its input held when its read returned was lost to the connection's window";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3769,7 +3769,7 @@ TEST(QuicAdapterServer, ASessionFinishedThenDroppedPastAStopOfItsReadIsNotResetB
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream whose FIN left was reset behind it";
     EXPECT_EQ(raw->stop_stream_calls, 1) << "the stream was stopped again at our own stop's report";
     EXPECT_EQ(raw->fin_calls, 1);
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3823,13 +3823,13 @@ TEST(QuicAdapterServer, ASessionOnlyTheRegistryHoldsAtACloseOfOneHalfLeavesOurHa
     quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset, true); // the peer's half
     server.poll();
     EXPECT_EQ(raw->reset_stream_calls, 1) << "our half of the stream was left open";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
  * @test Data admitted outside a dispatch for a taken-out stream whose close is queued stops it before anything else
  * @brief Huly QB-1283: the drop of such data gave its bytes back, then read and wrote the taken-out
- *        entry. Outside a dispatch -- a facade of one's own calling admit_stream_data() -- the credit drains the
+ *        entry. Outside a dispatch -- a facade of one's own calling __admit_stream_data__() -- the credit drains the
  *        endpoint's events, whose whole close of the stream erased that entry: a use after free (AddressSanitizer reads
  *        it). The stop is decided and recorded before any call.
  */
@@ -3847,7 +3847,7 @@ TEST(QuicAdapterServer, DataAdmittedOutsideADispatchForATakenOutStreamWhoseClose
 
     EXPECT_FALSE(server.admit({5, 0, std::string_view{"more", 4}, false}));
     EXPECT_EQ(raw->stop_stream_calls, 1) << "the peer's half was not stopped";
-    EXPECT_EQ(server.taken_out_count(), 0u) << "the whole close did not settle the taken-out session";
+    EXPECT_EQ(server.__taken_out_count__(), 0u) << "the whole close did not settle the taken-out session";
 }
 
 /**
@@ -3888,14 +3888,14 @@ TEST(QuicAdapterServer, ATakenOutSessionDroppedWhoseStreamSeesNoMoreEventIsSettl
     auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
     ASSERT_NE(held, nullptr);
     held.reset();
-    ASSERT_EQ(server.taken_out_count(), 1u);
+    ASSERT_EQ(server.__taken_out_count__(), 1u);
 
     quic_adapter_test::queue_stream_data(*raw, 5, 4, "okay"); // another stream's event
     server.poll();
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left was never reset";
     EXPECT_EQ(raw->reset_stream_id, 0u);
     EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what the dropped session held was not given back";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3919,7 +3919,7 @@ TEST(QuicAdapterServer, ASessionTakenOutThatNobodyElseHoldsLeavesItsStreamResetN
     server.poll();
     EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream it left was never reset";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -3949,7 +3949,7 @@ TEST(QuicAdapterServer, ASessionDisposedOfDirectlyLeavesItsStreamResetNotToASeco
         EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
         EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream it left was never reset";
         EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what it held, or what came, was not given back";
-        EXPECT_EQ(server.taken_out_count(), 0u);
+        EXPECT_EQ(server.__taken_out_count__(), 0u);
     }
 }
 
@@ -3994,7 +3994,7 @@ TEST(QuicAdapterServer, ASessionItsProtocolEndedWhoseFinIsRefusedLeavesItsStream
     EXPECT_THROW(server.poll(), std::runtime_error);
     EXPECT_EQ(raw->fin_calls, 0);
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream whose FIN did not leave was left open";
-    EXPECT_TRUE(server.is_ended_stream(5, 0));
+    EXPECT_TRUE(server.__is_ended_stream__(5, 0));
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
     server.poll();
     EXPECT_EQ(raw->stop_stream_calls, 0) << "the reset stream was read as finished";
@@ -4044,7 +4044,7 @@ TEST(QuicAdapterServer, ASessionItsCreationHookTakesOutLeavesNoSessionToTell) {
     server.poll();
     ASSERT_EQ(server.created, 3);
     EXPECT_EQ(raw->reset_stream_calls, 3);
-    EXPECT_EQ(server.taken_out_count(), 0u) << "a refused session was kept as one taken out";
+    EXPECT_EQ(server.__taken_out_count__(), 0u) << "a refused session was kept as one taken out";
 }
 
 /**
@@ -4163,7 +4163,7 @@ TEST(QuicAdapterServer, ASessionHeldPastItsConnectionsCloseIsNeitherResetNorReme
     held->disconnect();
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream of a connection that is gone was reset";
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a stream of a connection that is gone was remembered: nothing will erase it";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a stream of a connection that is gone was remembered: nothing will erase it";
 
     // Every connection's sessions cleared at once (clearSessions()): the same.
     quic_adapter_test::queue_stream_data(*raw, 6, 0, "okay");
@@ -4174,12 +4174,12 @@ TEST(QuicAdapterServer, ASessionHeldPastItsConnectionsCloseIsNeitherResetNorReme
     other->disconnect();
     EXPECT_FALSE(server.flush_stream_session(*other));
     EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream of a cleared registry was reset";
-    EXPECT_FALSE(server.is_ended_stream(6, 0)) << "a stream of a cleared registry was remembered";
+    EXPECT_FALSE(server.__is_ended_stream__(6, 0)) << "a stream of a cleared registry was remembered";
 }
 
 /**
  * @test A facade of one's own that admits data outside a dispatch hears a handler's throw once the hand-over is done
- * @brief Huly QB-1283: admit_stream_data() opened no scope. Called outside a dispatch, each send of the
+ * @brief Huly QB-1283: __admit_stream_data__() opened no scope. Called outside a dispatch, each send of the
  *        hand-over was the endpoint's outermost call, and what a handler under it threw left between the send and the
  *        release of its bytes: the next hand-over sent them again. It is one call of the endpoint now.
  */
@@ -4411,7 +4411,7 @@ TEST(QuicAdapterServer, AnOwnTypesSessionHeldPastItsStreamsCloseLeavesNoMarkWhen
     held->end();
     EXPECT_FALSE(server.flush_stream_session(*held));
     EXPECT_TRUE(held->is_disposed());
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "a session past its stream's close left a mark no close will erase";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a session past its stream's close left a mark no close will erase";
 }
 
 /**
@@ -4655,7 +4655,7 @@ TEST(QuicAdapterServer, AnOutputOfOnesOwnWhoseMoveCopiesIsSentOnce) {
 /**
  * @test Data fed to a stream remembered as ended is given back through the credit of feed_stream_data()
  * @brief A facade of one's own that calls feed_stream_data() directly had the payload of an ended stream
- *        dropped uncredited; admit_stream_data() gives it back.
+ *        dropped uncredited; __admit_stream_data__() gives it back.
  */
 TEST(QuicAdapterServer, FeedingAStreamRememberedAsEndedGivesItsDataBack) {
     quic_adapter_test::reset_quic_witnesses();
@@ -4665,7 +4665,7 @@ TEST(QuicAdapterServer, FeedingAStreamRememberedAsEndedGivesItsDataBack) {
     server.read_cap = 4;
 
     EXPECT_FALSE(server.feed({5, 8, std::string_view{"12345678", 8}, false})); // the read bound ends it: remembered
-    ASSERT_TRUE(server.is_ended_stream(5, 8));
+    ASSERT_TRUE(server.__is_ended_stream__(5, 8));
     std::uint64_t credited = 0;
     EXPECT_FALSE(server.feed_crediting({5, 8, std::string_view{"abcd", 4}, false}, credited));
     EXPECT_EQ(credited, 4u) << "the data of a stream remembered as ended was dropped uncredited";
@@ -4770,22 +4770,22 @@ TEST(QuicAdapterServer, ClearingSessionsForgetsTheEndedStreams) {
     const auto finish = [&](std::uint64_t connection_id, std::uint64_t stream_id) {
         quic_adapter_test::queue_stream_data(*raw, connection_id, stream_id, "bye!"); // finished: no close reported
         server.poll();
-        ASSERT_TRUE(server.is_ended_stream(connection_id, stream_id));
+        ASSERT_TRUE(server.__is_ended_stream__(connection_id, stream_id));
     };
 
     finish(5, 0);
     finish(6, 0);
     server.clearSessions(5);
-    EXPECT_FALSE(server.is_ended_stream(5, 0)) << "clearSessions(connection) kept the connection's ended stream";
-    EXPECT_TRUE(server.is_ended_stream(6, 0)) << "clearSessions(connection) forgot another connection's ended stream";
+    EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "clearSessions(connection) kept the connection's ended stream";
+    EXPECT_TRUE(server.__is_ended_stream__(6, 0)) << "clearSessions(connection) forgot another connection's ended stream";
     server.clearSessions();
-    EXPECT_FALSE(server.is_ended_stream(6, 0)) << "clearSessions() kept an ended stream";
+    EXPECT_FALSE(server.__is_ended_stream__(6, 0)) << "clearSessions() kept an ended stream";
 
     finish(7, 0);
     raw->stats.active_connections = 1;
     raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, 7, 0, 0, "bye", {}});
     server.poll();
-    EXPECT_FALSE(server.is_ended_stream(7, 0)) << "a connection's close kept its ended stream";
+    EXPECT_FALSE(server.__is_ended_stream__(7, 0)) << "a connection's close kept its ended stream";
 }
 
 /**
@@ -6150,7 +6150,7 @@ TEST(QuicAdapterServer, AFlushOrAFinishOfASessionOnlyTheRegistryHoldsKeepsItAliv
             EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dead session left was not settled once";
             EXPECT_EQ(raw->reset_stream_id, 4u);
             EXPECT_EQ(server.stream_session(5, 0), nullptr);
-            EXPECT_EQ(server.taken_out_count(), 0u);
+            EXPECT_EQ(server.__taken_out_count__(), 0u);
         }
     }
 }
@@ -6169,13 +6169,13 @@ TEST(QuicAdapterServer, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWithout
     auto held = quic_adapter_test::take_out_with_two_unread(server, *raw);
     ASSERT_NE(held, nullptr);
     held.reset();
-    ASSERT_EQ(server.taken_out_count(), 1u);
+    ASSERT_EQ(server.__taken_out_count__(), 1u);
 
     server.poll(); // a drain that brings no event
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left waited for another stream's event";
     EXPECT_EQ(raw->reset_stream_id, 0u);
     EXPECT_EQ(raw->extended_bytes, 4u + 2u) << "what the dropped session held was not given back";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -6194,13 +6194,13 @@ TEST(QuicAdapterConnector, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWith
     ASSERT_EQ(raw->extended_bytes, 4u);
     client.unregisterSession(0, 1);
     held.reset();
-    ASSERT_EQ(client.taken_out_count(), 1u);
+    ASSERT_EQ(client.__taken_out_count__(), 1u);
 
     client.poll(); // a drain that brings no event
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left waited for another stream's event";
     EXPECT_EQ(raw->reset_stream_id, 1u);
     EXPECT_EQ(raw->extended_bytes, 4u + 2u) << "what the dropped session held was not given back";
-    EXPECT_EQ(client.taken_out_count(), 0u);
+    EXPECT_EQ(client.__taken_out_count__(), 0u);
 }
 
 /**
@@ -6226,7 +6226,7 @@ TEST(QuicAdapterServer, AServedSessionDisposedOfDirectlyIsSettledAfterTheDrainAn
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the disposed session left was never reset";
     EXPECT_EQ(raw->reset_stream_id, 0u);
     EXPECT_EQ(raw->extended_bytes, 6u) << "what its input held was not given back";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "more");
     server.poll();
@@ -6254,7 +6254,7 @@ TEST(QuicAdapterServer, AServedSessionWhoseCreationHookThrowsIsRefusedOnceAndLea
     EXPECT_EQ(server.hooks, 2);
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the refused stream was reset again, as one its session left unended";
     EXPECT_EQ(raw->reset_stream_id, 0u);
-    EXPECT_EQ(server.taken_out_count(), 0u) << "the refused session was kept to be settled";
+    EXPECT_EQ(server.__taken_out_count__(), 0u) << "the refused session was kept to be settled";
     EXPECT_NE(server.stream_session(5, 4), nullptr) << "the event after the throw in the batch was lost";
 }
 
@@ -6389,7 +6389,7 @@ public:
 
     void
     settle() {
-        settle_taken_out_streams(*this, server_role());
+        __settle_taken_out_streams__(*this, server_role());
     }
     void
     on(ThrowingQuicStreamSession &session) {
@@ -6476,7 +6476,7 @@ TEST(QuicAdapterServer, WhatAHandlerThrowsUnderASettlementMadeOutsideAnyCallGoes
     server.throw_on_close = true;   // the reset's close: its handler throws
     EXPECT_THROW(server.settle(), std::runtime_error) << "what the close's handler threw under the settlement was swallowed";
     EXPECT_EQ(raw->reset_stream_calls, 1);
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
 /**
@@ -6576,7 +6576,7 @@ TEST(QuicAdapterServer, ASettlementWhoseResetFailsSettlesTheOthersAndTheEventIsS
     quic_adapter_test::queue_stream_data(*raw, 5, 8, "next"); // an event of another stream
     EXPECT_NO_THROW(server.poll()) << "a reset that failed in the settlement went on from it";
     EXPECT_EQ(raw->reset_stream_calls, 2) << "the settlement stopped at the reset that failed";
-    EXPECT_EQ(server.taken_out_count(), 0u);
+    EXPECT_EQ(server.__taken_out_count__(), 0u);
     EXPECT_NE(server.stream_session(5, 8), nullptr) << "the event the settlement ran beside was lost";
 }
 
@@ -6703,7 +6703,7 @@ public:
     void
     settled() {
         ++settled_calls;
-        taken_out_at_settled = taken_out_count();
+        taken_out_at_settled = __taken_out_count__();
         if (std::exchange(send_once, false)) // a send drains again, and settled() follows that drain too: once
             send_datagram(std::string_view{"late"});
     }
@@ -6773,7 +6773,7 @@ TEST(QuicAdapterConnector, ACreationHookThatEndsTheTransportMarksAndResetsNothin
     client.poll();
     ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
     EXPECT_EQ(raw->reset_stream_calls, 0) << "the old connection's stream was reset on the new one";
-    EXPECT_FALSE(client.is_ended_stream(0, 1)) << "the new connection's stream was remembered as ended";
+    EXPECT_FALSE(client.__is_ended_stream__(0, 1)) << "the new connection's stream was remembered as ended";
     quic_adapter_test::queue_stream_data(*raw, 0, 1, "more"); // the new connection's stream of the same id
     client.poll();
     EXPECT_NE(client.stream_session(0, 1), nullptr) << "the new connection's stream was dropped";
@@ -6782,7 +6782,7 @@ TEST(QuicAdapterConnector, ACreationHookThatEndsTheTransportMarksAndResetsNothin
 /**
  * @test A stream session opened whose creation hook ends the transport is not refused on the connection its close
  *       opened
- * @brief Huly QB-1283: open_stream_session() refused it -- marked and reset -- on connection 0, the new
+ * @brief Huly QB-1283: __open_stream_session__() refused it -- marked and reset -- on connection 0, the new
  *        connection, whose first stream of that id the application opens next.
  */
 TEST(QuicAdapterConnector, AStreamSessionOpenedWhoseHookEndsTheTransportIsNotRefusedOnTheConnectionItsCloseOpened) {
@@ -6795,7 +6795,7 @@ TEST(QuicAdapterConnector, AStreamSessionOpenedWhoseHookEndsTheTransportIsNotRef
     EXPECT_EQ(client.open_bidirectional_stream_session(), nullptr); // the fake opens bidirectional stream 0
     ASSERT_TRUE(client.reconnected) << "the hook's send did not end the transport: the case proves nothing";
     EXPECT_EQ(raw->reset_stream_calls, 0) << "the old connection's stream was reset on the new one";
-    EXPECT_FALSE(client.is_ended_stream(0, 0)) << "the new connection's stream 0 was remembered as ended";
+    EXPECT_FALSE(client.__is_ended_stream__(0, 0)) << "the new connection's stream 0 was remembered as ended";
 }
 
 /**
@@ -7143,7 +7143,7 @@ TEST(QuicAdapterConnector, AStreamCloseWhoseHandlingEndedTheTransportIsNotToldTo
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
     quic_adapter_test::queue_stream_data(*raw, 0, 1, "end!"); // its protocol ends it: its stream finished, remembered so
     client.poll();
-    ASSERT_TRUE(client.is_ended_stream(0, 1)) << "the stream was not remembered as finished: the case proves nothing";
+    ASSERT_TRUE(client.__is_ended_stream__(0, 1)) << "the stream was not remembered as finished: the case proves nothing";
     raw->stop_step = [raw] {
         raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw)); // the stop's drain fails the transport
     };
@@ -12741,7 +12741,7 @@ TEST(QuicRegistryIndex, AConnectionsCloseLeavesNoEntryOfItWhateverItsDestructors
     registry.clearSessions(1);
     EXPECT_FALSE(registry.on_destroyed) << "no session of the connection was destroyed by its close";
     EXPECT_EQ(registry.session(1, 12), nullptr);
-    EXPECT_EQ(registry.taken_out_count(), 0u);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u);
     EXPECT_FALSE(door::lists(registry, 1)) << "the close left its connection listed, " << door::listed(registry, 1) << " id(s)";
 
     registry.on_destroyed = [&registry](quic_adapter_close_test::Session &) {
@@ -12754,8 +12754,8 @@ TEST(QuicRegistryIndex, AConnectionsCloseLeavesNoEntryOfItWhateverItsDestructors
     registry.clearSessions(2);
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session(2, 100), nullptr);
-    EXPECT_EQ(registry.taken_out_count(), 0u) << "a session taken out for a connection that is gone was kept";
-    EXPECT_FALSE(registry.is_ended_stream(2, 200)) << "a stream of a connection that is gone stays remembered as ended";
+    EXPECT_EQ(registry.__taken_out_count__(), 0u) << "a session taken out for a connection that is gone was kept";
+    EXPECT_FALSE(registry.__is_ended_stream__(2, 200)) << "a stream of a connection that is gone stays remembered as ended";
     EXPECT_FALSE(door::lists(registry, 2)) << "the close left its connection listed, " << door::listed(registry, 2) << " id(s)";
 
     EXPECT_EQ(registry.session_count(), 4u);
@@ -12849,7 +12849,7 @@ TEST(QuicRegistryIndex, AWalkingCloseHoldsNoPlaceInTheTableAcrossTheReleaseOfASe
     registry.clearSessions();
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
-    EXPECT_EQ(registry.taken_out_count(), 0u);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u);
 }
 
 namespace quic_adapter_end_test {
@@ -12974,7 +12974,7 @@ TEST(QuicRegistryEnd, ARegistryBeingDestroyedListsNoKeyItTakesIn) {
     std::size_t listed   = 0;
     seen.armed           = [&] {
         door::feed(*seen.registry, 9, 0);
-        taken_in = seen.registry->is_ended_stream(9, 0);
+        taken_in = seen.registry->__is_ended_stream__(9, 0);
         listed   = door::listed(*seen.registry, 9);
     };
     registry.reset();
@@ -13033,7 +13033,7 @@ TEST(QuicRegistryClear, ADestructorFindsNoSessionAndTheOneItAdmitsOutlivesTheCle
     EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
     EXPECT_EQ(registry->session_count(), 1u);
     EXPECT_NE(registry->session(9, 0), nullptr) << "a session admitted under the clear went with it";
-    EXPECT_EQ(registry->taken_out_count(), 0u);
+    EXPECT_EQ(registry->__taken_out_count__(), 0u);
     registry->clearSessions(9);
     EXPECT_EQ(seen.order.size(), 13u) << "the session admitted under the clear is not its connection's";
 }
@@ -15980,7 +15980,7 @@ destroyed_where_a_close_settles_a_session_taken_out() {
     facade->poll();
     auto owner = facade->session_handle(connection_id, 0);
     facade->unregisterSession(connection_id, 0);
-    lifetime::require(owner != nullptr && facade->taken_out_count() == 1, "the session is taken out, the program's alone");
+    lifetime::require(owner != nullptr && facade->__taken_out_count__() == 1, "the session is taken out, the program's alone");
     the().events.push_back(an_event<F>(kind::datagram, connection_id, 0)); // told by the drain of that credit
     the().at_told = [&owner] {
         owner.reset();
@@ -16293,7 +16293,7 @@ public:
     }
     void
     hand_over_with_its_class(qb::io::test::DummyQuicStreamSession &session) {
-        static_cast<void>(flush_session(*this, session, server_role()));
+        static_cast<void>(__flush_session__(*this, session, server_role()));
     }
 };
 } // namespace quic_adapter_hand_over_owner_test
@@ -16414,7 +16414,7 @@ public:
     }
     bool
     admit(event_of_data const &ev) {
-        return this->admit_stream_data(*this, ev, this->server_role());
+        return this->__admit_stream_data__(*this, ev, this->server_role());
     }
 };
 
@@ -16495,7 +16495,7 @@ no_mark_outlives_a_refused_stream(door by) {
             };
             static_cast<void>(rig.enter(by));
             EXPECT_EQ(rig.server.session_count(), what == act::nothing ? 1u : 0u);
-            EXPECT_FALSE(rig.server.is_ended_stream(peer, 0)) << "the stream closed and its mark stayed";
+            EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 0)) << "the stream closed and its mark stayed";
         }
     }
 }
@@ -16520,8 +16520,8 @@ no_mark_outlives_a_stream_reset_under_two_hooks() {
             EXPECT_EQ(outer == nullptr, reset == 0);
             EXPECT_EQ(inner == nullptr, reset == 3);
             EXPECT_EQ(rig.server.session_count(), 1u);
-            EXPECT_FALSE(rig.server.is_ended_stream(peer, 0)) << "the outer stream's mark stayed";
-            EXPECT_FALSE(rig.server.is_ended_stream(peer, 3)) << "the inner stream's mark stayed";
+            EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 0)) << "the outer stream's mark stayed";
+            EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 3)) << "the inner stream's mark stayed";
         }
     }
 }
@@ -16546,7 +16546,7 @@ a_refused_stream_still_open_is_marked() {
             EXPECT_EQ(rig.raw->reset_stream_id, 0u);
             // Under a dispatch the close of the peer's half is told once the data's handlers returned: nothing more comes.
             const bool none_to_come = what == act::stops_then_throws && by == door::dispatched;
-            EXPECT_EQ(rig.server.is_ended_stream(peer, 0), !none_to_come);
+            EXPECT_EQ(rig.server.__is_ended_stream__(peer, 0), !none_to_come);
         }
     }
 }
@@ -16561,10 +16561,10 @@ a_refusal_after_a_reset_one_is_marked() {
         rig.reset(session.id());
     };
     EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr); // stream 3
-    EXPECT_FALSE(rig.server.is_ended_stream(peer, 3));
+    EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 3));
     rig.server.set_max_sessions(1);
     EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr);
-    EXPECT_TRUE(rig.server.is_ended_stream(peer, 3)) << "the refusal took the answer of the one before it";
+    EXPECT_TRUE(rig.server.__is_ended_stream__(peer, 3)) << "the refusal took the answer of the one before it";
 }
 
 /// Two refusals, one under the other's hook, each of a stream its hook reset or left open: each stream is marked by its
@@ -16590,8 +16590,8 @@ two_nested_refusals_each_answer_for_their_stream() {
                 ends(session.id(), session.id() == 0 ? outer_resets : inner_resets);
             };
             EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
-            EXPECT_EQ(rig.server.is_ended_stream(peer, 0), !outer_resets);
-            EXPECT_EQ(rig.server.is_ended_stream(peer, 3), !inner_resets);
+            EXPECT_EQ(rig.server.__is_ended_stream__(peer, 0), !outer_resets);
+            EXPECT_EQ(rig.server.__is_ended_stream__(peer, 3), !inner_resets);
         }
     }
 }
@@ -16611,8 +16611,8 @@ a_mark_goes_by_its_own_connection() {
                 rig.run(act::closes_the_connection, session.id());
         };
         EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
-        EXPECT_FALSE(rig.server.is_ended_stream(peer, 0)) << "the outer stream's mark stayed past its connection";
-        EXPECT_FALSE(rig.server.is_ended_stream(peer, 3)) << "the inner stream's mark stayed past its connection";
+        EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 0)) << "the outer stream's mark stayed past its connection";
+        EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 3)) << "the inner stream's mark stayed past its connection";
     }
     Rig<Session> rig{true};
     rig.raw->reset_reports_close = false;
@@ -16621,7 +16621,7 @@ a_mark_goes_by_its_own_connection() {
         throw std::runtime_error("the creation hook");
     };
     static_cast<void>(rig.server.admit({9, 0, std::string_view{"data"}, false}));
-    EXPECT_TRUE(rig.server.is_ended_stream(9, 0)) << "a stream not closed yet was not remembered as ended";
+    EXPECT_TRUE(rig.server.__is_ended_stream__(9, 0)) << "a stream not closed yet was not remembered as ended";
 }
 
 /// A server whose stream 0 a session left with four bytes of its input unread: taken out of the registry, held here. The
@@ -16638,7 +16638,7 @@ struct Owing : Rig<qb::io::test::DummyQuicStreamSession> {
         static_cast<void>(server.admit({peer, 0, std::string_view{"data"}, false}));
         held = server.session_handle(peer, 0);
         server.unregisterSession(peer, 0);
-        EXPECT_EQ(server.taken_out_count(), 1u);
+        EXPECT_EQ(server.__taken_out_count__(), 1u);
         EXPECT_EQ(raw->extended_bytes, 0u) << "nothing is owed: the case proves nothing";
     }
     /// Opens stream 0 again, `hook` run for each session made, `queue` once inside the credit.
@@ -16731,7 +16731,7 @@ TEST(QuicAdapterServer, ARefusedStreamItsHookResetLeavesNoMarkWhenItsCreditAdmit
         [&rig] { quic_adapter_test::queue_stream_data(*rig.raw, quic_adapter_mark_test::peer, 4, "data"); });
     EXPECT_EQ(session, nullptr);
     EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4}));
-    EXPECT_FALSE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 0)) << "the stream closed and its mark stayed";
+    EXPECT_FALSE(rig.server.__is_ended_stream__(quic_adapter_mark_test::peer, 0)) << "the stream closed and its mark stayed";
     EXPECT_EQ(rig.server.session_count(), 1u);
 }
 
@@ -16755,8 +16755,8 @@ TEST(QuicAdapterServer, ARefusedStreamStillOpenIsMarkedBeforeItsCreditTellsMoreO
         });
     EXPECT_EQ(session, nullptr);
     EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4})) << "a second session was admitted in the middle of the stream";
-    EXPECT_TRUE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 0)) << "a stream not closed yet was not remembered as ended";
-    EXPECT_FALSE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 4));
+    EXPECT_TRUE(rig.server.__is_ended_stream__(quic_adapter_mark_test::peer, 0)) << "a stream not closed yet was not remembered as ended";
+    EXPECT_FALSE(rig.server.__is_ended_stream__(quic_adapter_mark_test::peer, 4));
     EXPECT_EQ(rig.server.session_count(), 0u);
 }
 
@@ -16790,7 +16790,7 @@ TEST(QuicAdapterServer, AStreamOpenedWhoseSessionItsCreditLosesIsMarkedOnlyWhile
                     quic_adapter_test::queue_stream_data(*rig.raw, t::peer, 4, "data"); // its hook does it
             });
         EXPECT_EQ(session, nullptr);
-        EXPECT_EQ(rig.server.is_ended_stream(t::peer, 0), how == loss::taken_out);
+        EXPECT_EQ(rig.server.__is_ended_stream__(t::peer, 0), how == loss::taken_out);
         EXPECT_EQ(rig.raw->reset_stream_calls, how == loss::taken_out ? 1 : 0);
         EXPECT_EQ(rig.server.stream_session(t::peer, 0) != nullptr, how == loss::replaced);
     }

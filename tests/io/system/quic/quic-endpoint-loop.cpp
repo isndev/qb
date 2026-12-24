@@ -650,7 +650,7 @@ TEST(QuicEndpointLoop, WhatAStreamBringsAfterItsSessionEndedIsGivenBackToTheConn
     client.send_stream_data(first.id(), std::string_view{ended});
     EXPECT_TRUE(pump_until([&] { return client.stream_closed >= 1; }, std::chrono::seconds(5)))
         << "the server never stopped the stream whose session ended";
-    EXPECT_TRUE(pump_until([&] { return !server.is_ended_stream(server.connection_id, first.id()); }, std::chrono::seconds(5)))
+    EXPECT_TRUE(pump_until([&] { return !server.__is_ended_stream__(server.connection_id, first.id()); }, std::chrono::seconds(5)))
         << "the server still remembers the stream as ended once it closed";
     EXPECT_EQ(server.stream_session(server.connection_id, first.id()), nullptr);
 
@@ -2336,7 +2336,7 @@ TEST(QuicEndpointLoop, AStreamItsCreationHookResetLeavesNoMarkOnceItClosed) {
                     EXPECT_EQ(client.open_unidirectional_stream_session() == nullptr, resets || throws);
                 ASSERT_EQ(client.opened.size(), 3u);
                 for (const auto id : client.opened)
-                    EXPECT_FALSE(client.is_ended_stream(0, id)) << "the stream closed and its mark stayed";
+                    EXPECT_FALSE(client.__is_ended_stream__(0, id)) << "the stream closed and its mark stayed";
             }
         }
         server.hook = [&server](qb::io::test::DummyQuicStreamSession &) {
@@ -2345,7 +2345,7 @@ TEST(QuicEndpointLoop, AStreamItsCreationHookResetLeavesNoMarkOnceItClosed) {
         server.opened.clear();
         EXPECT_EQ(server.open_unidirectional_stream_session(server.peer), nullptr);
         ASSERT_EQ(server.opened.size(), 1u);
-        EXPECT_FALSE(server.is_ended_stream(server.peer, server.opened[0])) << "the connection ended and the mark stayed";
+        EXPECT_FALSE(server.__is_ended_stream__(server.peer, server.opened[0])) << "the connection ended and the mark stayed";
         client.close();
         server.close();
     }
@@ -2375,7 +2375,7 @@ TEST(QuicEndpointLoop, AStreamWhoseCreationHookClosedItsConnectionOnItsFirstData
         client.send_stream_data(0, stream.id(), "data", false);
         EXPECT_TRUE(pump_until([&] { return server.closed; }, std::chrono::seconds(10))) << "the connection's close was not told";
         EXPECT_EQ(server.opened, (std::vector<std::uint64_t>{stream.id(), stream.id()}));
-        EXPECT_FALSE(server.is_ended_stream(peer, stream.id())) << "the connection ended and the mark stayed";
+        EXPECT_FALSE(server.__is_ended_stream__(peer, stream.id())) << "the connection ended and the mark stayed";
         client.close();
         server.close();
     }
@@ -2422,8 +2422,8 @@ public:
     held() const {
         std::size_t marks = 0;
         for (const auto &[connection, stream] : refused)
-            marks += this->is_ended_stream(connection, stream) ? 1 : 0;
-        return this->session_count() + marks + this->taken_out_count();
+            marks += this->__is_ended_stream__(connection, stream) ? 1 : 0;
+        return this->session_count() + marks + this->__taken_out_count__();
     }
 };
 

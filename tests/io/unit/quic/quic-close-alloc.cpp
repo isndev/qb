@@ -188,7 +188,7 @@ TEST(QuicCloseAlloc, ClearSessionsLetsEverySessionGoAndAsksForNoMemory) {
     EXPECT_FALSE(injection::fired) << "clearSessions() asked for memory";
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
-    EXPECT_EQ(registry.taken_out_count(), 0u);
+    EXPECT_EQ(registry.__taken_out_count__(), 0u);
 }
 
 namespace quic_close_alloc_end_test {

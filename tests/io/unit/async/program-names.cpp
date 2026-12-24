@@ -1108,7 +1108,7 @@ TEST(ProgramNames, AQuicSessionWithIdsAsDataMembersIsServedOnItsStream) {
     EXPECT_EQ(rig.raw->reset_stream_calls, 1);
     EXPECT_EQ(rig.raw->reset_connection_id, 5u);
     EXPECT_EQ(rig.raw->reset_stream_id, 4u);
-    EXPECT_TRUE(rig.host.is_ended_stream(5, 4));
+    EXPECT_TRUE(rig.host.__is_ended_stream__(5, 4));
     EXPECT_EQ(ended->ended, 1) << "the session that ended was not disposed of";
     EXPECT_EQ(ended->archived, 0) << "the class's own dispose() was called in place of qb's";
 }
@@ -1176,7 +1176,7 @@ TEST(ProgramNames, AQuicSessionWithAnIsDisposedOfItsOwnIsLeftAloneOnceDisposedOf
     ASSERT_NE(other, nullptr);
     other->dispose();
     rig.host.unregisterSession(5, 4);
-    EXPECT_EQ(rig.host.taken_out_count(), 0u) << "a session disposed of was kept as taken out";
+    EXPECT_EQ(rig.host.__taken_out_count__(), 0u) << "a session disposed of was kept as taken out";
 }
 
 /**
@@ -1339,8 +1339,8 @@ TEST(ProgramNames, AQuicSessionWithAnIdOfItsOwnIsServedOnItsStream) {
     EXPECT_FALSE(rig.host.flush_stream_session(*ended));
     EXPECT_EQ(rig.raw->reset_stream_calls, 1);
     EXPECT_EQ(rig.raw->reset_stream_id, 4u) << "another stream was reset";
-    EXPECT_TRUE(rig.host.is_ended_stream(5, 4));
-    EXPECT_FALSE(rig.host.is_ended_stream(5, 777)) << "another stream was remembered as ended";
+    EXPECT_TRUE(rig.host.__is_ended_stream__(5, 4));
+    EXPECT_FALSE(rig.host.__is_ended_stream__(5, 777)) << "another stream was remembered as ended";
 }
 
 /**
@@ -1366,20 +1366,20 @@ TEST(ProgramNames, AQuicSessionWithAConnectionIdOfItsOwnIsServedOnItsConnection)
     EXPECT_FALSE(rig.host.flush_stream_session(*session));
     EXPECT_EQ(rig.raw->reset_stream_calls, 1);
     EXPECT_EQ(rig.raw->reset_connection_id, 5u) << "a stream of another connection was reset";
-    EXPECT_TRUE(rig.host.is_ended_stream(5, 0));
-    EXPECT_FALSE(rig.host.is_ended_stream(42, 0)) << "a stream of another connection was remembered as ended";
+    EXPECT_TRUE(rig.host.__is_ended_stream__(5, 0));
+    EXPECT_FALSE(rig.host.__is_ended_stream__(42, 0)) << "a stream of another connection was remembered as ended";
     rig.raw->reset_reports_close = true;
 
     rig.data(4, "ping");
     auto taken = rig.session(4);
     ASSERT_NE(taken, nullptr);
     rig.host.unregisterSession(5, 4);
-    ASSERT_EQ(rig.host.taken_out_count(), 1u);
+    ASSERT_EQ(rig.host.__taken_out_count__(), 1u);
     EXPECT_TRUE(rig.host.finish_stream_session(*taken));
     EXPECT_EQ(rig.raw->sent_connection_id, 5u) << "its FIN was sent on another connection";
     taken.reset(); // dropped by its holder after its FIN: the stream it leaves is finished
     rig.host.poll();
-    EXPECT_EQ(rig.host.taken_out_count(), 0u);
+    EXPECT_EQ(rig.host.__taken_out_count__(), 0u);
     EXPECT_EQ(rig.raw->reset_stream_calls, 1) << "the stream a taken-out session finished was reset when it was let go";
 }
 
@@ -1837,7 +1837,7 @@ struct feeding_host : quic::server<feeding_host<Session>, Session> {
     using quic::server<feeding_host<Session>, Session>::server;
     void
     more() {
-        EXPECT_FALSE(this->admit_stream_data(*this, {5, 4, "more", false}, true));
+        EXPECT_FALSE(this->__admit_stream_data__(*this, {5, 4, "more", false}, true));
     }
 };
 
@@ -2837,10 +2837,11 @@ struct registry_words {
         place_ = 1, after_ = 1, no_place_left_ = 1, slot_t = 1, entry_t = 1, find_from_ = 1, let_go_in_place_ = 1, close_under_another_ = 1,
         list_for_the_close_ = 1, let_go_the_rest_ = 1, let_go_closed_ = 1, clear_walked_entries_ = 1, tell_taken_out_gone_ = 1,
         close_in_a_large_table_ = 1, taken_ids = 1, chain_places_ = 1, take_places_ = 1, make_index_ = 1, close_by_index_ = 1, list_later_ = 1,
-        slots_a_key = 1, as_endpoint = 1;
+        slots_a_key = 1, as_endpoint = 1, taken_out_count = 1, is_ended_stream = 1, settle_taken_out_streams = 1, open_stream_session = 1,
+        flush_session = 1, finish_session = 1, admit_stream_data = 1, forget_stream = 1, stream_end = 1;
 };
 struct session_words {
-    int _input_returned = 1, outlived_its_server = 1, no_frame = 1, frame_of_its_server = 1, hides_the_registrys_form = 1;
+    int _input_returned = 1, outlived_its_server = 1, no_frame = 1, frame_of_its_server = 1, hides_the_registrys_form = 1, end_dispatch = 1;
 };
 template <typename Program>
 [[nodiscard]] int
@@ -2878,13 +2879,15 @@ registry_words_of(Program const &program) noexcept {
            + program.close_under_another_ + program.list_for_the_close_ + program.let_go_the_rest_ + program.let_go_closed_
            + program.clear_walked_entries_ + program.tell_taken_out_gone_ + program.close_in_a_large_table_ + program.taken_ids
            + program.chain_places_ + program.take_places_ + program.make_index_ + program.close_by_index_ + program.list_later_
-           + program.slots_a_key + program.as_endpoint;
+           + program.slots_a_key + program.as_endpoint + program.taken_out_count + program.is_ended_stream + program.settle_taken_out_streams
+           + program.open_stream_session + program.flush_session + program.finish_session + program.admit_stream_data + program.forget_stream
+           + program.stream_end;
 }
 template <typename Program>
 [[nodiscard]] int
 session_words_of(Program const &program) noexcept {
     return program._input_returned + program.outlived_its_server + program.no_frame + program.frame_of_its_server
-           + program.hides_the_registrys_form;
+           + program.hides_the_registrys_form + program.end_dispatch;
 }
 
 class league;
@@ -2940,7 +2943,7 @@ struct shelf : quic::io_handler<shelf, volume> {
  * @test A server, a connector and their sessions, each with a second base that declares and uses the names qb's registry
  *       and session base have for their own parts
  * @brief Huly QB-1284: a program that compiled with 3.3.0 compiles and means the same. Every name the two classes added for
- *        themselves is behind one reserved member; what a program calls or overrides is a member as before.
+ *        themselves is behind one reserved member; what a facade of one's own calls has a reserved name (`__so__`).
  */
 TEST(ProgramNames, WhatTheRegistryAndTheSessionBaseKeepIsBehindOneName) {
     namespace n                        = program_names_test::words_of_its_own;
@@ -2949,12 +2952,12 @@ TEST(ProgramNames, WhatTheRegistryAndTheSessionBaseKeepIsBehindOneName) {
     n::visitor                     visitor{program_names_test::fake_backend(raw)};
     auto *const                    member = league.register_stream_session(5, 0);
     ASSERT_NE(member, nullptr);
-    EXPECT_EQ(n::registry_words_of(league), 167);
-    EXPECT_EQ(n::registry_words_of(visitor), 167);
-    EXPECT_EQ(n::session_words_of(*member), 5);
+    EXPECT_EQ(n::registry_words_of(league), 176);
+    EXPECT_EQ(n::registry_words_of(visitor), 176);
+    EXPECT_EQ(n::session_words_of(*member), 6);
     auto *const guest = visitor.register_stream_session(0, 0);
     ASSERT_NE(guest, nullptr);
-    EXPECT_EQ(n::session_words_of(*guest), 5);
+    EXPECT_EQ(n::session_words_of(*guest), 6);
 }
 
 /**
@@ -2970,4 +2973,100 @@ TEST(ProgramNames, ARegistryBuildsNoTypeOfTheProgramsNamedAsAnEndpointsFrame) {
     shelf.unregisterSession(5, 0);
     shelf.clearSessions();
     EXPECT_EQ(n::shelf::built, 0);
+}
+
+namespace program_names_test::words_of_its_namespace {
+
+/// What the functions below answer: the program's.
+struct mine {};
+/// Functions and a type of the program's own namespace, with the names and the parameters members of qb's QUIC registry and
+/// session base had. A name used unqualified in a class is looked for in its bases first: the member was called in the
+/// function's place, in silence, wherever the call fitted it.
+mine taken_out_count();
+mine is_ended_stream(std::uint64_t, std::uint64_t);
+mine settle_taken_out_streams(quic::endpoint &, bool);
+mine open_stream_session(quic::endpoint &, std::uint64_t, std::uint64_t);
+template <typename Session>
+mine flush_session(quic::endpoint &, Session &, bool);
+template <typename Session>
+mine finish_session(quic::endpoint &, Session &, bool);
+mine admit_stream_data(quic::endpoint &, quic::event::stream_data const &, bool);
+mine forget_stream(quic::endpoint &, quic::event::stream_closed const &, bool);
+mine end_dispatch();
+struct stream_end {};
+
+template <typename Answer>
+inline constexpr bool the_programs = std::is_same_v<Answer, mine>;
+
+struct singer : player<singer> {
+    using player::player;
+    void
+    sings() {
+        static_assert(the_programs<decltype(end_dispatch())>);
+    }
+};
+struct party : quic::server<party, singer> {
+    using server::server;
+    void
+    words(singer &session, quic::event::stream_data const &data, quic::event::stream_closed const &closed) {
+        static_assert(the_programs<decltype(taken_out_count())>);
+        static_assert(the_programs<decltype(is_ended_stream(std::uint64_t{5}, std::uint64_t{4}))>);
+        static_assert(the_programs<decltype(settle_taken_out_streams(*this, true))>);
+        static_assert(the_programs<decltype(open_stream_session(*this, std::uint64_t{5}, std::uint64_t{4}))>);
+        static_assert(the_programs<decltype(flush_session(*this, session, true))>);
+        static_assert(the_programs<decltype(finish_session(*this, session, true))>);
+        static_assert(the_programs<decltype(admit_stream_data(*this, data, true))>);
+        static_assert(the_programs<decltype(forget_stream(*this, closed, true))>);
+        static_assert(std::is_same_v<stream_end, program_names_test::words_of_its_namespace::stream_end>);
+    }
+};
+
+/// A server and a session of the program's with members of their own under those names, none of which takes a call of qb's:
+/// one qb made by the name alone would not compile.
+template <typename Session>
+struct choir : quic::server<choir<Session>, Session> {
+    using quic::server<choir<Session>, Session>::server;
+    template <typename... Any>
+    void taken_out_count(Any &&...) const = delete;
+    template <typename... Any>
+    void is_ended_stream(Any &&...) const = delete;
+    template <typename... Any>
+    void settle_taken_out_streams(Any &&...) = delete;
+    template <typename... Any>
+    void open_stream_session(Any &&...) = delete;
+    template <typename... Any>
+    void flush_session(Any &&...) = delete;
+    template <typename... Any>
+    void finish_session(Any &&...) = delete;
+    template <typename... Any>
+    void admit_stream_data(Any &&...) = delete;
+    template <typename... Any>
+    void forget_stream(Any &&...) = delete;
+    struct stream_end {};
+};
+struct tenor : player<tenor> {
+    using player::player;
+    void end_dispatch() = delete;
+};
+
+} // namespace program_names_test::words_of_its_namespace
+
+/**
+ * @test A server and its session with members of their own under the names qb's registry and session base had for theirs
+ * @brief Huly QB-1284: qb calls none of the program's, and the streams are opened, read, finished and closed as they were.
+ */
+TEST(ProgramNames, TheRegistryCallsNoMemberTheProgramNamesAsItsEntries) {
+    namespace n = program_names_test::words_of_its_namespace;
+    program_names_test::quic_rig<n::tenor, n::choir> rig;
+    rig.data(4, "ping");
+    const auto session = rig.session(4);
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(rig.raw->extended_bytes, 0u) << "no protocol: what came waits in the session";
+    *session << "pong";
+    EXPECT_TRUE(rig.host.flush_stream_session(*session));
+    EXPECT_EQ(rig.raw->send_stream_data_calls, 1);
+    EXPECT_TRUE(rig.host.finish_stream_session(*session));
+    EXPECT_EQ(rig.raw->fin_calls, 1);
+    rig.closed(4);
+    EXPECT_EQ(rig.host.session_count(), 0u);
 }
