@@ -1794,8 +1794,9 @@ public:
 
     Tally *tally = nullptr;
     Hooks  hooks;
-    bool   answers = false; ///< each message is answered to its sender: output queued, written by the dispatch that read
-    int    in      = 0;     ///< An application's own name: the input whose incomplete tail is dropped is the transport's.
+    bool   answers = false;         ///< each message is answered to its sender: output queued, written by the dispatch that read
+    int    in = 0, pendingRead = 0; ///< An application's own names: the input whose incomplete tail is dropped is the transport's.
+    int    transport = 0;           ///< ... and so is the socket a disconnection is told about.
 
     DoomedDatagrams()
         : qb::io::async::with_timeout<DoomedDatagrams>(qb::duration::zero()) {}
@@ -1863,8 +1864,9 @@ protected:
         qb::io::async::init();
         object        = std::make_unique<Object>();
         object->tally = &tally;
-        ASSERT_EQ(object->transport().bind_v4(0, "127.0.0.1"), 0);
-        to = qb::io::endpoint().as_in("127.0.0.1", object->transport().local_endpoint().port());
+        auto &socket  = static_cast<qb::io::transport::udp &>(*object).transport();
+        ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+        to = qb::io::endpoint().as_in("127.0.0.1", socket.local_endpoint().port());
         object->start();
         ASSERT_TRUE(peer.init());
         ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);

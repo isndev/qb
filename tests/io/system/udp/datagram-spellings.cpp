@@ -111,7 +111,7 @@ public:
     int begins_past_the_cap = 0, out_as_it_stands = 0, kept_head_may_leave = 0;
     int _write_pass = 0, _head_tries = 0;
     // Nor its input, nor the bound of its queue.
-    int in = 0, max_write_buffer_size = 0;
+    int in = 0, pendingRead = 0, max_write_buffer_size = 0;
 
     std::size_t
     pendingWrite() const noexcept {

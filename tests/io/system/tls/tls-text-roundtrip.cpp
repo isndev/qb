@@ -57,6 +57,7 @@
 
 #include <qb/io/async.h>
 #include <qb/io/protocol/text.h>
+#include <qb/io/stream.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 
@@ -806,7 +807,7 @@ TEST(TlsTextRoundtrip, AnInputComponentReadsWhatItsTlsStreamHolds) {
 }
 
 // =============================================================================
-// An application's own `read` and `pendingWrite`, while OpenSSL waits for the peer
+// An application's own names, over a TLS transport
 // =============================================================================
 //
 // While a handshake is under way a TLS object asks whether output is queued, and makes the reads OpenSSL needs even when
@@ -814,18 +815,28 @@ TEST(TlsTextRoundtrip, AnInputComponentReadsWhatItsTlsStreamHolds) {
 
 namespace tls_text_roundtrip_test {
 
-/// A standalone object whose `read` and `pendingWrite` are numbers. It echoes each line.
-class OwnNames : public use<OwnNames>::tcp::ssl::client<> {
+/// A standalone object that gives names of its transport to numbers of its own. It echoes each line, and the line "pause"
+/// suspends its reading.
+template <typename Transport>
+class OwnNames : public async::tcp::client<OwnNames<Transport>, Transport> {
+    using base_t = async::tcp::client<OwnNames<Transport>, Transport>;
+
 public:
     using Protocol = qb::protocol::text::command<OwnNames>;
 
-    int         read = 0, pendingWrite = 0;
+    int         read = 0, pendingRead = 0, pendingWrite = 0, transport = 0, held_input = 0, last_read_filled = 0;
     std::size_t waited = 0; ///< `pending_write` events: a write pass that left output queued
     std::size_t echoed = 0;
 
+    [[nodiscard]] auto &
+    socket() noexcept {
+        return base_t::transport();
+    }
     void
-    on(Protocol::message &&message) {
+    on(typename Protocol::message &&message) {
         ++echoed;
+        if (message.text == "pause")
+            this->pause_reading();
         *this << message.text << Protocol::end;
     }
     void
@@ -833,53 +844,245 @@ public:
         ++waited;
         EXPECT_EQ(event.bytes, this->out().size());
     }
+    void
+    on(async::event::disconnected &&) {}
 };
+
+/// qb's TLS transport, counting what it is asked of the octets its session holds.
+class CountingTransport : public transport::stcp {
+public:
+    static inline int asked = 0;
+    [[nodiscard]] std::size_t
+    held_input() const noexcept {
+        ++asked;
+        return transport::stcp::held_input();
+    }
+};
+
+/// A transport of the program's own whose socket tells of a later handshake (`rehandshaking()`), never of the first.
+class SilentSocket : public tcp::ssl::socket {
+public:
+    SilentSocket() = default;
+    SilentSocket &
+    operator=(tcp::ssl::socket &&taken) noexcept {
+        tcp::ssl::socket::operator=(std::move(taken));
+        return *this;
+    }
+    bool handshaking() const = delete;
+};
+class SilentTransport : public qb::io::stream<SilentSocket> {
+public:
+    static constexpr bool
+    is_secure() noexcept {
+        return true;
+    }
+};
+
+/// An `OwnNames` on the server's side of a connection with no TLS octet exchanged yet, and its raw client.
+template <typename Transport>
+struct OwnNamesLink {
+    qb::io::test::tls_pair pair;
+    OwnNames<Transport>    object;
+    std::string            received; ///< what the client read
+
+    [[nodiscard]] ::testing::AssertionResult
+    open() {
+        if (!require_ssl_files())
+            return ::testing::AssertionFailure() << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+        async::init();
+        tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+        if (listener.listen_v4(0, "127.0.0.1") != 0)
+            return ::testing::AssertionFailure() << "listen_v4 failed";
+        pair.client.set_insecure(); // self-signed local cert
+        if (auto opened = qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair); !opened)
+            return opened;
+        object.socket() = std::move(pair.server);
+        object.start();
+        return ::testing::AssertionSuccess();
+    }
+    /// The loop run until both ends have completed the handshake, the client's driven by hand.
+    [[nodiscard]] bool
+    handshakes(std::chrono::milliseconds budget = 5s) {
+        return pump_until(
+                   [&] {
+                       if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
+                           return true;
+                       return pair.client.handshake_complete() && SSL_in_init(object.socket().ssl_handle()) == 0;
+                   },
+                   budget)
+               && pair.client.handshake_complete();
+    }
+    /// The loop run until the client has read `expected`, all it ever read.
+    [[nodiscard]] bool
+    receives(std::string_view expected) {
+        static_cast<void>(pump_until(
+            [&] {
+                if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
+                    return true;
+                char      octets[64];
+                const int got = pair.client.read(octets, sizeof octets);
+                if (got > 0)
+                    received.append(octets, static_cast<std::size_t>(got));
+                return received.size() >= expected.size();
+            },
+            5s));
+        return received == expected;
+    }
+    [[nodiscard]] bool
+    sends(std::string_view text) {
+        return pair.client.write(text.data(), text.size()) == static_cast<int>(text.size());
+    }
+    /// Whether the object is handed nothing more: a window in which nothing must happen.
+    [[nodiscard]] bool
+    is_handed_nothing() {
+        const auto before = object.echoed;
+        return !pump_until([&] { return object.echoed != before; }, 50ms);
+    }
+    ~OwnNamesLink() {
+        static_cast<void>(pair.client.disconnect());
+    }
+};
+
+class OwnRegistry;
+
+/// A server's session over TLS whose output and transport are numbers.
+class OwnSession : public use<OwnSession>::tcp::ssl::client<OwnRegistry> {
+public:
+    using client::client;
+    using Protocol = qb::protocol::text::command<OwnSession>;
+
+    int out = 0, transport = 0;
+
+    void
+    on(Protocol::message &&) {}
+};
+
+class OwnRegistry : public use<OwnRegistry>::tcp::ssl::io_handler<OwnSession> {};
 
 } // namespace tls_text_roundtrip_test
 
 TEST(TlsTextRoundtrip, AnObjectThatNamesItsOwnReadAndPendingWriteHandshakesByItsTransports) {
+    {
+        tls_text_roundtrip_test::OwnNamesLink<transport::stcp> link;
+        ASSERT_TRUE(link.open());
+        auto &object = link.object;
+        object.pause_reading();
+        object << "hello\n";
+        EXPECT_TRUE(object.has_pending_write());
+        EXPECT_TRUE(pump_until([&] { return object.waited != 0u; }, 5s)) << "the greeting did not wait for the peer's handshake";
+        EXPECT_TRUE(link.receives("hello\n")) << link.received;
+
+        ASSERT_TRUE(link.sends("ping\n"));
+        EXPECT_TRUE(link.is_handed_nothing()) << "a line was handed over while the reading was suspended";
+        object.resume_reading();
+        EXPECT_TRUE(link.receives("hello\nping\n")) << link.received;
+        EXPECT_EQ(object.echoed, 1u);
+    }
+    async::listener::current.clear();
+}
+
+// Nothing is queued here, so no write drives the handshake: the reads the suspension leaves to OpenSSL do, alone.
+TEST(TlsTextRoundtrip, ASuspendedObjectWithNothingToSayHandshakesByItsReads) {
+    {
+        tls_text_roundtrip_test::OwnNamesLink<transport::stcp> link;
+        ASSERT_TRUE(link.open());
+        auto &object = link.object;
+        object.pause_reading();
+        EXPECT_TRUE(link.handshakes()) << "a suspended object did not read its peer's handshake";
+        EXPECT_FALSE(object.has_pending_write());
+        EXPECT_EQ(object.waited, 0u) << "the case proves nothing: output was queued";
+
+        ASSERT_TRUE(link.sends("ping\n"));
+        EXPECT_TRUE(link.is_handed_nothing()) << "a line was handed over while the reading was suspended";
+        object.resume_reading();
+        EXPECT_TRUE(link.receives("ping\n")) << link.received;
+    }
+    async::listener::current.clear();
+}
+
+// A suspension that begins with an empty input and octets still inside the TLS session: no event of the socket announces
+// them, so the resume asks for them.
+TEST(TlsTextRoundtrip, AResumeReadsWhatTheTlsSessionHoldsBehindAnEmptyInput) {
+    {
+        tls_text_roundtrip_test::OwnNamesLink<transport::stcp> link;
+        ASSERT_TRUE(link.open());
+        auto &object = link.object;
+        ASSERT_TRUE(link.handshakes());
+        object.set_max_read_buffer_size(6u);       // one line a read
+        ASSERT_TRUE(link.sends("pause\nlater\n")); // one record
+        EXPECT_TRUE(link.receives("pause\n")) << link.received;
+        EXPECT_TRUE(link.is_handed_nothing());
+        ASSERT_EQ(object.in().size(), 0u) << "the case proves nothing: the suspension retained input";
+        ASSERT_EQ(SSL_pending(object.socket().ssl_handle()), 6) << "the case proves nothing: the session holds no octet";
+        object.resume_reading();
+        EXPECT_TRUE(link.receives("pause\nlater\n")) << link.received;
+    }
+    async::listener::current.clear();
+}
+
+// A read that took less than it asked for has emptied its record: the TLS library is asked nothing more for it.
+TEST(TlsTextRoundtrip, AReadThatEmptiedItsRecordAsksTheTlsSessionNothing) {
+    using tls_text_roundtrip_test::CountingTransport;
+    {
+        tls_text_roundtrip_test::OwnNamesLink<CountingTransport> link;
+        ASSERT_TRUE(link.open());
+        ASSERT_TRUE(link.handshakes());
+        CountingTransport::asked = 0;
+        ASSERT_TRUE(link.sends("ping\n"));
+        EXPECT_TRUE(link.receives("ping\n")) << link.received;
+        EXPECT_EQ(CountingTransport::asked, 0);
+    }
+    async::listener::current.clear();
+}
+
+// A transport that tells nothing of its first handshake: under a suspension that handshake waits for the resume.
+TEST(TlsTextRoundtrip, AFirstHandshakeItsTransportDoesNotTellWaitsForTheResume) {
+    {
+        tls_text_roundtrip_test::OwnNamesLink<tls_text_roundtrip_test::SilentTransport> link;
+        ASSERT_TRUE(link.open());
+        link.object.pause_reading();
+        EXPECT_FALSE(link.handshakes(50ms)) << "the reading of a suspended object went on";
+        link.object.resume_reading();
+        EXPECT_TRUE(link.handshakes());
+        ASSERT_TRUE(link.sends("ping\n"));
+        EXPECT_TRUE(link.receives("ping\n")) << link.received;
+    }
+    async::listener::current.clear();
+}
+
+// Output a session still has queued when its transport is extracted is missing from the stream, whose end must not say it
+// is whole: no close_notify. With nothing queued the next owner ends it with one.
+TEST(TlsTextRoundtrip, AnExtractedStreamIsMarkedCutByTheTransportsQueueWhateverTheSessionNames) {
     using namespace tls_text_roundtrip_test;
     ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
     async::init();
     qb::io::tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
     ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
-    qb::io::test::tls_pair pair;
-    pair.client.set_insecure(); // self-signed local cert
-    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
-    {
-        OwnNames object;
-        object.transport() = std::move(pair.server);
-        object.start();
-        object.pause_reading(); // the handshake's reads are made all the same
-        object << "hello" << OwnNames::Protocol::end;
-        EXPECT_TRUE(object.has_pending_write());
-        EXPECT_TRUE(pump_until([&] { return object.waited != 0u; }, 5s)) << "the greeting did not wait for the peer's handshake";
-
-        std::string received;
-        const auto  receives = [&](std::string_view expected) {
-            return pump_until(
-                [&] {
-                    if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
-                        return true;
-                    char      octets[64];
-                    const int got = pair.client.read(octets, sizeof octets);
-                    if (got > 0)
-                        received.append(octets, static_cast<std::size_t>(got));
-                    return received.size() >= expected.size();
-                },
-                5s);
-        };
-        EXPECT_TRUE(receives("hello\n"));
-        EXPECT_EQ(received, "hello\n");
-
-        ASSERT_EQ(pair.client.write("ping\n", 5), 5);
-        static_cast<void>(pump_until([&] { return object.echoed != 0u; }, 50ms));
-        EXPECT_EQ(object.echoed, 0u) << "a line was handed over while the reading was suspended";
-        object.resume_reading();
-        EXPECT_TRUE(receives("hello\nping\n"));
-        EXPECT_EQ(received, "hello\nping\n");
-        EXPECT_EQ(object.echoed, 1u);
+    for (const bool queued : {true, false}) {
+        SCOPED_TRACE(queued ? "output queued" : "nothing queued");
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure(); // self-signed local cert
+        ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+        OwnRegistry registry;
+        auto *const session = registry.registerSession(std::move(pair.server));
+        ASSERT_NE(session, nullptr);
+        if (queued)
+            *session << "lost" << OwnSession::Protocol::end; // the loop does not run: it stays queued
+        auto [socket, taken] = registry.extractSession(session->id());
+        ASSERT_TRUE(taken);
+        pair.server = std::move(socket);
+        ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+        static_cast<void>(pair.server.disconnect());
+        EXPECT_TRUE(pump_until(
+            [&] {
+                char octet = 0;
+                return pair.client.read(&octet, 1) < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno());
+            },
+            5s))
+            << "the client never saw the end of the stream";
+        EXPECT_EQ((SSL_get_shutdown(pair.client.ssl_handle()) & SSL_RECEIVED_SHUTDOWN) == 0, queued);
+        pair.server.close();
+        pair.client.close();
     }
-    static_cast<void>(pair.client.disconnect());
     async::listener::current.clear();
 }

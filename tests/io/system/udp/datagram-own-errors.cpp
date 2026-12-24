@@ -335,7 +335,8 @@ public:
     std::size_t              writes              = 0;
     std::size_t              eos_events          = 0;
     std::size_t              answered            = 0;
-    qb::io::endpoint         notice_to; ///< Where "notify" sends its second datagram.
+    qb::io::endpoint         notice_to;          ///< Where "notify" sends its second datagram.
+    int                      head_writes_on = 0; ///< An application's name: whether the head of the queue writes on is the transport's to say.
 
     int
     write() noexcept {

@@ -546,16 +546,22 @@ class SpelledFileReader : public qb::io::use<SpelledFileReader>::file {
 public:
     using Protocol = qb::protocol::text::command<SpelledFileReader>;
 
-    int                   lines   = 0;
-    int                   read    = 0;
-    int                   flush   = 0;
-    bool                  eof     = false;
-    int                   close   = 0;
-    static constexpr bool do_read = false;
+    int                   lines       = 0;
+    int                   read        = 0;
+    int                   flush       = 0;
+    bool                  eof         = false;
+    int                   close       = 0;
+    int                   pendingRead = 0;
+    int                   ends        = 0; ///< `eof` events: a read that left nothing unread
+    static constexpr bool do_read     = false;
 
     void
     on(Protocol::message &&) {
         ++lines;
+    }
+    void
+    on(qb::io::async::event::eof &&) {
+        ++ends;
     }
 };
 
@@ -579,6 +585,7 @@ TEST(KernelEvents, AFileWatchReadsThroughItsComponentWhenTheApplicationNamesItsO
         EXPECT_TRUE(qb::io::test::pump_until([&] { return reader.lines == 3; }, std::chrono::seconds(5)))
             << "the file watcher did not deliver all three lines";
         EXPECT_EQ(reader.lines, 3);
+        EXPECT_GT(reader.ends, 0) << "what is left unread was not asked of the file";
         reader.disconnect();
     }
     qb::io::async::listener::current.clear();

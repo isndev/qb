@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -98,10 +99,11 @@ public:
     using Protocol = qb::protocol::text::command<TextServerClient>;
 
     // Neither registration nor the echo loop may resolve a transport operation on this class.
-    int transport_io_type = 0, start = 0, disconnect = 0, shared = 0;
+    int transport_io_type = 0, start = 0, disconnect = 0, shared = 0, transport = 0, has_server = 0;
     int read = 0, in = 0, flush = 0, eof = 0, write = 0, pendingWrite = 0, max_write_buffer_size = 0;
 
     std::function<void()> on_extracted; ///< run once, by the hook of this session's extraction
+    std::function<void()> on_line;      ///< run once, by the handler of a line, which then answers nothing
 
     explicit TextServerClient(IOServer &server)
         : client(server) {}
@@ -109,6 +111,8 @@ public:
     void
     on(Protocol::message &&msg) {
         EXPECT_EQ(msg.text.size(), sizeof(TEXT_MESSAGE) - 1);
+        if (const auto hook = std::exchange(on_line, nullptr))
+            return hook();
         *this << msg.text << Protocol::end; // echo
         g_msg_server.fetch_add(1);
     }
@@ -117,6 +121,8 @@ public:
         if (auto hook = std::exchange(on_extracted, nullptr))
             hook();
     }
+    void
+    on(async::event::disconnected &&) {}
 };
 
 class TextServer : public use<TextServer>::tcp::server<TextServerClient> {
@@ -216,6 +222,35 @@ TEST_F(SessionRoundtripTest, ExtractionAnswersWithTheTransportsSocketWhateverThe
     peer.close();
 }
 
+// A handler that takes its session out of the registry drops the registry's owner. The dispatch holds one of its own,
+// asked of the TCP base: this session's `shared` is a number.
+TEST_F(SessionRoundtripTest, ADispatchHoldsItsSessionWhateverTheSessionNames) {
+    using namespace text_rt;
+    TextServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    const auto port = server.transport().local_endpoint().port();
+    server.start();
+
+    qb::io::tcp::socket peer, taken;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", port), SocketStatus::Done);
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
+    const auto                            ident   = server.sessions().begin()->first;
+    const std::weak_ptr<TextServerClient> session = server.sessions().begin()->second;
+    bool                                  handled = false, alive_in_its_handler = false;
+    session.lock()->on_line = [&] {
+        taken                = server.extractSession(ident).first;
+        alive_in_its_handler = !session.expired();
+        handled              = true;
+    };
+    const std::string line = std::string(TEXT_MESSAGE) + '\n';
+    ASSERT_EQ(peer.write(line.data(), line.size()), static_cast<int>(line.size()));
+    EXPECT_TRUE(pump_until([&] { return handled; }, 5s));
+    EXPECT_TRUE(alive_in_its_handler) << "the session was destroyed under its own handler";
+    EXPECT_TRUE(session.expired()) << "the dispatch kept the session past its end";
+    taken.close();
+    peer.close();
+}
+
 // =============================================================================
 // An application's `in`, where the loop asks for the input without reading it
 // =============================================================================
@@ -247,7 +282,7 @@ class Reader : public use<Reader>::tcp::client<> {
 public:
     using Protocol = OneOctetTooMany<Reader>;
 
-    int in       = 0;
+    int in = 0, out = 0, pendingRead = 0;
     int messages = 0;
     int ended    = 0;
     int reason   = -99;
@@ -255,6 +290,10 @@ public:
     [[nodiscard]] auto &
     input() noexcept {
         return client::in();
+    }
+    [[nodiscard]] auto &
+    output() noexcept {
+        return client::out();
     }
     /// `reset_for_reconnect()` is protected: a client that opens its next connection itself calls it.
     void
@@ -290,11 +329,13 @@ TEST_F(SessionRoundtripTest, AFrameLongerThanItsInputIsRefusedWhateverTheClientN
 
 TEST_F(SessionRoundtripTest, AReconnectEmptiesTheTransportsBuffersWhateverTheClientNames) {
     own_in::Reader client;
+    EXPECT_FALSE(client.has_pending_read());
     client.input() << "unread";
-    client.out() << "unsent";
+    client.output() << "unsent";
+    EXPECT_TRUE(client.has_pending_read()) << "the input is the transport's, whatever the client names";
     client.next_connection();
     EXPECT_EQ(client.input().size(), 0u);
-    EXPECT_EQ(client.out().size(), 0u);
+    EXPECT_EQ(client.output().size(), 0u);
 }
 
 // =============================================================================
@@ -564,11 +605,8 @@ class LingerSession : public use<LingerSession>::tcp::client<LingerServer> {
 public:
     using Protocol = qb::protocol::text::command<LingerSession>;
 
-    // ExtractingALingeringSessionCancelsItsLinger must cancel the io timer even with this member.
-    void
-    cancel_linger() {
-        ADD_FAILURE() << "extraction called the application instead of the io base";
-    }
+    // ExtractingALingeringSessionCancelsItsLinger: the extraction asks the io base whether it can cancel its linger.
+    int cancel_linger = 0;
 
     explicit LingerSession(IOServer &server)
         : client(server) {}
