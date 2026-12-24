@@ -263,6 +263,55 @@ TEST(QuicCloseAlloc, ARetryOfAKeptBatchThatFailsAgainStillDrainsItsPacketsAndKee
     EXPECT_TRUE(server.closed.empty());
 }
 
+namespace quic_close_kept_test {
+/// The same server, whose handler of a close writes it down, then throws -- an int: nothing allocated.
+struct Throwing : Server {
+    using Server::Server;
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &event) override {
+        closed.push_back(event.connection_id);
+        throw 7;
+    }
+};
+} // namespace quic_close_kept_test
+
+/**
+ * @test Under a close, a peer that cannot be listed is skipped, and what a handler throws after it still goes on
+ * @brief A listing that fails under close() is not kept for a retry: its `connected` is skipped, and the batch goes on
+ *        to the closes. The batch knows a listing's failure from a handler's exception by a mark the listing sets as it
+ *        fails, read once: left set, the exception of a handler told later in the same batch was taken for a listing's
+ *        failure -- skipped under a close, held by nobody -- and close() returned as if nothing had been thrown. One
+ *        batch here: a peer whose listing is refused, then the listener's close, whose handler throws.
+ */
+TEST(QuicCloseAlloc, UnderACloseAHandlersExceptionAfterAPeerThatCannotBeListedStillGoesOn) {
+    namespace t = quic_close_kept_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto       *raw = new qb::io::test::FakeQuicBackend;
+    t::Throwing server{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.connected.reserve(2);
+    server.closed.reserve(2);
+    raw->queued_events.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    raw->queued_events.push_back({t::backend_event::kind::connection_closed, 0, 0, 0, {}, {}});
+
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true;
+    int thrown                              = 0;
+    try {
+        server.close();
+    } catch (int value) {
+        thrown = value;
+    } catch (...) {
+        thrown = -1;
+    }
+    quic_close_alloc_test::injection::every = false;
+    EXPECT_TRUE(quic_close_alloc_test::injection::fired) << "the peer's listing did not try to allocate";
+    EXPECT_EQ(thrown, 7) << "what the close's handler threw did not go on from close()";
+    EXPECT_TRUE(server.connected.empty()) << "a peer that could not be listed was told connected";
+    EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{0}));
+}
+
 namespace quic_close_told_test {
 using endpoint      = qb::io::async::quic::endpoint;
 using backend_event = qb::io::quic::backend_event;

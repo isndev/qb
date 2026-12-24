@@ -10156,6 +10156,32 @@ TEST(QuicAdapterConnector, OnceAStreakOfFailedEventDrainsEndedADrainArmsTheBacke
 }
 
 /**
+ * @test A drain that finds no deadline cancels a timer pass that waits to run
+ * @brief A drain whose backend has no deadline stops the endpoint's timer. A timer that fired is no longer started: its
+ *        pass waits in the loop until the callbacks of that turn run, and a drain made before it -- another watcher's
+ *        callback of the same turn -- cancels it, as a stop always did. The stop is made only for a timer that is started
+ *        or whose pass waits; made only for a started one, the pass that waited ran after the backend had said it has
+ *        no deadline. The waiting pass is made as the loop makes it (fed), on a timer that is not started.
+ */
+TEST(QuicAdapterConnector, ADrainThatFindsNoDeadlineCancelsATimerPassThatWaits) {
+    namespace t                       = quic_adapter_timer_test;
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint ep{make_fake(raw)};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    auto *const timer = ep.*t::private_member<t::timer_event>::pointer;
+    ASSERT_NE(timer, nullptr);
+    ASSERT_FALSE(timer->is_active()) << "the backend has no deadline: the timer is not started";
+    timer->feed_event(EV_TIMER); // its pass waits, as when it fired earlier in the loop's turn
+    ASSERT_TRUE(timer->is_pending());
+
+    ep.poll(); // a drain before that pass runs: the backend has no deadline
+    EXPECT_FALSE(timer->is_pending()) << "the pass that waited was left to run";
+    qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_EQ(raw->timeout_calls, 0) << "a timer pass ran after a drain that found no deadline";
+}
+
+/**
  * @test A timer pass that fails is tried again no sooner than a backoff
  * @brief Huly QB-1283: a timer pass whose failure lasts -- an allocation building a close's event -- left the backend's
  *        deadline in the past, and the timer was re-armed at it: a loop pass, a held exception and a log line each. A
@@ -11313,6 +11339,34 @@ INSTANTIATE_TEST_SUITE_P(EveryKind, QuicAdapterLifetimeByKindDeathTest,
                                            qb::io::quic::backend_event::kind::stream_closed, qb::io::quic::backend_event::kind::datagram,
                                            qb::io::quic::backend_event::kind::stream_limit_raised),
                          quic_adapter_lifetime_test::kind_name);
+
+/**
+ * @test An endpoint destroyed from a batch's handler that then throws is refused before what was thrown is held
+ * @brief Huly QB-1284: the batch's loop catches what a handler throws and holds it in the endpoint. The events it tells
+ *        last are told bare -- the frame's mark is read before the next event, not after each --, so its catch reads the
+ *        mark first: a handler that destroyed the endpoint and then threw is refused there. Without that read the catch
+ *        held the exception in freed memory, a use-after-free a sanitizer reports before the refusal's line. Two events
+ *        in the batch: the second is not told.
+ */
+TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromABatchsHandlerThatThenThrowsIsRefused) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_adapter_lifetime_test;
+    EXPECT_DEATH(([] {
+                     FakeQuicBackend *raw = nullptr;
+                     auto             ep  = std::make_unique<t::DoomedByOneKind>(make_fake(raw));
+                     t::require(ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the endpoint connects");
+                     ep->kind       = qb::io::quic::backend_event::kind::stream_data;
+                     ep->at_handler = [&ep] {
+                         ep.reset();
+                         throw std::runtime_error("thrown after the destruction");
+                     };
+                     raw->queued_events.push_back(t::an_event_of(qb::io::quic::backend_event::kind::stream_data));
+                     raw->queued_events.push_back(t::an_event_of(qb::io::quic::backend_event::kind::stream_data));
+                     ep->poll();
+                     t::require(false, "the handler was not told, or the destruction did not stop the process");
+                 }()),
+                 t::refused_cleanly());
+}
 
 /**
  * @test A class derived from the endpoint that takes a frame around the program's code is refused before it reads itself

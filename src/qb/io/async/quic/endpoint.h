@@ -51,6 +51,20 @@ private:
     // The backend hands over a whole vector. Keep it intact instead of growing a queue per datagram.
     // Only a backlog needs another node. Acquire it before the backend gives up any packets;
     // keep two empty nodes for subsequent batches and drains that return nothing.
+    /// What a drain fetched from its backend, in the drain's frame: nearly every drain fetches nothing, and the end of
+    /// that empty vector is two tests when it is in line. Under g++ its destructor is forced there with all it calls:
+    /// g++ spends one inline budget a unit, and left the vector's own out of line in some -- a call and a loop's frame
+    /// at every drain. clang puts it in line by itself, and forced there it cost a send more: it is left alone.
+    template <typename T>
+    struct fetched {
+        std::vector<T> all;
+#if defined(__GNUC__) && !defined(__clang__)
+        [[gnu::flatten, gnu::always_inline]]
+#endif
+        inline ~fetched() noexcept {
+        }
+    };
+
     struct packet_queue {
         using batch = std::vector<qb::io::quic::packet>;
         batch       current;
@@ -89,10 +103,10 @@ private:
                 take_behind_a_backlog(source);
                 return true;
             }
-            auto packets = source.drain_packets();
-            if (packets.empty())
+            fetched<qb::io::quic::packet> packets{source.drain_packets()};
+            if (packets.all.empty())
                 return false;
-            return adopt(packets);
+            return adopt(packets.all);
         }
         /// The batch the backend handed over becomes the queue's, whole: nothing waited. True: datagrams wait.
         QB_NOINLINE bool
@@ -169,9 +183,6 @@ private:
     // connection it never had (Huly QB-1283).
     bool _backend_started = false;
     bool _starting        = false; ///< A start owns the transport until its outcome is known, including under backend_replaced().
-    // A batch being told: what a handler's work did that the rest of the batch must read -- the epoch moved, the
-    // transport failed, the endpoint closed (`tell_batch()`, Huly QB-1284). Set by each of those, read once an event.
-    bool _dispatch_moved = false;
     // The packet drains that failed since one last completed: a failure that follows a failure leaves its retry to the
     // timer -- asked of the writable event, a drain failing again before anything moved spun (Huly QB-1283) --,
     // armed no later than a backoff this count lengthens (`packet_drain_retry()`): left to the backend's expiry
@@ -309,14 +320,25 @@ private:
                 owner._started_under_a_close = 0;
         }
     };
-    // The ordinary batch stays in its drain's frame. A nested close or start finds its suffix through _active_batch,
-    // named while that batch's handlers run and no longer, and _batch_at, the event after the one being told. On a
-    // failed peer insertion the endpoint takes that batch into _batch for the next drain to retry, from _batch_at:
-    // _batch holds events only then, and the event drains are failing (`_event_drain_failures`) for as long as it does.
-    std::vector<qb::io::quic::backend_event>  _batch;
-    std::size_t                               _batch_at            = 0;
-    std::vector<qb::io::quic::backend_event> *_active_batch        = nullptr;
-    std::uint64_t                             _listener_close_code = 0;
+    // The ordinary batch stays in its drain's frame. On a failed peer insertion the endpoint takes that batch into
+    // _batch for the next drain to retry, from the event _batch_at: _batch holds events only then, and the event drains
+    // are failing (`_event_drain_failures`) for as long as it does.
+    std::vector<qb::io::quic::backend_event> _batch;
+    std::size_t                              _batch_at = 0;
+    // The batch being told, named while its handlers run and no longer: three words in the frame of the function that
+    // tells it (`tell_batch()`). `at` is the event whose handler runs: a close or a start under that handler finds the
+    // batch's rest after it. `until` is how far the events are told in a row, the one word the loop reads an event:
+    // what the rest of the batch must read -- a handler's work moved the epoch, failed the transport or closed the
+    // endpoint; the endpoint destroyed is among them, its destructor closes -- brings it back to the batch's first event
+    // (`end_the_row()`), and from there the loop reads its frame's mark, the epoch and the filters before each event
+    // (Huly QB-1284: one flag for the three was read at each event, beside the mark and the batch's bound).
+    struct telling {
+        std::vector<qb::io::quic::backend_event> *batch;
+        qb::io::quic::backend_event              *at;
+        qb::io::quic::backend_event              *until;
+    };
+    telling      *_telling             = nullptr;
+    std::uint64_t _listener_close_code = 0;
     // Drains of this endpoint on the stack, their reap and drained()
     // included: what a start from those hooks keeps, or a start under a drain
     // run from them, is the outermost drain's, which passes again after them.
@@ -588,9 +610,9 @@ protected:
         };
         // The batch a drain is telling, from the event after the one whose handler runs. A batch kept between drains
         // holds nothing for a take-out: close() tells it first, and a failed transport told every peer's close itself.
-        if (_active_batch)
-            for (auto i = _batch_at; i < _active_batch->size(); ++i)
-                take((*_active_batch)[i]);
+        if (_telling)
+            for (auto *event = _telling->at + 1, *const end = _telling->batch->data() + _telling->batch->size(); event != end; ++event)
+                take(*event);
         for (auto &event : held)
             take(event);
         for (std::size_t i = 0; i < peers.size(); ++i) {
@@ -609,7 +631,12 @@ protected:
     /// Whether closes are left to tell. None kept is the answer of nearly every drain: read first, without the count.
     [[nodiscard]] bool
     closes_pending() const noexcept {
-        return !_pending_closes.empty() && _pending_told + _deferred_closes < _pending_closes.size();
+        return !_pending_closes.empty() && closes_left_to_tell();
+    }
+    /// Its count, out of line: only a start, a set_backend() or a failed transport after connections keeps any.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    closes_left_to_tell() const noexcept {
+        return _pending_told + _deferred_closes < _pending_closes.size();
     }
 
     /// The closes a start under a close's handler left to a later pass (`_deferred_closes`), let go: told by whoever
@@ -703,14 +730,14 @@ protected:
     void
     replaced_backend() noexcept {
         ++_transport_epoch;
-        _dispatch_moved        = true;  // the batch being told, if any, ends
+        end_the_row();                  // the batch being told, if any, ends
         _packet_drain_failures = 0;     // a new backend's first failure is a first
         _client_close_told     = false; // nor is it the backend whose close was told
         _timer_failures        = 0;
         // A batch kept for a later drain is of the generation that ended: dropped, unannounced. The batch being told
         // ends by the epoch that moved (tell_batch()), once the handler that runs has returned: it may still read its
         // event.
-        if (_active_batch != &_batch)
+        if (!_telling || _telling->batch != &_batch)
             _batch.clear();
         _event_drain_failures = 0;
         tell_backend_replaced();
@@ -871,7 +898,9 @@ protected:
             return;
         }
         if (deadline == std::chrono::steady_clock::time_point::max()) {
-            _timer_event->stop();
+            // Stopped only when it is started, or its callback waits (a stop cancels that too): else the call does nothing.
+            if (_timer_event->is_active() || _timer_event->is_pending())
+                _timer_event->stop();
             return;
         }
         if (deadline == _armed_for && _timer_event->is_active())
@@ -909,7 +938,7 @@ protected:
         // the socket refuses there is that failure, told as before.
         let_go(its_socket::failed);
         const bool failed_before = std::exchange(_transport_failed, true); // it fails once, until a start succeeds
-        _dispatch_moved          = true;                                   // the batch being told, if any, reads it
+        end_the_row();                                                     // the batch being told, if any, reads it
         if (!failed_before)
             ++_transport_epoch;
         // Released, and nothing told again: a client whose close was told, a transport that failed before (QB-1284).
@@ -1239,10 +1268,10 @@ private:
                     if (_event_drain_failures != 0) [[unlikely]] {
                         told |= tell_after_a_failed_drain(frame); // a kept batch first; the streak ends as it returns
                     } else {
-                        auto batch = _backend->drain_events();
-                        if (!batch.empty()) {
+                        fetched<qb::io::quic::backend_event> batch{_backend->drain_events()};
+                        if (!batch.all.empty()) {
                             told = true;
-                            tell_batch(frame, batch, 0);
+                            tell_batch(frame, batch.all, 0);
                         }
                     }
                 } catch (...) {
@@ -1496,40 +1525,65 @@ private:
     /// in line or not from one edit of this file to the next.
     QB_NOINLINE void
     tell_batch(const detail::endpoint_own_mark frame, std::vector<qb::io::quic::backend_event> &batch, std::size_t at) {
-        const auto  epoch  = _transport_epoch;
-        auto *const events = batch.data(); // no handler adds to a batch: its events and their count are read once
-        const auto  count  = batch.size();
-        _active_batch      = &batch;
-        _dispatch_moved    = _transport_failed || _state == state::closed;
-        while (at < count) {
-            auto &event = events[at];
-            _batch_at   = ++at; // before its handler: a start inside it takes the closes it keeps from the events after
-            if (_dispatch_moved) [[unlikely]] {
-                if (_transport_epoch != epoch)
+        const auto  epoch = _transport_epoch;
+        auto *const first = batch.data(); // no handler adds to a batch: its events and their end are read once
+        auto *const end   = first + batch.size();
+        telling     row{&batch, first + at, end};
+        if (_transport_failed || _state == state::closed) [[unlikely]]
+            row.until = first;        // a batch that begins on a failed or closed endpoint tells no event in a row
+        bool peer_not_listed = false; // set where a listing's failure is caught (tell_event())
+        _telling             = &row;
+        for (auto *event = first + at;; ++event) {
+            if (event >= row.until) [[unlikely]] {
+                // The batch's end, or what its rest must read happened under a handler -- the endpoint destroyed among
+                // it: the frame's mark first, before anything of the endpoint is read.
+                frame.returned();
+                if (event == end || _transport_epoch != epoch)
                     break;
-                if (!told_after_an_end(event))
+                if (!told_after_an_end(*event))
                     continue;
             }
-            bool registering_peer = false;
+            row.at = event; // before its handler: a start inside it takes the closes it keeps from the events after it
             try {
-                tell_event(frame, event, event.text, registering_peer);
+                tell_event(frame, *event, event->text, peer_not_listed);
             } catch (...) {
-                if (registering_peer) {
+                // This catch reads its frame's mark itself, first, where the endpoint's other catches read none: there
+                // the handler ran under `programs_code`, which reads the mark as the handler returns or throws; the
+                // kinds told last run without it (tell_last(): the mark is read once a row, not once an event). So a
+                // handler that destroyed the endpoint and then threw is refused here, before anything of the endpoint
+                // is read -- without this line, what it threw was held in freed memory.
+                frame.returned();
+                if (std::exchange(peer_not_listed, false)) {
                     // A close cannot retry a peer it never announced: its backend has already
                     // queued the closes of the announced peers. Drop this connected event and
                     // carry on to those closes, as the pre-retained-batch close did.
                     if (_closing_depth != 0)
                         continue;
-                    --_batch_at; // this event again, then the events after it: no handler ran for it
-                    if (&batch != &_batch)
-                        _batch = std::move(batch);
-                    _active_batch = nullptr;
+                    keep_for_a_retry(row);
                     throw;
                 }
                 hold("a QUIC endpoint's event handler");
             }
         }
-        _active_batch = nullptr;
+        _telling = nullptr;
+    }
+
+    /// The batch being told is kept for the next drain, to be told again from the event whose peer could not be listed
+    /// -- no handler ran for it -- and the events after it. Out of line, and reading the row alone: the loop keeps
+    /// nothing in its frame for a path no batch takes.
+    QB_NOINLINE QB_COLD void
+    keep_for_a_retry(telling const &row) {
+        _batch_at = static_cast<std::size_t>(row.at - row.batch->data());
+        if (row.batch != &_batch)
+            _batch = std::move(*row.batch);
+        _telling = nullptr;
+    }
+
+    /// What the rest of the batch being told must read happened: none of its events is told in a row any more.
+    void
+    end_the_row() noexcept {
+        if (_telling)
+            _telling->until = _telling->batch->data();
     }
 
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
@@ -1537,10 +1591,10 @@ private:
     tell_backend_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event) {
         if (told_after_an_end(event)) [[likely]] {
             // A direct call borrows its event. Copy the text before any state change and keep the payload borrowed.
-            using kind            = qb::io::quic::backend_event::kind;
-            auto text             = event.type == kind::connected || event.type == kind::connection_closed ? event.text : std::string{};
-            bool registering_peer = false;
-            tell_event(frame, event, text, registering_peer);
+            using kind           = qb::io::quic::backend_event::kind;
+            auto text            = event.type == kind::connected || event.type == kind::connection_closed ? event.text : std::string{};
+            bool peer_not_listed = false; // its failure goes on to the class that called
+            tell_event(frame, event, text, peer_not_listed);
         }
     }
 
@@ -1557,7 +1611,7 @@ private:
 
     /// An event told, its filters read (`told_after_an_end()`): its kind's case, one jump.
     QB_GNU_ALWAYS_INLINE void
-    tell_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event, std::string &text, bool &registering_peer) {
+    tell_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event, std::string &text, bool &peer_not_listed) {
         using kind = qb::io::quic::backend_event::kind;
         switch (event.type) {
             case kind::connected: {
@@ -1570,19 +1624,22 @@ private:
                         return; // that write failed the transport: its close is told, not this connection's start
                 }
                 if (_server_role && event.connection_id != 0) {
-                    registering_peer = true;
-                    list_connected_peer(event.connection_id);
-                    registering_peer = false;
+                    try {
+                        list_connected_peer(event.connection_id);
+                    } catch (...) {
+                        peer_not_listed = true; // no handler ran for the event: the batch keeps it (tell_batch())
+                        throw;
+                    }
                 }
                 _state = state::connected;
-                tell(frame, qb::io::async::quic::event::connected{event.connection_id, std::move(text)});
+                tell_last(qb::io::async::quic::event::connected{event.connection_id, std::move(text)});
                 return;
             }
             case kind::connection_closed: {
                 if (!_server_role || event.connection_id == 0) {
-                    _state          = state::closed;
-                    _open           = false;
-                    _dispatch_moved = true; // the rest of the batch: its closes alone, or nothing (the epoch moves)
+                    _state = state::closed;
+                    _open  = false;
+                    end_the_row(); // the rest of the batch: its closes alone, or nothing (the epoch moves)
                     if (!_server_role) {
                         _connected_peers.clear();
                         ++_transport_epoch; // the rest of the batch is of the connection that closed
@@ -1615,36 +1672,33 @@ private:
                 return;
             }
             case kind::stream_started:
-                tell(frame, qb::io::async::quic::event::stream_started{
-                                event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
-                            });
+                tell_last(qb::io::async::quic::event::stream_started{
+                    event.connection_id, event.stream_id, stream_direction(event.stream_id), stream_origin(event.stream_id)
+                });
                 return;
             case kind::stream_data:
-                tell(frame,
-                     qb::io::async::quic::event::stream_data{
-                         event.connection_id, event.stream_id,
-                         std::string_view{reinterpret_cast<const char *>(event.payload.data()), event.payload.size()}, event.error_code != 0
-                     });
+                tell_last(
+                    qb::io::async::quic::event::stream_data{event.connection_id, event.stream_id, payload_of(event), event.error_code != 0});
                 return;
             case kind::stream_data_acked:
-                tell(frame, qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
+                tell_last(qb::io::async::quic::event::stream_data_acked{event.connection_id, event.stream_id, event.error_code});
                 return;
             case kind::stream_closed:
-                tell(frame, qb::io::async::quic::event::stream_closed{
-                                event.connection_id, event.stream_id,
-                                event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset
-                                                                                               : event.stream_reason,
-                                event.error_code, event.one_half
-                            });
+                tell_last(qb::io::async::quic::event::stream_closed{
+                    event.connection_id, event.stream_id,
+                    event.stream_reason == qb::io::quic::stream_close_reason::none ? qb::io::quic::stream_close_reason::reset
+                                                                                   : event.stream_reason,
+                    event.error_code, event.one_half
+                });
                 return;
             case kind::datagram:
-                tell(frame, qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
+                tell_last(qb::io::async::quic::event::datagram{event.connection_id, payload_of(event)});
                 return;
             case kind::stream_limit_raised:
-                tell(frame, qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
+                tell_last(qb::io::async::quic::event::stream_limit_raised{event.connection_id, event.direction, event.error_code});
                 return;
             case kind::peer_stop_sending:
-                tell(frame, qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
+                tell_last(qb::io::async::quic::event::peer_stop_sending{event.connection_id, event.stream_id, event.error_code});
                 return;
         }
     }
@@ -2107,8 +2161,8 @@ public:
             if (_backend && !_transport_failed && _backend_started) {
                 timer_aside const aside{*this};
                 write_what_the_backend_owes();
-                const auto &active_batch   = _active_batch ? *_active_batch : _batch;
-                const bool  had_kept_batch = _batch_at < active_batch.size();
+                const bool had_kept_batch = !_batch.empty(); // from an earlier drain: under a batch's handler the passes
+                                                             // below leave everything to the drain on the stack
                 try {
                     _backend->close(application_error_code, reason);
                 } catch (...) {
@@ -2299,9 +2353,9 @@ private:
     void
     end_close() noexcept {
         let_go(its_socket::closed); // what a read owes first: a backend no start of the endpoint's own returned on too
-        _state          = state::closed;
-        _dispatch_moved = true; // the batch being told, if any: its closes alone
-        _open           = false;
+        _state = state::closed;
+        end_the_row(); // the batch being told, if any: its closes alone
+        _open = false;
         --_closing_depth;
     }
 
@@ -2787,6 +2841,15 @@ private:
         dispatch(event); // a named event: the handler itself
     }
 
+    /// An event told last in its function: its handler runs, and nothing of the endpoint is read after it before the
+    /// frame's mark is -- by the batch's loop before its next event, at its end or in its catch (`tell_batch()`), by
+    /// the end of a class's own call (`dispatch_backend_event()`, as it returns or as what the handler threw leaves it).
+    template <typename Event>
+    QB_GNU_ALWAYS_INLINE void
+    tell_last(Event const &event) {
+        dispatch(event); // a named event: the handler itself
+    }
+
     /// The hooks a drain runs, and the one a replaced backend tells: the frame's mark read as each returns (Huly QB-1284).
     void
     tell_after_dispatch_events(const detail::endpoint_own_mark frame) {
@@ -2832,13 +2895,15 @@ private:
     // A server's peers told `connected` and not told closed (`_connected_peers`), each once: a `connected` lists its
     // peer, a close forgets it, an open asks for it -- each a search, O(1) expected whatever the number of the peers and
     // the order of their closes (Huly QB-1284). The closes made from them -- a failed transport's, a restart's -- come in
-    // the order of their ids: sorted once, where they are made.
-    void
+    // the order of their ids: sorted once, where they are made. The listing and the forgetting are forced in line where
+    // an event is told: g++ left them out of line when the batch's loop changed its inline budget, and the loop then
+    // paid one instruction more an event.
+    QB_GNU_ALWAYS_INLINE void
     list_connected_peer(std::uint64_t peer) {
         static_cast<void>(_connected_peers.add(peer));
     }
 
-    [[nodiscard]] bool
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
     forget_connected_peer(std::uint64_t peer) noexcept {
         return _connected_peers.remove(peer);
     }
