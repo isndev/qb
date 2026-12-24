@@ -185,23 +185,23 @@ SharingSession::on(Protocol::message &&) {
 
 /// One session of `server`, and one line for it. The session, held by the caller past the dispatch.
 template <typename Server>
-auto
-session_served_one_line(Server &server) {
-    EXPECT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+void
+session_served_one_line(Server &server, std::shared_ptr<typename Server::IOSession> &session) {
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
     server.start();
     tcp::socket peer;
-    EXPECT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), SocketStatus::Done);
-    EXPECT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
-    auto session = server.sessions().begin()->second;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), SocketStatus::Done);
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
+    session = server.sessions().begin()->second;
     EXPECT_EQ(peer.write("line\n", 5), 5);
     EXPECT_TRUE(pump_until([&] { return session->owners_in_handler != 0; }, 5s));
-    return session;
 }
 
 // 3.3.0 held what the class returned, and the session itself only when that was the session. Both are held.
 TEST_F(ProgramOperations, ASessionsOwnSharedIsHeldBesideTheSession) {
-    SharingServer server;
-    const auto    session = session_served_one_line(server);
+    SharingServer                   server;
+    std::shared_ptr<SharingSession> session;
+    ASSERT_NO_FATAL_FAILURE(session_served_one_line(server, session));
     EXPECT_EQ(session->tables_in_handler, 2) << "the session's own reference, and one the dispatch holds";
     EXPECT_EQ(session->owners_in_handler, 3) << "the registry's, the test's, and one the dispatch holds";
     EXPECT_EQ(session->table.use_count(), 1);
