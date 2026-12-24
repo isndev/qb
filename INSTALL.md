@@ -185,6 +185,11 @@ find_package(qb CONFIG REQUIRED)   # provides qb::core and qb::io
 target_link_libraries(my_app PRIVATE qb::core qb::io)
 ```
 
+If the installed qb was built with `QB_SANITIZE`, pass the same sanitizer list to the compiler driver on the
+final link line, for example `-fsanitize=address,undefined`. This links the matching runtime even when qb is
+static. With MSVC, build all objects with `/fsanitize=address` and link with the matching runtime. The exported
+targets leave these flags to the consumer.
+
 `qbConfig.cmake` calls `find_dependency(nlohmann_json 3.11)`, so **the consumer must have
 nlohmann/json too** — `qb::json` is an alias for `nlohmann::json`, and the type crosses qb's API, so
 both sides must resolve the same one. An absent package fails at `find_package(qb)` time, loudly.
