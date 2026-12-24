@@ -77,6 +77,9 @@ struct countdown {
 countdown of_openssl; ///< libcrypto's allocations
 countdown of_program; ///< the global allocation functions'
 
+/// The largest block asked of the global allocation functions since this was last set to 0.
+std::size_t largest_asked = 0;
+
 void *
 openssl_malloc(std::size_t size, const char *, int) {
     return of_openssl.grants() ? std::malloc(size) : nullptr;
@@ -98,7 +101,9 @@ const int allocator_taken = CRYPTO_set_mem_functions(openssl_malloc, openssl_rea
 } // namespace crypto_refused_allocation_test
 
 bool
-qb::test::global_allocation::admit(std::size_t) noexcept {
+qb::test::global_allocation::admit(std::size_t size) noexcept {
+    if (size > crypto_refused_allocation_test::largest_asked)
+        crypto_refused_allocation_test::largest_asked = size;
     return crypto_refused_allocation_test::of_program.grants();
 }
 
@@ -174,6 +179,10 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
          [&](bytes const &s) { return crypto::rsa_verify(data, s, rsa.second); }, 256},
         {"ed25519_sign(), PEM", [&] { return crypto::ed25519_sign(data, ed.first); },
          [&](bytes const &s) { return crypto::ed25519_verify(data, s, ed.second); }, 64},
+        // ed25519_sign() signs with the key its PEM holds: handed an EC key it makes an ECDSA signature, by the same two
+        // calls of OpenSSL, whose answers need the same two bounds.
+        {"ed25519_sign(), the PEM of an EC key", [&] { return crypto::ed25519_sign(data, ec.first); },
+         [&](bytes const &s) { return crypto::ec_verify(data, s, ec.second); }, 72},
     };
     for (auto const &r : rows) {
         SCOPED_TRACE(r.name);
@@ -183,6 +192,7 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
             bytes signature;
             bool  threw = false;
             ERR_clear_error();
+            largest_asked = 0;
             of_openssl.arm(n);
             try {
                 signature = r.sign();
@@ -191,6 +201,10 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
             }
             of_openssl.disarm();
             const unsigned long left = ERR_peek_error();
+            // The length OpenSSL answers when asked for the signature's size is the room the call then asks of the
+            // program: 4294967295 octets, were it taken as answered.
+            EXPECT_LE(largest_asked, std::size_t{1} << 16)
+                << "allocation " << n << ": the signature asked the program for one block of " << largest_asked << " octets";
             if (!of_openssl.refused) {
                 ASSERT_FALSE(threw) << "the signature failed with every allocation granted";
                 break; // every allocation of a signature was refused once
