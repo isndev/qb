@@ -1134,11 +1134,11 @@ private:
         return failure == 0;
     }
 
-    // qb fork (Huly QB-1284): after a write that failed, the next file, when the trouble is the current file's own -- its
-    // descriptor closed by the program, its server gone, or its size limit (`ulimit -f`) in a program that ignores or
-    // handles SIGXFSZ, whose default ends the process at that write --, not its disk's or its quota's, which the next file
-    // would share. Never from a file that took no line, so files are not made in a row where none can be written; nor from
-    // a pipe or a device, whose reader may come back.
+    // qb fork (Huly QB-1284): after a write that failed, the next file, unless a full disk or quota is why, which the next
+    // file would share: any other trouble may be the current file's own -- its descriptor closed by the program, its server
+    // gone, an input/output error, or its size limit (`ulimit -f`) in a program that ignores or handles SIGXFSZ, whose
+    // default ends the process at that write. Never from a file that took no line, so files are not made in a row where
+    // none can be written; nor from a pipe or a device, whose reader may come back.
     bool
     leave_file() noexcept {
         if (!m_holds_a_line || !m_file.on_disk() || m_failure == ENOSPC)

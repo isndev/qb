@@ -2314,11 +2314,12 @@ policy.
 
 - **A log statement never throws, and never waits for memory (Huly QB-1283).** The vendored logger (nanolog,
   `src/qb/vendor/nanolog/`) builds a record in place and queues it without a throw: only the evaluation of a field's own
-  expression -- the caller's code -- can still throw out of the statement. A field the record cannot hold (memory
-  exhausted) or format (its `operator<<` threw, or left its stream failed) cuts the line there, and the line ends with
-  ` [cut: memory exhausted]` or ` [cut: a field could not be formatted]`, where it threw `std::bad_alloc` or the field's
-  exception out of the statement -- from a `noexcept` frame, the end of the process --, or recorded a failed field cut
-  short and went on. A line the queue cannot take is dropped and counted, and the next line that can allocate the
+  expression -- the caller's code -- can still throw out of the statement. A thread ended inside a field's `operator<<`,
+  by `pthread_cancel()` or `pthread_exit()`, still ends there, in a `catch` block too, its line not logged. A field the
+  record cannot hold (memory exhausted) or format (its `operator<<` threw, or left its stream failed) cuts the line
+  there, and the line ends with ` [cut: memory exhausted]` or ` [cut: a field could not be formatted]`, where it threw
+  `std::bad_alloc` or the field's exception out of the statement -- from a `noexcept` frame, the end of the process --,
+  or recorded a failed field cut short and went on. A line the queue cannot take is dropped and counted, and the next line that can allocate the
   queue's next 8 MiB buffer writes the count as one of that buffer's first lines, at CRIT: in 3.3.0 that allocation's
   `std::bad_alloc` left the queue full for good, and every later log statement, on any thread, spun for ever -- a core
   thread inside its log line, and `Main::join()` never returned. The buffer's records are allocated through
@@ -2342,25 +2343,33 @@ policy.
   a quota, the process's file size limit -- was counted as bytes, below zero, which read as past every roll size: each
   later line opened a next file, empty, or, where that one could not be opened, ended the log for good. The line is
   dropped and counted now, each one after it costs one attempt, no file is made, and the log says how many are missing,
-  at CRIT, where they are, once it writes again -- by itself, or at a last attempt when the logger stops. A file whose
-  descriptor the program closed is left for the next one, and the line goes there; so is one at the size limit of a
-  process that ignores or handles `SIGXFSZ`, the signal that otherwise ends it at that write. The logger
-  writes on a descriptor of its own instead of a `std::ofstream`. Witnessed in
-  `qb-io-test-unit-guaranteed-logger-buffer`.
+  at CRIT, where they are, once it writes again -- by itself, or at a last attempt when the logger stops. After a write
+  that fails for any reason but a full disk or quota -- the descriptor closed by the program, the file's server gone, an
+  input/output error, the size limit of a process that ignores or handles `SIGXFSZ`, the signal that otherwise ends it at
+  that write --, a file that holds a line is left for the next one, and the line goes there: one more file at each such
+  failure that follows a line written. Witnessed in `qb-io-test-unit-guaranteed-logger-buffer`.
+
+- **The log is written on a descriptor of its own, no longer through a `std::ofstream` (Huly QB-1284).** Two programs see
+  it. A `std::codecvt` that the program put in the global locale is no longer applied to the log: its bytes are the ones
+  the fields wrote. And a log whose first file is a link to `/dev/null` stays there on macOS, as it did on Linux: once
+  the roll size had gone into it, the lines went to a second file, on the disk. A file that is not on a disk is never
+  rolled.
 
 - **A global object may log from its constructor (Huly QB-1284).** qb-io opens its default log, `./qb.1.log`, from a static
   object of its own, and with a static qb-io the program's objects are constructed first: a line logged there went
   through a null pointer, and the program ended before `main()`. That line opens the default log now, and is written.
   `qb::io::log::init()` and `qb::io::log::setLevel()` called from such a constructor hold, where the default log and
-  the default level replaced them once qb-io's object was constructed. Witnessed in `qb-io-test-unit-logger-before-main`
-  and `qb-io-test-unit-logger-before-main-own`.
+  the default level replaced them once qb-io's object was constructed. A thread cancelled while its line opens that log
+  ends once it is open. Witnessed in `qb-io-test-unit-logger-before-main`, `qb-io-test-unit-logger-before-main-own` and
+  `qb-io-test-unit-nanolog-record`.
 
 - **A `NonGuaranteedLogger` writes its newest lines after an overrun (Huly QB-1284).** Once the threads that log had
   passed the writer thread by a lap of the ring, the writer kept its place: it wrote the newest lines first, as if they
   were the oldest, then waited at a slot no line had come back to, and the lines behind it -- the last of a burst, those
   before a crash -- stayed in the ring, at the exit too. A slot says which line it holds now, and the writer goes on from
-  the oldest line the ring still holds: every line in it is written, in order. qb's own logger is a `GuaranteedLogger`,
-  which has no overrun. Witnessed in `qb-io-test-unit-nanolog-record`.
+  the oldest line the ring still holds: the newest lines are written, in order. Passed again while it goes there, it
+  starts further, by half the ring at most, and the lines between are lost with those overrun. qb's own logger is a
+  `GuaranteedLogger`, which has no overrun. Witnessed in `qb-io-test-unit-nanolog-record`.
 
 - **The logger prints a line's timestamp itself, without `strftime()` (Huly QB-1283).** nanolog's writer thread
   formatted the UTC breakdown of each line's time with `strftime("%Y-%m-%d %T.")`, and `strftime()` is the C library's

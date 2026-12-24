@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -24,6 +25,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -39,6 +41,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -120,11 +123,13 @@ struct hooks_disarmed_at_exit {
 };
 
 // The disk's state: how many bytes it still takes (under 0: all of them) and the errno of a write past them, how many it
-// takes at once (0: all), whether a signal interrupts every other write, the errno an open() fails with (0: none does);
+// takes at once (0: all), how many writes fail with that errno before the next ones succeed, whether a signal interrupts
+// every other write, the errno an open() fails with (0: none does);
 // and the calls made since a case began to count them, the last descriptor opened.
 std::atomic<long long> disk_room{-1};
 std::atomic<int>       disk_write_error{ENOSPC};
 std::atomic<int>       disk_at_once{0};
+std::atomic<int>       disk_failures{0};
 std::atomic<bool>      disk_interrupted{false};
 std::atomic<int>       disk_open_error{0};
 std::atomic<int>       disk_writes{0};
@@ -147,6 +152,11 @@ std::ptrdiff_t
 Disk::write(int const file, char const *const text, std::size_t size) noexcept {
     if (disk_writes.fetch_add(1) % 2 == 0 && disk_interrupted.load()) {
         errno = EINTR;
+        return -1;
+    }
+    if (disk_failures.load() != 0) {
+        disk_failures.fetch_sub(1);
+        errno = disk_write_error.load();
         return -1;
     }
     if (int const most = disk_at_once.load(); most != 0)
@@ -184,6 +194,7 @@ struct disk_mended_at_exit {
         disk_room.store(-1);
         disk_write_error.store(ENOSPC);
         disk_at_once.store(0);
+        disk_failures.store(0);
         disk_interrupted.store(false);
         disk_open_error.store(0);
     }
@@ -1414,6 +1425,75 @@ TEST(GuaranteedLoggerFile, AChildThatExecsHasTheLogsFileWhereItHasAStreams) {
     ASSERT_GE(of_the_stream, 0) << "the stream's descriptor was not found";
     EXPECT_EQ(::fcntl(log, F_GETFD) & FD_CLOEXEC, ::fcntl(of_the_stream, F_GETFD) & FD_CLOEXEC);
     nanolog::SystemFile::close(log);
+}
+
+/**
+ * @test A write that fails once makes a file that holds a line give its place to the next one, which takes the line -- one
+ *       more file at each such failure --, unless a full disk or quota is why: the same file then says what it misses.
+ */
+TEST(GuaranteedLoggerFile, OnlyAFullDiskOrQuotaKeepsTheFileAWriteFailedOn) {
+    std::vector<std::pair<int, bool>> causes{{ENOSPC, true}, {EIO, false}, {EFBIG, false}, {EBADF, false}, {EACCES, false}};
+#ifdef EDQUOT
+    causes.emplace_back(EDQUOT, true);
+#endif
+    for (auto const &[cause, kept] : causes) {
+        LogDir const              dir;
+        disk_mended_at_exit const mended;
+        nanolog::FileWriter       log(dir.path() / "log", 1);
+        disk_write_error.store(cause);
+        for (std::uint64_t n = 0; n < 8; ++n) {
+            disk_failures.store(static_cast<int>(n % 2)); // lines 1, 3, 5 and 7
+            auto record = line(n);
+            log.write(record);
+        }
+        EXPECT_EQ(files_in(dir.path()), kept ? 1u : 5u) << "errno " << cause;
+        std::string text;
+        for (auto file = 1; std::filesystem::exists(dir.path() / ("log." + std::to_string(file) + ".log")); ++file)
+            for (auto const &each : texts_of(dir.path() / ("log." + std::to_string(file) + ".log")))
+                text += each.substr(0, std::strlen("[nanolog] 1")) + ' ';
+        EXPECT_EQ(text, kept ? "0 [nanolog] 1 2 [nanolog] 1 4 [nanolog] 1 6 " : "0 1 2 3 4 5 6 7 ") << "errno " << cause;
+    }
+}
+
+namespace {
+// A program's encoding of its files, in upper case.
+struct Shouts : std::codecvt<char, char, std::mbstate_t> {
+protected:
+    result
+    do_out(std::mbstate_t &, char const *from, char const *from_end, char const *&from_next, char *to, char *to_end,
+           char *&to_next) const override {
+        for (; from != from_end && to != to_end; ++from, ++to)
+            *to = static_cast<char>(std::toupper(static_cast<unsigned char>(*from)));
+        from_next = from;
+        to_next   = to;
+        return from == from_end ? ok : partial;
+    }
+    bool
+    do_always_noconv() const noexcept override {
+        return false;
+    }
+};
+} // namespace
+
+/**
+ * @test The log's bytes are the ones its fields wrote: the std::codecvt of the global locale, which a program's own files
+ *       go through, is not the log's.
+ */
+TEST(GuaranteedLoggerFile, TheGlobalLocalesEncodingIsNotTheLogs) {
+    LogDir const      dir;
+    std::locale const before = std::locale::global(std::locale(std::locale(), new Shouts));
+    {
+        std::ofstream(dir.path() / "own") << "a text";
+        nanolog::FileWriter log(dir.path() / "log", 1);
+        auto                record = line();
+        record << "a text";
+        log.write(record);
+    }
+    std::locale::global(before);
+    EXPECT_EQ(read_file(dir.path() / "own"), "A TEXT") << "the locale has no such encoding here";
+    auto const texts = texts_of(dir.path() / "log.1.log");
+    ASSERT_EQ(texts.size(), 1u);
+    EXPECT_EQ(texts[0], "0a text");
 }
 
 /**
