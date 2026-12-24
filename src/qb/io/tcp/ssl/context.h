@@ -163,6 +163,10 @@ public:
 
     /**
      * @brief Secure-by-default client context: TLS 1.2+, system trust store, `VerifyMode::peer`.
+     * @details The system trust store is what OpenSSL's default locations hold, or what `SSL_CERT_FILE` and
+     *          `SSL_CERT_DIR` name. On Windows, where neither is set, it is also the authorities Windows trusts: none that
+     *          Windows would refuse for a TLS server at that date. Nothing is downloaded and no revocation is checked. An
+     *          authority given to trust() is asked first.
      * @return A configured client `Context` (falsy on OpenSSL allocation failure).
      */
     static Context client();
@@ -206,7 +210,7 @@ public:
     Context &max_version(TlsVersion v);                                       ///< Maximum negotiated TLS version.
     Context &verify(VerifyMode mode);                                         ///< Peer verification policy.
     Context &trust(std::filesystem::path ca_file_or_dir);                     ///< Add a CA file or directory to the trust store.
-    Context &trust_system();                                                  ///< (Re)load the OS default trust store (client default).
+    Context &trust_system();                                                  ///< Add the system's authorities, as client() does.
     Context &identity(std::filesystem::path cert, std::filesystem::path key); ///< This endpoint's cert chain+key (mTLS / extra server cert).
     Context &
     alpn(std::vector<std::string> protocols); ///< ALPN: client offer / server accept-preference. Empty list = no-op (leaves ALPN unconfigured).
