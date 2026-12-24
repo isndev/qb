@@ -672,7 +672,7 @@ public:
      *
      * Identical to `spawn(task<void>&&)` but hands the spawned handle back so the
      * caller can later reclaim the frame early via `cancel_spawned()` — used by
-     * the cancellation combinators (`cancellable_sleep`, `cancellable_operation`)
+     * the cancellation combinators (`with_deadline`, `cancellable_operation`)
      * to tear down their detached timeout/runner helper the instant the awaiting
      * operation is cancelled, instead of letting it linger (parked + watcher
      * armed) until its full original duration elapses.
@@ -686,7 +686,7 @@ public:
      * @brief Destroy a spawned (owned) coroutine frame early.
      *
      * Reclaims a detached helper whose result is no longer needed — e.g. the
-     * timeout/branch coroutine armed by `cancellable_sleep` / `cancellable_operation`
+     * timeout/branch coroutine armed by `with_deadline` / `cancellable_operation`
      * once the awaiting operation has been cancelled (or resolved by another path).
      * Without this the helper stays parked on its (often long) timer until that
      * timer fires; on a thread whose `listener` is never torn down (e.g. core 0
@@ -1218,7 +1218,7 @@ public:
         // unreported: the frame is its task's. Its awaiter reaches the scheduler it registered with
         // while that one lives, else the CURRENT one (`registration_scheduler()`), never one that is
         // gone -- and its watcher, still armed, resumes it through the scheduler current when it fires.
-        // A chain that awaits a helper that spawns (a combinator, a scope, a timeout, make_cancellable, cancellable_sleep,
+        // A chain that awaits a helper that spawns (a combinator, a scope, a timeout, make_cancellable, with_deadline,
         // make_shared_task) loses those frames here, never resumed by them; the helper keeps no handle to them (QB-1238).
         // A frame nobody owns any more (a handle `detach()`ed and dropped) is leaked by its dropper.
         detail::destroying_scheduler() = was;
@@ -1863,7 +1863,7 @@ namespace detail {
  * @brief The shared state of a helper that spawns frames the scheduler owns, as each of those frames holds it: its
  *        parameter, so it lives exactly as long as the frame, whether the frame ever ran or not (Huly QB-1238).
  * @details The helpers -- `when_all` and `when_any` (their branches), a timeout (its runner), `make_cancellable()`
- *          (its runner), `cancellable_sleep()` and `with_deadline()` (their timers), a scope's timed join (its
+ *          (its runner), `with_deadline()` (its timer), a scope's timed join (its
  *          timer) -- keep each frame's handle in their state, `slot`, to reclaim it with `cancel_spawned()` when the
  *          awaiting coroutine goes first; a frame that completed cleared the slot, or a completion flag of the
  *          state kept the teardown from using it. A frame destroyed before it completed -- by
