@@ -1201,6 +1201,16 @@ concept asks_write_passes = requires(component_t<T> &component) {
  *          publishes meanwhile is not held to that rate, by design: each `ask()` is a pass at the next iteration,
  *          which writes the kept head without asking first whether it may leave, and the later tries go on from the
  *          wait they had reached.
+ *
+ *          `ask_holding()` is `ask()` for a pass that HOLDS the object's reads: a pass ended on its budget, and what
+ *          it left is written before the object reads again (`io<>::write_before_the_next_read()`), whatever the head
+ *          and its family. The fire gives the reads back ITSELF, before it feeds the pass: the object reads again at
+ *          the loop's next iteration unless the pass fed ends on its budget in its turn, and asks again. Nothing else
+ *          has to happen for that -- no writability reported (Linux withholds an AF_UNIX datagram socket's until its
+ *          peer has read: two objects at the ends of a socket pair, each with more than a budget for the other,
+ *          waited for one for ever, neither reading), no datagram left to write (a handler that wrote what the pass
+ *          left itself emptied the queue: the fire fed nothing, and nothing was watched), no dispatch served (one
+ *          refused under a handler's own loop run leaves the reads watched).
  */
 template <typename Component, typename Request>
 class write_pass final
@@ -1209,6 +1219,9 @@ class write_pass final
     Component &_component;
     event::io &_watcher;
     bool       _later = false; ///< The timer is armed for a later try of a kept head, with its delay.
+    /// Set while the pass asked holds the object's reads (`ask_holding()`): what gives them back, and its object.
+    bool (*_reads_again)(void *) noexcept = nullptr;
+    void *_reader                         = nullptr;
 
     /// The first wait of a head kept for a would-block and the longest, in seconds; doubled from one to the other.
     static constexpr ev_tstamp first_wait = 0.001, longest_wait = 0.050;
@@ -1257,17 +1270,38 @@ public:
     }
 
     void
+    ask_holding(bool (*const reads_again)(void *) noexcept, void *const reader) noexcept override {
+        _reads_again = reads_again;
+        _reader      = reader;
+        ask();
+    }
+
+    void
     withdraw() noexcept override {
         this->_async_event.stop();
         _later                                    = false;
-        write_pass_access::head_tries(_component) = 0; // what the object asks once started again begins anew
+        _reads_again                              = nullptr; // a stopped object watches nothing: `start()` watches again
+        write_pass_access::head_tries(_component) = 0;       // what the object asks once started again begins anew
     }
 
     void
     on(event::timer const &) noexcept {
-        const bool later = _later;
-        _later           = false;
-        if (!_watcher.is_active() || !datagram_transport(_component).head_writes_on())
+        const bool later       = _later;
+        const auto reads_again = _reads_again;
+        _later                 = false;
+        _reads_again           = nullptr;
+        if (!_watcher.is_active())
+            return;
+        if (reads_again) {
+            // The reads first, given back here and by nothing else. Then the pass: for what is queued, or -- the
+            // reads given back with nothing queued, a handler having written what the pass left -- for the drain to
+            // be told, as the writability 3.3.0 watched told it. Nothing is fed when a pass served meanwhile gave
+            // the reads back and emptied the queue: it told its drain itself.
+            if (reads_again(_reader) || component_of(_component).pendingWrite() != 0)
+                _watcher.feed_event(EV_WRITE);
+            return;
+        }
+        if (!datagram_transport(_component).head_writes_on())
             return;
         if (later && !write_pass_access::kept_head_may_leave(_component))
             arm_later(); // still refused whatever its destination: no write, and the next try
@@ -1277,29 +1311,35 @@ public:
 };
 
 /// A write pass of `component` asked of the loop its io `watcher` runs on (`write_pass`): at its next iteration, or
-/// `later` -- for a head a pass kept for a would-block. Nothing for a watcher that is not started -- an object that
-/// is stopped, has ended or never opened its transport asks nothing of its loop, and `start()` asks for what is
-/// queued (the request was made and armed, for a fire that fed nothing) --, nothing once the thread's
-/// loop is gone, and nothing when the request cannot be made: the head then waits for a writability, or for the
-/// object's next read, as it did before.
+/// `later` -- for a head a pass kept for a would-block --, or at its next iteration HOLDING the reads of `reader`
+/// until then (`reads_again`: `write_pass::ask_holding()`). Nothing for a watcher that is not started -- an object
+/// that is stopped, has ended or never opened its transport asks nothing of its loop, and `start()` asks for what is
+/// queued (the request was made and armed, for a fire that fed nothing) --, nothing once the thread's loop is gone,
+/// and nothing when the request cannot be made: the head then waits for a writability, or for the object's next
+/// read, as it did before.
+/// @return Whether the pass is asked: a caller that would hold its reads for it holds nothing otherwise.
 template <typename Component>
-QB_NOINLINE QB_COLD void
-ask_write_pass(Component &component, event::io &watcher, bool const later = false) noexcept {
+QB_NOINLINE QB_COLD bool
+ask_write_pass(Component &component, event::io &watcher, bool const later = false, bool (*const reads_again)(void *) noexcept = nullptr,
+               void *const reader = nullptr) noexcept {
     if (thread_loop_gone() || !watcher.is_active()) [[unlikely]]
-        return;
+        return false;
     auto &request = write_pass_access::of(component);
     if (!request) {
         using request_t = typename std::remove_reference_t<decltype(request)>::element_type;
         try {
             request = std::make_unique<write_pass<Component, request_t>>(component, watcher);
         } catch (...) {
-            return;
+            return false;
         }
     }
-    if (later)
+    if (reads_again)
+        request->ask_holding(reads_again, reader);
+    else if (later)
         request->ask_later();
     else
         request->ask();
+    return true;
 }
 
 /// What `ask_write_pass()` asked is dropped: the object stops or ends, and leaves nothing on its loop.
@@ -1349,30 +1389,37 @@ component_for_write(Object &object) noexcept {
  *          that a peer that does not read withholds never comes. A pass that ends on a head kept for a would-block
  *          leaves it to its caller, which asks for a later try. `to_the_end`: an object that is ending has no later
  *          pass -- its queue is written whole, past the budget, up to the socket's own refusal (a stream's last write
- *          is one send of its whole queue). A `write()` that TAKES NOTHING -- one of an application's that answers 0
- *          and leaves the queue as it stood -- ends the pass where it is met, the call made twice at most, and
- *          `took_nothing` says so: that queue is not one a budget left, and nothing may wait behind it. As `noexcept`
- *          as the component's `write()`: one of an application's that throws is its caller's to contain, from the
- *          pass's second datagram as from its first.
+ *          is one send of its whole queue). A `write()` that TAKES NOTHING -- one of a component's own that answers 0
+ *          and leaves the queue as it stood -- ends the pass where it is met, and `took_nothing` says so: that queue
+ *          is not one a budget left, and nothing may wait behind it. `queued_before`, the queue's length before the
+ *          pass's first write, tells it of that first write -- no second call: one a pass, as 3.3.0 made --; a caller
+ *          that does not know it (the default) has the call made twice at most. As `noexcept` as the component's
+ *          `write()`: one that throws is its caller's to contain, from the pass's second datagram as from its first.
+ *          The two calls it makes with the component to function templates of this namespace are QUALIFIED: written
+ *          bare, the name is also looked up in the namespaces and classes of the component's template arguments,
+ *          which completes them, and a program whose class is built over an argument it only names is refused here.
  */
 template <typename Base, typename Component>
 QB_NOINLINE int
 write_on(Component &component, event::io &watcher, int written, std::size_t &bytes, bool const to_the_end = false,
-         bool *const took_nothing = nullptr) noexcept(noexcept(class_operations::write<Base>(component))) {
-    auto queued = detail::asked<operation::pending_write>(component).pendingWrite();
-    for (int left = datagrams_a_pass - 1; written >= 0 && queued != 0 && (left > 0 || to_the_end); --left) {
+         bool *const       took_nothing  = nullptr,
+         std::size_t const queued_before = static_cast<std::size_t>(-1)) noexcept(noexcept(class_operations::write<Base>(component))) {
+    auto queued  = detail::asked<operation::pending_write>(component).pendingWrite();
+    bool nothing = queued >= queued_before; // the first write left the queue as it stood
+    for (int left = datagrams_a_pass - 1; !nothing && written >= 0 && queued != 0 && (left > 0 || to_the_end); --left) {
         bytes += static_cast<std::size_t>(written);
         written = static_cast<int>(class_operations::write<Base>(component));
         if (written == qb::io::ErrDatagramDropped)
             written = 0;
         const auto now = detail::asked<operation::pending_write>(component).pendingWrite();
         if (now >= queued) { // the queue no shorter: a head kept for a refusal, or a `write()` that took nothing
-            if (took_nothing)
-                *took_nothing = written >= 0;
+            nothing = written >= 0;
             break;
         }
         queued = now;
     }
+    if (took_nothing)
+        *took_nothing = nothing;
     if constexpr (asks_write_passes<Component>) {
         if (written >= 0 && detail::datagram_transport(component).head_writes_on())
             detail::ask_write_pass(component, watcher);
@@ -5804,15 +5851,21 @@ private:
      *        reads again (Huly QB-1284). A handler may queue more than a pass writes -- `datagrams_a_pass` --: read
      *        again at once, the object queued a request's answers at every pass and wrote a budget of them, its queue
      *        growing with the number of requests, up to its cap and the object's end.
-     * @details Writability alone is watched, so the passes that follow are write passes, one an iteration -- the
-     *          loop's other watchers are served between two --, and the pass that empties the queue watches
-     *          readability again (`drained()`). For a head named to an AF_UNIX destination the next pass is the one
-     *          `detail::write_on()` asked of the loop, and nothing is watched meanwhile: no writability may come for it
-     *          (when that request could not be made the watch stays as it is: the object's next read, as before). Only
-     *          while the writes succeed: a pass the socket refuses watches readability again
-     *          (`read_under_a_refusal()`), and so does one that met a `write()` taking nothing
-     *          (`write_on_in_this_pass()`, which calls this for a budget alone). An object that is ending has no
-     *          budget, and nothing is asked of it: the test below is for a watcher stopped behind its object.
+     * @details The reads are suspended for ONE iteration of the loop, and it is the object's own next pass, asked of
+     *          that loop here, that gives them back (`detail::write_pass::ask_holding()`): its fire watches
+     *          readability again whatever the system reports of the socket and whatever the queue has become, then
+     *          feeds the pass, which suspends them in its turn if it ends on its budget too. So the passes that
+     *          follow are write passes, one an iteration -- the loop's other watchers are served between two --, and
+     *          nothing but the loop running is needed for the object to read again. Writability stays watched
+     *          meanwhile for a head with no AF_UNIX name, as before: where the system reports it, it comes with the
+     *          fire, for one pass. For a head named to an AF_UNIX destination nothing is watched meanwhile, as before.
+     *          When the request cannot be made nothing is suspended: writability is watched beside the reads, as in
+     *          3.3.0. Without the request -- Windows, where a datagram socket is UDP over IP -- the reads wait for
+     *          the writability the system reports, as they did. Only while the writes succeed: a pass the socket
+     *          refuses watches readability again at once (`read_under_a_refusal()`), and so does one that met a
+     *          `write()` taking nothing (`write_on_in_this_pass()`, which calls this for a budget alone). An object
+     *          that is ending has no budget, and nothing is asked of it: the test below is for a watcher stopped
+     *          behind its object.
      */
     QB_NOINLINE QB_COLD void
     write_before_the_next_read() noexcept {
@@ -5820,44 +5873,57 @@ private:
             return;
         int watched = EV_WRITE;
         if constexpr (detail::asks_write_passes<_Derived>) {
-            if (detail::datagram_transport(Derived).head_writes_on()) {
-                if (!detail::write_pass_access::of(Derived))
-                    return;
-                watched = EV_NONE;
+            if (!detail::ask_write_pass(Derived, this->_async_event, false, &io::reads_again, this)) {
+                watch_writability();
+                return;
             }
+            if (detail::datagram_transport(Derived).head_writes_on())
+                watched = EV_NONE;
         }
         if (this->_async_event.events != watched)
             this->_async_event.set(watched);
     }
 
-    /// The socket refused a datagram object's write (a would-block), or its `write()` took nothing: the object reads
-    /// again, whatever is queued -- a write that cannot be made never suspends the reads
-    /// (`write_before_the_next_read()` had). Readability as a drain restores it: none under `pause_reading()`, none
-    /// while `close_after_deliver()` drains.
-    QB_NOINLINE QB_COLD void
+    /// The socket refused a datagram object's write (a would-block), or its `write()` took nothing, or the pass that
+    /// held its reads is due: the object reads again, whatever is queued -- a write that cannot be made never
+    /// suspends the reads (`write_before_the_next_read()` had). Readability as a drain restores it: none under
+    /// `pause_reading()`, none while `close_after_deliver()` drains.
+    /// @return Whether readability is watched again by this call.
+    QB_NOINLINE QB_COLD bool
     read_under_a_refusal() noexcept {
         if (!(this->_async_event.events & EV_READ) && _protocol->ok()) {
-            if (const int interest = read_interest())
+            if (const int interest = read_interest()) {
                 this->_async_event.set(this->_async_event.events | interest);
+                return true;
+            }
         }
+        return false;
+    }
+
+    /// `read_under_a_refusal()` for the object's own pass, which calls it through the request its transport keeps
+    /// (`detail::write_pass::ask_holding()`): `reader` is this object.
+    static bool
+    reads_again(void *const reader) noexcept {
+        return static_cast<io *>(reader)->read_under_a_refusal();
     }
 
     /**
      * @brief The rest of a datagram object's write pass, after a first write that left datagrams queued, and the watch
      *        for what the pass leaves in its turn (Huly QB-1284). Out of line: one request, one answer never comes here.
      * @details A pass that ends on its BUDGET, every write having taken its datagram, writes before the object reads
-     *          again (`write_before_the_next_read()`). A pass that met a `write()` taking NOTHING -- one of an
-     *          application's -- left a queue that no budget explains: nothing waits behind it. The object reads on,
+     *          again (`write_before_the_next_read()`). A pass that met a `write()` taking NOTHING -- one of a
+     *          component's own -- left a queue that no budget explains: nothing waits behind it. The object reads on,
      *          or again when a budget had suspended its reads, and writability is watched as a publish asks, as
-     *          before: the application's `write()` is called at each one the system reports, and the reads are
-     *          served between two (they were suspended for as long as it took nothing: for good).
+     *          before: that `write()` is called at each one the system reports -- once a pass, `queued_before` telling
+     *          a first call that took nothing --, and the reads are served between two (they were suspended for as
+     *          long as it took nothing: for good).
      * @return The pass's last answer, for `handle_write()`.
      */
     QB_NOINLINE QB_COLD int
-    write_on_in_this_pass(int written) noexcept(noexcept(qb_write(Derived))) {
+    write_on_in_this_pass(int written, std::size_t const queued_before) noexcept(noexcept(qb_write(Derived))) {
         bool took_nothing = false;
         written           = detail::write_on<base_io_t>(Derived, this->_async_event, written, _bytes_written,
-                                                        _reason != 0 || !this->_async_event.is_active(), &took_nothing);
+                                                        _reason != 0 || !this->_async_event.is_active(), &took_nothing, queued_before);
         if (written >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0) {
             if (!took_nothing)
                 write_before_the_next_read();
@@ -5882,6 +5948,11 @@ private:
      */
     QB_GNU_ALWAYS_INLINE bool
     handle_write(bool &restore_read) noexcept {
+        // A datagram object's queue before the write: what tells a `write()` that took nothing from one that sent an
+        // empty datagram, at its first call (`detail::write_on()`).
+        [[maybe_unused]] std::size_t queued_before = 0;
+        if constexpr (detail::resets_input_per_read<_Derived>)
+            queued_before = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
         auto raw_ret = qb_write(Derived);
         if constexpr (detail::resets_input_per_read<_Derived>) {
             // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
@@ -5892,7 +5963,7 @@ private:
             // What is queued behind it is written on, in this pass; the whole queue when the object is ENDING -- a
             // handler that answers in several statements, then calls `disconnect()` or `stop()`: no pass follows.
             if (unlikely(raw_ret >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0))
-                raw_ret = write_on_in_this_pass(raw_ret);
+                raw_ret = write_on_in_this_pass(raw_ret, queued_before);
         }
         if constexpr (detail::tls_io<_Derived>) {
             if (unlikely(_tls_held) && raw_ret > 0)

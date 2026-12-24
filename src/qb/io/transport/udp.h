@@ -396,6 +396,11 @@ public:
         /// The head was kept for a would-block: it is tried again later -- 1 ms after it was first kept, the wait
         /// doubled each time it is kept again, 50 ms at most --, unless a pass is asked sooner (`ask()`).
         virtual void ask_later() noexcept = 0;
+        /// `ask()` for a pass that HOLDS the reads of the object that asks -- its pass ended on its budget, and what
+        /// it left is written before it reads again --: the fire calls `reads_again(reader)` first, which watches
+        /// readability again, then makes the pass. The reads come back at the loop's next iteration whatever the
+        /// system reports of the socket and whatever the queue has become.
+        virtual void ask_holding(bool (*reads_again)(void *) noexcept, void *reader) noexcept = 0;
         /// What was asked is dropped: the object stops, or ends.
         virtual void withdraw() noexcept = 0;
     };
@@ -1089,9 +1094,11 @@ public:
      *          everything charged to the socket is that peer's: Linux reports the socket writable, and wakes it, once
      *          the peer has read down to a quarter of the buffer. It may not end when the socket also sends to other
      *          sockets, by name: what one of those leaves unread past a quarter of the buffer withholds that
-     *          writability, and a datagram with no destination then waits for that socket to read, or for the
-     *          object's next read -- name the peer, and the head writes on. False on Windows and for
-     *          every other family: what a pass leaves on its budget waits for a writability.
+     *          writability, and a datagram with no destination that a send REFUSED then waits for that socket to
+     *          read, or for the object's next read, which a refusal never suspends -- name the peer, and the head
+     *          writes on. What a pass leaves on its BUDGET waits for neither: the object's own next pass writes it
+     *          (`io<>::write_before_the_next_read()`). False on Windows and for every other family: what a
+     *          refusal keeps there waits for a writability.
      */
     [[nodiscard]] bool
     head_writes_on() const noexcept {

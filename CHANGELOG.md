@@ -2497,21 +2497,33 @@ policy.
   Now a write pass writes ON: every datagram queued, 64 at most (`async::detail::datagrams_a_pass`), whatever their
   destinations, for `async::io<>` and `async::output<>` alike -- what a head named to an AF_UNIX destination already
   had. A handler's answers leave in the dispatch that handed its request over. What a pass leaves on its budget is
-  written BEFORE the object reads again -- writability alone is watched, a pass an iteration, the loop's other watchers
-  served between two; the pass that empties the queue reads again --, so the queue stays under what ONE request
-  queues, whatever the number of requests. Only while the writes are made: one the socket refuses (a would-block)
-  keeps its head as before, and a `write()` of an application's own that takes nothing ends the pass where it is met;
-  neither suspends the reads. An object that is ENDING -- `disconnect()`, `stop()` -- writes its whole queue in that
-  last pass: no budget there, the bounds are the write-buffer cap and the socket's own refusal. What the socket
+  written BEFORE the object reads again, so the queue stays under what ONE request queues, whatever the number of
+  requests: the reads are suspended for one iteration of the loop, and the object's own next pass, asked of that
+  loop, gives them back before it writes -- a pass an iteration, the loop's other watchers served between two.
+  Nothing else has to happen for the object to read again: no writability the system reports (Linux withholds an
+  AF_UNIX datagram socket's until its peer has read: two objects at the ends of a socket pair, each with more than a
+  pass writes for the other, read each other as in 3.3.0), no datagram left to write (an application may write what a
+  pass left itself, in `on(event::pending_write)`: it reads on, and the drain it made is told, `eos`, at the loop's
+  next iteration -- 3.3.0 told it when the socket was next reported writable: on Linux, once its peers had read).
+  On Windows, where a datagram socket is UDP over IP, the reads wait for the writability the system reports. Only
+  while the writes are made: one the socket refuses (a would-block) keeps its head as before, and a `write()` of a
+  component's own that takes nothing ends the pass where it is met, called once a pass as in 3.3.0; neither suspends
+  the reads. **What a 3.3.0 program sees** of the pace: with more than 64 datagrams queued, its reads one iteration
+  later for each pass that ends on its budget, and its answers sooner. An object that is ENDING -- `disconnect()`,
+  `stop()` -- writes its whole queue in that last pass: no budget there, the bounds are the write-buffer cap and the
+  socket's own refusal. What the socket
   refuses then stays queued for a restart, as before, and is lost with an object that is destroyed instead. An object
   DESTROYED with datagrams queued, neither ended nor stopped first, has sent what its last pass wrote: 64 datagrams at
   most (3.3.0: one).
   - **Witness.** `qb-io-test-system-datagram-loop`: the queue's longest length over IPv4, IPv6 and AF_UNIX, from 1 to
     1000 datagrams a request, by statements, `publish()`, `publish_to()` and raw `out()` builds, to one destination
     and to two; a second watcher's turns between two bursts; the reads under a refusal and under a `write()` that
-    takes nothing; the three ends, and the mark of a cut build at the head of the last pass and of a restart. The cases
-    that pinned one write a pass changed with the rule, the three of `qb-io-test-system-destroyed-in-handler` that end
-    an object in `on(event::pending_write)` among them: their request now asks for more answers than a pass writes.
+    takes nothing, from its first call too; two objects on a socket pair with more than a pass writes each way (on
+    Linux neither socket is reported writable: the case runs there and says so); a server that writes what a pass left
+    itself; an object that closes after it delivers; the three ends, and the mark of a cut build at the head of the
+    last pass and of a restart. The cases that pinned one write a pass changed with the rule, the three of
+    `qb-io-test-system-destroyed-in-handler` that end an object in `on(event::pending_write)` among them: their
+    request now asks for more answers than a pass writes.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
