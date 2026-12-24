@@ -2424,17 +2424,22 @@ policy.
   - **Cost.** A publish expression -- `*this << x`, `publish(x)` -- reads the count of exceptions in flight twice, at
     its beginning and at its end: what tells an expression that unwinds from one that ends, and lets a datagram built
     in a destructor during an unwinding leave. One read is 29 instructions and 2.3 ns on macOS arm64 (libc++abi,
-    called through its own `__cxa_uncaught_exceptions()`), 32 instructions and 3 to 4 ns on Linux arm64 (libstdc++,
-    g++ 14 and clang 22); x86-64 and MSVC's runtime are not measured. The forms that build no expression read
+    called through its own `__cxa_uncaught_exceptions()`), 32 instructions and 3 to 4 ns on Linux arm64 (the shared
+    libstdc++, g++ 14 and clang 22; 21 in a static link); x86-64 and MSVC's runtime are not measured. The forms that build no expression read
     nothing: `publish_to(to, data, size)`, the transport's `publish(data, size)`, a raw `out()` build, each followed by
-    `ready_to_write()` outside a handler. Counted by single-stepping, the library alone, no system call in the count,
-    on macOS arm64: one operand and its `write()` outside a handler execute 317 instructions where 3.3.0 executed 237
-    -- 56 are the two reads, 14 keep a connected BSD socket's arguments for its one retry, 14 ask the loop (and
-    whether the head is an AF_UNIX one, which asks for a pass), everything else is 4 under 3.3.0 --; four operands,
-    653 against 715. In a handler, a request and its answer of one operand cost 911 against 908, of four operands
-    1271 against 1386. The transport's `publish_to()` and its `write()` cost 99 against 100, a raw `out()` build and
-    its `write()` 206 against 201. On Linux arm64 (g++ 14): 369 against 253, four operands 676 against 770, a request
-    and its answer 958 against 971.
+    `ready_to_write()` outside a handler. Counted by single-stepping whole passes of the loop, user instructions
+    only, the smallest of fifteen runs on Linux and of five on macOS, this release against 3.3.0. Linux arm64, g++ 14,
+    a static link: a pass with nothing to do, 619 against 598 (the loop and its listener, which every pass below
+    pays too); a request read and its answer of one operand written, 1 603 against 1 499 -- 43 the two reads, 14 the
+    loop and its listener, 15 the read and its dispatch, 39 the write pass (12 at the loop's entry, 8 in the socket's
+    `write()`, which asks whether the socket keeps an AF_UNIX peer's name, the others what seals a datagram at its
+    write and retires its head), the expression itself 7 under 3.3.0 --; an answer of four operands, 2 039 against
+    1 986; an answer by `publish_to()`, 1 368 against 1 308; one operand and its `write()` outside a handler, 459
+    against 401; a write-only object's publish and its pass, 1 464 against 1 358. An answer in two statements is two
+    datagrams and two sends where 3.3.0 made one: 2 103 against 1 666. macOS arm64, Apple clang 21: nothing to do,
+    625 against 684; a request and its answer, 1 503 against 1 544; four operands, 1 946 against 2 033;
+    `publish_to()`, 1 236 against 1 321; a write-only object, 1 335 against 1 350; one operand and its `write()`
+    outside a handler, 381 against 312, of which 58 are the two reads; two statements, 1 916 against 1 706.
   - An expression asks its loop for writability for what it took and is still queued, never for an empty queue, never
     for a datagram it cut, and never of an object that is ending. A publish expression must not contain a `co_await`,
     nor an operand that runs the loop (a nested `run()`): its datagram may be split where the loop ran. A build without
