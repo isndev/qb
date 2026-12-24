@@ -793,6 +793,7 @@ once.
 |---|---|---|
 | `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:49-53` |
 | `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:67-229` |
+| `qb::dedup_reply_dies_quietly<Reply>` | `template <typename Reply> inline constexpr bool` — a program specialises it to `true` for its own reply | `idempotency.h:57-77` |
 | `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:255-276` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
@@ -808,6 +809,12 @@ request (added to your `Request<Resp>` subtype) and let the responder de-duplica
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
   member (`idempotency.h:55-230`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it and the list has let its node go -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:105-119`, `:137-149`, `:169-191`, `:194-217`).
+- That promise costs a replacement and a `clear()` a few moves. A reply whose destructor calls nothing of the
+  program's needs none of it: the map knows it of a trivially copyable type, of the standard strings and of vectors of
+  such replies, with the standard allocator, and a program says it of its own aggregate of those, at namespace scope,
+  before the first use of the map (`idempotency.h:57-77`):
+  `template <> inline constexpr bool qb::dedup_reply_dies_quietly<Receipt> = true;`. Said of a reply whose destructor
+  does call the map, it has it read a map half changed.
 
 ### Example
 

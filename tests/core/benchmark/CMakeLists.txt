@@ -83,4 +83,7 @@ qbc_bench(patterns resilience-overhead)
 # --- micro/, the vendored hash tables (after the groups: the lines above keep their numbers) ---
 qbc_bench(micro hash-table-empty)
 
+# --- patterns/, the idempotency store ---
+qbc_bench(patterns dedup-map)
+
 qb_status_message("Configured qb-core benchmarks (tiered: micro/system/messaging/topology/patterns)")

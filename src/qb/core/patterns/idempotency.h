@@ -30,9 +30,11 @@
 #include <memory>
 #include <cstddef>
 #include <list>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 #include <qb/core/Actor.h>
 #include "request.h" // ask_event_type
 
@@ -53,6 +55,28 @@ concept idempotent_event = ask_event_type<E> && requires(E e) {
 };
 
 /**
+ * @brief Whether the destructor of a `Reply` never reaches the `dedup_map` that held it: it may then die where it stands.
+ * @ingroup Patterns
+ * @details A `dedup_map` lets a reply die only once the map is whole again, which costs a replacement and a `clear()` a few
+ *          moves. A reply whose destructor calls nothing of the program's needs none of it. The compiler tells for a
+ *          trivially copyable type, and for the standard strings, and vectors of such replies, with the standard allocator.
+ *          It cannot look into any other: a program says it of its own aggregate of those, before the first use of the map.
+ * @code
+ * struct Receipt { double amount; std::string note; };
+ * template <> inline constexpr bool qb::dedup_reply_dies_quietly<Receipt> = true;
+ * @endcode
+ *          Said of a reply whose destructor does call `find()` or `put()` on the map, it has them read a map half changed.
+ */
+template <typename Reply>
+inline constexpr bool dedup_reply_dies_quietly = std::is_trivially_copyable_v<Reply>;
+
+template <typename Char, typename Traits>
+inline constexpr bool dedup_reply_dies_quietly<std::basic_string<Char, Traits, std::allocator<Char>>> = true;
+
+template <typename T>
+inline constexpr bool dedup_reply_dies_quietly<std::vector<T, std::allocator<T>>> = dedup_reply_dies_quietly<T>;
+
+/**
  * @class dedup_map
  * @ingroup Patterns
  * @brief A bounded **LRU** cache of `key → response`, the store behind `answer_idempotent`.
@@ -63,7 +87,8 @@ concept idempotent_event = ask_event_type<E> && requires(E e) {
  *          thread) — no locking, matching the actor model. Use it as a responder member.
  *          A value dies with the map whole -- evicted or replaced once the new value is in, cleared or
  *          moved over or destroyed with the map once nothing names it -- so its destructor may call
- *          `find()` or `put()`; what it puts while the map is cleared or destroyed goes too.
+ *          `find()` or `put()`; what it puts while the map is cleared or destroyed goes too. A reply that says it
+ *          dies quietly (`qb::dedup_reply_dies_quietly`) dies where it stands, for less.
  */
 template <class Key, class Resp>
 class dedup_map {
@@ -72,6 +97,7 @@ class dedup_map {
 
     // Copy-and-swap keeps the destination intact only when the final swaps cannot throw.
     static constexpr bool copy_assign_safe = std::is_nothrow_swappable_v<list_t> && std::is_nothrow_swappable_v<index_t>;
+    static constexpr bool dies_quietly     = dedup_reply_dies_quietly<Resp>;
 
 public:
     /** @brief Create a cache holding at most `capacity` entries (clamped to >= 1). */
@@ -115,7 +141,8 @@ public:
     }
 
     ~dedup_map() {
-        clear();
+        if constexpr (!dies_quietly)
+            clear();
     }
 
     /**
@@ -139,29 +166,29 @@ public:
      */
     void
     put(const Key &key, Resp value) {
-        if (auto it = _index.find(key); it != _index.end()) {
-            auto const entry = it->second;
-            if constexpr (std::is_nothrow_move_constructible_v<Resp> && std::is_nothrow_move_assignable_v<Resp>) {
+        if (auto it = _index.find(key); it != _index.end()) [[likely]] {
+            if constexpr (dies_quietly && std::is_nothrow_move_assignable_v<Resp>) {
+                it->second->second = std::move(value);
+                _order.splice(_order.end(), _order, it->second);
+            } else if constexpr (std::is_nothrow_move_constructible_v<Resp> && std::is_nothrow_move_assignable_v<Resp>) {
+                auto const            entry    = it->second;
                 [[maybe_unused]] Resp replaced = std::exchange(entry->second, std::move(value)); // dies at the return
                 _order.splice(_order.end(), _order, entry);
             } else { // a move or an assignment that throws would leave the entry empty: another takes its place, whole
                 list_t other;
                 other.emplace_back(key, std::move(value));
-                it->second = other.begin();
+                auto const entry = std::exchange(it->second, other.begin());
                 _order.splice(_order.end(), other);
                 other.splice(other.end(), _order, entry); // dies at the return
             }
             return;
         }
         if (_order.size() >= _cap)
-            return put_over_oldest(key, value);
+            return put_over_oldest(value, key);
         _order.emplace_back(key, std::move(value));
-        try {
-            _index.emplace(key, std::prev(_order.end()));
-        } catch (...) {
-            _order.pop_back();
-            throw;
-        }
+        unnamed guard{&_order};
+        _index.try_emplace(key, std::prev(_order.end()));
+        guard.of = nullptr;
     }
 
     /** @brief True if `key` is cached (does not promote it). */
@@ -190,7 +217,10 @@ public:
      */
     void
     clear() noexcept {
-        if constexpr (std::is_nothrow_default_constructible_v<list_t>) {
+        if constexpr (dies_quietly) {
+            _order.clear();
+            _index.clear();
+        } else if constexpr (std::is_nothrow_default_constructible_v<list_t>) {
             do {
                 _index.clear();
                 list_t dying;
@@ -207,9 +237,17 @@ public:
     }
 
 private:
+    struct unnamed { // the entry put last leaves, unless it got its name
+        list_t *of;
+        ~unnamed() {
+            if (of != nullptr) [[unlikely]]
+                of->pop_back();
+        }
+    };
+
     /// `put()` of a new key in a full map: the LRU entry's node of the index names the new one, then the LRU entry goes.
     QB_NOINLINE void
-    put_over_oldest(const Key &key, Resp &value) {
+    put_over_oldest(Resp &value, const Key &key) {
         list_t aside; // the new entry until it has a name, then the LRU one: what is here at the return dies, the map whole
         aside.emplace_back(key, std::move(value));
         auto node = _index.extract(_order.front().first);
@@ -223,7 +261,7 @@ private:
                     named = true;
                 }
             if (!named)
-                _index.emplace(key, aside.begin());
+                _index.insert(typename index_t::value_type(key, aside.begin()));
         } catch (...) {
             aside.splice(aside.end(), _order, _order.begin()); // it has lost its name
             throw;

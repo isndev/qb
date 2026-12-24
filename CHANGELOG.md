@@ -633,6 +633,14 @@ policy.
   the engine started or at run time -- and false once the actor is killed or its activation has failed, and for an id
   of another core. A service's logical address asks its current incarnation. `qb::PubSub` prunes with it.
 
+- **`qb::dedup_reply_dies_quietly<Reply>` lets a `qb::dedup_map` drop a reply where it stands (Huly QB-1284).** A value
+  now dies with the map whole, so that its destructor may call `find()` or `put()` (see Fixed), which costs a replacement
+  and a `clear()` a few moves a reply that does neither has no use for. The variable template is `true` for a trivially
+  copyable reply, for the standard strings and for vectors of such replies, with the standard allocator: for them a map
+  costs what it did in 3.3.0, or less, with nothing to write. A program specialises it to `true` for its own aggregate
+  of those; one that does not pays 38 instructions a replacement (g++ 14 and clang 22, arm64). Benchmark:
+  `qb-core-bench-dedup-map`, one aggregate that says it and one that does not.
+
 ### Changed
 
 - **`qb::PubSub::subscribe()` returns whether the subscriber hears the next publication (Huly QB-1284).** It returned

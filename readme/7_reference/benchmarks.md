@@ -116,6 +116,7 @@ fixture; an older fixture without the service registration has a different legac
 | `patterns/pubsub-dispatch.cpp` | `pubsub-dispatch` | Topic publish fan-out throughput: `qb::PubSub<Topic>` to N same-core subscribers. |
 | `patterns/saga-orchestration.cpp` | `saga-orchestration` | `qb::run_saga` multi-step orchestration overhead against the same steps as raw `qb::ask`s. |
 | `patterns/resilience-overhead.cpp` | `resilience-overhead` | Per-call overhead of `qb::CircuitBreaker` and `qb::rate_limiter` (no actor engine — the guards take the clock as a parameter). |
+| `patterns/dedup-map.cpp` | `dedup-map` | `qb::dedup_map` with no engine: a held reply replaced, 16 replies put then cleared, for one aggregate that says it dies quietly (`qb::dedup_reply_dies_quietly`) and the same one that does not. |
 
 <!-- src: qb/tests/core/benchmark/CMakeLists.txt:45-81 -->
 
