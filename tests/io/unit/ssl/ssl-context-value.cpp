@@ -25,6 +25,9 @@
  */
 
 #include <chrono>
+#include <memory>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <openssl/ssl.h>
@@ -37,6 +40,7 @@
 #include "../../shared/ssl_fixtures.h"
 
 using qb::io::ssl::Context;
+using qb::io::ssl::OcspContext;
 using qb::io::ssl::TlsVersion;
 using qb::io::ssl::VerifyContext;
 using qb::io::ssl::VerifyMode;
@@ -201,6 +205,105 @@ TEST(SslContextValue, TypedCallbacksAttachAndFreeCleanly) {
     auto copy = ctx;
     EXPECT_EQ(copy.native(), ctx.native());
     // Both destruct; the ex-data ctx_state is deleted exactly once when the ctx is freed (LSan clean).
+}
+
+// --- a callback's end inside its setter may be the end of the Context (Huly QB-1284) --------------------------------
+
+namespace {
+
+/// What a program builds around a Context it owns.
+struct context_owner {
+    Context context = Context::client();
+};
+using owner_ptr = std::shared_ptr<context_owner>;
+
+/// A setter is given a callback that is the ONLY owner of the object its Context lives in, and then asked, through a
+/// reference into that object, to replace it. The callback replaced ends inside the setter -- with every standard
+/// library --, the owner with it, and the Context the setter was called on with the owner.
+template <typename Set, typename Replace>
+void
+the_callback_replaced_was_the_last_owner(Set set, Replace replace) {
+    auto owner = std::make_shared<context_owner>();
+    ASSERT_TRUE(owner->context.ok()) << owner->context.error();
+    Context                     &context = owner->context;
+    std::weak_ptr<context_owner> alive   = owner;
+    set(context, std::move(owner));
+    ASSERT_FALSE(alive.expired()) << "the callback did not keep the owner: the case proves nothing";
+    replace(context); // `context` ends inside this call
+    EXPECT_TRUE(alive.expired()) << "the callback replaced did not end: the case proves nothing";
+}
+
+/// A member with a destructor of its own and no move: a closure that holds it is copied where it would be moved, and
+/// each copy's end drops the owner it points at -- the first one that ends is the owner's last hold.
+struct drops_the_owner {
+    owner_ptr *owner;
+    ~drops_the_owner() {
+        owner->reset();
+    }
+};
+
+/// A setter is given a callback every end of which drops the last owner of the object its Context lives in. Where
+/// moving a std::function ends the closure moved from at once (Microsoft's library, a small closure), that end falls
+/// inside the setter, at its assignment; elsewhere it falls after the setter has returned.
+template <typename Set>
+void
+a_callback_given_ends_the_owner(Set set) {
+    auto owner = std::make_shared<context_owner>();
+    ASSERT_TRUE(owner->context.ok()) << owner->context.error();
+    Context &context = owner->context;
+    set(context, drops_the_owner{&owner});
+    EXPECT_EQ(owner, nullptr) << "no end of the callback dropped the owner: the case proves nothing";
+}
+
+} // namespace
+
+// One case a setter, so that each is told apart: the case of a setter that reads its Context after the assignment ends
+// the run under AddressSanitizer.
+TEST(SslContextValue, TheKeylogCallbackReplacedMayBeTheLastOwnerOfItsContext) {
+    the_callback_replaced_was_the_last_owner([](Context &c, owner_ptr o) { c.on_keylog([o](std::string_view) {}); },
+                                             [](Context &c) { c.on_keylog(nullptr); });
+}
+
+TEST(SslContextValue, TheVerifyCallbackReplacedMayBeTheLastOwnerOfItsContext) {
+    the_callback_replaced_was_the_last_owner([](Context &c, owner_ptr o) { c.on_verify([o](bool ok, VerifyContext &) { return ok; }); },
+                                             [](Context &c) { c.on_verify(nullptr); });
+}
+
+TEST(SslContextValue, TheSniCallbackReplacedMayBeTheLastOwnerOfItsContext) {
+    the_callback_replaced_was_the_last_owner([](Context &c, owner_ptr o) { c.on_sni([o](std::string_view) { return Context{}; }); },
+                                             [](Context &c) { c.on_sni(nullptr); });
+}
+
+TEST(SslContextValue, TheOcspStapleCallbackReplacedMayBeTheLastOwnerOfItsContext) {
+    the_callback_replaced_was_the_last_owner(
+        [](Context &c, owner_ptr o) { c.on_ocsp_staple([o](std::string_view) { return std::vector<unsigned char>{}; }); },
+        [](Context &c) { c.on_ocsp_staple(nullptr); });
+}
+
+TEST(SslContextValue, TheOcspResponseCallbackReplacedMayBeTheLastOwnerOfItsContext) {
+    the_callback_replaced_was_the_last_owner([](Context &c, owner_ptr o) { c.on_ocsp_response([o](OcspContext &) { return true; }); },
+                                             [](Context &c) { c.on_ocsp_response(nullptr); });
+}
+
+TEST(SslContextValue, AKeylogCallbackWhoseEveryEndDropsTheOwnerMayEndItsContextInsideTheSetter) {
+    a_callback_given_ends_the_owner([](Context &c, drops_the_owner d) { c.on_keylog([d](std::string_view) {}); });
+}
+
+TEST(SslContextValue, AVerifyCallbackWhoseEveryEndDropsTheOwnerMayEndItsContextInsideTheSetter) {
+    a_callback_given_ends_the_owner([](Context &c, drops_the_owner d) { c.on_verify([d](bool ok, VerifyContext &) { return ok; }); });
+}
+
+TEST(SslContextValue, AnSniCallbackWhoseEveryEndDropsTheOwnerMayEndItsContextInsideTheSetter) {
+    a_callback_given_ends_the_owner([](Context &c, drops_the_owner d) { c.on_sni([d](std::string_view) { return Context{}; }); });
+}
+
+TEST(SslContextValue, AnOcspStapleCallbackWhoseEveryEndDropsTheOwnerMayEndItsContextInsideTheSetter) {
+    a_callback_given_ends_the_owner(
+        [](Context &c, drops_the_owner d) { c.on_ocsp_staple([d](std::string_view) { return std::vector<unsigned char>{}; }); });
+}
+
+TEST(SslContextValue, AnOcspResponseCallbackWhoseEveryEndDropsTheOwnerMayEndItsContextInsideTheSetter) {
+    a_callback_given_ends_the_owner([](Context &c, drops_the_owner d) { c.on_ocsp_response([d](OcspContext &) { return true; }); });
 }
 
 TEST(SslContextValue, VerifyStaysInstalledAcrossModeChange) {
