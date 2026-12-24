@@ -1590,11 +1590,10 @@ policy.
   runtime into a program only when the program's own link line names `vptr`, and a program linked with
   `-fsanitize=address,undefined` over a qb built with it stops at `__ubsan_vptr_type_cache`. clang refuses the check by
   name for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its
-  group. The lane configures with `address,undefined,vptr`, and holds it: the step that proves the instrumentation reads
-  each compile line and each link line as clang does -- the last option that names a check decides it, so a list that
-  names `vptr` with `-fno-sanitize=vptr` after it asks for nothing --, fails on a line that names one of `address`,
-  `undefined` and `vptr` and is left without the three, or that carries `-fno-rtti`, and wants at least 100 lines of
-  each kind left with the three; the thread lane's step reads `thread` the same way. The lane also runs
+  group. The lane configures with `address,undefined,vptr`, and holds it: before the build it reads every compile line
+  and every link line (`scripts/check-sanitizer-lines.py`), and fails on one that does not name the three, that has an
+  option taking a check back -- `-fno-sanitize=`, an ignore list, a trap in place of a report --, or that carries
+  `-fno-rtti`, and on fewer than 100 lines of a kind; the thread lane reads `thread` the same way. The lane also runs
   `tests/core/unit/build-contracts/sanitize-consumer`: a small project over the module, whose programs -- an executable,
   one behind the project's own shared library, one that opens a plugin -- link and run with the project's sanitizers
   alone, over a static and a shared library of qb's, without RTTI, with the minimal runtime and with a trap; with `vptr`
