@@ -1245,16 +1245,6 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
             end_for_the_cap();
     }
 
-    /// What the end of an expression asks of its loop for what it queued: `ready_to_write()`, as ONE call. Out of
-    /// line on purpose: the end of an expression is inlined where the expression is written only as long as it is
-    /// small, and with the watch and the head's test inline it was called instead, with a frame of its own -- or,
-    /// forced inline, the builder's construction and its `operator<<` were (single-stepped, clang arm64: 2 to 19
-    /// instructions more a statement outside a handler, 15 to 23 more a request answered).
-    QB_NOINLINE static void
-    ask_the_loop(Base &object) noexcept {
-        object.ready_to_write();
-    }
-
     /// The normal end of an expression with nothing of its own in the datagram it sealed: every operand refused, or
     /// none. The loop is asked for what a seal not its own completed of it before (`_kept`), unless the object is
     /// ending or the queue is empty, and a refusal for the write-buffer cap ends the object. Out of line: an
@@ -1303,7 +1293,7 @@ public:
             return;
         }
         if (likely(!ending() && component().pendingWrite() != 0))
-            ask_the_loop(_object);
+            _object.ready_to_write();
     }
 
     /// Whether `object << operand` is an operator of the program's own, which 3.3.0 called in a chain the object's `<<`
