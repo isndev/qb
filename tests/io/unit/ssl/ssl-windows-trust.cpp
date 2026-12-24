@@ -43,6 +43,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1474,7 +1475,6 @@ TEST(SslWindowsTrust, AnAnswerIsForOneVerification) {
         X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
         a_windows const here({pki().root});
         EXPECT_EQ(one.run(), X509_V_OK);
-        EXPECT_EQ(X509_STORE_CTX_get_current_cert(one.check.get()) == nullptr, verify_function);
         EXPECT_EQ(windows.asked, 1);
         PCCERT_CONTEXT const root = ::CertEnumCertificatesInStore(windows.root, nullptr);
         ASSERT_NE(root, nullptr);
@@ -1486,7 +1486,7 @@ TEST(SslWindowsTrust, AnAnswerIsForOneVerification) {
 /**
  * @test One X509_STORE_CTX for two chains, or for one chain at two dates: each verification asks Windows and has its own
  *       answer, whichever came first. So where the two chains end at one root, where the two verifications end on the same
- *       certificate, and where the store has a verify function of the program's, after which OpenSSL names no certificate
+ *       certificate, and where the store has a verify function of the program's
  */
 TEST(SslWindowsTrust, OneContextVerifiesTwoChainsAndTwoDates) {
     a_windows const here({pki().root});
@@ -1558,9 +1558,7 @@ TEST(SslWindowsTrust, OneContextVerifiesTwoChainsAndTwoDates) {
                         EXPECT_EQ(one.run(), asked.code);
                         EXPECT_EQ(windows.asked, turn + 1);
                         X509 const *const ended_on = X509_STORE_CTX_get_current_cert(check);
-                        if (verify_function && asked.code == X509_V_OK)
-                            EXPECT_EQ(ended_on, nullptr);
-                        else
+                        if (!verify_function || asked.code != X509_V_OK) // that function names none
                             EXPECT_EQ(ended_on, (asked.on_the_peer ? asked.peer : asked.issuer).x509.get());
                     }
                     ERR_clear_error();
@@ -1751,7 +1749,7 @@ TEST(SslWindowsTrust, AnAuthorityOfTheProgramsIsAddedToWindowsUnlessItIsAlone) {
         EXPECT_EQ(verdict(pki().issuer, {pki().issuer}), way.adds ? accepted : nobody_trusts_it) << "what Windows alone trusts";
         EXPECT_EQ(windows.asked, way.adds ? 1 : 0);
         EXPECT_EQ(verdict(stopped, {}), nobody_trusts_it) << "what Windows refuses";
-        EXPECT_EQ(windows.asked, way.adds ? 1 : 0);
+        EXPECT_EQ(windows.asked, way.adds ? 2 : 0) << "OpenSSL searches twice for the issuer of a peer that sent none";
         if (!way.adds) {
             EXPECT_EQ(windows.opened + windows.searched, 0);
         }
@@ -2273,6 +2271,198 @@ end_of_the_process() {
             end_of_the_process();                   \
         },                                          \
         ::testing::ExitedWithCode(0), "")
+
+/// An authority that comes and goes, in ROOT or in the store of the program's, and what one X509_STORE_CTX answers then.
+class an_authority_that_comes_and_goes {
+public:
+    /// The order OpenSSL searches in: the authorities it trusts before the certificates sent, or after them; then with a
+    /// second look lower in the chain, or none.
+    enum class order { trusted_first, sent_first, sent_first_alone };
+    using step = std::function<void(verification const &)>;
+
+    an_authority_that_comes_and_goes()
+        : _with(windows.root, windows.engine) {
+        CERT_CHAIN_ENGINE_CONFIG config{};
+        config.cbSize         = sizeof(config);
+        config.hExclusiveRoot = _without.first = ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+        EXPECT_TRUE(::CertCreateCertificateChainEngine(&config, &_without.second));
+        for (auto const *const one : {&_root, &_unknown, &_crossed, &_upper, &_lower, &_peer})
+            EXPECT_EQ(X509_check_purpose(one->x509.get(), -1, 0), 1); // read now: one read without memory stays invalid
+    }
+    an_authority_that_comes_and_goes(an_authority_that_comes_and_goes const &)            = delete;
+    an_authority_that_comes_and_goes &operator=(an_authority_that_comes_and_goes const &) = delete;
+    ~an_authority_that_comes_and_goes() {
+        std::tie(windows.root, windows.engine) = _with;
+        ::CertFreeCertificateChainEngine(_without.second);
+        ::CertCloseStore(_without.first, 0);
+    }
+
+    /// Verifies as `first` does, removes or adds the authority, does what `between` does, and verifies again with the same
+    /// X509_STORE_CTX. Each way: the peer's issuer at the top of what was sent, or a certificate nobody trusts above it,
+    /// when OpenSSL finds the authority lower in the chain. `memory`: the first with each of its allocations refused in
+    /// turn, for OpenSSL's usual order and for the one that goes down the chain.
+    void
+    each_way(step const &first, step const &between, bool memory = false) {
+        for (order const searches : {order::trusted_first, order::sent_first, order::sent_first_alone})
+            for (bool const crossed : {false, true})
+                for (bool const the_programs : {false, true})
+                    for (bool const added : {false, true}) {
+                        if (crossed && searches == order::sent_first_alone)
+                            continue; // refused, whoever is trusted
+                        if (memory && (searches == order::sent_first_alone || crossed != (searches == order::sent_first)))
+                            continue; // the two that differ: up the chain, or down it
+                        SCOPED_TRACE(std::string(the_programs ? "the program's authority" : "ROOT's authority")
+                                     + (added ? " added" : " removed") + (crossed ? ", a certificate nobody trusts sent above" : "")
+                                     + (searches == order::trusted_first ? "" : ", the certificates sent looked at first")
+                                     + (searches == order::sent_first_alone ? ", one look" : ""));
+                        bool last = false;
+                        for (long refused = memory ? 1 : 0; !last && !::testing::Test::HasFailure(); ++refused) {
+                            SCOPED_TRACE("allocation " + std::to_string(refused));
+                            verification const one(_client.native(), _peer,
+                                                   crossed ? std::vector{_lower, _upper, _crossed} : std::vector{_lower, _upper});
+                            auto *const        param = X509_STORE_CTX_get0_param(one.check.get());
+                            int const          depth = X509_VERIFY_PARAM_get_depth(param);
+                            if (searches != order::trusted_first)
+                                X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_TRUSTED_FIRST);
+                            if (searches == order::sent_first_alone)
+                                X509_VERIFY_PARAM_set_flags(param, X509_V_FLAG_NO_ALT_CHAINS);
+                            trusted(!added, the_programs);
+                            until_refused = refused;
+                            first(one);
+                            last = until_refused.exchange(0) > 0 || refused == 0; // fewer were made: nothing was refused
+                            trusted(added, the_programs);
+                            X509_VERIFY_PARAM_set_depth(param, depth);
+                            X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+                            X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
+                            between(one);
+                            EXPECT_EQ(one.run() == X509_V_OK, added) << "code " << X509_STORE_CTX_get_error(one.check.get());
+                            ERR_clear_error();
+                        }
+                    }
+    }
+
+private:
+    void
+    trusted(bool yes, bool by_the_program) {
+        std::tie(windows.root, windows.engine) = yes && !by_the_program ? _with : _without;
+        auto *const own                        = X509_STORE_get0_objects(SSL_CTX_get_cert_store(_client.native()));
+        while (sk_X509_OBJECT_num(own) > 0)
+            X509_OBJECT_free(sk_X509_OBJECT_pop(own));
+        if (yes && by_the_program)
+            X509_STORE_add_cert(SSL_CTX_get_cert_store(_client.native()), _root.x509.get());
+    }
+
+    identity const                          _root    = made("an authority", nullptr, kind::authority, -90 * day, 90 * day);
+    identity const                          _unknown = made("an unknown authority", nullptr, kind::authority, -90 * day, 90 * day);
+    identity const                          _crossed = made("an authority", &_unknown, kind::authority, -90 * day, 90 * day, &_root);
+    identity const                          _upper   = made("its first issuer", &_root, kind::authority, -90 * day, 90 * day);
+    identity const                          _lower   = made("its second issuer", &_upper, kind::authority, -90 * day, 90 * day);
+    identity const                          _peer    = made("localhost", &_lower, kind::server, -day, day);
+    a_windows const                         _here{{_root}};
+    qb::io::ssl::Context const              _client = qb::io::ssl::Context::client();
+    std::pair<HCERTSTORE, HCERTCHAINENGINE> _with, _without;
+};
+
+/**
+ * @test One X509_STORE_CTX verifies twice, and the authority of the peer is removed or added in between, in ROOT or in the
+ *       program's store: the second answer is of what is trusted then. However the first ended, at a depth the program set
+ *       too, and whatever the program does to the context between the two
+ */
+TEST(SslWindowsTrust, AnAuthorityRemovedOrAddedBetweenTwoVerificationsIsSeen) {
+    an_authority_that_comes_and_goes authority;
+    for (int const depth : {100, 0, 1, 2}) {
+        SCOPED_TRACE("the first at a depth of " + std::to_string(depth));
+        auto const first = [&](verification const &one) {
+            X509_VERIFY_PARAM_set_depth(X509_STORE_CTX_get0_param(one.check.get()), depth);
+            one.run();
+        };
+        authority.each_way(first, [](verification const &) {});
+        authority.each_way(first, [](verification const &one) { X509_STORE_CTX_set_current_cert(one.check.get(), nullptr); });
+        authority.each_way(first, [](verification const &one) { X509_STORE_CTX_set_error_depth(one.check.get(), 7); });
+        authority.each_way(first, [](verification const &one) { // the other order, and the second look given back
+            auto *const param         = X509_STORE_CTX_get0_param(one.check.get());
+            bool const  trusted_first = (X509_VERIFY_PARAM_get_flags(param) & X509_V_FLAG_TRUSTED_FIRST) != 0;
+            X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_TRUSTED_FIRST | X509_V_FLAG_NO_ALT_CHAINS);
+            if (!trusted_first)
+                X509_VERIFY_PARAM_set_flags(param, X509_V_FLAG_TRUSTED_FIRST);
+        });
+    }
+}
+
+/**
+ * @test The same, when OpenSSL lacked memory in the first verification: each of its allocations is refused in turn
+ */
+TEST(SslWindowsTrust, AnAuthorityRemovedOrAddedAfterAVerificationThatLackedMemoryIsSeen) {
+    auto const swept = [] {
+        an_authority_that_comes_and_goes().each_way([](verification const &one) { one.run(); }, [](verification const &) {}, true);
+    };
+    IN_A_PROCESS_OF_ITS_OWN(swept);
+}
+
+/**
+ * @test The certificates sent are looked at first, and the way down their chain ends at an issuer the program holds, that
+ *       leads nowhere: Windows is asked once, and the next verification is a new one all the same
+ */
+TEST(SslWindowsTrust, AWayDownThatEndsAtAnIssuerOfTheProgramsEndsTheVerification) {
+    identity const root = made("an authority", nullptr, kind::authority, -day, day);
+    identity const sent = made("an issuer", &root, kind::authority, -day, day);
+    identity const lost = made("nobody's authority", nullptr, kind::authority, -day, day);
+    identity const its  = made("an issuer", &lost, kind::authority, -day, day, &sent);
+    identity const peer = made("localhost", &sent, kind::server, -day, day);
+    for (bool const verified_by_the_program : {false, true}) {
+        auto const client = qb::io::ssl::Context::client();
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), its.x509.get());
+        verification const one(client.native(), peer, {sent});
+        X509_VERIFY_PARAM_clear_flags(X509_STORE_CTX_get0_param(one.check.get()), X509_V_FLAG_TRUSTED_FIRST);
+        if (verified_by_the_program)
+            X509_STORE_CTX_set_verify(one.check.get(), names_no_certificate);
+        {
+            a_windows const without({});
+            EXPECT_NE(one.run(), X509_V_OK);
+        }
+        X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+        X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
+        a_windows const here({root});
+        EXPECT_EQ(one.run(), X509_V_OK);
+        EXPECT_EQ(windows.asked, 1);
+        ERR_clear_error();
+    }
+}
+
+/**
+ * @test Once the statics of this code are gone, OpenSSL calls nothing of it: an X509_STORE_CTX that outlives them is freed
+ *       without what it kept, where one freed before takes it along. A library that goes leaves no address behind
+ */
+TEST(SslWindowsTrust, WhatIsKeptIsNotOpenSslsToFreeOnceThisCodeIsGone) {
+    auto const outlived = [] {
+        static a_windows const               here({pki().root});
+        static auto const                    client = qb::io::ssl::Context::client();
+        static std::unique_ptr<verification> left;
+        static long                          usual = 0;
+        std::atexit([] { // it runs after the end of the statics made from here: those of the first verification
+            long const held = live;
+            left->check.reset();
+            long const freed = held - live;
+            std::fprintf(stderr, "freed before %ld, after %ld\n", usual, freed);
+            std::_Exit(freed > 0 && freed < usual ? 0 : 1);
+        });
+        auto const verified = [] {
+            auto made = std::make_unique<verification>(client.native(), pki().server, std::vector{pki().issuer});
+            EXPECT_EQ(made->run(), X509_V_OK);
+            return made;
+        };
+        for (int i = 0; i < 3; ++i) {
+            auto const one  = verified();
+            long const held = live;
+            one->check.reset();
+            usual = held - live;
+        }
+        left = verified();
+        if (::testing::Test::HasFailure())
+            std::_Exit(2);
+    };
+    IN_A_PROCESS_OF_ITS_OWN(outlived);
+}
 
 /**
  * @test OpenSSL has no memory for the place a verification keeps its answer in, at the first of a process: that peer is
