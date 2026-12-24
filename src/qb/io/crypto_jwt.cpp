@@ -80,16 +80,20 @@ ecdsa_der_to_raw(const std::vector<unsigned char> &der, std::size_t coord_len) {
     // DER signature a few bytes more, so neither length can wrap.
     const unsigned char                 *p = der.data();
     const detail::openssl_ptr<ECDSA_SIG> sig{d2i_ECDSA_SIG(nullptr, &p, static_cast<long>(der.size()))};
-    if (!sig)
+    if (!sig) {
+        detail::openssl_error_drain{}.failed(); // what OpenSSL queued for a DER it refuses does not stay
         return {};
+    }
     const BIGNUM *r = nullptr;
     const BIGNUM *s = nullptr;
     ECDSA_SIG_get0(sig.get(), &r, &s);
     std::vector<unsigned char> raw(2 * coord_len, 0); // may throw: `sig` is owned (Huly QB-345)
     const bool                 ok = r && s && BN_bn2binpad(r, raw.data(), static_cast<int>(coord_len)) == static_cast<int>(coord_len)
                                     && BN_bn2binpad(s, raw.data() + coord_len, static_cast<int>(coord_len)) == static_cast<int>(coord_len);
-    if (!ok)
+    if (!ok) {
+        detail::openssl_error_drain{}.failed();
         return {};
+    }
     return raw;
 }
 
@@ -99,20 +103,27 @@ std::vector<unsigned char>
 ecdsa_raw_to_der(const std::vector<unsigned char> &raw, std::size_t coord_len) {
     if (coord_len == 0 || raw.size() != 2 * coord_len)
         return {};
+    const detail::openssl_error_drain    errors; // an allocation OpenSSL refuses below leaves no entry
     const detail::openssl_ptr<ECDSA_SIG> sig{ECDSA_SIG_new()};
-    if (!sig)
+    if (!sig) {
+        errors.failed();
         return {};
+    }
     detail::openssl_ptr<BIGNUM> r{BN_bin2bn(raw.data(), static_cast<int>(coord_len), nullptr)};
     detail::openssl_ptr<BIGNUM> s{BN_bin2bn(raw.data() + coord_len, static_cast<int>(coord_len), nullptr)};
-    if (!r || !s || ECDSA_SIG_set0(sig.get(), r.get(), s.get()) != 1) // set0 takes ownership of r,s only on success
+    if (!r || !s || ECDSA_SIG_set0(sig.get(), r.get(), s.get()) != 1) { // set0 takes ownership of r,s only on success
+        errors.failed();
         return {};
+    }
     (void) r.release(); // owned by `sig` from here
     (void) s.release();
     unsigned char  *der_bytes = nullptr; // i2d allocates
     const int       der_len   = i2d_ECDSA_SIG(sig.get(), &der_bytes);
     const der_owner der{der_bytes}; // the copy below may throw (Huly QB-345)
-    if (der_len <= 0)
+    if (der_len <= 0) {
+        errors.failed();
         return {};
+    }
     return std::vector<unsigned char>(der.get(), der.get() + der_len);
 }
 

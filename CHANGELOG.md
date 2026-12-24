@@ -645,6 +645,12 @@ policy.
 
 ### Changed
 
+- **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses leaves the thread's OpenSSL error queue empty (Huly
+  QB-1284).** 3.3.0 took the queue's oldest entry off and left the rest. The entries another call had left in the queue
+  before the refused one -- the program's own, another library's, a failed TLS call's -- now go with the call's own,
+  their marks too, and the oldest of them is the one the failure names, as in 3.3.0: a program reads its own entries
+  before it calls `qb::crypto`. A call that succeeds touches nothing (see Fixed).
+
 - **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
   call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
   signatures are the same.
@@ -4456,45 +4462,38 @@ policy.
   `scripts/test-ci-linux-dependencies.py` holds each of these against a stubbed apt, sudo and network, in the `cmake`
   workflow; every Linux lane of qb that installs clang or clang-format goes through the script.
 
-- **The exceptions of `qb::crypto` no longer name, nor take off the thread's OpenSSL queue, an error another call left
-  there when their own call queued one, and its key operations leave that queue as they found it (Huly QB-1284).** A TLS
-  call that failed on the thread leaves its entries in the queue for the application to read (`tls_failure()` says so),
-  and an application leaves its own there, under its marks. `qb::crypto`'s members end their message with OpenSSL's
-  reason ("Failed to finalize decryption: ...", "Signing failed: ...", "Key derivation failed: ..."), and they named the
-  queue's FIRST entry, whoever queued it, taking it off the queue: after a failed handshake on the thread, a CBC decrypt
-  whose padding is bad threw "Failed to finalize decryption: error:0A00010B:SSL routines::wrong version number" for its
-  own "bad decrypt", and the TLS failure's entry was gone; an entry the application raised under a mark was named and
-  taken the same way, its mark with it. Two contracts now, by what reading the queue twice costs (some 445 instructions
-  a call; callgrind, OpenSSL 3.5.7):
-  - The key operations -- PEM conversion, the RSA, EC, Ed25519 and X25519 key pairs, Ed25519 signatures, X25519 key
-    exchange, RSA and EC signatures -- name the newest entry their own call queued (OpenSSL's text for no error when it
-    queued none), and every call, failed, refused or done, removes what it queued and leaves what it found, marks
-    included -- but what OpenSSL drops itself past the 15 entries its queue keeps: a refused signature check queues
-    entries ("invalid padding" first for RSA; "provider signature failure" for EC and Ed25519 on OpenSSL 3.5.7 and
-    3.6.3, nothing for either on 3.0.2), which 3.3.0 left on the thread. The cost is under 0.3 % of each measured
-    (callgrind, OpenSSL 3.5.7, the release preset; an EC signature, some 508 thousand instructions, the cheapest
-    measured -- the key-pair generations were not --; a lone X25519 exchange +893 of 1.07 million).
-  - The symmetric ciphers (`encrypt()`, `decrypt()`, `decrypt_authenticated()`), `hash()`, `hmac()` and
-    `generate_random_bytes()` -- an AES-256-GCM `encrypt()` or `decrypt()` of 64 octets some 6 thousand instructions,
-    `generate_random_bytes(32)` 3.7 thousand (callgrind, OpenSSL 3.5.7), where a scope would cost 7 to 12 %; `hash()`
-    and `hmac()` follow them unmeasured -- name the queue's newest entry on a failure and take nothing off the queue: a
-    failure that queued an entry is named by its own newest, whatever stood before it, and nothing found is taken off,
-    marks included; a failure that queued nothing is named by the newest entry another call left; and the call's own
-    entries stay in the queue. A call that succeeds runs no added instruction.
-  - A member built on these keeps its callee's contract: `hkdf()` and `derive_key()`'s HKDF path (`hmac()`);
-    `generate_iv()` and `generate_key()` (`generate_random_bytes()`); `generate_token()`, `verify_token()`,
-    `encrypt_with_metadata()` and `decrypt_with_metadata()` (`encrypt()`, `decrypt()`); ECIES, both (its key pair and
-    key agreement on the full contract, its HKDF and its cipher on the failure-only one); `qb::jwt`'s signatures and
-    checks (`hmac()`, or a key operation).
+- **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses leaves none of its entries in the thread's OpenSSL error
+  queue, and one that succeeds runs what it ran in 3.3.0 (Huly QB-1284).** `qb::crypto`'s members end their message with
+  OpenSSL's reason ("Failed to finalize decryption: ...", "RSA signing failed: ...", "Key derivation failed: ..."). In
+  3.3.0 a refused call named the queue's oldest entry and took that ONE entry off; what else it had queued stayed on the
+  thread, and the members that name no reason left everything: a signature that does not verify left up to three entries
+  ("invalid padding", "padding check failed", "RSA lib"), a 512-bit key asked for a SHA-512 signature one ("RSA lib"),
+  `pbkdf2()` and `derive_key()` given a count of 0 one ("invalid iteration count"), a digest no provider serves one
+  ("initialization error"). OpenSSL 3 reads that queue in `SSL_get_error()`: on such a thread a TLS session of the
+  program that only had to wait for its peer read `SSL_ERROR_SSL`, and was closed. Now:
+  - A call that succeeds makes no call into the queue, and OpenSSL queues nothing for a call it serves: the queue is
+    as the call found it -- what the program or a failed TLS call left there, in order, under its marks. A census case
+    holds it for every call.
+  - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
+    key, an empty stream digest -- reads the queue's OLDEST entry and leaves the queue EMPTY (see Changed). From a queue
+    that was empty, that entry is the call's own first, and the message is 3.3.0's, word for word: "rsa routines::digest
+    too big for rsa key", "DECODER routines::unsupported" for a key whose DER is broken, "Provider routines::bad
+    decrypt" for a padding, "wrong final block length" for a short last block -- one exception type for the last two,
+    and the same work whatever the plaintext held. A call that queued nothing names OpenSSL's text for no error,
+    `hmac()` given an empty key.
+  - An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`), which a
+    peer sends at will, runs what it ran in 3.3.0 plus one call into the queue, which finds nothing; where it finds an
+    entry -- one queued for the tag, one the program had left -- the queue is emptied as after any other refusal.
+  - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
+    mark.
 
-  What reads differently from 3.3.0: a failure that queued several entries is named by its newest, where its first was
-  named; a key operation's entries all leave the queue with it; a cipher's, digest's or random draw's entries all stay
-  in the queue, where the first was taken -- a failure that queued one entry, which 3.3.0 took off the queue, now leaves
-  it, and a later failure on the thread that queues nothing is named by it. The PBKDF2 helpers, `hmac_sha256()` and the
-  JWT signature conversions read no reason and are unchanged. Witnessed in `qb-io-test-system-tls-close-notify`
-  (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesItsOwnReason`) and `qb-io-test-unit-crypto-reachable-edges`
-  (`CryptoOpensslErrorQueue.AHotPrimitiveFailureNamesTheNewestEntryAndTakesNothingOffTheQueue`,
-  `AKeyOperationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`), red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2.
+  Witnessed in `qb-io-test-unit-crypto-reachable-edges` (`CryptoOpensslErrorQueue`:
+  `ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusedTagLeavesTheQueueEmpty`,
+  `AKeyOperationNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusalThatNamesNoReasonLeavesNothingEither`,
+  `NoCallThatSucceedsLeavesAnEntryOrTakesOne`), `qb-io-test-unit-crypto-primitives`
+  (`CbcFailureLeavesTheQueueEmptyAndNamesItsOldestEntry`, `CbcSuccessKeepsTheCallersOpenSSLError`) and
+  `qb-io-test-system-tls-close-notify`
+  (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesTheOldestEntryAndEmptiesTheQueue`).
 
 - **The `error()` of a refused `ssl::Context` setting names the OpenSSL error of its own call, and the thread's OpenSSL
   error queue keeps what the call found there -- where OpenSSL does not empty it, or drop its oldest past 15 entries,
@@ -4505,8 +4504,8 @@ policy.
   measured): `curves("not-a-curve")` after a handshake that failed on the thread read "SSL_CTX_set1_curves_list failed:
   wrong version number", and the entries that failed call left for the application, and the application's own, were
   gone. A refused call now names the newest entry it queued itself, or no reason when it queued none, and every call
-  removes what it queued, refused or not; the entries and the marks it found stay -- the contract of `qb::crypto`'s key
-  operations. OpenSSL empties the whole queue itself in two loaders: its certificate-chain loader before it reads, so
+  removes what it queued, refused or not; the entries and the marks it found stay. OpenSSL empties the whole queue
+  itself in two loaders: its certificate-chain loader before it reads, so
   `identity()` and `Context::server()` leave the queue empty, refused or not; its default store's loader, by OpenSSL's
   source (no case holds it), once it loaded, so `trust_system()` and `Context::client()` leave it empty when they
   succeed. Witnessed in `qb-io-test-unit-ssl-context-guards`

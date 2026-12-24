@@ -175,7 +175,7 @@ crypto::argon2_kdf(const std::string &password, size_t key_length, const Argon2P
                           detail::openssl_int_length(salt_bytes.size(), "PBKDF2 salt"), iterations, EVP_sha256(),
                           detail::openssl_int_length(key_length, "PBKDF2 key length"), output.data())
         != 1) {
-        throw std::runtime_error("PBKDF2 key derivation failed (Argon2 fallback)");
+        throw std::runtime_error(detail::openssl_error_drain{}.refused("PBKDF2 key derivation failed (Argon2 fallback)"));
     }
 #endif
 
@@ -197,7 +197,7 @@ crypto::derive_key(const std::string &password, const std::vector<unsigned char>
                                   detail::openssl_int_length(salt.size(), "PBKDF2 salt"), iterations, EVP_sha256(),
                                   detail::openssl_int_length(key_length, "PBKDF2 key length"), output.data())
                 != 1) {
-                throw std::runtime_error("PBKDF2 key derivation failed");
+                throw std::runtime_error(detail::openssl_error_drain{}.refused("PBKDF2 key derivation failed"));
             }
 
             return output;
@@ -436,7 +436,7 @@ crypto::hash_password(const std::string &password, Argon2Variant variant) {
     if (PKCS5_PBKDF2_HMAC(password.c_str(), detail::openssl_int_length(password.length(), "PBKDF2 password"), salt.data(),
                           detail::openssl_int_length(salt.size(), "PBKDF2 salt"), iterations, EVP_sha256(), key_length, hash_bytes.data())
         != 1) {
-        throw std::runtime_error("PBKDF2 password hashing failed (Argon2 fallback)");
+        throw std::runtime_error(detail::openssl_error_drain{}.refused("PBKDF2 password hashing failed (Argon2 fallback)"));
     }
 
     // Format the hash for storage with algorithm, iterations, salt, and hash
@@ -536,7 +536,7 @@ crypto::verify_password(const std::string &password, const std::string &hash) {
     if (PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.length()), salt.data(), static_cast<int>(salt.size()), iterations,
                           EVP_sha256(), static_cast<int>(stored_hash.size()), computed_hash.data())
         != 1) {
-        return false;
+        return detail::openssl_error_drain{}.refused();
     }
 
     // Compare in constant time

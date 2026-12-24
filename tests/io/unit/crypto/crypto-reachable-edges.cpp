@@ -24,12 +24,12 @@
  *     iterations, and the result must still equal the one-shot string digest of the same
  *     bytes for MD5 / SHA-1 / SHA-256 / SHA-512 — a real divergence in the chunk-boundary
  *     handling would be caught here.
- *   - the thread's OpenSSL error queue as an operation finds it: a TLS call that failed on the thread leaves its
- *     entries there for the application to read, under the application's own marks (Huly QB-1284). A hot primitive
- *     that fails (crypto_modern.cpp) names the queue's newest entry -- the reason it queued itself, the text it names
- *     from an empty queue, when it queued one -- and takes nothing off the queue; a key operation
- *     (crypto_asymmetric.cpp) opens `qb::detail::openssl_error_scope`: it names only what its own call queued, and
- *     removes it, leaving what it found. The scope alone names only what was queued since it began, and removes it.
+ *   - the thread's OpenSSL error queue around `qb::crypto` (Huly QB-1284). A call that succeeds makes no call into
+ *     it: what the application or a failed TLS call left there stays, in order, under its marks. A call OpenSSL refuses
+ *     names the queue's OLDEST entry -- its own first from an empty queue, the words 3.3.0 gave -- and leaves the queue
+ *     empty, the entries it found included; so does a refusal told by value. A census holds that no call that succeeds
+ *     leaves an entry. `qb::detail::openssl_error_scope`, which a context's configuration opens, names only what was
+ *     queued since it began, and removes it.
  *
  * No event loop, no socket, no daemon: a `unit` test (libcrypto is a link-time dependency).
  *
@@ -49,6 +49,7 @@
  * @ingroup Tests
  */
 
+#include <chrono>
 #include <functional>
 #include <iostream>
 #include <set>
@@ -60,11 +61,18 @@
 
 #include <gtest/gtest.h>
 
+#include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
 #include <openssl/evperr.h>
+#include <openssl/pem.h>
+#include <openssl/proverr.h>
+#include <openssl/rsa.h>
+#include <openssl/rsaerr.h>
 #include <openssl/sslerr.h>
 
 #include <qb/io/crypto.h>
+#include <qb/io/crypto_jwt.h>
 
 namespace {
 
@@ -234,6 +242,9 @@ take_the_queue() {
     return queue;
 }
 
+/// The first entry leave_entries_as_a_failed_tls_call_leaves() plants: the application's own.
+const unsigned long the_applications_entry = ERR_PACK(ERR_LIB_USER, 0, 41);
+
 /// Entries raised by hand as a TLS call that failed on the thread leaves them for the application to read, under the
 /// application's own: the application's entry and a mark it set on it, then the SSL library's reason for the failed
 /// call and a mark on that one too -- so that what an operation queues after them can be popped, and what was found
@@ -253,13 +264,23 @@ leave_entries_as_a_failed_tls_call_leaves() {
 /// where it was set. Empties the queue.
 void
 expect_the_entries_found(unsigned long found) {
+    EXPECT_EQ(ERR_peek_last_error(), found) << "the queue's newest entry is not the one found: " << openssl_text(ERR_peek_last_error());
     EXPECT_EQ(ERR_pop_to_mark(), 1) << "the mark on the failed call's entry is gone from the queue";
     EXPECT_EQ(ERR_peek_last_error(), found) << "the failed call's entry is gone from the queue";
     EXPECT_EQ(ERR_pop_to_mark(), 1) << "the application's mark is gone from the queue";
     const auto left = take_the_queue();
     ASSERT_EQ(left.size(), 1u) << "the queue under the application's mark is not the one it set the mark on";
-    EXPECT_EQ(ERR_GET_LIB(left.front()), ERR_LIB_USER);
-    EXPECT_EQ(ERR_GET_REASON(left.front()), 41);
+    EXPECT_EQ(left.front(), the_applications_entry);
+}
+
+/// What a call of qb::crypto that OpenSSL refused leaves of the thread's queue, whatever the queue held before it
+/// (detail::openssl_error_drain::failed(), crypto.h): nothing -- no entry of its own, and none of those it found, which
+/// it cannot tell from its own. The ONE place of these cases that says what such a call does to the queue.
+void
+expect_the_queue_a_refusal_leaves() {
+    const unsigned long left = ERR_peek_error();
+    EXPECT_EQ(left, 0ul) << "the refused call left " << openssl_text(left);
+    ERR_clear_error();
 }
 
 /// What `operation` threw, "" when it threw nothing.
@@ -273,50 +294,130 @@ thrown_by(std::function<void()> const &operation) {
     return std::string();
 }
 
-// A rejected CBC decrypt names its own OpenSSL error but removes that error before returning. It leaves every earlier
-// entry and mark in the thread's queue, in order (Huly QB-1284). From an empty queue it leaves none. A successful
-// encrypt, decrypt or random draw leaves an earlier queue intact too.
-TEST(CryptoOpensslErrorQueue, ARejectedDecryptNamesItsOwnErrorAndPreservesOnlyEarlierQueueEntries) {
-    using crypto   = qb::crypto;
-    const auto cbc = crypto::SymmetricAlgorithm::AES_256_CBC;
-    // A CBC final whose padding is bad.
-    const std::vector<unsigned char> key(32, 0x11), iv(16, 0x22), garbage(32, 0x55), data{'q', 'b'};
-    const auto                       decrypt = [&] {
-        static_cast<void>(crypto::decrypt(garbage, key, iv, cbc));
-    };
+/// A row of the cases below: a call OpenSSL refuses with an exception, and the reason 3.3.0 named for it from an empty
+/// queue -- the FIRST entry the call queues (0: checked to be an OpenSSL reason only).
+struct refusal {
+    const char           *name;
+    std::function<void()> call;
+    std::string           what;  ///< the exception's own words before OpenSSL's
+    unsigned long         first; ///< the first entry OpenSSL queues for it
+};
+
+/// Each refusal names the queue's first entry -- its own first from an empty queue, 3.3.0's words; the application's
+/// when the application left entries there -- and leaves nothing in the queue (Huly QB-1284).
+void
+expect_each_names_the_oldest_entry_and_leaves_the_queue_empty(std::vector<refusal> const &rows) {
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.name);
+        ERR_clear_error();
+        const std::string own = thrown_by(row.call);
+        ASSERT_FALSE(own.empty()) << "the operation did not fail: the case proves nothing";
+        ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the operation named no OpenSSL reason: the case proves nothing";
+        if (row.first != 0) {
+            EXPECT_EQ(own, row.what + openssl_text(row.first)) << "not the words 3.3.0 gave: the first entry the call queued";
+        }
+        expect_the_queue_a_refusal_leaves();
+        static_cast<void>(leave_entries_as_a_failed_tls_call_leaves());
+        const std::string after = thrown_by(row.call);
+        std::cout << "[  QUEUE   ] " << row.name << ": from an empty queue \"" << own << "\"; after entries planted as a failed TLS call "
+                  << "leaves them \"" << after << "\"\n";
+        EXPECT_EQ(after, row.what + openssl_text(the_applications_entry)) << "the queue's first entry is the one named, as in 3.3.0";
+        expect_the_queue_a_refusal_leaves();
+    }
+}
+
+/// Every provider's algorithm refused while `call` runs: the default properties ask for a FIPS provider, and none is
+/// loaded, so a fetch finds nothing ("unsupported"). Restored when the call returns or throws.
+void
+with_no_algorithm_served(std::function<void()> const &call) {
+    struct restore {
+        ~restore() {
+            EVP_set_default_properties(nullptr, "");
+        }
+    } const back;
+    ASSERT_EQ(EVP_set_default_properties(nullptr, "fips=yes"), 1);
+    call();
+}
+
+/// A private RSA key of 512 bits in PEM, which qb::crypto does not generate: too short for a SHA-512 signature.
+std::string
+rsa_512_bit_key() {
+    const qb::detail::openssl_ptr<EVP_PKEY> key{EVP_RSA_gen(512)};
+    const qb::detail::openssl_ptr<BIO>      out{BIO_new(BIO_s_mem())};
+    if (!key || !out || PEM_write_bio_PrivateKey(out.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1)
+        return std::string();
+    char      *text   = nullptr;
+    const long length = BIO_get_mem_data(out.get(), &text);
     ERR_clear_error();
-    const std::string   own    = thrown_by(decrypt);
-    const unsigned long queued = ERR_peek_last_error(); // no entry from the refused decrypt remains
-    ERR_clear_error();
-    ASSERT_FALSE(own.empty()) << "the decrypt did not fail: the case proves nothing";
-    ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the decrypt named no OpenSSL reason: the case proves nothing";
-    EXPECT_EQ(queued, 0ul) << "the refused decrypt left its own error in an empty queue";
-    const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
-    const std::string   after = thrown_by(decrypt);
-    std::cout << "[  QUEUE   ] decrypt(), AES-256-CBC: from an empty queue \"" << own << "\"; after entries planted as a failed TLS "
-              << "call leaves them \"" << after << "\"\n";
-    EXPECT_EQ(after, own) << "the decrypt named an entry it did not queue";
-    EXPECT_EQ(ERR_peek_last_error(), found) << "the refused decrypt changed the entries that preceded it";
-    expect_the_entries_found(found);
-    // A hot primitive that succeeds takes nothing off the queue either.
+    return std::string(text, static_cast<std::size_t>(length));
+}
+
+// A decryption a block cipher refuses -- a padding that is wrong, a last block that is short -- is one exception with
+// OpenSSL's words for each, 3.3.0's; it names the queue's first entry and leaves the queue empty. A decryption, an
+// encryption and a random draw that succeed leave the queue as they found it: they make no call into it.
+TEST(CryptoOpensslErrorQueue, ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty) {
+    using crypto                         = qb::crypto;
+    const auto                       cbc = crypto::SymmetricAlgorithm::AES_256_CBC;
+    const std::vector<unsigned char> key(32, 0x11), iv(16, 0x22), garbage(32, 0x55), odd(33, 0x55), data{'q', 'b'};
+    expect_each_names_the_oldest_entry_and_leaves_the_queue_empty({
+        {"decrypt(), AES-256-CBC, a padding that is wrong", [&] { static_cast<void>(crypto::decrypt(garbage, key, iv, cbc)); },
+         "Failed to finalize decryption: ", ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT)},
+        {"decrypt(), AES-256-CBC, a last block that is short", [&] { static_cast<void>(crypto::decrypt(odd, key, iv, cbc)); },
+         "Failed to finalize decryption: ", ERR_PACK(ERR_LIB_PROV, 0, PROV_R_WRONG_FINAL_BLOCK_LENGTH)},
+    });
     const unsigned long kept = leave_entries_as_a_failed_tls_call_leaves();
     EXPECT_EQ(crypto::decrypt(crypto::encrypt(data, key, iv, cbc), key, iv, cbc), data);
     EXPECT_EQ(crypto::generate_random_bytes(32).size(), 32u);
-    EXPECT_EQ(ERR_peek_last_error(), kept) << "a primitive that succeeded left " << openssl_text(ERR_peek_last_error());
     expect_the_entries_found(kept);
 }
 
+// An AEAD tag that does not verify -- the peer sends such at will -- is answered by value, an empty result, and the
+// queue is empty after it: as it was when the program had left nothing there, emptied when it had. The token and the
+// envelope built on it answer a forged one the same way.
+TEST(CryptoOpensslErrorQueue, ARefusedTagLeavesTheQueueEmpty) {
+    using crypto = qb::crypto;
+    const std::vector<unsigned char> key(32, 0x11), nonce(12, 0x22), data{'q', 'b'};
+    std::string                      forged_token = crypto::generate_token("payload", key, std::chrono::seconds(60));
+    std::string                      forged_seal  = crypto::encrypt_with_metadata(data, key, "m");
+    const std::string                field        = "\"ciphertext\":\"";
+    const auto                       sealed_text  = forged_seal.find(field);
+    ASSERT_GT(forged_token.size(), 8u);
+    ASSERT_NE(sealed_text, std::string::npos) << forged_seal;
+    // One character of each base64 text changed for another of its alphabet: the envelope still parses, its tag no
+    // longer verifies.
+    forged_token[forged_token.size() - 4]    = forged_token[forged_token.size() - 4] == 'A' ? 'B' : 'A';
+    char &sealed_octet                       = forged_seal[sealed_text + field.size() + 2];
+    sealed_octet                             = sealed_octet == 'A' ? 'B' : 'A';
+    std::vector<unsigned char> forged_gcm    = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM);
+    std::vector<unsigned char> forged_chacha = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::CHACHA20_POLY1305);
+    forged_gcm.back() ^= 0x01;
+    forged_chacha.back() ^= 0x01;
+    const std::pair<const char *, std::function<void()>> rows[] = {
+        {"decrypt(), AES-256-GCM",
+         [&] { EXPECT_TRUE(crypto::decrypt(forged_gcm, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM).empty()); }},
+        {"decrypt(), ChaCha20-Poly1305",
+         [&] { EXPECT_TRUE(crypto::decrypt(forged_chacha, key, nonce, crypto::SymmetricAlgorithm::CHACHA20_POLY1305).empty()); }},
+        {"verify_token()", [&] { EXPECT_EQ(crypto::verify_token(forged_token, key), ""); }},
+        {"decrypt_with_metadata()", [&] { EXPECT_FALSE(crypto::decrypt_with_metadata(forged_seal, key).has_value()); }},
+    };
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first);
+        ERR_clear_error();
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+        static_cast<void>(leave_entries_as_a_failed_tls_call_leaves());
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+    }
+}
+
 // A key operation of qb::crypto (crypto_asymmetric.cpp: PEM conversion, key pairs, Ed25519, X25519, RSA and EC
-// signatures) opens qb::detail::openssl_error_scope in each member that names OpenSSL's reason: a failure names the
-// newest entry its own call queued, whatever another call left in the thread's queue, and every call -- failed,
-// refused or done -- removes what it queued and leaves what it found, marks included. Each named the queue's FIRST
-// entry, whoever queued it, and took it off the queue -- here the application's own, its mark with it --, its own
-// entries left behind (Huly QB-1284). The rows reach each member whose scope is the only one around the OpenSSL call
-// that queues: a refused RSA signature (digest_verify_pem(): "invalid padding"; an EC one, "provider signature
-// failure", on 3.5.7 and 3.6.3, nothing on 3.0.2), a refused Ed25519 one in PEM form (ed25519_verify_with(): "provider
-// signature failure" on 3.5.7 and 3.6.3, nothing on 3.0.2), an X25519 exchange with a low-order peer in PEM form
-// (derive_shared_secret(): "failed during derivation").
-TEST(CryptoOpensslErrorQueue, AKeyOperationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt) {
+// signatures) is paid for each message as a cipher is: one that OpenSSL refuses names the queue's first entry -- from
+// an empty queue the first entry its own call queued, the words 3.3.0 gave, where the call's last entry says less
+// ("digest too big for rsa key", not "RSA lib"; a decoder's "unsupported", not the "nested asn1 error" under it) -- and
+// leaves the queue empty; a signature that does not verify is told by value and leaves it empty too; a key pair, a
+// signature and its check that succeed leave it as they found it (Huly QB-1284).
+TEST(CryptoOpensslErrorQueue, AKeyOperationNamesTheQueuesOldestEntryAndLeavesItEmpty) {
     using crypto = qb::crypto;
     // Half an Ed25519 key, half an X25519 key, a PEM that does not parse, an X25519 public key of order 1 (all zero).
     const std::vector<unsigned char> short_key(16, 0x33), zero_key(32, 0), data{'q', 'b'};
@@ -329,67 +430,328 @@ TEST(CryptoOpensslErrorQueue, AKeyOperationNamesItsOwnReasonAndLeavesTheQueueAsI
     const auto                       x_pem      = crypto::generate_x25519_keypair();
     const auto                       rsa        = crypto::generate_rsa_keypair(2048);
     const auto                       ec         = crypto::generate_ec_keypair("prime256v1");
+    const std::string                small_rsa  = rsa_512_bit_key();
+    std::string                      broken_der = rsa.first; // one character of the key's first base64 line changed
     std::vector<unsigned char>       forged     = crypto::ed25519_sign(data, ed.first);
     std::vector<unsigned char>       forged_pem = crypto::ed25519_sign(data, ed_pem.first);
     std::vector<unsigned char>       rsa_forged = crypto::rsa_sign(data, rsa.first);
     std::vector<unsigned char>       ec_forged  = crypto::ec_sign(data, ec.first);
+    ASSERT_FALSE(small_rsa.empty()) << "this OpenSSL makes no 512-bit RSA key: the row of 3.3.0's words proves nothing";
+    ASSERT_GT(broken_der.size(), 60u);
+    broken_der[60] = broken_der[60] == 'A' ? 'B' : 'A';
     forged[0] ^= 0x01;
     forged_pem[0] ^= 0x01;
     rsa_forged[0] ^= 0x01;
     ec_forged[ec_forged.size() / 2] ^= 0x01;
-    const std::pair<const char *, std::function<void()>> failures[] = {
-        {"rsa_sign(), a PEM that does not parse", [&] { static_cast<void>(crypto::rsa_sign(data, not_a_pem)); }},
-        {"ed25519_sign(), a raw key of 16 octets", [&] { static_cast<void>(crypto::ed25519_sign(data, short_key)); }},
-        {"ed25519_verify(), a raw public key of 16 octets", [&] { static_cast<void>(crypto::ed25519_verify(data, forged, short_key)); }},
-        {"x25519_key_exchange(), a raw key of 16 octets", [&] { static_cast<void>(crypto::x25519_key_exchange(short_key, short_key)); }},
-        {"x25519_key_exchange(), PEM, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x_pem.first, low_order)); }},
-        {"x25519_key_exchange(), raw, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x.first, zero_key)); }},
-    };
-    for (auto const &row : failures) {
-        SCOPED_TRACE(row.first);
-        ERR_clear_error();
-        const std::string own = thrown_by(row.second);
-        ASSERT_FALSE(own.empty()) << "the operation did not fail: the case proves nothing";
-        ASSERT_EQ(own.find(openssl_text(0)), std::string::npos) << "the operation named no OpenSSL reason: the case proves nothing";
-        EXPECT_EQ(ERR_peek_error(), 0ul) << "the failure left what it queued: " << openssl_text(ERR_peek_error());
-        const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
-        const std::string   after = thrown_by(row.second);
-        std::cout << "[  QUEUE   ] " << row.first << ": from an empty queue \"" << own << "\"; after entries planted as a failed TLS call "
-                  << "leaves them \"" << after << "\"\n";
-        EXPECT_EQ(after, own) << "the operation named an entry it did not queue";
-        EXPECT_EQ(ERR_peek_last_error(), found) << "the queue's newest entry is not the one found: " << openssl_text(ERR_peek_last_error());
-        expect_the_entries_found(found);
-    }
-    // Calls that do not throw: forged signatures refused, and a key pair, a signature and its check that succeed. The
-    // Ed25519 check in raw form holds its own scope around ed25519_verify_with()'s: that row shows the call leaves
-    // nothing; the PEM form, where ed25519_verify_with()'s scope is alone, shows that scope removes what was queued.
-    const std::pair<const char *, std::function<void()>> others[] = {
+    const unsigned long not_decoded = ERR_PACK(ERR_LIB_OSSL_DECODER, 0, ERR_R_UNSUPPORTED);
+    expect_each_names_the_oldest_entry_and_leaves_the_queue_empty({
+        {"rsa_sign(), SHA-512 with a 512-bit key",
+         [&] { static_cast<void>(crypto::rsa_sign(data, small_rsa, crypto::DigestAlgorithm::SHA512)); },
+         "RSA signing failed: ", ERR_PACK(ERR_LIB_RSA, 0, RSA_R_DIGEST_TOO_BIG_FOR_RSA_KEY)},
+        {"rsa_sign(), a key whose DER is broken", [&] { static_cast<void>(crypto::rsa_sign(data, broken_der)); },
+         "Failed to parse PEM key: ", not_decoded},
+        {"rsa_sign(), a PEM that does not parse", [&] { static_cast<void>(crypto::rsa_sign(data, not_a_pem)); },
+         "Failed to parse PEM key: ", not_decoded},
+        {"ec_verify(), a private key given for the public one", [&] { static_cast<void>(crypto::ec_verify(data, ec_forged, ec.first)); },
+         "Failed to parse PEM key: ", not_decoded},
+        {"ed25519_sign(), PEM, a PEM that does not parse", [&] { static_cast<void>(crypto::ed25519_sign(data, not_a_pem)); },
+         "Failed to parse PEM key: ", not_decoded},
+        {"ed25519_sign(), a raw key of 16 octets", [&] { static_cast<void>(crypto::ed25519_sign(data, short_key)); },
+         "Failed to create key from raw bytes: ", 0},
+        {"ed25519_verify(), a raw public key of 16 octets", [&] { static_cast<void>(crypto::ed25519_verify(data, forged, short_key)); },
+         "Failed to create key from raw bytes: ", 0},
+        {"x25519_key_exchange(), a raw key of 16 octets", [&] { static_cast<void>(crypto::x25519_key_exchange(short_key, short_key)); },
+         "Failed to create private key from raw bytes: ", 0},
+        {"x25519_key_exchange(), PEM, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x_pem.first, low_order)); },
+         "Key derivation failed: ", 0},
+        {"x25519_key_exchange(), raw, a low-order peer", [&] { static_cast<void>(crypto::x25519_key_exchange(x.first, zero_key)); },
+         "Key derivation failed: ", 0},
+    });
+    // Calls that do not throw: forged signatures refused -- OpenSSL queues for each (three entries for RSA, one for EC
+    // and for Ed25519 on 3.5.7, 3.6.3 and 4.0.3; none for those two on 3.0.2) --, and a key pair, a signature and its
+    // check that succeed.
+    const std::pair<const char *, std::function<void()>> refused[] = {
         {"rsa_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::rsa_verify(data, rsa_forged, rsa.second)); }},
         {"ec_verify(), a forged signature", [&] { EXPECT_FALSE(crypto::ec_verify(data, ec_forged, ec.second)); }},
+        {"ec_verify(), a signature that is no DER", [&] { EXPECT_FALSE(crypto::ec_verify(data, short_key, ec.second)); }},
         {"ed25519_verify(), PEM, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged_pem, ed_pem.second)); }},
         {"ed25519_verify(), raw, a forged signature", [&] { EXPECT_FALSE(crypto::ed25519_verify(data, forged, ed.second)); }},
-        {"a key pair, a signature, its check", [&] {
-             const auto [priv, pub] = crypto::generate_ed25519_keypair_bytes();
-             EXPECT_TRUE(crypto::ed25519_verify(data, crypto::ed25519_sign(data, priv), pub));
+    };
+    for (auto const &row : refused) {
+        SCOPED_TRACE(row.first);
+        ERR_clear_error();
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+        static_cast<void>(leave_entries_as_a_failed_tls_call_leaves());
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+    }
+    const unsigned long kept = leave_entries_as_a_failed_tls_call_leaves();
+    const auto [priv, pub]   = crypto::generate_ed25519_keypair_bytes();
+    EXPECT_TRUE(crypto::ed25519_verify(data, crypto::ed25519_sign(data, priv), pub));
+    EXPECT_TRUE(crypto::rsa_verify(data, crypto::rsa_sign(data, rsa.first), rsa.second));
+    EXPECT_TRUE(crypto::ec_verify(data, crypto::ec_sign(data, ec.first), ec.second));
+    EXPECT_EQ(crypto::x25519_key_exchange(x.first, x.second).size(), 32u);
+    expect_the_entries_found(kept);
+}
+
+// The calls that name no reason of OpenSSL's leave nothing of a refusal either, whatever they answer: an exception in
+// their own words, an empty key, an empty digest. PBKDF2 refuses a count of 0; every algorithm is refused while the
+// default properties ask for a provider that is not loaded. 3.3.0 left each of these entries in the queue, where the
+// next SSL_get_error() of a TLS session on the thread read it as that session's failure.
+TEST(CryptoOpensslErrorQueue, ARefusalThatNamesNoReasonLeavesNothingEither) {
+    using crypto = qb::crypto;
+    const std::vector<unsigned char>                     key(32, 0x11), iv(16, 0x22), nonce(12, 0x22), salt(16, 0x33), data{'q', 'b'};
+    const auto                                           chacha = crypto::SymmetricAlgorithm::CHACHA20_POLY1305;
+    const std::string                                    sealed = crypto::encrypt_with_metadata(data, key, "m");
+    const auto                                           ed     = crypto::generate_ed25519_keypair_bytes();
+    const std::pair<const char *, std::function<void()>> rows[] = {
+        {"pbkdf2(), 0 iterations", [&] { EXPECT_TRUE(crypto::pbkdf2("password", "salt", 0, 20).empty()); }},
+        {"derive_key(), PBKDF2, 0 iterations",
+         [&] {
+             EXPECT_THROW(static_cast<void>(crypto::derive_key("password", salt, 32, crypto::KdfAlgorithm::PBKDF2, 0)), std::runtime_error);
+         }},
+        {"hash(), no algorithm served",
+         [&] {
+             with_no_algorithm_served(
+                 [&] { EXPECT_THROW(static_cast<void>(crypto::hash(data, crypto::DigestAlgorithm::SHA256)), std::runtime_error); });
+         }},
+        {"hmac(), no algorithm served",
+         [&] {
+             with_no_algorithm_served(
+                 [&] { EXPECT_THROW(static_cast<void>(crypto::hmac(data, key, crypto::DigestAlgorithm::SHA256)), std::runtime_error); });
+         }},
+        {"hmac_sha256(), no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::hmac_sha256(key, "qb")), std::runtime_error); }); }},
+        {"hkdf(), no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::hkdf(key, salt, {}, 32)), std::runtime_error); }); }},
+        {"encrypt(), no algorithm served",
+         [&] {
+             with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::encrypt(data, key, nonce, chacha)), std::runtime_error); });
+         }},
+        {"decrypt(), no algorithm served",
+         [&] {
+             with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::decrypt(key, key, nonce, chacha)), std::runtime_error); });
+         }},
+        {"generate_token(), no algorithm served",
+         [&] {
+             with_no_algorithm_served(
+                 [&] { EXPECT_THROW(static_cast<void>(crypto::generate_token("p", key, std::chrono::seconds(60))), std::exception); });
+         }},
+        {"decrypt_with_metadata(), no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_FALSE(crypto::decrypt_with_metadata(sealed, key).has_value()); }); }},
+        {"pbkdf2(), no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_TRUE(crypto::pbkdf2("password", "salt", 2, 20).empty()); }); }},
+        {"sha256(), a vector, no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::sha256(data)), std::runtime_error); }); }},
+        {"md5(), sha1(), sha256(), sha512(), a string, no algorithm served",
+         [&] {
+             with_no_algorithm_served([&] {
+                 static_cast<void>(crypto::md5("qb"));
+                 static_cast<void>(crypto::sha1("qb", 2));
+                 static_cast<void>(crypto::sha256("qb"));
+                 static_cast<void>(crypto::sha512("qb", 2));
+             });
+         }},
+        {"md5(), sha256(), a stream, no algorithm served",
+         [&] {
+             with_no_algorithm_served([&] {
+                 std::istringstream first("qb"), second("qb");
+                 EXPECT_TRUE(crypto::md5(first).empty());
+                 EXPECT_TRUE(crypto::sha256(second).empty());
+             });
+         }},
+        {"generate_ed25519_keypair(), no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::generate_ed25519_keypair()), std::runtime_error); }); }},
+        {"ed25519_sign(), raw, no algorithm served",
+         [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::ed25519_sign(data, ed.first)), std::runtime_error); }); }},
+        {"jwt::create(), HS256, no algorithm served", [&] {
+             with_no_algorithm_served([&] {
+                 qb::jwt::CreateOptions options;
+                 options.algorithm = qb::jwt::Algorithm::HS256;
+                 options.key       = "secret";
+                 EXPECT_THROW(static_cast<void>(qb::jwt::create({{"a", "b"}}, options)), std::exception);
+             });
          }},
     };
-    for (auto const &row : others) {
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first);
+        ERR_clear_error();
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+        static_cast<void>(leave_entries_as_a_failed_tls_call_leaves());
+        row.second();
+        expect_the_queue_a_refusal_leaves();
+    }
+}
+
+// The census: no call of qb::crypto or qb::jwt that succeeds leaves an entry in the thread's queue, nor takes one off
+// it -- each row from an empty queue and under entries planted as a failed TLS call leaves them. A call that succeeds
+// makes no call into the queue, so what holds this is OpenSSL queuing nothing for a call it serves: a version of it
+// that queues for one of these turns its row red, here.
+TEST(CryptoOpensslErrorQueue, NoCallThatSucceedsLeavesAnEntryOrTakesOne) {
+    using crypto = qb::crypto;
+    using bytes  = std::vector<unsigned char>;
+    const bytes       key(32, 0x11), key16(16, 0x11), iv(16, 0x22), nonce(12, 0x22), salt(16, 0x33), data(64, 'q'), aad{'a'};
+    const auto        cbc = crypto::SymmetricAlgorithm::AES_256_CBC, gcm = crypto::SymmetricAlgorithm::AES_256_GCM;
+    const auto        chacha = crypto::SymmetricAlgorithm::CHACHA20_POLY1305;
+    const auto        rsa = crypto::generate_rsa_keypair(2048), ec = crypto::generate_ec_keypair(), ed = crypto::generate_ed25519_keypair();
+    const auto        x = crypto::generate_x25519_keypair(), other_x = crypto::generate_x25519_keypair();
+    const auto        ed_raw = crypto::generate_ed25519_keypair_bytes(), x_raw = crypto::generate_x25519_keypair_bytes();
+    const bytes       cbc_text = crypto::encrypt(data, key, iv, cbc), gcm_text = crypto::encrypt(data, key, nonce, gcm, aad);
+    const bytes       chacha_text = crypto::encrypt(data, key, nonce, chacha);
+    const bytes       rsa_signed = crypto::rsa_sign(data, rsa.first), ec_signed = crypto::ec_sign(data, ec.first);
+    const bytes       ed_signed = crypto::ed25519_sign(data, ed.first), ed_raw_signed = crypto::ed25519_sign(data, ed_raw.first);
+    const std::string token  = crypto::generate_token("payload", key, std::chrono::seconds(60)),
+                      sealed = crypto::encrypt_with_metadata(data, key, "m");
+    const auto        ecies  = crypto::ecies_encrypt(data, x_raw.second);
+    const std::string hashed = crypto::hash_password("password");
+    const auto        jwt_of = [&](qb::jwt::Algorithm algorithm, std::string const &sign_key, std::string const &check_key) {
+        qb::jwt::CreateOptions create;
+        create.algorithm            = algorithm;
+        create.key                  = sign_key;
+        const std::string      made = qb::jwt::create({{"a", "b"}}, create);
+        qb::jwt::VerifyOptions verify;
+        verify.algorithm = algorithm;
+        verify.key       = check_key;
+        EXPECT_TRUE(qb::jwt::verify(made, verify).is_valid()) << made;
+    };
+    const std::pair<const char *, std::function<void()>> rows[] = {
+        {"encrypt(), decrypt(): CBC", [&] { EXPECT_EQ(crypto::decrypt(crypto::encrypt(data, key, iv, cbc), key, iv, cbc), data); }},
+        {"encrypt(), decrypt(): GCM with AAD",
+         [&] { EXPECT_EQ(crypto::decrypt(crypto::encrypt(data, key, nonce, gcm, aad), key, nonce, gcm, aad), data); }},
+        {"encrypt(), decrypt(): ChaCha20-Poly1305",
+         [&] { EXPECT_EQ(crypto::decrypt(crypto::encrypt(data, key, nonce, chacha), key, nonce, chacha), data); }},
+        {"decrypt(): the three ciphers",
+         [&] {
+             EXPECT_EQ(crypto::decrypt(cbc_text, key, iv, cbc), data);
+             EXPECT_EQ(crypto::decrypt(gcm_text, key, nonce, gcm, aad), data);
+             EXPECT_EQ(crypto::decrypt(chacha_text, key, nonce, chacha), data);
+         }},
+        {"generate_random_bytes(), secure_random_fill(), generate_iv(), generate_key(), generate_salt(), generate_unique_iv()",
+         [&] {
+             bytes filled(48);
+             EXPECT_EQ(crypto::generate_random_bytes(32).size(), 32u);
+             EXPECT_TRUE(crypto::secure_random_fill(filled));
+             EXPECT_EQ(crypto::generate_iv(gcm).size(), 12u);
+             EXPECT_EQ(crypto::generate_key(cbc).size(), 32u);
+             EXPECT_EQ(crypto::generate_salt(16).size(), 16u);
+             EXPECT_EQ(crypto::generate_unique_iv().size(), 12u);
+         }},
+        {"generate_secure_random_string()", [&] { EXPECT_EQ(crypto::generate_secure_random_string(24).size(), 24u); }},
+        {"hash(): every digest",
+         [&] {
+             for (const auto digest :
+                  {crypto::DigestAlgorithm::MD5, crypto::DigestAlgorithm::SHA1, crypto::DigestAlgorithm::SHA224,
+                   crypto::DigestAlgorithm::SHA256, crypto::DigestAlgorithm::SHA384, crypto::DigestAlgorithm::SHA512,
+                   crypto::DigestAlgorithm::BLAKE2B512, crypto::DigestAlgorithm::BLAKE2S256})
+                 EXPECT_FALSE(crypto::hash(data, digest).empty());
+         }},
+        {"hmac(), hmac_sha256(), sha256() of a vector",
+         [&] {
+             EXPECT_EQ(crypto::hmac(data, key, crypto::DigestAlgorithm::SHA256).size(), 32u);
+             EXPECT_EQ(crypto::hmac_sha256(key, "qb").size(), 32u);
+             EXPECT_EQ(crypto::sha256(data).size(), 32u);
+         }},
+        {"md5(), sha1(), sha256(), sha512(): a string and a stream",
+         [&] {
+             std::istringstream a("qb"), b("qb"), c("qb"), d("qb");
+             EXPECT_EQ(crypto::md5("qb", 2).size(), 16u);
+             EXPECT_EQ(crypto::sha1("qb").size(), 20u);
+             EXPECT_EQ(crypto::sha256("qb").size(), 32u);
+             EXPECT_EQ(crypto::sha512("qb", 2).size(), 64u);
+             EXPECT_EQ(crypto::md5(a).size(), 16u);
+             EXPECT_EQ(crypto::sha1(b, 2).size(), 20u);
+             EXPECT_EQ(crypto::sha256(c).size(), 32u);
+             EXPECT_EQ(crypto::sha512(d).size(), 64u);
+         }},
+        {"base64 and base64url, both ways",
+         [&] {
+             EXPECT_EQ(crypto::base64_decode(crypto::base64_encode(data.data(), data.size())), data);
+             EXPECT_EQ(crypto::base64url_decode(crypto::base64url_encode(data)), data);
+             EXPECT_EQ(crypto::base64::decode(crypto::base64::encode("qb")), "qb");
+         }},
+        {"pbkdf2(), hkdf(), derive_key(): PBKDF2, HKDF, Argon2",
+         [&] {
+             EXPECT_EQ(crypto::pbkdf2("password", "salt", 2, 20).size(), 20u);
+             EXPECT_EQ(crypto::hkdf(key, key16, {}, 64).size(), 64u);
+             EXPECT_EQ(crypto::derive_key("password", salt, 32, crypto::KdfAlgorithm::PBKDF2, 2).size(), 32u);
+             EXPECT_EQ(crypto::derive_key("password", salt, 32, crypto::KdfAlgorithm::HKDF).size(), 32u);
+             crypto::Argon2Params small;
+             small.t_cost      = 1;
+             small.m_cost      = 64;
+             small.parallelism = 1;
+             EXPECT_EQ(crypto::derive_key("password", salt, 32, crypto::KdfAlgorithm::Argon2, 1, small).size(), 32u);
+         }},
+        {"hash_password(), verify_password()", [&] { EXPECT_TRUE(crypto::verify_password("password", hashed)); }},
+        {"generate_token(), verify_token()",
+         [&] {
+             EXPECT_EQ(crypto::verify_token(crypto::generate_token("payload", key, std::chrono::seconds(60)), key), "payload");
+             EXPECT_EQ(crypto::verify_token(token, key), "payload");
+         }},
+        {"encrypt_with_metadata(), decrypt_with_metadata()",
+         [&] {
+             EXPECT_TRUE(crypto::decrypt_with_metadata(crypto::encrypt_with_metadata(data, key, "m"), key).has_value());
+             EXPECT_TRUE(crypto::decrypt_with_metadata(sealed, key).has_value());
+         }},
+        {"ecies_encrypt(), ecies_decrypt()",
+         [&] {
+             const auto made = crypto::ecies_encrypt(data, x_raw.second);
+             EXPECT_EQ(crypto::ecies_decrypt(made.second, made.first, x_raw.first), data);
+             EXPECT_EQ(crypto::ecies_decrypt(ecies.second, ecies.first, x_raw.first), data);
+         }},
+        {"generate_ec_keypair(), generate_ed25519_keypair(), generate_x25519_keypair(), PEM and raw",
+         [&] {
+             EXPECT_FALSE(crypto::generate_ec_keypair("secp384r1").first.empty());
+             EXPECT_FALSE(crypto::generate_ed25519_keypair().first.empty());
+             EXPECT_FALSE(crypto::generate_x25519_keypair().first.empty());
+             EXPECT_EQ(crypto::generate_ed25519_keypair_bytes().first.size(), 32u);
+             EXPECT_EQ(crypto::generate_x25519_keypair_bytes().first.size(), 32u);
+         }},
+        {"rsa_sign(), rsa_verify()",
+         [&] {
+             EXPECT_TRUE(crypto::rsa_verify(data, crypto::rsa_sign(data, rsa.first), rsa.second));
+             EXPECT_TRUE(crypto::rsa_verify(data, rsa_signed, rsa.second));
+         }},
+        {"ec_sign(), ec_verify()",
+         [&] {
+             EXPECT_TRUE(crypto::ec_verify(data, crypto::ec_sign(data, ec.first), ec.second));
+             EXPECT_TRUE(crypto::ec_verify(data, ec_signed, ec.second));
+         }},
+        {"ed25519_sign(), ed25519_verify(): PEM and raw",
+         [&] {
+             EXPECT_TRUE(crypto::ed25519_verify(data, crypto::ed25519_sign(data, ed.first), ed.second));
+             EXPECT_TRUE(crypto::ed25519_verify(data, ed_signed, ed.second));
+             EXPECT_TRUE(crypto::ed25519_verify(data, crypto::ed25519_sign(data, ed_raw.first), ed_raw.second));
+             EXPECT_TRUE(crypto::ed25519_verify(data, ed_raw_signed, ed_raw.second));
+         }},
+        {"x25519_key_exchange(): PEM and raw",
+         [&] {
+             EXPECT_EQ(crypto::x25519_key_exchange(x.first, other_x.second), crypto::x25519_key_exchange(other_x.first, x.second));
+             EXPECT_EQ(crypto::x25519_key_exchange(x_raw.first, x_raw.second).size(), 32u);
+         }},
+        {"jwt::create(), jwt::verify(): HS256, RS256, ES256, EdDSA", [&] {
+             jwt_of(qb::jwt::Algorithm::HS256, "secret", "secret");
+             jwt_of(qb::jwt::Algorithm::RS256, rsa.first, rsa.second);
+             jwt_of(qb::jwt::Algorithm::ES256, ec.first, ec.second);
+             jwt_of(qb::jwt::Algorithm::EdDSA, ed.first, ed.second);
+         }},
+    };
+    for (auto const &row : rows) {
         SCOPED_TRACE(row.first);
         ERR_clear_error();
         row.second();
         const unsigned long left = ERR_peek_error();
-        std::cout << "[  QUEUE   ] " << row.first << ": from an empty queue it left " << (left != 0 ? openssl_text(left) : "nothing") << '\n';
-        EXPECT_EQ(left, 0ul) << "the call left what it queued: " << openssl_text(left);
+        EXPECT_EQ(left, 0ul) << "the call was served and left " << openssl_text(left);
         const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
         row.second();
-        EXPECT_EQ(ERR_peek_last_error(), found) << "the queue's newest entry is not the one found: " << openssl_text(ERR_peek_last_error());
         expect_the_entries_found(found);
     }
 }
 
-// The scope a call opens first (qb::detail::openssl_error_scope, crypto.h; qb::crypto's key operations open it)
-// names the newest entry queued since it began -- never the entry it found, not even one of the same code -- and
-// removes what was queued since, leaving the entries and the marks it found; scopes nest.
+// The scope a call paid once a context opens first (qb::detail::openssl_error_scope, crypto.h: a context's
+// configuration) names the newest entry queued since it began -- never the entry it found, not even one of the same
+// code -- and removes what was queued since, leaving the entries and the marks it found; scopes nest.
 TEST(CryptoOpensslErrorQueue, AScopeNamesOnlyWhatWasQueuedSinceItBeganAndRemovesIt) {
     const unsigned long found = leave_entries_as_a_failed_tls_call_leaves();
     const std::string   none  = openssl_text(0);
@@ -410,7 +772,6 @@ TEST(CryptoOpensslErrorQueue, AScopeNamesOnlyWhatWasQueuedSinceItBeganAndRemoves
         ERR_raise(ERR_LIB_EVP, EVP_R_DECODE_ERROR);
         EXPECT_EQ(outer.reason(), openssl_text(ERR_PACK(ERR_LIB_EVP, 0, EVP_R_DECODE_ERROR))) << "the newest is named";
     }
-    EXPECT_EQ(ERR_peek_last_error(), found) << "the scope left what was queued within it";
     expect_the_entries_found(found);
     {
         const qb::detail::openssl_error_scope errors; // from an empty queue

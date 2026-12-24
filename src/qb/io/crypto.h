@@ -1144,8 +1144,58 @@ private:
 namespace detail {
 
 /**
- * @brief What a call of qb's leaves in the thread's OpenSSL error queue, and the reason it names when OpenSSL fails
- *        it (Huly QB-1284).
+ * @brief What a call of `qb::crypto` or `qb::jwt` does with the thread's OpenSSL error queue (Huly QB-1284).
+ *
+ * These calls are paid for each message, so one that succeeds makes no call into the queue: it runs what it ran in
+ * 3.3.0, and leaves nothing there, since OpenSSL queues nothing for a call it serves. Nothing is read before the call
+ * either, so a call OpenSSL refuses cannot tell the entries it queued from entries the thread's queue already held.
+ * `failed()` is what such a call does, in one place: it reads the queue's OLDEST entry -- the call's own first when
+ * the queue was empty before it, the reason 3.3.0 named: "rsa routines::digest too big for rsa key", where the call's
+ * last entry is "Provider routines::RSA lib" -- and leaves the queue EMPTY. After a call OpenSSL refused, whether it
+ * throws or answers by value (a signature that does not verify, PBKDF2's empty key), none of its entries is left to
+ * turn the next `SSL_get_error()` of a TLS session on the thread into `SSL_ERROR_SSL`. A change of behaviour against
+ * 3.3.0, which took the oldest entry off and left the rest: the entries ANOTHER call left in the queue before this one
+ * (the program's own, another library's, a failed TLS call's) go with the call's, their marks too, and the oldest of
+ * them is the one named. A program reads its own entries before it calls `qb::crypto`. A call that queued nothing
+ * names the oldest entry too, OpenSSL's text for no error ("error:00000000:lib(0)::reason(0)") from an empty queue:
+ * `hmac()` given an empty key.
+ *
+ * An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`) is a
+ * refusal a peer sends at will: it runs what it ran in 3.3.0 plus one call into the queue, which finds nothing when
+ * the queue was empty and OpenSSL queued nothing for the tag. Where that call finds an entry -- one queued for the
+ * tag, or one the program had left -- the queue is emptied as after any other refusal: it is empty after a refused
+ * tag too.
+ *
+ * Declared first in a member that names OpenSSL's reason. Defined at the end of crypto.cpp.
+ */
+class openssl_error_drain {
+public:
+    /// Nothing before the call (above): with failed(), the one place that decides what such a call does to the queue.
+    openssl_error_drain() noexcept = default;
+
+    /// OpenSSL refused the call: the queue's first entry, OpenSSL's packed code (0 from an empty queue), the queue emptied.
+    unsigned long failed() const noexcept;
+    /// failed(), for a refusal told by value: `return verified || errors.refused();`.
+    bool
+    refused() const noexcept {
+        failed();
+        return false;
+    }
+    /// failed(), for a refusal told in the call's own words: `throw std::runtime_error(errors.refused("..."));`.
+    const char *
+    refused(const char *what) const noexcept {
+        failed();
+        return what;
+    }
+    /// failed(), then `what`, `name` and `then` followed by OpenSSL's text for the entry ("Failed to parse PEM key:
+    /// error:1E08010C:DECODER routines::unsupported"). The queue is emptied before the text is built: an allocation
+    /// that fails here leaves neither an entry nor a mark.
+    [[nodiscard]] std::string reason(std::string_view what = {}, std::string_view name = {}, std::string_view then = {}) const;
+};
+
+/**
+ * @brief The thread's OpenSSL error queue around a call paid once a context: what the call queued is kept apart from
+ *        what it found (Huly QB-1284).
  *
  * The queue may hold entries when a call begins: a TLS call that failed on the thread leaves its own there for the
  * application to read (`qb::io::tcp::ssl::socket::tls_failure()`), and an application leaves its own, under its marks.
@@ -1155,27 +1205,12 @@ namespace detail {
  * found, and their marks, as they were -- unless OpenSSL drops them itself: its ring keeps 15 entries and drops the
  * oldest past them, and some of its calls empty the queue whole.
  *
- * A scope's start and end each look OpenSSL's thread state up, some 445 instructions (callgrind, OpenSSL 3.5.7), so
- * `qb::crypto` gives two contracts. Its key operations (crypto_asymmetric.cpp: PEM conversion, key pairs, signatures,
- * X25519 key exchange) open one in every member that names OpenSSL's reason: the contract above, under 0.3 % of each
- * one measured (an EC signature, some 508 thousand instructions, the cheapest; the key-pair generations not). Its hot
- * primitives (crypto_modern.cpp: `encrypt()`, `decrypt()`, `decrypt_authenticated()`, `hash()`, `hmac()`,
- * `generate_random_bytes()`; a 64-octet AES-256-GCM some 6 thousand instructions, a 32-octet draw 3.7, where a scope
- * would cost 7 to 12 %, `hash()` and `hmac()` unmeasured) open no full scope: most failures name the queue's newest
- * entry -- their own when they queued one, another call's when they queued none -- and leave the queue as it is.
- * `decrypt_authenticated()` makes a narrow exception around cipher finalisation: it marks an existing queue entry
- * and removes errors added by a failed CBC or AEAD finalisation, preserving earlier entries and their marks. This
- * leaves a later `SSL_get_error()` free of a failed decrypt's error. A member built on these keeps its callee's
- * contract: `hkdf()` and `derive_key()`'s HKDF (`hmac()`);
- * `generate_iv()` and `generate_key()`; `generate_token()`, `verify_token()`, `encrypt_with_metadata()` and
- * `decrypt_with_metadata()` (`encrypt()`, `decrypt()`); ECIES (its key pair and agreement key operations, its HKDF and
- * cipher hot primitives); `qb::jwt`'s signatures and checks. PBKDF2 and `hmac_sha256()` name no reason of OpenSSL's.
- * Defined at the end of crypto_asymmetric.cpp.
- *
- * `qb::io::ssl::Context`'s configuration calls open one too (context.cpp): a refused call names the newest entry it
- * queued, and every call removes what it queued and keeps what it found -- but OpenSSL empties the queue whole in the
- * chain loader `Context::identity()` calls, before it reads (and so in `Context::server()`), and in the store loader
- * `Context::trust_system()` calls, once it loaded (and so in `Context::client()`).
+ * A scope's start and end each look OpenSSL's thread state up, which is why `qb::crypto` opens none
+ * (`openssl_error_drain`). `qb::io::ssl::Context`'s configuration calls open one (context.cpp): a refused call names
+ * the newest entry it queued, and every call removes what it queued and keeps what it found -- but OpenSSL empties the
+ * queue whole in the chain loader `Context::identity()` calls, before it reads (and so in `Context::server()`), and in
+ * the store loader `Context::trust_system()` calls, once it loaded (and so in `Context::client()`). Defined at the end
+ * of crypto_asymmetric.cpp.
  */
 class openssl_error_scope {
 public:
