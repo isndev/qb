@@ -1030,8 +1030,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `Context::server(cert,key).alpn({...})` — copy = share one `SSL_CTX`, **no user `SSL_CTX_free`**,
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
   auto-creates a secure client one). The auto/Context client verifies the chain + hostname, against the system's
-  authorities -- since 3.4, on Windows, those Windows trusts (`trust(file)` adds one of yours, and answers first);
-  `set_insecure()`
+  authorities -- since 3.4, on Windows, those Windows trusts. `client().trust(file)` ADDS yours to them on every system;
+  yours alone is `Context::adopt(SSL_CTX_new(TLS_client_method()))` with `min_version()`, `trust(file)` and
+  `verify(VerifyMode::peer)`. `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
   free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:546-580, :85, :97)_
   `socket::set_insecure()` is declared at `ssl/socket.h:1204`.

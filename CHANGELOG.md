@@ -1753,26 +1753,37 @@ policy.
 
 ### Fixed
 
-- **On Windows, a TLS client that names no authority connects to a public server: it trusts the authorities Windows
-  trusts (Huly QB-1284).** `Context::client()`, `Context::trust_system()`, a client socket given no context and a QUIC
-  client load OpenSSL's default locations. On Windows those hold nothing, and OpenSSL calls that a success: every public
-  server was refused with code 20, `unable to get local issuer certificate`, until the program named a CA file. These
-  four now also ask Windows. qb trusts no authority that Windows would refuse for that role at that date: Windows judges
-  the peer's chain, and OpenSSL is given the root it ends at, out of the store `ROOT`, and verifies as before.
-  What a program sees change, on Windows alone: a client accepts the servers Windows trusts; and a server that called
-  `trust_system()` and asks its clients for a certificate accepts the clients Windows trusts for client authentication,
-  where it accepted none. A server that means its own clients names its own authority with `trust(file)`, and does not
-  call `trust_system()`.
+- **On Windows, a TLS client trusts the authorities Windows trusts, and connects to a public server (Huly QB-1284).**
+  `Context::client()`, `Context::trust_system()`, a client socket given no context and a QUIC client load OpenSSL's
+  default locations. On Windows those hold nothing, and OpenSSL calls that a success: every public server was refused
+  with code 20, `unable to get local issuer certificate`, until the program named a CA file. These four now also ask
+  Windows. qb trusts no authority that Windows would refuse for that role at that date: Windows judges the peer's
+  chain, and OpenSSL is given the root it ends at, out of the store `ROOT`, and verifies as before.
+  What a program sees change, on Windows alone:
+  - a client accepts the servers Windows trusts;
+  - **so does a client that names its own authority.** With 3.3.0, `Context::client().trust("ca.pem")` trusted that
+    file alone on Windows, OpenSSL's default locations being empty there. It now trusts the file and what Windows
+    trusts, as it always has on Linux and macOS, where the file is added to the system's authorities. The same goes
+    for an authority given to a `client()` through `native()`. A program that wants its file alone, on every system,
+    writes
+    `Context::adopt(SSL_CTX_new(TLS_client_method())).min_version(TlsVersion::v1_2).trust("ca.pem").verify(VerifyMode::peer)`.
+    A raw `SSL_CTX` that the program loads itself trusts what it did, and so does a QUIC client that `SSL_CERT_FILE`
+    gives its authority;
+  - a server that called `trust_system()` and asks its clients for a certificate accepts the clients Windows trusts
+    for client authentication, where it accepted those of its own files alone. A server that means its own clients
+    names its own authority with `trust(file)`, and does not call `trust_system()`.
+
   What does not change: a chain that leads to an authority of the program's own is verified with the searches of
-  3.3.0, and Windows is not asked; `SSL_CERT_FILE` and `SSL_CERT_DIR`, where one is set, are trusted
-  alone; the codes are OpenSSL's -- 62 for a wrong name, 10 when the peer's own certificate has expired, 20 for an
-  authority nobody trusts, and for a chain that Windows refuses because an issuer or its root is out of date;
-  a call to Windows that fails adds nothing, and the next connection asks again. Nothing is downloaded and no revocation
-  is checked: a server whose authority Windows has not fetched yet is refused with 20. An authority removed from `ROOT`
-  while the program runs is refused a moment later, once Windows has told the process.
-  A peer can make a connection that asks Windows cost more than an ordinary one, up to the certificates the connection
-  takes (`SSL_get_max_cert_list()`, 100 kB by default): the TLS page gives the figures and how to lower it. qb-io links
-  `crypt32` on Windows, and the installed package asks for it.
+  3.3.0, and Windows is not asked; `SSL_CERT_FILE` and `SSL_CERT_DIR`, where one is set, are trusted alone; the codes
+  are OpenSSL's -- 62 for a wrong name, 10 when the peer's own certificate has expired, 20 for an authority nobody
+  trusts, and for a chain that Windows refuses because an issuer or its root is out of date, at the date the program
+  verifies at (a server that sends an expired issuer while Windows holds a current one gives 10); a call to Windows
+  that fails adds nothing, and the next connection asks again. Nothing is downloaded and no revocation is checked: a
+  server whose authority Windows has not fetched yet is refused with 20. An authority removed from `ROOT` while the
+  program runs is refused a moment later, once Windows has told the process. A peer can make a connection that asks
+  Windows cost more than an ordinary one, up to the certificates the connection takes (`SSL_get_max_cert_list()`, 100
+  kB by default): the TLS page gives the figures and how to lower it. qb-io links `crypt32` on Windows, and the
+  installed package asks for it.
 - **`send_n()` and `recv_n()` take what came while their thread was held past their bound (Huly QB-1284).** The bound was
   read after the wait, before the transfer it had waited for: a thread not scheduled in time, a process stopped, or a
   signal handler that outlasted the bound, made `recv_n()` answer 0 with the octets there to read, and `send_n()` a short

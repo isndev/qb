@@ -287,6 +287,54 @@ TEST(TlsPeerVerification, AClientPresentsTheWholeChainItsCertificateFileHolds) {
     EXPECT_TRUE(complete_tls_handshake(pair)) << "the server could not reach the root through the client's chain";
 }
 
+// The client the TLS page gives for a program that trusts its own authority ALONE. Context::client().trust(file) adds the
+// file to the system's authorities on every system; this one loads none of them. The system's are what SSL_CERT_FILE names
+// here, the place OpenSSL reads its default authorities from on every platform: Context::client() accepts their server,
+// which proves that the system knows them, and the client of the page refuses it for its authority, and accepts its own.
+TEST(TlsPeerVerification, AClientOfItsOwnAuthorityAloneRefusesTheSystems) {
+    using qb::io::ssl::Context;
+    const generated_identity system{"qb-the-systems-authority", nullptr, generated_identity::role::authority};
+    const generated_identity own{"qb-the-programs-authority", nullptr, generated_identity::role::authority};
+    const generated_identity leaf_of_the_system{"localhost", &system}, leaf_of_its_own{"localhost", &own};
+    ASSERT_TRUE(system.ok() && own.ok() && leaf_of_the_system.ok() && leaf_of_its_own.ok()) << "could not generate the authorities";
+    const char *const kept = std::getenv("SSL_CERT_FILE");
+    struct restore {
+        bool        had;
+        std::string value;
+        ~restore() {
+            assign_ssl_cert_file(had ? value.c_str() : nullptr);
+        }
+    } const put_back{kept != nullptr, kept ? kept : ""};
+    assign_ssl_cert_file(system.cert().c_str());
+
+    const auto both  = Context::client().trust(own.cert());
+    const auto alone = Context::adopt(SSL_CTX_new(TLS_client_method()))
+                           .min_version(qb::io::ssl::TlsVersion::v1_2)
+                           .trust(own.cert())
+                           .verify(qb::io::ssl::VerifyMode::peer);
+    ASSERT_TRUE(both.ok() && alone.ok()) << both.error() << alone.error();
+    const struct {
+        const char               *what;
+        const Context            &client;
+        const generated_identity &server;
+        bool                      accepted;
+    } rows[] = {
+        {"both, a server of the system's", both, leaf_of_the_system, true},
+        {"both, a server of its own", both, leaf_of_its_own, true},
+        {"alone, a server of the system's", alone, leaf_of_the_system, false},
+        {"alone, a server of its own", alone, leaf_of_its_own, true},
+    };
+    for (const auto &row : rows) {
+        SCOPED_TRACE(row.what);
+        qb::io::tcp::ssl::listener server{row.server.context()};
+        ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+        tls_pair pair{qb::io::tcp::ssl::socket{row.client}};
+        ASSERT_TRUE(open_tls_connection(server, server.local_endpoint().port(), pair));
+        EXPECT_EQ(complete_tls_handshake(pair), row.accepted);
+        EXPECT_EQ(SSL_get_verify_result(pair.client.ssl_handle()), row.accepted ? X509_V_OK : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
+    }
+}
+
 // A generated leaf names its host in its subjectAltName (Huly QB-1178): OpenSSL 4.1 no longer falls back to the CN, so a
 // CN-only leaf failed both chain cases above there. Verified against its authority with the subject never consulted,
 // so an OpenSSL that still falls back gives the same answer; the refused name must be refused for the name (the
