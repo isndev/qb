@@ -1716,6 +1716,12 @@ policy.
 
 ### Fixed
 
+- **The end of a connection asks for one `shutdown()` (Huly QB-1270, QB-1284).** `stream::close()`, and an io object whose
+  peer ended the connection, disconnect the socket, then close it, and each of the two made the same shutdown of both
+  directions: two system calls in 3.3.0, and three on macOS since a shutdown there sends the FIN after the peer's own.
+  One is made, two on macOS once the peer has ended. What the peer reads is the same, the TLS alert first and a duplicate
+  of the descriptor held elsewhere included. A transport of the application's that replaces `disconnect()` or `close()`
+  is asked both, as before.
 - **`sys::file_to_pipe` opens a file of 2 GiB or more on Windows (Huly QB-1284).** `open()` asked the file's size in 32
   bits there, which the C runtime refuses for such a file, and answered `false`. The size is asked in 64 bits.
 - **No path ends the process on Windows, and a Unix socket is found under its own name (Huly QB-1284).** In 3.3.0

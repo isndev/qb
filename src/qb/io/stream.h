@@ -30,12 +30,59 @@
 
 #ifndef QB_IO_STREAM_H_
 #define QB_IO_STREAM_H_
+#include <concepts>
 #include <qb/io/config.h>
+#include <qb/io/system/sys__socket.h>
 #include <qb/system/allocator/pipe.h>
 #include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
 
+namespace qb::io::tcp {
+class socket;
+namespace ssl {
+class socket;
+}
+} // namespace qb::io::tcp
+namespace qb::io::udp {
+class socket;
+}
+
 namespace qb::io {
+
+namespace detail {
+
+/// Whether a transport ends as qb's own sockets do: its `disconnect()` is theirs, a `shutdown()` of both directions, and
+/// its `close()` theirs too, which makes that shutdown again before it lets the descriptor go. The members' own types
+/// say it: a transport of the application's that derives from a socket and replaces either is not one.
+template <typename Transport>
+concept ends_as_a_socket =
+    requires {
+        { &Transport::close } -> std::same_as<void (qb::io::socket::*)(int)>;
+    } && (
+        requires {
+            { &Transport::disconnect } -> std::same_as<int (qb::io::tcp::socket::*)() const noexcept>;
+        } || requires {
+            { &Transport::disconnect } -> std::same_as<int (qb::io::tcp::ssl::socket::*)() noexcept>;
+        } || requires {
+            { &Transport::disconnect } -> std::same_as<int (qb::io::udp::socket::*)() const noexcept>;
+        });
+
+/// Disconnects @p transport, where it can be, and closes it: the end of a stream, and of a connection its peer ended.
+/// A socket is asked for one shutdown, which disconnect() makes: both directions, on every system whatever the peer did
+/// first, and so for every holder of a duplicated descriptor (Huly QB-1270). Asked again by the close() that follows, it
+/// told nobody anything more, and was a call above 3.3.0's two on macOS, where the first may take two (QB-1284).
+template <typename Transport>
+void
+end_and_close(Transport &transport) noexcept {
+    if constexpr (qb::has_disconnect<Transport>)
+        static_cast<void>(transport.disconnect());
+    if constexpr (ends_as_a_socket<Transport>)
+        transport.close(QB_SD_NONE);
+    else
+        transport.close();
+}
+
+} // namespace detail
 
 static constexpr int ErrBufferLimitExceeded = -2;
 
@@ -223,23 +270,12 @@ public:
     /**
      * @brief Close the stream
      *
-     * Resets the input buffer and closes or disconnects the underlying
-     * transport, depending on the available methods.
-     */
-    /**
-     * @brief Close the stream
-     *
-     * Resets the input buffer and closes or disconnects the underlying
-     * transport, depending on the available methods.
-     * C++20: using qb::has_disconnect concept instead of trait.
+     * Resets the input buffer, then disconnects the underlying transport, where it can be, and closes it.
      */
     void
     close() noexcept {
         _in_buffer.reset();
-        // C++20: use concept directly
-        if constexpr (qb::has_disconnect<_IO_>)
-            _in.disconnect();
-        _in.close();
+        detail::end_and_close(_in);
     }
 };
 
@@ -383,17 +419,13 @@ public:
     /**
      * @brief Close the stream
      *
-     * Resets the output buffer and closes or disconnects the underlying
-     * transport, depending on the available methods.
-     * C++20: using qb::has_disconnect concept instead of trait.
+     * Resets the output buffer, then disconnects the underlying transport, where it can be, and closes it.
      */
     void
     close() noexcept {
         quiet_if_cut_(); // dropped output: no TLS close_notify (Huly QB-1270)
         _out_buffer.reset();
-        if constexpr (qb::has_disconnect<_IO_>)
-            _out.disconnect();
-        _out.close();
+        detail::end_and_close(_out);
     }
 
 private:
