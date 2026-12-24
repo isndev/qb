@@ -707,10 +707,9 @@ protected:
         _packet_drain_failures = 0;     // a new backend's first failure is a first
         _client_close_told     = false; // nor is it the backend whose close was told
         _timer_failures        = 0;
-        // The batch being told ends with the event whose handler runs -- that handler may still read its event --, and
-        // one kept for a later drain is of the generation that ended: dropped, unannounced.
-        if (_active_batch)
-            _batch_at = _active_batch->size();
+        // A batch kept for a later drain is of the generation that ended: dropped, unannounced. The batch being told
+        // ends by the epoch that moved (tell_batch()), once the handler that runs has returned: it may still read its
+        // event.
         if (_active_batch != &_batch)
             _batch.clear();
         _event_drain_failures = 0;
