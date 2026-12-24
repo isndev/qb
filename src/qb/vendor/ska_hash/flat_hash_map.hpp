@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <bit> // qb local modification: std::bit_ceil, std::countr_zero in the hash policies (Huly QB-1284)
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -45,11 +46,14 @@
 #else
 #define SKA_EMPTYING_WALK(...) __VA_ARGS__
 #endif
-// The walk's body is one function, inlined into the few shells that call it (clear()'s, the destructor's).
+// The walk's body is one function, inlined into the few shells that call it (clear()'s, the destructor's). Where a
+// value's destructor may throw it stands in a try block: cl inlines no function that holds one, and says so (C4714).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SKA_EMPTYING_WALK_BODY(...) __forceinline __VA_ARGS__
+#define SKA_EMPTYING_WALK_IN_A_TRY(...) __VA_ARGS__
 #else
 #define SKA_EMPTYING_WALK_BODY(...) __VA_ARGS__ __attribute__((always_inline))
+#define SKA_EMPTYING_WALK_IN_A_TRY(...) SKA_EMPTYING_WALK_BODY(__VA_ARGS__)
 #endif
 
 namespace ska {
@@ -336,19 +340,12 @@ struct AssignIfTrue<T, false> {
     operator()(T &, T &&) {}
 };
 
+// qb local modification (Huly QB-1284): counted from the leading zeros, not smeared down bit by bit. Past the greatest
+// power of two the answer is 0, as upstream's: the Fibonacci policy makes two slots of it.
+inline constexpr size_t greatest_power_of_two = ~(~size_t(0) >> 1);
 inline size_t
 next_power_of_two(size_t i) {
-    --i;
-    i |= i >> 1;
-    i |= i >> 2;
-    i |= i >> 4;
-    i |= i >> 8;
-    i |= i >> 16;
-#ifdef ENV64BIT
-    i |= i >> 32;
-#endif
-    ++i;
-    return i;
+    return i > greatest_power_of_two ? 0 : std::bit_ceil(i);
 }
 
 template <typename...>
@@ -959,9 +956,9 @@ private:
     }
 
     void
-    deallocate_data(EntryPointer begin, size_t num_slots_minus_one, int8_t max_lookups) {
+    deallocate_data(EntryPointer begin, size_t slots_minus_one, int8_t lookups) {
         if (begin != Entry::empty_default_table()) {
-            AllocatorTraits::deallocate(*this, begin, num_slots_minus_one + max_lookups + 1);
+            AllocatorTraits::deallocate(*this, begin, slots_minus_one + lookups + 1);
         }
     }
 
@@ -2197,7 +2194,9 @@ struct power_of_two_hash_policy {
     }
     int8_t
     next_size_over(size_t &size) const {
-        size = detailv3::next_power_of_two(size);
+        // qb local modification (Huly QB-1284): past 2^63 the size asked for is refused, by the allocation of 2^63 slots.
+        // Upstream made an array of none, which the next search read past its end.
+        size = detailv3::next_power_of_two(std::min(size, detailv3::greatest_power_of_two));
         return 0;
     }
     void
@@ -2219,7 +2218,7 @@ struct fibonacci_hash_policy {
     int8_t
     next_size_over(size_t &size) const {
         size = std::max(size_t(2), detailv3::next_power_of_two(size));
-        return 64 - detailv3::log2(size);
+        return static_cast<int8_t>(64 - std::countr_zero(size)); // qb: a power of two: its log2 is read, not looked up (Huly QB-1284)
     }
     void
     commit(int8_t val) {

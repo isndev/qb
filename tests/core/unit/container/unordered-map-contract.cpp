@@ -75,20 +75,34 @@
  *    assignments of the node map let the entries go one by one, in 3.3.0's order, each unlinked and counted out before
  *    its value is destroyed: the value's destructor finds the table whole, without its own entry and with the others
  *    -- a search, a walk, size(), an erase by key or by a position it holds -- and may insert, reserve, rehash, clear()
- *    again, swap, move or assign the table, or end it or what owns it. An insertion, a reserve or a rehash made
- *    meanwhile parts the table from the entries still to die: they die in the walk, in its order, and the table holds
- *    what was put in since. No value is destroyed twice, and clear() keeps the slots. 3.3.0 destroyed each value in an
- *    entry still linked and counted, and an insertion, a second clear() or the table's end freed what the walk
- *    read next.
+ *    again, swap, move or assign the table; during clear() alone it may also end it, or what owns it. An insertion, a
+ *    reserve or a rehash made meanwhile parts the table from the entries still to die: they die in the walk, in its
+ *    order, and the table holds what was put in since. No value is destroyed twice, and clear() keeps the slots. 3.3.0
+ *    destroyed each value in an entry still linked and counted, and an insertion, a second clear() or the table's end
+ *    freed what the walk read next.
+ *
+ * 9. **Whatever throws, the node table is whole and nothing is leaked** (Huly QB-1284): its count is what a walk visits,
+ *    and each entry is found by its key. A hash that throws while the table takes another array leaves the table with the
+ *    entries and the array it had; so do a comparison and an allocation. Under a policy whose slots do not tell one array's from
+ *    another's -- the prime one -- the entries that go back are hashed again, and one whose hash throws again is let go
+ *    and counted out. A value's destructor that throws leaves the entries it did not reach.
+ *
+ * 10. **No maximum load factor and no count loses an entry** (Huly QB-1284): the factor's magnitude is what counts, 0,
+ *    infinity, a denormal and a NaN included, and a count of slots out of reach has 3.3.0's answer, or is refused where
+ *    3.3.0 made an array that cannot be used.
  */
 
 #include <algorithm>
 #include <cstddef>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <gtest/gtest.h>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <new>
@@ -2624,4 +2638,859 @@ TEST(UnorderedMapContract, AValueThatOnlyBuildsInPlaceIsClearedAndDestroyedWhere
         others = table.size();
     } // destroyed with 40
     EXPECT_EQ(wrong, 0u) << "a destructor read a size that is not the number of the values still to die";
+}
+
+// A call that throws out of a table's own steps (Huly QB-1284): the hash or the equality of a program, an allocation
+// refused, a value that does not copy. The table keeps what it had and says so: nothing leaked, size(), a walk and the
+// lookups agree, and it goes on working. 3.3.0 lost the entries a growth had not moved yet, never freed them, and kept
+// counting them.
+namespace unordered_map_fault_test {
+
+struct fault {}; ///< what a planted fault throws
+
+/// The one that throws: the call numbered `at` of those counted, and every later one when `lasting`.
+struct planted {
+    static inline long at      = -1;
+    static inline long calls   = 0;
+    static inline bool lasting = false;
+    static void
+    arm(long which, bool lasts = false) {
+        at      = which;
+        calls   = 0;
+        lasting = lasts;
+    }
+    static void
+    disarm() {
+        at = -1;
+    }
+    static bool
+    due() {
+        ++calls;
+        return at >= 0 && (calls == at || (lasting && calls > at));
+    }
+};
+
+/// Which kinds of call count: the hash alone, or every step.
+inline bool every_step = false;
+
+template <typename Policy>
+struct throwing_hash {
+    using hash_policy = Policy;
+    std::size_t
+    operator()(int key) const {
+        if (planted::due())
+            throw fault{};
+        return static_cast<std::size_t>(key) * 0x9E3779B9u + static_cast<std::size_t>(key) / 3u;
+    }
+};
+struct throwing_equal {
+    bool
+    operator()(int a, int b) const {
+        if (every_step && planted::due())
+            throw fault{};
+        return a == b;
+    }
+};
+
+inline long blocks = 0; ///< blocks taken and not given back, whatever build looks at them
+template <typename T>
+struct counting_alloc {
+    using value_type = T;
+    counting_alloc() = default;
+    template <typename U>
+    counting_alloc(counting_alloc<U> const &) {}
+    T *
+    allocate(std::size_t n) {
+        if (every_step && planted::due())
+            throw std::bad_alloc();
+        if (n > (std::size_t(1) << 20)) // more than any case needs: a table that doubles for ever is stopped here
+            throw std::bad_alloc();
+        T *const p = static_cast<T *>(::operator new(n * sizeof(T)));
+        ++blocks;
+        return p;
+    }
+    void
+    deallocate(T *p, std::size_t) {
+        --blocks;
+        ::operator delete(p);
+    }
+    template <typename U>
+    bool
+    operator==(counting_alloc<U> const &) const {
+        return true;
+    }
+    template <typename U>
+    bool
+    operator!=(counting_alloc<U> const &) const {
+        return false;
+    }
+};
+
+inline long alive = 0; ///< values built and not destroyed
+/// A value with a destructor, whose copy may throw. Its own death reads the table it is in, when it is told of one.
+struct living {
+    int number      = 0;
+    void (*dying)() = nullptr;
+    living() {
+        ++alive;
+    }
+    explicit living(int n)
+        : number(n) {
+        ++alive;
+    }
+    living(living const &other)
+        : number(other.number)
+        , dying(other.dying) {
+        if (every_step && planted::due())
+            throw fault{};
+        ++alive;
+    }
+    living(living &&other) noexcept
+        : number(other.number)
+        , dying(other.dying) {
+        ++alive;
+    }
+    living &operator=(living const &) = default;
+    ~living() {
+        --alive;
+        if (dying)
+            dying();
+    }
+};
+
+inline int
+number_of(living const &v) {
+    return v.number;
+}
+inline int
+number_of(int v) {
+    return v;
+}
+
+template <typename Policy, typename Value>
+using table_of = qb::unordered_map<int, Value, throwing_hash<Policy>, throwing_equal, counting_alloc<std::pair<int, Value>>>;
+
+template <typename Table>
+std::vector<int>
+walk(Table const &table) {
+    std::vector<int> keys;
+    for (auto const &entry : table) {
+        keys.push_back(entry.first);
+        if (keys.size() > table.size() + 8)
+            break; // a walk that does not end
+    }
+    return keys;
+}
+inline std::vector<int>
+sorted(std::vector<int> keys) {
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+/// size(), a walk and the lookups say the same thing, and each value is its key's.
+template <typename Table>
+::testing::AssertionResult
+whole(Table const &table) {
+    planted::disarm();
+    const auto keys = walk(table);
+    if (keys.size() != table.size())
+        return ::testing::AssertionFailure() << "size() is " << table.size() << ", a walk visits " << keys.size();
+    for (const int key : keys) {
+        const auto found = table.find(key);
+        if (found == table.end())
+            return ::testing::AssertionFailure() << "key " << key << " is walked and not found";
+        if (number_of(found->second) != key * 7)
+            return ::testing::AssertionFailure() << "key " << key << " has another's value";
+    }
+    if (table.bucket_count() > 1)
+        for (const int key : keys)
+            if (table.bucket(key) >= table.bucket_count())
+                return ::testing::AssertionFailure() << "key " << key << " is in no slot of the table";
+    return ::testing::AssertionSuccess();
+}
+
+template <typename Table>
+void
+fill(Table &table, int entries) {
+    for (int k = 0; k < entries; ++k)
+        table.try_emplace(k, k * 7);
+}
+
+struct fibonacci {
+    using policy = ska::fibonacci_hash_policy;
+};
+struct power_of_two {
+    using policy = ska::power_of_two_hash_policy;
+};
+struct prime {
+    using policy = ska::prime_number_hash_policy;
+};
+
+/// The ways to another array: by an insertion, more slots, fewer, room reserved.
+enum class move_by { emplace, try_emplace, subscript, rehash_up, rehash_down, reserve };
+constexpr move_by every_move[] = {move_by::emplace,   move_by::try_emplace, move_by::subscript,
+                                  move_by::rehash_up, move_by::rehash_down, move_by::reserve};
+
+/// A hash that throws at each of its calls in turn while a table of `entries` takes another array. `lasts`: it throws at
+/// every later call too. Returns the number of runs in which it threw with an entry moved already.
+template <typename Policy, typename Value>
+long
+hash_throws_while_the_table_moves(move_by how, int entries, bool lasts) {
+    using table_t     = table_of<Policy, Value>;
+    long after_a_move = 0;
+    for (long at = 1;; ++at) {
+        const long blocks_before = blocks, alive_before = alive;
+        bool       threw = false;
+        {
+            table_t table;
+            planted::disarm();
+            if (how == move_by::rehash_down)
+                table.rehash(256);
+            fill(table, entries);
+            if (how <= move_by::subscript)
+                table.max_load_factor(static_cast<float>(entries) / static_cast<float>(table.bucket_count())); // full
+            const auto before = walk(table);
+            const auto slots  = table.bucket_count();
+            const auto held   = blocks;
+            const long own    = how <= move_by::subscript ? 1 : 0; // the insertion hashes its key first
+            planted::arm(at, lasts);
+            try {
+                switch (how) {
+                    case move_by::emplace:
+                        table.emplace(1000, 7000);
+                        break;
+                    case move_by::try_emplace:
+                        table.try_emplace(1000, 7000);
+                        break;
+                    case move_by::subscript:
+                        table[1000] = Value(7000);
+                        break;
+                    case move_by::rehash_up:
+                        table.rehash(slots * 4);
+                        break;
+                    case move_by::rehash_down:
+                        table.rehash(entries);
+                        break;
+                    case move_by::reserve:
+                        table.reserve(slots * 4);
+                        break;
+                }
+            } catch (fault const &) {
+                threw = true;
+            }
+            EXPECT_TRUE(whole(table)) << "the call " << at << " of the hash threw, " << entries << " entries, way " << static_cast<int>(how);
+            if (threw) {
+                const long moved = at - 1 - own;
+                if (moved > 0 && moved < entries) {
+                    ++after_a_move;
+                    EXPECT_EQ(table.bucket_count(), slots) << "the call " << at << ": the table is not on the array it had";
+                }
+                EXPECT_EQ(blocks, held - static_cast<long>(before.size() - table.size())) << "a block more than the table's own";
+                if (std::is_same_v<Policy, ska::prime_number_hash_policy> && lasts) {
+                    EXPECT_LE(table.size(), before.size());
+                } else {
+                    EXPECT_EQ(sorted(walk(table)), sorted(before)) << "the call " << at << ": the table does not hold what it held";
+                    if (how == move_by::rehash_down && !std::is_same_v<Policy, ska::prime_number_hash_policy>) {
+                        EXPECT_EQ(walk(table), before) << "the entries are not in the order they had";
+                    }
+                }
+                if constexpr (std::is_same_v<Value, living>) {
+                    EXPECT_EQ(alive - alive_before, static_cast<long>(table.size())) << "a value lost, or destroyed and still counted";
+                }
+            }
+            table.max_load_factor(1.0f); // it goes on: insertions, growths, an erase, clear()
+            for (int k = 2000; k < 2100; ++k)
+                table.try_emplace(k, k * 7);
+            EXPECT_TRUE(whole(table)) << "after 100 more";
+            EXPECT_EQ(table.erase(2000), 1u);
+            if (at % 2) {
+                table.clear();
+                EXPECT_EQ(table.size(), 0u);
+                table.try_emplace(3, 21);
+                EXPECT_TRUE(whole(table)) << "after clear()";
+            }
+        }
+        EXPECT_EQ(blocks, blocks_before) << "blocks kept after the table's end, call " << at;
+        EXPECT_EQ(alive, alive_before) << "values kept after the table's end, call " << at;
+        if (!threw || ::testing::Test::HasFailure())
+            break;
+    }
+    planted::disarm();
+    return after_a_move;
+}
+
+template <typename Layout>
+class TableFaults : public ::testing::Test {
+protected:
+    void
+    TearDown() override {
+        planted::disarm();
+        every_step = false;
+    }
+};
+using fault_layouts = ::testing::Types<fibonacci, power_of_two, prime>;
+
+} // namespace unordered_map_fault_test
+
+using unordered_map_fault_test::TableFaults;
+TYPED_TEST_SUITE(TableFaults, unordered_map_fault_test::fault_layouts);
+
+TYPED_TEST(TableFaults, AHashThatThrowsWhileTheTableTakesAnotherArrayLeavesItAsItWas) {
+    using namespace unordered_map_fault_test;
+    using policy = typename TypeParam::policy;
+    for (const move_by how : every_move)
+        for (const int entries : {1, 2, 5, 16, 33}) {
+            const long with_a_destructor = hash_throws_while_the_table_moves<policy, living>(how, entries, false);
+            const long plain             = hash_throws_while_the_table_moves<policy, int>(how, entries, false);
+            if (entries > 1) {
+                EXPECT_GT(with_a_destructor, 0) << "no run threw after an entry had moved: the case proves nothing";
+                EXPECT_GT(plain, 0) << "no run threw after an entry had moved: the case proves nothing";
+            }
+            if (this->HasFailure())
+                return;
+        }
+}
+
+// A hash that throws at every call from then on. Where the slot in the smaller of two arrays follows from the slot in the
+// larger, no hash is needed to go back and nothing is lost; under the prime policy the entries it cannot place are let
+// go, counted out.
+TYPED_TEST(TableFaults, AHashThatGoesOnThrowingLeavesATableThatSaysWhatItHolds) {
+    using namespace unordered_map_fault_test;
+    using policy = typename TypeParam::policy;
+    for (const move_by how : every_move)
+        for (const int entries : {2, 5, 16, 33}) {
+            hash_throws_while_the_table_moves<policy, living>(how, entries, true);
+            hash_throws_while_the_table_moves<policy, int>(how, entries, true);
+            if (this->HasFailure())
+                return;
+        }
+}
+
+// Every step that may throw, one after the other, through every operation that takes several: after each the two tables
+// are whole, and at their end no value and no block is left.
+TYPED_TEST(TableFaults, WhicheverStepThrowsTheTableIsWholeAndNothingIsLeaked) {
+    using namespace unordered_map_fault_test;
+    using table_t = table_of<typename TypeParam::policy, living>;
+    using step    = void (*)(table_t &, table_t &);
+    struct named {
+        const char *name;
+        step        run;
+    };
+    static const living value(7000);
+    const named         steps[] = {
+        {"emplace", [](table_t &a, table_t &) { a.emplace(1000, value); }},
+        {"insert", [](table_t &a, table_t &) { a.insert(std::pair<int, living>(1000, value)); }},
+        {"try_emplace", [](table_t &a, table_t &) { a.try_emplace(1000, value); }},
+        {"insert_or_assign", [](table_t &a, table_t &) { a.insert_or_assign(1000, value); }},
+        {"insert a range", [](table_t &a, table_t &b) { a.insert(b.begin(), b.end()); }},
+        {"erase a key", [](table_t &a, table_t &) { a.erase(3); }},
+        {"rehash", [](table_t &a, table_t &) { a.rehash(200); }},
+        {"rehash to fewer slots",
+         [](table_t &a, table_t &) {
+             a.max_load_factor(4.0f);
+             a.rehash(0);
+         }},
+        {"reserve", [](table_t &a, table_t &) { a.reserve(100); }},
+        {"merge", [](table_t &a, table_t &b) { a.merge(b); }},
+        {"copy",
+         [](table_t &a, table_t &) {
+             table_t copy(a);
+             EXPECT_TRUE(whole(copy));
+         }},
+        {"copy assignment", [](table_t &a, table_t &b) { a = b; }},
+        {"copy assignment to an empty table", [](table_t &a, table_t &) {
+             table_t copy;
+             copy = a;
+             EXPECT_TRUE(whole(copy));
+         }},
+    };
+    for (auto const &tried : steps) {
+        long at = 1;
+        for (bool threw = true; threw; ++at) {
+            const long blocks_before = blocks, alive_before = alive;
+            threw = false;
+            {
+                planted::disarm();
+                table_t a, b;
+                a.rehash(40);
+                fill(a, 8);
+                a.max_load_factor(8.0f / static_cast<float>(a.bucket_count())); // the next insertion grows it
+                for (int k = 6; k < 30; ++k)
+                    b.try_emplace(k, k * 7);
+                every_step = true;
+                planted::arm(at);
+                try {
+                    tried.run(a, b);
+                } catch (fault const &) {
+                    threw = true;
+                } catch (std::bad_alloc const &) {
+                    threw = true;
+                }
+                every_step = false;
+                EXPECT_TRUE(whole(a)) << tried.name << ", step " << at;
+                EXPECT_TRUE(whole(b)) << tried.name << ", step " << at << ", the other table";
+                EXPECT_EQ(alive - alive_before, static_cast<long>(a.size() + b.size())) << tried.name << ", step " << at;
+                for (int k = 3000; k < 3040; ++k)
+                    a.try_emplace(k, k * 7);
+                EXPECT_TRUE(whole(a)) << tried.name << ", step " << at << ", after 40 more";
+            }
+            EXPECT_EQ(blocks, blocks_before) << tried.name << ", step " << at;
+            EXPECT_EQ(alive, alive_before) << tried.name << ", step " << at;
+            if (this->HasFailure())
+                return;
+        }
+        EXPECT_GT(at, 2) << tried.name << ": no step threw, the case proves nothing";
+    }
+}
+
+// The entries a table lets go because their hash throws again die once the table is whole: a destructor that reads it
+// finds size() and a walk in agreement, and not itself.
+TEST(UnorderedMapContract, AnEntryWhoseHashThrowsAgainDiesOutsideTheTable) {
+    using namespace unordered_map_fault_test;
+    using table_t = table_of<ska::prime_number_hash_policy, living>;
+    static table_t *reached;
+    static long     deaths, wrong;
+    deaths = wrong = 0;
+    {
+        table_t table;
+        reached = &table;
+        fill(table, 20);
+        for (auto &entry : table)
+            entry.second.dying = [] {
+                ++deaths;
+                const auto armed = std::exchange(planted::at, -1);
+                if (walk(*reached).size() != reached->size() || !whole(*reached))
+                    ++wrong;
+                planted::at = armed;
+            };
+        planted::arm(12, true);
+        EXPECT_THROW(table.rehash(400), fault);
+        planted::disarm();
+        EXPECT_EQ(deaths, 11) << "the eleven entries moved before the throw cannot be placed again";
+        EXPECT_EQ(table.size(), 9u);
+        EXPECT_EQ(wrong, 0) << "a value died in a table that was not whole";
+        EXPECT_TRUE(whole(table));
+        for (auto &entry : table)
+            entry.second.dying = nullptr;
+    }
+    reached = nullptr;
+}
+
+// The maximum load factor is a program's number: whatever it is, a table keeps its entries, and rehash() and reserve()
+// go on. An infinite one asks for no slot -- 3.3.0's rehash(0) then dropped the array with the entries in it, still
+// counted --; so does one near zero, whose number of slots no size_t holds. Only an insertion that must grow, a copy's
+// among them, is refused then: no array would do.
+TYPED_TEST(TableFaults, WhateverTheMaximumLoadFactorATableKeepsItsEntries) {
+    using namespace unordered_map_fault_test;
+    using policy             = typename TypeParam::policy;
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    constexpr float none     = std::numeric_limits<float>::quiet_NaN();
+    constexpr float least    = std::numeric_limits<float>::denorm_min();
+    const auto      try_all  = [&](auto value) {
+        using table_t = table_of<policy, decltype(value)>;
+        for (const int entries : {0, 1, 3, 40})
+            for (const float factor : {infinity, none, 1e30f, 0.0f, least, 1e-30f, -infinity, -none, -0.0f, -least, -1.0f, -0.25f})
+                for (int what = 0; what < 7; ++what) {
+                    const long blocks_before = blocks, alive_before = alive;
+                    {
+                        table_t table;
+                        fill(table, entries);
+                        table.max_load_factor(factor);
+                        EXPECT_FALSE(std::signbit(table.max_load_factor())) << "the sign is the table's own";
+                        const auto keys = sorted(walk(table));
+                        try {
+                            switch (what) {
+                                case 0:
+                                    table.rehash(0);
+                                    break;
+                                case 1:
+                                    table.rehash(1);
+                                    break;
+                                case 2:
+                                    table.rehash(100);
+                                    break;
+                                case 3:
+                                    table.reserve(3);
+                                    break;
+                                case 4:
+                                    table.reserve(100);
+                                    break;
+                                case 5:
+                                    table = table_t(table);
+                                    break;
+                                case 6: {
+                                    table_t other(std::move(table));
+                                    table.swap(other);
+                                    break;
+                                }
+                            }
+                        } catch (std::bad_alloc const &) { // more slots than there are
+                            EXPECT_TRUE(what == 5 && entries && std::fabs(factor) < 1e-20f)
+                                << "a factor of " << factor << " was refused, act " << what;
+                        }
+                        EXPECT_EQ(sorted(walk(table)), keys) << "a factor of " << factor << ", act " << what;
+                        EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", act " << what << ", " << entries << " entries";
+                        if (!(std::fabs(factor) < 0.1f)) {
+                            table.try_emplace(500, 3500);
+                            EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", act " << what << ", one more";
+                        } else if (entries || factor == 0.0f) {
+                            const auto slots = table.bucket_count();
+                            EXPECT_THROW(table.try_emplace(500, 3500), std::bad_alloc) << "a factor of " << factor << ", act " << what;
+                            EXPECT_EQ(table.bucket_count(), slots) << "the insertion that was refused took slots";
+                            EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", act " << what << ", one refused";
+                        }
+                        table.max_load_factor(1.0f);
+                        for (int k = 600; k < 700; ++k)
+                            table.try_emplace(k, k * 7);
+                        EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", act " << what << ", then 1";
+                    }
+                    EXPECT_EQ(blocks, blocks_before) << "a factor of " << factor << ", act " << what;
+                    EXPECT_EQ(alive, alive_before) << "a factor of " << factor << ", act " << what;
+                    if (this->HasFailure())
+                        return;
+                }
+    };
+    try_all(living());
+    try_all(0);
+}
+
+// A count of slots out of reach has 3.3.0's answer wherever that left a table that can be used: past 2^63 the Fibonacci
+// policy makes two slots, and reserve() of a count whose slots no size_t holds does nothing. The others are refused, the
+// table as it was -- the power-of-two policy too, which made an array of no slot and read past it.
+TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesATableThatHoldsItsEntries) {
+    using namespace unordered_map_fault_test;
+    using policy             = typename TypeParam::policy;
+    using table_t            = table_of<policy, living>;
+    constexpr auto most      = std::numeric_limits<std::size_t>::max();
+    constexpr auto top       = most / 2 + 1;
+    constexpr bool two_slots = std::is_same_v<policy, ska::fibonacci_hash_policy>;
+    const long     before    = blocks;
+    for (const int entries : {0, 20})
+        for (const std::size_t count : {most, most - 1, top + top / 2, top + 1, top, top - 1, top / 2}) {
+            table_t table;
+            fill(table, entries);
+            const auto keys  = sorted(walk(table));
+            const auto slots = table.bucket_count();
+            if (two_slots && count > top) {
+                EXPECT_NO_THROW(table.rehash(count)) << count << " slots";
+                EXPECT_EQ(table.bucket_count(), 2u) << count << " slots";
+                EXPECT_NO_THROW(EXPECT_EQ(table_t{count}.bucket_count(), 2u)) << "a table of " << count << " slots";
+            } else {
+                EXPECT_THROW(table.rehash(count), std::bad_alloc) << count << " slots";
+                EXPECT_EQ(table.bucket_count(), slots) << count << " slots";
+                EXPECT_THROW(table_t{count}, std::bad_alloc) << "a table of " << count << " slots";
+            }
+            EXPECT_EQ(sorted(walk(table)), keys) << count << " slots";
+            EXPECT_TRUE(whole(table)) << count << " slots";
+            const auto had = table.bucket_count();
+            if (static_cast<double>(count) >= 2.0 * static_cast<double>(top)) { // the count itself reads 2^64
+                EXPECT_NO_THROW(table.reserve(count)) << "room for " << count;
+                EXPECT_EQ(table.bucket_count(), had) << "room for " << count;
+            } else if (two_slots && static_cast<double>(count) > static_cast<double>(top)) {
+                EXPECT_NO_THROW(table.reserve(count)) << "room for " << count;
+                EXPECT_EQ(table.bucket_count(), 2u) << "room for " << count;
+            } else {
+                EXPECT_THROW(table.reserve(count), std::bad_alloc) << "room for " << count;
+                EXPECT_EQ(table.bucket_count(), had) << "room for " << count;
+            }
+            EXPECT_EQ(sorted(walk(table)), keys) << "room for " << count;
+            for (int k = 100; k < 150; ++k)
+                table.try_emplace(k, k * 7);
+            EXPECT_TRUE(whole(table)) << count << ", then 50 more";
+        }
+    EXPECT_EQ(blocks, before);
+}
+
+// The factor's sign is the walk's mark: a program that sets a negative factor, from anywhere, marks nothing -- not a table
+// at rest, whose entries a rehash or a move then left behind, not an empty one, which then wrote into the array every
+// empty table shares.
+TEST(UnorderedMapContract, ANegativeFactorIsNotTakenForAWalk) {
+    using map = qb::unordered_map<int, std::string>;
+    const map  bystander;
+    const auto end_of_an_empty_table = bystander.end();
+    for (const float factor : {-1.0f, -0.0f, -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::quiet_NaN()}) {
+        map empty;
+        empty.max_load_factor(factor);
+        map taken(std::move(empty));
+        map given;
+        given.max_load_factor(factor);
+        given.swap(taken);
+        given = std::move(taken);
+        given.clear();
+        try {
+            given.rehash(0);
+        } catch (std::bad_alloc const &) { // a factor of 0 has no table
+            EXPECT_EQ(factor, 0.0f);
+        }
+        ASSERT_TRUE(bystander.end() == end_of_an_empty_table) << "the array every empty table shares was written to, factor " << factor;
+        map table;
+        for (int k = 0; k < 20; ++k)
+            table.emplace(k, "v");
+        table.max_load_factor(factor);
+        map other(std::move(table));
+        EXPECT_EQ(other.size(), 20u) << "a move lost the entries, factor " << factor;
+        other.swap(table);
+        EXPECT_EQ(table.size(), 20u) << "a swap lost the entries, factor " << factor;
+        table.max_load_factor(1.0f);
+        table.rehash(64);
+        EXPECT_EQ(table.size(), 20u);
+        EXPECT_TRUE(table.find(7) != table.end());
+    }
+}
+
+// A destructor that sets the factor while clear() walks the table, and inserts: whatever the number, the insertion parts
+// the table from the entries still to die, stays, and the factor read back is the magnitude it gave.
+TEST(UnorderedMapContract, AFactorSetFromADestructorDuringClearDoesNotEndTheWalk) {
+    using namespace unordered_map_fault_test;
+    using table_t = table_of<ska::fibonacci_hash_policy, living>;
+    static table_t *reached;
+    static float    given;
+    static bool     once;
+    for (const float factor :
+         {1.0f, -1.0f, 2.0f, -2.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
+          -std::numeric_limits<float>::quiet_NaN()}) {
+        const long blocks_before = blocks, alive_before = alive;
+        {
+            table_t table;
+            fill(table, 20);
+            reached = &table;
+            given   = factor;
+            once    = false;
+            for (auto &entry : table)
+                entry.second.dying = [] {
+                    if (std::exchange(once, true))
+                        return;
+                    reached->max_load_factor(given);
+                    reached->try_emplace(100, 700);
+                };
+            table.clear();
+            EXPECT_EQ(table.size(), 1u) << "a factor of " << factor;
+            EXPECT_TRUE(table.contains(100)) << "a factor of " << factor;
+            EXPECT_TRUE(whole(table)) << "a factor of " << factor;
+            EXPECT_EQ(table.max_load_factor(), std::isnan(factor) ? std::numeric_limits<float>::infinity() : std::fabs(factor));
+        }
+        EXPECT_EQ(blocks, blocks_before) << "a factor of " << factor;
+        EXPECT_EQ(alive, alive_before) << "a factor of " << factor;
+    }
+    reached = nullptr;
+}
+
+// A hash policy of the program's own, whose sizes are not each their own next size: the table that parts under clear()
+// keeps the array it was given and the policy that sized it.
+namespace unordered_map_fault_test {
+struct strictly_over { ///< the power of two strictly over what is asked: asked for 8, 16
+    std::size_t mask = 0;
+    std::size_t
+    index_for_hash(std::size_t hash, std::size_t) const {
+        return hash & mask;
+    }
+    std::size_t
+    next_size_over(std::size_t &size) const {
+        std::size_t over = 2;
+        while (over <= size)
+            over *= 2;
+        size = over;
+        return over - 1;
+    }
+    void
+    commit(std::size_t m) {
+        mask = m;
+    }
+    void
+    reset() {
+        mask = 0;
+    }
+};
+} // namespace unordered_map_fault_test
+
+TEST(UnorderedMapContract, ATableThatPartsKeepsThePolicyThatSizedItsArray) {
+    using namespace unordered_map_fault_test;
+    using table_t = table_of<strictly_over, living>;
+    static table_t *reached;
+    static bool     once;
+    once = false;
+    table_t table;
+    fill(table, 8);
+    reached = &table;
+    for (auto &entry : table)
+        entry.second.dying = [] {
+            if (!std::exchange(once, true))
+                for (int k = 100; k < 140; ++k)
+                    reached->try_emplace(k, k * 7);
+        };
+    table.clear();
+    EXPECT_EQ(table.size(), 40u);
+    EXPECT_TRUE(whole(table));
+    reached = nullptr;
+}
+
+// A destructor that throws, out of clear(), an erase or a copy assignment, and is caught: the entry is freed, the others
+// stay, found and counted, or have died with the array the table left; and no walk is thought to be running.
+namespace unordered_map_fault_test {
+
+struct thrower {
+    static inline std::vector<int> throwing; ///< the values whose death throws
+    static inline std::vector<int> died;
+    static inline void (*acting)(int) = nullptr;
+    int number                        = 0;
+    explicit thrower(int n)
+        : number(n) {
+        ++alive;
+    }
+    thrower(thrower const &other)
+        : number(other.number) {
+        ++alive;
+    }
+    ~thrower() noexcept(false) {
+        --alive;
+        died.push_back(number);
+        if (acting)
+            acting(number);
+        for (auto &n : throwing)
+            if (n == number) {
+                n = -1;
+                throw fault{};
+            }
+    }
+};
+inline int
+number_of(thrower const &v) {
+    return v.number;
+}
+using throwing_table             = table_of<ska::fibonacci_hash_policy, thrower>;
+inline throwing_table *thrown_in = nullptr;
+
+} // namespace unordered_map_fault_test
+
+TEST(UnorderedMapContract, ADestructorThatThrowsOutOfTheTableLeavesItWhole) {
+    using namespace unordered_map_fault_test;
+    static_assert(!std::is_nothrow_destructible_v<std::pair<int, thrower>>);
+    for (const int entries : {1, 2, 8, 20})
+        for (int way = 0; way < 6; ++way)
+            for (const int which : {0, entries / 2, entries - 1}) {
+                const long blocks_before = blocks, alive_before = alive;
+                {
+                    throwing_table table, source;
+                    fill(table, entries);
+                    source.try_emplace(77, 77 * 7);
+                    const auto slots = table.bucket_count();
+                    thrower::died.clear();
+                    thrower::throwing.assign(1, which * 7);
+                    bool threw = false;
+                    try {
+                        switch (way) {
+                            case 0:
+                                table.clear();
+                                break;
+                            case 1:
+                                table.erase(which);
+                                break;
+                            case 2:
+                                table.erase(table.find(which));
+                                break;
+                            case 3:
+                                table.erase(table.begin(), table.end());
+                                break;
+                            case 4:
+                                table = source;
+                                break;
+                            case 5:
+                                table.erase(table.find(which), std::next(typename throwing_table::const_iterator(table.find(which))));
+                                break;
+                        }
+                    } catch (fault const &) {
+                        threw = true;
+                    }
+                    EXPECT_TRUE(threw) << "way " << way;
+                    EXPECT_TRUE(whole(table)) << "way " << way;
+                    EXPECT_EQ(table.size() + thrower::died.size(), static_cast<std::size_t>(entries)) << "way " << way;
+                    EXPECT_EQ(alive - alive_before, static_cast<long>(table.size() + source.size())) << "way " << way;
+                    EXPECT_FALSE(table.contains(which)) << "way " << way;
+                    EXPECT_EQ(table.bucket_count(), slots) << "way " << way;
+                    for (int k = 200; k < 200 + static_cast<int>(slots); ++k) // enough to grow
+                        table.try_emplace(k, k * 7);
+                    EXPECT_TRUE(whole(table)) << "way " << way << ", after insertions";
+                    table.clear();
+                    EXPECT_EQ(table.size(), 0u);
+                }
+                EXPECT_EQ(blocks, blocks_before) << "way " << way << ", " << entries << " entries, value " << which;
+                EXPECT_EQ(alive, alive_before) << "way " << way << ", " << entries << " entries, value " << which;
+            }
+    thrower::throwing.clear();
+}
+
+// The same while the table has left the array to clear() -- a destructor inserted, or ended the table --, or while a
+// destructor's own clear() walks the array: every value of the array dies all the same, whichever throw -- the first one
+// goes on --, and the array is freed.
+TEST(UnorderedMapContract, ADestructorThatThrowsWhenTheTableHasLeftTheArrayLeavesNothingBehind) {
+    using namespace unordered_map_fault_test;
+    static int  acts, act_at;
+    static bool ended;
+    for (int what = 0; what < 4; ++what)            // insert, end the table, clear() again, clear() again after an insertion
+        for (const int first : {0, 3, 7})           // the act: at the first death, midway, at the last but one
+            for (const int second : {0, 1, 5, 8}) { // the throw: how many deaths later at the earliest, and every death after
+                const long blocks_before = blocks, alive_before = alive;
+                static int kind;
+                {
+                    auto *const table = new throwing_table;
+                    thrown_in         = table;
+                    fill(*table, 12);
+                    thrower::died.clear();
+                    thrower::throwing.clear();
+                    acts   = 0;
+                    act_at = first;
+                    ended  = false;
+                    kind   = what;
+                    static int throw_from;
+                    throw_from      = first + second;
+                    thrower::acting = [](int number) {
+                        const int turn = acts++;
+                        if (turn == act_at) {
+                            if (kind == 0 || kind == 3)
+                                thrown_in->try_emplace(100, 700);
+                            if (kind == 1) { // the table's own destruction must not throw: this destructor alone does
+                                delete std::exchange(thrown_in, nullptr);
+                                ended = true;
+                            }
+                            if (kind >= 2)
+                                try {
+                                    thrown_in->clear();
+                                } catch (fault const &) {
+                                }
+                        }
+                        if (turn >= throw_from && (kind != 1 || turn == act_at) && number != 700)
+                            throw fault{};
+                    };
+                    bool threw = false;
+                    try {
+                        table->clear();
+                    } catch (fault const &) {
+                        threw = true;
+                    }
+                    thrower::acting = nullptr;
+                    if (kind == 1) {
+                        EXPECT_TRUE(ended);
+                        EXPECT_EQ(threw, second == 0);
+                    } else {
+                        EXPECT_TRUE(whole(*table)) << "act " << what << " at " << first << ", throws from " << throw_from;
+                        EXPECT_EQ(alive - alive_before, static_cast<long>(table->size()))
+                            << "act " << what << " at " << first << ", throws from " << throw_from;
+                        if (kind == 0) {
+                            EXPECT_EQ(threw, throw_from < 12);
+                            EXPECT_EQ(thrower::died.size(), 12u) << "a value of the array the table left did not die";
+                            EXPECT_TRUE(table->contains(100));
+                        }
+                        for (int k = 200; k < 260; ++k)
+                            table->try_emplace(k, k * 7);
+                        EXPECT_TRUE(whole(*table))
+                            << "act " << what << " at " << first << ", throws from " << throw_from << ", after insertions";
+                        delete table;
+                    }
+                }
+                EXPECT_EQ(blocks, blocks_before) << "act " << what << " at " << first << ", throws from " << first + second;
+                EXPECT_EQ(alive, alive_before) << "act " << what << " at " << first << ", throws from " << first + second;
+                if (::testing::Test::HasFailure())
+                    return;
+            }
+    thrown_in = nullptr;
 }
