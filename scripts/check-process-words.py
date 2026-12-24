@@ -9,16 +9,22 @@ again, and the people and machines doing it have names inside the process (who s
 Those numbers and names leaked into the files: a comment that says where a finding came from by its round, a test that
 says which pass of the work fixed it, a CHANGELOG entry that says which role decided. None of it can be read by anyone
 outside the process -- the numbering is private, its gaps say more than they should, and the file outlives the
-numbering. The released tree had none of it (the tag v3.3.0 reads zero, every pattern of the first eight below); the
-work after it put 2366 hits in 112 files by the commit this guard landed on -- `src/` 756, `tests/` 1338, the CHANGELOG
-and the other files at the root 153, `scripts/` 105, `cmake/` 11, `readme/` 2, `llm/` 1. A rule written down is advice;
-this is the check.
+numbering. The released tree had none of it (the tag v3.3.0 reads zero, every pattern of the first eight below), and
+the work after it put more than two thousand in (CENSUS below). A rule written down is advice; this is the check.
 
 The older work left the same kind of text, and that one shipped: a finding of the I/O plan cited by its dotted number,
 the plan file by its name, a defect list's entries, the unit of the work, the test suite restructure's specification,
 its sections and its per-file notes, and the analysis documents of the development superproject -- none of them in the
 repository, none of them readable by its reader. The five last patterns below hold that numbering; it is older than
 the eight, so the v3.3.0 tree does NOT read zero on them (CENSUS below), and the tree after them was cleaned to zero.
+
+WHAT IT IS
+----------
+A ban on words, not a reading of what they mean. A regular expression cannot tell a process's numbering from an English
+sentence that uses the same words, so it does not claim to: "please review" and a count, "the" and Mac, an ordinal from
+fourth up before pass, "by the" and reviewer are refused wherever they stand, in a contributor's text too. Such a
+sentence is worded otherwise ("read the 4 changed files", "a Mac build", "pass 4 of the loop"), or is written down in
+EXCEPTIONS, by its file, its words and its reason. The list is empty: no text of the tree has needed one.
 
 WHAT IT CATCHES
 ---------------
@@ -60,14 +66,16 @@ The five of the older numbering:
                   (qbio-c or qbcore-c, then a number). The word spec is read in lowercase, a capital only where a
                   sentence starts with it: an identifier `spec` in code is the usual reading, and it never stands
                   beside these words.
-  superproject-doc  a path under the superproject's analysis or tests-audit directory, read to its end: a document of
-                  the development superproject, which a reader of this repository cannot open.
+  superproject-doc  a path under the superproject's analysis or tests-audit directory, with either slash, read to its
+                  end: a document of the development superproject, which a reader of this repository cannot open.
 
-The words are read in any case (a heading in capitals cites as much as a sentence); an identifier is read in its own,
-and Mac keeps its capital -- the MAC of a record is a message authentication code. A phrase is read across ONE line
-break, the next line's indentation and comment leader (`//`, `///`, `/*`, `*`, `#`, `--`, `;`, `>`, `%`) dropped: a
-comment wrapped at the column limit splits a two-word phrase as often as not. The hit is reported on the line where it
-starts.
+The words are read in any case (a heading in capitals cites as much as a sentence), but for spec, as said above, and
+Mac, which keeps its capital and small letters -- the MAC of a record is a message authentication code. An identifier
+(`X-..`, R and digits, a defect list's entry) is read in its own. Emphasis (`_word_`) hides no word, and a word inside
+an identifier (`A_WORD`) is none; quotes and markup may stand between an article and its noun. A phrase is read across
+ONE line break, the next line's indentation and comment leader (`//`, `///`, `/*`, `*`, `#`, `--`, `;`, `>`, `%`)
+dropped: a comment wrapped at the column limit splits a two-word phrase as often as not. The hit is reported on the line
+where it starts.
 
 WHAT IT DELIBERATELY DOES NOT CATCH
 -----------------------------------
@@ -75,6 +83,7 @@ Every word above has an innocent use in this tree, and the patterns are as wide 
 
   * review alone, "code review", "peer review", an independent review with no ordinal, "the review of <a change>",
     "N rounds of independent review" (a count, not a citation): no identifier, so no numbering to read.
+  * round before a decimal ("round 3.14 down"), a verb there.
   * round 1 and round 2: the QUIC handshake test's two rounds of traffic (tests/io/system/quic/quic-handshake.cpp),
     and "round trip". A process citation of a first or second round is therefore missed (none in the tree measured).
   * pass followed by a number, and the first, second and third pass: the event loop's own passes (pass 0 is a
@@ -104,17 +113,23 @@ Every word above has an innocent use in this tree, and the patterns are as wide 
   * the superproject's tools, hooks and gates named as what runs a check (`dev/agent/...`, `dev/githooks/...`), and
     its other directories: a tool is run, not read, and the scope of this guard is the documents.
 
-CENSUS OF THE OLDER NUMBERING
------------------------------
-Read by this guard, `--census --rev`: the v3.3.0 tree holds 211 hits of the five (plan-finding 124, defect-list 2,
-work-unit 6, suite-spec 56, superproject-doc 23) and 0 of the first eight; the tree the cleaning started from held 229
-of the five (128, 2, 21, 56, 22) beside 2365 of the eight; the cleaned tree reads 0 of all thirteen.
+CENSUS
+------
+A count belongs to a tree and to the patterns that read it. With the patterns of this file, `--census --rev` gives:
+
+    v3.3.0      212 hits, all of the older numbering (plan-finding 124, defect-list 2, work-unit 6, suite-spec 57,
+                superproject-doc 23)
+    d9716a1f    2601 hits in 184 files of 914 texts, the tree the citations were taken out of
+    32320c10    0 hits, 917 texts, the tree that was left
+
+An earlier or a later state of the patterns counts otherwise, over the same trees: run it, rather than quote these.
 
 SCOPE
 -----
 Every file git tracks in the repository (`git ls-files`; with `--rev`, the tree of that revision), read as bytes, and
-its path, where `-`, `_`, `.` and `/` stand for a blank too (a hit in a file's name is reported at line 0). In the
-working tree the files not yet added are read as well, those git ignores aside: they are what the next commit adds.
+its path, where `-`, `_`, `.` and `/` stand for a blank too (a hit in a file's name is reported at line 0). What a file
+is -- a text, a link -- is asked of the tree that is read: the working tree's files, not the index's record of them. In
+the working tree the files not yet added are read as well, those git ignores aside: they are what the next commit adds.
 They are counted apart, and no floor counts them. The variables git exports to a hook (`GIT_DIR`, `GIT_INDEX_FILE`) are
 not followed: the repository read is the one of the directory asked for.
 
@@ -149,7 +164,8 @@ USAGE
     ./scripts/check-process-words.py --census --rev v3.3.0   # the same for a revision's tree, nothing checked out
     ./scripts/check-process-words.py --root ../qev --min-files 50  # another repository, its own floor
 
-Exit status: 0 clean (or a census printed), 1 hits, 2 usage / git / IO error, a vacuous run, or a pattern not live.
+Exit status: 0 clean (or a census printed), 1 hits, 2 usage / git / IO error, a vacuous run, or a pattern not live, 3
+the run did not end.
 """
 
 from __future__ import annotations
@@ -157,10 +173,15 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import stat
 import subprocess
 import sys
 
+from bounded import bounded
+
 PROG = os.path.basename(__file__)
+# (path, the words as a hit prints them, why that text keeps them). One that excepts nothing fails the run.
+EXCEPTIONS: list[tuple[str, str, str]] = []
 # qb's own run: 760 text files at v3.3.0, 914 when this guard landed -- every tree since the release clears it. Raise it
 # when the tree grows; never lower it to make a run pass.
 DEFAULT_MIN_FILES = 750
@@ -185,42 +206,56 @@ def _alt(words: list[str]) -> str:
 
 B = r"[ \t]+"  # the blanks between two words (a line break is read as one blank, see join below)
 APOS = "['\u2019]"
+# Where a word begins and ends: at an underscore too where it is emphasis (`_word_`), not inside an identifier
+# (`A_WORD`).
+S, E = r"(?<![A-Za-z0-9])(?<![A-Za-z0-9]_)", r"(?![A-Za-z0-9])(?!_[A-Za-z0-9])"
+MARKUP = "[`\"'*_\u2018-\u201f]*"
 
 # The words are read in any case -- a heading in capitals is as private as the sentence under it --, an identifier in
-# its own: a number, a set's name in capitals, one capital letter. `Mac` keeps its capital: "the MAC" is a message
-# authentication code.
+# its own: a set's name in capitals, one capital letter. `Mac` keeps its capital: "the MAC" is a message authentication
+# code.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("review-number", re.compile(r"\b(?i:reviews?)" + B + r"(?:\d+[\w-]*|X[A-Z]*(?:-[A-Z]+)+|[A-Z](?=[),;:]))"
-                                 r"|\b(?i:reviews?)(?:[ \t]*#[ \t]*|" + B + r"(?:[Nn]o\.?[ \t]*|R)|-)\d[\w-]*"
-                                 r"|\b(?i:reviews?)[ \t]*\([ \t]*\d+(?:st|nd|rd|th)\b"
-                                 r"|\bX(?:-[A-Z]{2,}|[A-Z])-[A-Z]\b|\bR\d+-[a-z]\d+\b")),
-    ("review-ordinal", re.compile(r"(?i)\b(?:\d+(?:st|nd|rd|th)|" + _alt(ORDINALS) + r")(?:" + B +
-                                  r"(?:independent|focused))?" + B + r"reviews?\b")),
-    ("round-number", re.compile(r"\b(?i:rounds?)(?:" + B + r"|[ \t]*#[ \t]*|-)(?:[3-9]|[1-9]\d+)[a-z]?\b"
-                                r"|\b(?i:rounds?" + B + "(?:" + _alt(CARDINALS) + r"))\b")),
-    ("pass-ordinal", re.compile(r"(?i)\b(?:" + _alt(PASS_ORDINALS) + r")(?:" + B + r"|-[ \t]*)pass(?:es|" + APOS +
-                                r"s)?\b")),
-    ("pilot", re.compile(r"(?i)\bthe" + B + r"[`\"'*_]*pilots?\b|(?<![\w-])pilot" + APOS + r"s\b")),
-    ("reviewer", re.compile(r"(?i)(?<![\w-])reviewer" + APOS + r"s\b|\bby" + B + r"(?:the|a)" + B + r"reviewer\b")),
-    ("implementer", re.compile(r"(?i)\bthe" + B + r"implementer\b|(?<![\w-])implementer" + APOS + r"s\b")),
-    ("machine", re.compile(r"\b(?i:the" + B + r"(?:other|windows|linux|macos|wsl)" + B + r"machine)\b|\b[Tt]he" + B +
-                           r"Mac\b")),
+    ("review-number", re.compile(S + r"(?i:reviews?)" + B + r"(?:\d+[A-Za-z0-9-]*|X[A-Z]*(?:-[A-Z]+)+|[A-Z](?=[),;:]))"
+                                 "|" + S + r"(?i:reviews?)(?:[ \t]*#[ \t]*|" + B + r"(?i:no\.?[ \t]*|r)|-)\d[A-Za-z0-9-]*"
+                                 "|" + S + r"(?i:reviews?)[ \t]*\([ \t]*\d+(?i:st|nd|rd|th)" + E +
+                                 "|" + S + r"X(?:-[A-Z]{2,}|[A-Z])-[A-Z]" + E + "|" + S + r"R\d+-[a-z]\d+" + E)),
+    ("review-ordinal", re.compile("(?i)" + S + r"(?:\d+(?:st|nd|rd|th)|" + _alt(ORDINALS) + r")(?:" + B +
+                                  r"(?:independent|focused))?" + B + r"reviews?" + E)),
+    ("round-number", re.compile("(?i)" + S + r"rounds?(?:" + B + r"|[ \t]*#[ \t]*|-)0*(?:[3-9]|[1-9]\d+)[a-z]?" + E +
+                                r"(?!\.\d)|" + S + r"rounds?" + B + "(?:" + _alt(CARDINALS) + ")" + E)),
+    ("pass-ordinal", re.compile("(?i)" + S + "(?:" + _alt(PASS_ORDINALS) + ")(?:" + B + r"|-[ \t]*)pass(?:es|" + APOS +
+                                "s)?" + E)),
+    ("pilot", re.compile("(?i)" + S + "the" + B + MARKUP + "pilots?" + E + "|(?<![A-Za-z0-9-])pilot" + APOS + "s" + E)),
+    ("reviewer", re.compile("(?i)(?<![A-Za-z0-9-])reviewer" + APOS + "s" + E + "|" + S + "by" + B + "(?:the|a)" + B +
+                            MARKUP + "reviewer" + E)),
+    ("implementer", re.compile("(?i)" + S + "the" + B + MARKUP + "implementer" + E + "|(?<![A-Za-z0-9-])implementer" +
+                               APOS + "s" + E)),
+    ("machine", re.compile(S + "(?i:the" + B + "(?:other|windows|linux|macos|wsl)" + B + "machine)" + E + "|" + S +
+                           "(?i:the)" + B + "Mac" + E)),
     # The older numbering. The plan file's name and the per-file notes' word are assembled from pieces, so that this
     # file's own text holds neither.
-    ("plan-finding", re.compile(r"\b(?i:finding)" + B + r"#?\d+(?:\.[A-Z0-9]+)+|\b(?i:finding)[ \t]*#[ \t]*\d+\b|\b" +
-                                "QB_IO" + r"_PLAN\b")),
-    ("defect-list", re.compile(r"\b[a-z]+-defect-\d+\b")),
-    ("work-unit", re.compile(r"(?i)\bperf" + B + r"lot\b|\b(?:before|outside|of)" + B + r"(?:the|this)" + B + r"lot\b"
-                             r"|\bthis" + B + r"lot" + APOS + r"s\b|\bthe" + B + r"lot" + APOS + r"s" + B +
-                             r"(?:own|mutants?|measures?|base|tree|changes?|commits?)\b"
-                             r"|(?<!\ba[ \t])\blots?" + B + r"#?\d+\b|\bbrief" + APOS + r"s\b"
-                             r"|\bcomposition" + B + r"of" + B + r"lots\b")),
-    ("suite-spec", re.compile(r"\b(?:[Rr]estructure|[Ss]uite|[Tt]est-suite)" + B + r"spec\b|\bspec" + B + r"§"
-                              r"|\b[Ss]pec" + B + r"(?:addition|strengthening)s?\b|\b[Pp]er" + B + r"the" + B +
-                              r"spec\b|\bthe" + B + r"spec(?:" + APOS + r"s\b|" + B + r"calls" + B + r"for\b)"
-                              r"|\b(?i:" + "dossi" + r"er)s?\b|(?<![/\w-])qb(?:io|core)-c\d+\b")),
-    ("superproject-doc", re.compile(r"\bdev/(?:analysis|tests-audit)/[\w./-]*")),
+    ("plan-finding", re.compile("(?i)" + S + "finding" + B + r"#?\d+(?:\.[A-Z0-9]+)+|" + S + r"finding[ \t]*#[ \t]*\d+" +
+                                E + "|" + S + "QB[_ ]IO" + "[_ ]PLAN" + E)),
+    ("defect-list", re.compile(S + r"[a-z]+-defect-\d+" + E)),
+    ("work-unit", re.compile("(?i)" + S + "perf" + B + "lot" + E + "|" + S + "(?:before|outside|of)" + B + "(?:the|this)"
+                             + B + "lot" + E + "|" + S + "this" + B + "lot" + APOS + "s" + E + "|" + S + "the" + B +
+                             "lot" + APOS + "s" + B + "(?:own|mutants?|measures?|base|tree|changes?|commits?)" + E +
+                             r"|(?<!\ba[ \t])" + S + "lots?" + B + r"#?\d+" + E + "|" + S + "brief" + APOS + "s" + E +
+                             "|" + S + "composition" + B + "of" + B + "lots" + E)),
+    ("suite-spec", re.compile(S + "(?:[Rr]estructure|[Ss]uite|[Tt]est-suite)" + B + "spec" + E + "|" + S + "[Ss]pec" + B +
+                              "§|" + S + "[Ss]pec" + B + "(?:addition|strengthening)s?" + E + "|" + S + "(?i:per" + B +
+                              "the)" + B + "spec" + E + "|" + S + "(?i:the)" + B + "spec(?:" + APOS + "s" + E + "|" + B +
+                              "calls" + B + "for" + E + ")|" + S + "(?i:" + "dossi" + "er)s?" + E +
+                              r"|(?<![/A-Za-z0-9-])qb(?:io|core)-c\d+" + E)),
+    ("superproject-doc", re.compile(S + r"dev[/\\]+(?:analysis|tests-audit)[/\\][\w./\\-]*")),
 ]
+# What a line holds, in small letters, for its pattern to be tried on it: one of the words, or, for the names of the
+# review sets, the shape.
+WORDS = {"review-ordinal": ("review",), "round-number": ("round",), "pass-ordinal": ("pass",), "pilot": ("pilot",),
+         "reviewer": ("reviewer",), "implementer": ("implementer",), "machine": ("the",),
+         "plan-finding": ("finding", "qb_io", "qb io"), "defect-list": ("-defect-",), "work-unit": ("lot", "brief"),
+         "suite-spec": ("spec", "dossi" + "er", "qbio", "qbcore"), "superproject-doc": ("analysis", "tests-audit")}
+SET_NAME = re.compile(r"X[-A-Z]|R\d")
 PATTERN_NAMES = [name for name, _ in PATTERNS]
 
 # The liveness proof run before every scan: each pattern's example must be caught by that pattern, each near-miss by
@@ -229,6 +264,7 @@ LIVE_EXAMPLES = [
     ("review-number", "(Huly QB-1, " + "review" + " 12, m3)"),
     ("review-number", "(" + "review" + " #12)"),
     ("review-number", "R12" + "-m3: the case"),
+    ("review-number", "REVIEW" + " NO. 7"),
     ("review-ordinal", "the " + "twelfth independent" + " review"),
     ("review-ordinal", "the " + "12th" + " review"),
     ("round-number", "red on " + "round" + " 10"),
@@ -274,7 +310,13 @@ def scan_text(text: str) -> list[tuple[int, str, str]]:
         tail = nxt[lead:]
         joined = line + " " + tail if tail else line
         covers = 0
+        small = joined.lower()
         for name, rx in PATTERNS:
+            if name == "review-number":
+                if "review" not in small and not SET_NAME.search(joined):
+                    continue
+            elif not any(word in small for word in WORDS[name]):
+                continue
             for m in rx.finditer(joined):
                 if m.start() >= len(line) or m.start() < told:
                     continue  # begins on the next line (reported there), or inside a phrase reported above
@@ -345,9 +387,10 @@ def text_of(data: bytes) -> str | None:
 
 
 def scan_name(path: str) -> list[tuple[int, str, str]]:
-    """The hits of a file's name, each pattern once: as it stands, then with its separators read as blanks."""
+    """The hits of a file's name, each pattern once: as it stands, then with its separators read as blanks -- those a
+    citation does not hold itself, then all."""
     seen: dict[str, str] = {}
-    for spelled in (path, re.sub(r"[-_./]+", " ", path)):
+    for spelled in (path, re.sub(r"[_/]+", " ", path), re.sub(r"[-_./]+", " ", path)):
         for _, name, words in scan_text(spelled):
             seen.setdefault(name, words)
     return [(0, name, words + " (the file's name)") for name, words in seen.items()]
@@ -408,16 +451,27 @@ def main() -> int:
               file=sys.stderr)
         return 2
     try:
-        top = git(a.root or here, "rev-parse", "--show-toplevel").decode().strip()
+        top = git(a.root or here, "rev-parse", "--show-toplevel").decode("utf-8", "surrogateescape")
+        top = top[:-1] if top.endswith("\n") else top  # git's line end, and nothing of a name that ends in a blank
         entries = listing(top, a.rev)
         added = [] if a.rev else not_added(top)
     except (RuntimeError, OSError) as e:
         print(f"::error::{PROG}: {e}", file=sys.stderr)
         return 2
 
-    entries = [e for e in entries if e[0] not in ("120000", "160000")]  # links and submodules are not text here
+    # Links and submodules are not text here: as the tree that is read has them, a revision's by git's mode, the working
+    # tree's by what stands there -- a link of the index replaced by a file is a file.
+    def is_text(mode: str, path: str) -> bool:
+        if a.rev or mode == "160000":
+            return mode not in ("120000", "160000")
+        try:
+            return stat.S_ISREG(os.lstat(os.path.join(top, path)).st_mode)
+        except OSError:
+            return mode != "120000"  # gone from the working tree: counted below
+
+    entries = [e for e in entries if is_text(e[0], e[2])]
     tracked = len(entries)
-    entries += [("", "", p) for p in added if not os.path.islink(os.path.join(top, p))]
+    entries += [("", "", p) for p in added if is_text("", p)]
     try:
         if a.rev is None:
             contents: list[bytes | None] = []
@@ -433,6 +487,7 @@ def main() -> int:
         print(f"::error::{PROG}: {e}", file=sys.stderr)
         return 2
 
+    excepted: dict[tuple[str, str], int] = {(path, words): 0 for path, words, _ in EXCEPTIONS}
     read = binary = absent = lines = new = 0
     hits: list[tuple[str, int, str, str]] = []
     per_dir: dict[str, int] = {}
@@ -454,6 +509,9 @@ def main() -> int:
         if text is not None or found:
             per_dir.setdefault(top_dir(path), 0)
         for line_no, name, words in found:
+            if (path, words) in excepted:
+                excepted[(path, words)] += 1
+                continue
             hits.append((path, line_no, name, words))
             per_dir[top_dir(path)] += 1
 
@@ -466,7 +524,8 @@ def main() -> int:
 
     summary = (f"{len(hits)} hit(s) in {len({h[0] for h in hits})} file(s); {read} text files ({lines} lines) read in "
                f"{where}, {binary} binary skipped" + (f", {absent} absent" if absent else "") +
-               (f", and {new} not yet added" if new else ""))
+               (f", and {new} not yet added" if new else "") +
+               (f"; {sum(excepted.values())} hit(s) of {len(excepted)} written exception(s)" if excepted else ""))
     if a.census:
         print(f"census of {os.path.basename(top)} ({where}): {summary}")
         print("  per top-level directory:")
@@ -484,17 +543,22 @@ def main() -> int:
                 print(f"    {d:24s} {name:16s} {n}")
         return 0
 
+    unused = [pair for pair, n in excepted.items() if not n]
+    for path, words in unused:
+        print(f"{path}: the exception for `{words}` excepts nothing: take it out of EXCEPTIONS in {PROG}")
     if hits:
         for path, line_no, _, words in hits:
             print(f"{path}:{line_no}: {words}")
         print(f"\n{summary}. No file of this repository may cite a review round, a pass number or a role of the "
               f"development process, nor the older numbering of its plans and lists or a document of the development "
               f"superproject: say what the code does and why, never who said it, in which round or where else it is "
-              f"written (see {PROG}).")
+              f"written. These words are banned whatever they mean where they stand: a sentence that means something "
+              f"else by them is worded otherwise, or is an exception written down (see {PROG}).")
+    if hits or unused:
         return 1
     print(f"OK -- {summary}; every pattern proven live first.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(bounded(main, 600))
