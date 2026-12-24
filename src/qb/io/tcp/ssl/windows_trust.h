@@ -41,6 +41,8 @@ namespace qb::io::ssl::detail {
  *          - the role is the connection's: a client asks for a TLS server, a server that verifies its clients for a
  *            TLS client;
  *          - nothing is downloaded and no revocation is checked;
+ *          - a chain that is out of date adds nothing, unless the peer's own certificate alone is: OpenSSL then refuses it,
+ *            with its code for a date;
  *          - whatever fails on the way adds nothing: the peer is refused as if Windows were not there;
  *          - a peer that sent more certificates than the connection takes (SSL_get_max_cert_list()) is not shown to Windows;
  *          - only a peer is judged, never the chain OpenSSL builds for a certificate of this side.
