@@ -27,6 +27,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #define NANO_LOG_HEADER_GUARD
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iosfwd>
 #include <limits>
@@ -52,7 +53,9 @@ inline constexpr LogLevel log_level_debug = LogLevel::DEBUG;
 // its stream failed) CUTS the line there -- no later field is recorded, and the line ends with what cut it
 // (see stringify()) --, and a line the queue cannot take is dropped, counted, and the count written when it can take
 // one again (see GuaranteedLogger). Only the evaluation of a field's own expression -- the caller's code -- can still
-// throw out of a statement.
+// throw out of a statement. qb fork (Huly QB-1284): what ends a thread is no exception: where the C library unwinds a
+// cancelled thread's stack -- glibc's pthread_cancel(), pthread_exit() --, that unwinding goes through a statement whose
+// field's operator<< it caught, and the line is not logged.
 class NanoLogLine {
 public:
     NanoLogLine(LogLevel level, char const *file, char const *function, uint32_t line) noexcept;
@@ -67,9 +70,12 @@ public:
     // dropped.
     std::uint64_t lines() const noexcept;
 
+    // qb fork (Huly QB-1284): not noexcept, nor its specializations below, though no exception leaves it: a noexcept would
+    // stop a cancelled thread's unwinding, and end the process; and a program's own specialization, written without one,
+    // would not compile.
     template <typename T>
     NanoLogLine &
-    operator<<(T const &data) noexcept {
+    operator<<(T const &data) {
         if (m_cut != cut_none)
             return *this; // cut: its operator<< is not run for a field that would not be recorded
         try {
@@ -83,6 +89,8 @@ public:
         } catch (std::bad_alloc const &) {
             cut(cut_memory);
         } catch (...) {
+            if (std::current_exception() == nullptr)
+                throw; // no C++ exception: the thread is being ended, and a catch that kept that would end the process
             cut(cut_format);
         }
         return *this;
@@ -204,64 +212,64 @@ private:
 // that a field is written in the caller (Huly QB-1004); they were defined in nanolog.cpp, a call per field.
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char>(char const &arg) noexcept {
+NanoLogLine::operator<< <char>(char const &arg) {
     append_scalar(arg, tag_char);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <int32_t>(int32_t const &arg) noexcept {
+NanoLogLine::operator<< <int32_t>(int32_t const &arg) {
     append_scalar(arg, tag_int32);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <uint32_t>(uint32_t const &arg) noexcept {
+NanoLogLine::operator<< <uint32_t>(uint32_t const &arg) {
     append_scalar(arg, tag_uint32);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <int64_t>(int64_t const &arg) noexcept {
+NanoLogLine::operator<< <int64_t>(int64_t const &arg) {
     append_scalar(arg, tag_int64);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <uint64_t>(uint64_t const &arg) noexcept {
+NanoLogLine::operator<< <uint64_t>(uint64_t const &arg) {
     append_scalar(arg, tag_uint64);
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <double>(double const &arg) noexcept {
+NanoLogLine::operator<< <double>(double const &arg) {
     append_scalar(arg, tag_double);
     return *this;
 }
 // A C string is copied up to its NUL; a null pointer writes nothing.
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char const *>(char const *const &arg) noexcept {
+NanoLogLine::operator<< <char const *>(char const *const &arg) {
     if (arg != nullptr)
         append_text(arg, std::strlen(arg));
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <char *>(char *const &arg) noexcept {
+NanoLogLine::operator<< <char *>(char *const &arg) {
     if (arg != nullptr)
         append_text(arg, std::strlen(arg));
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <std::string>(std::string const &arg) noexcept {
+NanoLogLine::operator<< <std::string>(std::string const &arg) {
     append_text(arg.data(), arg.size());
     return *this;
 }
 template <>
 inline NanoLogLine &
-NanoLogLine::operator<< <std::string_view>(std::string_view const &arg) noexcept {
+NanoLogLine::operator<< <std::string_view>(std::string_view const &arg) {
     append_text(arg.data(), arg.size());
     return *this;
 }
