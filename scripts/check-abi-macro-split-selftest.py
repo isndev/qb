@@ -32,7 +32,8 @@ USAGE
     ./scripts/check-abi-macro-split-selftest.py --tree DIR      # another root for the last case
     ./scripts/check-abi-macro-split-selftest.py --verbose       # every case, not the MISSED alone
 
-Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run.
+Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run, or a run of the
+guard did not end in its limit: the control stops at the first such run and names it.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.basename(__file__)
 GUARD_NAME = "check-abi-macro-split.py"
 SUMMARY = "check-abi-macro-split: "
+LIMIT = 60  # seconds: the end of any one run of the guard here, of which the longest, over `src`, takes one
 # This file's own copies -- never read from the guard: a name the guard drops is a case MISSED here.
 BUILD_MODE = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__", "__OPTIMIZE_SIZE__", "__SSP__",
               "__SSP_STRONG__", "__FAST_MATH__", "__FINITE_MATH_ONLY__", "__NO_MATH_ERRNO__", "__NO_SIGNED_ZEROS__",
@@ -208,12 +210,17 @@ class Control:
                     raise CannotRun("the plant %s did not land" % rel)
         return top
 
-    def run(self, top: str, *args: str) -> Result:
+    def ended(self, command: list[str], top: str, **streams: object) -> subprocess.CompletedProcess:
+        """Runs the guard: every run of it goes through here, so none is without a limit. The first that reaches it ends
+        the control, exit 2: a guard whose scan does not end would hold every case after this one as long."""
         try:
-            res = subprocess.run([sys.executable, self.guard] + list(args or ("src",)), cwd=top, capture_output=True,
-                                 env=self.env, timeout=120)
-        except subprocess.TimeoutExpired:  # a guard whose scan does not end fails its case, never holds the lane
-            return Result(124, "the guard did not end in 120 s")
+            return subprocess.run(command, cwd=top, env=self.env, timeout=LIMIT, **streams)
+        except subprocess.TimeoutExpired:
+            raise CannotRun("the guard did not end in %d s: %s, in %s" % (
+                LIMIT, " ".join(command[command.index(self.guard):]), top))
+
+    def run(self, top: str, *args: str) -> Result:
+        res = self.ended([sys.executable, self.guard] + list(args or ("src",)), top, capture_output=True)
         return Result(res.returncode, (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n"))
 
     def verdict(self, ok: bool, kind: str, label: str, detail: str = "") -> bool:
@@ -1038,8 +1045,7 @@ def roots_and_usage(r: Control) -> None:
     read_end, write_end = os.pipe()
     os.close(read_end)
     try:
-        res2 = subprocess.run([sys.executable, r.guard, "src"], cwd=top, stdout=write_end, stderr=subprocess.DEVNULL,
-                              env=r.env)
+        res2 = r.ended([sys.executable, r.guard, "src"], top, stdout=write_end, stderr=subprocess.DEVNULL)
     finally:
         os.close(write_end)
     r.verdict(res2.returncode == 2, "CAUGHT", "an output its reader closed is exit 2", "exit %d" % res2.returncode)
@@ -1148,8 +1154,8 @@ def beside_the_reading(r: Control) -> None:
               res.brief())
     if os.name == "posix":
         top = r.tree({"src/a.h": "int a;\n"})
-        res2 = subprocess.run(["/bin/sh", "-c", 'exec "$@" >&-', "sh", sys.executable, r.guard, "src"], cwd=top,
-                              capture_output=True, env=r.env, timeout=120)
+        res2 = r.ended(["/bin/sh", "-c", 'exec "$@" >&-', "sh", sys.executable, r.guard, "src"], top,
+                       capture_output=True)
         r.verdict(res2.returncode == 2, "CAUGHT", "a clean tree, the output closed: exit 2, never a pass",
                   "exit %d: %s" % (res2.returncode, res2.stderr[-200:]))
     else:
