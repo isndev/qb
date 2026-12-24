@@ -25,12 +25,16 @@
  * @ingroup IO
  */
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <new>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -257,6 +261,168 @@ TEST(QuicCloseAlloc, ARetryOfAKeptBatchThatFailsAgainStillDrainsItsPacketsAndKee
     server.poll(); // the allocator answers again: the batch is still there, whole
     EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{7}));
     EXPECT_TRUE(server.closed.empty());
+}
+
+namespace quic_close_told_test {
+using endpoint      = qb::io::async::quic::endpoint;
+using backend_event = qb::io::quic::backend_event;
+using kind          = backend_event::kind;
+
+/// What an endpoint was told of its connections and their closes, kept with no allocation: the id, where the text's
+/// bytes were, its size, and whether it is the text the case made (`size` times `fill`).
+struct heard {
+    char          what  = 0; ///< '+' a connection, '-' a close
+    std::uint64_t id    = 0;
+    char const   *at    = nullptr;
+    std::size_t   size  = 0;
+    bool          whole = false;
+};
+struct Told : endpoint {
+    using endpoint::endpoint;
+    std::array<heard, 16> log{};
+    std::size_t           count = 0;
+
+    void
+    fail_now(std::string_view reason) {
+        fail_transport(9, reason);
+    }
+    [[nodiscard]] std::size_t
+    times(char what, std::uint64_t id) const noexcept {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < count; ++i)
+            n += log[i].what == what && log[i].id == id;
+        return n;
+    }
+    [[nodiscard]] heard const *
+    first(char what, std::uint64_t id) const noexcept {
+        for (std::size_t i = 0; i < count; ++i)
+            if (log[i].what == what && log[i].id == id)
+                return &log[i];
+        return nullptr;
+    }
+
+protected:
+    void
+    put(char what, std::uint64_t id, std::string const &text, char fill) noexcept {
+        if (count < log.size())
+            log[count++] = {what, id, text.data(), text.size(), text.find_first_not_of(fill) == std::string::npos};
+    }
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        put('+', ev.connection_id, ev.negotiated_alpn, 'a');
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        put('-', ev.connection_id, ev.reason_phrase, 'r');
+    }
+};
+
+/// One call under the allocator's refusal of its `nth` allocation (counted from 0), whatever it throws swallowed;
+/// whether the call reached that allocation.
+template <typename Call>
+bool
+refusing(int nth, Call &&call) {
+    quic_close_alloc_test::injection::fired     = false;
+    quic_close_alloc_test::injection::countdown = nth;
+    try {
+        call();
+    } catch (...) {
+    }
+    quic_close_alloc_test::injection::countdown = -1;
+    return quic_close_alloc_test::injection::fired;
+}
+} // namespace quic_close_told_test
+
+/**
+ * @test A close is told once whatever an allocation does at its telling
+ * @brief Each allocation of the drain that tells a close is refused in turn -- the close of a server's peer, a
+ *        listener's own, a client's own, each with a reason longer than a string keeps in place --, then the endpoint is
+ *        drained again with the allocator answering: the close is told once, with its reason whole. Copied into the
+ *        event the endpoint tells, the reason cost an allocation, and one that failed lost the close: the state closed,
+ *        the event consumed, nobody told. The batch is the endpoint's own and its text is moved: the handler is told the
+ *        bytes the backend made.
+ */
+TEST(QuicCloseAlloc, ACloseIsToldOnceWhateverAnAllocationDoesAtItsTelling) {
+    namespace t = quic_close_told_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    struct shape {
+        char const   *name;
+        bool          server;
+        std::uint64_t closing;
+    };
+    for (const shape s : {shape{"a server's peer", true, 5}, shape{"a listener's own", true, 0}, shape{"a client's own", false, 0}}) {
+        int sites = 0;
+        for (int nth = 0;; ++nth) {
+            SCOPED_TRACE(std::string(s.name) + ", allocation " + std::to_string(nth) + " of the call refused");
+            auto   *raw = new qb::io::test::FakeQuicBackend;
+            t::Told ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+            if (s.server) {
+                ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                raw->queued_events.push_back({t::kind::connected, 5, 0, 0, "h3", {}});
+                raw->stats.active_connections = 1;
+                ep.poll();
+                ASSERT_EQ(ep.times('+', 5), 1u);
+            } else {
+                ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            }
+            raw->queued_events.push_back({t::kind::connection_closed, s.closing, 0, 7, std::string(200, 'r'), {}});
+            char const *const made = raw->queued_events.back().text.data();
+            if (s.server && s.closing == 0) // a listener's close is followed by its peers' in the backend's batch
+                raw->queued_events.push_back({t::kind::connection_closed, 5, 0, 7, std::string(200, 'r'), {}});
+
+            const bool met = t::refusing(nth, [&] { ep.poll(); });
+            ep.poll(); // the allocator answers again: what a refused call left is told now
+            ep.poll();
+            ASSERT_EQ(ep.times('-', s.closing), 1u) << "the close was told " << ep.times('-', s.closing) << " times";
+            if (s.server) {
+                EXPECT_EQ(ep.times('-', 5), 1u) << "the close of the peer told connected was told " << ep.times('-', 5) << " times";
+            }
+            auto const *const close = ep.first('-', s.closing);
+            EXPECT_EQ(close->size, 200u);
+            EXPECT_TRUE(close->whole) << "the close was told without its reason";
+            EXPECT_EQ(static_cast<void const *>(close->at), static_cast<void const *>(made)) << "the reason told is a copy";
+            if (!met)
+                break; // the call made no allocation of that rank: each one it makes was refused once
+            ++sites;
+            ASSERT_LT(nth, 64) << "the sweep does not end";
+        }
+        std::cout << "[  SWEEP   ] " << s.name << ": " << sites << " allocation(s) refused in turn at the telling\n";
+    }
+}
+
+/**
+ * @test A batch kept after a refused listing is told with its texts whole
+ * @brief The listing of a server's first peer is refused: the batch is kept -- that peer's `connected` and, behind it,
+ *        its close, each with a text longer than a string keeps in place. The listing comes before anything is taken
+ *        from the event, so the drain that follows tells both with the bytes the backend made: once, whole.
+ */
+TEST(QuicCloseAlloc, ABatchKeptAfterARefusedListingIsToldWithItsTextsWhole) {
+    namespace t = quic_close_told_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto   *raw = new qb::io::test::FakeQuicBackend;
+    t::Told ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->queued_events.push_back({t::kind::connected, 7, 0, 0, std::string(40, 'a'), {}});
+    raw->queued_events.push_back({t::kind::connection_closed, 7, 0, 7, std::string(200, 'r'), {}});
+    raw->stats.active_connections = 1;
+    char const *const alpn_made   = raw->queued_events[0].text.data();
+    char const *const reason_made = raw->queued_events[1].text.data();
+
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true; // the listing is refused, whichever allocation of the call it is
+    EXPECT_THROW(ep.poll(), std::bad_alloc);
+    quic_close_alloc_test::injection::every = false;
+    ASSERT_TRUE(quic_close_alloc_test::injection::fired) << "the listing of the first peer made no allocation";
+    EXPECT_EQ(ep.count, 0u) << "something was told by the call whose listing was refused";
+    ep.poll();
+    ASSERT_EQ(ep.times('+', 7), 1u);
+    ASSERT_EQ(ep.times('-', 7), 1u);
+    EXPECT_TRUE(ep.first('+', 7)->whole && ep.first('+', 7)->size == 40u) << "the kept connection lost its ALPN";
+    EXPECT_TRUE(ep.first('-', 7)->whole && ep.first('-', 7)->size == 200u) << "the kept close lost its reason";
+    EXPECT_EQ(static_cast<void const *>(ep.first('+', 7)->at), static_cast<void const *>(alpn_made));
+    EXPECT_EQ(static_cast<void const *>(ep.first('-', 7)->at), static_cast<void const *>(reason_made));
 }
 
 /**
