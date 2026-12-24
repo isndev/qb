@@ -1967,6 +1967,7 @@ def read_ast(lines, mode: str, census: Census) -> None:
     specs = census.specializations.setdefault(mode, [])
     addr_body: dict[str, Body] = {}  # this mode's nodes of a body: its pattern, its template
     addr_scope: dict[str, tuple[str, str, bool]] = {}  # a scope's node -> (qualified name, spelling, a record?)
+    prior: dict[str, str] = {}  # a node -> the declaration of the same entity printed before it (its `prev 0x..`)
     qual_spell: dict[str, str] = {}  # a record's qualified name -> its spelling, for a block's root
     made_addrs: list[str] = []
     made_keys: list[tuple] = []
@@ -2048,6 +2049,8 @@ def read_ast(lines, mode: str, census: Census) -> None:
                     semantic = a
                 elif k == "prev":
                     prev = a
+            if addr and prev:
+                prior[addr] = prev
 
         loc = begin = None
         if rest.startswith(" <", pos):
@@ -2377,6 +2380,13 @@ def read_ast(lines, mode: str, census: Census) -> None:
                                   else None):
                             if a:
                                 addr_body[a] = body
+                        # declared before it is defined (`template <class T> class c;`, a header before its own): a
+                        # member defined out of the class names the class's FIRST declaration for its parent, never
+                        # the definition -- every declaration before this one is the same body's
+                        a = prior.get(addr) if addr else None
+                        while a and a not in addr_body:
+                            addr_body[a] = body
+                            a = prior.get(a)
                 elif census.stub_headers and not local and kind == "CXXRecordDecl" and name and loc and loc[0] \
                         and census.is_stub_header(loc[0]):
                     census.stubs.add(qual)
@@ -2425,6 +2435,10 @@ def read_ast(lines, mode: str, census: Census) -> None:
             addr_scope[addr] = (qual, spell, True)
             if role == "pattern":
                 qual_spell[qual] = spell
+                a = prior.get(addr)  # the declarations before a body's definition: spelt as it is (above)
+                while a and addr_scope.get(a, (qual,))[0] == qual and addr_scope.get(a) != (qual, spell, True):
+                    addr_scope[a] = (qual, spell, True)
+                    a = prior.get(a)
         stack.append(frame)
     pop_to(0)
     if whole_dump:
@@ -4526,7 +4540,7 @@ SELF_TEST_HEADERS = {
                                  "inline bool local_quic_handler() {\n    struct session_local {};\n"
                                  "    struct handler_local\n"
                                  "        : qb::io::async::quic::io_handler<handler_local, session_local> {};\n"
-                                 "    handler_local h;\n    return h.is_ended_stream(0, 0);\n}\n}\n"),
+                                 "    handler_local h;\n    return h.__is_ended_stream__(0, 0);\n}\n}\n"),
     "planted/standin.h": ("#include <cstdint>\n#include <type_traits>\nnamespace qb {\nstruct anchor_standin {\n"
                           "    int a;\n};\ntemplate <class T, class = void>\nstruct rep_of {\n"
                           "    using type = std::uint8_t;\n};\ntemplate <class T>\n"
@@ -4684,6 +4698,18 @@ SELF_TEST_HEADERS.update({
     "planted/g_ool/t.h": _width_tree("g_ool", "template <class T>\nstruct outer {\n    struct inner;\n    T t;\n};\n"
                                               "template <class T>\nstruct outer<T>::inner {\n    W w;\n};\n"
                                               "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    # the class template declared before it is defined: its member class, defined out of it, names that FIRST
+    # declaration for its parent -- a member class of that one and a closure of its function are under it too
+    "planted/g_oolfwd/t.h": _width_tree("g_oolfwd", "template <class T>\nstruct outer;\ntemplate <class T>\n"
+                                                    "struct outer {\n    struct inner;\n    T t;\n};\n"
+                                                    "template <class T>\nstruct outer<T>::inner {\n"
+                                                    "    struct deep {\n        W w;\n    };\n    W w;\n"
+                                                    "    static std::size_t f(outer &o) {\n"
+                                                    "        auto g = [&o] { return sizeof(o); };\n"
+                                                    "        return g();\n    }\n};\n"
+                                                    "inline constexpr std::size_t laid = sizeof(outer<int>);\n"),
+    "planted/g_oolfwd_inst.h": ("#include <planted/g_oolfwd/t.h>\n"
+                                "template struct qb::g_oolfwd::outer<int>::inner;\n"),
     "planted/g_oolmt/t.h": _width_tree("g_oolmt", "template <class T>\nstruct outer {\n    template <class U>\n"
                                                   "    struct mt;\n    T t;\n};\ntemplate <class T>\n"
                                                   "template <class U>\nstruct outer<T>::mt {\n    W w;\n    U u;\n};\n"
@@ -5988,6 +6014,20 @@ def self_test(compiler: str, flags_file: str | None, jobs: int, shard: tuple[int
                 compiler, "--include-root", inc, "--tree", "planted/g_ool", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_ool/t.h:21: member class qb::g_ool::outer::inner holds a data member; no record is made "
               "from it -- add to the instantiation header `template struct qb::g_ool::outer<...>::inner;`",)),
+            ("a member class defined out of a class template declared before its definition is a body, and what "
+             "it holds is under it", [
+                compiler, "--include-root", inc, "--tree", "planted/g_oolfwd", "--floor", "1", "--body-floor", "1"], 1,
+             ("planted/g_oolfwd/t.h:23: member class qb::g_oolfwd::outer::inner holds a data member; no record is "
+              "made from it -- add to the instantiation header `template struct qb::g_oolfwd::outer<...>::inner;`",
+              "planted/g_oolfwd/t.h:24: member class qb::g_oolfwd::outer::inner::deep holds a data member; no record "
+              "is made from it -- add to the instantiation header `template struct "
+              "qb::g_oolfwd::outer<...>::inner::deep;`", " 0 UNPLACED", Absent("the reader reads stands above"))),
+            ("laid out by its explicit instantiation, it passes with the member class it holds, their widths "
+             "compared", [
+                compiler, "--include-root", inc, "--tree", "planted/g_oolfwd", "--floor", "1", "--body-floor", "1",
+                "--instantiations", os.path.join(inc, "planted/g_oolfwd_inst.h")], 1,
+             ("struct qb::g_oolfwd::outer<int>::inner -- ", "struct qb::g_oolfwd::outer<int>::inner::deep -- ",
+              " 0 UNPLACED", Absent("no record is made from it"), Absent("the reader reads stands above"))),
             ("a member template defined out of its class template is named as one, by a line that compiles", [
                 compiler, "--include-root", inc, "--tree", "planted/g_oolmt", "--floor", "1", "--body-floor", "1"], 1,
              ("planted/g_oolmt/t.h:23: member template qb::g_oolmt::outer::mt holds a data member; no record is "

@@ -443,6 +443,14 @@ template class qb::io::async::listener::RegisteredKernelEvent<
 template class qb::io::async::quic::server<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>;
 template class qb::io::async::quic::connector<qb_abi_reach::quic_connector_stub, qb_abi_reach::quic_void_client_stub>;
 template class qb::io::async::quic::connector<qb_abi_reach::quic_void_connector_stub, void>;
+template class qb::io::async::quic::endpoint_with_sessions<qb::io::async::quic::endpoint, qb_abi_reach::quic_server_stub,
+                                                           qb_abi_reach::quic_session_stub>;
+template class qb::io::async::quic::endpoint_with_sessions<qb::io::async::quic::endpoint, qb_abi_reach::quic_connector_stub,
+                                                           qb_abi_reach::quic_void_client_stub>;
+// The registry asks each class it serves whether it leaves its drains to qb's server or to qb's connector
+// (`facades_tell_all()`): the one it does not derive from is made a class of too, keyed by its types.
+template class qb::io::async::quic::server<qb_abi_reach::quic_connector_stub, qb_abi_reach::quic_void_client_stub>;
+template class qb::io::async::quic::connector<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>;
 template class qb::ServiceActor<qb::PubSub<qb_abi_reach::event_stub>>;
 template class qb::router::memh<qb::Event>::Disposer<qb_abi_reach::event_stub>;
 template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_stub>;
@@ -480,16 +488,23 @@ template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi
                                                         qb_abi_reach::udp_client_stub>::passes_t;
 template struct qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi_reach::udp_client_stub>,
                                                         qb_abi_reach::udp_client_stub>::until_put;
+template struct qb::io::transport::udp::ProxyOut::cut_unless_taken<true>;
+template struct qb::io::transport::udp::ProxyOut::cut_unless_taken<false>;
 template struct qb::io::async::Timeout<qb_abi_reach::callable_stub>::FreeList;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::eos_frame;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::feed_frame;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::taken_out;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::finish_frame;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::stream_halves;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::feeding_scope;
-template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::finishing_scope;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::eos_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::feed_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::taken_out;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::finish_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::stream_halves;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::feeding_scope;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::finishing_scope;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::send_frame;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::opened_stream;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::sending_scope;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::opened;
+template class qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::handing_over;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub,
-                                                qb_abi_reach::quic_session_stub>::framed_callable<qb_abi_reach::callable_stub>;
+                                                qb_abi_reach::quic_session_stub>::qb_registry_::framed_callable<qb_abi_reach::callable_stub>;
 template struct qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>::state_t;
