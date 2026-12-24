@@ -648,6 +648,10 @@ policy.
 - **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
   call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
   signatures are the same.
+- **`endpoint::operator bool` is false for a Unix path too long for an address (Huly QB-1284).** It was true in 3.3.0,
+  of an endpoint whose path `as_un()` had cut, and which named another socket. A program that tests the endpoint before
+  it uses it now takes its refusal there, before any call; `endpoint::path_too_long()` tells it from an empty one (under
+  Fixed).
 - **What qb does with a session, a client, a server or a file it asks of the program's class, as in 3.3.0, and a class
   that takes a name qb must answer itself is refused (Huly QB-1284).** A class that wraps one of qb's operations by a
   member of its name has it called, wherever 3.3.0's call compiles on it; a member of that name with another purpose --
@@ -1739,15 +1743,18 @@ policy.
   ended the process. A Unix path is now given in UTF-8, as Windows reads it, in any alphabet. A watched name is still
   read in the code page, and one that is not in it is not watched: the watcher's `_async_event.is_active()` is then false,
   and `errno` is `EILSEQ`. A name that has no UTF-8 is an error too. On POSIX nothing changes.
-- **A TCP connect that reaches the socket itself is refused (Huly QB-1284).** TCP lets a socket connect to the address it
-  is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives out as
-  a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written, and the
-  server could not bind its port again. Every connect of the TCP and TLS sockets, timed or not, now compares its two ends
-  and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. The loop's connects --
+- **A TCP connect that reaches the socket itself is refused (Huly QB-1284).** TCP lets a socket connect to the address
+  it is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives
+  out as a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written,
+  and the server could not bind its port again. Every connect of the TCP and TLS sockets, timed or not, now compares its
+  two ends and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. The loop's connects --
   `qb::io::async::tcp::connect()`, its coroutine form, `starttls_connect()` --, which handed over an open socket and no
   error, now try the next address, or complete with that failure. A program that completes a non-blocking connect itself
-  asks `qb::io::socket::refuse_self_connection(handle, port)`, new. One system call a connection. A socket the program
-  bound to the port it then connects to is refused too.
+  asks `qb::io::socket::refuse_self_connection(handle, port)`, new. A socket the program bound to the port it then
+  connects to is refused too. What it costs: one `getsockname()` a connection. A datagram socket's `connect()` makes it
+  too, once a connect and never a datagram -- 130 instructions where 3.3.0 spent 84, g++ 14 --: a socket does not know
+  the type it was opened with, and asking the system would be that call again. The static `socket::connect(handle,
+  endpoint)` asks nothing.
 - **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
   non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
   its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two
@@ -1785,14 +1792,14 @@ policy.
   Linux answers a non-blocking `connect()` to such a socket `EAGAIN`, with nothing under way: the socket stays
   unconnected, polls writable, and its `SO_ERROR` reads 0. In 3.3.0 `connect(uri, timeout)`, `connect(endpoint,
   timeout)` and `connect_n(endpoint, timeout)` took that answer for a connect under way and returned 0 at once -- the
-  first write failed with `ENOTCONN`, and a retry policy had counted a success. They now return -1 with `EAGAIN`, as
-  the system told it; over a list of endpoints the next one is tried. The TLS socket's connects tell the same, and make
-  no TLS session on a socket that is not connected. The loop's connects -- `qb::io::async::tcp::connect()`, its
-  coroutine form, `starttls_connect()` -- completed with an open socket and no error there; they now try the next
-  address, or complete with the failure, `EAGAIN`, and a retry policy counts it. A program that asks a non-blocking connect's error itself asks
-  `qb::io::socket::connect_in_progress(error)`, new: true for `EINPROGRESS` and `EINTR` on POSIX -- a timed connect that
-  a signal interrupts now waits for its end instead of failing --, for `WSAEWOULDBLOCK` on Windows, which is unchanged.
-  `qb::io::socket_no_error()` stays what it is for reads and writes.
+  first write failed with `ENOTCONN`, and a retry policy had counted a success. They now return -1 with `EAGAIN`, as the
+  system told it; over a list of endpoints the next one is tried. The TLS socket's connects tell the same, and make no
+  TLS session on a socket that is not connected. The loop's connects -- `qb::io::async::tcp::connect()`, its coroutine
+  form, `starttls_connect()` -- completed with an open socket and no error there; they now try the next address, or
+  complete with the failure, `EAGAIN`, and a retry policy counts it. A program that asks a non-blocking connect's error
+  itself asks `qb::io::socket::connect_in_progress(error)`, new: true for `EINPROGRESS` and `EINTR` on POSIX -- a timed
+  connect that a signal interrupts now waits for its end instead of failing --, for `WSAEWOULDBLOCK` on Windows, which
+  is unchanged. `qb::io::socket_no_error()` stays what it is for reads and writes.
 - **The configure says what the compiler answers to a `QB_SANITIZE` it refuses (Huly QB-1284).** A name that is no
   sanitizer's, one the compiler has not for its target (`leak` and `memory` with Apple's clang, `memory` with g++), two
   that exclude each other, a list with a space in it: the configure said "Sanitizers enabled" and every unit of the build
