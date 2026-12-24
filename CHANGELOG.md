@@ -1782,6 +1782,13 @@ policy.
 
 ### Fixed
 
+- **A `qb::unordered_map` of one slot keeps its entry when it grows (Huly QB-1284).** With the power-of-two policy
+  (`ska::power_of_two_std_hash`), `rehash(1)` of a map or a set that holds one entry makes an array of one slot; the
+  next insertion that grew the table left that entry behind -- `size()` said two, the key was not found, a walk
+  visited one entry, and the entry and its array were never freed. `rehash()` took a table with no slot above the
+  first for a table with no array of its own. 3.3.0 has it, and never destroyed such an entry at the table's end
+  either.
+
 - **On Windows, a TLS client trusts the authorities Windows trusts, and connects to a public server (Huly QB-1284).**
   `Context::client()`, `Context::trust_system()`, a client socket given no context and a QUIC client load OpenSSL's
   default locations. On Windows those hold nothing, and OpenSSL calls that a success: every public server was refused
