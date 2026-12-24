@@ -2280,3 +2280,68 @@ TEST(QuicEndpointFacadeEnd, ANativeFacadeDestroyedWithSessionsTellsNoDisposalToA
     }
     qb::io::async::listener::current.clear();
 }
+
+namespace quic_endpoint_loop_mark_test {
+/// A facade whose creation hook runs a test's step, over real sockets and qb's own backend.
+template <template <typename, typename> class Facade>
+class Hooked : public Facade<Hooked<Facade>, qb::io::test::DummyQuicStreamSession> {
+public:
+    std::function<void(qb::io::test::DummyQuicStreamSession &)> hook;
+    std::vector<std::uint64_t>                                  opened; ///< the streams its hook ran for
+    std::uint64_t                                               peer = 0;
+
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        peer = ev.connection_id;
+    }
+    void
+    on(qb::io::test::DummyQuicStreamSession &session) {
+        opened.push_back(session.id());
+        if (hook)
+            hook(session);
+    }
+};
+} // namespace quic_endpoint_loop_mark_test
+
+/**
+ * @test A stream opened leaves no mark in the registry once it closed, whatever its creation hook did to it
+ * @brief Huly QB-1284: natively, whether the backend tells a second reset of a stream another close or not. A mark left
+ *        stays until the connection ends -- one made after that end, for good.
+ */
+TEST(QuicEndpointLoop, AStreamItsCreationHookResetLeavesNoMarkOnceItClosed) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_endpoint_loop_mark_test;
+    qb::io::async::init();
+    {
+        t::Hooked<qb::io::async::quic::server>    server;
+        t::Hooked<qb::io::async::quic::connector> client;
+        establish_loopback(server, client);
+        for (const bool resets : {false, true}) {
+            for (const bool throws : {false, true}) {
+                SCOPED_TRACE(std::string{resets ? "resets " : ""} + (throws ? "throws" : ""));
+                client.opened.clear();
+                client.hook = [&client, resets, throws](qb::io::test::DummyQuicStreamSession &session) {
+                    if (resets)
+                        client.reset_stream(0, session.id(), 5);
+                    if (throws)
+                        throw std::runtime_error("the creation hook");
+                };
+                for (int i = 0; i < 3; ++i)
+                    EXPECT_EQ(client.open_unidirectional_stream_session() == nullptr, resets || throws);
+                ASSERT_EQ(client.opened.size(), 3u);
+                for (const auto id : client.opened)
+                    EXPECT_FALSE(client.is_ended_stream(0, id)) << "the stream closed and its mark stayed";
+            }
+        }
+        server.hook = [&server](qb::io::test::DummyQuicStreamSession &) {
+            server.close_connection(server.peer);
+        };
+        server.opened.clear();
+        EXPECT_EQ(server.open_unidirectional_stream_session(server.peer), nullptr);
+        ASSERT_EQ(server.opened.size(), 1u);
+        EXPECT_FALSE(server.is_ended_stream(server.peer, server.opened[0])) << "the connection ended and the mark stayed";
+        client.close();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+}

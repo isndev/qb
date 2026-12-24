@@ -139,6 +139,7 @@ private:
         StreamSession const *session;
         bool                 forgotten;
         feed_frame          *prev;
+        stream_key const    *opening = nullptr; ///< no read, `session` nullptr: a creation hook runs for that stream (admit_new_session())
     };
     feed_frame *_feeding = nullptr;
     // The sessions the application took out of the registry (`unregisterSession()`) while their stream went on, held
@@ -664,7 +665,10 @@ protected:
         // Not when its creation hook ended the transport it began on: connection 0 may be another one now, whose stream
         // of the same id this mark and reset would end.
         if (!session && epoch_of(ep) == epoch) [[unlikely]] {
-            mark_ended({connection_id, stream_id}, ended_stream::reset);
+            // Marked only while a close is still to come, which takes the mark away: not a stream the hook reset, its
+            // close told, nor one of a connection the hook closed.
+            if (!_closed_under_its_hook && !peer_gone(ep, connection_id))
+                mark_ended({connection_id, stream_id}, ended_stream::reset);
             ep.reset_stream(connection_id, stream_id, 1);
         }
         call.finish();
@@ -886,6 +890,10 @@ private:
         // whole.
         const auto halves = halves_of(ev.id, server_role);
         const bool whole  = !ev.one_half || !halves.send || !halves.read;
+        if constexpr (qb::has_on<Derived, StreamSession &>) {
+            if (_feeding) [[unlikely]]
+                closes_under_its_hook(ev, whole);
+        }
         if (const auto at = _sessions.find(key); at != _sessions.end()) {
             std::size_t unread = 0;
             if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
@@ -999,7 +1007,9 @@ private:
             // stream_started, where nothing resets it: its first data admits it again, as after a hook that removed it.
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on
-            mark_ended({ev.connection_id, ev.id}, ended_stream::reset);
+            // Nothing was owed to an admission a hook refused: a stream still a session's taken out is answered above.
+            if (!_closed_under_its_hook) // else reset by the hook, its close told: no other comes to take a mark away
+                mark_ended({ev.connection_id, ev.id}, ended_stream::reset);
             return fed::refused;
         }
         auto *session = keep_alive.shared().get();
@@ -1999,6 +2009,8 @@ private:
     [[nodiscard]] std::shared_ptr<StreamSession>
     admit_new_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
         const stream_key key{connection_id, stream_id};
+        if constexpr (qb::has_on<Derived, StreamSession &>)
+            _closed_under_its_hook = false;
         if (_ending || is_ended_stream(connection_id, stream_id)) [[unlikely]]
             return nullptr; // its session ended -- a server-associated one is forgotten at once --, or the registry ends
         if (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions)
@@ -2035,6 +2047,11 @@ private:
         }
 
         if constexpr (qb::has_on<Derived, StreamSession &>) {
+            // Until the answer: the stream's whole close, told under the hook, under the disposal of a session it left
+            // refused or under the release of its last owner, is told to a refusal, which then leaves no mark.
+            const stream_key    opened = key; // what the frame points at: `key` itself need not be in memory
+            feed_frame          opening{nullptr, false, _feeding, &opened};
+            const feeding_scope running{*this, opening};
             // What the hook throws is contained here (Huly QB-1283): unwound, it left the session registered and half
             // set up, and the backend's batch it was dispatched from lost every event after it. The session ends and
             // the stream is refused: no session.
@@ -2044,6 +2061,7 @@ private:
                 forget_taken_out(key, session.get()); // a hook that took it out: refused, no session taken out to keep
                 refuse_on_hook_exception(key);
                 release_under_a_frame(std::move(session)); // the last owner, when the refusal let it go (Huly QB-1284)
+                _closed_under_its_hook = opening.forgotten;
                 return nullptr;
             }
             // The hook may unregister this session, clear the registry or install another session
@@ -2054,6 +2072,7 @@ private:
                 forget_taken_out(key, session.get());
             auto kept = held == _sessions.end() ? nullptr : held->second;
             release_under_a_frame(std::move(session)); // the last owner, when the hook took it out (Huly QB-1284)
+            _closed_under_its_hook = opening.forgotten;
             return kept;
         }
         return session;
@@ -2232,6 +2251,7 @@ private:
     std::size_t                                                                          _indexed     = 0;
     bool                                                                                 _index_whole = true;
     bool                                                                                 _ending      = false; ///< end_() began
+    bool _closed_under_its_hook = false; ///< the last admission was refused, its stream's whole close told before the answer
 
     friend struct detail::disposal<io_handler>;
     detail::disposal<io_handler> *_disposing = nullptr;
@@ -2514,6 +2534,32 @@ private:
             disconnected(key.connection_id, key.stream_id);
         else
             static_cast<Derived &>(*this).disconnected(key.connection_id, key.stream_id);
+    }
+
+    // A stream that closes under its own session's creation hook (Huly QB-1284). At the end of the class: the lines other
+    // repositories cite above it do not move.
+
+    /// A stream's close, told to the creation hooks on the stack that run for it (`feed_frame::opening`). Not the close of
+    /// one half: the other's is still to come.
+    QB_NOINLINE QB_COLD void
+    closes_under_its_hook(event::stream_closed const &ev, bool whole) noexcept {
+        if (!whole)
+            return;
+        const stream_key key{ev.connection_id, ev.id};
+        for (auto *frame = _feeding; frame; frame = frame->prev)
+            if (frame->opening && *frame->opening == key)
+                frame->forgotten = true;
+    }
+    /// Whether the endpoint is a server of qb's that holds no such peer: its close was told, and nothing more of its
+    /// streams comes. An endpoint of one's own is not asked.
+    template <typename Endpoint>
+    [[nodiscard]] static bool
+    peer_gone(Endpoint &ep, std::uint64_t connection_id) noexcept {
+        if constexpr (detail::on_qbs_endpoint<Endpoint>) {
+            auto const &endpoint = static_cast<detail::endpoint_of<Endpoint> const &>(ep);
+            return endpoint.server_role() && connection_id != 0 && !endpoint.is_connected_peer(connection_id);
+        } else
+            return false;
     }
 
     template <typename, typename, typename>
