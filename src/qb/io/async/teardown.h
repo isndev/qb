@@ -35,6 +35,7 @@
 #include <qb/io/tcp/ssl/error.h>            /* qb::io::ssl::failure_marker: no OpenSSL */
 #include <qb/system/time.h>                 /* qb::duration */
 #include <qb/utility/branch_hints.h>        /* QB_NOINLINE, QB_COLD */
+#include <qb/utility/part.h>                /* qb::detail::found_part, the io bases declared */
 #include <qb/utility/type_traits.h>         /* qb::has_disconnect */
 
 namespace qb::io::async::detail {
@@ -91,12 +92,19 @@ log_handler_exception([[maybe_unused]] char const *handler, [[maybe_unused]] cha
     }
 }
 
-/// Whether an io base has ended: disposed of, or given the reason its next dispatch disposes of it with. Its state says
-/// so, never its reason alone: the clean end its peer made leaves that 0 (`peer_closed`), as before any end.
+/// Whether an io base has ended: disposed of, or given the reason its next dispatch disposes of it with. One of qb's says
+/// so by its state, never by its reason alone: the clean end its peer made leaves that 0 (`peer_closed`), as before any
+/// end. A component of the program's own (`base_io_t`) says so by its reason where it has one, and by nothing else: an
+/// `is_connected()` of its own may mean another thing.
 template <typename Io>
 [[nodiscard]] bool
 has_ended(Io const &io) noexcept {
-    return !io.is_connected();
+    if constexpr (!std::is_void_v<qb::detail::found_part<Io, input, output, qb::io::async::io, buffered_io>>)
+        return !io.is_connected();
+    else if constexpr (requires { io.disconnection_reason(); })
+        return io.disconnection_reason() != 0;
+    else
+        return false;
 }
 
 /**
@@ -126,11 +134,13 @@ end_on_handler_exception(Io &io, char const *handler, int reason_before = 0) noe
     // not the handler's: the throw ends it with handler_error. Reasons are compared, not who set them: a
     // handler that sets the very reason qb-io had set (protocol_error, on a QUIC stream session's on(eos)) and then
     // throws cannot be told apart, and ends with handler_error too.
-    if constexpr (requires { io.disconnection_reason(); }) {
-        if (const int reason = io.disconnection_reason(); reason != 0 && reason != reason_before) {
-            log_handler_exception(handler, "the object ends: it had ended before its handler threw");
-            return;
-        }
+    // So does the end its peer had made, whose reason is 0: a client kept after its connection, its timer still running.
+    bool ended = has_ended(io);
+    if constexpr (requires { io.disconnection_reason(); })
+        ended = ended && (reason_before == 0 || io.disconnection_reason() != reason_before);
+    if (ended) {
+        log_handler_exception(handler, "the object ends: it had ended before its handler threw");
+        return;
     }
     log_handler_exception(handler, "the object ends (handler_error)");
     io.disconnect(static_cast<int>(event::disconnect_reason::handler_error));

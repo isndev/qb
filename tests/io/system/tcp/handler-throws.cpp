@@ -39,6 +39,7 @@
 
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loopback_fixture.h"
+#include "../../shared/own_log.h"
 
 using namespace std::chrono_literals;
 
@@ -180,6 +181,74 @@ void
 TimedSession::disconnect(int) noexcept {
     ++server().own_disconnects;
 }
+
+/// A client kept after its connection, whose timer's handler throws.
+class TimedClient
+    : public qb::io::use<TimedClient>::tcp::client<>
+    , public qb::io::use<TimedClient>::timeout {
+public:
+    using Protocol = qb::protocol::text::command<TimedClient>;
+
+    std::vector<int> reasons; ///< the reason of each end it was told
+    std::size_t      fires = 0;
+
+    TimedClient()
+        : with_timeout(qb::duration::zero()) {}
+
+    void
+    on(Protocol::message &&) {}
+    void
+    on(qb::io::async::event::timer &) {
+        ++fires;
+        throw handler_threw("the client's on(event::timer) threw");
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        reasons.push_back(event.reason);
+    }
+};
+
+/// A component of the program's own: it ends as it is asked to, and says no more of it.
+struct Bare {
+    std::vector<int> asked; ///< the reason of each `disconnect()`
+    void
+    disconnect(int reason) noexcept {
+        asked.push_back(reason);
+    }
+};
+/// One that tells its reason, and has an `is_connected()` that means another thing.
+struct WithAReason : Bare {
+    [[nodiscard]] int
+    disconnection_reason() const noexcept {
+        return asked.empty() ? 0 : asked.back();
+    }
+    [[nodiscard]] bool
+    is_connected() const noexcept {
+        return false;
+    }
+};
+
+/// An object on such a component, whose timer's handler throws -- after it ended it, or not.
+template <typename Component>
+class OwnSession
+    : public Component
+    , public qb::io::async::with_timeout<OwnSession<Component>> {
+public:
+    using base_io_t        = Component;
+    std::size_t fires      = 0;
+    bool        ends_first = false;
+
+    OwnSession()
+        : qb::io::async::with_timeout<OwnSession>(qb::duration::zero()) {}
+
+    void
+    on(qb::io::async::event::timer &) {
+        ++fires;
+        if (ends_first)
+            this->disconnect(9);
+        throw handler_threw("the object's on(event::timer) threw");
+    }
+};
 
 /// An acceptor with a housekeeping timer of its own that throws: an acceptor serves every peer, so the throw is logged
 /// and it goes on accepting -- ended, the server was deaf to every connection after it (Huly QB-1283).
@@ -473,6 +542,58 @@ TEST_F(HandlerThrows, ASessionWhoseTimeoutHandlerThrowsEndsWithHandlerError) {
     EXPECT_EQ(server.own_disconnects, 0u) << "the session was ended through its own disconnect(), not the io's";
     EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; })) << "the server still holds the session";
     EXPECT_TRUE(peer_reads_its_end(peer));
+}
+
+TEST_F(HandlerThrows, AClientWhoseTimerThrowsAfterItEndedKeepsThatEnd) {
+    // The connection HAD ended before the timer's handler threw: by its peer, whose clean end leaves the reason 0
+    // (`peer_closed`), by the program, or by an earlier throw. An owner that reads the reason of its client later must
+    // read that end, and is told no other.
+    const auto ended_by = [](auto &&end) {
+        qb::io::tcp::listener listener;
+        EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        TimedClient client;
+        EXPECT_EQ(client.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+        qb::io::tcp::socket peer;
+        EXPECT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+        client.start();
+        end(client, peer);
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return !client.reasons.empty(); })) << "the client never ended";
+#ifdef QB_WITH_LOGGING
+        qb::io::test::own_log log;
+#endif
+        const auto fires = client.fires;
+        client.setTimeout(std::chrono::milliseconds(10));
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return client.fires == fires + 1u; })) << "the client's timer never fired";
+        for (int pass = 0; pass < 20; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+#ifdef QB_WITH_LOGGING
+        const auto logged = log.drained();
+        EXPECT_NE(logged.find("contained, the object ends: it had ended before its handler threw"), std::string::npos) << logged;
+#endif
+        return std::pair{client.reasons, client.disconnection_reason()};
+    };
+    EXPECT_EQ(ended_by([](auto &, auto &peer) { peer.close(); }), (std::pair{std::vector<int>{0}, 0})) << "by its peer";
+    EXPECT_EQ(ended_by([](auto &client, auto &) { client.disconnect(7); }), (std::pair{std::vector<int>{7}, 7})) << "by the program";
+    EXPECT_EQ(ended_by([](auto &client, auto &) { client.setTimeout(std::chrono::milliseconds(10)); }),
+              (std::pair{std::vector<int>{kHandlerError}, kHandlerError}))
+        << "by an earlier throw";
+}
+
+TEST_F(HandlerThrows, AComponentOfTheProgramsIsAskedForItsReasonAlone) {
+    // An object on no io base of qb's names its own component `base_io_t`. What its timer's handler throws ends it
+    // through `disconnect(int)`, unless it says with `disconnection_reason()` that it had ended. An `is_connected()` is
+    // the component's own word: one not connected yet has not ended.
+    const auto run = [](auto &object) {
+        object.setTimeout(std::chrono::milliseconds(10));
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return object.fires == 1u; })) << "its timer never fired";
+        return object.asked;
+    };
+    OwnSession<WithAReason> open, ended;
+    ended.ends_first = true;
+    EXPECT_EQ(run(open), (std::vector<int>{kHandlerError}));
+    EXPECT_EQ(run(ended), (std::vector<int>{9})) << "the end the handler made before it threw was overwritten";
+    OwnSession<Bare> bare;
+    EXPECT_EQ(run(bare), (std::vector<int>{kHandlerError}));
 }
 
 TEST_F(HandlerThrows, AnAcceptorWhoseOwnTimerThrowsGoesOnAccepting) {
