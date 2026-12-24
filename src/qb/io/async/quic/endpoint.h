@@ -80,7 +80,9 @@ private:
         void
         take(qb::io::quic::backend &source) {
             if (empty()) {
-                current = source.drain_packets();
+                auto packets = source.drain_packets();
+                if (!packets.empty())
+                    current = std::move(packets);
                 return;
             }
             if (spare == 0) {
