@@ -89,6 +89,9 @@ bool retry_secret_zeroed(backend &server);
 std::pair<int, std::uint64_t> received_close(backend &peer);
 // A native server answers an ALPN offer it shares nothing with by NOACK, letting the handshake complete without one.
 void answer_alpn_with_noack_for_server(bool on);
+// The connection ids a native connection made from now on lets its peer give it at once (its active_connection_id_limit, RFC 9000
+// section 18.2); 0: the library's own, 2 (Huly QB-1284).
+void take_connection_ids(std::uint64_t count);
 // The next `count` writes of a native connection fail as ngtcp2's NGTCP2_ERR_NOMEM (Huly QB-1283).
 void fail_next_connection_writes(std::size_t count);
 // The stream chunks `peer` holds queued as {frames, bytes} -- a listener: its child `connection_id`, whatever its state;
@@ -106,6 +109,9 @@ std::optional<std::uint64_t> write_attempts(backend &peer, std::uint64_t connect
 
 /// Deadline samples taken for the listener, excluding the independent checks of its heaps.
 std::optional<std::uint64_t> expiry_reads(backend &server, std::uint64_t connection_id);
+// The connection ids a peer may send to the native server's connection `connection_id` with: those its library takes, each
+// announced to the peer or about to be, routed by the listener or not; none when it holds no such connection (Huly QB-1284).
+std::vector<std::string> connection_ids(backend &server, std::uint64_t connection_id);
 // The time a native server's drain reads instead of the clock's -- no value: the clock again. It is compared with the
 // connections' kept deadlines only, never given to ngtcp2.
 void give_drain_time(std::optional<std::chrono::steady_clock::time_point> at);

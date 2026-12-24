@@ -58,6 +58,7 @@
 #include <new>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1268,6 +1269,108 @@ TEST(QuicNativeAllocFailure, TheConnectionsARefusedDrainListedClosedAreThereWhil
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the drain's last allocation";
     EXPECT_GE(refused, 1u) << "no allocation of the server's drain failed it: the sweep proves nothing";
+}
+
+/**
+ * @test Every connection id a server has given its client routes to its connection, whichever allocation was refused
+ * @brief Huly QB-1284: the drain that writes a server's announcement of an id -- its client may use it at once, RFC 9000
+ *        section 5.1.1, and OpenSSL's does -- enters that id in the listener's index. Refused memory there, once the
+ *        connection's packets were taken, the next drain sent the announcement and indexed nothing: a client that took
+ *        the new id was dropped in silence until its connection was next served. Every allocation of the server's drains
+ *        of a handshake refused in turn, the drain made again: a datagram to each id the connection has is read by it --
+ *        the new ones first, a datagram to a known one being a service --, and the handshake completes. And the same
+ *        with the connection closed there: it leaves no id behind it in the index (the server's oracle reads it). A
+ *        client that takes eight ids is given seven in one drain: refused in the middle of them, none or all are in.
+ */
+TEST(QuicNativeAllocFailure, EveryConnectionIdAServerGaveRoutesWhicheverAllocationIsRefused) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    constexpr std::uint64_t connection = 1; // the first a server accepts
+    struct eight_ids {
+        eight_ids() {
+            qb::io::quic::test::take_connection_ids(8);
+        }
+        ~eight_ids() {
+            qb::io::quic::test::take_connection_ids(0);
+        }
+    } const taken;
+    for (const bool closed_there : {false, true}) {
+        SCOPED_TRACE(closed_there ? "the connection closed after the refused drain" : "the refused drain made again");
+        std::size_t refused = 0; // drains refused as they indexed ids they had not indexed before
+        std::size_t n       = 1;
+        for (int unreached = 0; unreached < 3 && n < kBound; ++n) { // a paced handshake drains once more or less than the one before
+            SCOPED_TRACE("allocation " + std::to_string(n));
+            quic_native_alloc_failure_test::Pair pair;
+            pair.start();
+            std::set<std::string> known;
+            bool                  client_connected = false, server_connected = false, closed = false;
+            arm(n);
+            auto       left    = quic_native_alloc_failure_test::pause(); // the server's drains of packets alone are counted
+            const auto give_up = std::chrono::steady_clock::now() + kHang;
+            while (!closed && (!client_connected || !server_connected) && std::chrono::steady_clock::now() < give_up) {
+                if (const auto now = std::chrono::steady_clock::now(); pair.client->next_timeout() <= now)
+                    pair.client->on_timeout(now);
+                qb::io::test::deliver_quic_packets(*pair.client, *pair.server);
+                for (auto const &event : pair.server->drain_events())
+                    server_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+                // The server's timer after what it read, right before the drain: it may write the announcement itself, and a read in between
+                // would index the ids, its allocations uncounted.
+                if (const auto now = std::chrono::steady_clock::now(); pair.server->next_timeout() <= now)
+                    pair.server->on_timeout(now);
+                std::vector<qb::io::quic::packet> flight;
+                bool                              threw = false;
+                quic_native_alloc_failure_test::resume(left);
+                try {
+                    flight = pair.server->drain_packets();
+                } catch (std::bad_alloc const &) {
+                    threw = true;
+                }
+                left = quic_native_alloc_failure_test::pause();
+                refused += threw && qb::io::quic::test::connection_ids(*pair.server, connection).size() > known.size() ? 1 : 0;
+                if (threw && closed_there) {
+                    pair.server->close_connection(connection, 0, {});
+                    static_cast<void>(pair.server->drain_events()); // told
+                    static_cast<void>(pair.server->drain_events()); // let go, its ids with it
+                    EXPECT_EQ(pair.server->current_stats().active_connections, 0u);
+                    closed = true;
+                    continue;
+                }
+                if (threw) {
+                    // What the refused drain left to announce is among them. The next one is given a time at which no connection is
+                    // due: its pacing instant, microseconds away, made it one to serve on a fast host, and hid what is held here.
+                    auto ids = qb::io::quic::test::connection_ids(*pair.server, connection);
+                    qb::io::quic::test::give_drain_time(std::chrono::steady_clock::time_point{});
+                    flight = pair.server->drain_packets();
+                    qb::io::quic::test::give_drain_time(std::nullopt);
+                    std::stable_partition(ids.begin(), ids.end(), [&](std::string const &id) { return !known.contains(id); });
+                    for (auto const &id : ids) {
+                        // A short header to that id, its payload no packet of the connection's: read there, and dropped by it.
+                        std::vector<std::byte> datagram(1 + id.size() + 40, std::byte{0x5a});
+                        std::transform(id.begin(), id.end(), datagram.begin() + 1, [](char const c) { return static_cast<std::byte>(c); });
+                        const auto read = pair.server->current_stats().packets_received;
+                        pair.server->on_udp_datagram({pair.server_at, pair.client_at, std::span<const std::byte>{datagram}});
+                        EXPECT_EQ(pair.server->current_stats().packets_received, read + 1)
+                            << "the drain made again gave " << flight.size() << " packets, and a " << (known.contains(id) ? "known" : "new")
+                            << " id of the connection routes to nothing";
+                    }
+                }
+                for (auto const &id : qb::io::quic::test::connection_ids(*pair.server, connection))
+                    known.insert(id);
+                for (auto const &packet : flight)
+                    pair.client->on_udp_datagram({packet.remote, packet.local, std::span<const std::byte>{packet.payload}});
+                for (auto const &event : pair.client->drain_events())
+                    client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+            }
+            unreached = disarm() ? 0 : unreached + 1; // the handshake's drains made no n-th allocation
+            if (!closed) {
+                EXPECT_TRUE(client_connected && server_connected) << "the handshake did not complete";
+                EXPECT_GE(known.size(), 3u) << "the server did not give its client several ids at once: the case proves nothing";
+            }
+        }
+        EXPECT_LT(n, kBound) << "the sweep never reached the drains' last allocation";
+        EXPECT_GE(refused, 2u) << "no drain was refused as it indexed the ids: the sweep proves nothing";
+    }
 }
 
 /**
