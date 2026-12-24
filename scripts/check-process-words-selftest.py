@@ -29,7 +29,10 @@ process, `--root`), and requires its verdict:
     link and a submodule, as the index and a revision's tree hold them, never read as files;
   * the guard's own files -- its patterns, its docstring, this control and the workflow that runs both -- read clean;
   * a guard whose pattern no longer reads its own example, each of the thirteen, or reads a near-miss, refused before
-    it reads a file.
+    it reads a file;
+  * the ban as a ban: English sentences that use the words are hits like the others; an exception written in the guard
+    lets its words pass in its file, and is refused where it excepts nothing;
+  * the floor of the guard's own run, asked for with no option, over a tree of a few files.
 
 What no case can tell, the guard's answer being the same without it: the marker `*` not read before a `/` (the `/` left
 behind it begins no pattern's word, as the `*/` does not), and the two bounds that keep a phrase to its line, moved by
@@ -43,7 +46,8 @@ USAGE
     ./scripts/check-process-words-selftest.py                 # the guard beside this file
     ./scripts/check-process-words-selftest.py --guard PATH    # another copy of it (a mutant, to see this fail)
 
-Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run.
+Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run, 3 it, or a guard
+it started, did not end.
 """
 
 from __future__ import annotations
@@ -54,6 +58,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from bounded import bounded, child
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.basename(__file__)
@@ -107,6 +113,26 @@ PLANTS = [
     ("machine", "// value told, for " + "the" + " Windows machine to read.", "the" + " Windows machine"),
     ("machine", "// measured again on " + "the" + " other machine", "the" + " other machine"),
     ("machine", "on " + "the" + " Mac where the ticket was found", "the" + " Mac"),
+    # Each word in another case, in markup, in curly quotes.
+    ("review-number", "// " + "REVIEW" + " NO. 7", "REVIEW" + " NO. 7"),
+    ("review-number", "// " + "REVIEW" + " (12TH)", "REVIEW" + " (12TH"),
+    ("review-number", "// see _" + "review" + " 12_", "review" + " 12"),
+    ("review-ordinal", "// THE " + "12TH" + " REVIEW", "12TH" + " REVIEW"),
+    ("round-number", "// red on " + "round" + " 9B", "round" + " 9B"),
+    ("round-number", "// red on " + "round" + " 03", "round" + " 03"),
+    ("pilot", "// The \u201c" + "pilot" + "\u201d decided", "The \u201c" + "pilot"),
+    ("pilot", "// the _" + "pilot" + "_ decided", "the _" + "pilot"),
+    ("reviewer", "// told by the *" + "reviewer" + "*", "by the *" + "reviewer"),
+    ("reviewer", "// the reviewer" + "\u2019s witness", "reviewer" + "\u2019s"),
+    ("implementer", "// told to " + "THE" + " IMPLEMENTER", "THE" + " IMPLEMENTER"),
+    ("machine", "ON " + "THE" + " Mac", "THE" + " Mac"),
+    ("suite-spec", "// The " + "spec calls" + " for", "The " + "spec calls" + " for"),
+    ("superproject-doc", "see dev" + "\\analysis\\secret.md", "dev" + "\\analysis\\secret.md"),
+    # English that uses the words: banned as words, whatever they mean (the guard's head says so).
+    ("pass-ordinal", "This is the " + "fourth" + " pass of the event loop.", "fourth" + " pass"),
+    ("review-number", "Please " + "review" + " 4 changed files.", "review" + " 4"),
+    ("reviewer", "Approved " + "by the" + " reviewer of this pull request.", "by the" + " reviewer"),
+    ("machine", "The" + " Mac build needs Xcode.", "The" + " Mac"),
     # The older numbering, each form as the tree wrote it before it was removed.
     ("plan-finding", "// deadline. " + "Finding" + " 2.B.5", "Finding" + " 2.B.5"),
     ("plan-finding", "// post-fix contract (" + "Finding" + " 2.C.14).", "Finding" + " 2.C.14"),
@@ -213,6 +239,9 @@ NEAR_MISSES = [
     "-- SET ROLE reporting; a PostgreSQL role owns the schema",
     "// So round 1 below is what actually flushes it; only round 2 present fails it",
     "// a round trip of 40 ms",
+    "// round 3.14 down to 3, and round 10.5 up",
+    "#define MALLOC_ROUND 4096 /* must be a power of two */",
+    "// kept in s_review 12 and preview_ 12",
     "// construction and onInit() are pass 0; pass 2: the batch",
     "// past the sixteenth pass, where it abandons what those passes left",
     "// so that the compiler is the reviewer",
@@ -252,13 +281,14 @@ class Runner:
         os.makedirs(self.hooks)
         # Without the variables git exports to a hook: GIT_DIR sent every plant below into the caller's repository.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env.update(GIT_CEILING_DIRECTORIES=work, PYTHONIOENCODING="utf-8")
+        self.env.update(GIT_CEILING_DIRECTORIES=work, PYTHONIOENCODING="utf-8",
+                        PYTHONPATH=os.path.dirname(guard))  # a mutated guard finds what it imports
         self.n = 0
         self.caught = self.confirmed = 0
         self.missed: list[str] = []
 
     def git(self, repo: str, *args: str) -> None:
-        subprocess.run(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+        child(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
                         "-c", "core.hooksPath=" + self.hooks, "-c", "user.name=selftest",
                         "-c", "user.email=selftest@invalid", "-c", "commit.gpgsign=false", *args],
                        check=True, capture_output=True, env=self.env)
@@ -269,7 +299,7 @@ class Runner:
         root = os.path.join(self.work, f"case-{self.n:03d}")
         os.makedirs(root)
         if git:
-            subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", root], check=True,
+            child(["git", "-c", "init.defaultBranch=main", "init", "-q", root], check=True,
                            capture_output=True, env=self.env)
         for rel, data in files.items():
             path = os.path.join(root, *rel.split("/"))
@@ -281,14 +311,14 @@ class Runner:
                     raise RuntimeError(f"the plant did not land: {rel}")
         if git and files:
             self.git(root, "add", "--", *files)
-            listed = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True,
+            listed = child(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True,
                                     env=self.env).stdout.decode().split("\0")
             if sorted(f for f in listed if f) != sorted(files):
                 raise RuntimeError(f"git does not track the plants: {listed}")
         return root
 
     def run(self, *args: str) -> tuple[int, str]:
-        r = subprocess.run([sys.executable, self.guard, *args], capture_output=True, env=self.env)
+        r = child([sys.executable, self.guard, *args], capture_output=True, env=self.env)
         out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
         return r.returncode, out
 
@@ -411,7 +441,7 @@ def main() -> int:
         rc, out = r.run("--root", repo, "--rev", "nosuch")
         r.verdict(rc == 2 and "git ls-tree -r -z --full-tree nosuch: " in out, "CAUGHT", "a revision there is not",
                   f"exit {rc}, {out.strip()[-160:]!r}")
-        oid = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD:a.txt"], capture_output=True, check=True,
+        oid = child(["git", "-C", repo, "rev-parse", "HEAD:a.txt"], capture_output=True, check=True,
                              env=r.env).stdout.decode().strip()
         held = os.path.join(repo, ".git", "objects", oid[:2], oid[2:])
         with open(held, "rb") as fh:
@@ -472,7 +502,12 @@ def main() -> int:
         print("a file's name, a file not yet added, a text of 16-bit units:")
         for path, pattern, words in (("notes/" + "review" + "-12.md", "review-number", "review" + "-12"),
                                      ("tests/" + "round" + "_10/a.cpp", "round-number", "round" + " 10"),
-                                     ("the" + "-pilot.png", "pilot", "the" + " pilot")):
+                                     ("the" + "-pilot.png", "pilot", "the" + " pilot"),
+                                     ("review" + "/12.txt", "review-number", "review" + " 12"),
+                                     ("notes_" + "R12" + "-m3.txt", "review-number", "R12" + "-m3"),
+                                     ("notes_" + "io-defect" + "-3.txt", "defect-list", "io-defect" + "-3"),
+                                     ("notes_" + "qbio" + "-c15.txt", "suite-spec", "qbio" + "-c15"),
+                                     ("copy_" + "QB_IO" + "_PLAN.png", "plan-finding", "QB IO" + " PLAN")):
             # The third is a binary: its bytes are not read, its name is.
             repo = r.repo({path: b"\0\1" if path.endswith(".png") else b"clean\n", "ok.txt": b"clean\n"})
             rc, out = r.run("--root", repo)
@@ -503,8 +538,9 @@ def main() -> int:
         index = os.path.join(caller, ".git", "index")
         with open(index, "rb") as fh:
             before = fh.read()
-        hook = {"GIT_DIR": os.path.join(caller, ".git"), "GIT_INDEX_FILE": index}
-        res = subprocess.run([sys.executable, guard, "--root", asked], capture_output=True, env=dict(r.env, **hook))
+        hook = {"GIT_DIR": os.path.join(caller, ".git"), "GIT_INDEX_FILE": index, "GIT_WORK_TREE": caller,
+                "GIT_OBJECT_DIRECTORY": os.path.join(caller, ".git", "objects")}
+        res = child([sys.executable, guard, "--root", asked], capture_output=True, env=dict(r.env, **hook))
         out = (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
         r.verdict(res.returncode == 1 and hit_lines(out) == ["t.md:1: " + FIRST["pilot"][2]], "CAUGHT",
                   "the guard reads the directory asked for, not the repository exported",
@@ -545,15 +581,17 @@ def main() -> int:
         print("a link and a submodule are no text of the tree, in the index or in a revision:")
         plant = (FIRST["pilot"][1] + "\n").encode()
         # A link as git holds one -- mode 120000, its blob the path it names -- with a plant for that path, and at its
-        # place in the working tree a file that holds the plant too: read as a file, either way is a hit.
+        # place in the working tree a link to a file that holds the plant too: read as a file, either way is a hit.
         repo = r.repo({"ok.txt": b"clean\n"})
-        oid = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=plant, capture_output=True,
+        oid = child(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=plant, capture_output=True,
                              check=True, env=r.env).stdout.decode().strip()
         r.git(repo, "update-index", "--add", "--cacheinfo", f"120000,{oid},link.txt")
-        with open(os.path.join(repo, "link.txt"), "wb") as fh:
+        outside = os.path.join(work, "link-target.txt")
+        with open(outside, "wb") as fh:
             fh.write(plant)
+        os.symlink(outside, os.path.join(repo, "link.txt"))
         r.git(repo, "commit", "-q", "-m", "a link")
-        modes = subprocess.run(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
+        modes = child(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
                                env=r.env).stdout.decode()
         if "120000 " + oid not in modes:
             raise RuntimeError(f"the link did not land: {modes!r}")
@@ -563,6 +601,26 @@ def main() -> int:
         rc, out = r.run("--root", repo, "--rev", "HEAD")
         r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
                   "a link's blob, the path it names, is not read in a revision", f"exit {rc}, {out.strip()[-120:]!r}")
+        # The index's record of a file is not the file: a link replaced by a text is read, a text replaced by a link not.
+        for label, name, there, ok in (("a link of the index replaced by a text is read", "link.txt", None, False),
+                                       ("a text of the index replaced by a link is not", "ok.txt", "plant", True)):
+            repo = r.repo({"ok.txt": b"clean\n", "more.txt": b"clean\n"})
+            os.symlink("more.txt", os.path.join(repo, "link.txt"))
+            r.git(repo, "add", "link.txt")
+            at = os.path.join(repo, name)
+            os.remove(at)
+            if there:
+                outside = os.path.join(work, f"{r.n}-plant.txt")
+                with open(outside, "wb") as fh:
+                    fh.write(plant)
+                os.symlink(outside, at)
+            else:
+                with open(at, "wb") as fh:
+                    fh.write(plant)
+            rc, out = r.run("--root", repo)
+            want = [] if ok else [f"{name}:1: " + FIRST["pilot"][2]]
+            r.verdict(rc == (0 if ok else 1) and hit_lines(out) == want, "CONFIRMED" if ok else "CAUGHT", label,
+                      f"exit {rc}, hits {hit_lines(out)}")
         # A submodule as git holds one -- mode 160000, a commit of another repository -- over a directory.
         repo = r.repo({"ok.txt": b"clean\n"})
         os.makedirs(os.path.join(repo, "sub"))
@@ -570,7 +628,7 @@ def main() -> int:
             fh.write(plant)
         r.git(repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",sub")
         r.git(repo, "commit", "-q", "-m", "a submodule")
-        modes = subprocess.run(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
+        modes = child(["git", "-C", repo, "ls-files", "-s"], capture_output=True, check=True,
                                env=r.env).stdout.decode()
         if "160000 " + "1" * 40 not in modes:
             raise RuntimeError(f"the submodule did not land: {modes!r}")
@@ -582,6 +640,47 @@ def main() -> int:
         r.verdict(rc == 0 and "1 text files" in out and not hit_lines(out), "CONFIRMED",
                   "a submodule's commit is not asked of this repository, in a revision",
                   f"exit {rc}, {out.strip()[-160:]!r}")
+
+        print("a directory whose name ends in a blank, beside one whose name does not:")
+        spaced = r.repo({"t.md": plant})
+        os.rename(spaced, spaced + " ")
+        shutil.copytree(r.repo({"t.md": b"clean\n"}), spaced)
+        rc, out = r.run("--root", spaced + " ")
+        r.verdict(rc == 1 and hit_lines(out) == ["t.md:1: " + FIRST["pilot"][2]], "CAUGHT",
+                  "the repository read is the one asked for", f"exit {rc}, hits {hit_lines(out)}")
+
+        print("the guard's own repository, asked for by no option:")
+        small = r.repo({"t.md": b"clean\n"})
+        shutil.copytree(HERE, os.path.join(small, "scripts"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(guard, os.path.join(small, "scripts", "check-process-words.py"))
+        res = child([sys.executable, os.path.join(small, "scripts", "check-process-words.py")], capture_output=True,
+                    env=r.env)
+        out = (res.stdout + res.stderr).decode("utf-8", "replace")
+        r.verdict(res.returncode == 2 and "750" in out, "CAUGHT", "a tree of a few files is under its floor of 750",
+                  f"exit {res.returncode}, {out.strip()[-200:]!r}")
+
+        print("a phrase that runs onto the next line covers its words there, to the last letter:")
+        repo = r.repo({"t.md": ("finding" + "\n" + "2.X-" + "AB-A\n").encode()})
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 1 and hit_lines(out) == ["t.md:1: " + "finding" + " 2.X"], "CAUGHT",
+                  "one hit, and none that begins inside it", f"exit {rc}, hits {hit_lines(out)}")
+
+        print("a written exception:")
+        with open(guard, encoding="utf-8") as fh:
+            src = fh.read()
+        empty = "EXCEPTIONS: list[tuple[str, str, str]] = []"
+        for label, path, ok in (("excepts its words in its file", "t.md", True),
+                                ("excepts nothing in another file, and says that it is of no use", "u.md", False)):
+            mutant = os.path.join(work, "excepting.py")
+            if src.count(empty) != 1:
+                raise RuntimeError("the exception did not land: the guard's list is not empty, or is spelled otherwise")
+            with open(mutant, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(src.replace(empty, f"EXCEPTIONS = [({path!r}, {FIRST['pilot'][2]!r}, 'a reason')]"))
+            res = child([sys.executable, mutant, "--root", r.repo({"t.md": plant})], capture_output=True, env=r.env)
+            out = (res.stdout + res.stderr).decode("utf-8", "replace")
+            r.verdict((res.returncode == 0 and "1 hit(s) of 1 written exception(s)" in out) if ok else
+                      (res.returncode == 1 and "excepts nothing" in out and "t.md:1: " in out),
+                      "CONFIRMED" if ok else "CAUGHT", "an exception " + label, f"exit {res.returncode}, {out[-200:]!r}")
 
         print("the census:")
         repo = r.repo({"src/a.h": (FIRST["review-number"][1] + "\n" + FIRST["round-number"][1] + "\n").encode(),
@@ -620,20 +719,20 @@ def main() -> int:
         blind = tuple((f"{p} reads nothing", f'("{p}", re.compile(',
                        f'("{p}", re.compile("(?!)") if True else re.compile(') for p in PATTERNS)
         for k, (label, old, new) in enumerate(blind + (
-                ("the role noun's word no longer read", r'pilots?\b|(?<![\w-])pilot" + APOS',
-                 r'pil0ts?\b|(?<![\w-])pil0t" + APOS'),
-                ("a number after the word no longer read", r'"(?:\d+[\w-]*|X[A-Z]*', r'"(?:\d{9}[\w-]*|X[A-Z]*'),
+                ("the role noun's word no longer read", 'MARKUP + "pilots?" + E + "|(?<![A-Za-z0-9-])pilot"',
+                 'MARKUP + "pil0ts?" + E + "|(?<![A-Za-z0-9-])pil0t"'),
+                ("a number after the word no longer read", r'"(?:\d+[A-Za-z0-9-]*|X[A-Z]*', r'"(?:\d{9}[A-Za-z0-9-]*|X[A-Z]*'),
                 ("the first round read, a near-miss", r'(?:[3-9]|[1-9]\d+)', r'(?:[1-9]|[1-9]\d+)'),
                 ("the plan's dotted number no longer read", r'#?\d+(?:\.[A-Z0-9]+)+', r'#?\d{9}(?:\.[A-Z0-9]+)+'),
-                ("a tool of the superproject read, a near-miss", r'dev/(?:analysis|tests-audit)/',
-                 r'dev/(?:analysis|tests-audit|agent)/'))):
+                ("a pilot inside a name read, a near-miss", '"|(?<![A-Za-z0-9-])pilot" + APOS + "s"', '"|pilot"'),
+                ("a pattern not tried on its lines", '"pilot": ("pilot",)', '"pilot": ("co-pilot",)'))):
             if src.count(old) != 1:
                 r.verdict(False, "CAUGHT", label, f"the mutation did not land: {old!r} occurs {src.count(old)} time(s)")
                 continue
             mutant = os.path.join(work, f"mutant-{k}.py")
             with open(mutant, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(src.replace(old, new))
-            res = subprocess.run([sys.executable, mutant, "--root", clean], capture_output=True, env=r.env)
+            res = child([sys.executable, mutant, "--root", clean], capture_output=True, env=r.env)
             out = (res.stdout + res.stderr).decode("utf-8", "replace")
             r.verdict(res.returncode == 2 and "NOT LIVE" in out, "CAUGHT", f"a guard not live: {label}",
                       f"exit {res.returncode}")
@@ -648,4 +747,4 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:  # pragma: no cover
         pass
-    sys.exit(main())
+    sys.exit(bounded(main, 900))
