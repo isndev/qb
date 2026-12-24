@@ -512,6 +512,79 @@ TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
     EXPECT_EQ(nanolog_record_test::payload_of(line), std::string(sent - 1, 'x') + " [cut: memory exhausted]");
 }
 
+namespace nanolog_record_test {
+// A type whose operator<< waits, once it said it is there, where pthread_cancel() ends a thread.
+struct Endless {
+    std::atomic<bool> &entered;
+    friend std::ostream &
+    operator<<(std::ostream &os, Endless const &endless) {
+        endless.entered.store(true, std::memory_order_release);
+#ifndef _WIN32
+        for (;;)
+            ::pause();
+#endif
+        return os;
+    }
+};
+
+// A type the program encodes itself, as nanolog encodes its own: by a specialization, which has the template's noexcept,
+// none, or does not compile.
+struct Money {
+    std::int64_t cents;
+};
+} // namespace nanolog_record_test
+
+template <>
+inline nanolog::NanoLogLine &nanolog::NanoLogLine::operator<< <nanolog_record_test::Money>(nanolog_record_test::Money const &money) {
+    return *this << money.cents << " cents";
+}
+
+/**
+ * @test The program may specialize the record's operator<< for a type of its own, as nanolog does for the types it
+ *       encodes (Huly QB-1284): it did not compile once the template was noexcept for every type.
+ */
+TEST(NanoLogRecord, AProgramEncodesATypeOfItsOwn) {
+    auto line = nanolog_record_test::record();
+    line << "total " << nanolog_record_test::Money{5};
+    EXPECT_EQ(nanolog_record_test::payload_of(line), "total 5 cents");
+}
+
+#ifndef _WIN32
+/**
+ * @test A thread cancelled inside a field's operator<< ends there, its objects destroyed where the C library unwinds its
+ *       stack to end it -- glibc (Huly QB-1284): the statement's catch of everything kept that unwinding, and its
+ *       noexcept stopped it, either of which ended the process.
+ */
+TEST(NanoLogRecord, AThreadIsCancelledInsideAField) {
+    struct Thread {
+        std::atomic<bool> entered{false}, unwound{false};
+        static void *
+        run(void *argument) {
+            struct Unwound {
+                std::atomic<bool> &flag;
+                ~Unwound() {
+                    flag.store(true);
+                }
+            } const at_its_end{static_cast<Thread *>(argument)->unwound};
+            auto line = nanolog_record_test::record();
+            line << "slow " << nanolog_record_test::Endless{static_cast<Thread *>(argument)->entered} << " never";
+            return nullptr;
+        }
+    } state;
+    pthread_t thread;
+    ASSERT_EQ(::pthread_create(&thread, nullptr, &Thread::run, &state), 0);
+    while (!state.entered.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    ASSERT_EQ(::pthread_cancel(thread), 0);
+    void *result = nullptr;
+    ASSERT_EQ(::pthread_join(thread, &result), 0);
+    EXPECT_EQ(result, PTHREAD_CANCELED);
+#ifdef __GLIBC__
+    EXPECT_TRUE(state.unwound.load()) << "the thread's objects were not destroyed";
+#endif
+}
+#endif
+
 // =============================================================================
 // A NONGUARANTEEDLOGGER RING IS NEVER EMPTY (Huly QB-368)
 // =============================================================================
