@@ -4038,6 +4038,21 @@ class io : public base<io<_Derived>, event::io> {
         }
         return detail::component_of(Derived).pendingWrite() == 0;
     }
+    /// `has_server` is read of qb's own base: whether a server registered this object, and is told of its end. 3.3.0 read
+    /// the class's: one that says otherwise -- a session that keeps its end from its server, a standalone client that tells
+    /// a server of its own -- is told so here; one that says the same again is what it was (Huly QB-1284).
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_has_the_server_of_its_base() noexcept {
+        if constexpr (requires { typename std::bool_constant<static_cast<bool>(T::has_server)>; }) {
+            constexpr bool has_server_is_its_bases = static_cast<bool>(T::has_server) == static_cast<bool>(detail::component_t<T>::has_server);
+            static_assert(has_server_is_its_bases,
+                          "qb::io: has_server says whether a server registered this object, and this class gives it another "
+                          "value than qb's base does: rename it, and tell a server of its own in "
+                          "on(qb::io::async::event::disconnected &&)");
+        }
+    }
+
     /// One `write()`, the class's or its component's, with this base's access: its answer as a number.
     template <typename T>
     QB_GNU_ALWAYS_INLINE static auto
@@ -6223,6 +6238,7 @@ protected:
      */
     void
     dispose() {
+        qb_has_the_server_of_its_base<_Derived>();
         if (_is_disposed)
             return;
         _is_disposed = true;

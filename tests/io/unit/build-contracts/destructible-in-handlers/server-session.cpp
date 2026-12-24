@@ -35,9 +35,7 @@ class Session
 {
 
 public:
-    // A name in the program's class cannot turn a server session into a standalone client.
-    static constexpr bool has_server = false;
-    using Protocol                   = qb::protocol::text::command<Session>;
+    using Protocol = qb::protocol::text::command<Session>;
     explicit Session(Server &server);
     void
     on(Protocol::message &&) {}

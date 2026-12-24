@@ -740,6 +740,7 @@ endfunction()
 qb_io_operations_contract(pending-write-alone "this class's pendingWrite.. hides the count of the output that write.. sends")
 qb_io_operations_contract(out-alone "this class's out.. takes what publish.. appends, and qb's write.. does not send it")
 qb_io_operations_contract(pending-read-alone "this class's pendingRead.. hides the count of the input that read.. brings")
+qb_io_operations_contract(another-has-server "has_server says whether a server registered this object, and this class gives it another value")
 # A QUIC session's names, each the one its class may not take for its own: one unit, the name a definition gives it.
 function(qb_io_session_name_contract NAME MESSAGE)
     string(TOUPPER "${NAME}" _name)

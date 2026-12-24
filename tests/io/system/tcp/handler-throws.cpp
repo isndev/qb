@@ -328,7 +328,6 @@ class Independent
     struct transport {};
 
 public:
-    static constexpr bool has_server          = true;
     static constexpr bool accepts_connections = true;
     using client::disconnect_now;
     Independent() = default;
@@ -349,9 +348,8 @@ class Registry;
 struct NamedSession : qb::io::use<NamedSession>::tcp::client<Registry> {
     using client::client;
     using client::dispose;
-    static constexpr bool has_server = false;
-    int                   server     = 0;
-    int                   id         = 0;
+    int server = 0;
+    int id     = 0;
 };
 
 class Registry : public qb::io::use<Registry>::tcp::io_handler<NamedSession> {
