@@ -1150,7 +1150,10 @@ private:
                 EntryPointer entry;
                 ~freed_at_the_end() { AllocatorTraits::deallocate(memory, entry, 1); }
             } const freed{memory, entry};
-            AllocatorTraits::destroy(destroyer, std::addressof(entry->value));
+            if constexpr (requires { destroyer.destroy(std::addressof(entry->value)); })
+                AllocatorTraits::destroy(destroyer, std::addressof(entry->value));
+            else
+                entry->value.~T(); // std::destroy_at() is noexcept in MSVC's library: the program would end here
         }
     }
 
