@@ -33,7 +33,9 @@
 
 #include <gtest/gtest.h>
 
+#include <qb/io/async.h>
 #include <qb/io/async/quic/io_handler.h>
+#include <qb/io/async/quic/server.h>
 
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
 
@@ -46,12 +48,14 @@ static_assert(qb::test::global_allocation::replaced,
 // The Nth allocation of the calling thread fails, while armed, whichever form makes it.
 namespace quic_close_alloc_test::injection {
 
-thread_local int  countdown = -1;    ///< -1: off; otherwise the allocations left before the one that fails.
-thread_local bool fired     = false; ///< Whether the armed allocation was reached, and failed.
-thread_local bool every     = false; ///< Every allocation fails, while set; `fired` says whether one was asked for.
+thread_local int         countdown = -1;    ///< -1: off; otherwise the allocations left before the one that fails.
+thread_local bool        fired     = false; ///< Whether the armed allocation was reached, and failed.
+thread_local bool        every     = false; ///< Every allocation fails, while set; `fired` says whether one was asked for.
+thread_local std::size_t asked     = 0;     ///< The allocations asked for.
 
 inline bool
 fail_now() noexcept {
+    ++asked;
     if (every) {
         fired = true;
         return true;
@@ -189,6 +193,49 @@ TEST(QuicCloseAlloc, ClearSessionsLetsEverySessionGoAndAsksForNoMemory) {
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
     EXPECT_EQ(registry.__taken_out_count__(), 0u);
+}
+
+namespace quic_close_alloc_room_test {
+
+class Server;
+class Session : public qb::io::async::quic::client<Session, Server> {
+public:
+    using qb::io::async::quic::client<Session, Server>::client;
+};
+class Server : public qb::io::async::quic::server<Server, Session> {};
+
+/// What the registration of one more stream asks of the allocator.
+inline std::size_t
+asked_by_a_registration(Server &server, std::uint64_t connection_id) {
+    namespace injection = quic_close_alloc_test::injection;
+    injection::asked    = 0;
+    static_cast<void>(server.registerSession(connection_id, 0));
+    return injection::asked;
+}
+
+} // namespace quic_close_alloc_room_test
+
+/**
+ * @test The session registered after clearSessions() asks for what it asked before it
+ * @brief Huly QB-1284: the table leaves a server's registry for the clear, and its room comes back: the first session of a
+ *        connector's next connection makes no table again.
+ */
+TEST(QuicCloseAlloc, ASessionAfterAWholeClearFindsTheRoomTheTableHad) {
+    using namespace quic_close_alloc_room_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    qb::io::async::init();
+    Server server;
+    for (std::uint64_t c = 1; c <= 10; ++c)
+        ASSERT_NE(server.registerSession(c, 0), nullptr);
+    const std::size_t before = asked_by_a_registration(server, 11); // a table with room
+    ASSERT_GT(before, 0u);
+    server.clearSessions();
+    ASSERT_EQ(server.session_count(), 0u);
+    EXPECT_EQ(asked_by_a_registration(server, 1), before);
+    server.clearSessions();
+    server.clearSessions(); // empty: nothing to give back
+    EXPECT_EQ(asked_by_a_registration(server, 1), before);
 }
 
 namespace quic_close_alloc_end_test {
