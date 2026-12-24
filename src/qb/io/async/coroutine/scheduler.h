@@ -89,6 +89,15 @@ enum class thread_loop_phase : unsigned char {
     gone,   ///< destroyed: nothing pumps this thread any more
 };
 
+/// Where a core keeps what it counts as it runs the program's code: registered in its thread's record once, when the core
+/// starts, and read by `current_run()`.
+struct core_runs_t {
+    std::uint64_t const *events;   ///< the events it received: one more once an event's handlers have returned
+    std::uint64_t const *passes;   ///< the passes of its loop
+    std::uint64_t const *replays;  ///< the events it replayed to actors that became active, which the first does not count again
+    void const *const   *callback; ///< the entry of the tick callback it runs or ran last; null once the pass destroys actors
+};
+
 /**
  * @brief What a thread knows of its own `listener::current` without touching it (Huly QB-1246).
  * @details Trivially destructible on purpose, like `live_schedulers_t`: it is read after every thread_local
@@ -108,12 +117,45 @@ struct thread_loop_t {
     CoroutineScheduler *scheduler;      ///< its scheduler, from its creation to its destruction; else null
     unsigned            inline_resumes; ///< coroutines of this thread being resumed outside a `run_ready()` drain
     thread_loop_phase   phase;
+    core_runs_t const  *core_runs; ///< the counters of the core this thread runs; null off a core
+
+    /// A coroutine of this thread is being resumed outside a `run_ready()` drain.
+    [[nodiscard]] bool
+    resuming_inline() const noexcept {
+        return inline_resumes != 0;
+    }
 };
 
 QB_ABI_ANCHOR inline thread_loop_t &
 thread_loop() noexcept {
     thread_local thread_loop_t state{};
     return state;
+}
+
+/**
+ * @brief Names the run of the program's code a core is in: equal all through one event's handling, one tick callback, one
+ *        event replayed to an actor that became active, and never equal in two of them (Huly QB-1284).
+ * @details A module that owes what it finds inside a call to what is chained on that call takes the mark there and compares
+ *          it later: the same mark, the same run. It reads what the core counts for itself, so a run pays nothing for it.
+ *          What it does not tell apart: what runs in the core's turn of its loop -- a watcher, a deferred callback, a
+ *          coroutine --, which the listener counts (`total_events_processed()`); and, of two ACTORS, their handlers of one
+ *          broadcast event, their constructors or their `onInit()` before the core's first pass, and their destructors in
+ *          one reap. Off a core every mark is equal.
+ */
+struct run_mark {
+    std::uint64_t count    = 0;       ///< the events, the passes and the replays, each of which only grows
+    void const   *callback = nullptr; ///< tells apart the callbacks of one tick phase, which counts nothing
+    unsigned      resumes  = 0;       ///< tells a coroutine resumed by hand -- an `onInit()`, a reply's -- from what resumes it
+    friend bool   operator==(run_mark const &, run_mark const &) = default;
+};
+
+[[nodiscard]] inline run_mark
+current_run() noexcept {
+    thread_loop_t const &thread = thread_loop();
+    if (thread.core_runs == nullptr)
+        return {};
+    core_runs_t const &runs = *thread.core_runs;
+    return {*runs.events + *runs.passes + *runs.replays, *runs.callback, thread.inline_resumes};
 }
 
 /// The thread's `listener::current` is destroyed: nothing will pump this thread again.

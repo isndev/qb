@@ -29,7 +29,10 @@
  *     strictly monotonic across passes.
  *   - the removal of a ticking actor reads its own entry whatever the number of ticking actors, and
  *     leaves the others ticking in the order it left them -- the last moved into the removed one's
- *     place -- whether it withdrew from its own tick, was killed by another's or by itself (Huly QB-1284).
+ *     place -- whether it withdrew from its own tick, was killed by another's or by itself (Huly QB-1284);
+ *   - the callbacks behind a kill, or behind an admission taken back, are each given their one tick of the pass;
+ *   - `qb::io::async::detail::current_run()` names one run of the program's code: one event, one tick callback, one
+ *     event replayed at an activation, each different from the next, by the same actor or another (Huly QB-1284).
  *
  * No wall-clock oracle: every actor self-terminates on a counter / control event, the ctest TIMEOUT
  * is the only backstop. Every in-actor outcome is mirrored to a process-global atom asserted after
@@ -43,10 +46,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
+#include <qb/io/async.h>
 #include <qb/main.h>
 #include <qb/system/container/unordered_map.h>
 
@@ -472,3 +477,286 @@ TEST(TickingActors, TheOthersTickInTheOrderTheRemovalLeaves) {
 }
 
 } // namespace actor_callback_removal_test
+
+// ---------------------------------------------------------------------------
+// A tick phase in which actors end: every callback behind the one that ended them has its tick, or none.
+// ---------------------------------------------------------------------------
+namespace tick_phase_kill_test {
+
+std::vector<int> g_ticked; // the tags ticked in the pass that kills
+
+class Refused final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_return false; // its admission is taken back in the tick that asked for it: no actor ends in this pass
+    }
+};
+
+/// Ticks once in the pass, by its tag; the tags in `victims` it kills in its tick, itself included.
+class Ticker final
+    : public qb::Actor
+    , public qb::ICallback {
+    int const                                      _tag;
+    std::vector<int> const                         _victims;
+    std::vector<qb::RefActorHandle<Ticker>> const &_all;
+    int const                                      _refused; // admissions refused in its tick, before its kills
+
+public:
+    Ticker(int const tag, std::vector<int> victims, std::vector<qb::RefActorHandle<Ticker>> const &all, int const refused)
+        : _tag(tag)
+        , _victims(std::move(victims))
+        , _all(all)
+        , _refused(refused) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        g_ticked.push_back(_tag);
+        for (int i = 0; i < _refused; ++i)
+            EXPECT_EQ(addRefHandle<Refused>().get(), nullptr);
+        for (int const victim : _victims)
+            if (Ticker *const alive = _all[static_cast<std::size_t>(victim)].get())
+                alive->kill();
+    }
+};
+
+struct Plan {
+    char const      *what;
+    int              killer;
+    std::vector<int> victims;
+    int              refused;
+    std::vector<int> ticked;
+};
+
+class Owner final
+    : public qb::Actor
+    , public qb::ICallback {
+    Plan const                             &_plan;
+    std::vector<qb::RefActorHandle<Ticker>> _all;
+
+public:
+    explicit Owner(Plan const &plan)
+        : _plan(plan) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        for (int tag = 0; tag < 5; ++tag)
+            _all.push_back(addRefHandle<Ticker>(tag, tag == _plan.killer ? _plan.victims : std::vector<int>{}, _all,
+                                                tag == _plan.killer ? _plan.refused : 0));
+        registerCallback(*this); // the last of the list: the one pass is over once it ticks
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        for (auto const &ticker : _all)
+            if (Ticker *const alive = ticker.get())
+                alive->kill();
+        kill();
+    }
+};
+
+TEST(TickingActors, ACallbackBehindAKillHasItsTickUnlessItsActorIsTheOneKilled) {
+    const std::vector<Plan> plans{
+        {"nobody ends", 2, {}, 0, {0, 1, 2, 3, 4}},
+        {"the first ends itself", 0, {0}, 0, {0, 1, 2, 3, 4}},
+        {"the last ends itself", 4, {4}, 0, {0, 1, 2, 3, 4}},
+        {"one ends the one before", 2, {1}, 0, {0, 1, 2, 3, 4}},
+        {"one ends the next", 2, {3}, 0, {0, 1, 2, 4}},
+        {"one ends the last", 2, {4}, 0, {0, 1, 2, 3}},
+        {"one ends all, itself in the middle", 1, {4, 1, 0, 3, 2}, 0, {0, 1}},
+        {"an admission is taken back", 1, {}, 1, {0, 1, 2, 3, 4}},
+        {"two admissions are taken back, then one ends the one after the next", 1, {3}, 2, {0, 1, 2, 4}},
+    };
+    for (Plan const &plan : plans) {
+        SCOPED_TRACE(plan.what);
+        g_ticked.clear();
+        qb::Main main;
+        main.addActor<Owner>(0, std::cref(plan));
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+        EXPECT_EQ(g_ticked, plan.ticked);
+    }
+}
+
+} // namespace tick_phase_kill_test
+
+// ---------------------------------------------------------------------------
+// What a module reads of the core to tell one run of the program's code from the next.
+// ---------------------------------------------------------------------------
+namespace run_mark_test {
+
+using qb::io::async::detail::current_run;
+using qb::io::async::detail::run_mark;
+
+struct Step {
+    std::string   who, what;
+    std::uint64_t pass;
+    run_mark      begun, ended;
+};
+std::vector<Step> g_steps;
+
+struct Go : qb::Event {
+    int n;
+    explicit Go(int const value)
+        : n(value) {}
+};
+
+/// Notes each run of its own code, the mark read at its beginning and at its end, with a push and a send in between.
+class Noting
+    : public qb::Actor
+    , public qb::ICallback {
+    std::string const _who;
+
+protected:
+    template <typename Body>
+    void
+    note(std::string what, Body &&body) {
+        Step step{_who, std::move(what), getCoreStats().loop_passes, current_run(), {}};
+        body();
+        step.ended = current_run();
+        g_steps.push_back(std::move(step));
+    }
+    void
+    note(std::string what) {
+        note(std::move(what), [] {});
+    }
+
+public:
+    explicit Noting(std::string who)
+        : _who(std::move(who)) {
+        note("built");
+    }
+    ~Noting() override {
+        note("destroyed");
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        note("tick");
+    }
+    void
+    on(Go const &go) {
+        note("event " + std::to_string(go.n));
+    }
+};
+
+/// Suspended in its `onInit()` until the first actor lets it go: what was sent to it meanwhile is replayed.
+class Late final : public Noting {
+    qb::io::async::async_event &_go;
+
+public:
+    explicit Late(qb::io::async::async_event &go)
+        : Noting("late")
+        , _go(go) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Go>(*this);
+        note("onInit, first part");
+        co_await _go.wait();
+        registerCallback(*this);
+        co_return true;
+    }
+};
+
+class First final : public Noting {
+    qb::io::async::async_event _go;
+    qb::RefActorHandle<Late>   _late;
+    int                        _ticks = 0;
+
+public:
+    using Noting::on;
+    First()
+        : Noting("first") {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Go>(*this);
+        registerCallback(*this);
+        note("onInit, first part");
+        _late = addRefHandle<Late>(_go);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        note("tick", [this] {
+            switch (++_ticks) {
+                case 1:
+                    push<Go>(id(), 1); // both received by the next pass, whose loop has nothing to run before them
+                    push<Go>(id(), 2);
+                    push<Go>(_late.id(), 1); // stashed
+                    push<Go>(_late.id(), 2);
+                    break;
+                case 2:
+                    _go.set();
+                    break;
+                case 5:
+                    if (Late *const late = _late.get())
+                        late->kill();
+                    kill();
+                    break;
+                default:
+                    push<Go>(id(), 2 + _ticks);
+            }
+        });
+    }
+};
+
+TEST(CurrentRun, NamesOneEventOneTickOrOneReplayedEventAndNoTwoOfThem) {
+    g_steps.clear();
+    {
+        qb::Main main;
+        main.addActor<First>(0);
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+    }
+    std::string trace;
+    for (Step const &step : g_steps)
+        trace += "[pass " + std::to_string(step.pass) + "] " + step.who + ": " + step.what + '\n';
+    SCOPED_TRACE(trace);
+
+    auto const count = [](char const *const who, std::string const &what) {
+        return std::count_if(g_steps.begin(), g_steps.end(), [&](Step const &s) { return s.who == who && s.what == what; });
+    };
+    EXPECT_EQ(count("first", "tick"), 5);
+    EXPECT_EQ(count("late", "event 1"), 1);
+    EXPECT_EQ(count("late", "event 2"), 1);
+    EXPECT_GE(count("late", "tick"), 1);
+    auto const after = [](std::string const &what, std::string const &next) { // of the first actor, one right after the other
+        for (std::size_t i = 1; i < g_steps.size(); ++i)
+            if (g_steps[i - 1].who == "first" && g_steps[i].who == "first" && g_steps[i - 1].what == what && g_steps[i].what == next)
+                return true;
+        return false;
+    };
+    EXPECT_TRUE(after("tick", "event 1"));    // the pass begins with the events
+    EXPECT_TRUE(after("event 1", "event 2")); // two events of one pass
+    EXPECT_TRUE(after("event 2", "tick"));    // the last event of a pass, then its tick
+
+    for (std::size_t i = 0; i < g_steps.size(); ++i) {
+        EXPECT_TRUE(g_steps[i].begun == g_steps[i].ended) << i << ": one run, one mark";
+        for (std::size_t j = 0; j < i; ++j) {
+            if (g_steps[i].who != g_steps[j].who && g_steps[i].what == "destroyed" && g_steps[j].what == "destroyed")
+                continue; // two actors destroyed by one reap: not told apart
+            if (g_steps[i].who == "late" && g_steps[i].what == "built" && g_steps[j].what == "onInit, first part") {
+                EXPECT_TRUE(g_steps[i].begun == g_steps[j].begun) << "a constructor is part of the run that adds the actor";
+                continue;
+            }
+            EXPECT_FALSE(g_steps[i].begun == g_steps[j].begun) << j << " and " << i << ": two runs";
+        }
+    }
+}
+
+TEST(CurrentRun, OffACoreEveryMarkIsTheSame) {
+    EXPECT_EQ(qb::io::async::detail::thread_loop().core_runs, nullptr);
+    const run_mark mark = current_run();
+    EXPECT_TRUE(mark == run_mark{});
+    int ran = 0;
+    qb::io::async::defer([&ran] { ++ran; });
+    qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_EQ(ran, 1);
+    EXPECT_TRUE(current_run() == mark);
+}
+
+} // namespace run_mark_test
