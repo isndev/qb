@@ -458,7 +458,8 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   AF_UNIX destination outside a read is written at the loop's next iteration), the report of
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
-  3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
+  3.4, Huly QB-1284). A late report that answers a SEND on a connected POSIX socket is counted and costs that send
+  nothing: the datagram is sent once more in the same call. What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
   -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
   macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at its next send to that peer, named or not, whatever the peer --
