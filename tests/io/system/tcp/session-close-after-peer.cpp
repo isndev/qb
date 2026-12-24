@@ -1515,13 +1515,15 @@ public:
 };
 class HookedRegistry;
 class HookedSession : public qb::io::async::tcp::client<HookedSession, HookedTransport, HookedRegistry> {
+    /// Its registry, reached through its base: a destructor that runs in the registry's end finds the class of the
+    /// program's destroyed already.
+    qb::io::async::io_handler<HookedRegistry, HookedSession> &_registry;
+
 public:
-    using Protocol = qb::protocol::text::command<HookedSession>;
-    explicit HookedSession(HookedRegistry &registry)
-        : client(registry) {}
-    ~HookedSession() {
-        ++g_end->destroyed;
-    }
+    using Protocol             = qb::protocol::text::command<HookedSession>;
+    bool broadcasts_as_it_dies = false; ///< its destructor broadcasts, and counts the sessions its registry holds
+    explicit HookedSession(HookedRegistry &registry);
+    ~HookedSession();
     void
     on(Protocol::message &&) {
         ++g_end->messages;
@@ -1539,6 +1541,18 @@ public:
         qb::test::bury(block, size);
     }
 };
+inline std::size_t g_found_by_the_late = 0;
+inline HookedSession::HookedSession(HookedRegistry &registry)
+    : client(registry)
+    , _registry(registry) {}
+inline HookedSession::~HookedSession() {
+    ++g_end->destroyed;
+    g_end->at("destructor");
+    if (broadcasts_as_it_dies) {
+        g_found_by_the_late += _registry.session_count();
+        _registry.stream('L');
+    }
+}
 
 /// A server whose sessions' destructors read what their registry holds: a destructor run at its end finds no session.
 class CountingServer;
@@ -1974,5 +1988,49 @@ TEST_F(ASessionEndsWithItsServer, ASessionThatLetsItselfGoWhileItIsToldIsReadNoM
             peer.close();
         peers.clear();
         qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// A session put into the server's table while the server ends -- by the destructor of a session its table lets go, or by
+// what telling a session somebody holds runs (its transport's close()) --: let go as the others, while all of the
+// registry lives, and its destructor finds no session. Red before: it died with the table, after the broadcast's block
+// was freed, and its broadcast wrote the freed block.
+TEST_F(ASessionEndsWithItsServer, ASessionPutInWhileItsServerEndsIsLetGoWithTheOthers) {
+    using registry_t = qb::io::async::io_handler<HookedRegistry, HookedSession>;
+    for (const std::string_view door : {"a destructor", "a telling"}) {
+        SCOPED_TRACE(door);
+        book                 = EndBook{};
+        g_found_by_the_late  = 0;
+        auto       *registry = new HookedRegistry;
+        registry_t &ending   = *registry;
+        auto *const first    = registry->registerSession(HookedSocket{});
+        ASSERT_NE(first, nullptr);
+        std::vector<std::shared_ptr<HookedSession>> late; // made before the end, put in the table during it
+        for (int i = 0; i < 2; ++i) {
+            late.push_back(std::make_shared<HookedSession>(*registry));
+            late.back()->broadcasts_as_it_dies = true;
+        }
+        const auto put_in = [&] {
+            for (auto &session : late) {
+                const auto id = session->id();
+                ending.sessions().emplace(id, std::move(session));
+            }
+            late.clear();
+        };
+        std::shared_ptr<HookedSession> held;
+        if (door == "a destructor") {
+            book.door = "destructor";
+            book.act  = put_in;
+        } else {
+            held = registry->session(first->id());
+            registry->sessions().erase(first->id());
+            first->transport().on_close = put_in;
+        }
+        delete registry;
+        EXPECT_TRUE(late.empty()) << "nothing was put in";
+        EXPECT_EQ(book.destroyed, held ? 2 : 3);
+        EXPECT_EQ(g_found_by_the_late, 0u) << "a session put in while its server ended found a session as it died";
+        held.reset();
+        EXPECT_EQ(book.destroyed, 3);
     }
 }

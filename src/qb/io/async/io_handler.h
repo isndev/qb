@@ -938,6 +938,9 @@ private:
     /// way it left the table, and a session the program put in the table itself and somebody else holds, listed as the
     /// table lets it go -- unless it is on another registry's list already, whose end it is. A session class with no
     /// place on a list (no `tcp::client<>` part) is told as the table lets it go.
+    /// A session a destructor or a telling puts in the table meanwhile -- through sessions() or an assignment -- is let
+    /// go in turn, while all of the registry lives, until nothing is left: a destructor that puts one in at every end of
+    /// one never lets the registry finish.
     /// A registry with no session lets none go: its destructor keeps two tests, and the rest is out of line
     /// (`detail::let_sessions_go`, `end_registered_()`).
     void
@@ -945,32 +948,47 @@ private:
         if constexpr (listing_) {
             if (!_sessions.empty()) {
                 _ending = true;
-                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
-                    auto &part = qb::detail::part<tcp::client>(*owner);
-                    if (!detail::registry_link_access::listed(part) && owner.use_count() > 1) [[unlikely]]
-                        detail::registry_link_access::link(part, _registered);
-                });
-            }
-            if (_registered) [[unlikely]]
+                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept { list_held_(owner); });
+                if (_registered || !_sessions.empty()) [[unlikely]]
+                    end_registered_();
+            } else if (_registered) [[unlikely]]
                 end_registered_();
         } else if (!_sessions.empty()) {
             _ending = true;
-            detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
-                if (owner.use_count() > 1) [[unlikely]]
-                    end_held_(*owner);
-            });
+            do
+                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept {
+                    if (owner.use_count() > 1) [[unlikely]]
+                        end_held_(*owner);
+                });
+            while (!_sessions.empty()); // a destructor put one in: let go as the others
         }
+    }
+
+    /// A session the table lets go at the end that somebody else holds, and that is on no list -- one the program made
+    /// and put in the table --: listed, to be told with the others (`end_registered_()`). One on a list is told by the
+    /// registry whose list it is.
+    void
+    list_held_(owner_t const &owner) noexcept {
+        auto &part = qb::detail::part<tcp::client>(*owner);
+        if (!detail::registry_link_access::listed(part) && owner.use_count() > 1) [[unlikely]]
+            detail::registry_link_access::link(part, _registered);
     }
 
     /// The sessions on this registry's list once its table let go of its own: somebody else owns each -- taken out of the
     /// table through the registry or by the program, put in another table, held across this end. Each is taken off the
     /// list, then told (`end_held_()`): the first of the list each time, so that what telling one does to another -- its
-    /// end, its registration, refused here -- leaves the list whole.
+    /// end, its registration, refused here -- leaves the list whole. What a destructor or a telling put in the table
+    /// meanwhile, through sessions() or an assignment, is let go in turn, while all of the registry lives, until the
+    /// table and the list are empty: a destructor that puts a session in at every end of one never lets it finish.
     QB_NOINLINE QB_COLD void
     end_registered_() noexcept {
         _ending = true; // what telling one runs registers nothing here
-        while (linked_t *const part = detail::registry_link_access::take_first(_registered))
-            end_held_(static_cast<_Session &>(*part));
+        do {
+            while (linked_t *const part = detail::registry_link_access::take_first(_registered))
+                end_held_(static_cast<_Session &>(*part));
+            if (!_sessions.empty())
+                detail::let_sessions_go(_sessions, [this](owner_t const &owner) noexcept { list_held_(owner); });
+        } while (_registered || !_sessions.empty());
     }
 
 public:

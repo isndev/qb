@@ -954,6 +954,50 @@ TEST(SessionRegistry, NeitherSessionOfARegistryThatEndsWithTwoFindsTheOther) {
     }
 }
 
+// Sessions put into the registry while it ends -- by the destructor of one it lets go, through sessions() or an
+// assignment --: let go as the others, while all of the registry lives, and their own destructors find no session.
+// Red before: they died with the table, after the broadcast's block was freed and the index destroyed, and their
+// broadcast wrote the freed block (or read the destroyed index, through a sparse table).
+TEST(SessionRegistry, ASessionPutInWhileTheRegistryEndsIsLetGoWithTheOthers) {
+    for (const bool by_assignment : {false, true})
+        for (const bool sparse : {false, true}) {
+            SCOPED_TRACE(testing::Message() << (by_assignment ? "an assignment" : "sessions()")
+                                            << (sparse ? ", through the index" : ", the table walked"));
+            session_registry_test::ledger book;
+            {
+                // made before the end, put in the table during it: each broadcasts as it dies
+                std::vector<std::shared_ptr<session_registry_test::ending_session>> late;
+                session_registry_test::ending_server                                server;
+                std::vector<qb::uuid>                                               ids;
+                for (std::size_t i = 0; i < (sparse ? 4096u : 1u); ++i)
+                    ids.push_back(server.registerSession(session_registry_test::ending_session::transport_io_type{}, book)->id());
+                for (std::size_t i = 1; i < ids.size(); ++i)
+                    server.unregisterSession(ids[i]);
+                server.stream('w');
+                ASSERT_EQ(qb::io::async::io_handler_test_peer<session_registry_test::ending_server>::kept(server), sparse);
+                ASSERT_EQ(server.session_count(), 1u);
+                for (int i = 0; i < 2; ++i)
+                    late.push_back(std::make_shared<session_registry_test::ending_session>(server, book, qb::generate_random_uuid(), true));
+                book.destroyed  = 0;
+                book.sends      = 0;
+                book.on_destroy = [&] { // the one session's destructor, at its server's end
+                    if (by_assignment) {
+                        session_registry_test::ending_server incoming;
+                        for (auto &session : late)
+                            incoming.sessions().emplace(session->id(), session);
+                        static_cast<session_registry_test::ending_handler &>(server) = incoming;
+                    } else
+                        for (auto &session : late)
+                            server.sessions().emplace(session->id(), session);
+                    late.clear();
+                };
+            }
+            EXPECT_EQ(book.destroyed, 3u) << "a session destroyed twice, or not at all";
+            EXPECT_EQ(book.late_destroyed, 2u);
+            EXPECT_EQ(book.sends, 0u) << "the broadcast of a session put in at the end reached a session";
+        }
+}
+
 // The registry emptied by clear_sessions(): the same -- its sessions die outside its table, and find it with none.
 TEST(SessionRegistry, ADestructorWhileTheRegistryIsEmptiedFindsNoSessionAndIsRunOnce) {
     for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
