@@ -520,9 +520,23 @@ it may sign for, the date it stops -- are applied by Windows.
 
 - **Your own authorities answer first.** A chain that leads to one of them is verified as before, and Windows is not
   asked. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, what it names is trusted and nothing else.
-- **`trust(file)` adds.** `Context::client().trust("ca.pem")` trusts that file and the system. To trust your authorities
-  alone, do not load the system's: `Context::server(cert, key).trust("clients.pem")` does not, nor does
-  `Context::adopt(SSL_CTX_new(TLS_client_method()))` with `min_version()`, `verify()` and `trust()`.
+- **`trust(file)` adds, on every system.** `Context::client().trust("ca.pem")` trusts that file and the system's
+  authorities. Until 3.4 it trusted the file alone on Windows, because OpenSSL's default locations are empty there: **a
+  program that names its own authority accepts more servers on Windows than it did**, those Windows trusts, as it always
+  has on Linux and macOS. The same goes for an authority given to a `client()` through `native()`, by
+  `SSL_CTX_load_verify_locations()`, `X509_STORE_add_cert()` or `load_ca_certificates()`, and for any context that called
+  `trust_system()`.
+- **To trust your file alone, on every system,** do not start from `client()`:
+
+  ```cpp
+  auto tls = Context::adopt(SSL_CTX_new(TLS_client_method())).min_version(TlsVersion::v1_2).trust("ca.pem").verify(VerifyMode::peer);
+  ```
+
+  Without its `verify()` such a context verifies nothing. `Context::server(cert, key).trust("clients.pem")` trusts that
+  file alone too, and so does a raw `SSL_CTX` given that file and nothing else. A QUIC client names no file of its own:
+  `SSL_CERT_FILE` names it, for the whole process, and is trusted alone.
+- **OpenSSL's own call finds nothing on Windows, as before.** qb adds nothing to a raw `SSL_CTX` that you load with
+  `SSL_CTX_set_default_verify_paths()`: `Context::adopt(raw).trust_system()` is the call that also asks Windows.
 - **A server that calls `trust_system()` and asks its clients for a certificate** now accepts, on Windows, a client that
   Windows trusts for client authentication. Until 3.4 it accepted none. Name your own authority instead if you mean your
   own clients.
@@ -536,26 +550,33 @@ it may sign for, the date it stops -- are applied by Windows.
   | The name is not the server's | 62 |
   | The peer's own certificate has expired, and nothing else is wrong | 10 |
   | The peer's own certificate is not valid yet, and nothing else is wrong | 9 |
-  | An issuer or the root is out of date, whatever the peer's own date | 20 |
+  | An issuer or the root is out of date, whatever the peer's own date, and Windows knows no current one | 20 |
+  | The peer sends an issuer that is out of date, and Windows holds a current one: Windows accepts the peer, qb does not | 10, or 9 when it is not valid yet |
   | Windows refuses the peer, an issuer or the root for another reason, or nobody trusts the authority | 20 |
   | A call to Windows failed: nothing is added, and the next connection asks again | 20 |
 
-  Where the table says 20, it is 19 when the peer sent its root too. A chain that leads to an authority of your own keeps
-  the codes it had: 10 for any of its certificates that has expired.
+  Where the table says 20, it is 19 when the peer sent its root too. The date is today's, or the one the program set with
+  `X509_VERIFY_PARAM_set_time()`. A server that did not renew the intermediate certificate it sends meets the 10 of an
+  issuer: OpenSSL answers the same on Linux where the store holds roots alone. A chain that leads to an authority of your
+  own keeps the codes it had: 10 for any of its certificates that has expired.
 - **`ROOT` is followed.** An authority an administrator adds, removes or limits while the program runs counts for the
   verifications that follow, a moment later: Windows tells the process of the change, in milliseconds as a rule.
 - **What Windows disallows is refused, with code 20:** a peer, an issuer or a root in the store `Disallowed`, where the
-  user, an administrator or a group policy put it. Another certificate of the same issuer does not bring it back.
+  user, an administrator or a group policy put it. An expired certificate of the same issuer does not bring it back. A
+  current one does: Windows accepts the peer through it, so does qb, and the chain OpenSSL verified can hold the
+  disallowed one.
 
 What it costs, as orders of magnitude on one machine: about a millisecond more for a connection that Windows has to
 judge, and some tens of milliseconds once, for the first of the process. A session resumed with `resume()` verifies
 nothing again, and your own authorities cost what they did.
 
-A hostile peer can make Windows work longer: with a chain of certificates that names one of Windows' authorities, about
-0.2 s of the thread for the largest chain, where OpenSSL alone took up to 0.06 s. The largest is what the connection
-takes, `SSL_get_max_cert_list()`: 100 kB by default; a QUIC client takes 64 kB. A client that verifies with the system's
-authorities is exposed, and a server only when it called `trust_system()` and asks its clients for a certificate.
-`SSL_CTX_set_max_cert_list(ctx.native(), n)` lowers it: an ordinary chain is under 10 kB.
+A hostile peer can make Windows work longer, with a chain of certificates that names one of Windows' authorities. On a
+loaded machine it took 0.04 to 0.08 s of the thread for 10 kB of certificates, 0.13 to 0.18 s for 20 kB and 0.25 to
+0.29 s for 100 kB, where OpenSSL alone took up to 0.06 s: the time does not follow the size. A client that verifies with
+the system's authorities is exposed, and a server only when it called `trust_system()` and asks its clients for a
+certificate. The largest chain is what the connection takes, `SSL_get_max_cert_list()`, 100 kB by default:
+`SSL_CTX_set_max_cert_list(ctx.native(), n)` lowers it, and an ordinary chain is under 10 kB. A QUIC client has no such
+setting: it took 60 kB and refused 70 kB.
 
 <!-- src: qb/src/qb/io/tcp/ssl/windows_trust.cpp -->
 

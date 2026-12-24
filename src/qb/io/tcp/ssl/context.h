@@ -166,7 +166,8 @@ public:
      * @details The system trust store is what OpenSSL's default locations hold, or what `SSL_CERT_FILE` and
      *          `SSL_CERT_DIR` name. On Windows, where neither is set, it is also the authorities Windows trusts: none that
      *          Windows would refuse for a TLS server at that date. Nothing is downloaded and no revocation is checked. An
-     *          authority given to trust() is asked first.
+     *          authority given to trust(), or to `native()` by a call of OpenSSL's, is added to them and asked first: trust()
+     *          says how to trust it alone.
      * @return A configured client `Context` (falsy on OpenSSL allocation failure).
      */
     static Context client();
@@ -206,10 +207,21 @@ public:
 
     // --- fluent configuration (chainable; a no-op once the context is in an error state) ---
 
-    Context &min_version(TlsVersion v);                                       ///< Minimum negotiated TLS version (default v1_2).
-    Context &max_version(TlsVersion v);                                       ///< Maximum negotiated TLS version.
-    Context &verify(VerifyMode mode);                                         ///< Peer verification policy.
-    Context &trust(std::filesystem::path ca_file_or_dir);                     ///< Add a CA file or directory to the trust store.
+    Context &min_version(TlsVersion v); ///< Minimum negotiated TLS version (default v1_2).
+    Context &max_version(TlsVersion v); ///< Maximum negotiated TLS version.
+    Context &verify(VerifyMode mode);   ///< Peer verification policy.
+    /**
+     * @brief Add a CA file or directory to the trust store.
+     * @details It adds, on every system: `client().trust("ca.pem")` trusts that file and the system's authorities. On Windows,
+     *          where OpenSSL's default locations are empty, it trusted the file alone until 3.4. To trust the file alone, on
+     *          every system, do not start from client():
+     * @code
+     * auto tls = Context::adopt(SSL_CTX_new(TLS_client_method())).min_version(TlsVersion::v1_2).trust("ca.pem").verify(VerifyMode::peer);
+     * @endcode
+     *          Without its `verify()` such a context verifies nothing. A server() trusts the files it is given alone, unless
+     *          trust_system() is called.
+     */
+    Context &trust(std::filesystem::path ca_file_or_dir);
     Context &trust_system();                                                  ///< Add the system's authorities, as client() does.
     Context &identity(std::filesystem::path cert, std::filesystem::path key); ///< This endpoint's cert chain+key (mTLS / extra server cert).
     Context &

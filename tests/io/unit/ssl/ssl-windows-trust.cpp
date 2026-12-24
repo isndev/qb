@@ -48,6 +48,7 @@
 
 #include <gtest/gtest.h>
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <qb/io/quic/backend.h>
@@ -474,6 +475,32 @@ a_server(identity const &own, std::vector<identity> const &sent) {
     return server;
 }
 
+/// A PEM file that holds the certificate of `one`, removed with it.
+class a_file_of {
+public:
+    explicit a_file_of(X509 *one)
+        : _path((std::filesystem::temp_directory_path()
+                 / ("qb-authority-" + std::to_string(::GetCurrentProcessId()) + '-' + std::to_string(++_made) + ".pem"))
+                    .string()) {
+        std::unique_ptr<BIO, decltype(&BIO_free)> const out{BIO_new_file(_path.c_str(), "w"), &BIO_free};
+        EXPECT_TRUE(out != nullptr && PEM_write_bio_X509(out.get(), one) == 1) << _path;
+    }
+    a_file_of(a_file_of const &)            = delete;
+    a_file_of &operator=(a_file_of const &) = delete;
+    ~a_file_of() {
+        std::error_code ignored;
+        std::filesystem::remove(_path, ignored);
+    }
+    [[nodiscard]] std::string const &
+    path() const noexcept {
+        return _path;
+    }
+
+private:
+    static inline int _made = 0;
+    std::string       _path;
+};
+
 /// How a verification of the peer ended: whether the handshake completed, and the code OpenSSL keeps.
 struct ended {
     bool completed = false;
@@ -680,19 +707,36 @@ TEST(SslWindowsTrust, WindowsReadsTheLimits) {
     }
 }
 
-std::atomic<long> live{0};      ///< OpenSSL's allocations not freed
-std::atomic<long> allocated{0}; ///< OpenSSL's allocations made
+/// OpenSSL's allocations not freed. From one verification to the next OpenSSL keeps some of its own, never more than a few:
+/// for each entry of its error queue the names of a file and of a function and a text; in OpenSSL 3.0, the algorithms it
+/// looked up, some of which it drops at random. So a case counts over many verifications, and fails from half a block for each.
+std::atomic<long> live{0};
+std::atomic<long> allocated{0};           ///< OpenSSL's allocations made
+std::atomic<long> until_refused{0};       ///< the allocation to refuse, counted from here; 0 for none
+std::atomic<bool> refused_since{false};   ///< and all that follow it
+std::atomic<int>  refused_of_a_place{-1}; ///< those refused to OpenSSL's ex_data.c, which makes the places; -1: none is
+
+bool
+is_refused(char const *file) {
+    if (refused_of_a_place >= 0 && file != nullptr && std::strstr(file, "ex_data.c") != nullptr)
+        return ++refused_of_a_place > 0;
+    if (until_refused <= 0)
+        return false;
+    if (until_refused == 1 && refused_since)
+        return true;
+    return --until_refused == 0;
+}
 
 void *
-counted_malloc(std::size_t size, char const *, int) {
-    void *const block = std::malloc(size);
+counted_malloc(std::size_t size, char const *file, int) {
+    void *const block = is_refused(file) ? nullptr : std::malloc(size);
     ++allocated;
     live += block != nullptr ? 1 : 0;
     return block;
 }
 void *
-counted_realloc(void *block, std::size_t size, char const *, int) {
-    void *const moved = std::realloc(block, size);
+counted_realloc(void *block, std::size_t size, char const *file, int) {
+    void *const moved = is_refused(file) ? nullptr : std::realloc(block, size);
     ++allocated;
     live += block == nullptr && moved != nullptr ? 1 : 0;
     return moved;
@@ -934,6 +978,36 @@ TEST(SslWindowsTrust, EachDateHasItsCode) {
     }
 }
 
+/**
+ * @test The peer sends an issuer that is out of date, and Windows holds a current certificate of it: Windows accepts the
+ *       peer, and OpenSSL, which has the one sent alone, refuses it for that date. It is what it answers where a program
+ *       gives it the root alone. In both roles
+ */
+TEST(SslWindowsTrust, AnIssuerThePeerDidNotRenewIsRefusedForItsDate) {
+    struct {
+        char const *name;
+        long        from, to;
+        long        code;
+    } const outs[] = {
+        {"expired", -900 * day, -day, X509_V_ERR_CERT_HAS_EXPIRED}, {"not valid yet", day, 900 * day, X509_V_ERR_CERT_NOT_YET_VALID}
+    };
+    for (auto const &out : outs) {
+        SCOPED_TRACE(out.name);
+        identity const      sent    = made("an issuer", &pki().root, kind::authority, out.from, out.to);
+        identity const      current = made("an issuer", &pki().root, kind::authority, -900 * day, 900 * day, &sent);
+        in_both_roles const peer(sent, -100 * day, 200 * day);
+        a_windows const     here({pki().root}, {}, {current});
+        peer.end({false, out.code}, {sent}, true);
+        auto const own = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(own.native()), pki().root.x509.get());
+        SSL_CTX_set_verify(own.native(), SSL_VERIFY_PEER, nullptr);
+        auto const server = a_server(peer.server, {sent});
+        EXPECT_EQ(handshake(own.native(), server.native()).run(), (ended{false, out.code})) << "with the root alone";
+        ERR_clear_error();
+        peer.end(accepted, {current}, true);
+    }
+}
+
 /// A peer whose issuer has two certificates, one signed by `pki().root`, one by `other`: the order they are sent in and
 /// their dates, which OpenSSL and Windows choose by, are those of `shape`, 0 to 15. From 8 the first of the two is expired,
 /// and OpenSSL passes over it where it can.
@@ -1047,6 +1121,17 @@ struct verification {
         X509_STORE_CTX_set_default(check.get(), "ssl_server");
         X509_VERIFY_PARAM_set1(X509_STORE_CTX_get0_param(check.get()), SSL_get0_param(connection.get()));
     }
+    /// The peer is a client, which a server verifies.
+    void
+    of_a_client() const {
+        SSL_set_accept_state(connection.get());
+        X509_VERIFY_PARAM_set_purpose(X509_STORE_CTX_get0_param(check.get()), X509_PURPOSE_SSL_CLIENT);
+        X509_VERIFY_PARAM_set_trust(X509_STORE_CTX_get0_param(check.get()), X509_TRUST_SSL_CLIENT);
+    }
+    void
+    at(std::time_t when) const {
+        X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(check.get()), when);
+    }
     int
     run() const {
         X509_verify_cert(check.get());
@@ -1091,6 +1176,39 @@ TEST(SslWindowsTrust, TheProgramsAuthoritiesAnswerFirst) {
     EXPECT_EQ(windows.opened, 0);
 }
 
+/**
+ * @test Two certificates of one issuer that an authority of the program's signed, one of them expired, sent in either order,
+ *       with that authority's own as another signed it, unknown here: OpenSSL goes through the current one and finds the
+ *       authority as it did, and Windows is not asked. In both roles, whether OpenSSL looks at the authorities first or at the
+ *       certificates sent
+ */
+TEST(SslWindowsTrust, AnExpiredIssuerSentTooStillLeadsToTheProgramsAuthority) {
+    a_windows const     here({pki().root});
+    identity const      own     = made("an authority of the program's", nullptr, kind::authority, -90 * day, 90 * day);
+    identity const      current = made("its issuer", &own, kind::authority, -day, 90 * day);
+    identity const      old     = made("its issuer", &own, kind::authority, -60 * day, -day, &current);
+    identity const      unknown = made("an unknown authority", nullptr, kind::authority, -90 * day, 90 * day);
+    identity const      cross   = made("an authority of the program's", &unknown, kind::authority, -day, 90 * day, &own);
+    in_both_roles const peer(current, -day, day);
+    auto const          client = qb::io::ssl::Context::client();
+    X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), own.x509.get());
+    for (bool const of_a_client : {false, true})
+        for (bool const the_sent_first : {false, true})
+            for (bool const the_expired_first : {false, true}) {
+                SCOPED_TRACE(std::string(of_a_client ? "a server verifies" : "a client verifies")
+                             + (the_sent_first ? ", the certificates sent looked at first" : "")
+                             + (the_expired_first ? ", the expired one sent first" : ""));
+                verification const one(client.native(), of_a_client ? peer.client : peer.server,
+                                       the_expired_first ? std::vector{old, current, cross} : std::vector{current, old, cross});
+                if (of_a_client)
+                    one.of_a_client();
+                if (the_sent_first)
+                    X509_VERIFY_PARAM_clear_flags(X509_STORE_CTX_get0_param(one.check.get()), X509_V_FLAG_TRUSTED_FIRST);
+                EXPECT_EQ(one.run(), X509_V_OK);
+            }
+    EXPECT_EQ(windows.asked, 0);
+}
+
 /// A lookup among the program's authorities that counts the names it is asked for, and holds nothing.
 int
 counting_lookup(X509_STORE *store) {
@@ -1107,9 +1225,9 @@ counting_lookup(X509_STORE *store) {
 }
 
 /**
- * @test A verification that ends at an authority of the program's own makes the searches it made and allocates what it did,
- *       however many issuers the peer sent. Where OpenSSL allocates to compare two certificates, as 3.0.2 does, the three
- *       comparisons made for each issuer sent are all there is on top
+ * @test A verification that ends at an authority of the program's own makes the searches it made, however many issuers the
+ *       peer sent. What OpenSSL allocates on top is one list of those; and, where it allocates to compare two certificates,
+ *       as 3.0.2 does, the three comparisons made for each
  */
 TEST(SslWindowsTrust, TheProgramsAuthoritiesCostWhatTheyDid) {
     ASSERT_EQ(allocator_taken, 1);
@@ -1139,7 +1257,12 @@ TEST(SslWindowsTrust, TheProgramsAuthoritiesCostWhatTheyDid) {
     } const peers[]    = {{direct, {}, 0}, {pki().server, {pki().issuer}, 1}, {behind, {middle, pki().issuer}, 2}};
     long const unspent = allocated;
     EXPECT_EQ(X509_check_issued(pki().issuer.x509.get(), pki().server.x509.get()), X509_V_OK);
-    long const a_comparison = allocated - unspent;
+    long const                                                        a_comparison = allocated - unspent;
+    std::unique_ptr<STACK_OF(X509), void (*)(STACK_OF(X509) *)> const some{sk_X509_new_null(), [](STACK_OF(X509) * all) { sk_X509_free(all); }};
+    sk_X509_push(some.get(), pki().issuer.x509.get());
+    long const unlisted = allocated;
+    sk_X509_pop_free(X509_chain_up_ref(some.get()), X509_free);
+    long const a_list = allocated - unlisted;
     for (auto const &one : peers) {
         SCOPED_TRACE(std::to_string(one.sent.size()) + " issuers sent");
         for (bool const with : {false, true}) // what OpenSSL reads of a certificate once
@@ -1148,9 +1271,42 @@ TEST(SslWindowsTrust, TheProgramsAuthoritiesCostWhatTheyDid) {
         EXPECT_EQ(before.second, one.searches);
         auto const now = spent(one.peer, one.sent, true);
         EXPECT_EQ(now.second, before.second);
-        EXPECT_LE(now.first, before.first + 3 * a_comparison * static_cast<long>(one.sent.size()));
+        EXPECT_LE(now.first, before.first + (one.sent.empty() ? 0 : a_list) + 3 * a_comparison * static_cast<long>(one.sent.size()));
     }
     EXPECT_EQ(windows.opened + windows.searched + windows.asked, 0);
+}
+
+/**
+ * @test A long chain that ends at an authority of the program's own, sent in the worst order: the comparisons made to look
+ *       ahead are fewer than OpenSSL's own
+ */
+TEST(SslWindowsTrust, ALongChainOfTheProgramsIsReadOnce) {
+    a_windows const       here({pki().root});
+    std::vector<identity> sent;
+    identity const        top = made("an authority of the program", nullptr, kind::authority, -day, day);
+    for (int i = 0; i < 80; ++i)
+        sent.push_back(made("issuer " + std::to_string(i), sent.empty() ? &top : &sent.back(), kind::authority, -day, day));
+    identity const peer = made("localhost", &sent.back(), kind::server, -day, day);
+    static long    compared;
+    auto const     client = qb::io::ssl::Context::client();
+    X509_STORE    *store  = SSL_CTX_get_cert_store(client.native());
+    X509_STORE_add_cert(store, top.x509.get());
+    X509_STORE_set_check_issued(store, [](X509_STORE_CTX *, auto *of, auto *issuer) {
+        ++compared;
+        return X509_check_issued(issuer, of) == X509_V_OK ? 1 : 0;
+    });
+    auto const search  = X509_STORE_get_get_issuer(store);
+    auto const made_by = [&](bool with) {
+        X509_STORE_set_get_issuer(store, with ? search : nullptr);
+        verification const one(client.native(), peer, sent);
+        compared = 0;
+        EXPECT_EQ(one.run(), X509_V_OK);
+        return compared;
+    };
+    long const alone = made_by(false), ours = made_by(true);
+    EXPECT_GT(alone, 80 * 80 / 2);
+    EXPECT_LE(ours, 3 * alone);
+    EXPECT_EQ(windows.asked, 0);
 }
 
 /**
@@ -1189,36 +1345,417 @@ TEST(SslWindowsTrust, WhatTheProgramNamedStands) {
 }
 
 /**
- * @test A program that names its own authorities and not the system's never comes to Windows, whatever its peer sends. One
- *       that names them to Context::client() adds them to the system's, and does
+ * @test A program that sets a cleanup of its own on the store, before or after the system's authorities: it is kept and
+ *       called, Windows answers, and nothing of a verification is left
  */
-TEST(SslWindowsTrust, TheProgramsAuthoritiesAloneNeverComeToWindows) {
-    a_windows const             here({pki().root});
-    identity const              own  = made("an authority of the program's", nullptr, kind::authority, -day, day);
-    std::filesystem::path const file = std::filesystem::temp_directory_path() / ("qb-own-" + std::to_string(::GetCurrentProcessId()) + ".pem");
-    std::unique_ptr<BIO, decltype(&BIO_free)> out{BIO_new_file(file.string().c_str(), "w"), &BIO_free};
-    ASSERT_NE(out, nullptr);
-    ASSERT_EQ(PEM_write_bio_X509(out.get(), own.x509.get()), 1);
-    out.reset();
-    auto server = a_server(pki().server, {pki().issuer}); // the peers' chains lead to ROOT
-    auto client = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
-    server.trust(file).verify(qb::io::ssl::VerifyMode::peer_require);
-    client.trust(file).verify(qb::io::ssl::VerifyMode::peer);
-    show(client.native(), pki().client, {pki().issuer});
-    EXPECT_EQ(handshake(client.native(), server.native()).run(), nobody_trusts_it);
-    {
-        auto shows = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
-        show(shows.native(), pki().client, {pki().issuer});
-        EXPECT_EQ(handshake(shows.native(), server.native()).run(true), nobody_trusts_it);
+TEST(SslWindowsTrust, AProgramsOwnCleanupChangesNothing) {
+    a_windows const here({pki().root});
+    static int      cleaned;
+    auto const      own = [](X509_STORE_CTX *) {
+        return ++cleaned;
+    };
+    for (bool const before : {true, false}) {
+        SCOPED_TRACE(before ? "set before" : "set after");
+        auto              context = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
+        X509_STORE *const store   = SSL_CTX_get_cert_store(context.native());
+        if (before)
+            X509_STORE_set_cleanup(store, own);
+        context.trust_system();
+        if (!before)
+            X509_STORE_set_cleanup(store, own);
+        auto const verified = [&] {
+            return verification(context.native(), pki().server, {pki().issuer}).run();
+        };
+        // OpenSSL's error queue fills up here: it keeps the names of a file and of a function, and a text, for each of its entries.
+        for (int i = 0; i < 20; ++i)
+            EXPECT_EQ(verified(), X509_V_OK);
+        ERR_clear_error();
+        long const held = live;
+        cleaned         = 0;
+        for (int i = 0; i < 50; ++i)
+            EXPECT_EQ(verified(), X509_V_OK);
+        ERR_clear_error();
+        EXPECT_EQ(cleaned, 50);
+        EXPECT_LT(live - held, 25);
     }
-    EXPECT_EQ(windows.opened + windows.searched + windows.asked, 0);
-    auto added = qb::io::ssl::Context::client();
-    added.trust(file);
-    auto const plain = a_server(pki().server, {pki().issuer});
-    EXPECT_EQ(handshake(added.native(), plain.native()).run(), accepted);
+}
+
+/// A verify function a program can give its store (X509_STORE_set_verify()): OpenSSL's own names the certificates it reads.
+int
+names_no_certificate(X509_STORE_CTX *) {
+    return 1;
+}
+
+/**
+ * @test What Windows answered is for one verification. A program that verifies again with the same X509_STORE_CTX has Windows
+ *       asked again, the same question or not. Where OpenSSL looks among the certificates sent first, and starts elsewhere
+ *       than at the peer's, an answer is still for one certificate, what was sent with it, one role and one date. The
+ *       answers that are dropped are given back
+ */
+TEST(SslWindowsTrust, AnAnswerIsForOneVerification) {
+    auto const again = [](verification const &one) {
+        X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+        X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
+        return one.run();
+    };
+    auto const        client  = qb::io::ssl::Context::client();
+    constexpr int     nobody  = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+    identity const    young   = made("localhost", &pki().issuer, kind::server, -day, day);
+    identity const    refused = made("qb issuer", &pki().root, kind::authority, -day, day, &pki().issuer, {code_signing_alone()});
+    identity const    brief   = made("an issuer", &pki().root, kind::authority, -day, 10 * day);
+    identity const    lasting = made("an issuer", &pki().root, kind::authority, -2 * day, 90 * day, &brief, {code_signing_alone()});
+    identity const    peer    = made("localhost", &brief, kind::server, -day, 90 * day);
+    std::time_t const now     = std::time(nullptr);
+    for (bool const the_sent_first : {false, true}) {
+        SCOPED_TRACE(the_sent_first ? "the certificates sent are looked at first" : "the authorities are looked at first");
+        auto const set = [&](verification const &one) {
+            if (the_sent_first)
+                X509_VERIFY_PARAM_clear_flags(X509_STORE_CTX_get0_param(one.check.get()), X509_V_FLAG_TRUSTED_FIRST);
+        };
+        auto const all = [&] {
+            {
+                a_windows const    here({pki().root}, dated(CERT_NOT_BEFORE_FILETIME_PROP_ID, -10 * day)); // no peer issued since then
+                verification const one(client.native(), pki().server, {pki().issuer});
+                set(one);
+                EXPECT_EQ(one.run(), X509_V_OK);
+                X509_STORE_CTX_set_cert(one.check.get(), young.x509.get());
+                EXPECT_EQ(again(one), nobody) << "another certificate";
+                X509_STORE_CTX_set_cert(one.check.get(), pki().server.x509.get());
+                EXPECT_EQ(again(one), X509_V_OK);
+                std::unique_ptr<STACK_OF(X509), void (*)(STACK_OF(X509) *)> const others{sk_X509_new_null(), [](STACK_OF(X509) * some) {
+                                                                                             sk_X509_free(some);
+                                                                                         }};
+                sk_X509_push(others.get(), refused.x509.get());
+                X509_STORE_CTX_set0_untrusted(one.check.get(), others.get());
+                EXPECT_EQ(again(one), nobody) << "other certificates sent";
+                X509_STORE_CTX_set0_untrusted(one.check.get(), one.sent.get());
+                EXPECT_EQ(again(one), X509_V_OK);
+                sk_X509_set(one.sent.get(), 0, refused.x509.get());
+                EXPECT_EQ(again(one), nobody) << "another certificate in the same list";
+            }
+            {
+                a_windows const    here({pki().root}, purposes(CERT_ENHKEY_USAGE_PROP_ID, {szOID_PKIX_KP_CLIENT_AUTH}));
+                verification const one(client.native(), pki().client, {pki().issuer});
+                set(one);
+                one.of_a_client();
+                EXPECT_EQ(one.run(), X509_V_OK);
+                SSL_set_connect_state(one.connection.get());
+                EXPECT_EQ(again(one), nobody) << "another role";
+            }
+            // Two certificates of one issuer: Windows takes the first while it lasts, and refuses the second.
+            a_windows const    here({pki().root});
+            verification const one(client.native(), peer, {brief, lasting});
+            set(one);
+            EXPECT_EQ(one.run(), X509_V_OK);
+            one.at(now + 30 * day);
+            EXPECT_EQ(again(one), nobody) << "another date";
+        };
+        for (int i = 0; i < 5; ++i)
+            all();
+        ERR_clear_error();
+        long const held = live;
+        for (int i = 0; i < 20; ++i)
+            all();
+        ERR_clear_error();
+        EXPECT_LT(live - held, 10) << "the answers that were dropped";
+    }
+    // The same question, and an administrator removed the authority in between, or added it.
+    for (bool const verify_function : {false, true}) {
+        SCOPED_TRACE(verify_function ? "a verify function of the program's" : "OpenSSL's verify function");
+        auto const asks = qb::io::ssl::Context::client();
+        if (verify_function)
+            X509_STORE_set_verify(SSL_CTX_get_cert_store(asks.native()), names_no_certificate);
+        verification const one(asks.native(), pki().server, {pki().issuer});
+        {
+            a_windows const without({});
+            EXPECT_EQ(one.run(), nobody);
+        }
+        X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+        X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
+        a_windows const here({pki().root});
+        EXPECT_EQ(one.run(), X509_V_OK);
+        EXPECT_EQ(X509_STORE_CTX_get_current_cert(one.check.get()) == nullptr, verify_function);
+        EXPECT_EQ(windows.asked, 1);
+        PCCERT_CONTEXT const root = ::CertEnumCertificatesInStore(windows.root, nullptr);
+        ASSERT_NE(root, nullptr);
+        EXPECT_TRUE(::CertDeleteCertificateFromStore(root)); // gives the context back too
+        EXPECT_EQ(again(one), nobody) << "the same question, later";
+    }
+}
+
+/**
+ * @test One X509_STORE_CTX for two chains, or for one chain at two dates: each verification asks Windows and has its own
+ *       answer, whichever came first. So where the two chains end at one root, where the two verifications end on the same
+ *       certificate, and where the store has a verify function of the program's, after which OpenSSL names no certificate
+ */
+TEST(SslWindowsTrust, OneContextVerifiesTwoChainsAndTwoDates) {
+    a_windows const here({pki().root});
+    identity const  barred       = made("a barred issuer", &pki().root, kind::authority, -day, 90 * day, nullptr, {code_signing_alone()});
+    identity const  barred_twin  = made("qb issuer", &pki().root, kind::authority, -day, 90 * day, &pki().issuer, {code_signing_alone()});
+    identity const  brief        = made("a brief issuer", &pki().root, kind::authority, -day, 10 * day);
+    identity const  under_barred = made("localhost", &barred, kind::server, -day, 90 * day);
+    identity const  under_brief  = made("localhost", &brief, kind::server, -day, 90 * day);
+    identity const  short_lived  = made("localhost", &pki().issuer, kind::server, -day, 10 * day);
+    constexpr int   nobody       = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+    struct question {
+        identity const &peer, &issuer;
+        long            when; // from now; 0: no date chosen
+        int             code;
+        bool            on_the_peer; // the certificate OpenSSL ends on: the peer's, or its issuer
+    };
+    struct {
+        char const *name;
+        question    one, other;
+    } const pairs[] = {
+        {"two chains to one root", {pki().server, pki().issuer, 0, X509_V_OK, true}, {under_barred, barred, 0, nobody, false}},
+        {"one peer, two certificates of its issuer",
+         {pki().server, pki().issuer, 0, X509_V_OK, true},
+         {pki().server, barred_twin, 0, nobody, false}},
+        {"one chain, today and when its issuer is out of date",
+         {under_brief, brief, 0, X509_V_OK, true},
+         {under_brief, brief, 30 * day, nobody, false}},
+        {"one chain at two dates the program chose",
+         {under_brief, brief, 5 * day, X509_V_OK, true},
+         {under_brief, brief, 30 * day, nobody, false}},
+        {"one chain that ends on the peer's certificate at both dates",
+         {short_lived, pki().issuer, 0, X509_V_OK, true},
+         {short_lived, pki().issuer, 30 * day, X509_V_ERR_CERT_HAS_EXPIRED, true}},
+        {"two peers refused on one issuer's certificate",
+         {under_barred, barred, 0, nobody, false},
+         {made("localhost", &barred, kind::server, -day, 90 * day), barred, 0, nobody, false}},
+    };
+    for (bool const verify_function : {false, true})
+        for (bool const the_sent_first : {false, true})
+            for (auto const &pair : pairs)
+                for (bool const swapped : {false, true}) {
+                    SCOPED_TRACE(std::string(pair.name) + (swapped ? ", the other first" : "")
+                                 + (the_sent_first ? ", the certificates sent looked at first" : "")
+                                 + (verify_function ? ", a verify function of the program's" : ""));
+                    if (verify_function && pair.other.code == X509_V_ERR_CERT_HAS_EXPIRED)
+                        continue; // that function reads no date
+                    auto const client = qb::io::ssl::Context::client();
+                    if (verify_function)
+                        X509_STORE_set_verify(SSL_CTX_get_cert_store(client.native()), names_no_certificate);
+                    verification const one(client.native(), pair.one.peer, {});
+                    auto *const        check = one.check.get();
+                    auto *const        param = X509_STORE_CTX_get0_param(check);
+                    if (the_sent_first)
+                        X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_TRUSTED_FIRST);
+                    windows.asked = 0;
+                    for (int turn = 0; turn < 4; ++turn) {
+                        SCOPED_TRACE("verification " + std::to_string(turn + 1));
+                        question const &asked = ((turn % 2 != 0) != swapped) ? pair.other : pair.one;
+                        X509_STORE_CTX_set0_verified_chain(check, nullptr);
+                        X509_STORE_CTX_set_error(check, X509_V_OK);
+                        X509_STORE_CTX_set_cert(check, asked.peer.x509.get());
+                        while (sk_X509_num(one.sent.get()) > 0)
+                            sk_X509_pop(one.sent.get());
+                        sk_X509_push(one.sent.get(), asked.issuer.x509.get());
+                        if (asked.when != 0)
+                            one.at(std::time(nullptr) + asked.when);
+                        else
+                            X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_USE_CHECK_TIME);
+                        EXPECT_EQ(one.run(), asked.code);
+                        EXPECT_EQ(windows.asked, turn + 1);
+                        X509 const *const ended_on = X509_STORE_CTX_get_current_cert(check);
+                        if (verify_function && asked.code == X509_V_OK)
+                            EXPECT_EQ(ended_on, nullptr);
+                        else
+                            EXPECT_EQ(ended_on, (asked.on_the_peer ? asked.peer : asked.issuer).x509.get());
+                    }
+                    ERR_clear_error();
+                }
+    // The first is the program's own authority's, by an issuer that was sent; the second is Windows'. Nothing tells the end of
+    // the first but the question.
+    auto const     client = qb::io::ssl::Context::client();
+    identity const own    = made("an authority of the program's", nullptr, kind::authority, -day, day);
+    identity const middle = made("an issuer of the program's", &own, kind::authority, -day, day);
+    identity const its    = made("localhost", &middle, kind::server, -day, day);
+    X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), own.x509.get());
+    X509_STORE_set_verify(SSL_CTX_get_cert_store(client.native()), names_no_certificate);
+    verification const one(client.native(), its, {middle});
+    windows.asked = 0;
+    EXPECT_EQ(one.run(), X509_V_OK);
+    EXPECT_EQ(windows.asked, 0);
+    X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+    X509_STORE_CTX_set_cert(one.check.get(), pki().server.x509.get());
+    sk_X509_set(one.sent.get(), 0, pki().issuer.x509.get());
+    EXPECT_EQ(one.run(), X509_V_OK);
     EXPECT_EQ(windows.asked, 1);
-    ERR_clear_error();
-    std::filesystem::remove(file);
+}
+
+/**
+ * @test A root that names another serial number as its issuer's: Windows takes it, and OpenSSL, which does not see it as its
+ *       own issuer, searches above it. Windows is asked once, and the peer is refused with the code it gets when the program
+ *       holds that root, 2 or 31 by OpenSSL's version
+ */
+TEST(SslWindowsTrust, ARootThatIsNotItsOwnIssuerIsAskedForOnce) {
+    for (auto const *const identifier : {"DER:30:03:82:01:63", "DER:30:09:80:04:01:02:03:04:82:01:63"}) { // the serial, the key too
+        SCOPED_TRACE(identifier);
+        identity const root         = made("a root that names another", nullptr, kind::authority, -day, day, nullptr,
+                                           {{NID_subject_key_identifier, "DER:04:04:01:02:03:04"}, {NID_authority_key_identifier, identifier}});
+        identity const peer         = made("localhost", &root, kind::server, -day, day);
+        int            from_windows = X509_V_OK, from_the_program = X509_V_OK;
+        for (bool const the_programs : {true, false}) {
+            a_windows const here({the_programs ? pki().root : root});
+            EXPECT_EQ(a_windows::trusts(peer, {}, false), !the_programs);
+            auto const client = qb::io::ssl::Context::client();
+            if (the_programs)
+                X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), root.x509.get());
+            windows.asked                                    = 0;
+            (the_programs ? from_the_program : from_windows) = verification(client.native(), peer, {}).run();
+            EXPECT_EQ(windows.asked, the_programs ? 0 : 1); // ROOT holds nothing by that name: 0
+        }
+        EXPECT_NE(from_windows, X509_V_OK);
+        EXPECT_EQ(from_windows, from_the_program);
+    }
+}
+
+/**
+ * @test Windows is asked once for a peer that sends certificates of its own by the root's name: one that signed itself, which OpenSSL does not
+ * take for the root; a line of certificates by that name, each of which it tries to go on from again, under a root it does not see as its own
+ * issuer. Both ways OpenSSL can look: the authorities first or the certificates sent
+ */
+TEST(SslWindowsTrust, CertificatesByTheRootsNameAskWindowsNoMore) {
+    auto const by_key = [](int own, int issuers) {
+        auto const byte = [](int one) {
+            return "0" + std::to_string(one);
+        };
+        return std::vector<std::pair<int, std::string>>{
+            {NID_subject_key_identifier, "DER:04:01:" + byte(own)}, {NID_authority_key_identifier, "DER:30:03:80:01:" + byte(issuers)}
+        };
+    };
+    identity const root   = made("a root", nullptr, kind::authority, -day, day, nullptr, by_key(1, 1));
+    identity const issuer = made("its issuer", &root, kind::authority, -day, day, nullptr, by_key(2, 1));
+    identity const lured  = made("its issuer", &root, kind::authority, -day, day, &issuer, by_key(2, 3));
+    identity const alike  = made("a root", nullptr, kind::authority, -day, day, nullptr, {{NID_subject_key_identifier, "DER:04:01:03"}});
+    identity const odd =
+        made("an odd root", nullptr, kind::authority, -day, day, nullptr, {{NID_authority_key_identifier, "DER:30:03:82:01:63"}});
+    identity const        below = made("the odd root's issuer", &odd, kind::authority, -day, day);
+    identity const        off   = made("the odd root's issuer", &odd, kind::authority, -day, day, &below, by_key(9, 4));
+    identity const        peer  = made("localhost", &issuer, kind::server, -day, day);
+    identity const        under = made("localhost", &below, kind::server, -day, day);
+    std::vector<identity> line{off};
+    for (int key = 4; key < 9; ++key)
+        line.push_back(made("an odd root", nullptr, kind::authority, -day, day, nullptr, by_key(key, key + 1)));
+    line.push_back(below);
+    for (bool const the_sent_first : {false, true})
+        for (bool const in_a_line : {false, true}) {
+            SCOPED_TRACE(std::string(in_a_line ? "a line of certificates by the root's name" : "one certificate by the root's name")
+                         + (the_sent_first ? ", the certificates sent looked at first" : ""));
+            a_windows const             here({in_a_line ? odd : root});
+            std::vector<identity> const sent = in_a_line ? line : std::vector{lured, alike, issuer};
+            ASSERT_TRUE(a_windows::trusts(in_a_line ? under : peer, sent, false));
+            auto const         client = qb::io::ssl::Context::client();
+            verification const one(client.native(), in_a_line ? under : peer, sent);
+            if (the_sent_first)
+                X509_VERIFY_PARAM_clear_flags(X509_STORE_CTX_get0_param(one.check.get()), X509_V_FLAG_TRUSTED_FIRST);
+            windows.asked = 0;
+            EXPECT_NE(one.run(), X509_V_OK);
+            EXPECT_EQ(windows.asked, 1);
+        }
+}
+
+/**
+ * @test An authority the program names is added to those Windows trusts, whichever of the two the context was given first
+ *       and however the program gave its own: OpenSSL's default locations do the same elsewhere. What Windows refuses stays
+ *       refused. A context that loaded no authority of the system's trusts the program's alone, whatever its peer sends, and
+ *       never comes to Windows; the client the TLS page gives for that is one
+ */
+TEST(SslWindowsTrust, AnAuthorityOfTheProgramsIsAddedToWindowsUnlessItIsAlone) {
+    using qb::io::ssl::Context;
+    using qb::io::ssl::TlsVersion;
+    using qb::io::ssl::VerifyMode;
+    identity const  own     = made("an authority of the program's", nullptr, kind::authority, -day, day);
+    identity const  stopped = made("an authority Windows stopped", nullptr, kind::authority, -day, day);
+    a_file_of const file(own.x509.get());
+    a_windows const here({pki().root, stopped}, only(stopped, dated(CERT_DISALLOWED_FILETIME_PROP_ID, -day)));
+    auto const      a_client = [] {
+        return Context::adopt(SSL_CTX_new(TLS_client_method()));
+    };
+    auto const its_clients = [] {
+        return a_server(pki().server, {pki().issuer});
+    };
+    struct {
+        char const              *name;
+        std::function<Context()> made;
+        bool                     adds, serves;
+    } const ways[] = {
+        {"client(), trust()", [&] { return Context::client().trust(file.path()); }, true, false},
+        {"client(), OpenSSL's own call on the context",
+         [&] {
+             auto context = Context::client();
+             EXPECT_EQ(SSL_CTX_load_verify_locations(context.native(), file.path().c_str(), nullptr), 1);
+             return context;
+         },
+         true, false},
+        {"client(), the certificate added to its store",
+         [&] {
+             auto context = Context::client();
+             EXPECT_EQ(X509_STORE_add_cert(SSL_CTX_get_cert_store(context.native()), own.x509.get()), 1);
+             return context;
+         },
+         true, false},
+        {"client(), load_ca_certificates()",
+         [&] {
+             auto context = Context::client();
+             EXPECT_TRUE(qb::io::ssl::load_ca_certificates(context.native(), file.path()));
+             return context;
+         },
+         true, false},
+        {"a raw context, trust_system() then trust()", [&] { return a_client().trust_system().trust(file.path()).verify(VerifyMode::peer); },
+         true, false},
+        {"a raw context, trust() then trust_system()", [&] { return a_client().trust(file.path()).trust_system().verify(VerifyMode::peer); },
+         true, false},
+        {"a server, trust() then trust_system()",
+         [&] { return its_clients().trust(file.path()).trust_system().verify(VerifyMode::peer_require); }, true, true},
+        {"the file alone, as the TLS page writes it",
+         [&] {
+             return Context::adopt(SSL_CTX_new(TLS_client_method())).min_version(TlsVersion::v1_2).trust(file.path()).verify(VerifyMode::peer);
+         },
+         false, false},
+        {"a raw context, the file and OpenSSL's default locations by OpenSSL's own calls",
+         [&] {
+             auto context = a_client();
+             EXPECT_EQ(SSL_CTX_set_default_verify_paths(context.native()), 1);
+             EXPECT_EQ(SSL_CTX_load_verify_locations(context.native(), file.path().c_str(), nullptr), 1);
+             return context.verify(VerifyMode::peer);
+         },
+         false, false},
+        {"client(), its store replaced",
+         [&] {
+             auto        context = Context::client();
+             X509_STORE *store   = X509_STORE_new();
+             EXPECT_EQ(X509_STORE_add_cert(store, own.x509.get()), 1);
+             SSL_CTX_set_cert_store(context.native(), store); // which takes it
+             return context;
+         },
+         false, false},
+        {"a server, trust()", [&] { return its_clients().trust(file.path()).verify(VerifyMode::peer_require); }, false, true},
+    };
+    for (auto const &way : ways) {
+        SCOPED_TRACE(way.name);
+        auto const judges = way.made();
+        ASSERT_TRUE(judges.ok()) << judges.error();
+        auto const verdict = [&](identity const &authority, std::vector<identity> const &sent) {
+            identity const shown = made("localhost", &authority, way.serves ? kind::client : kind::server, -day, day);
+            auto const peer = way.serves ? Context::adopt(SSL_CTX_new(TLS_client_method())) : Context::adopt(SSL_CTX_new(TLS_server_method()));
+            show(peer.native(), shown, sent);
+            windows.opened = windows.searched = windows.asked = 0;
+            auto const end = way.serves ? handshake(peer.native(), judges.native()).run(true) : handshake(judges.native(), peer.native()).run();
+            ERR_clear_error();
+            return end;
+        };
+        EXPECT_EQ(verdict(own, {}), accepted) << "the program's own";
+        EXPECT_EQ(windows.asked, 0);
+        EXPECT_EQ(verdict(pki().issuer, {pki().issuer}), way.adds ? accepted : nobody_trusts_it) << "what Windows alone trusts";
+        EXPECT_EQ(windows.asked, way.adds ? 1 : 0);
+        EXPECT_EQ(verdict(stopped, {}), nobody_trusts_it) << "what Windows refuses";
+        EXPECT_EQ(windows.asked, way.adds ? 1 : 0);
+        if (!way.adds) {
+            EXPECT_EQ(windows.opened + windows.searched, 0);
+        }
+    }
 }
 
 /**
@@ -1420,6 +1957,138 @@ TEST(SslWindowsTrust, WindowsJudgesAtTheProgramsDate) {
 }
 
 /**
+ * @test At a date the program chose, an issuer or a root that is out of date then brings no authority, though it is good
+ *       today and Windows says nothing of it: not even through another certificate of the same issuer, good at that date,
+ *       which Windows refuses, whoever holds each. One that Windows accepts brings it. In both roles, later and earlier than
+ *       today, the date set on the context or on the connection, X509_V_FLAG_NO_CHECK_TIME beside it or not
+ */
+TEST(SslWindowsTrust, EveryCertificateIsJudgedAtTheProgramsDate) {
+    struct {
+        char const *name;
+        long        from, to, when; // the dates of what is out of date at `when`
+        ended       end;            // OpenSSL's, for it
+    } const dates[] = {
+        {"expired by then", -20 * day, 10 * day, 30 * day, expired},
+        {"not valid yet then", -5 * day, 90 * day, -10 * day, {false, X509_V_ERR_CERT_NOT_YET_VALID}}
+    };
+    enum where { nowhere, on_the_context, on_the_connection, beside_no_check };
+    for (auto const &date : dates)
+        for (bool const of_a_client : {false, true})
+            for (where const set : {on_the_context, on_the_connection, beside_no_check}) {
+                SCOPED_TRACE(std::string(date.name) + (of_a_client ? ", a server verifies" : ", a client verifies")
+                             + (set == on_the_context      ? ", on the context"
+                                : set == on_the_connection ? ", on the connection"
+                                                           : ", with NO_CHECK_TIME"));
+                auto const verified = [&](identity const &issuer, std::vector<identity> const &sent, where chosen) {
+                    identity const peer = made("localhost", &issuer, of_a_client ? kind::client : kind::server, -50 * day, 50 * day);
+                    auto client = of_a_client ? qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method())) : qb::io::ssl::Context::client();
+                    auto server = of_a_client ? a_server(pki().server, {pki().issuer}) : a_server(peer, sent);
+                    if (of_a_client) {
+                        show(client.native(), peer, sent);
+                        server.trust_system().verify(qb::io::ssl::VerifyMode::peer_require);
+                    }
+                    std::time_t const then = std::time(nullptr) + date.when;
+                    if (chosen == on_the_context)
+                        X509_VERIFY_PARAM_set_time(SSL_CTX_get0_param(of_a_client ? server.native() : client.native()), then);
+                    handshake   one(client.native(), server.native());
+                    auto *const param = SSL_get0_param(of_a_client ? one.server.get() : one.client.get());
+                    if (chosen == on_the_connection || chosen == beside_no_check)
+                        X509_VERIFY_PARAM_set_time(param, then);
+                    if (chosen == beside_no_check)
+                        X509_VERIFY_PARAM_set_flags(param, X509_V_FLAG_NO_CHECK_TIME);
+                    auto const end = one.run(of_a_client);
+                    ERR_clear_error();
+                    return end;
+                };
+                identity const brief   = made("an issuer", &pki().root, kind::authority, date.from, date.to);
+                identity const refused = made("an issuer", &pki().root, kind::authority, -60 * day, 90 * day, &brief, {code_signing_alone()});
+                identity const lasting = made("an issuer", &pki().root, kind::authority, -60 * day, 90 * day, &brief);
+                {
+                    a_windows const here({pki().root});
+                    EXPECT_EQ(verified(pki().issuer, {pki().issuer}, set), accepted);
+                    EXPECT_EQ(verified(brief, {brief}, nowhere), accepted) << "today";
+                    EXPECT_EQ(verified(brief, {brief}, set), nobody_trusts_it);
+                    EXPECT_EQ(verified(brief, {brief, refused}, set), nobody_trusts_it);
+                    EXPECT_EQ(verified(brief, {refused, brief}, set), nobody_trusts_it);
+                    EXPECT_EQ(verified(brief, {brief, lasting}, set), accepted) << "beside one that lasts";
+                    EXPECT_EQ(verified(brief, {lasting, brief}, set), accepted) << "beside one that lasts, sent first";
+                }
+                {
+                    a_windows const here({pki().root}, {}, {brief});
+                    EXPECT_EQ(verified(brief, {refused}, set), nobody_trusts_it) << "Windows holds the one out of date";
+                    EXPECT_EQ(verified(brief, {lasting}, set), accepted) << "Windows holds the one out of date";
+                }
+                {
+                    a_windows const here({pki().root}, {}, {lasting});
+                    EXPECT_EQ(verified(brief, {brief}, set), date.end) << "Windows holds the one that lasts";
+                }
+                identity const  root  = made("a root", nullptr, kind::authority, date.from, date.to);
+                identity const  under = made("an issuer", &root, kind::authority, -60 * day, 90 * day);
+                a_windows const here({root});
+                EXPECT_EQ(verified(under, {under}, nowhere), accepted) << "today";
+                EXPECT_EQ(verified(under, {under}, set), nobody_trusts_it);
+            }
+}
+
+/**
+ * @test The first and the last second of an issuer and of a root: where OpenSSL alone takes the chain of an authority the
+ *       program named, the one of Windows' is taken; where it finds a date wrong, no authority is given. The second a
+ *       certificate ends at is one of those: Windows still takes it, OpenSSL does not. The peer's own dates are OpenSSL's
+ */
+TEST(SslWindowsTrust, TheFirstAndTheLastSecondAreThoseOfOpenSsl) {
+    auto const second_of = [](ASN1_TIME const *time) {
+        std::tm parts{};
+        EXPECT_EQ(ASN1_TIME_to_tm(time, &parts), 1);
+        return ::_mkgmtime(&parts);
+    };
+    enum element { of_the_peer, of_the_issuer, of_the_root };
+    auto const client = qb::io::ssl::Context::client();
+    for (element const edge : {of_the_peer, of_the_issuer, of_the_root}) {
+        auto const from = [&](element one) {
+            return one == edge ? -20 * day : -60 * day;
+        };
+        auto const to = [&](element one) {
+            return one == edge ? 10 * day : 90 * day;
+        };
+        identity const root    = made("a root", nullptr, kind::authority, from(of_the_root), to(of_the_root));
+        identity const issuer  = made("an issuer", &root, kind::authority, from(of_the_issuer), to(of_the_issuer));
+        identity const refused = made("an issuer", &root, kind::authority, -60 * day, 90 * day, &issuer, {code_signing_alone()});
+        identity const peer    = made("localhost", &issuer, kind::server, from(of_the_peer), to(of_the_peer));
+        auto const     own     = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(own.native()), root.x509.get());
+        a_windows const   here({root});
+        X509 *const       which = (edge == of_the_peer ? peer : edge == of_the_issuer ? issuer : root).x509.get();
+        std::time_t const first = second_of(X509_get0_notBefore(which)), last = second_of(X509_get0_notAfter(which));
+        auto const        at = [&](qb::io::ssl::Context const &context, std::vector<identity> const &sent, std::time_t when) {
+            verification const one(context.native(), peer, sent);
+            one.at(when);
+            return one.run();
+        };
+        struct {
+            std::time_t when;
+            int         openssl;
+        } const rows[] = {
+            {first - 1, X509_V_ERR_CERT_NOT_YET_VALID},
+            {first, X509_V_OK},
+            {first + 1, X509_V_OK},
+            {last - 1, X509_V_OK},
+            {last, X509_V_ERR_CERT_HAS_EXPIRED},
+            {last + 1, X509_V_ERR_CERT_HAS_EXPIRED}
+        };
+        for (auto const &row : rows) {
+            SCOPED_TRACE((edge == of_the_peer     ? "the peer, first second "
+                          : edge == of_the_issuer ? "the issuer, first second "
+                                                  : "the root, first second ")
+                         + std::to_string(row.when - first) + ", last second " + std::to_string(row.when - last));
+            EXPECT_EQ(at(own, {issuer}, row.when), row.openssl);
+            int const expected = row.openssl == X509_V_OK || edge == of_the_peer ? row.openssl : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+            EXPECT_EQ(at(client, {issuer}, row.when), expected);
+            EXPECT_EQ(at(client, {issuer, refused}, row.when), expected);
+        }
+    }
+}
+
+/**
  * @test Nothing is fetched: a chain that names a place for its issuer and for its revocation list, and that Windows cannot
  *       complete, connects to neither
  */
@@ -1582,7 +2251,7 @@ TEST(SslWindowsTrust, AThousandHandshakesGiveEverythingBack) {
     for (int i = 0; i < 100; ++i)
         one_of_each();
     EXPECT_EQ(windows.held, 0);
-    EXPECT_EQ(live, before);
+    EXPECT_LT(live - before, 50);
 }
 
 /// Ends such a process, and says what failed in it: GoogleTest prints nothing there, and shows what was written here.
@@ -1604,6 +2273,112 @@ end_of_the_process() {
             end_of_the_process();                   \
         },                                          \
         ::testing::ExitedWithCode(0), "")
+
+/**
+ * @test OpenSSL has no memory for the place a verification keeps its answer in, at the first of a process: that peer is
+ *       refused, and the next is accepted
+ */
+TEST(SslWindowsTrust, APlaceThatCouldNotBeMadeIsMadeByTheNextVerification) {
+    auto const missed = [] {
+        a_windows const    here({pki().root});
+        auto const         client = qb::io::ssl::Context::client();
+        verification const first(client.native(), pki().server, {pki().issuer});
+        refused_of_a_place = 0;
+        EXPECT_EQ(first.run(), X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
+        EXPECT_GT(refused_of_a_place.exchange(-1), 0) << "nothing was refused: OpenSSL does not name its files";
+        EXPECT_EQ(verification(client.native(), pki().server, {pki().issuer}).run(), X509_V_OK);
+    };
+    IN_A_PROCESS_OF_ITS_OWN(missed);
+}
+
+/**
+ * @test OpenSSL lacks memory from the first verification of a process on, one allocation later each time: as soon as there
+ *       is enough, the peer is accepted. Then one allocation is refused, each in turn: the next verification is accepted
+ */
+TEST(SslWindowsTrust, MemoryThatLacksRefusesOneVerification) {
+    auto const swept = [] {
+        a_windows const here({pki().root});
+        auto const      client   = qb::io::ssl::Context::client();
+        auto const      verified = [&](long which, bool since) {
+            verification const one(client.native(), pki().server, {pki().issuer});
+            refused_since  = since;
+            until_refused  = which;
+            int const code = one.run();
+            until_refused  = 0;
+            ERR_clear_error();
+            return code;
+        };
+        // A certificate whose extensions OpenSSL lacked memory to read stays invalid: these two serve every verification here,
+        // where a connection has its own.
+        for (auto const *const one : {&pki().server, &pki().issuer})
+            ASSERT_EQ(X509_check_purpose(one->x509.get(), -1, 0), 1);
+        long enough = 1;
+        while (verified(enough, true) != X509_V_OK && enough < 5000)
+            ++enough;
+        EXPECT_GT(enough, 50);
+        ASSERT_LT(enough, 5000) << "no peer is accepted in this process any more";
+        for (long which = 1; which <= enough; ++which) {
+            verified(which, false);
+            ASSERT_EQ(verified(0, false), X509_V_OK) << "after allocation " << which;
+        }
+    };
+    IN_A_PROCESS_OF_ITS_OWN(swept);
+}
+
+/**
+ * @test OpenSSL lacks memory once, at each allocation of a verification in turn. One that ends so can end after Windows
+ *       answered, and OpenSSL then names no certificate. The next with the same X509_STORE_CTX is for another certificate, or
+ *       for others sent, in another role or at another date, which Windows refuses: it never has the first one's answer
+ */
+TEST(SslWindowsTrust, AVerificationThatLackedMemoryLeavesNoAnswerToAnother) {
+    auto const swept = [] {
+        identity const young   = made("localhost", &pki().issuer, kind::server, -day, day);
+        identity const refused = made("qb issuer", &pki().root, kind::authority, -day, day, &pki().issuer, {code_signing_alone()});
+        identity const brief   = made("an issuer", &pki().root, kind::authority, -day, 10 * day);
+        identity const lasting = made("an issuer", &pki().root, kind::authority, -2 * day, 90 * day, &brief, {code_signing_alone()});
+        identity const under   = made("localhost", &brief, kind::server, -day, 90 * day);
+        for (auto const *const one : {&pki().server, &pki().client, &pki().issuer, &young, &refused, &brief, &lasting, &under})
+            ASSERT_EQ(X509_check_purpose(one->x509.get(), -1, 0), 1); // read now: one read without memory stays invalid
+        auto const client = qb::io::ssl::Context::client();
+        auto const sweep  = [&](char const *what, identity const &peer, std::vector<identity> const &sent, bool of_a_client,
+                                std::function<void(verification const &)> const &change) {
+            SCOPED_TRACE(what);
+            int answered = 0; // those that ended with Windows' answer and no certificate named
+            for (long which = 1, left = 0; left == 0; ++which) {
+                ASSERT_LT(which, 5000);
+                verification const one(client.native(), peer, sent);
+                if (of_a_client)
+                    one.of_a_client();
+                windows.asked  = 0;
+                until_refused  = which;
+                int const code = one.run();
+                left           = until_refused.exchange(0); // some left: nothing was refused, the last turn
+                if (code != X509_V_OK && windows.asked == 1 && X509_STORE_CTX_get_current_cert(one.check.get()) == nullptr)
+                    ++answered;
+                change(one);
+                X509_STORE_CTX_set0_verified_chain(one.check.get(), nullptr);
+                X509_STORE_CTX_set_error(one.check.get(), X509_V_OK);
+                EXPECT_EQ(one.run(), X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY) << "after allocation " << which;
+                ERR_clear_error();
+            }
+            EXPECT_GT(answered, 0);
+        };
+        {
+            a_windows const here({pki().root}, dated(CERT_NOT_BEFORE_FILETIME_PROP_ID, -10 * day)); // no peer issued since then
+            sweep("another certificate", pki().server, {pki().issuer}, false,
+                  [&](verification const &one) { X509_STORE_CTX_set_cert(one.check.get(), young.x509.get()); });
+        }
+        {
+            a_windows const here({pki().root});
+            sweep("another certificate sent", pki().server, {pki().issuer}, false,
+                  [&](verification const &one) { sk_X509_set(one.sent.get(), 0, refused.x509.get()); });
+            sweep("another date", under, {brief, lasting}, false, [](verification const &one) { one.at(std::time(nullptr) + 30 * day); });
+        }
+        a_windows const here({pki().root}, purposes(CERT_ENHKEY_USAGE_PROP_ID, {szOID_PKIX_KP_CLIENT_AUTH}));
+        sweep("another role", pki().client, {pki().issuer}, true, [](verification const &one) { SSL_set_connect_state(one.connection.get()); });
+    };
+    IN_A_PROCESS_OF_ITS_OWN(swept);
+}
 
 /**
  * @test ROOT is opened by the first verification that needs it, once a process. An opening that fails, or that cannot
@@ -1824,7 +2599,8 @@ private:
 
 /**
  * @test What Windows' store Disallowed holds, or a group policy's, is refused: the peer, its issuer, its root. So is an
- *       issuer it holds when an expired certificate of the same issuer is sent too, or is known to Windows alone
+ *       issuer it holds when an expired certificate of the same issuer is sent too, or is known to Windows alone. A current
+ *       certificate of that issuer is another matter: Windows accepts the peer through it, and so does qb
  */
 TEST(SslWindowsTrust, WhatWindowsDisallowsIsRefused) {
     the_file const file;
@@ -1834,11 +2610,12 @@ TEST(SslWindowsTrust, WhatWindowsDisallowsIsRefused) {
             identity      root   = made("a root", nullptr, kind::authority, -3000 * day, 3000 * day);
             identity      issuer = made("an issuer", &root, kind::authority, -900 * day, 900 * day);
             identity      twin   = made("an issuer", &root, kind::authority, -1800 * day, -day, &issuer);
+            identity      other  = made("an issuer", &root, kind::authority, -800 * day, 800 * day, &issuer);
             in_both_roles peer{issuer, -100 * day, 200 * day};
         };
-        chain const           nothing, of_the_peer, of_the_issuer, of_the_root, of_the_twin, of_the_held_twin, of_the_policy;
-        std::vector<identity> banned{of_the_peer.peer.server, of_the_peer.peer.client, of_the_issuer.issuer,
-                                     of_the_root.root,        of_the_twin.issuer,      of_the_held_twin.issuer};
+        chain const           nothing, of_the_peer, of_the_issuer, of_the_root, of_the_twin, of_the_held_twin, of_the_policy, of_the_other;
+        std::vector<identity> banned{of_the_peer.peer.server, of_the_peer.peer.client, of_the_issuer.issuer, of_the_root.root,
+                                     of_the_twin.issuer,      of_the_held_twin.issuer, of_the_other.issuer};
         a_registry_of_its_own ours(file.path());
         for (auto const &one : banned)
             ours.hold("Software\\Microsoft\\SystemCertificates\\Disallowed", one);
@@ -1863,6 +2640,8 @@ TEST(SslWindowsTrust, WhatWindowsDisallowsIsRefused) {
             {"the issuer, an expired one sent after it", of_the_twin, {of_the_twin.issuer, of_the_twin.twin}, false},
             {"the issuer, an expired one sent before it", of_the_twin, {of_the_twin.twin, of_the_twin.issuer}, false},
             {"the issuer, an expired one in Windows' store alone", of_the_held_twin, {of_the_held_twin.issuer}, false},
+            {"the issuer, a current one sent after it", of_the_other, {of_the_other.issuer, of_the_other.other}, true},
+            {"the issuer, a current one sent before it", of_the_other, {of_the_other.other, of_the_other.issuer}, true},
             {"the issuer, by a policy", of_the_policy, {of_the_policy.issuer}, false},
             {"the issuer, by a policy, an expired one sent too", of_the_policy, {of_the_policy.issuer, of_the_policy.twin}, false},
         };
@@ -1906,7 +2685,7 @@ TEST(SslWindowsTrust, ThreadsShareOneContext) {
 // =============================================================================
 
 /**
- * @test A TLS socket with no context of the program's trusts what Windows trusts
+ * @test A TLS socket with no context of the program's trusts what Windows trusts, or what SSL_CERT_FILE names and nothing else
  */
 TEST(SslWindowsTrust, ASocketsOwnContextTrustsWindows) {
     auto const shaken = [] {
@@ -1930,13 +2709,22 @@ TEST(SslWindowsTrust, ASocketsOwnContextTrustsWindows) {
         a_windows const here({pki().root});
         EXPECT_EQ(shaken(), accepted);
     }
-    a_windows const here({});
-    EXPECT_EQ(shaken(), nobody_trusts_it);
+    {
+        a_windows const here({});
+        EXPECT_EQ(shaken(), nobody_trusts_it);
+    }
+    a_windows const here({pki().root});
+    a_file_of const others(made("an authority of the program's", nullptr, kind::authority, -day, day).x509.get()), root(pki().root.x509.get());
+    ::_putenv_s(X509_get_default_cert_file_env(), others.path().c_str());
+    EXPECT_EQ(shaken(), nobody_trusts_it) << "SSL_CERT_FILE is trusted alone";
+    ::_putenv_s(X509_get_default_cert_file_env(), root.path().c_str());
+    EXPECT_EQ(shaken(), accepted);
+    EXPECT_EQ(windows.asked, 0);
 }
 
 #ifdef QB_HAS_QUIC
 /**
- * @test A QUIC client trusts what Windows trusts
+ * @test A QUIC client trusts what Windows trusts, or what SSL_CERT_FILE names and nothing else
  */
 TEST(SslWindowsTrust, AQuicClientTrustsWindows) {
     using qb::io::test::generated_identity;
@@ -1978,8 +2766,17 @@ TEST(SslWindowsTrust, AQuicClientTrustsWindows) {
         EXPECT_TRUE(connects());
         EXPECT_EQ(windows.asked, 1);
     }
-    a_windows const here({});
-    EXPECT_FALSE(connects());
+    {
+        a_windows const here({});
+        EXPECT_FALSE(connects());
+    }
+    a_windows const here({authority});
+    a_file_of const others(made("an authority of the program's", nullptr, kind::authority, -day, day).x509.get()), its(authority.x509.get());
+    ::_putenv_s(X509_get_default_cert_file_env(), others.path().c_str());
+    EXPECT_FALSE(connects()) << "SSL_CERT_FILE is trusted alone";
+    ::_putenv_s(X509_get_default_cert_file_env(), its.path().c_str());
+    EXPECT_TRUE(connects());
+    EXPECT_EQ(windows.asked, 0);
 }
 #endif
 
