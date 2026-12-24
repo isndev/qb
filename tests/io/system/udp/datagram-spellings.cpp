@@ -709,6 +709,234 @@ TEST(UdpDatagramSpellings, AnObjectOverAnArgumentItOnlyNamesPublishesAndChains) 
 }
 
 namespace datagram_spellings_test {
+/// A datagram transport of a program's own, as 3.3.0 let one be written -- each read is one datagram, a queue and a
+/// `write()` of its own --, with a member under EVERY name the async layer asks of qb's `transport::udp`, each of a
+/// type that would answer, and each counting its calls: none of them is the library's to call.
+struct ItsOwnTransport : qb::io::stream<qb::io::udp::socket> {
+    static constexpr bool has_reset_on_pending_read = true;
+    struct answer {
+        bool taken  = true;
+        bool capped = false;
+    };
+    struct queue : qb::allocator::pipe<char> {
+        int *asked = nullptr;
+        answer
+        append(char) noexcept {
+            ++*asked;
+            return {};
+        }
+    };
+    ItsOwnTransport() noexcept {
+        _queue.asked = &asked;
+    }
+
+    qb::io::endpoint to;
+    int              writes      = 0;
+    mutable int      asked       = 0;
+    int              _write_pass = 0, _head_tries = 0;
+
+    [[nodiscard]] queue &
+    out() noexcept {
+        return _queue;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _queue.size();
+    }
+    [[nodiscard]] bool
+    head_writes_on() const noexcept { // the program's: whether its head goes to every replica
+        ++asked;
+        return true;
+    }
+    [[nodiscard]] bool
+    kept_head_may_leave() const noexcept {
+        ++asked;
+        return true;
+    }
+    [[nodiscard]] queue &
+    out_as_it_stands() noexcept {
+        ++asked;
+        return _queue;
+    }
+    void
+    seal_datagram() noexcept {
+        ++asked;
+    }
+    [[nodiscard]] bool
+    datagram_begun() const noexcept {
+        ++asked;
+        return true;
+    }
+    void
+    cut_datagram() noexcept {
+        ++asked;
+    }
+    [[nodiscard]] bool
+    begins_past_the_cap() const noexcept {
+        ++asked;
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    datagram_place() const noexcept {
+        ++asked;
+        return 0;
+    }
+    [[nodiscard]] int
+    write() noexcept {
+        ++writes;
+        const int sent = transport().write(_queue.begin(), _queue.size(), to);
+        _queue.reset();
+        return sent;
+    }
+
+private:
+    queue _queue;
+};
+struct ItsOwnObject
+    : ItsOwnTransport
+    , qb::io::async::output<ItsOwnObject> {};
+
+/// A datagram transport of a program's own with NO member of a new name: three-octet records, and a `write()` that
+/// sends one of them a call, or answers an error of its own.
+struct Records : qb::io::stream<qb::io::udp::socket> {
+    static constexpr bool has_reset_on_pending_read = true;
+    qb::io::endpoint      to;
+    int                   writes = 0;
+    int                   answer = 0; ///< Below zero: what `write()` answers, sending nothing.
+    [[nodiscard]] int
+    write() noexcept {
+        ++writes;
+        if (answer < 0)
+            return answer;
+        const int sent = transport().write(out().begin(), 3, to);
+        out().free_front(3);
+        if (pendingWrite() == 0)
+            out().reset();
+        return sent;
+    }
+};
+struct RecordsObject
+    : Records
+    , qb::io::async::output<RecordsObject> {
+    int ended = 0;
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++ended;
+    }
+};
+
+/// A stream object whose class has a member under the name the async layer asks of the datagram transport for the
+/// output it names for refused operands.
+struct StreamWithThatName
+    : qb::io::transport::tcp
+    , qb::io::async::io<StreamWithThatName> {
+    int own = 0;
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out_as_it_stands() noexcept {
+        ++own;
+        return out();
+    }
+};
+
+// What the async layer asks of a datagram transport it asks of `transport::udp`, the base of the object's class, and
+// of nothing else: a class of the program's own is no datagram object of qb's for its members' names and types.
+static_assert(!qb::io::async::detail::answers_what_it_took<ItsOwnObject>);
+static_assert(!qb::io::async::detail::asks_write_passes<ItsOwnObject>);
+static_assert(!qb::io::async::detail::built_on_the_datagram_transport<ItsOwnObject>);
+static_assert(qb::io::async::detail::built_on_the_datagram_transport<Server>);
+static_assert(qb::io::async::detail::built_on_the_datagram_transport<Client>);
+} // namespace datagram_spellings_test
+
+// A datagram transport a program wrote for 3.3.0 gets 3.3.0's from the library, whatever members it has: one
+// `publish()` onto its own queue, one `write()` of its own at the loop's next iteration, one datagram -- and not one
+// of its members is called for a question the library asks of its own transport. (Asked of the object where its class
+// was not built on `transport::udp`, each question was answered by the member of that name: this class took the
+// datagram builder's path and its write pass.)
+TEST(UdpDatagramSpellings, ATransportOfTheProgramsOwnIsAskedNothingUnderTheDatagramTransportsNames) {
+    qb::io::async::init();
+    {
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        ASSERT_EQ(peer.bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+        ItsOwnObject object;
+        object.to = peer.local_endpoint();
+        ASSERT_TRUE(object.transport().init(AF_INET));
+        object.start();
+        static_cast<void>(object.qb::io::async::output<ItsOwnObject>::publish("one"));
+        qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(object.writes, 1) << "one publish, one iteration of the loop: one write() of the program's";
+        EXPECT_EQ(object.asked, 0) << "a member of the program's answered a question of the library's";
+        char             octets[8];
+        qb::io::endpoint from;
+        int              got = -1;
+        EXPECT_TRUE(pump_until([&] { return (got = peer.read(octets, sizeof(octets), from)) > 0; }, 2000ms));
+        EXPECT_EQ(std::string(octets, got > 0 ? static_cast<std::size_t>(got) : 0u), "one");
+        EXPECT_EQ(object.writes, 1);
+        EXPECT_EQ(object.asked, 0);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same holds of a transport with no member of a new name: `has_reset_on_pending_read` is 3.3.0's trait, and says
+// what it said -- each read is one datagram. Its `write()` is called once a writability, however much it left queued
+// (the write pass of qb's own datagram transport would call it on, up to its budget, in the same iteration).
+TEST(UdpDatagramSpellings, ATransportOfTheProgramsOwnHasItsWriteCalledOnceAWritability) {
+    qb::io::async::init();
+    {
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        ASSERT_EQ(peer.bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+        RecordsObject object;
+        object.to = peer.local_endpoint();
+        ASSERT_TRUE(object.transport().init(AF_INET));
+        object.start();
+        static_cast<void>(object.qb::io::async::output<RecordsObject>::publish("one"));
+        static_cast<void>(object.qb::io::async::output<RecordsObject>::publish("two"));
+        qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(object.writes, 1) << "two records queued, one iteration of the loop: one write() of the program's";
+        EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
+        EXPECT_EQ(object.writes, 2);
+        EXPECT_EQ(object.ended, 0);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// And an answer of its `write()` below zero is an error, which ends the object, whatever the value: -3 is
+// `ErrDatagramDropped` for qb's own transport alone, where it says a datagram was retired and the queue goes on.
+TEST(UdpDatagramSpellings, AnAnswerBelowZeroOfAProgramsOwnWriteEndsItsObject) {
+    qb::io::async::init();
+    {
+        RecordsObject object;
+        object.answer = -3;
+        ASSERT_TRUE(object.transport().init(AF_INET));
+        object.start();
+        static_cast<void>(object.qb::io::async::output<RecordsObject>::publish("one"));
+        qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(object.writes, 1);
+        EXPECT_EQ(object.ended, 1) << "the program's error was read as a datagram dropped";
+        qb::io::async::run(EVRUN_NOWAIT);
+        qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(object.writes, 1) << "its write() was called again after its error";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// A stream object's own `out_as_it_stands()` is never called: a publish its end refuses names the object's `out()`,
+// as in 3.3.0.
+TEST(UdpDatagramSpellings, AStreamObjectsOwnMemberUnderTheTransportsNameIsNeverCalled) {
+    qb::io::async::init();
+    {
+        StreamWithThatName object;
+        object.disconnect();
+        static_cast<void>(object.qb::io::async::io<StreamWithThatName>::publish("x")); // refused: the object ends
+        EXPECT_EQ(object.own, 0);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+namespace datagram_spellings_test {
 using bytes = qb::allocator::pipe<char>;
 
 /// Operands of a program's own, by how each is written into a datagram.

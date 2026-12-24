@@ -2300,7 +2300,12 @@ policy.
     protected). **For an application:** inside a class built on either, a BARE call to a function of the program's own
     namespace that has one of those names -- or a bare use of such a variable or type -- now meets the member: a
     private one is a compile error ("is private"), one of the three public ones is taken in silence. Write `::name`
-    there, or the namespace's.
+    there, or the namespace's. What the async layer asks of a datagram transport -- whether its head writes on, the
+    datagram it is building, what became of an operand -- it asks of `transport::udp` as the base of the object's
+    class, and of no other class: a datagram transport of an application's own (`has_reset_on_pending_read`, 3.3.0's
+    trait) keeps 3.3.0's behaviour whatever members it has and under whatever names -- `publish()` onto its own
+    `out()`, one `write()` a writability, an answer of that `write()` below zero an error --, and a stream object's
+    members are never called for a question put to a datagram transport.
   - **What still ends the object.** A failure of the socket itself, its shutdown for sending among them -- `EPIPE`
     (`WSAESHUTDOWN` on Windows, read in MSDN, not run) --, but on Linux for a datagram NAMED to an AF_UNIX destination
     other than the peer the socket is connected to: such a destination answers `EPIPE` too when it shut its receiving

@@ -527,9 +527,24 @@ private:
 };
 
 namespace detail {
-/// A datagram's write pass belongs to the UDP transport. A component with a write
-/// pass of its own supplies these operations itself.
-inline constexpr auto datagram_transport = qb::detail::class_part<qb::io::transport::udp>;
+/**
+ * @brief An object as its datagram transport: `transport::udp`, the base of its class -- qb's own, whose private
+ *        members the async layer asks through `write_pass_access` and `output_access`. NO CANDIDATE for a class that is
+ *        not built on it (Huly QB-1284): every question below is asked through this, so none is answered by a member
+ *        found by its name -- a transport of the program's own, a stream object, whatever they declare and under
+ *        whatever name, are asked nothing here and keep what 3.3.0 gave them. (Called on any class, this handed the
+ *        object itself where it had no such base: a number named `head_writes_on` in a program's transport was read as
+ *        the head's answer, and a stream object's own `out_as_it_stands()` was called.)
+ */
+struct datagram_transport_fn {
+    template <typename T>
+    requires qb::detail::derives_from<qb::io::transport::udp, T>
+    [[nodiscard]] constexpr auto &
+    operator()(T &object) const noexcept {
+        return qb::detail::class_part<qb::io::transport::udp>(object);
+    }
+};
+inline constexpr datagram_transport_fn datagram_transport{};
 
 /**
  * @brief How the async layer reaches what a datagram transport keeps for it (`transport::udp`): the request
@@ -645,13 +660,24 @@ struct output_access {
  */
 template <typename T>
 concept has_datagram_output = requires(component_t<T> &component, char octet) {
-    { output_access::appended(component.out(), octet).taken } -> std::convertible_to<bool>;
-    { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
+    { output_access::appended(datagram_transport(component).out(), octet).taken } -> std::convertible_to<bool>;
+    { output_access::appended(datagram_transport(component).out(), octet).capped } -> std::convertible_to<bool>;
 };
 /// The transport is asked first: a stream object's class is not asked for its `out()` here, where it may have no type yet
 /// (`class_operations::shows_its_out()`). A datagram class's that has none yet is found by the builder.
 template <typename T>
 concept answers_what_it_took = has_datagram_output<T> && !class_operations::shows_its_out<T>();
+
+/**
+ * @brief An object whose component is built on qb's datagram transport (`transport::udp`): the one that is given a
+ *        datagram object's WRITE PASS -- what is queued behind a datagram is written on in the same pass, and a
+ *        datagram the transport retired is answered as nothing (`ErrDatagramDropped`) (Huly QB-1284). Asked of qb's own
+ *        base. `has_reset_on_pending_read` is 3.3.0's trait and keeps 3.3.0's meaning -- each read is one datagram --:
+ *        a transport of the program's own that declares it has its `write()` called once a writability, and an answer
+ *        of its `write()` below zero is an error, as in 3.3.0.
+ */
+template <typename T>
+concept built_on_the_datagram_transport = requires(component_t<T> &component) { datagram_transport(component); };
 
 /// An integral type that is read as a character or a truth value, never as a number: `bool`, `char` and the wide and
 /// Unicode character types. Not `signed char` nor `unsigned char`, which are `int8_t` and `uint8_t`.
@@ -3897,7 +3923,7 @@ private:
                 goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it
             {
                 auto ret = qb_write(Derived);
-                if constexpr (detail::resets_input_per_read<_Derived>) {
+                if constexpr (detail::built_on_the_datagram_transport<_Derived>) {
                     // A datagram the system refused for itself, retired by the transport (Huly QB-1284): written as nothing, the queue goes on.
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
                         ret = 0;
@@ -5985,10 +6011,10 @@ private:
         // A datagram object's queue before the write: what tells a `write()` that took nothing from one that sent an
         // empty datagram, at its first call (`detail::write_on()`).
         [[maybe_unused]] std::size_t queued_before = 0;
-        if constexpr (detail::resets_input_per_read<_Derived>)
+        if constexpr (detail::built_on_the_datagram_transport<_Derived>)
             queued_before = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
         auto raw_ret = qb_write(Derived);
-        if constexpr (detail::resets_input_per_read<_Derived>) {
+        if constexpr (detail::built_on_the_datagram_transport<_Derived>) {
             // A datagram the system refused for itself -- its size, its destination, the network --, retired by the
             // transport (Huly QB-1284): written as nothing, and the queue goes on. It ended the object, deaf to every
             // other peer for one that could not be reached.
@@ -6070,7 +6096,7 @@ private:
                 // -- every pass an EV_WRITE readiness asked for -- costs this path one test.
                 // A DATAGRAM object's pass has written on (`detail::write_on()`), and what it leaves has its watch
                 // from there, out of line: `write_on_in_this_pass()`, the only way here for such an object.
-                if constexpr (!detail::resets_input_per_read<_Derived>) {
+                if constexpr (!detail::built_on_the_datagram_transport<_Derived>) {
                     if (!(this->_async_event.events & EV_WRITE) && is_connected())
                         watch_writability();
                 }
