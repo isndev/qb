@@ -1716,6 +1716,16 @@ policy.
 
 ### Fixed
 
+- **A timed connect to a Unix socket whose server's backlog is full is told refused, not connected (Huly QB-1284).**
+  Linux answers a non-blocking `connect()` to such a socket `EAGAIN`, with nothing under way: the socket stays
+  unconnected, polls writable, and its `SO_ERROR` reads 0. In 3.3.0 `connect(uri, timeout)`, `connect(endpoint,
+  timeout)` and `connect_n(endpoint, timeout)` took that answer for a connect under way and returned 0 at once -- the
+  first write failed with `ENOTCONN`, and a retry policy had counted a success. They now return -1 with `EAGAIN`, as
+  the system told it; over a list of endpoints the next one is tried. The TLS socket's connects tell the same, and make
+  no TLS session on a socket that is not connected. A program that asks a non-blocking connect's error itself asks
+  `qb::io::socket::connect_in_progress(error)`, new: true for `EINPROGRESS` and `EINTR` on POSIX -- a timed connect that
+  a signal interrupts now waits for its end instead of failing --, for `WSAEWOULDBLOCK` on Windows, which is unchanged.
+  `qb::io::socket_no_error()` stays what it is for reads and writes.
 - **The configure says what the compiler answers to a `QB_SANITIZE` it refuses (Huly QB-1284).** A name that is no
   sanitizer's, one the compiler has not for its target (`leak` and `memory` with Apple's clang, `memory` with g++), two
   that exclude each other, a list with a space in it: the configure said "Sanitizers enabled" and every unit of the build

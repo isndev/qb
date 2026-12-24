@@ -1441,6 +1441,23 @@ public:
     QB__DECL static bool not_send_error(int error);
     QB__DECL static bool not_recv_error(int error);
 
+    /**
+     * @brief Whether a connect() that answered -1 with @p error is under way: its end comes with the socket's
+     *        writability. Any other error is that connect's refusal, told as the system gave it (since 3.4).
+     * @details EINPROGRESS, or EINTR, on POSIX; WSAEWOULDBLOCK on Windows. On POSIX a would-block is none of them: it is
+     *          what Linux answers a non-blocking connect() to a Unix socket whose server's backlog is full. Nothing is
+     *          under way then, and the socket, never connected, polls writable with an SO_ERROR of 0: waited for, it was
+     *          handed over as connected (Huly QB-1284). `socket_no_error()` is for reads and writes.
+     */
+    static bool
+    connect_in_progress(int error) noexcept {
+#if defined(_WIN32)
+        return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
+#else
+        return error == EINPROGRESS || error == EINTR;
+#endif
+    }
+
     QB__DECL static const char *strerror(int error);
     QB__DECL static const char *gai_strerror(int error);
 
@@ -1669,7 +1686,9 @@ enum SocketStatus {
 constexpr static const int FD_INVALID = -1;
 
 /**
- * @brief Checks if a socket error is non-fatal
+ * @brief Checks if the error of a read or a write is non-fatal
+ *
+ * A connect()'s is asked of `socket::connect_in_progress()`: a would-block ends one on POSIX.
  *
  * @param error Error code to check
  * @return true if the error is non-fatal

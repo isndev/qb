@@ -227,7 +227,7 @@ Lifecycle and addressing:
 | `connect(std::vector<endpoint> const&)` / `connect(std::vector<endpoint> const&, qb::duration)` | `int` | Since 3.3: connect to the first address of the list that answers; a refused or unrouted one is closed and the next is tried, the timed form giving each attempt `tcp::connect_attempt_budget(time left, addresses left)`. `-1` for an empty list. |
 | `connect(uri const&)` / `connect(uri const&, qb::duration)` | `int` | Connect (optionally timed) to a URI; a host name is tried at every address of the URI's family, in order (3.3). |
 | `connect_v4(host, port)` / `connect_v6(host, port)` / `connect_un(std::filesystem::path const&)` | `int` | Blocking connect to a v4/v6/Unix target; `connect_v4` / `connect_v6` try every address of the host, in order (3.3). |
-| `n_connect(endpoint const&)` / `n_connect(uri const&)` | `int` | Begin a non-blocking connect. |
+| `n_connect(endpoint const&)` / `n_connect(uri const&)` | `int` | Begin a non-blocking connect: `0` when it is made at once, else `-1` and the error says which. `qb::io::socket::connect_in_progress(error)` is true for one under way, whose end the socket's writability tells; any other error is a refusal -- on Linux `EAGAIN` is one, from a Unix socket whose server's backlog is full (3.4). |
 | `n_connect_v4` / `n_connect_v6` / `n_connect_un(std::filesystem::path const&)` | `int` | Non-blocking connect to a v4/v6/Unix target. |
 | `connected()` | `void` | No-op finalizer for a non-blocking connect; overridden by `ssl::socket` to drive the handshake. |
 | `disconnect()` | `int` | Shut down both directions and close the handle. |

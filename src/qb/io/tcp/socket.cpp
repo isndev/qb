@@ -280,7 +280,7 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
                 close(); // a failed connect leaves the descriptor unusable: the next attempt opens its own
             }
             ret = n_connect(endpoints[i]);
-            if (ret == 0 || socket_no_error(qb::io::socket::get_last_errno()))
+            if (ret == 0 || connect_in_progress(qb::io::socket::get_last_errno()))
                 break; // connected, or in progress: the errno is the caller's to read
         }
         return ret;

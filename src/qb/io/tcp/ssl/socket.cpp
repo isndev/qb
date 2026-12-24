@@ -952,13 +952,13 @@ socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration 
 // n_connect()/init_client()), the fd attach, and the inline handshake — so it lives here once.
 int
 socket::finish_client_connect_(int ret, int err, const std::string &hostname) noexcept {
-    if (ret != 0 && !socket_no_error(err) && err != EISCONN)
+    if (ret != 0 && !connect_in_progress(err) && err != EISCONN)
         return ret;
     if (setup_client_ssl(hostname) != 0) // mints the SSL + applies SNI/ALPN/session/verify; records a refusal
         return SocketStatus::Error;      // the marker, the record, the socket shut down as a failed handshake leaves it
     if (!qb::io::ssl::attach_socket(ssl_handle(), native_handle()))
         return not_attached_(); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    if (ret != 0 && socket_no_error(err)) {
+    if (ret != 0 && connect_in_progress(err)) {
         // The connect is under way: its own error, set again -- the setup above can leave another in the thread's (a
         // host with no default certificate file: ENOENT from SSL_CTX_set_default_verify_paths(); on Windows 203, ERROR_ENVVAR_NOT_FOUND,
         // for every client that verifies), and the caller reads this -1 by that error, as n_connect() says (Huly QB-1284).
@@ -1056,7 +1056,7 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
                 close();
             }
             ret = n_connect(endpoints[i], host);
-            if (ret == 0 || socket_no_error(qb::io::socket::get_last_errno()))
+            if (ret == 0 || connect_in_progress(qb::io::socket::get_last_errno()))
                 break;
         }
         return ret;
@@ -1110,7 +1110,7 @@ socket::n_connect(endpoint const &ep, std::string const &hostname) noexcept {
     // reported it as a failure. POSIX errno is untouched by the same calls, which is why nothing
     // else ever saw it.
     const int err = qb::io::socket::get_last_errno();
-    if (ret != 0 && !socket_no_error(err))
+    if (ret != 0 && !connect_in_progress(err))
         return ret;
     if (setup_client_ssl(hostname) != 0)
         return SocketStatus::Error;
