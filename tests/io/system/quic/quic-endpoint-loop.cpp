@@ -1172,7 +1172,6 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
             ASSERT_LT(++held, kHeldInARow) << "the library held the client's flight at every connected";
             client.close();
             server.close();
-            static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
             continue;
         }
         ASSERT_EQ(server.at_connected.size(), 1u) << "the server was told no connected: " << t::spelled(server.told);
@@ -1190,7 +1189,6 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
             EXPECT_GE(unidirectional.value_or(0), 1u);
         }
         server.close();
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20))); // what the close leaves, read
         ++attempt;
     }
     std::cout << "[  LIMIT   ] attempts in the case's shape: " << in_shape << ", with the close in a later drain: " << apart
@@ -1367,7 +1365,6 @@ TEST(QuicEndpointLoop, TheCloseAClientsReadMadeReachesItsServerWhateverTheCloses
         EXPECT_TRUE(ended) << "the client's CONNECTION_CLOSE, written by its read's backend, never reached the server";
         client.close();
         server.close();
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
     }
     qb::io::async::listener::current.clear();
 }
@@ -1467,7 +1464,6 @@ TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldAfterThatReadsPacketDrain
             ASSERT_LT(++given_up, kHeldInARow) << "the library held the flight at every connected";
             client.close();
             server.close();
-            static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
             continue;
         }
         std::cout << "[CONNECTED ] " << (the_client_leaves ? "client" : "server") << " closes from its connected: owed there "
@@ -1481,7 +1477,6 @@ TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldAfterThatReadsPacketDrain
         EXPECT_EQ(peer.closed_with, the_client_leaves ? 7u : 9u) << "the application's code did not reach the peer";
         client.close();
         server.close();
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
         ++row;
         given_up = 0;
     }
@@ -1756,17 +1751,20 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenUntilItsCloseIsTo
     qb::io::quic::tls_config client_tls;
     client_tls.server_name = "localhost";
     client_tls.verify_peer = false;
-    // A server and its client, until the server was told the close -- or, false, until the client's flight was held back.
+    // A server and its client, until the server was told the close and has nothing left to do for that connection: no word of it can
+    // follow. False: the client's flight was held back, and it did not leave.
     const auto told_the_close = [&](auto &server, t::WritingLeavingClient &client, auto const &closed) {
         EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
         EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
         EXPECT_TRUE(pump_until([&] { return client.held || closed(); }, kHang))
             << "the server was told no close: " << t::spelled(server.opened);
-        const bool left = !client.held;
-        if (!left)
+        if (client.held) {
             client.close();
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
-        return left;
+            return false;
+        }
+        EXPECT_TRUE(pump_until([&] { return server.backend()->next_timeout() == std::chrono::steady_clock::time_point::max(); }, kHang))
+            << "the server still holds the connection whose close it told";
+        return true;
     };
     for (int given_up = 0;; ++given_up) {
         ASSERT_LT(given_up, kHeldInARow) << "the library held the client's flight at every connected";
