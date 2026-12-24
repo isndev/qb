@@ -827,7 +827,7 @@ unset(_qb_uri_tables_unit)
 # A door that keeps a callable to call it later owns it, or does not compile (Huly QB-1284; qb/utility/owned_callable.h).
 # owned-callable pins which callables a door may own, what it keeps and which call operator answers; the build contracts
 # hold the refusal of each clause -- its one message, which says what to write --, each beside its control, the same unit
-# written as the message says.
+# written as the message says. connect-name-that-changes: a callback connect asks, and about the call it makes.
 qb_add_test(MODULE qb-io TIER unit NAME owned-callable SOURCES core/owned-callable.cpp DEPENDS ${PROJECT_NAME})
 function(qb_io_owned_callable_contract NAME UNIT MESSAGE)
     qb_add_build_contract(MODULE qb-io NAME ${NAME} SOURCE build-contracts/owned-callable/${UNIT}.cpp
@@ -843,3 +843,5 @@ qb_io_owned_callable_contract(owned-callable-shares-itself shares-itself
                               "shares itself, has no owner to share .nor has what std::move makes.: give std::ref.name.")
 qb_io_owned_callable_contract(owned-callable-changed-by-its-call changed-by-its-call
                               "a call may change this one, the copy and not your object: give std::ref.name. to keep its state in your object, alive until its last call, or std::move.name. to hand it over")
+qb_io_owned_callable_contract(connect-name-that-changes name-that-changes
+                              "a call may change this one, the copy and not your object: give std::ref.name.")

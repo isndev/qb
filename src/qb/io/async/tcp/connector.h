@@ -76,6 +76,7 @@
 
 #include <qb/io.h>
 #include <qb/io/system/sys__socket.h>
+#include <qb/utility/owned_callable.h>
 #include "../../uri.h"
 #include "../../transport/tcp.h"
 #include "../event/io.h"
@@ -217,9 +218,15 @@ concept completion_candidate = !detail::is_a_duration<std::remove_cvref_t<Func_>
 
 template <typename Socket_, typename Func_, typename Negotiator_ = no_negotiation>
 class connector : public std::enable_shared_from_this<connector<Socket_, Func_, Negotiator_>> {
-    qb::detail::kept_callable_t<Func_> func_; /**< Callback function to call when connection completes */
-    static_assert(std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &> || std::is_invocable_v<Func_ &, Socket_ &&>,
-                  "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");
+    qb::detail::owned_callable_t<Func_> func_; /**< The completion, the connector's own */
+    /// The call `deliver()` makes: with the error where the completion takes it, else with the socket alone.
+    static constexpr bool takes_the_error  = std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &>;
+    static constexpr bool takes_the_socket = std::is_invocable_v<Func_ &, Socket_ &&>;
+    static_assert(takes_the_error || takes_the_socket, "a connect's completion takes (Socket &&) or (Socket &&, std::error_code const &)");
+    // The guard is asked about that call; a completion of neither shape has its one refusal above.
+    static_assert(
+        std::conditional_t<takes_the_error, qb::detail::owns_callable<Func_, Socket_ &&, std::error_code const &>,
+                           std::conditional_t<takes_the_socket, qb::detail::owns_callable<Func_, Socket_ &&>, std::true_type>>::value);
     Socket_ socket_; /**< Socket for the connection */
     uri     remote_; /**< URI of the remote endpoint */
     /** `qb::mono_now() + timeout` (`qb::detail::mono_deadline_after`); `qb::mono_time::max()`: none (not positive, or past the end). */
@@ -312,7 +319,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         // A completion that takes the error is handed it -- preferred where a callable accepts both shapes --: the code
         // `failure_code()` composes, the awaiters' `error()` the same. The one-argument form reads
         // the thread's error, set as it always was.
-        if constexpr (std::is_invocable_v<Func_ &, Socket_ &&, std::error_code const &>) {
+        if constexpr (takes_the_error) {
             const std::error_code code = s.is_open() ? std::error_code{} : failure_code(s); // never empty for a failure
             func_(std::move(s), code);
         } else
@@ -663,7 +670,7 @@ public:
      *                    `0` -- or less, or past the clock's end -- means no deadline timer (wait indefinitely for writability).
      */
     connector(Func_ &&func, uri remote, double timeout_sec, bool verify_peer = true)
-        : func_(std::forward<Func_>(func))
+        : func_(qb::detail::to_own<Func_>(func))
         , remote_(std::move(remote))
         , deadline_(qb::detail::mono_deadline_after(timeout_sec))
         , verify_peer_(verify_peer)
@@ -678,7 +685,7 @@ public:
      * @param verify_peer When false, disables TLS peer verification (secure sockets only).
      */
     connector(Func_ &&func, Socket_ &&existing, uri remote, double timeout_sec, bool verify_peer = true)
-        : func_(std::forward<Func_>(func))
+        : func_(qb::detail::to_own<Func_>(func))
         , socket_(std::move(existing))
         , remote_(std::move(remote))
         , deadline_(qb::detail::mono_deadline_after(timeout_sec))
@@ -694,7 +701,7 @@ public:
      * @param verify_peer When false, disables TLS peer verification (secure sockets only).
      */
     connector(Func_ &&func, std::vector<qb::io::endpoint> endpoints, std::string host, double timeout_sec, bool verify_peer = true)
-        : func_(std::forward<Func_>(func))
+        : func_(qb::detail::to_own<Func_>(func))
         , deadline_(qb::detail::mono_deadline_after(timeout_sec))
         , verify_peer_(verify_peer)
         , endpoints_(std::move(endpoints))
@@ -711,7 +718,7 @@ public:
      */
     connector(Func_ &&func, Socket_ &&existing, std::vector<qb::io::endpoint> endpoints, std::string host, double timeout_sec,
               bool verify_peer = true)
-        : func_(std::forward<Func_>(func))
+        : func_(qb::detail::to_own<Func_>(func))
         , socket_(std::move(existing))
         , deadline_(qb::detail::mono_deadline_after(timeout_sec))
         , verify_peer_(verify_peer)
@@ -1001,8 +1008,12 @@ public:
  * @tparam Func_ The callback function type that will be called on connection completion
  * @param remote URI of the remote endpoint to connect to
  * @param func Called once when the connect completes: with the connected socket, or with one never open (`connector`:
- *             the thread's last error, a TLS handshake's `tls_failure()`). Kept until then as `std::thread` keeps its
- *             callable (since 3.4): a temporary is moved in, a name is copied, `std::ref(cb)` shares the caller's own
+ *             the thread's last error, a TLS handshake's `tls_failure()`). The connector owns it (since 3.4): a temporary
+ *             and a `std::move(cb)` are moved in, a name is copied, and `std::ref(cb)` shares the caller's own, which must
+ *             then outlive the answer. A name whose copy may not be the same callable does not compile -- a `mutable`
+ *             lambda with a capture, a `std::function`, a class that does not copy, that shares itself, that may be a base
+ *             of the object --, and the message says what to write. A copy does not see what the program changes in its
+ *             own object after this call; what no trait can see is said in qb/utility/owned_callable.h
  * @param timeout Connection timeout in seconds (`0` = no deadline, same as before)
  * @param verify_peer For secure transports, whether to verify the server
  *                    certificate chain + hostname (default `true`, secure).
