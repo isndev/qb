@@ -38,9 +38,9 @@ is `A::ALT`. Every branch of a governing conditional is governed, `#else` too, a
     names a build-mode macro, a derived one or the identifier `debug` (over every header read, to a fixpoint) -- its own
     parameters aside, which stand for the arguments, read on the line that writes them --; a conditional on a derived
     macro governs. Two exceptions. A logging level's name, `LogLevel::DEBUG`, in a replacement that is whole one
-    parenthesis cast to `void`, `(void) (...)`: the expansion has no value, so the name selects none (the four logging
-    macros of qbm-http's logger.h are all it answers); where an operator in it writes, `(void) (n = Mode::DEBUG)`,
-    what it writes is a value, and the name counts. And `EV_FEATURES` derives nothing by the two `#define` lines
+    parenthesis cast to `void`, `(void) (...)`: the name alone derives nothing (the four logging macros of qbm-http's
+    logger.h are all it answers); where an operator in it writes, the name counts, and the line needs a rewrite
+    (below). And `EV_FEATURES` derives nothing by the two `#define` lines
     of src/qb/ev/ev.h's fallback under `__OPTIMIZE_SIZE__`, and only while the two units holding them carry the digests
     this script pins (below); by any other line, in any file, it derives as any macro does.
   * Outside every governed branch, a line of code that names a derived macro, a build-mode macro or the identifier
@@ -51,16 +51,21 @@ is `A::ALT`. Every branch of a governing conditional is governed, `#else` too, a
     the next thing written behind `assert`, to its closing parenthesis over the next lines of code, a directive ending
     the reading; not what `sizeof(...)`, `alignof(...)`, `decltype(...)` or `noexcept(...)` holds there, which never
     runs, unless it holds a `[`. The unit is those lines, its comment ends the last line of code read (what this reads
-    as a write and does not: LIMITS). A `#define` whose replacement names one derives, and is no finding.
+    as a write and does not: LIMITS).
+  * Two shapes require a rewrite even outside a branch, in a macro definition too. A macro that defines `assert` or
+    names it in its replacement hides the argument from this reading. And a build-mode macro, a derived macro or
+    `debug` to the right of an assignment can change a stored value even under a cast to `void`. Read from the
+    assignment through the next semicolon, across lines of code, or to the end of the replacement if that comes
+    first. This includes initializers written with `=`. A macro's parameters still stand for its arguments.
   * `qb::debug` -- qb/io.h's constant, `true` where NDEBUG is not defined -- is read as the identifier `debug`, in a
     line of code or in a `#define`'s replacement: qualified or not, by anything, behind `.` or `->` too, at a line's
     start or not. A directive other than `#define` (`#include <debug/vector>`, `#pragma`, `#error`) is not read for it.
     Anything else named `debug` in a scanned header is renamed, or its line carries its reason.
 
 A UNIT is the governed lines of one branch of an OUTERMOST governing conditional (nested conditionals included), or one
-line governed on its own. A unit is refused unless it is annotated -- and six things no annotation answers, because
-what they do lands outside the lines a reason is written about, in one mode only, or is written by CMake: the first
-five WRITTEN on a governed line (one a macro's replacement holds -- a packing macro, `DISABLE_WARNING_PUSH`, a counter
+line governed on its own. A unit needs an annotation. Besides the two shapes above, six things require a rewrite
+because their effects reach beyond the unit or CMake writes them. The first
+five are WRITTEN on a governed line (one a macro's replacement holds -- a packing macro, `DISABLE_WARNING_PUSH`, a counter
 behind a name -- is an annotated line like another: its reason's reader sees the macro's name, and the compiled layout
 check bounds it for the records it lays out), the sixth written there or reached through the unit's macros:
   * a governed line that returns a value: `return`, `co_return` or `co_yield` followed by anything but `;` -- the next
@@ -316,12 +321,14 @@ LIMITS
     its argument, as written in the header, writes (above) --, and what it can change is not a function's body alone:
     in an unevaluated operand it selects a type with no line under a conditional and nothing naming `qb::debug` (a
     default template argument `!noexcept(assert(true))`); a side effect made by a function the argument calls is not
-    read, nor an `assert` a macro's replacement holds, nor two writes: a write a macro the argument names holds
-    (`QB_TAKE(n)`), a write behind a directive written inside the argument (the reading stops at it);
+    read, nor is a write inside a macro the argument names (`QB_TAKE(n)`) or behind a directive inside the argument
+    (the reading stops at it);
   * every `=` of an `assert`'s argument that is no comparison's reads as a write -- a capture default `[=]`, a
     lambda's local, a designated initializer, an unevaluated operand of another spelling (`sizeof n++`, a
-    `requires` expression, one that holds a `[`) --: such a line is refused as one that writes, and a reason answers it;
-    a `return` inside the argument -- a lambda's -- then makes it a unit no reason answers, whose remedy names the
+    `requires` expression, one that holds a `[`) -- unless another rule requires a rewrite, a reason answers it.
+    `assert(sizeof n++)` is refused like an evaluated write even though the operand is unevaluated — write it without
+    the side effect.
+    A `return` inside the argument -- a lambda's -- then makes it a unit no reason answers, whose remedy names the
     rewrite (a capture by name, or the lambda defined above the `assert`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
@@ -443,6 +450,8 @@ REMEDIES = {
     "two-files": "judge each in a run of its own, the other read in neither run's context",
     "stale-pin": "remove it from the script's table, or pin the unit as it is now",
     # a line no reason answers
+    "assert-macro": ("remove the macro and write `assert` directly with a side-effect-free argument.",),
+    "assignment": ("assign the same value in both modes and keep the build-mode name out of the assignment.",),
     "returns": ("the statement that differs returns nothing -- it checks, logs or throws --, or the two values are "
                 "made equal;",
                 "a function DEFINED under the conditional (a member function too) is a declaration a build mode "
@@ -485,9 +494,8 @@ NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCI
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
 ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert(?![A-Za-z0-9_$])")  # the library's, where `(` is the next thing written
-WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>)=|(?<![A-Za-z0-9_$])(?:or|and|xor)_eq(?![A-Za-z0-9_$])")  # in
-# an argument: an increment, a decrement, an `=` that is no comparison's (a compound assignment's `+=` ... `^=` among
-# them), `<<=`, `>>=`, and the three assignments spelled as words
+ASSIGNMENT = re.compile(r"(?<![=!<>])=(?!=)|(?:<<|>>)=|(?<![A-Za-z0-9_$])(?:or|and|xor)_eq(?![A-Za-z0-9_$])")
+WRITES = re.compile(r"\+\+|--|" + ASSIGNMENT.pattern)
 UNEVALUATED = re.compile(r"(?<![A-Za-z0-9_$])(?:sizeof|alignof|decltype|noexcept)\s*\(")  # what it holds never runs
 PASTES = re.compile(r"##|%:%:")  # in a replacement: a name made of two
 LEVEL = re.compile(r"(::[ \t\f\v]*)DEBUG(?![A-Za-z0-9_$])")  # a logging level's, `LogLevel::DEBUG`
@@ -1000,7 +1008,8 @@ def replacement(rest: str) -> str:
 def replaced_names(rest: str) -> set[str]:
     """The names a macro is replaced with: its replacement's, less its parameters, which stand for the arguments the
     line that uses it holds. A replacement that is one parenthesis cast to `void` has no value, and a logging level's
-    name in it, `LogLevel::DEBUG`, selects none where nothing in it writes: it is not counted."""
+    name in it, `LogLevel::DEBUG`, selects none where nothing in it writes: it is not counted. What an assignment writes
+    is read on the replacement as it stands (refused_shapes())."""
     body = replacement(rest)
     parameters = names(rest[:len(rest) - len(body)])
     cast = CAST_TO_VOID.match(body)
@@ -1173,6 +1182,39 @@ def evaluated(argument: str) -> str:
             at = m.end()
 
 
+def refused_shapes(h: Header, macros: set[str]) -> dict[Line, str]:
+    """Read assignments in code and in each original replacement, without the logging exception."""
+    refused = {}
+    governed = macros | {"debug"}
+    pending = False
+    for lg in h.lines:
+        if lg.kind == "define":
+            body = replacement(lg.rest)
+            if lg.name == "assert" or ASSERT.search(body):
+                refused[lg] = "assert-macro"
+                continue
+            targets = governed - names(lg.rest[:len(lg.rest) - len(body)])
+            rhs = False
+        elif lg.kind == "code":
+            body, targets, rhs = lg.text, governed, pending
+        else:
+            continue
+        for i, part in enumerate(body.split(";")):
+            if i:
+                rhs = False
+            if not rhs:
+                start = ASSIGNMENT.search(part)
+                if not start:
+                    continue
+                rhs = True
+                part = part[start.end():]
+            if names(part) & targets:
+                refused[lg] = "assignment"
+        if lg.kind == "code":
+            pending = rhs
+    return refused
+
+
 def closed_by(h: Header, k: int) -> str:
     """What line `k` of `h`, governed, does that no reason answers: its effect lands outside the unit, or it returns
     the build mode as a value -- "" for none."""
@@ -1203,6 +1245,10 @@ def units_of(h: Header, macros: set[str], pasted: set[str], defs: dict[str, list
     """The units of a header, in the order of their places. `pasted`: what pasting() read; `defs`, `holds` and
     `unvouched`: what definitions() did."""
     index = {id(lg): k for k, lg in enumerate(h.lines)}
+    refused = refused_shapes(h, macros)
+
+    def refusal(lg: Line) -> str:
+        return closed_by(h, index[id(lg)]) or refused.get(lg, "")
 
     def uses(named: set[str]) -> tuple[list[str], bool]:
         """The definitions, in the headers read, of every name a unit holds, and of every name the replacement of a
@@ -1228,12 +1274,12 @@ def units_of(h: Header, macros: set[str], pasted: set[str], defs: dict[str, list
             continue
         k = index[id(lg)]
         end = assert_writes(h, k) if lg.kind == "code" else -1
-        if (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text) or end >= 0)) or (
+        if lg in refused or (lg.kind == "code" and (names(lg.text) & macros or names_qb_debug(lg.text) or end >= 0)) or (
                 lg.kind == "directive" and names(lg.text) & macros):
             span = h.lines[k:max(k, end) + 1]  # an `assert` that writes: the unit is its lines, to its parenthesis
             named = set().union(*[names(x.text) for x in span])
             read, cmake = uses(named)
-            closed = next(((x.first, w) for x in span for w in [closed_by(h, index[id(x)])] if w), None)
+            closed = next(((x.first, w) for x in span for w in [refusal(x)] if w), None)
             body = [normal(x) for x in span if x.kind != "empty"]
             units.append(Unit(span[-1].last, span, len(body), digest_of([h.rel] + body + read), "",
                               closed or ((lg.first, "cmake") if cmake else None), end >= 0))
@@ -1247,10 +1293,10 @@ def units_of(h: Header, macros: set[str], pasted: set[str], defs: dict[str, list
             # what no reason answers: the branch's own directive's `__COUNTER__`, which a build mode evaluates or not;
             # what CMake writes in one of those that select a branch with a line; what a line under it does
             heads = [b.head for b in cond.branches[:branch.index + 1]]
-            closed = next(((lg.first, what) for lg in heads for what in [closed_by(h, index[id(lg)])]
+            closed = next(((lg.first, what) for lg in heads for what in [refusal(lg)]
                            if (what == "cmake" and governed) or (what == "counter" and lg is branch.head)), None)
             closed = closed or next(((lg.first, what) for lg in branch.lines if lg.kind != "empty"
-                                     for what in [closed_by(h, index[id(lg)])] if what), None)
+                                     for what in [refusal(lg)] if what), None)
             if governed or closed:
                 body = [normal(lg) for lg in branch.lines if lg.kind != "empty"]
                 named = set(cond.names)
@@ -1283,6 +1329,8 @@ def placeholder_in(reason: str) -> bool:
 
 
 CLOSED_WORDS = {
+    "assert-macro": "defines `assert` or names `assert` in a macro replacement",
+    "assignment": "names a build-mode value to the right of an assignment, even if the result is discarded",
     "returns": "returns a value: a function's VALUE must be the same in both modes, and no reason answers a value a "
                "build mode selects",
     "pragma": "is a pragma: its effect lands on every later line in one mode (a packing, a saved macro, a "
@@ -1400,8 +1448,8 @@ def check(h: Header, units: list[Unit], macros: set[str], pins: dict[str, tuple[
                 what = "a line that names %s: it expands, or selects, differently by build mode" % ", ".join(named)
                 if u.writes:  # `assert`'s argument runs where NDEBUG is not defined alone
                     what = ((what + ", and ") if named else "a line ") + (
-                        "whose `assert` argument writes (`++`, `--`, an assignment), which runs where NDEBUG is not "
-                        "defined alone")
+                        "whose `assert` argument writes (`++`, `--`, an assignment) or looks like it does, even in "
+                        "`assert(sizeof n++)` -- write it without the side effect")
             ending = [line_of(a) for a, b, kind in tx.comments
                       if kind == "//" and line_of(max(a, b - 1)) == u.place]  # a `//` comment ends the place
             if ending and ending[0] < u.place:  # begun above, a backslash continues it onto the place
