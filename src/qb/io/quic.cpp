@@ -556,7 +556,8 @@ public:
         if (!_conn)
             return;
         // Not marked here. A timeout or a failure queues or keeps a close, whose deadline is qb's own. Else the writer below
-        // marks first. It returns before its mark only once a close is queued: settle() refreshes that one all the same.
+        // marks first. It returns before its mark only once the connection has stopped, and one that has stopped has a close queued or
+        // kept (check_server_invariants() holds it): settle() refreshes that one all the same.
         // `now` is the caller's, the one time not read here: sampled before the start, it is held at the last time the library was given. The
         // library asserts that its time does not go back, and one before `_base` would be read as a huge one.
         auto rv = ngtcp2_conn_handle_expiry(_conn, std::max(timestamp(std::max(now, _base)), ngtcp2_conn_get_timestamp(_conn)));
@@ -576,7 +577,7 @@ public:
         if (_lost_close.pending) [[unlikely]]
             return _base;
         if (_server_parent) {
-            refresh_expiries();
+            refresh_expiries(); // const, and it moves the heap: what is kept is brought up to date, nothing a caller can tell
             return _deadline_heap.empty() ? std::chrono::steady_clock::time_point::max() : _deadline_heap.front()->_deadline;
         }
         if (!_conn)
@@ -2694,7 +2695,9 @@ private:
     stats                         _children_counted{};
     std::vector<native_backend *> _rtt_heap;
     /// A child's last sampled deadline, heap slot and link in the timer's list of due connections.
-    /// A pending read or credit can leave the sample stale until the next write or deadline query.
+    /// A read or a credit can leave the sample old until the write it made pending, or until refresh_expiries(), which next_timeout()
+    /// and a timer pass call first. One decision is taken on an old one: a packet drain's, which gives that connection its one attempt
+    /// whatever the sample says. The heap is in the order of the samples kept, old ones among them.
     std::chrono::steady_clock::time_point _deadline      = std::chrono::steady_clock::time_point::max();
     std::size_t                           _deadline_slot = static_cast<std::size_t>(-1);
     native_backend                       *_due_next      = nullptr;
@@ -3058,6 +3061,9 @@ public:
         std::size_t marked = 0, in_heap = 0, ready = 0, wanting = 0;
         for (auto const &entry : _server_connections) {
             auto const &child = *entry.second;
+            if (child._conn && !child._started && !child.close_told_last())
+                broken("a connection has stopped with no close queued or kept, and its next write would leave its deadline unmarked",
+                       entry.first);
             if (child.has_work() != child._ready)
                 broken(child._ready ? "a connection with no work is in the list of the connections that have work"
                                     : "a connection with work -- a write owed or due, packets, events, a kept close -- is not in the list "
