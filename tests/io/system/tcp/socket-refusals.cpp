@@ -13,7 +13,9 @@
  *        another address's, nor as a deadline (Huly QB-1284).
  *
  *  - a connect is under way for EINPROGRESS or EINTR on POSIX, never for a would-block: Linux answers one to a
- *    non-blocking connect to a Unix socket whose server's backlog is full, and the socket is not connected.
+ *    non-blocking connect to a Unix socket whose server's backlog is full, and the socket is not connected;
+ *  - a Unix path that does not fit `sun_path` names no address: listen, bind, connect and send refuse it with one error,
+ *    nothing is created, and neither the socket at the path cut to what fits nor a connected socket's peer hears of it.
  *
  * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
  * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
@@ -23,13 +25,20 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <qb/io/async.h>
+#include <qb/io/async/udp/server.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
+#include <qb/io/udp/socket.h>
 #ifdef QB_HAS_SSL
 #include <qb/io/tcp/ssl/socket.h>
 #endif
@@ -46,6 +55,65 @@ using namespace std::chrono_literals;
 namespace socket_refusals_test {
 
 using qb::io::test::unix_socket_path;
+
+/// A directory of one case, for paths of a length asked: removed, with what it holds, before and after.
+struct own_directory : unix_socket_path {
+    explicit own_directory(std::string const &name)
+        : unix_socket_path(name) {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directory(path, ec);
+    }
+    ~own_directory() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    /// A path of exactly `octets` octets in it, its last one `last`.
+    [[nodiscard]] std::string
+    path_of(std::size_t octets, char last = 'p') const {
+        std::string full = path + "/p";
+        EXPECT_LT(full.size(), octets) << "the directory leaves no room for a path of that length";
+        full.resize(octets, 'p');
+        full.back() = last;
+        return full;
+    }
+    [[nodiscard]] std::size_t
+    files() const {
+        std::size_t count = 0;
+        for ([[maybe_unused]] auto const &entry : std::filesystem::directory_iterator(path))
+            ++count;
+        return count;
+    }
+};
+
+/// The longest path a Unix address holds with its NUL: 107 octets on Linux and Windows, 103 on macOS and the BSDs.
+constexpr std::size_t longest_path = sizeof(sockaddr_un::sun_path) - 1;
+
+[[nodiscard]] qb::io::endpoint
+unix_endpoint(std::string const &path) {
+    return qb::io::endpoint().as_un(path.c_str());
+}
+
+/// Whether a connection waits at `server`, a listener in non-blocking mode.
+[[nodiscard]] bool
+was_reached(qb::io::tcp::listener const &server) {
+    qb::io::tcp::socket taken;
+    return server.accept(taken) == 0;
+}
+
+/// A datagram object that counts how it ends; what is published on it is what its cases ask.
+class DatagramObject : public qb::io::async::udp::server<DatagramObject> {
+public:
+    using Protocol         = qb::protocol::text::command<DatagramObject>;
+    int disconnected_count = 0;
+
+    void
+    on(Protocol::message &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++disconnected_count;
+    }
+};
 
 /// The error of a call that answered -1; 0 for one that succeeded.
 [[maybe_unused]] int
@@ -188,6 +256,242 @@ TEST(SocketRefusals, AWouldBlockLeavesTheAddressForTheNext) {
 #endif
 }
 #endif // __linux__
+
+// ---------------------------------------------------------------------------
+// A Unix path that does not fit names no address
+// ---------------------------------------------------------------------------
+
+/**
+ * @test A Unix path past `sun_path` is refused by every stream call, with one error; nothing is created nor reached
+ * @brief The path was cut to what fits: the listen bound that other file and answered a success, the connects reached the
+ *        server that listens there. Two paths that share their first 107 octets were one socket.
+ */
+TEST(SocketRefusals, AUnixPathThatDoesNotFitIsRefusedByEveryStreamCall) {
+    for (std::size_t const octets : {longest_path + 1, longest_path + 2, longest_path + 60}) {
+        SCOPED_TRACE(::testing::Message() << "a path of " << octets << " octets");
+        own_directory         own("long");
+        std::string const     asked = own.path_of(octets);
+        qb::io::tcp::listener somebody_else;
+        ASSERT_EQ(error_of(somebody_else.listen_un(asked.substr(0, longest_path))), 0);
+        ASSERT_EQ(somebody_else.set_nonblocking(true), 0);
+        ASSERT_EQ(own.files(), 1u);
+
+        auto const at      = unix_endpoint(asked);
+        auto const refused = [](char const *what, auto &&socket, auto const &call) {
+            qb::io::socket::set_last_errno(0);
+            EXPECT_EQ(call(socket), -1) << what;
+            EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_name_too_long) << what;
+        };
+        using client   = qb::io::tcp::socket;
+        using listener = qb::io::tcp::listener;
+        using raw      = qb::io::socket;
+        refused("listen_un(path)", listener{}, [&](auto &s) { return s.listen_un(asked); });
+        refused("listen(endpoint)", listener{}, [&](auto &s) { return s.listen(at); });
+        refused("connect_un(path)", client{}, [&](auto &s) { return s.connect_un(asked); });
+        refused("connect(endpoint)", client{}, [&](auto &s) { return s.connect(at); });
+        refused("connect(endpoint, deadline)", client{}, [&](auto &s) { return s.connect(at, 2s); });
+        refused("connect(endpoints)", client{}, [&](auto &s) { return s.connect(std::vector{at}); });
+        refused("n_connect_un(path)", client{}, [&](auto &s) { return s.n_connect_un(asked); });
+        refused("n_connect(endpoint)", client{}, [&](auto &s) { return s.n_connect(at); });
+        refused("bind(endpoint)", client{}, [&](auto &s) { return s.bind(at); });
+        refused("pserve(endpoint)", raw{}, [&](auto &s) { return s.pserve(at); });
+        refused("pconnect(endpoint)", raw{}, [&](auto &s) { return s.pconnect(at); });
+        refused("pconnect_n(endpoint, deadline)", raw{}, [&](auto &s) { return s.pconnect_n(at, 2s); });
+        refused("pconnect_n(endpoint)", raw{}, [&](auto &s) { return s.pconnect_n(at); });
+        qb::io::uri const remote("unix://" + asked);
+        refused("listen(uri)", listener{}, [&](auto &s) { return s.listen(remote); });
+        refused("connect(uri)", client{}, [&](auto &s) { return s.connect(remote); });
+        refused("connect(uri, deadline)", client{}, [&](auto &s) { return s.connect(remote, 2s); });
+        refused("n_connect(uri)", client{}, [&](auto &s) { return s.n_connect(remote); });
+        refused("bind(uri)", client{}, [&](auto &s) { return s.bind(remote); });
+        // A socket already open, in its family and in another: the same refusal.
+        for (int const family : {AF_UNIX, AF_INET}) {
+            SCOPED_TRACE(family == AF_UNIX ? "open as a Unix socket" : "open as an IPv4 socket");
+            auto const open_in = [&](auto &s) {
+                EXPECT_EQ(s.init(family), 0);
+                if (family == AF_INET) {
+                    EXPECT_EQ(s.bind(qb::io::endpoint("127.0.0.1", 0)), 0); // its family is known once bound (Windows)
+                }
+            };
+            refused("connect_un(path)", client{}, [&](auto &s) { return open_in(s), s.connect_un(asked); });
+            refused("connect(endpoint, deadline)", client{}, [&](auto &s) { return open_in(s), s.connect(at, 2s); });
+            refused("n_connect_un(path)", client{}, [&](auto &s) { return open_in(s), s.n_connect_un(asked); });
+            refused("bind(endpoint)", client{}, [&](auto &s) { return open_in(s), s.bind(at); });
+        }
+#ifdef QB_HAS_SSL
+        using tls = qb::io::tcp::ssl::socket; // its non-blocking forms: a handshake with the wrong server would not end
+        refused("TLS n_connect(endpoint, host)", tls{}, [&](auto &s) { return s.n_connect(at, ""); });
+        refused("TLS n_connect_un(path)", tls{}, [&](auto &s) { return s.n_connect_un(asked); });
+#endif
+#if defined(__linux__)
+        // A bind to a Unix address with no path gives the socket an abstract name of the system's choice: not here.
+        client unbound;
+        ASSERT_EQ(unbound.bind(at), -1);
+        EXPECT_LE(unbound.local_endpoint().len(), offsetof(sockaddr_un, sun_path)) << "the refused bind named the socket";
+#endif
+        EXPECT_FALSE(was_reached(somebody_else)) << "a connect reached the server at the path cut to what fits";
+        EXPECT_EQ(own.files(), 1u) << "a refused listen or bind left a file";
+    }
+}
+
+/**
+ * @test The longest path an address holds is a path like another: bound, reached, its last octet part of it
+ */
+TEST(SocketRefusals, AUnixPathOfTheGreatestLengthIsServedWhole) {
+    own_directory         own("longest");
+    std::string const     path = own.path_of(longest_path);
+    qb::io::tcp::listener server;
+    ASSERT_EQ(error_of(server.listen_un(path)), 0);
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::symlink_status(path))) << "the socket is at another path";
+    EXPECT_EQ(server.local_endpoint().to_string(), path);
+    qb::io::tcp::socket client;
+    EXPECT_EQ(error_of(client.connect_un(path)), 0);
+    qb::io::tcp::socket timed;
+    EXPECT_EQ(error_of(timed.connect(unix_endpoint(path), 2s)), 0);
+    qb::io::tcp::socket neighbour;
+    EXPECT_NE(neighbour.connect_un(own.path_of(longest_path, 'q')), 0) << "a path that differs in its last octet is another";
+}
+
+/**
+ * @test A datagram named to a path past `sun_path` is refused and reaches nobody: not the socket at the cut path, nor the
+ *       peer of a connected socket, which an EMPTY destination names
+ */
+TEST(SocketRefusals, ADatagramNamedToAUnixPathThatDoesNotFitReachesNobody) {
+    own_directory     own("long-dgram");
+    std::string const asked = own.path_of(longest_path + 1);
+    auto const        at    = unix_endpoint(asked);
+    auto const        sends = [&](char const *what, qb::io::udp::socket const &socket) {
+        qb::io::socket::set_last_errno(0);
+        EXPECT_EQ(socket.write("lost", 4, at), -1) << what;
+        EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_name_too_long) << what;
+    };
+    qb::io::udp::socket v4;
+    ASSERT_EQ(v4.bind_v4(0, "127.0.0.1"), 0);
+    sends("an IPv4 socket", v4);
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(v4.bind(at), -1);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_name_too_long) << "bind() of a bound IPv4 socket";
+    qb::io::udp::socket unopened;
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(unopened.bind_un(asked), -1);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_name_too_long) << "bind_un()";
+    EXPECT_EQ(own.files(), 0u);
+#if !defined(_WIN32) // no Unix datagram socket on Windows
+    std::string const   short_path = own.path_of(own.path.size() + 4);
+    qb::io::udp::socket somebody_else, peer;
+    ASSERT_EQ(somebody_else.bind_un(asked.substr(0, longest_path)), 0);
+    ASSERT_EQ(peer.bind_un(short_path), 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(unix_endpoint(short_path)), 0);
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(generic.connect(at), -1) << "connect() of a connected datagram socket";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_name_too_long);
+    qb::io::udp::socket connected(std::move(generic));
+    sends("a connected socket", connected);
+    qb::io::udp::socket named;
+    ASSERT_TRUE(named.init(AF_UNIX));
+    sends("a socket not connected", named);
+    char             buffer[8] = {};
+    qb::io::endpoint from;
+    EXPECT_EQ(somebody_else.try_read(buffer, sizeof(buffer), from), -1) << "the socket at the cut path got " << buffer;
+    EXPECT_EQ(peer.try_read(buffer, sizeof(buffer), from), -1) << "the connected peer got " << buffer;
+    // The refused connect left the association: an EMPTY destination still goes to the peer.
+    EXPECT_EQ(connected.write("kept", 4, qb::io::endpoint{}), 4);
+    ASSERT_EQ(peer.try_read(buffer, sizeof(buffer), from), 4);
+    EXPECT_EQ(std::string_view(buffer, 4), "kept");
+#endif
+}
+
+/**
+ * @test A datagram object that sends to such a path drops that datagram, counts it and goes on
+ * @brief The refusal is one datagram's on every system -- the object serves every peer --, and a connected object's peer
+ *        hears the next datagram alone.
+ */
+TEST(SocketRefusals, ADatagramObjectDropsWhatItNamesToAUnixPathThatDoesNotFit) {
+    qb::io::async::init();
+    own_directory own("long-object");
+    auto const    at     = unix_endpoint(own.path_of(longest_path + 1));
+    auto const    serves = [&](char const *what, qb::io::udp::socket &&transport, qb::io::udp::socket &peer, qb::io::endpoint const &next) {
+        SCOPED_TRACE(what);
+        DatagramObject object;
+        object.transport() = std::move(transport);
+        object.start();
+        ASSERT_NE(object.publish_to(at, "lost", 4), nullptr);
+        ASSERT_NE(object.publish_to(next, "next", 4), nullptr);
+        object.ready_to_write();
+        char             buffer[8] = {};
+        int              got       = -1;
+        qb::io::endpoint from;
+        auto const       deadline = std::chrono::steady_clock::now() + 5s;
+        while (got < 0 && object.disconnected_count == 0 && std::chrono::steady_clock::now() < deadline) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            got = peer.read_timeout(buffer, sizeof(buffer), from, 1ms);
+        }
+        EXPECT_EQ(object.disconnected_count, 0) << "the object ended for one datagram's destination";
+        ASSERT_EQ(got, 4) << "the datagram behind the refused one did not leave";
+        EXPECT_EQ(std::string_view(buffer, 4), "next");
+        EXPECT_EQ(object.dropped_writes(), 1u);
+        EXPECT_LT(peer.try_read(buffer, sizeof(buffer), from), 0) << "the peer got another datagram: " << buffer;
+    };
+    {
+        qb::io::udp::socket socket, peer;
+        ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+        auto const to_the_peer = peer.local_endpoint();
+        serves("an IPv4 object", std::move(socket), peer, to_the_peer);
+    }
+#if !defined(_WIN32)
+    {
+        std::string const   path = own.path_of(own.path.size() + 4);
+        qb::io::udp::socket peer, somebody_else;
+        ASSERT_EQ(peer.bind_un(path), 0);
+        ASSERT_EQ(somebody_else.bind_un(own.path_of(longest_path)), 0); // the path cut to what fits
+        qb::io::socket generic;
+        ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.connect(unix_endpoint(path)), 0);
+        serves("a connected Unix object", qb::io::udp::socket(std::move(generic)), peer, qb::io::endpoint{});
+        char             buffer[8] = {};
+        qb::io::endpoint from;
+        EXPECT_LT(somebody_else.try_read(buffer, sizeof(buffer), from), 0) << "the socket at the cut path got " << buffer;
+    }
+#endif
+    qb::io::async::listener::current.clear();
+}
+
+#if defined(__linux__)
+/**
+ * @test The abstract namespace: a path cannot name it, its address can, to its last octet
+ */
+TEST(SocketRefusals, AnAbstractNameIsReachedByItsAddressAlone) {
+    auto const abstract = [](char last) {
+        std::string name = "qb-sr-" + std::to_string(::getpid());
+        name.resize(sizeof(sockaddr_un::sun_path) - 1, 'a');
+        name.back() = last;
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        std::memcpy(address.sun_path + 1, name.data(), name.size()); // the whole of sun_path: a NUL and 107 octets
+        return qb::io::endpoint().as_is_raw(&address, sizeof(address));
+    };
+    qb::io::tcp::listener server;
+    ASSERT_EQ(error_of(server.listen(abstract('a'))), 0);
+    ASSERT_EQ(server.set_nonblocking(true), 0);
+    qb::io::tcp::socket client;
+    EXPECT_EQ(error_of(client.connect(abstract('a'), 2s)), 0);
+    qb::io::tcp::socket accepted;
+    ASSERT_EQ(server.accept(accepted), 0);
+    qb::io::tcp::socket neighbour;
+    EXPECT_EQ(error_of(neighbour.connect(abstract('b'), 2s)), ECONNREFUSED);
+
+    // As a path: its first octet, a NUL, ends it. No address, and not one too long.
+    std::string const     as_a_path(abstract('a').un_.sun_path, sizeof(sockaddr_un::sun_path));
+    qb::io::tcp::socket   by_path;
+    qb::io::tcp::listener second;
+    EXPECT_EQ(by_path.connect_un(as_a_path), -1);
+    EXPECT_EQ(second.listen_un(as_a_path), -1);
+    EXPECT_NE(server.accept(accepted), 0) << "the abstract server was reached by a path";
+}
+#endif
 
 #if defined(__linux__) || defined(_WIN32)
 /**

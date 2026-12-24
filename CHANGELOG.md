@@ -1716,6 +1716,18 @@ policy.
 
 ### Fixed
 
+- **A Unix path that does not fit is refused, never cut to the path of another socket (Huly QB-1284).** An address holds
+  107 octets of path and its NUL on Linux and Windows, 103 on macOS and the BSDs. In 3.3.0 `endpoint::as_un()` cut a
+  longer path to that and the call went on: `listen_un()` bound another file than the one asked and answered 0,
+  `connect_un()` reached whatever server listens at the cut path, and a datagram went to the socket bound there -- two
+  paths that share their first 107 octets were one socket. Such a path now names no address: the endpoint is false,
+  `endpoint::path_too_long()` says why, and listen, bind, connect and send answer -1 with one error on every system,
+  `ENAMETOOLONG` (`WSAENAMETOOLONG` on Windows: `qb::io::socket_error_name_too_long`), before the system is asked. A
+  send refuses it on a connected socket too, whose peer an EMPTY endpoint names, and a datagram object drops and counts
+  that datagram as any its destination refuses. A program whose server and clients all gave the same long path, and met
+  at the cut one, now has both refused: shorten the path. A path of 107 octets is served as before. An endpoint made of a
+  `sockaddr_un` whose path fills `sun_path`, with no NUL, holds it whole: it was read past the structure, then cut.
+  `udp::socket::bind()` on a socket of another family now tells `EAFNOSUPPORT`, as `tcp::socket`'s calls do.
 - **`listen_un()` and `listen("unix://...")` work on Windows (Huly QB-1284).** In 3.3.0 every one failed there: the
   listener set `SO_EXCLUSIVEADDRUSE`, an option about a port, on a socket that has none; Winsock takes it, then
   answers that socket's `bind()` `WSAEOPNOTSUPP`. The options of a port are now asked of IPv4 and IPv6 sockets alone,

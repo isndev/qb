@@ -43,7 +43,7 @@ tcp_open_family_refuses(socket const &self, qb::io::endpoint const &ep) noexcept
     const int local_af = self.local_endpoint().af();
     if (local_af == AF_UNSPEC || local_af == ep.af())
         return false;
-    io::socket::set_last_errno(EAFNOSUPPORT);
+    io::socket::set_last_errno(ep.path_too_long() ? socket_error_name_too_long : EAFNOSUPPORT);
     return true;
 }
 } // namespace

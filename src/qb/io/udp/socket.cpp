@@ -603,6 +603,8 @@ socket::is_bound() const noexcept {
 
 int
 socket::bind(qb::io::endpoint const &ep) noexcept {
+    if (ep.path_too_long())
+        return qb::io::inet::socket::bind(ep); // refused there, whatever this socket is, and none opened for it
     if (!is_open()) {
         if (!init(ep.af()))
             return -1; // the open's own error: on Windows WSAEAFNOSUPPORT for a Unix datagram socket, which it has not
@@ -611,8 +613,11 @@ socket::bind(qb::io::endpoint const &ep) noexcept {
         // On Windows an open-but-not-yet-bound UDP socket reports an empty
         // local endpoint. Treat that as "family unknown" so the first bind is
         // accepted instead of rejected as a mismatched address family.
-        if (local.af() != AF_UNSPEC && local.af() != ep.af())
+        if (local.af() != AF_UNSPEC && local.af() != ep.af()) {
+            // The getsockname() above succeeded and set no error: the refusal's own, as tcp::socket's (Huly QB-1284).
+            qb::io::socket::set_last_errno(EAFNOSUPPORT);
             return -1;
+        }
     }
 
     return qb::io::inet::socket::bind(ep);
