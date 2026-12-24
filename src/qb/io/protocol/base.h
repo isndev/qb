@@ -42,7 +42,7 @@
 #include <emmintrin.h>
 #define QB_OCTET_BLOCKS_SSE2 1
 #elif (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)) || defined(_M_ARM64)
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #include <arm64_neon.h>
 #else
 #include <arm_neon.h>
