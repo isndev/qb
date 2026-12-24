@@ -712,13 +712,17 @@ public:
             // precisely what it emplaced) and the accept path: `_local_cid_key`, `_original_dcid_key` and
             // the first key a child may keep. The `it->second == id` guard is kept so a CID that happens to
             // collide with another connection's entry is left alone, exactly as before.
-            for (auto id : _server_closed_connections) {
-                auto conn_it = _server_connections.find(id);
-                if (conn_it == _server_connections.end()) [[unlikely]]
-                    continue; // never: the list names a held, marked child once (its gather; the oracle holds it) -- skipped all the same
-                erase_listed(conn_it);
+            // Only those a drain told: one refused memory as it gathered kept what it had -- the closes it listed among it, all of
+            // them, so the last one answers for the list --, and this one tells them, their connections still there for a handler.
+            if (!_server_closed_connections.empty() && !keeps_the_close_of(_server_closed_connections.back())) {
+                for (auto id : _server_closed_connections) {
+                    auto conn_it = _server_connections.find(id);
+                    if (conn_it == _server_connections.end()) [[unlikely]]
+                        continue; // never: the list names a held, marked child once (its gather; the oracle holds it) -- skipped all the same
+                    erase_listed(conn_it);
+                }
+                _server_closed_connections.clear();
             }
-            _server_closed_connections.clear();
 
             // After what the list holds -- connection 0's close, a refused gather's events --, the whole ordered below.
             // The connections that have work only, in the order they got it (Huly QB-1284).
@@ -1312,6 +1316,14 @@ private:
 
         accept_new_server_connection(datagram);
         return nullptr; // its accept read the datagram
+    }
+
+    /// Whether the close of the connection `id` is among the events a refused drain kept, still to be told (Huly QB-1284).
+    bool
+    keeps_the_close_of(std::uint64_t id) const noexcept {
+        return std::any_of(_events.begin(), _events.end(), [id](backend_event const &event) {
+            return event.type == backend_event::kind::connection_closed && event.connection_id == id;
+        });
     }
 
     /// A connection whose close is listed, its statistics and its deadline let go as it settled, erased with the keys that route to it.

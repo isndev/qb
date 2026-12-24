@@ -1214,6 +1214,63 @@ TEST(QuicNativeAllocFailure, AServersEventsThatAnAllocationRefusedAreGivenAgainW
 }
 
 /**
+ * @test The connections a refused drain listed closed are there while the next one's closes are told
+ * @brief Huly QB-1284: a server's connection is let go by the drain of events after the one that told its close, and
+ *        takes a stream until then, inert. A drain refused memory at a later connection had listed the first one closed
+ *        and told nothing: the next drain let it go, then told its close, and a handler that opened a stream on it got
+ *        an exception. Two clients closed at once, every allocation of the server's drain refused in turn: at each close
+ *        told, as at one no allocation was refused before, the connection opens a stream; after the next drain it is gone.
+ */
+TEST(QuicNativeAllocFailure, TheConnectionsARefusedDrainListedClosedAreThereWhileTheirClosesAreTold) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    std::size_t refused = 0;
+    std::size_t n       = 1;
+    for (; n < kBound; ++n) {
+        quic_native_alloc_failure_test::Trio trio;
+        ASSERT_TRUE(trio.connect()) << "the in-memory handshakes did not complete";
+        static_cast<void>(trio.server->drain_events());
+        for (auto &client : trio.clients) {
+            client->close(0, {});
+            qb::io::test::deliver_quic_packets(*client, *trio.server);
+        }
+        std::vector<qb::io::quic::backend_event> given;
+        bool                                     threw = false;
+        arm(n);
+        try {
+            given = trio.server->drain_events();
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        const bool reached = disarm();
+        if (threw) {
+            ++refused;
+            given = trio.server->drain_events();
+        }
+        std::vector<std::uint64_t> closed;
+        for (auto const &event : given) {
+            if (event.type != qb::io::quic::backend_event::kind::connection_closed || event.connection_id == 0)
+                continue;
+            closed.push_back(event.connection_id);
+            EXPECT_NO_THROW(static_cast<void>(trio.server->open_stream(event.connection_id, qb::io::quic::stream_direction::bidirectional)))
+                << "allocation " << n << (threw ? " refused" : " not reached") << ": connection " << event.connection_id
+                << " was let go before its close was told";
+        }
+        EXPECT_EQ(closed.size(), trio.clients.size()) << "allocation " << n << ": a close was not told once";
+        EXPECT_EQ(trio.server->current_stats().active_connections, 0u) << "allocation " << n;
+        EXPECT_TRUE(trio.server->drain_events().empty()) << "allocation " << n << ": something was told after the closes";
+        for (auto const id : closed)
+            EXPECT_THROW(static_cast<void>(trio.server->open_stream(id, qb::io::quic::stream_direction::bidirectional)), std::runtime_error)
+                << "allocation " << n << ": connection " << id << " was kept after its close was told";
+        if (!reached)
+            break;
+    }
+    ASSERT_LT(n, kBound) << "the sweep never reached the drain's last allocation";
+    EXPECT_GE(refused, 1u) << "no allocation of the server's drain failed it: the sweep proves nothing";
+}
+
+/**
  * @test A stream parked for credit that an allocation refused keeps its bytes, in order
  * @brief Huly QB-1283: the chunks of a stream its peer's credit stopped were moved one by one into their
  *        parked list -- a push that failed left moved-from chunks in the writer's queue (the first one half sent: a
