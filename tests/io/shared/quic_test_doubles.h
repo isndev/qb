@@ -178,6 +178,7 @@ public:
     bool                     throw_on_next_packet_drain   = false;
     int                      packet_drain_throws          = 0;     ///< the next N packet drains throw
     bool                     throw_on_next_event_drain    = false; ///< drain_events() throws, once
+    int                      event_drain_throws           = 0;     ///< the next N drain_events() throw
     bool                     throw_on_close               = false; ///< close() throws, once
     bool                     throw_after_close            = false; ///< close() queues what it queues, then throws, once
     bool                     throw_after_close_connection = false; ///< close_connection() queues what it queues, then throws, once
@@ -310,8 +311,11 @@ public:
 
     std::vector<qb::io::quic::backend_event>
     drain_events() override {
-        if (throw_on_next_event_drain) {
-            throw_on_next_event_drain = false;
+        if (throw_on_next_event_drain || event_drain_throws > 0) {
+            if (event_drain_throws > 0)
+                --event_drain_throws;
+            else
+                throw_on_next_event_drain = false;
             throw std::runtime_error("event drain boom");
         }
         auto out = std::move(queued_events);

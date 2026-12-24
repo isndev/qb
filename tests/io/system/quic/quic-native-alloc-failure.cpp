@@ -89,6 +89,8 @@ thread_local std::size_t t_fail_in = 0;
 thread_local bool t_fired = false;
 /// Every allocation from the armed one on fails, until disarmed: a failure that lasts.
 thread_local bool t_lasting = false;
+/// How many allocations after the armed one fail too, one after another.
+thread_local std::size_t t_more = 0;
 /// 0: no size fails. s > 0: every allocation of exactly `s` bytes fails while set -- one string's buffer, whatever else
 /// allocates around it.
 thread_local std::size_t t_fail_size = 0;
@@ -101,7 +103,15 @@ void
 arm(std::size_t const nth) noexcept {
     t_fired   = false;
     t_lasting = false;
+    t_more    = 0;
     t_fail_in = nth;
+}
+
+/// Arms `count` failures in a row: the `nth` allocation from now and the `count - 1` after it.
+void
+arm_row(std::size_t const nth, std::size_t const count) noexcept {
+    arm(nth);
+    t_more = count - 1;
 }
 
 /// Arms a failure that lasts: the `nth` allocation from now and every one after it fail, until `disarm()`.
@@ -142,8 +152,11 @@ admits(std::size_t const size) noexcept {
     }
     if (t_fail_in != 0 && --t_fail_in == 0) {
         t_fired = true;
-        if (t_lasting)
+        if (t_lasting || t_more > 0) {
             t_fail_in = 1; // the next one fails too
+            if (t_more > 0)
+                --t_more;
+        }
         return false;
     }
     return true;
@@ -3807,4 +3820,566 @@ TEST(QuicNativeAllocFailure, ATrustStoreAnAllocationRefusedRefusesNoStartAndEver
     EXPECT_GT(refused, 0u) << "every refused allocation left the certificate loaded";
     std::cout << "[  STORE   ] " << each.last - each.first << " allocations refused in turn: " << refused << " peers refused, " << up - 1
               << " accepted, their certificate loaded all the same\n";
+}
+
+namespace quic_native_alloc_failure_handler_close_test {
+
+using quic_native_alloc_failure_test::arm_row;
+using quic_native_alloc_failure_test::disarm;
+using kind  = qb::io::quic::backend_event::kind;
+using State = qb::io::async::quic::endpoint::state;
+
+/// The tests' door to an endpoint's timer, as the one to its watcher above.
+struct endpoint_timer_event {
+    using type = qb::io::async::event::timer *qb::io::async::quic::endpoint::*;
+};
+inline qb::io::async::event::timer *
+timer_of(qb::io::async::quic::endpoint &ep) noexcept {
+    return ep.*qb::io::test::private_member<endpoint_timer_event>::pointer;
+}
+
+/// The instant of an armed timer, come at once: what the loop does with an expired one -- stopped, its callback run by
+/// the pass -- with no wait for its delay.
+inline void
+expire(qb::io::async::event::timer &timer) {
+    timer.stop();
+    timer.feed_event(EV_TIMER);
+    static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+}
+
+/// An endpoint that writes what it is told into a buffer of its own -- " +5" a peer connected, " -5" its close, " -0" its
+/// own -- and runs `at_connected` in the handler of the `act_at`-th `connected`, `at_close` in the first close's: its
+/// handlers allocate nothing.
+class Told : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    std::array<char, 256> told{};
+    std::size_t           length = 0;
+    std::size_t           closes = 0;
+    std::size_t           act_at = 1;
+    std::function<void()> at_connected;
+    std::function<void()> at_close;
+
+    [[nodiscard]] std::string
+    text() const {
+        return {told.data(), length};
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        write('+', ev.connection_id);
+        if (at_connected && --act_at == 0)
+            run(at_connected);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        write('-', ev.connection_id);
+        ++closes;
+        if (at_close)
+            run(at_close);
+    }
+
+private:
+    static void
+    run(std::function<void()> &step) {
+        std::function<void()> once;
+        once.swap(step); // out of the endpoint first: it may destroy the endpoint
+        once();
+    }
+    void
+    write(char sign, std::uint64_t id) noexcept {
+        const int wrote = std::snprintf(told.data() + length, told.size() - length, " %c%llu", sign, static_cast<unsigned long long>(id));
+        if (wrote > 0)
+            length = std::min(told.size() - 1, length + static_cast<std::size_t>(wrote));
+    }
+};
+
+/// The other side of a native endpoint: a native backend on a UDP socket of its own, run by the case between two passes
+/// of the loop, never under one.
+struct Peer {
+    std::unique_ptr<qb::io::quic::backend> side = qb::io::quic::make_native_backend();
+    qb::io::udp::socket                    socket;
+    qb::io::endpoint                       local;
+
+    Peer() {
+        socket.init(AF_INET);
+        socket.bind_v4(0, "127.0.0.1");
+        socket.set_nonblocking(true);
+        local = socket.local_endpoint();
+    }
+
+    void
+    turn() {
+        std::array<char, 4096> read{};
+        for (;;) {
+            qb::io::endpoint from;
+            const auto       got = socket.read(read.data(), read.size(), from);
+            if (got <= 0)
+                break;
+            side->on_udp_datagram({from, local, {reinterpret_cast<std::byte const *>(read.data()), static_cast<std::size_t>(got)}});
+        }
+        if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
+            side->on_timeout(now);
+        for (auto const &packet : side->drain_packets())
+            socket.write(reinterpret_cast<char const *>(packet.payload.data()), packet.payload.size(), packet.remote);
+        static_cast<void>(side->drain_events());
+    }
+};
+
+/// Who closes the endpoint of a case.
+enum class closer { its_handler, the_program };
+
+/// What a closed native endpoint told, and what its timer did for it.
+struct Outcome {
+    bool        handled = false; ///< its last peer was told connected
+    bool        refused = false; ///< the allocation armed was reached
+    std::string told;            ///< the closes, in order
+    std::size_t retries = 0;     ///< the timer passes the closes took
+    bool        at_rest = false; ///< the timer is not armed once they are told
+};
+
+/// A native endpoint -- a server of `peers` clients, or a client -- closed by the handler of its last `connected`, or by
+/// the program once that one returned, the `nth` allocation from the close on and the `refusals - 1` after it refused
+/// (`refusals` 0: none). The program calls nothing more: the loop alone runs, each instant of the endpoint's timer come at
+/// once.
+inline Outcome
+closed_with(closer who, bool server, std::size_t peers, std::size_t nth, std::size_t refusals) {
+    Outcome                out;
+    qb::io::quic::settings settings;
+    settings.enable_stateless_retry = false;
+    qb::io::quic::tls_config of_server;
+    of_server.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
+    of_server.private_key_file = qb::io::test::ssl_resource_path("key.pem");
+    qb::io::quic::tls_config of_client;
+    of_client.server_name = "localhost";
+    of_client.verify_peer = false;
+
+    std::vector<std::unique_ptr<Peer>> others;
+    for (std::size_t i = 0; i < peers; ++i)
+        others.push_back(std::make_unique<Peer>());
+    Told       ep{settings};
+    const auto close = [&] {
+        if (refusals != 0)
+            arm_row(nth, refusals);
+        ep.close(9, "done");
+    };
+    ep.act_at       = peers;
+    ep.at_connected = [&] {
+        out.handled = true;
+        if (who == closer::its_handler)
+            close();
+    };
+    if (server) {
+        if (!ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, of_server.certificate_file, of_server.private_key_file, {"h3"}))
+            return out;
+        for (auto &other : others) {
+            other->side->configure(settings);
+            other->side->start_client(other->local, ep.local_endpoint(), {"h3"}, of_client);
+        }
+    } else {
+        others.front()->side->configure(settings);
+        others.front()->side->start_server(others.front()->local, {"h3"}, of_server);
+        if (!ep.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(others.front()->local.port())}, of_client, {"h3"}))
+            return out;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!out.handled && std::chrono::steady_clock::now() < deadline) {
+        for (auto &other : others)
+            other->turn();
+        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+    }
+    if (out.handled && who == closer::the_program) {
+        try {
+            close();
+        } catch (std::bad_alloc const &) {
+            // held by the close to its end: the endpoint is closed
+        }
+    }
+    auto *const       timer = timer_of(ep);
+    const std::size_t all   = server ? peers + 1 : 1;
+    while (ep.closes < all && timer && timer->is_active() && out.retries < refusals + 8) {
+        ++out.retries;
+        expire(*timer);
+    }
+    out.refused = disarm();
+    out.told    = ep.text();
+    out.told.erase(0, std::min(out.told.find(" -"), out.told.size())); // the peers connect in any order, before every close
+    out.at_rest = timer && !timer->is_active() && !timer->is_pending();
+    return out;
+}
+
+/// A server over the backend double, closed by the handler of its second peer's `connected`, or by the program after it:
+/// the backend then holds both peers' closes and the listener's, and its drains of events that would tell them fail as
+/// often as the case asks.
+struct ClosedServer {
+    qb::io::test::FakeQuicBackend *raw = nullptr;
+    std::unique_ptr<Told>          ep;
+    std::function<void()>          before_the_close; ///< run by the handler, before its close()
+
+    ClosedServer() {
+        auto fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+        raw       = fake.get();
+        ep        = std::make_unique<Told>(std::unique_ptr<qb::io::quic::backend>(std::move(fake)));
+    }
+
+    /// Listens, and is told peers 5 and 6 by a poll: the second one's handler closes it, and the drain of events that
+    /// follows on the stack fails, or tells the closes. False when it did not listen.
+    [[nodiscard]] bool
+    is_closed_by_its_handler(bool refused) {
+        if (!ep->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""))
+            return false;
+        ep->act_at       = 2;
+        ep->at_connected = [this, refused] {
+            raw->close_like_native = true; // close() queues the listener's own close, after its peers'
+            raw->queued_events.push_back({kind::connection_closed, 5, 0, 0, "closed", {}});
+            raw->queued_events.push_back({kind::connection_closed, 6, 0, 0, "closed", {}});
+            if (before_the_close)
+                before_the_close();
+            ep->close(9, "from a handler");
+            raw->throw_on_next_event_drain = refused;
+        };
+        raw->queued_events.push_back({kind::connected, 5, 0, 0, "h3", {}});
+        raw->queued_events.push_back({kind::connected, 6, 0, 0, "h3", {}});
+        poll();
+        return true;
+    }
+
+    /// Listens, is told peers 5 and 6, and is closed by the program: both drains of the close fail. False when it did not
+    /// listen, or when the close said nothing of the failure.
+    [[nodiscard]] bool
+    is_closed_by_the_program() {
+        if (!ep->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""))
+            return false;
+        raw->queued_events.push_back({kind::connected, 5, 0, 0, "h3", {}});
+        raw->queued_events.push_back({kind::connected, 6, 0, 0, "h3", {}});
+        poll();
+        raw->close_like_native = true;
+        raw->queued_events.push_back({kind::connection_closed, 5, 0, 0, "closed", {}});
+        raw->queued_events.push_back({kind::connection_closed, 6, 0, 0, "closed", {}});
+        raw->event_drain_throws = 2;
+        try {
+            ep->close(9, "done");
+        } catch (std::runtime_error const &) {
+            return raw->event_drain_throws == 0;
+        }
+        return false;
+    }
+
+    /// Closed by either, its closes left to the timer.
+    [[nodiscard]] bool
+    is_closed_by(closer who) {
+        return who == closer::its_handler ? is_closed_by_its_handler(true) : is_closed_by_the_program();
+    }
+
+    /// The timer's retries after the first failure: `refusals - 1` that fail too, then the one that completes.
+    void
+    retried(int refusals) const {
+        for (int failures = 1; failures <= refusals; ++failures) {
+            raw->throw_on_next_event_drain = failures < refusals;
+            expire(*timer_of(*ep));
+        }
+    }
+
+    /// The program's poll(): the backend's failure, held by the drain, goes on to it.
+    void
+    poll() const {
+        try {
+            ep->poll();
+        } catch (std::runtime_error const &) {
+            // the backend's own, as the case asked
+        }
+    }
+};
+
+} // namespace quic_native_alloc_failure_handler_close_test
+template struct qb::io::test::private_member_door<quic_native_alloc_failure_handler_close_test::endpoint_timer_event,
+                                                  &qb::io::async::quic::endpoint::_timer_event>;
+
+/**
+ * @test The closes of a closed endpoint are told whichever allocations are refused from its close() on
+ * @brief Huly QB-1284: a close() from a handler closes the socket and leaves its closes to the drain on the stack. An
+ *        allocation refused in that drain counted the failure and armed the endpoint's timer to make it again -- and the
+ *        timer's pass returned at once, the socket closed: each peer's close and the endpoint's own waited for a call of
+ *        the program. A close() the program makes drains twice itself, its timer aside: three allocations refused in a
+ *        row left the closes there, and armed nothing. A native server of one and of three clients, and a native client,
+ *        closed by their handler, then by the program: every allocation from the close on refused in turn, alone, then 6
+ *        and 60 in a row. Nothing but the loop runs, and what is told is what an endpoint with no refusal tells, once and
+ *        in the same order; the timer is then at rest.
+ */
+TEST(QuicNativeAllocFailure, TheClosesOfAClosedEndpointAreToldWhicheverAllocationsAreRefused) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files());
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    struct shape {
+        char const *name;
+        t::closer   who;
+        bool        server;
+        std::size_t peers;
+        char const *told;
+    };
+    constexpr auto its_handler = t::closer::its_handler;
+    constexpr auto the_program = t::closer::the_program;
+    for (shape const &of :
+         {shape{"a server of one client closed by its handler", its_handler, true, 1, " -0 -1"},
+          shape{"a server of three closed by its handler", its_handler, true, 3, " -0 -1 -2 -3"},
+          shape{"a client closed by its handler", its_handler, false, 1, " -0"},
+          shape{"a server of one client closed by the program", the_program, true, 1, " -0 -1"},
+          shape{"a server of three closed by the program", the_program, true, 3, " -0 -1 -2 -3"},
+          shape{"a client closed by the program", the_program, false, 1, " -0"}}) {
+        SCOPED_TRACE(of.name);
+        const auto whole = t::closed_with(of.who, of.server, of.peers, 0, 0);
+        ASSERT_TRUE(whole.handled) << "no handshake: the case proves nothing";
+        EXPECT_EQ(whole.told, of.told) << "with no allocation refused";
+        EXPECT_TRUE(whole.at_rest) << "the timer of a closed endpoint is armed, nothing refused";
+        std::size_t left_to_the_timer = 0;
+        for (const std::size_t refusals : {std::size_t{1}, std::size_t{6}, std::size_t{60}}) {
+            std::size_t swept = 0, by_the_timer = 0, longest = 0;
+            for (std::size_t n = 1; n < kBound; ++n) {
+                const auto out = t::closed_with(of.who, of.server, of.peers, n, refusals);
+                ASSERT_TRUE(out.handled) << "no handshake: the case proves nothing";
+                if (!out.refused)
+                    break; // the close and its drains made fewer allocations: every one was refused in turn
+                ++swept;
+                by_the_timer += out.retries != 0;
+                longest = std::max(longest, out.retries);
+                EXPECT_EQ(out.told, whole.told) << "allocation " << n << " from the close on refused, " << refusals << " in a row";
+                EXPECT_TRUE(out.at_rest) << "allocation " << n << ", " << refusals << " in a row: the timer still runs once all is told";
+                EXPECT_LE(out.retries, refusals) << "allocation " << n << ": more timer passes than refusals";
+            }
+            std::cout << "[  ALLOC   ] " << of.name << ", " << refusals << " refused in a row: " << swept << " allocation(s) in turn, "
+                      << by_the_timer << " told by the timer, after " << longest << " pass(es) at most\n";
+            left_to_the_timer += by_the_timer;
+        }
+        EXPECT_GE(left_to_the_timer, 1u) << "no refusal left the closes to the timer: the sweep proves nothing";
+    }
+}
+
+/**
+ * @test The retries of a closed endpoint's events wait their backoff, whatever its backend's deadline, and end with the
+ *       first that completes
+ * @brief Huly QB-1284: the timer that makes a closed endpoint's failed drain again is armed at that retry's backoff --
+ *        1 ms, doubled at each failure, 1024 ms at most -- and at no deadline of the backend's: nothing serves one there,
+ *        and one in the past, or one the backend cannot tell, ran the drain at every pass of the loop while it failed.
+ *        60 failures in a row, each delay read off the timer and its instant come at once; then the drain completes: every
+ *        close is told, the timer is at rest, and one more of its passes asks the backend for nothing. Then 6 failures
+ *        with the loop alone, in real time.
+ */
+TEST(QuicNativeAllocFailure, TheRetriesOfAClosedEndpointsEventsWaitTheirBackoffAndEnd) {
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    for (const bool unreadable : {false, true}) {
+        SCOPED_TRACE(unreadable ? "a deadline the backend cannot tell" : "a deadline in the past");
+        t::ClosedServer closed;
+        closed.before_the_close = [&closed, unreadable] {
+            closed.raw->next_timeout_at     = std::chrono::steady_clock::now() - std::chrono::hours(1);
+            closed.raw->next_timeout_throws = unreadable;
+        };
+        auto armed_after = std::chrono::steady_clock::now(); // an instant before the retry was armed
+        ASSERT_TRUE(closed.is_closed_by_its_handler(true));
+        auto *const timer = t::timer_of(*closed.ep);
+        ASSERT_NE(timer, nullptr);
+        for (int failures = 1; failures <= 60; ++failures) {
+            ASSERT_EQ(closed.ep->text(), " +5 +6") << failures << " failures: something of the failed drain was told";
+            ASSERT_TRUE(timer->is_active()) << failures << " failures: no retry is armed";
+            const double backoff = 0.001 * static_cast<double>(1 << std::min(failures - 1, 10));
+            const double left    = static_cast<double>(timer->remaining());
+            EXPECT_LE(left, backoff + 1e-6) << failures << " failures: the retry waits longer than its backoff";
+            // The loop's time went on since it was armed, by no more than the clock's: a stopped thread counts on both sides.
+            const std::chrono::duration<double> since = std::chrono::steady_clock::now() - armed_after;
+            EXPECT_GE(left + since.count(), backoff - 1e-3) << failures << " failures: the retry is armed sooner than its backoff";
+            armed_after                           = std::chrono::steady_clock::now();
+            closed.raw->throw_on_next_event_drain = true;
+            t::expire(*timer);
+            ASSERT_FALSE(closed.raw->throw_on_next_event_drain) << failures << " failures: the timer's pass asked the backend for nothing";
+        }
+        t::expire(*timer);
+        EXPECT_EQ(closed.ep->text(), " +5 +6 -5 -6 -0") << "the retry that completed did not tell every close";
+        EXPECT_FALSE(timer->is_active() || timer->is_pending()) << "the timer still runs once all is told";
+        closed.raw->throw_on_next_event_drain = true;
+        t::expire(*timer);
+        EXPECT_TRUE(closed.raw->throw_on_next_event_drain) << "a timer pass of a closed endpoint with nothing failed drained its backend";
+    }
+    t::ClosedServer closed;
+    ASSERT_TRUE(closed.is_closed_by_its_handler(true));
+    int        refusals = 1;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (closed.ep->closes < 3 && std::chrono::steady_clock::now() < deadline) {
+        if (!closed.raw->throw_on_next_event_drain && refusals < 6) {
+            closed.raw->throw_on_next_event_drain = true;
+            ++refusals;
+        }
+        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    EXPECT_EQ(refusals, 6);
+    EXPECT_EQ(closed.ep->text(), " +5 +6 -5 -6 -0") << "the loop alone did not tell the closes";
+}
+
+/**
+ * @test What the handler of a close told by the timer's retry does -- a listen(), a connect(), a close(), a set_backend()
+ *       -- has the effect it has under the drain on the stack
+ * @brief Huly QB-1284: the first close of an endpoint its handler closed is told by the drain on the stack, or by the
+ *        timer's after 1 or 6 failures. That close's handler acts on the endpoint, and the rest is told. What is told, the
+ *        state left, and the generation after -- a peer connected, then the endpoint closed -- are the same three times.
+ */
+TEST(QuicNativeAllocFailure, TheHandlersOfAClosedEndpointsRetriedDrainActAsUnderTheDrainOnTheStack) {
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    enum class act { listens, connects, closes, replaces_the_backend };
+    struct shape {
+        act         what;
+        char const *name;
+        t::State    left;
+        char const *told; ///< to the end of the generation after
+    };
+    const qb::io::uri here{"quic://127.0.0.1:0"}, there{"quic://127.0.0.1:4433"};
+    for (shape const &of :
+         {shape{act::listens, "listen()", t::State::listening, " +5 +6 -5 -6 +7 -7 -0"},
+          shape{act::connects, "connect()", t::State::connecting, " +5 +6 -5 -6 +0 -0"},
+          shape{act::closes, "close()", t::State::closed, " +5 +6 -5 -6 -0 +7 -7 -0"},
+          shape{act::replaces_the_backend, "set_backend()", t::State::closed, " +5 +6 -5 -6 +7 -7 -0"}}) {
+        for (const int refusals : {0, 1, 6}) {
+            SCOPED_TRACE(std::string(of.name) + " from the first close's handler, after " + std::to_string(refusals) + " failure(s)");
+            t::ClosedServer closed;
+            auto           &ep    = *closed.ep;
+            bool            acted = false;
+            ep.at_close           = [&] {
+                acted = true;
+                switch (of.what) {
+                    case act::listens:
+                        acted = ep.listen(here, "", "");
+                        break;
+                    case act::connects:
+                        acted = ep.connect(there);
+                        break;
+                    case act::closes:
+                        closed.raw->close_like_native = false; // as the native backend's second close: it queues nothing
+                        ep.close();
+                        break;
+                    case act::replaces_the_backend: {
+                        auto fake  = std::make_unique<qb::io::test::FakeQuicBackend>();
+                        closed.raw = fake.get();
+                        ep.set_backend(std::move(fake));
+                        break;
+                    }
+                }
+            };
+            ASSERT_TRUE(closed.is_closed_by_its_handler(refusals != 0));
+            ASSERT_EQ(acted, refusals == 0) << "the closes were not left to the timer, or not told on the stack";
+            closed.retried(refusals);
+            ASSERT_TRUE(acted) << "the retried drain told no close, or its handler's call was refused";
+            EXPECT_EQ(ep.current_state(), of.left);
+
+            if (of.left == t::State::closed) {
+                EXPECT_FALSE(t::timer_of(ep)->is_active()) << "the timer still runs once all is told";
+                ASSERT_TRUE(ep.listen(here, "", ""));
+            }
+            const std::uint64_t peer      = of.what == act::connects ? 0 : 7;
+            closed.raw->close_like_native = true;
+            closed.raw->queued_events.push_back({t::kind::connected, peer, 0, 0, "h3", {}});
+            closed.poll();
+            if (peer != 0)
+                closed.raw->queued_events.push_back({t::kind::connection_closed, peer, 0, 0, "closed", {}});
+            ep.close();
+            EXPECT_EQ(ep.text(), of.told);
+        }
+    }
+}
+
+/**
+ * @test The closes left to the timer of a closed endpoint are told by it after a set_backend() too
+ * @brief Huly QB-1284: set_backend() on a closed endpoint takes out of the backend it replaces the closes that one still
+ *        holds, and ends the streak of its failures. Called by the program between the drain that failed and the timer's
+ *        retry -- the endpoint closed by its handler or by the program, one retry failed or three, with another backend
+ *        or none --, it left the timer's pass nothing that said closes were waiting. The peers' closes are told by that
+ *        pass, once; the endpoint's own goes with the backend replaced, as `set_backend()` states; the timer is then at
+ *        rest.
+ */
+TEST(QuicNativeAllocFailure, TheClosesLeftToAClosedEndpointsTimerAreToldAfterItsBackendIsReplaced) {
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    for (const auto who : {t::closer::its_handler, t::closer::the_program}) {
+        for (auto const &[another, failures] : {std::pair{true, 1}, std::pair{true, 3}, std::pair{false, 1}, std::pair{false, 3}}) {
+            SCOPED_TRACE(who == t::closer::its_handler ? "closed by its handler" : "closed by the program");
+            SCOPED_TRACE(std::string(another ? "another backend" : "no backend") + " in place after " + std::to_string(failures)
+                         + " failure(s)");
+            t::ClosedServer closed;
+            ASSERT_TRUE(closed.is_closed_by(who));
+            auto *const timer = t::timer_of(*closed.ep);
+            for (int more = 1; more < failures; ++more) {
+                closed.raw->throw_on_next_event_drain = true;
+                t::expire(*timer);
+            }
+            ASSERT_EQ(closed.ep->text(), " +5 +6") << "the closes were not left to the timer: the case proves nothing";
+            closed.ep->set_backend(another ? std::make_unique<qb::io::test::FakeQuicBackend>() : nullptr);
+            ASSERT_TRUE(timer->is_active()) << "no retry is armed";
+            t::expire(*timer);
+            EXPECT_EQ(closed.ep->text(), " +5 +6 -5 -6");
+            EXPECT_FALSE(timer->is_active() || timer->is_pending()) << "the timer still runs once all is told";
+        }
+    }
+}
+
+/**
+ * @test An endpoint closed once its thread ended starts no timer, its drains of events failing
+ * @brief Huly QB-1284: a close whose drains fail leaves its closes to the endpoint's timer, on the loop of the calling
+ *        thread alone. The endpoint connected on a thread that ended -- its loop freed --, then closed and destroyed on
+ *        this one, whose loop is live: a timer started there wrote into the freed loop.
+ */
+TEST(QuicNativeAllocFailure, AnEndpointClosedOnceItsThreadEndedStartsNoTimer) {
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    static_cast<void>(qb::io::async::run(EVRUN_NOWAIT)); // this thread's loop is built
+    auto        fake = std::make_unique<qb::io::test::FakeQuicBackend>();
+    auto *const raw  = fake.get();
+    t::Told     ep{std::unique_ptr<qb::io::quic::backend>(std::move(fake))};
+    bool        connected = false;
+    std::thread{[&] { connected = ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}); }}.join();
+    ASSERT_TRUE(connected);
+    raw->close_like_native  = true;
+    raw->event_drain_throws = 2;
+    EXPECT_THROW(ep.close(), std::runtime_error);
+    ASSERT_EQ(raw->event_drain_throws, 0) << "the close's drains did not both fail: the case proves nothing";
+    EXPECT_FALSE(t::timer_of(ep)->is_active()) << "a timer was started on the loop of a thread that ended";
+    ep.poll(); // the program's own call tells what is left
+    EXPECT_EQ(ep.text(), " -0");
+}
+
+/**
+ * @test An endpoint destroyed while its timer waits to tell its closes leaves nothing on the loop; one destroyed by the
+ *       handler of a close that timer tells is refused
+ * @brief Huly QB-1284: the retry a closed endpoint waits for is its own timer, released with it: the loop's next passes
+ *        run past the retry's instant and find nothing. Under the retried drain the endpoint is under frames of its own, as
+ *        under any other: destroyed by a handler there, the process ends on the refusal's line, before anything freed is
+ *        read.
+ */
+TEST(QuicNativeAllocFailureDeathTest, AnEndpointDestroyedUnderItsRetriedDrainIsRefusedAndOneBeforeItLeavesNoTimer) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t = quic_native_alloc_failure_handler_close_test;
+    qb::io::async::init();
+    const auto registered = qb::io::async::listener::current.size();
+    for (const auto who : {t::closer::its_handler, t::closer::the_program}) {
+        t::ClosedServer closed;
+        ASSERT_TRUE(closed.is_closed_by(who));
+        ASSERT_TRUE(t::timer_of(*closed.ep)->is_active()) << "no retry is armed: the case proves nothing";
+    }
+    EXPECT_EQ(qb::io::async::listener::current.size(), registered) << "a destroyed endpoint left a registration behind";
+    for (int pass = 0; pass < 10; ++pass) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+    }
+    const auto destroyed = [] {
+        t::ClosedServer closed;
+        closed.ep->at_close = [&closed] {
+            closed.ep.reset();
+        };
+        if (closed.is_closed_by_its_handler(true) && closed.ep)
+            closed.retried(1);
+        std::fprintf(stderr, "PRECONDITION NOT HELD: the close's handler destroyed nothing, or the process went on\n");
+        std::_Exit(3);
+    };
+    EXPECT_DEATH(destroyed(), ::testing::MakeMatcher(new quic_native_alloc_failure_credit_test::refused_before_any_report));
 }

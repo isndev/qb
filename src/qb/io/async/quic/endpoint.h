@@ -216,7 +216,8 @@ private:
     qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
     // The backend's event drains in a row that failed -- a server's events given back: the timer is armed no later than
     // a backoff they lengthen, whoever arms it, until one completes (Huly QB-1283: nothing drained them again before
-    // the connection's own deadline, the idle one).
+    // the connection's own deadline, the idle one). On a closed socket too: the closes a close() could not tell are told
+    // by the timer (Huly QB-1284).
     std::uint32_t _event_drain_failures = 0;
     // The timer passes in a row that held a failure and left the backend's deadline in the past: the next waits a
     // backoff they lengthen (`retry_a_failed_pass()`), until the instant the last of them set: computed
@@ -965,6 +966,36 @@ private:
             arm_at(std::chrono::steady_clock::now(), std::nullopt);
     }
 
+    /// An event drain an exception left: one more failure of its streak, and the timer armed to make it again -- an open
+    /// endpoint's by arm_timer()'s rules, a closed one's by `retry_once_closed()`.
+    QB_NOINLINE QB_COLD void
+    an_event_drain_failed() noexcept {
+        if (_event_drain_failures < std::numeric_limits<std::uint32_t>::max())
+            ++_event_drain_failures;
+        if (!_socket.is_open()) {
+            retry_once_closed();
+            return;
+        }
+        try {
+            arm_timer();
+        } catch (...) {
+            rearm_after_unread_deadline(); // its deadline could not be read
+        }
+    }
+
+    /// The timer of a closed endpoint whose drain of events failed, armed to make that drain again (Huly QB-1284): at the
+    /// streak's backoff alone -- no deadline of the backend's is served there, and one in the past, or unread, ran the
+    /// retry at every pass while it failed. On the live loop of the calling thread alone: an endpoint with static storage
+    /// is closed after its thread's, one that outlives its thread by another, and a timer started then writes into the
+    /// freed loop (Huly QB-1246).
+    QB_NOINLINE QB_COLD void
+    retry_once_closed() noexcept {
+        if (!_backend || !_timer_event || static_cast<struct ev_loop *>(_timer_event->loop) != qb::io::async::detail::thread_loop().raw)
+            return;
+        _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
+        _timer_event->start(qb::detail::to_ev_seconds(backoff(_event_drain_failures - 1)));
+    }
+
 protected:
     void
     fail_transport(std::uint64_t error_code, std::string_view reason, qb::io::quic::close_code_space space = {}) { // space: none
@@ -1313,14 +1344,7 @@ private:
                     }
                 } catch (...) {
                     hold("a QUIC endpoint's event drain or peer registration");
-                    // What it gave back is drained again no later than a backoff.
-                    if (_event_drain_failures < std::numeric_limits<std::uint32_t>::max())
-                        ++_event_drain_failures;
-                    try {
-                        arm_timer();
-                    } catch (...) {
-                        rearm_after_unread_deadline(); // its deadline could not be read
-                    }
+                    an_event_drain_failed(); // what it gave back is drained again no later than a backoff
                     // The packets a read owes are still drained, out of line: the pass ends there. A batch kept is a
                     // batch this pass was telling: what its handlers left the backend to write leaves too.
                     drain_packets_after_a_failed_event_drain(frame, told || !_batch.empty(), packets_failed);
@@ -2141,6 +2165,10 @@ public:
      *          are stopped, the socket closed and the state closed -- also when the backend's own drain throws -- and
      *          then the held exception goes on, from the outermost call. Unwound from the drain, it left the endpoint
      *          half closed: `is_open()` true, its socket bound, no later `listen()` or `connect()` possible.
+     *
+     *          The closes are told before it returns, under a dispatch once that dispatch's handler returned -- unless the
+     *          drain that tells them keeps failing: the endpoint's timer then makes it again until it completes, and the
+     *          loop tells them, while the endpoint and its loop last (Huly QB-1284).
      */
     void
     close(std::uint64_t application_error_code = 0, std::string_view reason = {}) {
@@ -2204,10 +2232,9 @@ public:
                 // of the listener.
                 if (had_kept_batch && _backend)
                     drain_events_under(call.frame());
-                // The backend's drain of events that failed is made once more -- the timer is set aside and the watchers
-                // stop next, so nothing else would before the end, nor after it unless the program calls again --,
-                // whichever pass met the failure: with one pass for both, the failure of the pass after a kept batch had
-                // no retry, and close() returned with every close untold (Huly QB-1284).
+                // The backend's drain of events that failed is made once more, whichever pass met the failure: the
+                // closes are told before close() returns unless that one fails too, and then by the timer, which
+                // end_close() arms for it (Huly QB-1284).
                 if (_event_drain_failures > 0 && _backend)
                     drain_events_under(call.frame());
             } else if (closes_pending()) {
@@ -2234,8 +2261,10 @@ public:
             if (tell_the_deferred_closes())
                 return;
         }
-        if (!_backend || !_socket.is_open()) // closed, or its transport failed: no timeout of it is left to serve
+        if (!_backend || !_socket.is_open()) { // closed, or its transport failed: no timeout of it is left to serve
+            tell_what_a_failed_drain_left();
             return;
+        }
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         try {
@@ -2274,11 +2303,27 @@ private:
         let_deferred_closes_go();
         if (_backend && _socket.is_open())
             return false;
+        drain_events_at_the_timer();
+        return true;
+    }
+
+    /// The timer's pass on a closed socket: the events a failed drain left in the backend -- a close()'s closes, which
+    /// waited for a call of the program (Huly QB-1284) --, or the closes a set_backend() took out of that backend since,
+    /// the streak ended with it. Else nothing. Out of line: an open endpoint's timer pays nothing for it.
+    QB_NOINLINE QB_COLD void
+    tell_what_a_failed_drain_left() {
+        if (_event_drain_failures > 0 || closes_pending())
+            drain_events_at_the_timer();
+    }
+
+    /// A timer pass that serves the closes alone: the event drain, a call of its own. One that fails arms the next, at
+    /// its backoff (`an_event_drain_failed()`); one that completes arms nothing, unless its handlers start the endpoint.
+    QB_NOINLINE QB_COLD void
+    drain_events_at_the_timer() {
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         drain_events_under(call.frame());
         call.finish();
-        return true;
     }
 
     /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound; what the
@@ -2373,6 +2418,10 @@ private:
         end_the_row(); // the batch being told, if any: its closes alone
         _open = false;
         --_closing_depth;
+        // The close's own drains of the events failed, the timer aside: made again by it, from here on -- by the drain on
+        // the stack when there is one (Huly QB-1284: the closes waited for another call of the program).
+        if (_event_drain_failures > 0 && !_draining_events) [[unlikely]]
+            retry_once_closed();
     }
 
     /// A call's own operation of the backend: what the backend queued before it failed -- a queue limit's close, a
