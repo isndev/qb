@@ -982,8 +982,10 @@ activation_wait(qb::ActorId const id, activation_waiter &w, void (*fire)(void *,
     if (!core || !id.is_valid())
         return activation_state::gone;
     Actor *const actor = core->__actor_slot__(id);
-    if (actor == nullptr || !actor->is_alive())
-        return activation_state::gone; // not on this core, or killed (an Activating one included: it dies)
+    if (actor == nullptr) // not on this core, dead, or being added now: `is_actor_alive_or_activating()`'s answer
+        return core->__in_admission__(id) ? activation_state::starting : activation_state::gone;
+    if (!actor->is_alive())
+        return activation_state::gone; // killed (an Activating one included: it dies)
     if (actor->is_active())
         return activation_state::active;
     auto *const entry = core->_activating.find(id);
