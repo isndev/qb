@@ -180,12 +180,17 @@ iouring_account_consumed(EV_P_ unsigned consumed) {
         iouring_to_submit -= consumed;
 }
 
-/* One io_uring_enter that submits, compiled twice: in line in the non-blocking pass (iouring_poll()), which makes it
- * once a pass as soon as one descriptor is ready -- its one-shot poll submitted again --, and out of line below for
- * every other caller. Compiled once, its three callers kept it out of line, and that pass paid the call and the
- * registers it saves: 22 instructions a pass over a ready descriptor (g++ 14, x86-64). */
+static unsigned iouring_submit_busy(EV_P); /* below, with the drain it makes */
+
+/* One io_uring_enter that submits, compiled in line in the two passes -- the non-blocking one (iouring_poll()) makes it
+ * once a pass as soon as one descriptor is ready, its one-shot poll submitted again -- and out of line below for a full
+ * submission ring's flush. Compiled once, its three callers kept it out of line, and the non-blocking pass paid the
+ * call and the registers it saves: 22 instructions a pass over a ready descriptor (g++ 14, x86-64).
+ * A submission refused EBUSY is made again once the completion queue was read (iouring_submit_busy()). A blocking pass
+ * hands its timeout and its deadline: when that reading told something both are made none, so that the pass polls the
+ * ring once without sleeping and ends, as one a completion woke; the other callers hand none. */
 EV_IOURING_INLINE int
-iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context) {
+iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context, ev_tstamp *timeout, ev_tstamp *deadline) {
     for (;;) {
         int r;
 
@@ -195,6 +200,17 @@ iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context) {
 
         if (r < 0 && errno == EINTR)
             continue;
+
+        if (r < 0 && errno == EBUSY) {
+            unsigned const read = iouring_submit_busy(EV_A);
+
+            if (read) {
+                if (timeout && read > 1)
+                    *timeout = *deadline = EV_TS_CONST(0.);
+                continue;
+            }
+            /* nothing to read: not the refusal of a full queue, and the error it is (errno says EBUSY again) */
+        }
 
         if (r < 0)
             ev_syserr(context);
@@ -210,10 +226,10 @@ iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context) {
     }
 }
 
-/* the copy of a full submission ring's flush and of the blocking pass */
+/* the copy of a full submission ring's flush */
 ecb_noinline static int
 iouring_enter_submit(EV_P_ unsigned to_submit, const char *context) {
-    return iouring_enter_submit_inline(EV_A_ to_submit, context);
+    return iouring_enter_submit_inline(EV_A_ to_submit, context, 0, 0);
 }
 
 /* Peek one SQE slot; does not flush. Caller must ensure kernel has consumed SQEs if full. */
@@ -444,6 +460,43 @@ iouring_enter_getevents(EV_P) {
     }
 }
 
+/* qev (qb Huly QB-1284): a submission was refused EBUSY. Linux 5.6 to 5.12 refuse one while completions that overflowed
+ * the queue wait for room in it and the queue is full: the kernel brings them in only as the queue is read. So the
+ * queue is read, what the kernel holds back is asked for and read too, and the caller submits again -- once more if
+ * the backlog was longer than the queue, which is then full again and read again. Taken for fatal, the refusal ended
+ * the process of any loop that had more descriptors ready at one reify than its queues hold.
+ * Returns 0 when there was nothing to read: the refusal is not that one, the caller reports it as the error it is, and
+ * no submission is made again for nothing. Otherwise 1, plus what the readings told (iouring_cq_drain()).
+ * A reading feeds events and asks for descriptors to be armed again, and it is made wherever a submission is: under
+ * fd_reify too, when the submission ring is full (iouring_get_sqe()). fd_reify is written for that: a change made
+ * while it runs is kept for the next reify, and an event of a descriptor whose change is still to be made is dropped
+ * by fd_event, as always -- that change arms its poll again. What was told must not wait behind a blocking pass: ev_run
+ * cuts the wait of a pass whose reify left something pending, and a descriptor armed again here, with no event to
+ * feed, leaves nothing pending -- so the loop's own timerfd watcher is fed, whose callback reads the timerfd, finds no
+ * expiry and leaves the standing deadline alone. A blocking pass refused in its own submission is told through the
+ * timeout and the deadline it handed (iouring_enter_submit_inline()). */
+ecb_noinline ecb_cold static unsigned
+iouring_submit_busy(EV_P) {
+    int      tfd_fired = 0;
+    unsigned head, told;
+
+    ECB_MEMORY_FENCE_ACQUIRE;
+    head = *iouring_cq_head;
+    told = iouring_cq_drain(EV_A_ & tfd_fired);
+    iouring_enter_getevents(EV_A);
+    told += iouring_cq_drain(EV_A_ & tfd_fired);
+
+    if (*iouring_cq_head == head) {
+        errno = EBUSY; /* the caller's error: the entry above answered in between */
+        return 0;
+    }
+
+    if (told)
+        ev_feed_event(EV_A_ & iouring_tfd_w, EV_CUSTOM);
+
+    return told + 1;
+}
+
 /* Whether the deadline timerfd runs on the loop's clock (qb Huly QB-1283). It is created on
  * EV_MONOTONIC_CLOCK and armed ABSOLUTE with the loop's time, which is that clock's only when the loop has it -- built
  * with EV_USE_MONOTONIC and clock_gettime() answering. Without it the loop's clock is the wall clock, a deadline of
@@ -506,7 +559,7 @@ iouring_poll_wait(EV_P_ ev_tstamp timeout) {
     unsigned told;
 
     while (iouring_to_submit > 0)
-        (void) iouring_enter_submit(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
+        (void) iouring_enter_submit_inline(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)", &timeout, &tfd_to);
 
     /* qev (Huly QB-1283): a blocking wait that only completions changing nothing woke -- a POLL_REMOVE's own, and
      * the poll of an older generation it cancelled, both posted as soon as the remove is submitted -- waits again for
@@ -608,7 +661,7 @@ again:
                 iouring_modify(EV_A_ iouring_tfd, 0, EV_READ);
                 anfds[iouring_tfd].events = EV_READ;
                 while (iouring_to_submit > 0)
-                    (void) iouring_enter_submit(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
+                    (void) iouring_enter_submit_inline(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)", &timeout, &tfd_to);
                 tfd_fired = 0;
             }
             goto again;
@@ -633,7 +686,7 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
 
     if (iouring_to_submit > 0)
         do
-            (void) iouring_enter_submit_inline(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
+            (void) iouring_enter_submit_inline(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)", 0, 0);
         while (ecb_expect_false(iouring_to_submit > 0));
 
     ECB_MEMORY_FENCE_ACQUIRE;

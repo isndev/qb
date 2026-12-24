@@ -1892,6 +1892,14 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **On io_uring under Linux 5.6 to 5.12, a pass with many descriptors ready no longer ends the process (Huly
+  QB-1284).** Those kernels refuse a submission (`EBUSY`) while completions that found the completion queue full wait
+  for room in it, and the loop took the refusal for fatal: with `QB_EV_BACKEND=iouring`, about 190 descriptors ready
+  when they are started or re-armed in one pass -- more than the loop's two queues hold -- ended the process, on
+  Debian 11's 5.10 for one; in 3.3.0 too. The loop now reads its completion queue and submits again; a refusal with
+  nothing to read stays the error it was. A submission that passes costs no instruction more, and Linux 5.13 and later
+  never refuse so. The loop's cases are in qev's suite, which makes the refusal itself at the system call.
+
 - **On io_uring, a forked child's loop keeps its count of active watchers (Huly QB-1284).** After `ev_loop_fork()` (`ev::loop_ref::post_fork()`) the
   backend is made again, and the reference the loop gives up for its own timerfd watcher was given up once more
   without being taken back: one active watcher short per fork, so a child's run over a single timer ended at once, the
