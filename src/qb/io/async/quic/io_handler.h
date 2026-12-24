@@ -34,6 +34,10 @@ class with_timeout; // io.h: the inactivity timer a session may have (`use<T>::t
 } // namespace qb::io::async
 
 namespace qb::io::async::quic {
+template <typename Derived, typename StreamSession>
+class server;
+template <typename Derived, typename StreamSession>
+class connector;
 struct stream_key {
     std::uint64_t connection_id = 0;
     std::uint64_t stream_id     = 0;
@@ -432,9 +436,17 @@ protected:
     /// outside their end -- settled (`settle_taken_out()`). qb's facades call it after each drain of their endpoint
     /// (`endpoint::drained()`); a facade of one's own calls it after its own (Huly QB-1283).
     template <typename Endpoint>
-    void
+    QB_GNU_ALWAYS_INLINE void
     __settle_taken_out_streams__(Endpoint &ep, bool server_role) {
         qb_registry_::settle_taken_out(*this, ep, server_role);
+    }
+
+    /// A facade is about to tell its program an event, or to change what the registry holds.
+    QB_GNU_ALWAYS_INLINE void
+    __tells__() noexcept {
+        if constexpr (qb_registry_::told_last())
+            if (qb_registry_._in_eos) [[unlikely]]
+                qb_registry_::keep_handed_over(*this);
     }
 
     [[nodiscard]] StreamSession *
@@ -620,11 +632,15 @@ protected:
     /// it had ended -- its stream reset --, its protocol ended it -- delivered, its stream finished --, it had been
     /// disposed of already, or its stream is gone -- a close its send delivered forgot it, or it was
     /// forgotten before. A session the application took out of the registry goes on while its stream
-    /// does, whoever unregistered it -- also a handler under its own send. The session is held across
-    /// its hand-over.
+    /// does, whoever unregistered it -- also a handler under its own send. The session is held from the
+    /// first thing told under its hand-over.
     template <typename Endpoint>
-    [[nodiscard]] bool
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
     __flush_session__(Endpoint &ep, StreamSession &session, bool server_role) {
+        if constexpr (qb_registry_::template tells_last<Endpoint>()) {
+            if (qb_registry_::only_gives(session)) [[likely]]
+                return qb_registry_::flush_then_tell(*this, ep, session);
+        }
         return qb_registry_::flush_kept(*this, ep, session, qb_registry_::held(*this, session), server_role);
     }
 
@@ -636,8 +652,12 @@ protected:
     /// before it is sent, so that a finish of the same session a handler under that send makes sends
     /// none.
     template <typename Endpoint>
-    [[nodiscard]] bool
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
     __finish_session__(Endpoint &ep, StreamSession &session, bool server_role) {
+        if constexpr (qb_registry_::template tells_last<Endpoint>()) {
+            if (qb_registry_::only_gives(session) && qb_registry_::halves_of(detail::session_part(session).id(), server_role).send) [[likely]]
+                return qb_registry_::finish_then_tell(*this, ep, session);
+        }
         return qb_registry_::finish_kept(*this, ep, session, qb_registry_::held(*this, session), server_role);
     }
 
@@ -734,6 +754,20 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         eos_frame           *prev;
     };
     eos_frame *_in_eos = nullptr;
+    // The hand-over of a session with no on(eos) to tell, which gives all it gives, then tells: there while it drains with
+    // nothing told yet, alone. Its session is not read again before something is told; the first thing told finds it
+    // here and takes the registry's owner of it (`keep_handed_over()`), its `session` null from there.
+    struct handed_over : eos_frame {
+        union {
+            std::shared_ptr<StreamSession> owner; ///< made by the first thing told, the drain's scope's to end
+        };
+
+        explicit handed_over(StreamSession const &given) noexcept
+            : eos_frame{std::addressof(given), nullptr} {}
+        handed_over(handed_over const &)            = delete;
+        handed_over &operator=(handed_over const &) = delete;
+        ~handed_over() {}
+    };
     // A send of an output read in place (`hand_over_in_place()`), among them, its `session` null: `sending` is the session it
     // is of, `given` how much of the output's front its sends were given.
     struct send_frame : eos_frame {
@@ -1717,8 +1751,12 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     template <typename Endpoint>
     static void
     settle_taken_out(io_handler &self, Endpoint &ep, bool server_role) {
-        if (!self.qb_registry_._taken_out_deaths || self.qb_registry_._taken_out_deaths->load(std::memory_order_relaxed) == 0) [[likely]]
-            return;
+        if (self.qb_registry_._taken_out_deaths && self.qb_registry_._taken_out_deaths->load(std::memory_order_relaxed) != 0) [[unlikely]]
+            settle_what_died(self, ep, server_role);
+    }
+    template <typename Endpoint>
+    QB_NOINLINE QB_COLD static void
+    settle_what_died(io_handler &self, Endpoint &ep, bool server_role) {
         self.qb_registry_._taken_out_deaths->exchange(0); // a death counted from here on is settled by this call or the next
         // One call of the endpoint: what a handler under its resets throws goes on from its end -- never caught below,
         // and logged as what it is not. Its credits are the connection's it began on.
@@ -2966,6 +3004,231 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         return {nullptr, true};
     }
 
+    // A hand-over that gives all it gives, then tells what that brought (Huly QB-1284).
+
+    /// Whether a session of this type is given, then told: one of qb's base, whose state a flag of its own says, with no
+    /// `on(event::eos)` of its own to tell in the middle of its hand-over.
+    [[nodiscard]] static constexpr bool
+    told_last() noexcept {
+        return tracks_stream() && gives_a_pipe() && !qb::has_on<StreamSession, qb::io::async::event::eos>;
+    }
+    /// The same, handed over to this endpoint: qb's own -- not a class derived from it, whose `send_stream_data()` may be the
+    /// program's.
+    template <typename Endpoint>
+    [[nodiscard]] static constexpr bool
+    tells_last() noexcept {
+        if constexpr (detail::on_qbs_endpoint<Endpoint>)
+            return std::is_same_v<Endpoint, detail::endpoint_of<Endpoint>> && told_last();
+        else
+            return false;
+    }
+    template <typename Facade, typename... Events>
+    static constexpr bool dispatches_all_by =
+        (requires { typename std::integral_constant<void (Facade::*)(Events const &), &Derived::dispatch>; } && ...);
+    /// Whether the program's class leaves a drain to one of qb's facades: its hooks and its dispatches, the members its names
+    /// find. A name of its own there, whatever it is and whoever may reach it, reads as one that replaces it.
+    template <typename Facade>
+    static constexpr bool drains_by =
+        requires {
+            requires std::is_same_v<decltype(&Derived::settled), void (Facade::*)()>;
+            requires std::is_same_v<decltype(&Derived::after_dispatch_events), void (endpoint::*)()>;
+        }
+        && dispatches_all_by<Facade, event::connected, event::connection_closed, event::stream_started, event::stream_data,
+                             event::stream_data_acked, event::stream_closed, event::datagram, event::stream_limit_raised,
+                             event::peer_stop_sending>;
+    /// Whether a drain runs the program's code from qb's facades alone, each of which says so first (`__tells__()`): the
+    /// program's class replaces nothing of it, and the object is of that class, not of one derived from it, which may. The
+    /// classes are compared by their type_info's address: two copies of one, in two libraries, read as two classes, which
+    /// costs a search and nothing else.
+    template <typename Endpoint>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
+    facades_tell_all(Endpoint const &ep) noexcept {
+        if constexpr (drains_by<server<Derived, StreamSession>> || drains_by<connector<Derived, StreamSession>>)
+            return std::is_final_v<Derived> || &typeid(ep) == &typeid(Derived);
+        else
+            return false;
+    }
+    /// The registry's record of a hand-over (`handed_over`) while it drains, taken back on every way out.
+    class handing_over {
+    public:
+        QB_GNU_ALWAYS_INLINE
+        handing_over(io_handler &registry, handed_over &hand_over) noexcept
+            : _registry(registry)
+            , _hand_over(hand_over) {
+            // -Wdangling-pointer cannot see that the record is taken back on every way out (see feeding_scope).
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+            registry.qb_registry_._in_eos = std::addressof(hand_over);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+        }
+        handing_over(handing_over const &)            = delete;
+        handing_over &operator=(handing_over const &) = delete;
+        QB_GNU_ALWAYS_INLINE ~handing_over() {
+            _registry.qb_registry_._in_eos = nullptr;
+            if (told()) [[unlikely]]
+                let_go_of_the_owner();
+        }
+        [[nodiscard]] bool
+        told() const noexcept {
+            return _hand_over.session == nullptr;
+        }
+
+    private:
+        QB_NOINLINE QB_COLD void
+        let_go_of_the_owner() {
+            release_under_a_frame(_registry, std::move(_hand_over.owner)); // empty, but when the drain threw
+            std::destroy_at(std::addressof(_hand_over.owner));
+        }
+
+        io_handler  &_registry;
+        handed_over &_hand_over;
+    };
+    /// The first thing told under a hand-over: its session is there, untouched, and the registry's owner of it is taken.
+    QB_NOINLINE QB_COLD static void
+    keep_handed_over(io_handler &self) noexcept {
+        auto *const hand_over = static_cast<handed_over *>(std::exchange(self.qb_registry_._in_eos, nullptr));
+        std::construct_at(std::addressof(hand_over->owner), held(self, const_cast<StreamSession &>(*hand_over->session)));
+        hand_over->session = nullptr;
+    }
+    /// Whether a hand-over of the session gives its output and nothing else: it goes on, its stream is its own, no FIN went
+    /// out, and its protocol, when it has one, goes on.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
+    only_gives(StreamSession &session) noexcept {
+        auto const &marks = tracked(session);
+        if (!detail::state_of(session).is_connected() || marks._stream_gone || marks._fin_sent) [[unlikely]]
+            return false;
+        return detail::state_of(session).protocol() == the_sentinel || detail::state_of(session).protocol()->ok();
+    }
+    /// What a session with no protocol holds as its protocol; null in a constructor that runs before this one's.
+    static inline IProtocol const *const the_sentinel = no_protocol();
+
+    /// The session's bytes given to the backend, which copies them. They leave the output first, and the session is not read
+    /// after. Nothing is drained, nothing told.
+    template <typename Endpoint>
+    QB_GNU_ALWAYS_INLINE static void
+    give_output(Endpoint &ep, StreamSession &session, stream_key const &key, std::size_t size) {
+        auto                            &out = detail::session_part(session).out();
+        const std::span<const std::byte> bytes{reinterpret_cast<const std::byte *>(out.begin()), size};
+        out.reset();
+        detail::session_part(session).account_written(size);
+        if (ep._backend && ep._backend_started) [[likely]] {
+            try {
+                ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, bytes, false);
+            } catch (...) {
+                detail::state_of(session)._bytes_written -= size; // refused: not written
+                throw;
+            }
+        }
+    }
+    /// What the backend refused, by a throw, before anything was told: the session ends as in `drain_stream_output()`.
+    template <typename Endpoint, typename Call>
+    QB_NOINLINE QB_COLD static void
+    refused_here(io_handler &self, Endpoint &ep, StreamSession &session, stream_key const &key, Call &call) {
+        const auto keep        = held(self, session);
+        const bool server_role = ep.server_role();
+        const auto epoch       = epoch_of(ep);
+        const auto give        = [&ep, server_role, epoch](std::uint64_t cid, std::uint64_t sid, std::uint64_t bytes) {
+            if (epoch_of(ep) == epoch)
+                give_back(ep, cid, sid, bytes, server_role);
+        };
+        end_on_refused_send(session);
+        refused_send_ends(self, ep, session, key.connection_id, key.stream_id, give, epoch);
+        ep.drain_under(call.frame());
+    }
+    template <typename Endpoint>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
+    flush_then_tell(io_handler &self, Endpoint &ep, StreamSession &session) {
+        const std::size_t size = detail::session_part(session).pendingWrite();
+        if (size == 0)
+            return true;
+        const stream_key key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
+        auto             call = call_on(ep);
+        try {
+            give_output(ep, session, key, size);
+        } catch (...) {
+            refused_here(self, ep, session, key, call);
+            throw;
+        }
+        bool goes_on = true;
+        {
+            handed_over        hand_over{session};
+            const handing_over scope{self, hand_over};
+            if (!facades_tell_all(ep)) [[unlikely]]
+                keep_handed_over(self);
+            ep.drain_under(call.frame());
+            if (scope.told()) [[unlikely]]
+                goes_on = goes_on_after(self, ep, session, hand_over.owner);
+        }
+        call.finish();
+        return goes_on;
+    }
+    /// Something was told under the hand-over: what that code had the session publish is handed over too, and whether it goes
+    /// on is read from it.
+    template <typename Endpoint>
+    [[nodiscard]] QB_NOINLINE QB_COLD static bool
+    goes_on_after(io_handler &self, Endpoint &ep, StreamSession &session, std::shared_ptr<StreamSession> &owner) {
+        const kept_session kept{self, std::move(owner)};
+        if (only_gives(session) && detail::session_part(session).pendingWrite() == 0)
+            return true;
+        return hand_over_what_it_holds(self, ep, session, ep.server_role()) == detail::stream_end::open
+               && stream_goes_on(self, session, kept.shared());
+    }
+    /// The bytes, what the backend reports of them, then the FIN: what code told there writes to the session leaves before
+    /// it. The packets are drained once, after the FIN.
+    template <typename Endpoint>
+    [[nodiscard]] static bool
+    finish_then_tell(io_handler &self, Endpoint &ep, StreamSession &session) {
+        const std::size_t size = detail::session_part(session).pendingWrite();
+        const stream_key  key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
+        auto              call = call_on(ep);
+        if (size > 0) {
+            try {
+                give_output(ep, session, key, size);
+            } catch (...) {
+                refused_here(self, ep, session, key, call);
+                throw;
+            }
+            handed_over        hand_over{session};
+            const handing_over scope{self, hand_over};
+            if (!facades_tell_all(ep)) [[unlikely]]
+                keep_handed_over(self);
+            ep.drain_events_under(call.frame());
+            if (scope.told()) [[unlikely]]
+                return finished_after(self, ep, session, hand_over.owner, call);
+        }
+        try {
+            fin_sent_for(self, session);
+            if (ep._backend && ep._backend_started) [[likely]]
+                ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, {}, true);
+            fin_went_for(self, session);
+        } catch (...) {
+            refused_here(self, ep, session, key, call);
+            throw;
+        }
+        ep.drain_under(call.frame());
+        call.finish();
+        return true;
+    }
+    /// Something was told before the FIN: the session is finished as one that code may have written to, ended, taken out or
+    /// finished -- a FIN it sent is this finish's too.
+    template <typename Endpoint, typename Call>
+    [[nodiscard]] QB_NOINLINE QB_COLD static bool
+    finished_after(io_handler &self, Endpoint &ep, StreamSession &session, std::shared_ptr<StreamSession> &owner, Call &call) {
+        bool sent = false;
+        {
+            const kept_session kept{self, std::move(owner)};
+            sent = finish_kept(self, ep, session, kept.shared(), ep.server_role()) || tracked(session)._fin_sent;
+        }
+        if (!sent)
+            ep.drain_under(call.frame()); // the packets of what was given
+        call.finish();
+        return sent;
+    }
+
     // A session that outlives the registry: someone else owns it (Huly QB-1284).
 
     /// The two counts a session's notice points to, made at the first one (`_taken_out_deaths`).
@@ -3132,14 +3395,24 @@ public:
     /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     flush_stream_session(std::uint64_t stream_id) {
-        const auto session = handler_type::qb_registry_::owner_of(*this, stream_id);
-        return session && handler_type::qb_registry_::flush_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        if constexpr (handler_type::qb_registry_::template tells_last<Endpoint>()) {
+            auto *const session = handler_type::session(stream_id); // no owner: nothing of the program runs before its last read
+            return session && handler_type::__flush_session__(static_cast<Endpoint &>(*this), *session, this->server_role());
+        } else {
+            const auto session = handler_type::qb_registry_::owner_of(*this, stream_id);
+            return session && handler_type::qb_registry_::flush_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        }
     }
 
     bool
     flush_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        const auto session = handler_type::qb_registry_::owner_of(*this, connection_id, stream_id);
-        return session && handler_type::qb_registry_::flush_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        if constexpr (handler_type::qb_registry_::template tells_last<Endpoint>()) {
+            auto *const session = handler_type::session(connection_id, stream_id); // no owner: nothing of the program runs before its last read
+            return session && handler_type::__flush_session__(static_cast<Endpoint &>(*this), *session, this->server_role());
+        } else {
+            const auto session = handler_type::qb_registry_::owner_of(*this, connection_id, stream_id);
+            return session && handler_type::qb_registry_::flush_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        }
     }
 
     /// Hands the session's output over. @return Whether the session goes on: false when it had ended -- its stream
@@ -3154,14 +3427,24 @@ public:
     /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     finish_stream_session(std::uint64_t stream_id) {
-        const auto session = handler_type::qb_registry_::owner_of(*this, stream_id);
-        return session && handler_type::qb_registry_::finish_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        if constexpr (handler_type::qb_registry_::template tells_last<Endpoint>()) {
+            auto *const session = handler_type::session(stream_id); // no owner: nothing of the program runs before its last read
+            return session && handler_type::__finish_session__(static_cast<Endpoint &>(*this), *session, this->server_role());
+        } else {
+            const auto session = handler_type::qb_registry_::owner_of(*this, stream_id);
+            return session && handler_type::qb_registry_::finish_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        }
     }
 
     bool
     finish_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        const auto session = handler_type::qb_registry_::owner_of(*this, connection_id, stream_id);
-        return session && handler_type::qb_registry_::finish_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        if constexpr (handler_type::qb_registry_::template tells_last<Endpoint>()) {
+            auto *const session = handler_type::session(connection_id, stream_id); // no owner: nothing of the program runs before its last read
+            return session && handler_type::__finish_session__(static_cast<Endpoint &>(*this), *session, this->server_role());
+        } else {
+            const auto session = handler_type::qb_registry_::owner_of(*this, connection_id, stream_id);
+            return session && handler_type::qb_registry_::finish_found(*this, static_cast<Endpoint &>(*this), session, this->server_role());
+        }
     }
 
     /// Hands the session's output over, then finishes its stream (FIN). @return Whether a FIN was sent for it in this

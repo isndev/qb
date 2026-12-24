@@ -33,6 +33,8 @@ protected:
     /// send, and runs before the settlement (Huly QB-1283). What it throws is held as the reap's.
     virtual void
     settled() {}
+    template <typename, typename>
+    friend class io_handler;
 
     /// The backend was replaced, or is started again after its close: every stream session, and every stream remembered
     /// as ended, named its connections -- cleared (Huly QB-1283). `final`, as drained().
@@ -57,12 +59,15 @@ public:
 protected:
     void
     dispatch(event::connected const &ev) override {
-        if constexpr (requires(Derived &derived, event::connected const &event) { derived.on(event); })
+        if constexpr (requires(Derived &derived, event::connected const &event) { derived.on(event); }) {
+            handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
+        }
     }
 
     void
     dispatch(event::connection_closed const &ev) override {
+        handler_type::__tells__();
         // The close of connection 0 -- a server's listener, a client's one connection -- ends every connection of the
         // endpoint: the native backend's close() reports the listener's before each connection's, and a backend that
         // reports none of theirs leaves none behind (Huly QB-1283).
@@ -76,6 +81,7 @@ protected:
 
     void
     dispatch(event::stream_started const &ev) override {
+        handler_type::__tells__();
         const auto epoch = this->transport_epoch();
         if (ev.origin == qb::io::quic::stream_origin::remote)
             (void) handler_type::ensure_stream_session(ev.connection_id, ev.id);
@@ -87,6 +93,7 @@ protected:
 
     void
     dispatch(event::stream_data const &ev) override {
+        handler_type::__tells__();
         // Fed to its session, the session's output handed over; refused, or for a stream whose session ended, the
         // endpoint is not told (io_handler::__admit_stream_data__, Huly QB-1283).
         if (!handler_type::__admit_stream_data__(static_cast<endpoint &>(*this), ev, this->server_role()))
@@ -97,12 +104,15 @@ protected:
 
     void
     dispatch(event::stream_data_acked const &ev) override {
-        if constexpr (requires(Derived &derived, event::stream_data_acked const &event) { derived.on(event); })
+        if constexpr (requires(Derived &derived, event::stream_data_acked const &event) { derived.on(event); }) {
+            handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
+        }
     }
 
     void
     dispatch(event::stream_closed const &ev) override {
+        handler_type::__tells__();
         const auto epoch = this->transport_epoch();
         handler_type::__forget_stream__(static_cast<endpoint &>(*this), ev, this->server_role()); // its session, and its end (Huly QB-1283)
         if (this->transport_epoch() != epoch) [[unlikely]]
@@ -113,8 +123,10 @@ protected:
 
     void
     dispatch(event::datagram const &ev) override {
-        if constexpr (requires(Derived &derived, event::datagram const &event) { derived.on(event); })
+        if constexpr (requires(Derived &derived, event::datagram const &event) { derived.on(event); }) {
+            handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
+        }
     }
 
     void
@@ -128,8 +140,10 @@ protected:
                 derived.on({nothing});
                 derived.on(any);
             };
-        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
+        if constexpr (heard && !of_any_type) { // it has a handler for it (detail::no_event)
+            handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
+        }
     }
 
     void
@@ -143,8 +157,10 @@ protected:
                 derived.on({nothing});
                 derived.on(any);
             };
-        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
+        if constexpr (heard && !of_any_type) { // it has a handler for it (detail::no_event)
+            handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
+        }
     }
 };
 
