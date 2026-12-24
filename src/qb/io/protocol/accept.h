@@ -33,13 +33,16 @@ class accept;
 class saccept;
 } // namespace qb::io::transport
 
-namespace qb::io::protocol {
-
-namespace detail {
+namespace qb::detail {
+/// The listening transport an accept protocol reads its accepted socket from. In `qb::detail` (a namespace of 3.3.0's
+/// headers), never in one of its own under `qb::io::protocol`: a program that imports that namespace and has a
+/// `detail` of its own would find the name ambiguous.
 template <typename IO>
-using listener_t = std::conditional_t<qb::detail::derives_from<transport::accept, IO>, transport::accept,
-                                      std::conditional_t<qb::detail::derives_from<transport::saccept, IO>, transport::saccept, IO>>;
-} // namespace detail
+using accept_listener_t = std::conditional_t<derives_from<io::transport::accept, IO>, io::transport::accept,
+                                             std::conditional_t<derives_from<io::transport::saccept, IO>, io::transport::saccept, IO>>;
+} // namespace qb::detail
+
+namespace qb::io::protocol {
 
 /**
  * @class accept
@@ -89,7 +92,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        return static_cast<size_t>(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted().is_open());
+        return static_cast<size_t>(static_cast<qb::detail::accept_listener_t<_IO_> &>(this->_io).getAccepted().is_open());
     }
 
     /**
@@ -114,7 +117,7 @@ public:
     onMessage(std::size_t /*size*/) noexcept final { // size is unused
         [[maybe_unused]] const auto frame = async::detail::acceptor_frame_for(this->_io);
         try {
-            this->_io.on(std::move(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted()));
+            this->_io.on(std::move(static_cast<qb::detail::accept_listener_t<_IO_> &>(this->_io).getAccepted()));
         } catch (...) {
             async::detail::log_handler_exception("an acceptor's on(socket)", "the acceptor goes on");
         }
@@ -122,7 +125,7 @@ public:
             if (frame.destroyed()) [[unlikely]]
                 return;
         }
-        if (auto &accepted = static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted(); accepted.is_open()) [[unlikely]]
+        if (auto &accepted = static_cast<qb::detail::accept_listener_t<_IO_> &>(this->_io).getAccepted(); accepted.is_open()) [[unlikely]]
             accepted.close();
     }
 
