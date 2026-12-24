@@ -659,6 +659,14 @@ struct output_access {
     begins_past_the_cap(T const &component) noexcept -> decltype(datagram_transport(component).begins_past_the_cap()) {
         return datagram_transport(component).begins_past_the_cap();
     }
+    /// Whether `more` octets pass the write-buffer cap behind what is queued to leave: the marks of cut raw builds, which
+    /// leave with nobody, take nothing of it.
+    template <typename T>
+    [[nodiscard]] static auto
+    passes_the_cap(T const &component, std::size_t const more, std::size_t const max_write) noexcept
+        -> decltype(datagram_transport(component).passes_the_cap(more, max_write)) {
+        return datagram_transport(component).passes_the_cap(more, max_write);
+    }
     /// Where the datagram under construction lies in the queue: what the builder compares with the place
     /// its last take went to.
     template <typename T>
@@ -1103,10 +1111,8 @@ class datagram_builder_of<Base, Object>::type : public takes_operands<typename d
             return false;
         }
         cap = Base::qb_write_cap(qb::detail::reach<Object>(_object));
-        if (unlikely(cap != static_cast<std::size_t>(-1) && component().pendingWrite() >= cap)) {
-            refuse(true);
-            return false;
-        }
+        if (unlikely(component().pendingWrite() >= cap))
+            return admitted_after_all(cap);
         return true;
     }
 
@@ -1114,9 +1120,18 @@ class datagram_builder_of<Base, Object>::type : public takes_operands<typename d
     [[nodiscard]] bool
     passes_its_own([[maybe_unused]] std::size_t const cap) noexcept {
         if constexpr (Base::template qb_names_its_write_cap<Object>())
-            return cap != static_cast<std::size_t>(-1) && component().pendingWrite() > cap;
+            return component().pendingWrite() > cap && output_access::passes_the_cap(component(), 0, cap);
         else
             return false;
+    }
+
+    /// The marks of cut raw builds may leave room under the cap already read for this operand.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    admitted_after_all(std::size_t cap) noexcept {
+        if (!output_access::passes_the_cap(component(), 1, cap))
+            return true;
+        refuse(true);
+        return false;
     }
 
     /// The object ends for the write-buffer cap, as a stream object's publish past it does.
