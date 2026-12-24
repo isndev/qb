@@ -40,6 +40,21 @@ verify.sh all passed it (Huly QB-1221). The release body is generated from these
     is the cut-off sentence;
   * there is one [Unreleased] heading, outside code blocks.
 
+In every block of the file, [Unreleased] and each release, a section title (`### Added`) stands once, whatever its case:
+one left twice passed every check here (Huly QB-1284). In [Unreleased] the titles also stand in one order: Added,
+Changed, Deprecated, Removed and Fixed -- these two in either --, Security, Documentation; a title that is none of them
+is not placed. The released blocks are not held to it: qb's 3.3.0 and 3.2.0 open on Changed, and the 3.0.0 of the three
+modules ends on it. Either finding names both lines.
+
+With `--base FILE`, FILE being the CHANGELOG of the commit the work starts from, no entry is lost on the way: each entry
+of the base's [Unreleased] stands in this file's, or in a release the base does not hold, under its headline, or under
+a new one with the first 120 characters of its body (a headline written anew). One that does not is a finding, unless
+its headline stands whole in the text of `--named FILE`: the messages of the commits, where the one that takes an entry
+out, or writes it anew from one end to the other, says so. The script asks nothing of git:
+
+    git show <base>:CHANGELOG.md > base.md && git log --format=%B <base>..HEAD > said.txt
+    python3 scripts/check-changelog.py --base base.md --named said.txt CHANGELOG.md
+
 An entry and its headline are read as dev/agent/release-gate.sh's release_notes() reads them to write the release
 body -- the section runs from `## [Unreleased]` to the next `## [`, its `### ` subsections split it, an entry opens
 with a line `- `, its headline is the `**...**` it opens with -- and `--headlines` lists them (path, line, `bold` or
@@ -47,8 +62,9 @@ with a line `- `, its headline is the `**...**` it opens with -- and `--headline
 the release gate: the length of a headline and the size of the release body are the gate's to judge.
 
 Exit 0 = clean, 1 = at least one finding, 2 = nothing to check: a missing file, or one with no [Unreleased] section
-or no paragraph in it. Usage, from the project root:  python3 scripts/check-changelog.py [--headlines] [FILE ...]
-(default: ./CHANGELOG.md)
+or no paragraph in it, or a base with no [Unreleased]. Usage, from the project root:
+    python3 scripts/check-changelog.py [--headlines | --base FILE [--named FILE]] [FILE ...]
+(default: ./CHANGELOG.md; one FILE with --base)
 """
 import io
 import os
@@ -70,7 +86,15 @@ ENDS, INTRODUCES, ENUMERATES = re.compile(r"[.!?…]" + CLOSERS), re.compile(r":
 HEADLINE = re.compile(r"- \*\*(.+?)\*\*", re.S)
 CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+\1")
 LINE_COMMENT = re.compile(r"<!--(?:-?>|.*?-->)")  # `<!-->` and `<!--->` close where they open
+BLOCK = re.compile(r"## \[([^\]]*)\]")
+ORDER = {"added": 0, "changed": 1, "deprecated": 2, "removed": 3, "fixed": 3, "security": 4, "documentation": 5}
+OPENING = 120  # the characters of a body that identify it, as dev/githooks/check-changelog-titles.py reads them
 AFTER = re.compile(r"(?:(`+)(?:(?!\1).)+\1|_[^_\n]*_|\S)*")  # the word a bold runs into, spans whole
+
+
+def read(path):
+    """The text of `path`, its CRLF line ends read as LF."""
+    return io.open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
 
 
 def fenced(lines):
@@ -100,13 +124,86 @@ def unreleased(text):
     return section.group(1), text.count("\n", 0, section.start(1)) + 1, headings
 
 
+def blocks(text):
+    """[(its name, its body, the line its body's first line is), ...] of [Unreleased] and each release, in the file's
+    order: from a `## [` heading outside code blocks to the next one."""
+    lines, opened = text.split("\n"), []
+    for number, (line, inside) in enumerate(zip(lines, fenced(lines)), 1):
+        heading = BLOCK.match(line)
+        if heading and not inside:
+            opened.append((heading.group(1), number))
+    ends = [number - 1 for _, number in opened[1:]] + [len(lines)]
+    return [(name, "\n".join(lines[number:end]), number + 1) for (name, number), end in zip(opened, ends)]
+
+
+def titles(path, text):
+    """The findings on the section titles: one that stands twice in a block, one out of its place in [Unreleased]."""
+    findings = []
+    for name, body, first in blocks(text):
+        lines, seen, last = body.split("\n"), {}, None
+        for number, (line, inside) in enumerate(zip(lines, fenced(lines)), first):
+            if inside or not line.startswith("### "):
+                continue
+            title = " ".join(line[4:].rstrip("# \t").split())
+            key = title.casefold()
+            if key in seen:
+                findings.append(f"{path}:{number}: [{name}] a second section `### {title}`, the first at line "
+                                f"{seen[key]}: one section a title, its entries together")
+                continue
+            seen[key] = number
+            if name != "Unreleased" or key not in ORDER:
+                continue
+            if last and ORDER[key] < ORDER[last[0]]:
+                findings.append(f"{path}:{number}: [{name}] the section `### {title}` stands after `### {last[2]}`, at "
+                                f"line {last[1]}: the order is Added, Changed, Deprecated, Removed and Fixed, "
+                                f"Security, Documentation")
+            else:
+                last = key, number, title
+    return findings
+
+
+def lost(path, text, base, named):
+    """(findings, notes, entries of the base's [Unreleased]) of --base: which of them `text` no longer holds. `named` is
+    the text that names those taken out on purpose. findings is None, with why, where the base has no [Unreleased]."""
+    held = unreleased(base)
+    if held is None:
+        return None, "the base has no [Unreleased] section", 0
+    before = [(number, head, item) for number, head, _, _, item in headlines(held[0], held[1])[0]]
+    released, said = {name for name, _, _ in blocks(base)} - {"Unreleased"}, " ".join(named.split())
+    now = [(head, item) for name, body, first in blocks(text) if name not in released
+           for _, head, _, _, item in headlines(body, first)[0]]
+    names, findings, notes = {head for _, head, _ in before}, [], []
+
+    def parted(head, item):
+        """(what an entry is known by, the opening of its body)."""
+        flat = " ".join(item.split())
+        opening = flat[len(f"- **{head}**"):].strip() if head is not None else flat[2:]
+        return head if head is not None else flat[2:2 + OPENING], opening[:OPENING]
+
+    known = [parted(head, item)[0] for head, item in now]
+    anew = [(head, parted(head, item)[1]) for head, item in now if head not in names]
+    for number, head, item in before:
+        name, opening = parted(head, item)
+        if name in known:
+            continue
+        reworded = next((other for other, body in anew if opening and body.startswith(opening)), None)
+        if reworded is not None:
+            notes.append(f"base:{number}: `{name[:90]}` is written anew as `{reworded[:90]}`")
+        elif name in said:
+            notes.append(f"base:{number}: `{name[:90]}` is gone, and named")
+        else:
+            findings.append(f"{path}: an entry of the base's [Unreleased] (its line {number}) is gone, and nothing "
+                            f"names it: {name}")
+    return findings, notes, len(before)
+
+
 def headlines(body, first):
     """(entries, leads), split and read exactly as release_notes() does: subsections at `### `, entries at `- ` (inside
     a fence or not), a headline the `**...**` an entry opens with, its whitespace runs made one space. An entry is
     (line, headline, the bold's text as written), or (line, None, None) without one; a lead, the text of a section or
     a subsection before its first entry, which release_notes() refuses once the section holds an entry or a
     subsection, is (line, its first line). An entry also carries the word its bold runs into (a code span or an
-    `_emphasis_` read whole), or ""."""
+    `_emphasis_` read whole), or "", and its own text."""
     entries, leads, at = [], [], 0
     structured = re.search(r"(?m)^(- |### )", body)
     for part in re.split(r"(?m)^(?=### )", body):
@@ -119,7 +216,7 @@ def headlines(body, first):
         for item in items:
             head, number = HEADLINE.match(item), first + body.count("\n", 0, pos)
             entries.append((number, " ".join(head.group(1).split()), head.group(1),
-                            AFTER.match(item, head.end()).group(0)) if head else (number, None, None, ""))
+                            AFTER.match(item, head.end()).group(0), item) if head else (number, None, None, "", item))
             pos += len(item)
         at += len(part)
     return entries, leads
@@ -142,7 +239,7 @@ def balanced(head):
 def check(path):
     """(findings, paragraphs, entries) of one CHANGELOG's [Unreleased]; findings is None, with why, if it holds none."""
     try:
-        text = io.open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+        text = read(path)
     except OSError as error:
         return None, f"{path}: {error.strerror}", 0
     found = unreleased(text)
@@ -153,6 +250,7 @@ def check(path):
     if sections > 1:
         findings.append(f"{path}: {sections} [Unreleased] sections -- only the first is read, by this check as by "
                         f"the release gate")
+    findings += titles(path, text)
     block, fence, pending = [], None, None  # pending: (line, ':' or ';', an item's least indent, the paragraph's, text)
     listing = None                          # the indent of the numbered list open, or None
 
@@ -248,7 +346,7 @@ def check(path):
     for number, lead in leads:
         findings.append(f"{path}:{number}: [Unreleased] text before the first entry of its section, which the release "
                         f"body cannot place: {lead[:90]}")
-    for number, head, written, after in entries:
+    for number, head, written, after, _ in entries:
         if head is None:
             findings.append(f"{path}:{number}: [Unreleased] an entry with no bold headline -- the release body lists "
                             f"each entry by its headline (or its `**` never closes)")
@@ -268,13 +366,38 @@ def check(path):
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")  # a console that cannot print a character names it
-    listing = "--headlines" in argv
-    paths = [a for a in argv if a != "--headlines"] or [os.path.join(os.getcwd(), "CHANGELOG.md")]
+    listing, given, paths = "--headlines" in argv, {}, []
+    words = iter(a for a in argv if a != "--headlines")
+    for word in words:
+        if word in ("--base", "--named"):
+            given[word] = next(words, None)
+        else:
+            paths.append(word)
+    paths = paths or [os.path.join(os.getcwd(), "CHANGELOG.md")]
+    if given and (listing or len(paths) != 1 or "--base" not in given or None in given.values()):
+        print("  check-changelog: --base FILE [--named FILE] go with one CHANGELOG, and without --headlines")
+        return 2
+    compared = ""
+    if given:
+        texts = {}
+        for word, path in (*given.items(), ("tip", paths[0])):
+            try:
+                texts[word] = read(path)
+            except OSError as error:
+                print(f"  check-changelog: {path}: {error.strerror} -- nothing to compare, which is not a pass")
+                return 2
+        gone, notes, count = lost(paths[0], texts["tip"], texts["--base"], texts.get("--named", ""))
+        if gone is None:
+            print(f"  check-changelog: {given['--base']}: {notes} -- nothing to compare, which is not a pass")
+            return 2
+        for note in notes:
+            print(f"  note: {note}")
+        compared = f"; {count} entr{'y' if count == 1 else 'ies'} of the base, none lost ({len(notes)} said above)"
     bad = paragraphs = entries = 0
     for path in paths:
         if listing:
             try:
-                found = unreleased(io.open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n"))
+                found = unreleased(read(path))
             except OSError as error:
                 found, why = None, error.strerror
             if found is None:
@@ -287,6 +410,7 @@ def main(argv):
         if findings is None:
             print(f"  check-changelog: {seen} -- nothing to check, which is not a pass")
             return 2
+        findings += gone if given else []
         for finding in findings:
             print(f"  {finding}")
         bad, paragraphs, entries = bad + len(findings), paragraphs + seen, entries + items
@@ -296,7 +420,7 @@ def main(argv):
         print(f"check-changelog: FAILED ({bad} finding(s))")
         return 1
     print(f"  [Unreleased]: {paragraphs} paragraph(s) and {entries} entr{'y' if entries == 1 else 'ies'} in "
-          f"{len(paths)} file(s), every sentence ended, every headline once")
+          f"{len(paths)} file(s), every sentence ended, every headline once, every section title once{compared}")
     return 0
 
 

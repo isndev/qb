@@ -21,6 +21,7 @@ on:
       # must run it too.
       - 'scripts/cite-check.py'
       - 'scripts/check-changelog.py'
+      - 'scripts/check-changelog-selftest.py'
       - '.github/workflows/doc-lint.yml'
       # The agent-facing llm/ docs moved into this repo, and scripts/llm-guard.py (driven
       # from doc-lint.sh section 1c) is the only guard that reads them in a STANDALONE
@@ -80,6 +81,7 @@ on:
       # must run it too.
       - 'scripts/cite-check.py'
       - 'scripts/check-changelog.py'
+      - 'scripts/check-changelog-selftest.py'
       - '.github/workflows/doc-lint.yml'
       # The agent-facing llm/ docs moved into this repo, and scripts/llm-guard.py (driven
       # from doc-lint.sh section 1c) is the only guard that reads them in a STANDALONE
@@ -141,3 +143,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Run documentation anti-drift guard
         run: ./scripts/doc-lint.sh
+      # Here alone: the three modules hold the same check-changelog.py, byte for byte.
+      - name: Negative controls of the CHANGELOG check
+        timeout-minutes: 5
+        run: python3 scripts/check-changelog-selftest.py
