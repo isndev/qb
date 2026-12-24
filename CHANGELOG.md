@@ -659,9 +659,6 @@ policy.
   gives (rename it, and tell a server of its own in `on(event::disconnected&&)`).
   `transport()`, `server()`, `cancel_linger()`, `transport_io_type` and `base_io_t` are qb's base's, whatever the class
   declares: a program relays its transport by the `Transport` argument of `tcp::client`.
-  A session leaves its server by the key it was registered under, whatever its `id()` gives since. A class with an `id()`
-  of its own that also reads its base's (`net_t::id()`) reads there, from its registration on, the id it is registered
-  under, and no more the random one its constructor saw.
   In 3.3.0, a private or protected component base could work by granting friendship to internal classes.
   Make the component base public so qb can select it without depending on those friendships.
 
