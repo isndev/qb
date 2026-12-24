@@ -1003,7 +1003,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   message at 100 MB (`QB_MAX_MESSAGE_SIZE`); exceeding them marks the protocol `not_ok()` and closes the
   connection. A protocol signals unrecoverable framing errors via `not_ok()` -- from `getMessageSize()` as from
   `onMessage()`, the connection closes on the event that carried the bad bytes, after a reply already queued
-  (3.3, Huly QB-293). _(config.h:251, :265, :175; base.h:306)_ A TCP or TLS session sets its own caps:
+  (3.3, Huly QB-293). _(config.h:251, :265, :175; base.h:552)_ A TCP or TLS session sets its own caps:
   `set_max_read_buffer_size(n)` and `set_max_write_buffer_size(n)` are public on `async::tcp::client` (3.4, Huly
   QB-86). The read cap is exact: a read takes at most the room left under it -- a cap below the 64 KiB read bucket
   still reads -- and the session is disconnected with `buffer_overflow` only by a read that finds its input buffer

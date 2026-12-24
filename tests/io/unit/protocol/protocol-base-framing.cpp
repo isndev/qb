@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -461,4 +462,57 @@ TEST(ProtocolBaseFraming, AByteTerminatorIsFoundWhereverTheReadsCutALongerMessag
                 ASSERT_EQ(line.getMessageSize(), 2u) << length << " octets cut at " << split;
             }
         }
+}
+
+namespace {
+
+// Each octet of a block of `N` against `end`, one octet at a time, and the mask `Blocks` answers for the same octets. The
+// block ends with its allocation.
+template <std::size_t N, unsigned Bits, typename Compare>
+void
+compare_every_octet(const char end, Compare compare) {
+    const char near_misses[] = {
+        static_cast<char>(end ^ 1), static_cast<char>(end + 1), static_cast<char>(end ^ '\x80'), static_cast<char>(~end)
+    };
+    for (const char other : near_misses)
+        for (std::size_t first = 0; first <= N; ++first)
+            for (std::size_t second = first; second <= N; ++second) {
+                const auto block = std::make_unique<char[]>(N);
+                for (std::size_t i = 0; i < N; ++i)
+                    block[i] = i == first || i == second ? end : other;
+                const auto          mask     = static_cast<std::uint64_t>(compare(block.get(), end));
+                const std::uint64_t each     = (std::uint64_t{1} << Bits) - 1;
+                std::uint64_t       expected = 0;
+                for (std::size_t i = 0; i < N; ++i)
+                    if (block[i] == end)
+                        expected |= each << (i * Bits);
+                ASSERT_EQ(mask, expected) << "blocks of " << N << ", delimiter " << static_cast<int>(end) << " at " << first << " and "
+                                          << second;
+            }
+}
+
+template <typename Blocks>
+void
+compare_blocks() {
+    for (const char end : {'\n', '\0', '\xff', '\x80', '\x7f', '\x01'}) {
+        ASSERT_NO_FATAL_FAILURE((compare_every_octet<8, Blocks::eight_bits>(end, [](auto... args) { return Blocks::eight(args...); })));
+        ASSERT_NO_FATAL_FAILURE((compare_every_octet<16, Blocks::sixteen_bits>(end, [](auto... args) { return Blocks::sixteen(args...); })));
+        for (std::size_t at = 0; at <= 64; ++at) {
+            const auto block = std::make_unique<char[]>(64);
+            for (std::size_t i = 0; i < 64; ++i)
+                block[i] = i == at ? end : static_cast<char>(end ^ 1);
+            ASSERT_EQ(Blocks::any_of_64(block.get(), end), at != 64) << "delimiter " << static_cast<int>(end) << " at " << at;
+        }
+    }
+}
+
+} // namespace
+
+/**
+ * @test A block compare answers for each of its octets, whatever the delimiter and its neighbours, with the vectors of the
+ *       build's architecture and with the arithmetic any other one uses.
+ */
+TEST(ProtocolBaseFraming, ABlockCompareAnswersForEachOfItsOctets) {
+    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::protocol::base::detail::octet_blocks>());
+    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::protocol::base::detail::portable_octet_blocks>());
 }

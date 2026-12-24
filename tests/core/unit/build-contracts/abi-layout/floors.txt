@@ -6,19 +6,19 @@
 # (check-abi-layout-modes.py's floors_key), never the configure's. A configuration with no row is not checked
 # (it fails where QB_ABI_LAYOUT_REQUIRE_FLOORS is ON). A floor is a lower bound: a sanitizer's build lays out
 # one record more (qb/io/async/listener.h under QB_LISTENER_ASAN) and reads the plain build's row.
-row c++20 ssl=OFF compression=OFF logging=OFF jthread=std expected=qb records 1247 bodies 274
-row c++20 ssl=OFF compression=OFF logging=ON jthread=std expected=qb records 1252 bodies 274
-row c++20 ssl=OFF compression=ON logging=OFF jthread=std expected=qb records 1258 bodies 274
-row c++20 ssl=OFF compression=ON logging=ON jthread=std expected=qb records 1263 bodies 274
-row c++20 ssl=ON compression=OFF logging=OFF jthread=std expected=qb records 1268 bodies 274
-row c++20 ssl=ON compression=OFF logging=ON jthread=std expected=qb records 1273 bodies 274
-row c++20 ssl=ON compression=ON logging=OFF jthread=std expected=qb records 1279 bodies 274
-row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records 1284 bodies 274
-row c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std records 1243 bodies 270
-row c++23 ssl=OFF compression=OFF logging=ON jthread=std expected=std records 1248 bodies 270
-row c++23 ssl=OFF compression=ON logging=OFF jthread=std expected=std records 1254 bodies 270
-row c++23 ssl=OFF compression=ON logging=ON jthread=std expected=std records 1259 bodies 270
-row c++23 ssl=ON compression=OFF logging=OFF jthread=std expected=std records 1264 bodies 270
-row c++23 ssl=ON compression=OFF logging=ON jthread=std expected=std records 1269 bodies 270
-row c++23 ssl=ON compression=ON logging=OFF jthread=std expected=std records 1275 bodies 270
-row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records 1280 bodies 270
+row c++20 ssl=OFF compression=OFF logging=OFF jthread=std expected=qb records 1249 bodies 274
+row c++20 ssl=OFF compression=OFF logging=ON jthread=std expected=qb records 1254 bodies 274
+row c++20 ssl=OFF compression=ON logging=OFF jthread=std expected=qb records 1260 bodies 274
+row c++20 ssl=OFF compression=ON logging=ON jthread=std expected=qb records 1265 bodies 274
+row c++20 ssl=ON compression=OFF logging=OFF jthread=std expected=qb records 1270 bodies 274
+row c++20 ssl=ON compression=OFF logging=ON jthread=std expected=qb records 1275 bodies 274
+row c++20 ssl=ON compression=ON logging=OFF jthread=std expected=qb records 1281 bodies 274
+row c++20 ssl=ON compression=ON logging=ON jthread=std expected=qb records 1286 bodies 274
+row c++23 ssl=OFF compression=OFF logging=OFF jthread=std expected=std records 1245 bodies 270
+row c++23 ssl=OFF compression=OFF logging=ON jthread=std expected=std records 1250 bodies 270
+row c++23 ssl=OFF compression=ON logging=OFF jthread=std expected=std records 1256 bodies 270
+row c++23 ssl=OFF compression=ON logging=ON jthread=std expected=std records 1261 bodies 270
+row c++23 ssl=ON compression=OFF logging=OFF jthread=std expected=std records 1266 bodies 270
+row c++23 ssl=ON compression=OFF logging=ON jthread=std expected=std records 1271 bodies 270
+row c++23 ssl=ON compression=ON logging=OFF jthread=std expected=std records 1277 bodies 270
+row c++23 ssl=ON compression=ON logging=ON jthread=std expected=std records 1282 bodies 270
