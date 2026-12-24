@@ -55,6 +55,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <pthread.h> // qb fork (Huly QB-1246): pthread_atfork, and the writer thread
 #include <unistd.h>
 #endif
+#ifndef _MSC_VER
+#include <cxxabi.h> // qb fork (Huly QB-1284), with the next one: what a thread is handling (see NanoLogLine::Handled)
+#include <unwind.h>
+#endif
 
 #ifndef NANOLOG_TEST_HOOK
 #define NANOLOG_TEST_HOOK(phase, index) ((void) 0)
@@ -176,6 +180,15 @@ struct TupleIndex<T, std::tuple<U, Types...>> {
 
 } // anonymous namespace
 
+// qb fork (Huly QB-1284): the C++ ABI of every compiler but Microsoft's has this function; libc++abi exports it, and its
+// <cxxabi.h> does not declare it.
+#ifdef _LIBCPPABI_VERSION
+namespace __cxxabiv1 {
+struct __cxa_eh_globals;
+extern "C" __cxa_eh_globals *__cxa_get_globals() noexcept;
+} // namespace __cxxabiv1
+#endif
+
 namespace nanolog {
 typedef std::tuple<char, uint32_t, uint64_t, int32_t, int64_t, double, NanoLogLine::string_literal_t, char *> SupportedTypes;
 
@@ -224,6 +237,61 @@ NanoLogLine::NanoLogLine(LogLevel level, char const *file, char const *function,
     b            = put(b, level);
     m_bytes_used = static_cast<size_t>(b - m_stack_buffer);
 }
+
+#ifndef _MSC_VER
+namespace {
+// qb fork (Huly QB-1284): the exceptions this thread has caught and not left the handler of, the innermost first: the first
+// member of __cxa_eh_globals in the Itanium C++ ABI (2.2.2, "Caught Exception Stack").
+void *&
+caught_exceptions() noexcept {
+    return *reinterpret_cast<void **>(abi::__cxa_get_globals());
+}
+} // namespace
+
+void *
+NanoLogLine::Handled::set_aside() noexcept {
+    return std::exchange(caught_exceptions(), nullptr);
+}
+
+void
+NanoLogLine::Handled::put_back(void *const exceptions) noexcept {
+    caught_exceptions() = exceptions;
+}
+
+// qb fork (Huly QB-1284): called in the handler an unwinding that is no C++ exception entered. In libc++abi `throw;` raises
+// it as a new exception, which has to find a handler: the unwinding that ends a thread finds none, and the process ends.
+// _Unwind_Resume_or_Rethrow(), which libstdc++ calls for `throw;`, goes on with it. The runtime holds it by the address its
+// own header would have, a distance in front of what follows it that one of its own exceptions tells.
+void
+NanoLogLine::Handled::resume() {
+#if defined(_LIBCPPABI_VERSION) && !defined(__BIONIC__) && !defined(__USING_SJLJ_EXCEPTIONS__) // Android ends no thread so
+    char *const header = static_cast<char *>(set_aside());
+    if (header == nullptr)
+        return; // this library's runtime is not the program's
+    struct Probe {};
+    std::ptrdiff_t size = 0;
+    try {
+        throw Probe{};
+    } catch (Probe &probe) {
+        size = reinterpret_cast<char *>(&probe) - static_cast<char *>(caught_exceptions());
+    }
+    ::_Unwind_Resume_or_Rethrow(reinterpret_cast<_Unwind_Exception *>(header + size) - 1);
+    std::terminate(); // it was an exception of another language, and nothing handles it
+#endif
+}
+#else
+// The Microsoft C++ ABI: no thread is ended by an unwinding, and a handler may be entered while another one runs.
+void *
+NanoLogLine::Handled::set_aside() noexcept {
+    return nullptr;
+}
+
+void
+NanoLogLine::Handled::put_back(void *) noexcept {}
+
+void
+NanoLogLine::Handled::resume() {}
+#endif
 
 void
 NanoLogLine::stringify(std::ostream &os) {
