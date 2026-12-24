@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -215,6 +216,47 @@ TEST(QuicCloseAlloc, PersistentPeerRegistrationFailureDoesNotHideTheListenersClo
     EXPECT_FALSE(threw) << "close() propagated a persistent peer-registration allocation failure";
     EXPECT_TRUE(server.connected.empty());
     EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{0}));
+}
+
+/**
+ * @test A retry of a kept batch that fails again still drains its packets, and keeps the batch
+ * @brief A pass that tells is followed by one packet drain: what its handlers left the backend to write leaves once
+ *        they have run. The pass that retries a kept batch is such a pass also when the listing fails again before any
+ *        handler ran: the call drains its packets twice -- its own drain, then the pass's --, lets the failure go on,
+ *        and the batch waits whole for the next drain, which tells it.
+ */
+TEST(QuicCloseAlloc, ARetryOfAKeptBatchThatFailsAgainStillDrainsItsPacketsAndKeepsTheBatch) {
+    namespace t = quic_close_kept_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto     *raw = new qb::io::test::FakeQuicBackend;
+    t::Server server{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.connected.reserve(2);
+    server.closed.reserve(2);
+    auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
+    kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    server.*qb::io::test::private_member<t::kept_from>::pointer          = 0;
+    server.*qb::io::test::private_member<t::event_drain_streak>::pointer = 1;
+    const int drains_before                                              = raw->drain_packets_calls;
+
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true;
+    bool refused                            = false;
+    try {
+        server.poll();
+    } catch (std::bad_alloc const &) {
+        refused = true;
+    }
+    quic_close_alloc_test::injection::every = false;
+    EXPECT_TRUE(quic_close_alloc_test::injection::fired) << "the peer registration did not try to allocate";
+    EXPECT_TRUE(refused) << "the listing's failure did not go on from the call that met it";
+    EXPECT_TRUE(server.connected.empty()) << "a peer that could not be listed was told connected";
+    EXPECT_EQ(raw->drain_packets_calls, drains_before + 2) << "the pass whose kept batch failed again drained no packet";
+
+    server.poll(); // the allocator answers again: the batch is still there, whole
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{7}));
+    EXPECT_TRUE(server.closed.empty());
 }
 
 /**
