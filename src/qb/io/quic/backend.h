@@ -70,6 +70,12 @@ struct backend_event {
     close_code_space code_space = close_code_space::none;
 };
 
+/// The last parameter of a hook `backend` gained after 3.3: a type no program written against 3.3 names, so that no
+/// function such a program has can be taken for the hook (3.4).
+struct backend_hook {
+    explicit backend_hook() = default;
+};
+
 class backend {
 public:
     virtual ~backend() = default;
@@ -110,8 +116,11 @@ public:
     /// is cumulative and raised by MAX_STREAMS as streams end (RFC 9000 section 4.6), less the streams of that direction
     /// this side opened. 0 when that is spent AND for a connection not up (none, closing, draining): the value cannot tell
     /// the two apart; 1 and more come from a live one. No value: this backend tells no credit, nor its raise (Huly QB-1284).
-    [[nodiscard]] virtual std::optional<std::uint64_t> local_streams_left(std::uint64_t    connection_id,
-                                                                          stream_direction direction) const noexcept;
+    /// Not virtual: a backend answers through `do_local_streams_left()`.
+    [[nodiscard]] std::optional<std::uint64_t>
+    local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept {
+        return do_local_streams_left(connection_id, direction, backend_hook{});
+    }
 
     /// Whether this backend tells a STOP_SENDING its peer sent when it is received (`kind::peer_stop_sending`, Huly
     /// QB-1284): the native one does when qb was compiled against the headers of ngtcp2 1.24.0 or later, which give it
@@ -119,7 +128,18 @@ public:
     /// predates the struct versions those headers pass (1.23 and older, for 1.24 headers) stops the process at its
     /// first connection. Built against older headers, the peer's stop is known only when the stream closes.
     /// Default: no.
-    [[nodiscard]] virtual bool tells_received_stop_sending() const noexcept;
+    /// Not virtual: a backend answers through `do_tells_received_stop_sending()`.
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept {
+        return do_tells_received_stop_sending(backend_hook{});
+    }
+
+protected:
+    /// What `local_streams_left()` answers. Default: no value.
+    [[nodiscard]] virtual std::optional<std::uint64_t> do_local_streams_left(std::uint64_t connection_id, stream_direction direction,
+                                                                             backend_hook) const noexcept;
+    /// What `tells_received_stop_sending()` answers. Default: no.
+    [[nodiscard]] virtual bool do_tells_received_stop_sending(backend_hook) const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

@@ -290,8 +290,8 @@ This branch creates no retained native child connection or TLS session, though p
 may allocate transient storage. Passing `true` enables admission again.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1501-1505 (set_accepting_connections); qb/src/qb/io/quic.cpp:1033-1038 (capability check), :1140-1159 (stateless refusal), :1221-1243 (known-CID routing), :1245-1252 (cold admission/refusal) -->
 
-The backend capabilities have non-pure defaults: `smoothed_rtt` returns `nullopt`,
-`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). Existing custom backend source can keep those defaults;
+The backend capabilities have defaults: `smoothed_rtt` returns `nullopt`,
+`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). `local_streams_left` and `tells_received_stop_sending`, added in 3.4, are public and not virtual: a backend answers them by overriding the protected hooks `do_local_streams_left(connection_id, direction, backend_hook)` and `do_tells_received_stop_sending(backend_hook)`, whose last parameter is a type 3.3 does not declare -- a function a backend written against 3.3 has under either name is never taken for the library's. Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
 backend creates none for these calls: `smoothed_rtt()` returns `nullopt`, `set_accepting_connections()` returns `false`, and `bidirectional_streams_left()` / `unidirectional_streams_left()` return 0 -- nothing can be opened --, not "no value". Rebuild custom backend
 implementations and consumers for the extended vtable under the existing
