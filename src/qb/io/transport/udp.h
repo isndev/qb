@@ -270,33 +270,23 @@ public:
             assert(!proxy.a_put_runs() && "an operand's put touched the transport it is put into: a raw append through its out()");
             auto                 &out_buffer = static_cast<udp::base_t &>(proxy).out();
             cut_unless_taken<Raw> whole{proxy}; // a refusal, either one, and a throw cut the whole datagram
-            // Ensure a pushed_message header exists and _last_pushed_offset is
-            // valid before dereferencing it below. Without this, using a saved
-            // ProxyOut reference after setDestination() (which resets the offset
-            // to kNoPendingMessage == SIZE_MAX) would dereference
-            // begin() + SIZE_MAX — a wild out-of-bounds write. Mirrors udp::out(),
-            // inlined here because out()'s deduced return type is not visible from
-            // this nested class yet. Where a datagram is BEGUN, and only there, a datagram cut since its last seal
-            // refuses the operand: no cost where a datagram is continued.
+            // A saved proxy may have lost its record to a seal or an emptied queue. A cut one takes nothing
+            // until the next seal. Only a record we continue has padding to release before the put.
+            auto place = proxy._last_pushed_offset;
             if (!proxy.datagram_begun()) {
-                if (proxy._last_pushed_offset == kRefusedDatagram) { // cut: nothing more of it is taken until a seal
+                if (place == kRefusedDatagram) {
                     qb::io::socket::set_last_errno(EMSGSIZE);
                     return {false, false};
                 }
-                proxy._last_pushed_offset = out_buffer.size();
+                place                     = out_buffer.size();
+                proxy._last_pushed_offset = place;
                 out_buffer.template allocate_size<pushed_message>(message_padding_size(0), proxy._remote_dest,
                                                                  std::size_t{0}, message_storage_size(0));
+            } else {
+                auto const *p = reinterpret_cast<pushed_message const *>(out_buffer.begin() + place);
+                out_buffer.free_back(p->storage_size - sizeof(pushed_message) - p->size);
             }
 
-            const auto place = proxy._last_pushed_offset; // what the put below must leave as it is
-
-            auto      *p                = reinterpret_cast<udp::pushed_message *>(out_buffer.begin() + proxy._last_pushed_offset);
-            const auto previous_payload = p->size;
-            const auto previous_padding = p->storage_size - sizeof(pushed_message) - previous_payload;
-            if (previous_padding)
-                out_buffer.free_back(previous_padding);
-
-            const auto start_size = out_buffer.size();
             {
 #ifndef NDEBUG // abi-lint: allow 761c186a1c38 links this transport into the thread's chain of puts for one put: a value Debug asserts read
                 const put_in_progress running{proxy}; // this transport is in the chain for the put alone
@@ -310,8 +300,8 @@ public:
             // its raw buffer).
             assert(proxy._last_pushed_offset == place && proxy.datagram_begun()
                    && "an operand's put touched the datagram it is put into: its record is no longer where the append began it");
-            const auto added       = static_cast<std::size_t>(out_buffer.size() - start_size);
-            const auto new_payload = previous_payload + added;
+            // The record is last, with no padding now. Its offset survives even a put that moved the pipe.
+            const auto new_payload = out_buffer.size() - place - sizeof(pushed_message);
             const auto new_padding = message_padding_size(new_payload);
             const auto max_write   = proxy.max_write_buffer_size();
             const bool too_long    = new_payload > io::udp::socket::MaxDatagramSize;
@@ -330,7 +320,7 @@ public:
 
             if (new_padding)
                 out_buffer.allocate_back(new_padding);
-            p               = reinterpret_cast<udp::pushed_message *>(out_buffer.begin() + proxy._last_pushed_offset);
+            auto *p         = reinterpret_cast<pushed_message *>(out_buffer.begin() + place);
             p->size         = new_payload;
             p->storage_size = message_storage_size(new_payload);
             whole.taken     = true;
