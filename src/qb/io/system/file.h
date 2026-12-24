@@ -229,9 +229,10 @@ public:
     /**
      * @brief Reads a chunk of data from the file into the associated pipe.
      * @return Number of bytes read in this operation. `0` if EOF was already reached or if `_read_bytes == _expected_size`.
-     *         A negative value indicates a read error from the underlying `sys::file::read`.
-     * @details This method reads a chunk of data (typically up to the pipe's internal buffer capacity or remaining file size)
-     *          from the file to the pipe and updates `_read_bytes`.
+     *         A negative value indicates a read error from the underlying `sys::file::read`, or, `errno` ENOMEM, the system's
+     *         refusal of the memory for what is left of the file (Huly QB-1284); the file is closed, the pipe as it was.
+     * @details This method reads what is left of the file into the pipe, its room made in one allocation, and updates
+     *          `_read_bytes`.
      */
     [[nodiscard]] int read() noexcept;
 

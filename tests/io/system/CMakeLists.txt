@@ -528,8 +528,9 @@ qb_add_test(MODULE qb-io TIER system NAME close-after-peer-teardown SOURCES tcp/
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
     qb_add_test(MODULE qb-io TIER system NAME close-after-peer-alloc SOURCES tcp/close-after-peer-alloc.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
-    # A pipe whose growth the system refuses says so and is as it was (Huly QB-1284). It replaces the same functions.
-    qb_add_test(MODULE qb-io TIER system NAME refused-growth SOURCES session/refused-growth.cpp DEPENDS ${PROJECT_NAME})
+    # A buffer the system refuses to grow (Huly QB-1284): the read, the publish or the file answers ENOMEM, its session
+    # alone ends, one that grows in the same pass is served. It replaces the same functions.
+    qb_add_test(MODULE qb-io TIER system NAME refused-growth SOURCES session/refused-growth.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 endif ()
 # A server session that ends its own connection with everything written is released at once and its descriptor
 # closes after the peer, on the loop; one that lingered, has output queued, was ended by its size guard or has a

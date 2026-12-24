@@ -23,13 +23,22 @@
  * @ingroup IO
  */
 
+#include <cerrno>
 #include <qb/io/stream.h>
 #include <qb/io/system/file.h>
+#include <qb/io/system/sys__socket.h>
 #include <qb/io/tcp/socket.h>
 #include <qb/io/udp/socket.h>
 
 namespace qb {
 namespace io {
+
+int
+detail::refused_growth() noexcept {
+    errno = ENOMEM; // what a file's caller reads, on Windows too
+    socket::set_last_errno(socket_error_no_memory);
+    return -1;
+}
 
 template class istream<io::sys::file>;
 template class ostream<io::sys::file>;

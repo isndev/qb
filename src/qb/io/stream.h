@@ -88,6 +88,12 @@ namespace qb::io {
 
 static constexpr int ErrBufferLimitExceeded = -2;
 
+namespace detail {
+/// What a transport answers when the system refuses the memory its buffer needs: -1, the last error ENOMEM
+/// (`socket_error_no_memory`: WSAENOBUFS on Windows, whose `errno` is ENOMEM too).
+QB_COLD int refused_growth() noexcept;
+} // namespace detail
+
 /**
  * @brief A datagram transport's read or write took ONE datagram and delivered or sent nothing -- never a failure of the
  *        socket, which goes on (Huly QB-1284).
@@ -216,7 +222,8 @@ public:
      */
     /**
      * @brief Read data from the input stream into the internal buffer
-     * @return Number of bytes read, or negative value on error (-2, `ErrBufferLimitExceeded`: no room left under the cap)
+     * @return Number of bytes read, or negative value on error (-2, `ErrBufferLimitExceeded`: no room left under the cap; -1,
+     *         the last error ENOMEM, WSAENOBUFS on Windows: the system refused the memory, nothing was read; Huly QB-1284)
      *
      * C++20: using requires clause instead of std::enable_if_t for cleaner syntax.
      * This method is only available when the underlying IO type has a compatible read method.
@@ -236,7 +243,10 @@ public:
         const std::size_t room      = _max_read_buffer_size - _in_buffer.size();
         const std::size_t read_size = room < bucket_read ? room : bucket_read;
 
-        const auto ret = _in.read(_in_buffer.allocate_back(read_size), read_size);
+        char *place;
+        if (!_in_buffer.take_back(read_size, place)) [[unlikely]]
+            return detail::refused_growth();
+        const auto ret = _in.read(place, read_size);
         if (ret >= 0)
             _in_buffer.free_back(read_size - static_cast<std::size_t>(ret));
         else
@@ -404,7 +414,8 @@ public:
      * @brief Add data to the output buffer for later writing
      * @param data Pointer to the data to add
      * @param size Size of the data to add
-     * @return Pointer to the copied data in the output buffer
+     * @return Pointer to the copied data in the output buffer, or nullptr, nothing queued: the buffer limit would be exceeded,
+     *         or the system refused the memory, the last error ENOMEM (WSAENOBUFS on Windows; Huly QB-1284)
      *
      * Copies the specified data to the output buffer for later
      * transmission by the write method.
@@ -415,7 +426,12 @@ public:
             return nullptr;
         }
 
-        return static_cast<char *>(std::memcpy(_out_buffer.allocate_back(size), data, size));
+        char *place;
+        if (!_out_buffer.take_back(size, place)) [[unlikely]] {
+            static_cast<void>(detail::refused_growth());
+            return nullptr;
+        }
+        return static_cast<char *>(std::memcpy(place, data, size));
     }
 
     /**
@@ -592,7 +608,8 @@ public:
      * @brief Add data to the output buffer for later writing
      * @param data Pointer to the data to add
      * @param size Size of the data to add
-     * @return Pointer to the copied data in the output buffer, or nullptr if buffer limit would be exceeded
+     * @return Pointer to the copied data in the output buffer, or nullptr, nothing queued: the buffer limit would be exceeded,
+     *         or the system refused the memory, the last error ENOMEM (WSAENOBUFS on Windows; Huly QB-1284)
      *
      * Copies the specified data to the output buffer for later
      * transmission by the write method.
@@ -607,7 +624,12 @@ public:
             return nullptr;
         }
 
-        return static_cast<char *>(std::memcpy(_out_buffer.allocate_back(size), data, size));
+        char *place;
+        if (!_out_buffer.take_back(size, place)) [[unlikely]] {
+            static_cast<void>(detail::refused_growth());
+            return nullptr;
+        }
+        return static_cast<char *>(std::memcpy(place, data, size));
     }
 
     /**

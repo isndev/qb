@@ -50,7 +50,8 @@ public:
     }
     /**
      * @brief Read data from the secure TCP socket
-     * @return Number of bytes read on success, error code on failure (-2, `ErrBufferLimitExceeded`: no room left)
+     * @return Number of bytes read on success, error code on failure (-2, `ErrBufferLimitExceeded`: no room left; -1, the last
+     *         error ENOMEM, WSAENOBUFS on Windows: the system refused the memory, what the session holds waits)
      *
      * One read of the TLS socket, of at most the room left under `max_read_buffer_size()`: nothing is read past the
      * cap. A record is decrypted whole, so a read that takes less than the record leaves the rest decrypted in the
@@ -66,7 +67,10 @@ public:
         const std::size_t room      = this->_max_read_buffer_size - _in_buffer.size();
         const std::size_t read_size = room < bucket_read ? room : bucket_read; // never past the cap (Huly QB-86)
 
-        const auto ret = _in.read(_in_buffer.allocate_back(read_size), read_size);
+        char *place;
+        if (!_in_buffer.take_back(read_size, place)) [[unlikely]]
+            return detail::refused_growth();
+        const auto ret = _in.read(place, read_size);
         if (ret >= 0)
             _in_buffer.free_back(read_size - static_cast<std::size_t>(ret));
         else
