@@ -1994,8 +1994,9 @@ policy.
   the loop believed it had the call, its first blocking wait failed, and a wait that fails ends the process
   (`(libev) epoll_wait: Operation not permitted`, then `abort()`). Any program that waits was concerned -- a parked
   core, `qb::io::async::run()` -- since 3.2.0, on Linux with glibc 2.35 or later. The call now serves only if it WORKED
-  when the loop asked; refused, whatever the errno, the loop waits through `epoll_wait`, in whole milliseconds, as on a
-  kernel without the call. A filter put on a process after its loops came up is the next entry's.
+  when the loop asked (asked again when a pending signal interrupts it); refused, whatever the errno, the loop waits
+  through `epoll_wait`, in whole milliseconds, as on a kernel without the call. A filter put on a process after its
+  loops came up is the next entry's.
   The same rule now holds wherever the loop counted on a call it had not seen work: io_uring's `io_uring_enter` and
   the `timerfd_settime` of its timerfd are asked once as the backend comes up, so `QB_EV_BACKEND=iouring` under a
   filter that lets `io_uring_setup` through and refuses those gives the listener its default backend, with the line it
