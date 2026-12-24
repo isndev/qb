@@ -10005,46 +10005,70 @@ poll(qb::io::async::quic::endpoint &ep) {
     at.after = clock::now();
     return at;
 }
-} // namespace quic_adapter_deadline_test
 
-/**
- * @test A deadline that does not move stays armed where it is, and is served again once its timer fired
- * @brief Each drain ends by arming the timer at the backend's deadline. Drains that find the deadline where it was leave
- *        the timer set for that same instant, whether they arm it again or not: read from the timer, after a loop turn
- *        gave the loop its time. Once the timer fired, the deadline still where it was -- due -- is armed again at once
- *        and its pass comes again: a drain that kept "armed at that deadline" past the timer's own firing would leave a
- *        due deadline unserved for good.
- */
-TEST(QuicAdapterConnector, ADeadlineThatDoesNotMoveStaysArmedAndIsServedAgainOnceItsTimerFired) {
+/// Loop turns, none waiting, until the steady clock has moved by `by` at least: the loop's time, which its timers count
+/// from, moves with it. No sleep: a sleep lasts one tick of the system's timer at least -- 15.6 ms on Windows --, and
+/// three of them took most of a 60 ms deadline before a case had judged anything.
+inline void
+turn_until_the_clock_moved(clock::duration by = std::chrono::microseconds(100)) {
+    const auto from = clock::now();
+    do
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    while (clock::now() - from < by);
+}
+
+/// One try of the case of a deadline that does not move, its deadline `ahead` of now. `held` false as it returns with no
+/// failure: the try is void -- the clock read after an observation was past the deadline, so the thread was stopped
+/// between two drains, the timer fired as it must, and what was observed says nothing of the endpoint.
+inline void
+a_deadline_that_does_not_move(clock::duration ahead, bool &held) {
     namespace t = quic_adapter_timer_test;
-    namespace d = quic_adapter_deadline_test;
-    using clock = d::clock;
     using namespace std::chrono_literals;
+    held                              = false;
     FakeQuicBackend              *raw = nullptr;
     qb::io::async::quic::endpoint ep{make_fake(raw)};
     ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    const auto ms = [](clock::duration length) {
+        return std::chrono::duration<double, std::milli>(length).count();
+    };
 
     const auto turned = clock::now();
     qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // the loop's time, from which its timers count
-    const auto deadline  = clock::now() + 60ms;
+    const auto set       = clock::now();
+    const auto deadline  = set + ahead;
     raw->next_timeout_at = deadline;
-    const auto first     = d::poll(ep);
+    // What a drain left is observed first, the clock read after it: the observation is judged only while that clock is
+    // still before the deadline.
+    const auto past_the_deadline = [&](char const *what, clock::time_point after) {
+        if (after < deadline)
+            return false;
+        std::cout << "[  VOID    ] a deadline " << ms(ahead) << " ms ahead had passed when " << what << " was observed, " << ms(after - set)
+                  << " ms after it was set: the thread was stopped\n";
+        return true;
+    };
+    const auto first = poll(ep);
+    if (past_the_deadline("the first drain", first.after))
+        return;
     ASSERT_TRUE(t::armed_at(ep, first.before, first.after, deadline));
     const auto stale = first.after - turned; // how old the loop's time could be when the timer was first started
 
     for (int again = 0; again < 3; ++again) {
-        std::this_thread::sleep_for(2ms);
-        static_cast<void>(d::poll(ep));
+        turn_until_the_clock_moved(); // between two drains the clock moves, and the loop's time with it
+        static_cast<void>(poll(ep));
         const auto before = clock::now();
         qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // the loop's time moves: the timer's remaining time is read from it
-        const auto after = clock::now();
         const auto left  = t::armed_delay(ep);
+        const int  fired = raw->timeout_calls;
+        const auto after = clock::now();
+        if (past_the_deadline("a drain that found the deadline where it was", after))
+            return;
+        ASSERT_EQ(fired, 0) << "drain " << again << ": the timer's pass came " << ms(deadline - after) << " ms before its deadline";
         ASSERT_TRUE(left.has_value()) << "a drain that found the deadline where it was left the timer stopped";
         // armed for `deadline`: now + what is left, give or take the loop turn and the first start's stale loop time
         EXPECT_LE(before + *left, deadline + 2us) << "drain " << again << ": the timer is set later than the deadline";
         EXPECT_GE(after + *left + stale + 2ms, deadline) << "drain " << again << ": the timer is set earlier than the deadline";
-        EXPECT_EQ(raw->timeout_calls, 0) << "the timer's pass came before its deadline";
     }
+    held = true; // nothing below needs the clock to be before the deadline
 
     const auto pass = t::until_a_pass(*raw);
     ASSERT_TRUE(pass.has_value()) << "the timer's pass never came";
@@ -10054,6 +10078,34 @@ TEST(QuicAdapterConnector, ADeadlineThatDoesNotMoveStaysArmedAndIsServedAgainOnc
     ASSERT_TRUE(due.has_value()) << "a due deadline was left unarmed after its timer fired";
     EXPECT_LE(*due, clock::duration{2us});
     EXPECT_TRUE(t::until_a_pass(*raw).has_value()) << "a due deadline was served once and never again";
+}
+} // namespace quic_adapter_deadline_test
+
+/**
+ * @test A deadline that does not move stays armed where it is, and is served again once its timer fired
+ * @brief Each drain ends by arming the timer at the backend's deadline. Drains that find the deadline where it was leave
+ *        the timer set for that same instant, whether they arm it again or not: read from the timer, after a loop turn
+ *        gave the loop its time. Once the timer fired, the deadline still where it was -- due -- is armed again at once
+ *        and its pass comes again: a drain that kept "armed at that deadline" past the timer's own firing would leave a
+ *        due deadline unserved for good.
+ *
+ *        The case holds a deadline 60 ms ahead across three drains. Between two drains the clock must move, no more:
+ *        loop turns until it has, where 2 ms sleeps -- one tick each on Windows, 15.6 ms -- took 47 of the 60 ms before
+ *        any load. What a drain left is observed, then the clock is read: a timer that fired while that clock is
+ *        before the deadline is red at once; with the clock past the deadline the thread was stopped, the try is void,
+ *        said with the time measured, and the case starts again with a deadline four times longer (240, then 960 ms);
+ *        past the third it fails, saying its premise never held.
+ */
+TEST(QuicAdapterConnector, ADeadlineThatDoesNotMoveStaysArmedAndIsServedAgainOnceItsTimerFired) {
+    namespace d = quic_adapter_deadline_test;
+    for (const auto ahead : {std::chrono::milliseconds(60), std::chrono::milliseconds(240), std::chrono::milliseconds(960)}) {
+        bool held = false;
+        d::a_deadline_that_does_not_move(ahead, held);
+        if (held || HasFailure())
+            return;
+    }
+    FAIL() << "the case's premise never held: at each of its deadlines -- 60, 240 and 960 ms ahead -- the thread was stopped past the "
+              "deadline between two drains";
 }
 
 /**
