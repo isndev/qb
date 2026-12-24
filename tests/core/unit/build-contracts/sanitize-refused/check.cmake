@@ -123,7 +123,11 @@ function(_row tree value plant word builds)
     file(WRITE "${_work}/cache.cmake" "set(QB_SANITIZE [==[${value}]==] CACHE STRING \"\" FORCE)\n"
          "set(DIRECTORY_OPTIONS [==[${_directory_options}]==] CACHE STRING \"\" FORCE)\n")
     file(REMOVE "${_log}" "${_build}/verdict.txt")
-    set(_args -C "${_work}/cache.cmake" -S "${CMAKE_CURRENT_LIST_DIR}/fixture" -B "${_build}" -G "${GENERATOR}"
+    set(_source fixture)
+    if(plant MATCHES "^parent-")
+        set(_source parent)
+    endif()
+    set(_args -C "${_work}/cache.cmake" -S "${CMAKE_CURRENT_LIST_DIR}/${_source}" -B "${_build}" -G "${GENERATOR}"
               "-DQB_CMAKE_MODULE_DIR=${QB_CMAKE_MODULE_DIR}" "-DPLANT=${plant}" -DCMAKE_BUILD_TYPE=Debug
               -DCMAKE_CXX_FLAGS= -DCMAKE_CXX_FLAGS_DEBUG=-g -DCMAKE_CXX_FLAGS_RELEASE=-O2 -DQB_ENABLE_LTO=OFF
               -UCMAKE_INTERPROCEDURAL_OPTIMIZATION -UCMAKE_CXX_VISIBILITY_PRESET "-DCMAKE_CXX_COMPILER=${_compiler}"
@@ -169,6 +173,8 @@ function(_row tree value plant word builds)
             set(_wrong "whether the compiler was asked: wanted ${word}")
         elseif(word STREQUAL "NOTHING" AND NOT _config AND NOT _asked EQUAL 1)
             set(_wrong "one compile was wanted, and there were ${_asked}")
+        elseif(plant MATCHES "^parent-" AND NOT _commands MATCHES "/child/.+/qb-sanitizers\\.cpp")
+            set(_wrong "the question was to have a directory under the child's build directory")
         elseif(("${_without}" STREQUAL "" AND NOT _left_out EQUAL -1) OR (_without AND _left_out_named EQUAL -1))
             set(_wrong "what the compiler was asked without: wanted '${_without}'")
         endif()
@@ -259,6 +265,16 @@ _value("address,thread" REFUSED)
 _value("undefined, address" REFUSED)
 _value("undefined;address" REFUSED)
 _value("\"address\"" REFUSED)
+
+# The target may be the parent's, or one the directory declares after the question. The result belongs to this
+# compile even where a normal variable already says TRUE.
+foreach(_plant IN ITEMS parent-target parent-interface parent-alias parent-state)
+    _row(names "address" ${_plant} NOTHING ON)
+endforeach()
+_row(one "address" after-target NOTHING ON)
+_by_hand("no-such-sanitizer")
+_row(one "no-such-sanitizer" normal-result WARNED OFF)
+_row(names "no-such-sanitizer" parent-interface WARNED OFF)
 
 set(_release -DCMAKE_BUILD_TYPE=Release)
 foreach(_case IN ITEMS "pointer-compare -fsanitize=address" "shadow-call-stack -ffixed-x18"
