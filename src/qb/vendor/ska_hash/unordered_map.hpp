@@ -220,7 +220,6 @@ public:
             return *this;
 
         empty_out();
-        out_of_a_walk(*this);
         static_assert(AllocatorTraits::propagate_on_container_copy_assignment::value
                           == BucketAllocatorTraits::propagate_on_container_copy_assignment::value,
                       "The allocators have to behave the same way");
@@ -269,7 +268,6 @@ public:
             swap_pointers(other);
         } else {
             empty_out();
-            out_of_a_walk(*this);
             _max_load_factor             = other._max_load_factor;
             static_cast<Hasher &>(*this) = std::move(other);
             static_cast<Equal &>(*this)  = std::move(other);
@@ -650,9 +648,11 @@ public:
         hash_policy         = policy;
     }
 
+    // qb local modification (Huly QB-1284): asked as is_full() asks -- more entries than the slots take under the factor?
+    // -- with one product. The slots they need are worked out, by a quotient rounded up, when the table takes an array.
     void
     reserve(size_t count) {
-        if (!count)
+        if (count <= static_cast<double>(static_cast<ptrdiff_t>(bucket_count())) * static_cast<double>(max_load_factor()))
             return;
         const size_t slots = slots_needed_for(count);
         if (slots > bucket_count())
@@ -870,15 +870,13 @@ private:
     float                                           _max_load_factor = 1.0f;
     size_t                                          num_elements     = 0;
 
-    // qb local modification (Huly QB-1284): reserve() for the entries of a table. They are about to be inserted: slots out
-    // of reach are refused here, as by an insertion
+    // qb local modification (Huly QB-1284): reserve() for the entries of a table, a count that converts as a signed one;
+    // they are about to be inserted: slots out of reach are refused here, as by an insertion
     void
     rehash_for_other_container(const sherwood_v10_table &other) {
-        if (!other.num_elements)
-            return;
-        const size_t slots = slots_needed_for<true>(other.num_elements);
-        if (slots > bucket_count())
-            rehash(slots);
+        if (static_cast<double>(static_cast<ptrdiff_t>(other.num_elements))
+            > static_cast<double>(static_cast<ptrdiff_t>(bucket_count())) * static_cast<double>(_max_load_factor))
+            rehash(slots_needed_for<true>(other.num_elements));
     }
 
     void
@@ -1364,21 +1362,24 @@ private:
         return table;
     }
 
-    // qb local modification (Huly QB-1284): clear() until nothing is left -- what a value's destructor inserted while
-    // the table was emptied goes too. The array a clear() parted from is freed when that clear() returns, after the
-    // last destructor: the table cannot be on it again.
-    void
+    // qb local modification (Huly QB-1284): the first half of an assignment that keeps the target's array: the entries let
+    // go as clear() lets them, in turns -- what a value's destructor inserted meanwhile goes in the next one -- until a
+    // turn ends on the array it walked. An array that an outer clear() walks is left to it: the target is then a table at
+    // rest, on the static empty array.
+    SKA_EMPTYING_WALK_BODY(void)
     empty_out() {
         if constexpr (std::is_trivially_destructible_v<T>) {
             clear();
         } else {
-            // a turn that ends on the array it walked has let every entry go; one that the table parted from has not
             while (num_elements) {
-                EntryPointer *const walked = entries;
-                clear();
-                if (entries == walked)
-                    break;
+                if (std::signbit(_max_load_factor)) [[unlikely]] {
+                    if (walk_under_a_walk())
+                        break;
+                } else if (walk_out<false>()) {
+                    return;
+                }
             }
+            out_of_a_walk(*this);
         }
     }
 

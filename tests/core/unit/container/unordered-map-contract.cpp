@@ -96,6 +96,7 @@
 #include <cstddef>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -3493,4 +3494,46 @@ TEST(UnorderedMapContract, ADestructorThatThrowsWhenTheTableHasLeftTheArrayLeave
                     return;
             }
     thrown_in = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// What an insertion asks of the hash and of the comparison (Huly QB-1284)
+// ---------------------------------------------------------------------------
+namespace unordered_map_asked_test {
+
+inline long hashed = 0, compared = 0;
+struct one_slot_hash { ///< every key in one slot: each entry of the table is compared with a key searched for
+    std::size_t
+    operator()(int) const noexcept {
+        ++hashed;
+        return 0;
+    }
+};
+struct counting_equal {
+    bool
+    operator()(int a, int b) const noexcept {
+        ++compared;
+        return a == b;
+    }
+};
+using asked_map = qb::unordered_map<int, std::string, one_slot_hash, counting_equal>;
+} // namespace unordered_map_asked_test
+
+// A copy assignment makes room for the source's entries once, under the source's factor: each of them is hashed once, for
+// its insertion, and none again for a growth on the way.
+TEST(UnorderedMapContract, ACopyAssignmentMakesRoomOnceUnderTheSourcesFactor) {
+    using namespace unordered_map_asked_test;
+    asked_map source;
+    source.max_load_factor(0.5f);
+    for (int k = 0; k < 20; ++k)
+        source.try_emplace(k, "value");
+    for (const std::size_t room : {0, 20, 40, 100}) {
+        asked_map table;
+        table.reserve(room); // under a factor of 1
+        hashed = 0;
+        table  = source;
+        EXPECT_EQ(table.size(), 20u);
+        EXPECT_GE(table.bucket_count(), 40u) << room;
+        EXPECT_EQ(hashed, 20) << "a table with room for " << room;
+    }
 }
