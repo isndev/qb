@@ -438,6 +438,32 @@ TEST(RefusedStreamGrowth, AStreamsPublishAnswersNullAndQueuesNothing) {
     a_publish_answers_null<qb::io::stream<Memory>>();
 }
 
+class QuicSession : public qb::io::use<QuicSession>::quic::session {
+public:
+    explicit QuicSession(std::uint64_t const stream)
+        : client(stream) {}
+};
+
+// Its queue is its own, its publish() that of the stream transports: refused, it answers as theirs and the session goes on.
+TEST(RefusedStreamGrowth, AQuicSessionsPublishAnswersNullAndQueuesNothing) {
+    QuicSession session{0};
+    ASSERT_NE(session.publish("kept", std::size_t{4}), nullptr);
+    {
+        refusing const once{1};
+        qb::io::socket::set_last_errno(0);
+        const char *place = nullptr;
+        ASSERT_NO_THROW(place = session.publish(LARGE.data(), LARGE.size()));
+        const int error = qb::io::socket::get_last_errno();
+        EXPECT_EQ(place, nullptr);
+        EXPECT_EQ(error, qb::io::socket_error_no_memory);
+        EXPECT_EQ(asked, 1);
+    }
+    EXPECT_EQ(held(session.out()), "kept");
+    EXPECT_TRUE(session.is_connected()) << "a publish the system refuses ended the session";
+    EXPECT_NE(session.publish(LARGE.data(), LARGE.size()), nullptr);
+    EXPECT_EQ(held(session.out()), "kept" + LARGE);
+}
+
 // file_to_pipe asks for what is left of the file in one growth: a file is as large as whoever wrote it made it.
 TEST(RefusedStreamGrowth, AFileToAPipeAnswersEnomemAndClosesTheFile) {
     const auto path = std::filesystem::temp_directory_path()

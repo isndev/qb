@@ -523,6 +523,31 @@ TEST(QuicProtocolStateMachine, WriteCapOverflowRejectsPublish) {
     EXPECT_EQ(session.disconnection_reason(), static_cast<int>(async::event::disconnect_reason::buffer_overflow));
 }
 
+/**
+ * @test The octets a session's output holds may be published again
+ * @brief With room after them, and when the queue has to move to make it: a compaction, a growth. The copy reads them
+ *        where they are then (ASan: the overlap, the freed allocation; Huly QB-1284).
+ */
+TEST(QuicProtocolStateMachine, WhatTheOutputHoldsIsPublishedAgain) {
+    const auto capacity = TextQuicSession{0}.out().capacity();
+    for (const auto &[dead, live] : {std::pair<std::size_t, std::size_t>{0, 1000}, {capacity / 2 + 52, capacity / 2 - 52}, {0, capacity}}) {
+        TextQuicSession session{0};
+        std::string     text(live, 'a');
+        for (std::size_t i = 0; i < live; ++i)
+            text[i] = static_cast<char>('a' + (i * 7u + i / 26u) % 26u);
+        ASSERT_NE(session.publish(std::string(dead, '-').c_str(), dead), nullptr);
+        ASSERT_NE(session.publish(text.c_str(), live), nullptr);
+        session.out().free_front(dead);
+        const auto        size = live - 6;
+        const char *const held = session.out().begin() + 4; // to const: a `char *` is an operand of the variadic publish()
+
+        const char *const at = session.publish(held, size);
+
+        EXPECT_EQ(at, session.out().end() - size);
+        EXPECT_EQ(std::string(session.out().begin(), session.out().size()), text + text.substr(4, size)) << "read where they used to be";
+    }
+}
+
 // =============================================================================
 // DRAIN ACCOUNTING
 // =============================================================================
