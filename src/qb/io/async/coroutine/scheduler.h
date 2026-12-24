@@ -270,7 +270,7 @@ QB_ABI_ANCHOR inline bool                 built_on_this_thread(CoroutineSchedule
  *   posts a message via the `Actor` mailbox, qb-core's dedicated MPSC path.
  * - Internally: `ready_queue_` is a growable ring buffer of `ready_item`
  *   (no atomics, no mutex), `in_flight_`, `owned_frames_` and
- *   `suspended_coroutines_` are open-addressing `detail::flat_ptr_set`s —
+ *   `suspended_coroutines_` use open-addressing `detail::flat_ptr_set`s —
  *   none of them allocates on the steady-state resume path.
  * - A `run_ready()` nested in a drain resumes nothing and returns 0 (see the
  *   `in_run_ready_` guard inside the implementation).
@@ -878,7 +878,7 @@ public:
      *
      * @param handle The coroutine handle to resume
      */
-    void
+    QB_GNU_ALWAYS_INLINE void
     schedule_resume(std::coroutine_handle<> handle) {
         if (!handle || handle.done())
             return;
@@ -1261,7 +1261,7 @@ public:
 
 private:
     /// `forget()`, out of line: the end of a wait calls it for a coroutine resumed by its handle alone.
-    QB_NOINLINE void
+    QB_NOINLINE QB_COLD void
     forget_apart(std::coroutine_handle<> h) noexcept {
         forget(h);
     }
@@ -1510,9 +1510,45 @@ private:
     // destructor's refused path, abandon_everything(), drops the ring and leaves the table to die with it).
     forgotten_entries forgotten_;
 
-    // Deduplication set: prevents double-scheduling of the same handle.
-    // Accessed only from the VirtualCore thread — no mutex needed.
-    detail::flat_ptr_set in_flight_;
+    // The deduplication set. A turn that queues one coroutine need not hash its address twice:
+    // keep the first address here, the others in the usual set. Refill the slot only from empty,
+    // so an address still in the set cannot get in twice. Only live, non-null handles reach it.
+    class ready_set {
+        void                *first_ = nullptr;
+        detail::flat_ptr_set others_;
+
+    public:
+        [[nodiscard]] std::size_t
+        size() const noexcept {
+            return (first_ != nullptr) + others_.size();
+        }
+        [[nodiscard]] bool
+        empty() const noexcept {
+            return first_ == nullptr && others_.empty();
+        }
+        QB_GNU_ALWAYS_INLINE bool
+        insert(void *p) {
+            if (empty()) {
+                first_ = p;
+                return true;
+            }
+            return first_ != p && others_.insert(p);
+        }
+        QB_GNU_ALWAYS_INLINE bool
+        erase(void *p) noexcept {
+            if (first_ == p) {
+                first_ = nullptr;
+                return true;
+            }
+            return others_.erase(p) != 0;
+        }
+        void
+        clear() noexcept {
+            first_ = nullptr;
+            others_.clear();
+        }
+    };
+    ready_set in_flight_;
 
     // Frames the scheduler OWNS and must destroy when they complete (those
     // handed over by spawn(), which detaches the task<T>). The per-ready_item
@@ -1559,6 +1595,21 @@ detail::running_scheduler::operator->() const noexcept {
     return CoroutineScheduler::current_ptr();
 }
 
+namespace detail {
+/// The slow half of a wake on a thread with no scheduler bound. Once the loop is gone the wake is dropped.
+QB_NOINLINE QB_COLD inline CoroutineScheduler *
+bind_for_wake() noexcept {
+    return thread_loop_gone() ? nullptr : &bind_thread_scheduler();
+}
+
+inline CoroutineScheduler *
+wake_scheduler() noexcept {
+    if (auto *sched = CoroutineScheduler::current_ptr()) [[likely]]
+        return sched;
+    return bind_for_wake();
+}
+} // namespace detail
+
 /**
  * @brief Schedule a coroutine via the current scheduler
  *
@@ -1578,14 +1629,8 @@ detail::running_scheduler::operator->() const noexcept {
  */
 inline void
 schedule_via_current(std::coroutine_handle<> handle) noexcept {
-    auto *sched = CoroutineScheduler::current_ptr();
-    if (!sched) [[unlikely]] {
-        // Once the thread's loop is destroyed nothing will ever resume this frame: the wake is dropped.
-        if (detail::thread_loop_gone())
-            return;
-        sched = &detail::bind_thread_scheduler(); // first coroutine on this thread: the loop's scheduler
-    }
-    sched->schedule_resume(handle);
+    if (auto *sched = detail::wake_scheduler())
+        sched->schedule_resume(handle);
 }
 
 /**
@@ -1853,18 +1898,74 @@ wake_registered(CoroutineScheduler *registered, std::coroutine_handle<> handle) 
 
 /// `CoroutineScheduler::leave_queue()` on `queued_on`, the scheduler a wait queued its coroutine on. No-op once that one is
 /// gone: its queue went with it.
-QB_NOINLINE inline void
+QB_NOINLINE QB_COLD inline void
 leave_queue_elsewhere(CoroutineScheduler *queued_on, std::coroutine_handle<> handle, std::uint32_t place) noexcept {
     if (detail::is_live_scheduler(queued_on))
         queued_on->leave_queue(handle, place);
 }
-inline void
+QB_GNU_ALWAYS_INLINE void
 leave_queue_of(CoroutineScheduler *queued_on, std::coroutine_handle<> handle, std::uint32_t place) noexcept {
     if (queued_on == CoroutineScheduler::current_ptr()) [[likely]]
         queued_on->leave_queue(handle, place);
     else
         leave_queue_elsewhere(queued_on, handle, place);
 }
+
+namespace detail {
+/// A wait parked on a channel, a synchronization primitive or a token. The waiter owns this record.
+/// Its wake queues the handle alone and keeps the place it took, as awaiter_base does. A scheduler
+/// that went away before the wait ended is only compared (leave_queue_of).
+struct queued_wait {
+    std::coroutine_handle<> handle{};
+    CoroutineScheduler     *scheduler = nullptr;
+    std::uint32_t           place     = 0;
+
+    QB_GNU_ALWAYS_INLINE void
+    wake() noexcept {
+        if (auto *current = wake_scheduler()) {
+            current->schedule_resume(handle);
+            scheduler = current;
+            place     = current->last_place();
+        }
+    }
+
+    // A zero timeout has already queued one turn. A hand-off or close in that turn can still
+    // decide the result, even while another scheduler is current.
+    QB_GNU_ALWAYS_INLINE void
+    wake_channel() noexcept {
+        if (scheduler) [[unlikely]]
+            return wake_again();
+        wake();
+    }
+
+    // The same scheduler deduplicates. On a change, retire the first turn as well.
+    QB_NOINLINE QB_COLD void
+    wake_again() noexcept {
+        auto *const previous = scheduler;
+        auto const  at       = place;
+        wake();
+        if (previous != scheduler)
+            leave_queue_elsewhere(previous, handle, at);
+    }
+
+    QB_GNU_ALWAYS_INLINE void
+    yield() noexcept {
+        scheduler = &CoroutineScheduler::current();
+        scheduler->enqueue_for_later(handle);
+        place = scheduler->last_place();
+    }
+
+    // At await_resume, before handing over a value or throwing. Clearing the handle also tells a
+    // lock or event destructor that the grant was consumed. Nothing to do for an immediate wait.
+    QB_GNU_ALWAYS_INLINE void
+    leave() noexcept {
+        if (scheduler) {
+            leave_queue_of(scheduler, handle, place);
+            handle = {};
+        }
+    }
+};
+} // namespace detail
 
 /// Scrub a frame from every set of `registration_scheduler(registered)` (`forget()`), before it is freed. No-op without one.
 inline void
