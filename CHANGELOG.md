@@ -658,7 +658,9 @@ policy.
   every input, on a host whose provider does not serve the digest or under a refused allocation --, the digest of
   the iteration before when a later one was. A refusal at any iteration now answers the empty string, never the
   digest of the iteration before it. `md5()` of a string has nothing to be refused today (its one-shot is OpenSSL's
-  own MD5), and follows the same rule.
+  own MD5), and follows the same rule. A stream is digested 128 KiB at a time, and OpenSSL's answer for each part
+  was never read: a part refused -- a provider in its error state --, the parts after it served, `evp()` and the
+  stream forms returned the digest of an input short of that part. They now answer the empty string.
 
 - **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
   call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
