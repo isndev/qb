@@ -775,7 +775,7 @@ VirtualCore::__activation_park_cap__(qb::duration cap) const noexcept {
 
 bool
 VirtualCore::__is_activating__(ActorId const id) const noexcept {
-    return _activating.contains(id);
+    return !_activating.empty() && _activating.contains(id); // none, most of the time: no lookup then
 }
 
 bool
