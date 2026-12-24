@@ -6341,12 +6341,13 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
  *       giving the connection an attempt
  * @brief Huly QB-1284: bytes that wait for the library's pacing instant do not put a connection in its listener's list:
  *        the library's expiry makes it due, and the timer pass writes them. One peer; the server sends 12 000 bytes at
- *        once, again after the peer acknowledged the last burst, until the library holds part of a burst back -- the
- *        peer reading what the send wrote, fewer bytes than were sent -- (not observed in 50 bursts: a failure of its
- *        own); the hold is the pacing's as the library reports it: room in the window for another packet, the next
- *        deadline less than a round trip away. Then nothing is handed to the server: a drain at a time no deadline has reached (given through
- * the hooks) visits nothing, gives no attempt and no packet; the timer passes at the server's deadlines, each followed by the drain of its
- * packets, bring the peer every held byte, the server's next deadline never more than a second away while bytes are held.
+ *        once, again after the peer's acknowledgement of the last burst came back, 100 ms late, until the library holds
+ *        part of a burst back -- the peer reading what the send wrote, fewer bytes than were sent -- (not observed in 50
+ *        bursts: a failure of its own); the hold is the pacing's as the library reports it: room in the window for
+ *        another packet, the next deadline less than a round trip away. Then nothing is handed to the server: a drain at
+ *        a time no deadline has reached (given through the hooks) visits nothing, gives no attempt and no packet; the
+ *        timer passes at the server's deadlines, each followed by the drain of its packets, bring the peer every held
+ *        byte, the server's next deadline never more than a second away while bytes are held.
  */
 TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPassesWithNoDrainAttemptingIt) {
     namespace t = quic_handshake_ready_test;
@@ -6375,6 +6376,12 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
         take();
         held = got < sent;
         if (!held) {
+            // The peer's acknowledgement comes back 100 ms late. The pacing instant is a share of the measured round trip:
+            // acknowledged at once, each burst brings it nearer, until the next packet is always written after it.
+            const auto acknowledgement = client.drain_packets();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            for (auto const &packet : acknowledgement)
+                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
             ASSERT_TRUE(p.quiet()) << "a burst was never acknowledged";
         }
     }
