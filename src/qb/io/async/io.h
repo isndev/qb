@@ -2910,18 +2910,61 @@ private:
     /**
      * @brief Processes messages from the input buffer using the protocol.
      * @return true if processing succeeded, false if an error occurred.
-     * @details Optimized hot path: caches protocol pointer to reduce member access overhead.
+     * @details What a handler throws through its protocol is contained here (Huly QB-1283): logged, and a connection
+     *          ends -- the reason set (`handler_error`), as by a `disconnect()` the handler made: the message flushed, the
+     *          pass ended. A datagram object -- one socket for every peer -- goes on: the rest of this datagram is
+     *          dropped, and the pass ends with it.
+     *          A throw ends the pass, so the `try` stands around its loop, which is a function of its own: in a function
+     *          that holds a `try`, MSVC keeps in memory, at each message, every value that lives across it.
      */
     bool
     process_messages() noexcept {
-        std::size_t                 ret   = 0u;
-        [[maybe_unused]] const auto frame = detail::acceptor_frame_for(Derived);
-
-        _on_message = true;
-        while ((ret = this->_protocol->getMessageSize()) > 0) {
-            const auto frame_exceeds_pending = [&]() noexcept {
-                if (!this->_protocol->should_flush())
+        std::size_t to_flush = __nothing__; // of the message whose handler runs
+        const auto  frame    = detail::acceptor_frame_for(Derived);
+        try {
+            return process_messages(to_flush, frame);
+        } catch (...) {
+            if constexpr (detail::is_acceptor<_Derived>) {
+                if (frame.destroyed()) [[unlikely]]
                     return false;
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                if (!_reason) {
+                    detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
+                    to_flush    = __nothing__;
+                    _on_message = false;
+                } else // the handler disconnect()ed it before it threw: that end stands
+                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
+            } else
+                detail::end_on_handler_exception(*this, "on(message)");
+        }
+        return __end_pass__(to_flush);
+    }
+
+    static constexpr std::size_t __nothing__ = static_cast<std::size_t>(-1); /**< No message to flush. */
+
+    /// The loop of `process_messages()`, without a `try`: kept out of line with MSVC, which can inline it into the function
+    /// that holds the `try`. What a handler throws leaves it, `to_flush` saying what the message has to flush.
+#if defined(_MSC_VER) && !defined(__clang__)
+    QB_NOINLINE
+#else
+    QB_GNU_ALWAYS_INLINE
+#endif
+    bool
+    process_messages(std::size_t &to_flush, [[maybe_unused]] const auto &frame) {
+        _on_message = true;
+        while (const std::size_t ret = this->_protocol->getMessageSize()) {
+            // onMessage() may switch_protocol() (e.g. handshake → HTTP/2 upgrade) or even clear_protocols() (retired: destroyed
+            // once this read pass returns, QB-1278). The OLD protocol's should_flush() governs flushing the bytes of THIS
+            // message, and it is a per-protocol invariant (no setter is ever called after construction): read here, before
+            // the handler, it leaves nothing of the old protocol to read after it.
+            auto *const protocol              = this->_protocol;
+            const auto  frame_exceeds_pending = [&]() noexcept {
+                if (!protocol->should_flush()) {
+                    to_flush = __nothing__;
+                    return false;
+                }
+                to_flush = ret;
                 if constexpr (requires {
                                   detail::component_of(Derived).in();
                                   detail::asked<detail::operation::pending_read>(Derived).pendingRead();
@@ -2929,93 +2972,56 @@ private:
                     return ret > detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                 else
                     return false;
-            }();
-            // Security check: prevent DoS via oversized messages
-            if (unlikely(ret > _max_message_size || frame_exceeds_pending)) {
+            };
+            // Security check: prevent DoS via oversized messages.
+            if (unlikely(ret > _max_message_size || frame_exceeds_pending())) {
                 this->_protocol->not_ok();
                 _system_error = 0;
                 _reason       = -2; // Message too large (DoS protection)
                 _on_message   = false;
                 return false;
             }
-            // Capture protocol pointer before onMessage() — onMessage() may call
-            // switch_protocol() internally (e.g. handshake → HTTP/2 upgrade).
-            // The OLD protocol's should_flush() must be used for flush(), not the new one.
-            // Snapshot should_flush() here as well: onMessage() may not only switch the
-            // protocol but also end the old one (clear_protocols(): retired, it is destroyed
-            // once this read pass returns -- QB-1278). should_flush() is a per-protocol
-            // invariant (no setter is ever called after construction), so reading it now
-            // is equivalent to reading it after and removes every post-onMessage deref.
-            auto      *protocol         = this->_protocol;
-            const bool old_should_flush = protocol->should_flush();
-            // What the handler throws through its protocol is contained here (Huly QB-1283): logged, and a
-            // connection ends -- the reason set (`handler_error`), read just below as a `disconnect()` the handler
-            // made: the message flushed, the pass ended. A datagram object goes on: the rest of this datagram is
-            // dropped, and the pass ends with it. No instruction on the path that does not throw (table-driven
-            // unwinding).
-            try {
-                protocol->onMessage(ret);
-                if constexpr (detail::is_acceptor<_Derived>) {
-                    if (frame.destroyed()) [[unlikely]]
-                        return false;
-                }
-                ++_messages_processed; // Update statistics: message successfully processed
-            } catch (...) {
-                if constexpr (detail::resets_input_per_read<_Derived>) {
-                    // Unless the handler disconnect()ed it before it threw: that end stands, read just below.
-                    if (!_reason) {
-                        detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
-                        break;
-                    }
-                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
-                } else
-                    detail::end_on_handler_exception(*this, "on(message)");
-            }
-            // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
-            // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
-            if ((_reason | _read_paused) != 0) [[unlikely]] {
-                if (_reason) {
-                    if (likely(old_should_flush))
-                        detail::asked<detail::operation::flush>(Derived).flush(ret);
-                    _on_message = false;
+            protocol->onMessage(ret);
+            if constexpr (detail::is_acceptor<_Derived>) {
+                if (frame.destroyed()) [[unlikely]]
                     return false;
-                }
-                // The handler of this message suspended reading (`pause_reading()`): it is the last of the pass,
-                // consumed whole, and what follows it stays in the buffer for the resume. Neither an error nor an
-                // end. A message that suspends AND ends the protocol ends it: the test below, as before.
-                if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
-                    if (likely(old_should_flush))
-                        detail::asked<detail::operation::flush>(Derived).flush(ret);
-                    _on_message = false;
-                    return true;
-                }
             }
-            // Check if the CURRENT protocol became invalid — OR was dropped entirely by onMessage()
-            // (clear_protocols() with no replacement). Both are caught by ok() alone: after a clear,
-            // _protocol is the NoProtocol sentinel whose ok() is false, so this stops cleanly with no
-            // per-message null check (the framing-loop top likewise no-ops on the sentinel's
-            // getMessageSize() == 0).
-            if (unlikely(!this->_protocol->ok())) {
-                _system_error = 0;
-                _reason       = -1; // Protocol error / protocol gone
-                _on_message   = false;
-                return false;
-            }
-            // Use the OLD protocol's should_flush() to preserve protocol-switching semantics
-            if (likely(old_should_flush))
-                detail::asked<detail::operation::flush>(Derived).flush(ret);
+            ++_messages_processed; // Update statistics: message successfully processed
+            // One branch for what ends the pass here: a reason, a suspension of reading -- and the CURRENT protocol's end, or
+            // its drop by onMessage() (clear_protocols() with no replacement), after which _protocol is the NoProtocol
+            // sentinel, whose ok() is false: no per-message null check. The attribute, not `unlikely()`: clang and MSVC lay
+            // a block out by it alone.
+            if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
+                return __end_pass__(to_flush);
+            if (likely(to_flush != __nothing__))
+                detail::asked<detail::operation::flush>(Derived).flush(to_flush);
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
         // header, a malformed frame start -- which ends the loop above like "need more bytes". Seen
         // here, on the event that carried the bad bytes, or the connection would wait for another
         // event that a silent peer never sends (Huly QB-293). One predicted branch per read event.
-        if (unlikely(!this->_protocol->ok())) {
+        if (likely(this->_protocol->ok()))
+            return true;
+        return __end_pass__(__nothing__);
+    }
+
+    /// The end of a pass whose message, `to_flush` octets, is still in the buffer -- or none --: a reason is set, the
+    /// protocol ended, or the handler of the message suspended reading (`pause_reading()`). That message is then the last of
+    /// the pass, consumed whole, and what follows it stays in the buffer for the resume: neither an error nor an end. A
+    /// message that suspends AND ends the protocol ends it.
+    /// @return What `process_messages()` returns.
+    QB_NOINLINE QB_COLD bool
+    __end_pass__(std::size_t const to_flush) noexcept {
+        const bool ends = _reason || !this->_protocol->ok();
+        if (to_flush != __nothing__ && (_reason || !ends)) // a message that ended its protocol stays
+            detail::asked<detail::operation::flush>(Derived).flush(to_flush);
+        _on_message = false;
+        if (ends && !_reason) {
             _system_error = 0;
-            _reason       = -1; // Protocol error
-            return false;
+            _reason       = -1; // Protocol error / protocol gone
         }
-        return true;
+        return !ends;
     }
 
     /**
@@ -5829,17 +5835,69 @@ private:
      * @return true if processing succeeded, false if an error occurred.
      * @details When close_after_deliver() was called during message processing,
      *          this defers disposal until all pending output data has been flushed.
+     *          What a handler throws through its protocol is contained here (Huly QB-1283): logged, and a connection
+     *          ends -- the reason set (`handler_error`), as by a `disconnect()` the handler made: the message flushed, the
+     *          pass ended. A datagram object -- one socket for every peer -- goes on: the rest of this datagram is
+     *          dropped, and the pass ends with it.
+     *          A throw ends the pass, so the `try` stands around its loop, which is a function of its own: in a function
+     *          that holds a `try`, MSVC keeps in memory, at each message, every value that lives across it.
      */
     bool
     process_messages() noexcept {
-        std::size_t ret = 0u;
-
-        _on_message = true;
-        while ((ret = this->_protocol->getMessageSize()) > 0) {
-            // Reject an oversized frame before asking the transport how many bytes are available.
-            const auto frame_exceeds_pending = [&]() noexcept {
-                if (!this->_protocol->should_flush())
+        std::size_t to_flush = __nothing__; // of the message whose handler runs
+        // An object its handlers may destroy (`destructible_in_handlers`): the mark of its frame, read before they run.
+        [[maybe_unused]] const auto mark = []([[maybe_unused]] auto &object) {
+            if constexpr (detail::destructible_object<_Derived>)
+                return detail::frame_mark{object};
+            else
+                return 0;
+        }(Derived);
+        try {
+            return process_messages(to_flush);
+        } catch (...) {
+            if constexpr (detail::destructible_object<_Derived>) {
+                if (mark.destroyed()) [[unlikely]] {
+                    detail::log_handler_destroyed_its_object("on(message)");
                     return false;
+                }
+            }
+            if constexpr (detail::resets_input_per_read<_Derived>) {
+                if (!_reason) {
+                    detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
+                    to_flush    = __nothing__;
+                    _on_message = false;
+                } else // the handler disconnect()ed it before it threw: that end stands
+                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
+            } else
+                detail::end_on_handler_exception(*this, "on(message)");
+        }
+        return __end_pass__(to_flush);
+    }
+
+    static constexpr std::size_t __nothing__ = static_cast<std::size_t>(-1); /**< No message to flush. */
+
+    /// The loop of `process_messages()`, without a `try`: kept out of line with MSVC, which can inline it into the function
+    /// that holds the `try`. What a handler throws leaves it, `to_flush` saying what the message has to flush.
+#if defined(_MSC_VER) && !defined(__clang__)
+    QB_NOINLINE
+#else
+    QB_GNU_ALWAYS_INLINE
+#endif
+    bool
+    process_messages(std::size_t &to_flush) {
+        _on_message = true;
+        while (const std::size_t ret = this->_protocol->getMessageSize()) {
+            // onMessage() may switch_protocol() (handshake → upgrade) or even clear_protocols() (retired: destroyed
+            // once this read pass returns, QB-1278). The OLD protocol's should_flush() governs flushing the bytes of THIS
+            // message, and it is a per-protocol invariant (no setter is ever called after construction): read here, before
+            // the handler, it leaves nothing of the old protocol to read after it.
+            auto *const protocol              = this->_protocol;
+            const auto  frame_exceeds_pending = [&]() noexcept {
+                if (!protocol->should_flush()) {
+                    to_flush = __nothing__;
+                    return false;
+                }
+                to_flush = ret;
                 if constexpr (requires {
                                   detail::component_of(Derived).in();
                                   detail::asked<detail::operation::pending_read>(Derived).pendingRead();
@@ -5848,107 +5906,32 @@ private:
                 else
                     return false;
             };
+            // Security check: prevent DoS via oversized messages, before asking the transport how many bytes are available.
             if (unlikely(ret > _max_message_size || frame_exceeds_pending())) {
                 this->_protocol->not_ok();
                 _system_error = 0;
-                _reason       = -2;
+                _reason       = -2; // Message too large (DoS protection)
                 _on_message   = false;
                 return false;
             }
-            // Snapshot the protocol pointer AND its should_flush() before onMessage():
-            // onMessage() may switch_protocol() (handshake → upgrade) or even
-            // clear_protocols() (retired: destroyed once this read pass returns, QB-1278). The OLD
-            // protocol's should_flush() governs flushing the bytes of THIS message, and
-            // should_flush() is a per-protocol invariant (no setter is ever called), so
-            // capturing it now is equivalent and removes every post-onMessage deref.
-            auto      *protocol         = this->_protocol;
-            const bool old_should_flush = protocol->should_flush();
-            // What the handler throws through its protocol is contained here (Huly QB-1283): logged, and a
-            // connection ends -- the reason set (`handler_error`), read just below as a `disconnect()` the handler
-            // made: the message flushed, the pass ended. A datagram object (`udp::server`: one socket for every peer)
-            // goes on: the rest of this datagram is dropped, and the pass ends with it. No instruction on the path
-            // that does not throw (table-driven unwinding).
-            try {
-                if constexpr (detail::destructible_object<_Derived>) {
-                    // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
-                    // handler; set as it returns, or throws, this returns at once -- its caller tests the mark too.
-                    // Thrown by a handler that did not destroy its object, the exception goes on to the catch below.
-                    const detail::frame_mark mark{Derived};
-                    try {
-                        protocol->onMessage(ret);
-                    } catch (...) {
-                        if (mark.destroyed()) [[unlikely]] {
-                            detail::log_handler_destroyed_its_object("on(message)");
-                            return false;
-                        }
-                        throw;
-                    }
-                    if (mark.destroyed()) [[unlikely]]
-                        return false;
-                } else
-                    protocol->onMessage(ret);
-                ++_messages_processed;
-            } catch (...) {
-                if constexpr (detail::resets_input_per_read<_Derived>) {
-                    // Unless the handler disconnect()ed it before it threw: that end stands, read just below.
-                    if (!_reason) {
-                        detail::drop_datagram_on_handler_exception(Derived, *this->_protocol);
-                        break;
-                    }
-                    detail::log_handler_exception("on(message)", "the datagram object ends: its handler disconnected it first");
-                } else
-                    detail::end_on_handler_exception(*this, "on(message)");
-            }
-            // One branch for the two things that end the pass here: a reason, and a suspension of reading. The
-            // attribute, not `unlikely()`: clang and MSVC lay a block out by it alone, and this one is not small.
-            if ((_reason | _read_paused) != 0) [[unlikely]] {
-                if (_reason) {
-                    if (likely(old_should_flush))
-                        detail::asked<detail::operation::flush>(Derived).flush(ret);
-                    // A session whose server ended under this handler is over (`detail::server_end_access`): whatever it
-                    // still has queued, nothing is written and no other handler of it is called -- the pass ends as
-                    // failed, and its dispose() returns at once. Read here alone, where a reason already ended the pass.
-                    if constexpr (detail::component_t<_Derived>::has_server) {
-                        if (_is_disposed) [[unlikely]] {
-                            _on_message = false;
-                            return false;
-                        }
-                    }
-                    if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
-                        this->ready_to_write();
-                        _on_message = false;
-                        return true;
-                    }
-                    _on_message = false;
+            if constexpr (detail::destructible_object<_Derived>) {
+                // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
+                // handler; set as it returns, this returns at once -- its caller tests the mark too.
+                const detail::frame_mark mark{Derived};
+                protocol->onMessage(ret);
+                if (mark.destroyed()) [[unlikely]]
                     return false;
-                }
-                // The handler of this message suspended reading (`pause_reading()`): it is the last of the pass,
-                // consumed whole, and what follows it stays in the buffer for the resume. Neither an error nor an
-                // end. A message that suspends AND ends the protocol ends it: the test below, as before.
-                if (_read_paused == detail::read_suspended && this->_protocol->ok()) {
-                    if (likely(old_should_flush))
-                        detail::asked<detail::operation::flush>(Derived).flush(ret);
-                    _on_message = false;
-                    return true;
-                }
-            }
-            // !ok() OR _protocol dropped entirely by onMessage() (clear_protocols() → the NoProtocol
-            // sentinel, whose ok() is false). Caught by ok() alone — no per-message null check.
-            if (unlikely(!this->_protocol->ok())) {
-                if (likely(old_should_flush))
-                    detail::asked<detail::operation::flush>(Derived).flush(ret);
-                if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
-                    this->ready_to_write();
-                    _on_message = false;
-                    return true;
-                }
-                _system_error = 0;
-                _reason       = -1;
-                _on_message   = false;
-                return false;
-            }
-            if (likely(old_should_flush))
-                detail::asked<detail::operation::flush>(Derived).flush(ret);
+            } else
+                protocol->onMessage(ret);
+            ++_messages_processed; // Update statistics: message successfully processed
+            // One branch for what ends the pass here: a reason, a suspension of reading -- and the CURRENT protocol's end, or
+            // its drop by onMessage() (clear_protocols() with no replacement), after which _protocol is the NoProtocol
+            // sentinel, whose ok() is false: no per-message null check. The attribute, not `unlikely()`: clang and MSVC lay
+            // a block out by it alone.
+            if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
+                return __end_pass__(to_flush);
+            if (likely(to_flush != __nothing__))
+                detail::asked<detail::operation::flush>(Derived).flush(to_flush);
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
@@ -5956,16 +5939,39 @@ private:
         // here, on the event that carried the bad bytes, or the connection would wait for another
         // event that a silent peer never sends (Huly QB-293). The verdict is the in-loop one: output
         // already published for earlier messages is delivered first, as for close_after_deliver().
-        if (unlikely(!this->_protocol->ok())) {
-            if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
-                this->ready_to_write();
-                return true;
+        if (likely(this->_protocol->ok()))
+            return true;
+        return __end_pass__(__nothing__);
+    }
+
+    /// The end of a pass whose message, `to_flush` octets, is still in the buffer -- or none --: a reason is set, the
+    /// protocol ended, or the handler of the message suspended reading (`pause_reading()`). That message is then the last of
+    /// the pass, consumed whole, and what follows it stays in the buffer for the resume: neither an error nor an end. A
+    /// message that suspends AND ends the protocol ends it.
+    /// @return What `process_messages()` returns.
+    QB_NOINLINE QB_COLD bool
+    __end_pass__(std::size_t const to_flush) noexcept {
+        if (to_flush != __nothing__)
+            detail::asked<detail::operation::flush>(Derived).flush(to_flush);
+        const bool ends = _reason || !this->_protocol->ok();
+        // A session ended by its server during the handler has no further write pass.
+        if constexpr (detail::component_t<_Derived>::has_server) {
+            if (_reason && _is_disposed) [[unlikely]] {
+                _on_message = false;
+                return false;
             }
-            _system_error = 0;
-            _reason       = -1; // Protocol error
-            return false;
         }
-        return true;
+        if (ends && detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
+            this->ready_to_write();
+            _on_message = false;
+            return true;
+        }
+        _on_message = false;
+        if (ends && !_reason) {
+            _system_error = 0;
+            _reason       = -1; // Protocol error / protocol gone
+        }
+        return !ends;
     }
 
     /**
