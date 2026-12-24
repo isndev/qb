@@ -473,7 +473,14 @@ public:
         _transport_pending        = false;
         _started                  = true;
         _stats.active_connections = 1;
-        drain_transport();
+        // The start counts from here, a second one refused: what its first write throws -- an allocation -- is no refusal of
+        // the start. The write stays due, and the first drain of packets makes it, or throws in its turn (Huly QB-1284: thrown
+        // from here, the program was told of no start and could make no other on this backend).
+        try {
+            drain_transport();
+        } catch (...) {
+            // due: `wants_write()` says so
+        }
     }
 
     void
