@@ -623,6 +623,15 @@ policy.
   9, 92.3 / 65.6 for 16, 254.3 / 78.3 for 64. Of 1 to 64 octets and 1 to 256 messages a read, no length takes more
   than in 3.3.0 there, with g++ 14 or clang 22; an empty line does with clang when a read holds 256 (25.8 for 25.1).
 
+- **A message behind its size is framed for less (Huly QB-1284).** `qb::protocol::base::size_as_header`, under the
+  binary protocols, wrote the size of every message to the protocol object and cleared it before it answered. It now
+  keeps the size only of a message whose octets have not all come. The answers are those of 3.3.0. Instructions of the
+  framing alone, a message, 64 a read, 3.3.0 / now, behind a size of two octets: 34.3 / 29.3 with g++ 14 and 35.3 /
+  28.3 with clang 22 on x86-64, 33.3 / 28.3 and 32.2 / 27.2 on arm64, 30.2 / 27.2 with Apple clang 21. With a size of
+  two or four octets no length and no number of messages a read takes more than in 3.3.0. With a size of one octet g++
+  14 on x86-64 takes one more a read, and a message cut in two by the reads takes one or two more a read, g++ 14 on
+  arm64 apart.
+
 - **A plain standalone client's io dispatch runs no cold call on its read path (Huly QB-1284).** The dispatch tests
   `ok()` first and the readiness after it, and the readiness alone carries a hint (`[[likely]]`). One hint over both
   (`EV_READ && ok()`) also weights the edge `!ok()` takes into the merge after the read, and clang's hot/cold

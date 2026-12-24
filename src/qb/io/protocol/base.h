@@ -33,6 +33,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <qb/system/allocator/pipe.h>
 #include "../config.h"
 #include "../async/protocol.h"
@@ -584,28 +585,30 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
-
-        if (!_size && buffer.size() >= SIZEOF) {
-            _Size raw;
-            std::memcpy(std::addressof(raw), buffer.begin(), SIZEOF);
-            if constexpr (SIZEOF == 2)
-                _size = ntohs(raw);
-            else if constexpr (SIZEOF == 4)
-                _size = ntohl(raw);
-            else
-                _size = raw;
-            if (!_size) {
-                this->not_ok();
+        auto             &buffer  = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        const std::size_t pending = buffer.size();
+        // `_size` is the size of a message whose header came in an earlier read; a message received whole does not set it.
+        if (_size) {
+            if (pending < _size)
                 return 0;
-            }
-            buffer.free_front(SIZEOF);
+            return std::exchange(_size, _Size{0});
         }
-        if (_size && buffer.size() >= _size) {
-            const auto ret = _size;
-            _size          = 0;
-            return ret;
+        if (pending < SIZEOF)
+            return 0;
+        _Size size;
+        std::memcpy(std::addressof(size), buffer.begin(), SIZEOF);
+        if constexpr (SIZEOF == 2)
+            size = ntohs(size);
+        else if constexpr (SIZEOF == 4)
+            size = ntohl(size);
+        if (!size) {
+            this->not_ok();
+            return 0;
         }
+        buffer.free_front(SIZEOF);
+        if (pending - SIZEOF >= size)
+            return size;
+        _size = size;
         return 0;
     }
 
