@@ -32,6 +32,7 @@
 #include <algorithm> // std::min — used by endpoint::as_is_raw's length clamp
 #include <chrono>
 #include <errno.h>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <sstream>
@@ -1645,6 +1646,10 @@ public:
     QB__DECL static void traverse_local_address(std::function<bool(const ip::endpoint &)> handler);
 
 protected:
+    /// The address of the Unix socket at `path`. False for a name the system cannot take, the last error saying so:
+    /// EINVAL, WSAEINVAL on Windows. A path too long makes an endpoint that says it (`path_too_long()`).
+    QB__DECL static bool unix_address(const std::filesystem::path &path, endpoint &at) noexcept;
+
     // The exported send() and a TCP write share this leaf. A call through the exported symbol can cost
     // a second frame even when its definition is visible in the same translation unit.
     int

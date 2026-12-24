@@ -1716,6 +1716,12 @@ policy.
 
 ### Fixed
 
+- **No path ends the process on Windows, and a Unix socket is found under its own name (Huly QB-1284).** In 3.3.0
+  `connect_un()`, `n_connect_un()`, `listen_un()`, `bind_un()` and the `start()` of `file_watcher` and
+  `directory_watcher`, all `noexcept`, converted a path to the process's ANSI code page, and a name that page lacks
+  ended the process. A Unix path is now given in UTF-8, as Windows reads it, in any alphabet. A watched name is still
+  read in the code page: one that is not in it is not watched, and `start()` leaves `EILSEQ` in `errno`. A name that has
+  no UTF-8 is an error too. On POSIX nothing changes.
 - **A TCP connect that reaches the socket itself is refused (Huly QB-1284).** TCP lets a socket connect to the address it
   is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives out as
   a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written, and the

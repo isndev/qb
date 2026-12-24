@@ -30,6 +30,7 @@
 #define QB_IO_ASYNC_IO_H
 
 #include <cassert>
+#include <cerrno>
 #include <exception>
 #include <filesystem>
 #include <memory>
@@ -45,6 +46,7 @@
 #include <qb/utility/type_traits.h>
 #include "../config.h"
 #include "../stream.h"
+#include "../system/path_octets.h"
 #include "../system/sys__socket.h"
 #include "destructible.h"
 #include "event/all.h"
@@ -2046,12 +2048,20 @@ public:
      *           does not know to be local (on a local one inotify wakes the watcher and this is unused). Floor ~0.107 s.
      * @details Initializes and starts the underlying `ev::stat` watcher for the specified file.
      *          The `on(event::file&)` handler will be called when changes are detected.
+     *          A path the system cannot be told is not watched: `errno` says why. On Windows
+     *          the C library reads the watched name in the process's ANSI code page, and one that page lacks answers
+     *          `EILSEQ` (3.4; it ended the process before).
      */
     void
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {
         // ev_stat keeps the path POINTER (it does not copy — see ev++.h), so the watcher
         // must own the narrow path string for as long as it is active.
-        _watched_path = fpath.string();
+        if (const auto refused = qb::io::sys::path_octets(fpath, qb::io::sys::path_reader::watcher, _watched_path); refused != std::errc{}) {
+            this->_async_event.stop(); // the path it held is gone
+            QB_LOG_WARN("[qb-io] a path that the system cannot be told is not watched: error " << static_cast<int>(refused));
+            errno = static_cast<int>(refused); // after the log, which may set it
+            return;
+        }
         this->_async_event.start(_watched_path.c_str(), qb::detail::to_ev_seconds(interval));
     }
 
@@ -2247,12 +2257,18 @@ public:
      * @param interval How often the path is stat()ed where it is polled -- see `file_watcher::start`. Default 100 ms.
      * @details Initializes and starts the underlying `ev::stat` watcher for the specified directory path.
      *          The `on(event::file&)` handler will be called when changes to the directory's attributes are detected.
+     *          A path the system cannot be told is not watched, as `file_watcher::start()` says.
      */
     void
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {
         // ev_stat keeps the path POINTER (it does not copy — see ev++.h), so the watcher
         // must own the narrow path string for as long as it is active.
-        _watched_path = fpath.string();
+        if (const auto refused = qb::io::sys::path_octets(fpath, qb::io::sys::path_reader::watcher, _watched_path); refused != std::errc{}) {
+            this->_async_event.stop(); // the path it held is gone
+            QB_LOG_WARN("[qb-io] a path that the system cannot be told is not watched: error " << static_cast<int>(refused));
+            errno = static_cast<int>(refused); // after the log, which may set it
+            return;
+        }
         this->_async_event.start(_watched_path.c_str(), qb::detail::to_ev_seconds(interval));
     }
 

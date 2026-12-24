@@ -19,7 +19,9 @@
  *  - the timed calls wait for any descriptor: one past FD_SETSIZE, which no fd_set holds, is no refusal of theirs;
  *  - a timed connect that is refused says so when the system knows it: at once on POSIX, after about two seconds on
  *    Windows, which sends its SYN again -- not at the deadline, as a timeout;
- *  - a TCP socket is never connected to itself: nobody listens at the address it is bound to.
+ *  - a TCP socket is never connected to itself: nobody listens at the address it is bound to;
+ *  - a Unix path is told whole, whatever alphabet it is written in, and one the system cannot take is an error: neither
+ *    ends the process, whose code page on Windows holds few of the names a file may have.
  *
  * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
  * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
@@ -579,6 +581,78 @@ TEST(SocketRefusals, AConnectToAFullUnixBacklogIsToldAsItCame) {
     EXPECT_EQ(error_of(admitted.connect(remote, 2s)), 0);
     EXPECT_NE(admitted.peer_endpoint().len(), 0);
 }
+
+/**
+ * @test A Unix socket is where its path says, and a client reaches it there, in any alphabet
+ */
+TEST(SocketRefusals, AUnixPathIsNamedInAnyAlphabet) {
+    own_directory const at("names");
+    // On Windows a non-blocking connect is under way for a while, a Unix one's too.
+    auto const taken = [](int answer) {
+        return answer == 0 || qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno());
+    };
+    for (char16_t const *name : {u"caf\u00e9", u"\u0141ukasz", u"\u65e5\u672c", u"\uff21"}) { // the last: an A for a best fit
+        auto const file = std::filesystem::path(at.path) / std::filesystem::path(name);
+        SCOPED_TRACE(::testing::PrintToString(file.u8string()));
+        qb::io::tcp::listener server;
+        ASSERT_EQ(error_of(server.listen_un(file)), 0);
+        ASSERT_EQ(server.set_nonblocking(true), 0);
+        std::error_code error;
+        EXPECT_TRUE(std::filesystem::exists(std::filesystem::symlink_status(file, error))) << "the socket is not at its path";
+        {
+            qb::io::tcp::socket client;
+            EXPECT_EQ(error_of(client.connect_un(file)), 0);
+            EXPECT_TRUE(was_reached(server));
+        }
+        {
+            qb::io::tcp::socket client;
+            EXPECT_TRUE(taken(client.n_connect_un(file)));
+            EXPECT_TRUE(was_reached(server));
+        }
+#ifdef QB_HAS_SSL
+        {
+            qb::io::tcp::ssl::socket client;
+            EXPECT_TRUE(taken(client.n_connect_un(file)));
+            EXPECT_TRUE(was_reached(server));
+        }
+#endif
+#if !defined(_WIN32) // no AF_UNIX datagram there
+        {
+            auto const          other = std::filesystem::path(file).concat(u".dgram");
+            qb::io::udp::socket datagram;
+            EXPECT_EQ(error_of(datagram.bind_un(other)), 0);
+            EXPECT_TRUE(std::filesystem::exists(std::filesystem::symlink_status(other, error)));
+        }
+#endif
+        server.close();
+        std::filesystem::remove(file, error);
+    }
+}
+
+#if defined(_WIN32)
+/**
+ * @test A name that has no UTF-8, half of a surrogate pair, is an error of every call that takes a path
+ */
+TEST(SocketRefusals, AUnixPathNoAddressCanHoldIsRefused) {
+    own_directory const at("half");
+    auto const          half = std::filesystem::path(at.path) / std::wstring(1, static_cast<wchar_t>(0xd800));
+    auto const          told = [&](char const *what, auto &&call) {
+        SCOPED_TRACE(what);
+        ::WSASetLastError(0);
+        EXPECT_EQ(call(), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), WSAEINVAL);
+    };
+    told("listen_un()", [&] { return qb::io::tcp::listener{}.listen_un(half); });
+    told("connect_un()", [&] { return qb::io::tcp::socket{}.connect_un(half); });
+    told("n_connect_un()", [&] { return qb::io::tcp::socket{}.n_connect_un(half); });
+    told("bind_un()", [&] { return qb::io::udp::socket{}.bind_un(half); });
+#ifdef QB_HAS_SSL
+    told("TLS connect_un()", [&] { return qb::io::tcp::ssl::socket{}.connect_un(half); });
+    told("TLS n_connect_un()", [&] { return qb::io::tcp::ssl::socket{}.n_connect_un(half); });
+#endif
+    EXPECT_EQ(at.files(), 0u);
+}
+#endif
 
 #ifdef QB_HAS_SSL
 /**
