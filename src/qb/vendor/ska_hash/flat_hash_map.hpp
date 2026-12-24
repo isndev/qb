@@ -45,6 +45,12 @@
 #else
 #define SKA_EMPTYING_WALK(...) __VA_ARGS__
 #endif
+// The walk's body is one function, inlined into the few shells that call it (clear()'s, the destructor's).
+#if defined(_MSC_VER) && !defined(__clang__)
+#define SKA_EMPTYING_WALK_BODY(...) __forceinline __VA_ARGS__
+#else
+#define SKA_EMPTYING_WALK_BODY(...) __VA_ARGS__ __attribute__((always_inline))
+#endif
 
 namespace ska {
 struct prime_number_hash_policy;
