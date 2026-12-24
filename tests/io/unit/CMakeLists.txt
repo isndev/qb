@@ -168,6 +168,11 @@ qb_add_test(MODULE qb-io TIER unit NAME compression-codec SOURCES compression/co
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-config     SOURCES ssl/ssl-context-config.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-value      SOURCES ssl/ssl-context-value.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-guards     SOURCES ssl/ssl-context-guards.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+# ssl-windows-trust (Huly QB-1284): the authorities a TLS end trusts on Windows when the program names none. It compiles
+# src/qb/io/tcp/ssl/windows_trust.cpp itself, Windows' calls replaced, in place of the archive's object: a static qb-io alone.
+if (WIN32 AND NOT QB_BUILD_SHARED_LIBS)
+    qb_add_test(MODULE qb-io TIER unit NAME ssl-windows-trust SOURCES ssl/ssl-windows-trust.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+endif ()
 # ssl-context-alloc (Huly QB-1284): each allocation of Context::client() and Context::server() refused in turn leaves no
 # SSL_CTX behind. Alone in its binary: it replaces the global allocation functions
 # (tests/shared/qb_test_global_allocation.h), and has uri-alloc's gate (below).

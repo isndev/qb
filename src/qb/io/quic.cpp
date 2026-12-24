@@ -34,6 +34,7 @@
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h> // X509_CHECK_FLAG_* for client hostname verification
+#include <qb/io/tcp/ssl/windows_trust.h>
 #endif
 
 namespace qb::io::quic {
@@ -1402,7 +1403,7 @@ private:
             SSL_CTX_set_alpn_select_cb(_ssl_ctx, alpn_select_cb, &_wire_alpn);
         } else if (tls.verify_peer) {
             SSL_CTX_set_verify(_ssl_ctx, SSL_VERIFY_PEER, nullptr);
-            SSL_CTX_set_default_verify_paths(_ssl_ctx);
+            qb::io::ssl::detail::load_default_trust(_ssl_ctx);
         } else {
             SSL_CTX_set_verify(_ssl_ctx, SSL_VERIFY_NONE, nullptr);
         }

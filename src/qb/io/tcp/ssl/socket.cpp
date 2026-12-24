@@ -26,6 +26,7 @@
 #include <limits>
 #include <qb/io/system/file.h> // qb::io::sys::resolve_resource (working-dir-independent paths)
 #include <qb/io/tcp/ssl/socket.h>
+#include <qb/io/tcp/ssl/windows_trust.h>
 #include <qb/system/time.h> // qb::safe_timegm (portable UTC tm->time_t)
 #include <openssl/err.h>    // For error handling
 #include <openssl/x509v3.h> // For advanced certificate properties and OCSP, SANs
@@ -795,7 +796,7 @@ socket::ensure_client_ssl_() noexcept {
     if (ctx) {
         SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
         if (_verify_peer)
-            SSL_CTX_set_default_verify_paths(ctx);
+            qb::io::ssl::detail::load_default_trust(ctx);
     }
     _ssl_handle.reset(SSL_new(ctx));
     // SSL_new() took its own reference to the reference-counted SSL_CTX; drop our creator reference now
