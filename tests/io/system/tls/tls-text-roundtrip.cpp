@@ -804,3 +804,82 @@ TEST(TlsTextRoundtrip, AnInputComponentReadsWhatItsTlsStreamHolds) {
     static_cast<void>(pair.client.disconnect());
     async::listener::current.clear();
 }
+
+// =============================================================================
+// An application's own `read` and `pendingWrite`, while OpenSSL waits for the peer
+// =============================================================================
+//
+// While a handshake is under way a TLS object asks whether output is queued, and makes the reads OpenSSL needs even when
+// the application's are suspended. It asks its transport: members of the class under those names are the program's.
+
+namespace tls_text_roundtrip_test {
+
+/// A standalone object whose `read` and `pendingWrite` are numbers. It echoes each line.
+class OwnNames : public use<OwnNames>::tcp::ssl::client<> {
+public:
+    using Protocol = qb::protocol::text::command<OwnNames>;
+
+    int         read = 0, pendingWrite = 0;
+    std::size_t waited = 0; ///< `pending_write` events: a write pass that left output queued
+    std::size_t echoed = 0;
+
+    void
+    on(Protocol::message &&message) {
+        ++echoed;
+        *this << message.text << Protocol::end;
+    }
+    void
+    on(async::event::pending_write &&event) {
+        ++waited;
+        EXPECT_EQ(event.bytes, this->out().size());
+    }
+};
+
+} // namespace tls_text_roundtrip_test
+
+TEST(TlsTextRoundtrip, AnObjectThatNamesItsOwnReadAndPendingWriteHandshakesByItsTransports) {
+    using namespace tls_text_roundtrip_test;
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    async::init();
+    qb::io::tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure(); // self-signed local cert
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    {
+        OwnNames object;
+        object.transport() = std::move(pair.server);
+        object.start();
+        object.pause_reading(); // the handshake's reads are made all the same
+        object << "hello" << OwnNames::Protocol::end;
+        EXPECT_TRUE(object.has_pending_write());
+        EXPECT_TRUE(pump_until([&] { return object.waited != 0u; }, 5s)) << "the greeting did not wait for the peer's handshake";
+
+        std::string received;
+        const auto  receives = [&](std::string_view expected) {
+            return pump_until(
+                [&] {
+                    if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
+                        return true;
+                    char      octets[64];
+                    const int got = pair.client.read(octets, sizeof octets);
+                    if (got > 0)
+                        received.append(octets, static_cast<std::size_t>(got));
+                    return received.size() >= expected.size();
+                },
+                5s);
+        };
+        EXPECT_TRUE(receives("hello\n"));
+        EXPECT_EQ(received, "hello\n");
+
+        ASSERT_EQ(pair.client.write("ping\n", 5), 5);
+        static_cast<void>(pump_until([&] { return object.echoed != 0u; }, 50ms));
+        EXPECT_EQ(object.echoed, 0u) << "a line was handed over while the reading was suspended";
+        object.resume_reading();
+        EXPECT_TRUE(receives("hello\nping\n"));
+        EXPECT_EQ(received, "hello\nping\n");
+        EXPECT_EQ(object.echoed, 1u);
+    }
+    static_cast<void>(pair.client.disconnect());
+    async::listener::current.clear();
+}

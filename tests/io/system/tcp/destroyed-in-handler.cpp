@@ -182,6 +182,7 @@ public:
 
     Tally *tally = nullptr;
     Hooks  hooks;
+    int    pendingWrite = 0; ///< An application's own name: what is left queued is the transport's to say.
 
     TextClient()
         : qb::io::async::with_timeout<TextClient>(qb::duration::zero()) {}
@@ -212,9 +213,10 @@ public:
         call(tally->eoss, hooks.eos, hooks.throw_after_eos);
     }
     void
-    on(qb::io::async::event::pending_write &&)
+    on(qb::io::async::event::pending_write &&event)
     requires((Handlers & h_pending_write) != 0)
     {
+        EXPECT_EQ(event.bytes, this->out().size());
         call(tally->pending_writes, hooks.pending_write, hooks.throw_after_pending_write);
     }
     void
@@ -1793,6 +1795,7 @@ public:
     Tally *tally = nullptr;
     Hooks  hooks;
     bool   answers = false; ///< each message is answered to its sender: output queued, written by the dispatch that read
+    int    in      = 0;     ///< An application's own name: the input whose incomplete tail is dropped is the transport's.
 
     DoomedDatagrams()
         : qb::io::async::with_timeout<DoomedDatagrams>(qb::duration::zero()) {}

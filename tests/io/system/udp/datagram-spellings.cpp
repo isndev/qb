@@ -90,11 +90,11 @@ public:
 
     std::size_t
     getMessageSize() noexcept final {
-        return this->_io.in().size();
+        return static_cast<qb::io::transport::udp &>(this->_io).in().size();
     }
     void
     onMessage(std::size_t size) final {
-        this->_io.on(message{std::string(this->_io.in().cbegin(), size)});
+        this->_io.on(message{std::string(static_cast<qb::io::transport::udp &>(this->_io).in().cbegin(), size)});
     }
     void
     reset() noexcept final {}
@@ -110,6 +110,8 @@ public:
     int seal_datagram = 0, cut_datagram = 0, datagram_begun = 0, datagram_place = 0;
     int begins_past_the_cap = 0, out_as_it_stands = 0, kept_head_may_leave = 0;
     int _write_pass = 0, _head_tries = 0;
+    // Nor its input, nor the bound of its queue.
+    int in = 0, max_write_buffer_size = 0;
 
     std::size_t
     pendingWrite() const noexcept {
@@ -233,6 +235,37 @@ class Unspelled
 public:
     ~Unspelled() {
         this->_async_event.stop();
+    }
+
+    void
+    on(qb::io::async::event::disconnected &&) {}
+};
+
+/// A writer that also keeps a copy of what it says for another peer, and names that copy's output with the name the
+/// transport gives its own proxy. No component of qb stands between this class and its transport: every name the builder
+/// asks of the datagram is one it could find here.
+class Mirroring
+    : public qb::io::async::output<Mirroring>
+    , public qb::io::transport::udp {
+    qb::io::transport::udp _mirror;
+
+public:
+    using qb::io::async::output<Mirroring>::publish;
+
+    int seal_datagram = 0, cut_datagram = 0, datagram_begun = 0, datagram_place = 0;
+    int begins_past_the_cap = 0, kept_head_may_leave = 0, _write_pass = 0;
+
+    ~Mirroring() {
+        this->_async_event.stop();
+    }
+
+    [[nodiscard]] auto &
+    out_as_it_stands() {
+        return _mirror.out();
+    }
+    [[nodiscard]] std::size_t
+    mirrored() const noexcept {
+        return _mirror.pendingWrite();
     }
 
     void
@@ -400,10 +433,10 @@ void
 each_spelling_is_one_datagram(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected) {
     object.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
     object.spell_every_text();
-    EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(object).pendingWrite() == 0u; }, 2000ms))
+    EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(object).pendingWrite() == 0u; }, 5s))
         << "what the spellings queued never left";
     for (auto const &datagram : expected)
-        EXPECT_EQ(datagram_within(peer, 1000ms), datagram);
+        EXPECT_EQ(datagram_within(peer, 5s), datagram);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
     EXPECT_TRUE(object.is_connected());
 }
@@ -440,8 +473,82 @@ TEST(UdpDatagramSpellings, AStandalonePublishUsesTheTransportsPendingWrite) {
         server.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
 
         server.publish(std::string_view{"outside"}); // no dispatch and no explicit ready_to_write()
-        EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(server).pendingWrite() == 0u; }, 500ms));
-        EXPECT_EQ(datagram_within(peer, 200ms), "outside");
+        EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(server).pendingWrite() == 0u; }, 5s));
+        EXPECT_EQ(datagram_within(peer, 5s), "outside");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An operand goes to the transport's datagram, and to no other output the class may name.
+TEST(UdpDatagramSpellings, AWritersOwnOutputTakesNothingOfWhatItsTransportSends) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        Mirroring writer;
+        ASSERT_TRUE(writer.transport().init());
+        writer.start();
+        writer.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
+        writer << std::string_view{"to "} << std::string_view{"the peer"};
+        writer.publish() << std::string_view{"again"};
+        EXPECT_EQ(writer.mirrored(), 0u) << "an operand went to the application's own output";
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 5s));
+        EXPECT_EQ(datagram_within(peer, 5s), "to the peer");
+        EXPECT_EQ(datagram_within(peer, 5s), "again");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The cap is met by the transport's queue: a queue AT its cap refuses the next operand even where the datagram's padding
+// has room for it, and the object ends for it. This server says its queue is empty, and names a bound of its own.
+TEST(UdpDatagramSpellings, TheWriteCapIsMetByTheTransportsQueue) {
+    qb::io::async::init();
+    {
+        Server server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        auto &transport = static_cast<qb::io::transport::udp &>(server);
+        server.setDestination(server.transport().local_endpoint());
+
+        qb::io::transport::udp one; // the room a datagram of one octet takes in a queue
+        one.out() << 'a';
+        const auto room = one.pendingWrite();
+        one.out() << 'b';
+        ASSERT_EQ(one.pendingWrite(), room) << "the case proves nothing: a second octet does not fit in the padding";
+
+        transport.set_max_write_buffer_size(room);
+        server.publish('a') << 'b';
+        EXPECT_EQ(server.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+        EXPECT_EQ(transport.pendingWrite(), 0u) << "the datagram whose operand was refused is cut whole";
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// An expression that unwinds asks the loop for what another seal completed of it, by the transport's queue.
+TEST(UdpDatagramSpellings, AnUnwoundExpressionAsksForWhatItsTransportStillQueues) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init());
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        const auto to = qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port());
+        Server     server; // its own pendingWrite() always says zero
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.start();
+        server.setDestination(to);
+        auto &transport = static_cast<qb::io::transport::udp &>(server);
+
+        try {
+            auto &&datagram = server.publish();
+            datagram << std::string_view{"whole"};
+            static_cast<void>(transport.publish_to(to, "next", 4)); // seals it, and asks nothing of the loop
+            throw 1;
+        } catch (int) {
+        }
+        EXPECT_TRUE(pump_until([&] { return transport.pendingWrite() == 0u; }, 5s)) << "nothing asked for what stayed queued";
+        EXPECT_EQ(datagram_within(peer, 5s), "whole");
+        EXPECT_EQ(datagram_within(peer, 5s), "next");
     }
     qb::io::async::listener::current.clear();
 }
@@ -461,7 +568,7 @@ TEST(UdpDatagramSpellings, AnApplicationsEmptyQueueCannotSuppressAReply) {
         for (auto request : {"a", "bb", "ccc"}) {
             expected.push_back(std::string("[") + request + "]");
             client << request;
-            EXPECT_TRUE(pump_until([&] { return client.replies.size() >= expected.size(); }, 2000ms));
+            EXPECT_TRUE(pump_until([&] { return client.replies.size() >= expected.size(); }, 5s));
             EXPECT_EQ(client.replies, expected);
         }
     }

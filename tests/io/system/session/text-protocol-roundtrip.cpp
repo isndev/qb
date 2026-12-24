@@ -42,9 +42,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -98,6 +101,8 @@ public:
     int transport_io_type = 0, start = 0, disconnect = 0, shared = 0;
     int read = 0, in = 0, flush = 0, eof = 0, write = 0, pendingWrite = 0, max_write_buffer_size = 0;
 
+    std::function<void()> on_extracted; ///< run once, by the hook of this session's extraction
+
     explicit TextServerClient(IOServer &server)
         : client(server) {}
 
@@ -106,6 +111,11 @@ public:
         EXPECT_EQ(msg.text.size(), sizeof(TEXT_MESSAGE) - 1);
         *this << msg.text << Protocol::end; // echo
         g_msg_server.fetch_add(1);
+    }
+    void
+    on(async::event::extracted &&) {
+        if (auto hook = std::exchange(on_extracted, nullptr))
+            hook();
     }
 };
 
@@ -121,6 +131,9 @@ public:
 class TextClient : public use<TextClient>::tcp::client<> {
 public:
     using Protocol = qb::protocol::text::command<TextClient>;
+
+    // Nor may the loop of a client that has no server.
+    int read = 0, in = 0, flush = 0, eof = 0, write = 0, pendingWrite = 0, max_write_buffer_size = 0;
 
     void
     on(Protocol::message &&msg) {
@@ -148,9 +161,11 @@ TEST_F(SessionRoundtripTest, TextProtocolEchoRoundTrip) {
         TextClient client;
         ASSERT_EQ(client.transport().connect_v4("127.0.0.1", port), SocketStatus::Done);
         client.start();
+        EXPECT_FALSE(client.has_pending_write());
 
         for (std::size_t i = 0; i < TEXT_ITERATIONS; ++i)
             client << TEXT_MESSAGE << '\n';
+        EXPECT_TRUE(client.has_pending_write()) << "the queue is the transport's, whatever the client names";
 
         // Pump the client loop until both directions have tallied all messages.
         // (Discard the result here — the server-side EXPECT below is the authoritative check.)
@@ -167,6 +182,119 @@ TEST_F(SessionRoundtripTest, TextProtocolEchoRoundTrip) {
     EXPECT_EQ(g_msg_server.load(), TEXT_ITERATIONS);
     EXPECT_EQ(g_msg_client.load(), TEXT_ITERATIONS);
     EXPECT_EQ(g_server_connections.load(), 1u);
+}
+
+// `extractSession()` answers with the socket type of the TCP base on each of its three ways out: no such session, a
+// session its own hook extracted first, a session handed over. This session has a member `transport_io_type`.
+TEST_F(SessionRoundtripTest, ExtractionAnswersWithTheTransportsSocketWhateverTheSessionNames) {
+    using namespace text_rt;
+    TextServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    const auto port = server.transport().local_endpoint().port();
+    server.start();
+
+    auto [none, found] = server.extractSession(qb::generate_random_uuid());
+    EXPECT_FALSE(found);
+    EXPECT_FALSE(none.is_open());
+
+    qb::io::tcp::socket peer, taken;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", port), SocketStatus::Done);
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
+    const auto ident      = server.sessions().begin()->first;
+    const auto session    = server.sessions().begin()->second; // alive past its extraction
+    session->on_extracted = [&] {
+        auto [socket, ok] = server.extractSession(ident);
+        EXPECT_TRUE(ok);
+        taken = std::move(socket);
+    };
+    auto [late, ok] = server.extractSession(ident);
+    EXPECT_FALSE(ok) << "its hook had already handed the socket over";
+    EXPECT_FALSE(late.is_open());
+    EXPECT_TRUE(taken.is_open());
+    EXPECT_EQ(server.session_count(), 0u);
+    taken.close();
+    peer.close();
+}
+
+// =============================================================================
+// An application's `in`, where the loop asks for the input without reading it
+// =============================================================================
+
+namespace own_in {
+
+/// Announces one octet more than the input holds: a frame that is not there.
+template <typename IO>
+class OneOctetTooMany : public async::AProtocol<IO> {
+public:
+    explicit OneOctetTooMany(IO &io) noexcept
+        : async::AProtocol<IO>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        const auto held = this->_io.input().size();
+        return held ? held + 1 : 0;
+    }
+    void
+    onMessage(std::size_t) final {
+        this->_io.input().allocate_back(1); // the octet it announced: what the loop consumes next is there
+        ++this->_io.messages;
+    }
+    void
+    reset() noexcept final {}
+};
+
+class Reader : public use<Reader>::tcp::client<> {
+public:
+    using Protocol = OneOctetTooMany<Reader>;
+
+    int in       = 0;
+    int messages = 0;
+    int ended    = 0;
+    int reason   = -99;
+
+    [[nodiscard]] auto &
+    input() noexcept {
+        return client::in();
+    }
+    /// `reset_for_reconnect()` is protected: a client that opens its next connection itself calls it.
+    void
+    next_connection() {
+        this->reset_for_reconnect();
+    }
+    void
+    on(async::event::disconnected &&event) {
+        ++ended;
+        reason = event.reason;
+    }
+};
+
+} // namespace own_in
+
+// A frame longer than the input ends the connection before a handler sees it. The loop asks whether its component has
+// an input to compare with: asked of this class, whose `in` is a number, it found none and handed the frame over.
+TEST_F(SessionRoundtripTest, AFrameLongerThanItsInputIsRefusedWhateverTheClientNames) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    own_in::Reader client;
+    ASSERT_EQ(client.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), SocketStatus::Done);
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(listener.accept(peer), SocketStatus::Done);
+    client.start();
+    ASSERT_EQ(peer.write("x", 1), 1);
+    EXPECT_TRUE(pump_until([&] { return client.ended + client.messages != 0; }, 5s));
+    EXPECT_EQ(client.messages, 0) << "the handler was given a frame the input does not hold";
+    EXPECT_EQ(client.ended, 1);
+    EXPECT_EQ(client.reason, static_cast<int>(async::event::disconnect_reason::message_too_large));
+    peer.close();
+}
+
+TEST_F(SessionRoundtripTest, AReconnectEmptiesTheTransportsBuffersWhateverTheClientNames) {
+    own_in::Reader client;
+    client.input() << "unread";
+    client.out() << "unsent";
+    client.next_connection();
+    EXPECT_EQ(client.input().size(), 0u);
+    EXPECT_EQ(client.out().size(), 0u);
 }
 
 // =============================================================================
