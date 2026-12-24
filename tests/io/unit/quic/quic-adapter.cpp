@@ -11031,6 +11031,10 @@ protected:
     dispatch(qb::io::async::quic::event::stream_limit_raised const &) override {
         told(qb::io::quic::backend_event::kind::stream_limit_raised);
     }
+    void
+    dispatch(qb::io::async::quic::event::peer_stop_sending const &) override {
+        told(qb::io::quic::backend_event::kind::peer_stop_sending);
+    }
 };
 
 /// A case's name for the kind it dispatches.
@@ -12756,10 +12760,6 @@ protected:
     void
     after_dispatch_events() override {
         run_once(at_reap);
-    }
-    void
-    dispatch(qb::io::async::quic::event::peer_stop_sending const &) override {
-        told(qb::io::quic::backend_event::kind::peer_stop_sending);
     }
 };
 
