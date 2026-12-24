@@ -1490,8 +1490,9 @@ protected:
     }
 };
 
-/// A socket of the program's whose close() first runs what the case gives it: code of the program's that the end of a
-/// session runs -- inside its server's end, when the session ends with it.
+/// A socket of the program's whose close() then runs what the case gives it: code of the program's that the end of a
+/// session runs -- inside its server's end, when the session ends with it --, last, as a close that lets its own
+/// session go must be: nothing of the socket is read after.
 struct HookedSocket : public qb::io::tcp::socket {
     std::function<void()> on_close;
 
@@ -1500,9 +1501,9 @@ struct HookedSocket : public qb::io::tcp::socket {
         : qb::io::tcp::socket(std::move(taken)) {}
     void
     close(int how = QB_SD_BOTH) {
+        qb::io::tcp::socket::close(how);
         if (auto run = std::exchange(on_close, {}))
             run();
-        qb::io::tcp::socket::close(how);
     }
 };
 class HookedTransport : public qb::io::stream<HookedSocket> {
@@ -1524,6 +1525,7 @@ public:
     void
     on(Protocol::message &&) {
         ++g_end->messages;
+        g_end->at("message");
     }
     void
     on(qb::io::async::event::disconnected &&) {
@@ -1932,6 +1934,42 @@ TEST_F(ASessionEndsWithItsServer, NoDestructorFindsASessionAtTheEndOfAServerOfOn
         delete server;
         EXPECT_EQ(book.destroyed, static_cast<int>(count));
         EXPECT_EQ(g_found_at_end, 0u) << count << " sessions: a destructor at the server's end found a session";
+        for (auto &peer : peers)
+            peer.close();
+        peers.clear();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// Telling a session may run code of the program's that lets that very session go -- its transport's close() drops its
+// last owner --: it dies inside its own telling, from outside every handler and under another session's dispatch, and
+// nothing of it is read after.
+TEST_F(ASessionEndsWithItsServer, ASessionThatLetsItselfGoWhileItIsToldIsReadNoMore) {
+    for (const bool under_a_dispatch : {false, true}) {
+        SCOPED_TRACE(under_a_dispatch ? "under another session's dispatch" : "from outside every handler");
+        book                 = EndBook{};
+        auto       *registry = new HookedRegistry;
+        auto *const speaker  = registry->registerSession(HookedSocket{accepted()});
+        auto *const leaving  = registry->registerSession(HookedSocket{}); // the last registered: the first told
+        ASSERT_NE(speaker, nullptr);
+        ASSERT_NE(leaving, nullptr);
+        auto held = registry->session(leaving->id());
+        registry->sessions().erase(leaving->id()); // the program holds it, alone
+        leaving->transport().on_close = [&] {
+            held.reset(); // its telling lets it go: the last owner
+        };
+        if (under_a_dispatch) {
+            book.door = "message";
+            book.act  = [&] {
+                delete registry;
+            };
+            ASSERT_EQ(peers.back().write("end\n", 4), 4);
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return book.destroyed == 2; })) << "the sessions never died";
+        } else
+            delete registry;
+        EXPECT_EQ(held, nullptr);
+        EXPECT_EQ(book.destroyed, 2);
+        EXPECT_EQ(book.disconnected, 0);
         for (auto &peer : peers)
             peer.close();
         peers.clear();
