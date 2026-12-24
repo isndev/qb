@@ -203,18 +203,43 @@ struct Pair {
         server->configure(settings);
     }
 
-    bool
-    connect() {
-        const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433};
-        const qb::io::endpoint   client_endpoint{"127.0.0.1", 54321};
+    const qb::io::endpoint server_at{"127.0.0.1", 4433};
+    const qb::io::endpoint client_at{"127.0.0.1", 54321};
+
+    /// The server's start.
+    void
+    serve() {
         qb::io::quic::tls_config server_tls;
         server_tls.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
         server_tls.private_key_file = qb::io::test::ssl_resource_path("key.pem");
-        server->start_server(server_endpoint, {"h3"}, server_tls);
+        server->start_server(server_at, {"h3"}, server_tls);
+    }
+
+    /// The client's start.
+    void
+    call() {
         qb::io::quic::tls_config client_tls;
         client_tls.server_name = "localhost";
         client_tls.verify_peer = false;
-        client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+        client->start_client(client_at, server_at, {"h3"}, client_tls);
+    }
+
+    /// Both sides started, nothing delivered yet.
+    void
+    start() {
+        serve();
+        call();
+    }
+
+    bool
+    connect() {
+        start();
+        return meet();
+    }
+
+    /// The handshake of two sides that started: whether both were told connected, and neither its close.
+    bool
+    meet() {
         bool       client_connected = false;
         bool       server_connected = false;
         bool       ended            = false; // a side was told its close: the handshake never ends
@@ -424,6 +449,43 @@ TEST(QuicNativeAllocFailure, AStartThatAnAllocationRefusedLeavesNoContext) {
     EXPECT_LT(n, kBound);
     EXPECT_GE(refused, 2u);
     EXPECT_EQ(CRYPTO_free_ex_index(CRYPTO_EX_INDEX_SSL_CTX, index), 1);
+}
+
+/**
+ * @test A client's start that an allocation refused is made again on the same backend, and one that returned connects
+ * @brief Huly QB-1284: a native backend starts once, and a start it refused does not count. The start's first write came
+ *        after it counted, and an allocation refused there went on from it all the same: told that nothing had started,
+ *        the program found every later start of that backend refused. Every allocation of the start refused in turn:
+ *        a start that threw is made again, and the handshake that follows completes, whichever it was.
+ */
+TEST(QuicNativeAllocFailure, AClientsStartThatAnAllocationRefusedIsMadeAgainOnTheSameBackend) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    std::size_t refused = 0; // starts that threw
+    std::size_t kept    = 0; // starts that returned, an allocation of their first write refused
+    std::size_t n       = 1;
+    for (bool reached = true; reached && n < kBound; ++n) {
+        SCOPED_TRACE("allocation " + std::to_string(n));
+        quic_native_alloc_failure_test::Pair pair;
+        pair.serve();
+        bool threw = false;
+        arm(n);
+        try {
+            pair.call();
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        reached = disarm(); // false: the start made no n-th allocation, the sweep's last turn
+        refused += threw ? 1 : 0;
+        kept += reached && !threw ? 1 : 0;
+        if (threw)
+            ASSERT_NO_THROW(pair.call()) << "a start that threw had started";
+        EXPECT_TRUE(pair.meet()) << (threw ? "the start made again" : "the start that returned") << " did not connect";
+    }
+    EXPECT_LT(n, kBound) << "the sweep never reached the start's last allocation";
+    EXPECT_GE(refused, 1u) << "no allocation refused the start: the sweep proves nothing";
+    EXPECT_GE(kept, 1u) << "no allocation of the start's first write was refused: the sweep proves nothing";
 }
 
 /**
