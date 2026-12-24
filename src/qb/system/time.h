@@ -26,8 +26,8 @@
  *
  * Toolchain note: on this build (Apple clang / libc++) `std::format` supports
  * chrono but `std::chrono::from_stream`/`parse` and the time-zone database are
- * NOT available — hence formatting uses `std::format`/`strftime` and parsing uses
- * `std::get_time` + `qb::safe_timegm`, all in UTC with no tzdb dependency.
+ * NOT available — hence formatting is written here, but for the names `strftime`
+ * holds, and parsing uses `std::get_time` + `qb::safe_timegm`, all in UTC.
  *
  * UTC calendar conversion (`safe_gmtime`/`safe_timegm`) is done with pure integer
  * arithmetic rather than the C library: `gmtime_s`/`_mkgmtime` reject a negative
@@ -328,11 +328,11 @@ safe_gmtime(std::time_t t, std::tm &out) noexcept {
         rem += 86400;
         --days;
     }
-    out.tm_hour = static_cast<int>(rem / 3600);
-    out.tm_min  = static_cast<int>((rem % 3600) / 60);
-    out.tm_sec  = static_cast<int>(rem % 60);
-
-    std::int64_t wday = (days % 7 + 4) % 7; // 1970-01-01 was a Thursday (tm_wday == 4)
+    const int minutes = static_cast<int>(rem) / 60;
+    out.tm_hour       = minutes / 60;
+    out.tm_min        = minutes % 60;
+    out.tm_sec        = static_cast<int>(rem) - minutes * 60;
+    std::int64_t wday = (days + 4) % 7; // 1970-01-01 was a Thursday (tm_wday == 4)
     if (wday < 0)
         wday += 7;
     out.tm_wday = static_cast<int>(wday);
@@ -340,7 +340,7 @@ safe_gmtime(std::time_t t, std::tm &out) noexcept {
     const detail::civil_date c = detail::civil_from_days(days);
 
     static constexpr int cum[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-    const bool           leap  = (c.year % 4 == 0 && c.year % 100 != 0) || (c.year % 400 == 0);
+    const bool           leap  = c.year % 4 == 0 && (c.year % 100 != 0 || c.year % 400 == 0);
     out.tm_yday                = cum[c.month - 1] + static_cast<int>(c.day) - 1 + ((c.month > 2 && leap) ? 1 : 0);
 
     const std::int64_t tm_year = c.year - 1900;
@@ -377,8 +377,182 @@ safe_localtime(std::time_t t, std::tm &out) noexcept {
 // UTC formatting / parsing (no time-zone database dependency)
 // ---------------------------------------------------------------------------
 
-/// Format a wall instant as UTC using a strftime-compatible format string.
-/// Returns an empty string on failure.
+namespace detail {
+
+/// The longest text format_utc returns, in characters.
+inline constexpr std::size_t utc_text_max = 127;
+
+/// Write @p v, below 100, as two digits at @p out; returns the end.
+[[nodiscard]] inline char *
+put_two(char *out, unsigned v) noexcept {
+    out[0] = static_cast<char>('0' + v / 10);
+    out[1] = static_cast<char>('0' + v % 10);
+    return out + 2;
+}
+
+/// Write @p v, below 100, on two characters at @p out, a space before a single digit; returns the end.
+[[nodiscard]] inline char *
+put_spaced(char *out, unsigned v) noexcept {
+    char *const end = put_two(out, v);
+    if (v < 10)
+        *out = ' ';
+    return end;
+}
+
+/// Write @p v at @p out, zeros before it to @p width characters; returns the end. At most 20 characters.
+[[nodiscard]] inline char *
+put_padded(char *out, std::uint64_t v, int width) noexcept {
+    char *first = out;
+    do {
+        *out++ = static_cast<char>('0' + v % 10);
+        v /= 10;
+    } while (v != 0 || out - first < width);
+    for (char *last = out - 1; first < last; ++first, --last)
+        std::swap(*first, *last);
+    return out;
+}
+
+/// Write a year the way format_date does: four characters at least, the sign among them ("0044", "-043", "10000").
+[[nodiscard]] inline char *
+put_year(char *out, std::int64_t y) noexcept {
+    if (y >= 0 && y <= 9999)
+        return put_two(put_two(out, static_cast<unsigned>(y) / 100), static_cast<unsigned>(y) % 100);
+    if (y < 0)
+        *out++ = '-';
+    return put_padded(out, static_cast<std::uint64_t>(y < 0 ? -y : y), y < 0 ? 3 : 4);
+}
+
+/// Write what the conversion @p c gives for the second @p t, broken down in @p tm, at @p out; returns the end, or nullptr
+/// for a conversion whose text is not made of these numbers. At most 20 characters.
+[[nodiscard]] inline char *
+put_utc_field(char *out, char c, const std::tm &tm, std::int64_t t) noexcept {
+    const auto hour_12h = [&tm]() noexcept { // of two conversions alone: the others do not divide for it
+        return tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12;
+    };
+    const auto two = [](char *at, int v) noexcept {
+        return put_two(at, static_cast<unsigned>(v));
+    };
+    const auto spaced = [](char *at, int v) noexcept {
+        return put_spaced(at, static_cast<unsigned>(v));
+    };
+    const auto padded = [](char *at, std::int64_t v, int width) noexcept {
+        return put_padded(at, static_cast<std::uint64_t>(v), width);
+    };
+    const std::int64_t year = static_cast<std::int64_t>(tm.tm_year) + 1900;
+    switch (c) {
+        case 'Y':
+            return put_year(out, year);
+        case 'm':
+            return two(out, tm.tm_mon + 1);
+        case 'd':
+            return two(out, tm.tm_mday);
+        case 'H':
+            return two(out, tm.tm_hour);
+        case 'M':
+            return two(out, tm.tm_min);
+        case 'S':
+            return two(out, tm.tm_sec);
+        case 'F':
+            out    = put_year(out, year);
+            *out++ = '-';
+            out    = two(out, tm.tm_mon + 1);
+            *out++ = '-';
+            return two(out, tm.tm_mday);
+        case 'T':
+        case 'R':
+            out    = two(out, tm.tm_hour);
+            *out++ = ':';
+            out    = two(out, tm.tm_min);
+            if (c == 'R')
+                return out;
+            *out++ = ':';
+            return two(out, tm.tm_sec);
+        // Before the year 0, a century and a year of it are written differently by each C library: left to it.
+        case 'C':
+            return year < 0 ? nullptr : padded(out, year / 100, 2);
+        case 'y':
+            return year < 0 ? nullptr : two(out, static_cast<int>(year % 100));
+        case 'D':
+            if (year < 0)
+                return nullptr;
+            out    = two(out, tm.tm_mon + 1);
+            *out++ = '/';
+            out    = two(out, tm.tm_mday);
+            *out++ = '/';
+            return two(out, static_cast<int>(year % 100));
+        case 'e':
+            return spaced(out, tm.tm_mday);
+        case 'j':
+            return padded(out, tm.tm_yday + 1, 3);
+        case 'I':
+            return two(out, hour_12h());
+        case 'k':
+            return spaced(out, tm.tm_hour);
+        case 'l':
+            return spaced(out, hour_12h());
+        case 'u':
+            return padded(out, tm.tm_wday == 0 ? 7 : tm.tm_wday, 1);
+        case 'w':
+            return padded(out, tm.tm_wday, 1);
+        case 's':
+            if (t < 0)
+                *out++ = '-';
+            return padded(out, t < 0 ? -t : t, 1);
+        case 'z':
+            *out++ = '+';
+            return padded(out, 0, 4);
+        case 'Z':
+            *out++ = 'U';
+            *out++ = 'T';
+            *out++ = 'C';
+            return out;
+        case 'n':
+            *out++ = '\n';
+            return out;
+        case 't':
+            *out++ = '\t';
+            return out;
+        default:
+            return nullptr;
+    }
+}
+
+/**
+ * @brief Whether Microsoft's strftime returns when it is given @p fmt and @p year.
+ * @details For a conversion it does not document, or a year outside 0 to 9999, it calls the process's invalid parameter
+ *          handler, whose default ends the process. The handler belongs to the program, which qb does not change: the call is
+ *          not made. Nor is it in the year 0, whose first days are of a week of the year before it (`%G`). The table is the
+ *          one of its documentation, with the `#` flag any of them may carry. A pure function on every platform, so that its
+ *          table is tested on each; only Windows asks it.
+ */
+[[nodiscard]] constexpr bool
+windows_strftime_returns(std::string_view fmt, std::int64_t year) noexcept {
+    if (year < 1 || year > 9999)
+        return false;
+    for (std::size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != '%')
+            continue;
+        if (++i < fmt.size() && fmt[i] == '#')
+            ++i;
+        if (i >= fmt.size() || std::string_view{"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%"}.find(fmt[i]) == std::string_view::npos)
+            return false;
+    }
+    return true;
+}
+
+} // namespace detail
+
+/**
+ * @brief Format a wall instant as UTC using a strftime-compatible format string.
+ * @details The conversions that are numbers -- `%Y %C %y %m %d %e %j %H %I %k %l %M %S %s %u %w`, and `%F %D %T %R` made of
+ *          them -- are written here, from the calendar arithmetic of this header, and read the same on every platform for every
+ *          instant the clock holds. So are `%z` ("+0000") and `%Z` ("UTC"): the text is UTC's, whatever the time zone of the
+ *          machine. Any other conversion (the name of a day or of a month, a week's number) is the C library's `strftime`'s, in
+ *          the program's locale.
+ * @return The text, or an empty string on failure: a text of more than 127 characters, or a format of about 500, and what the C
+ *         library refuses -- Microsoft's, a conversion it does not document and, in a format it has a part in, a year outside 1
+ *         to 9999.
+ */
 [[nodiscard]] inline std::string
 format_utc(wall_time tp, std::string_view fmt) {
     // The second CONTAINING the instant, a floor: unix_seconds truncates toward zero, which labelled every
@@ -387,13 +561,62 @@ format_utc(wall_time tp, std::string_view fmt) {
     std::tm    tm{};
     if (!safe_gmtime(t, tm))
         return {};
-    std::array<char, 128> buf{};
-    const std::string     f(fmt);
-    const auto            n = std::strftime(buf.data(), buf.size(), f.c_str(), &tm);
-    return std::string(buf.data(), n);
+    // The text, written in one pass. A conversion that is the C library's to write -- a name in the program's locale, a week's
+    // number -- is copied as it is, and strftime then reads the whole: it is not given `%z`, `%Z` and `%s`, which it takes from
+    // the machine's time zone. A `%%` is copied too, so that it finds no '%' of the text; where it is not called, one is dropped.
+    std::array<char, 512> buf;
+    char                 *out      = buf.data();
+    char *const           full     = buf.data() + buf.size() - 32; // room for the longest conversion after it
+    bool                  library  = false;
+    bool                  percents = false;
+    const char           *in       = fmt.data();
+    const char *const     end      = in + fmt.size();
+    while (in != end && *in != '\0') { // where strftime stops reading
+        if (out > full)
+            return {};
+        if (*in != '%') {
+            *out++ = *in++;
+            continue;
+        }
+        const char  c    = ++in != end ? *in : '\0';
+        char *const next = detail::put_utc_field(out, c, tm, static_cast<std::int64_t>(t));
+        if (next != nullptr) {
+            out = next;
+            ++in;
+            continue;
+        }
+        *out++ = '%';
+        if (c != '\0')
+            *out++ = *in++;
+        if (c == '%')
+            percents = true;
+        else
+            library = true;
+    }
+    if (library) {
+        *out = '\0';
+#if defined(_WIN32)
+        if (!detail::windows_strftime_returns(std::string_view(buf.data(), static_cast<std::size_t>(out - buf.data())),
+                                              static_cast<std::int64_t>(tm.tm_year) + 1900))
+            return {};
+#endif
+        std::array<char, detail::utc_text_max + 1> text;
+        return std::string(text.data(), std::strftime(text.data(), text.size(), buf.data(), &tm));
+    }
+    if (percents) {
+        const char *const written = std::exchange(out, buf.data());
+        for (const char *from = buf.data(); from != written; ++from) {
+            *out++ = *from;
+            from += *from == '%';
+        }
+    }
+    if (static_cast<std::size_t>(out - buf.data()) > detail::utc_text_max)
+        return {};
+    return std::string(buf.data(), out);
 }
 
-/// Format a wall instant as an ISO-8601 UTC string ("YYYY-MM-DDTHH:MM:SSZ").
+/// Format a wall instant as an ISO-8601 UTC string ("YYYY-MM-DDTHH:MM:SSZ"), whole for every instant the clock holds. A year
+/// past 9999 is written with the digits it has.
 [[nodiscard]] inline std::string
 to_iso8601(wall_time tp) {
     return format_utc(tp, "%Y-%m-%dT%H:%M:%SZ");
