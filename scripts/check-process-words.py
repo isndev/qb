@@ -22,19 +22,24 @@ the eight, so the v3.3.0 tree does NOT read zero on them (CENSUS below), and the
 
 WHAT IT CATCHES
 ---------------
-Thirteen patterns, each derived from the corpus (every form below was read in the tree, none imagined), each named in
-the output of a census. The first eight hold zero on the v3.3.0 tree:
+Thirteen patterns, each derived from the corpus and named in the output of a census: the forms the tree held, and the
+other spellings of the same citation -- a hash, a hyphen or an abbreviation before the number, digits for a word, a
+quoted name --, which no tree measured held. The first eight hold zero on the v3.3.0 tree:
 
-  review-number   the word review (or reviews) followed by an identifier: a number (with any suffix, `64-B`), a
-                  named set of capitals with hyphens (`X-...`), or one capital letter before `)`, `,`, `;` or `:`;
-                  and a set's name standing alone -- X, then a dash and two capitals or more, or one capital, then a
-                  dash and one capital letter -- the shape only the review sets' names take in this tree.
-  review-ordinal  an ordinal word -- first to thirty-ninth, spelled out -- before review or reviews, an `independent`
-                  or `focused` between them allowed.
-  round-number    the word round (or rounds) followed by a number from 3 up, a letter suffix allowed (`9b`).
+  review-number   the word review (or reviews) followed by an identifier: a number (with any suffix, `64-B`; after a
+                  hash, `no.`, a hyphen or the letter R as well, or as an ordinal in parentheses), a named set of
+                  capitals with hyphens (`X-...`), or one capital letter before `)`, `,`, `;` or `:`; a set's name
+                  standing alone -- X, then a dash and two capitals or more, or one capital, then a dash and one
+                  capital letter -- the shape only the review sets' names take in this tree; and a finding by its
+                  review and number, R and digits, a dash, one lowercase letter and digits.
+  review-ordinal  an ordinal -- first to thirty-ninth spelled out, or any in digits (`<N>th`) -- before review or
+                  reviews, an `independent` or `focused` between them allowed.
+  round-number    the word round (or rounds) followed by a number from 3 up, a letter suffix allowed (`9b`), a hash or
+                  a hyphen before it, or spelled out from three to twelve.
   pass-ordinal    an ordinal word from fourth up, spelled out, before pass (`-` or a blank between them), sixteenth
                   left out (see below).
-  pilot           the role noun pilot after the definite article, or in the possessive.
+  pilot           the role noun pilot after the definite article, in the plural or in quotes as well, or in the
+                  possessive.
   reviewer        the role noun reviewer in the possessive, or after the agent's `by the` / `by a`.
   implementer     the role noun implementer after the definite article, or in the possessive.
   machine         a machine named by its place in the process: the definite article, then other, Windows, Linux,
@@ -46,7 +51,9 @@ The five of the older numbering:
                   finding by hash and number alone; and the I/O plan's file name, in capitals as the tree wrote it.
   defect-list     a defect list's entry: a lowercase name, then -defect- and a number.
   work-unit       the unit of the work, the word lot: after perf; after the or this when before, outside or of comes
-                  first; after this, in the possessive; and lots after composition of.
+                  first; after this, in the possessive, and so after the where own, mutant, measure, base, tree, change
+                  or commit follows; before a number; and lots after composition of. And the paper a lot is given by,
+                  the word brief in the possessive.
   suite-spec      the test suite restructure's specification, the word spec: after restructure, suite or test-suite;
                   before a section sign; before addition or strengthening (a plural allowed); after per the; after the,
                   in the possessive or before calls for. And a per-file note of that work, by its word or by its name
@@ -87,8 +94,8 @@ Every word above has an innocent use in this tree, and the patterns are as wide 
     ("a finding", "the record the finding names"): no dotted number follows. A class named Finding is code.
   * a numbered defect defined in its own file: the scaffold workflow numbers its three defects in its header and says
     "defect 2" after; no list name joins them.
-  * a lot as an amount ("sleep a lot longer", "a lot of extra syscalls", "lots of weird code"): upstream libev's
-    words and ordinary English.
+  * a lot as an amount ("sleep a lot longer", "a lot of extra syscalls", "lots of weird code", "a lot 2 times"):
+    upstream libev's words and ordinary English; and the lot an auction sells ("the lot's row lock" in the examples).
   * spec as an identifier (`spec`, `specs`, `module_from_spec`, a CMake parameter), a specification the text names
     (the llms.txt one: "the spec requires", "the spec gives"; an interface's: "when the spec is empty"), the C++
     standard's labels (`[temp.spec.general]`), and the section sign after an RFC, a named standard, a public guide or
@@ -105,11 +112,14 @@ of the five (128, 2, 21, 56, 22) beside 2365 of the eight; the cleaned tree read
 
 SCOPE
 -----
-Every file git tracks in the repository (`git ls-files`; with `--rev`, the tree of that revision), read as bytes. The
-variables git exports to a hook (`GIT_DIR`, `GIT_INDEX_FILE`) are not followed: the repository read is the one of the
-directory asked for.
+Every file git tracks in the repository (`git ls-files`; with `--rev`, the tree of that revision), read as bytes, and
+its path, where `-`, `_`, `.` and `/` stand for a blank too (a hit in a file's name is reported at line 0). In the
+working tree the files not yet added are read as well, those git ignores aside: they are what the next commit adds.
+They are counted apart, and no floor counts them. The variables git exports to a hook (`GIT_DIR`, `GIT_INDEX_FILE`) are
+not followed: the repository read is the one of the directory asked for.
 
-  * a binary file is skipped -- a NUL byte in its first 8000 bytes, git's own test; counted and said;
+  * a binary file is skipped -- a NUL byte in its first 8000 bytes, git's own test; counted and said. A text of 16-bit
+    units is one for git and not here: with its byte-order mark it is decoded and read;
   * a symbolic link and a submodule are not files of this repository's text, and are skipped;
   * nothing else is excluded. `src/qb/ev/` is qb's own fork of the event loop and in scope; the vendored units under
     `src/qb/vendor/` are read too, unlike for formatting: the patterns are this project's vocabulary, not upstream's,
@@ -165,6 +175,10 @@ ORDINALS = _UNITS + _TEENS + ["twentieth"] + ["twenty-" + u for u in _UNITS] + [
 PASS_ORDINALS = [o for o in ORDINALS if o not in ("first", "second", "third", "sixteenth")]
 
 
+# A round spelled out, from the third up as in digits.
+CARDINALS = ["three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+
+
 def _alt(words: list[str]) -> str:
     return "|".join(sorted(words, key=len, reverse=True))
 
@@ -177,13 +191,16 @@ APOS = "['\u2019]"
 # authentication code.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("review-number", re.compile(r"\b(?i:reviews?)" + B + r"(?:\d+[\w-]*|X[A-Z]*(?:-[A-Z]+)+|[A-Z](?=[),;:]))"
-                                 r"|\bX(?:-[A-Z]{2,}|[A-Z])-[A-Z]\b")),
-    ("review-ordinal", re.compile(r"(?i)\b(?:" + _alt(ORDINALS) + r")(?:" + B + r"(?:independent|focused))?" + B +
-                                  r"reviews?\b")),
-    ("round-number", re.compile(r"\b(?i:rounds?)" + B + r"(?:[3-9]|[1-9]\d+)[a-z]?\b")),
+                                 r"|\b(?i:reviews?)(?:[ \t]*#[ \t]*|" + B + r"(?:[Nn]o\.?[ \t]*|R)|-)\d[\w-]*"
+                                 r"|\b(?i:reviews?)[ \t]*\([ \t]*\d+(?:st|nd|rd|th)\b"
+                                 r"|\bX(?:-[A-Z]{2,}|[A-Z])-[A-Z]\b|\bR\d+-[a-z]\d+\b")),
+    ("review-ordinal", re.compile(r"(?i)\b(?:\d+(?:st|nd|rd|th)|" + _alt(ORDINALS) + r")(?:" + B +
+                                  r"(?:independent|focused))?" + B + r"reviews?\b")),
+    ("round-number", re.compile(r"\b(?i:rounds?)(?:" + B + r"|[ \t]*#[ \t]*|-)(?:[3-9]|[1-9]\d+)[a-z]?\b"
+                                r"|\b(?i:rounds?" + B + "(?:" + _alt(CARDINALS) + r"))\b")),
     ("pass-ordinal", re.compile(r"(?i)\b(?:" + _alt(PASS_ORDINALS) + r")(?:" + B + r"|-[ \t]*)pass(?:es|" + APOS +
                                 r"s)?\b")),
-    ("pilot", re.compile(r"(?i)\bthe" + B + r"pilot\b|(?<![\w-])pilot" + APOS + r"s\b")),
+    ("pilot", re.compile(r"(?i)\bthe" + B + r"[`\"'*_]*pilots?\b|(?<![\w-])pilot" + APOS + r"s\b")),
     ("reviewer", re.compile(r"(?i)(?<![\w-])reviewer" + APOS + r"s\b|\bby" + B + r"(?:the|a)" + B + r"reviewer\b")),
     ("implementer", re.compile(r"(?i)\bthe" + B + r"implementer\b|(?<![\w-])implementer" + APOS + r"s\b")),
     ("machine", re.compile(r"\b(?i:the" + B + r"(?:other|windows|linux|macos|wsl)" + B + r"machine)\b|\b[Tt]he" + B +
@@ -194,7 +211,10 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
                                 "QB_IO" + r"_PLAN\b")),
     ("defect-list", re.compile(r"\b[a-z]+-defect-\d+\b")),
     ("work-unit", re.compile(r"(?i)\bperf" + B + r"lot\b|\b(?:before|outside|of)" + B + r"(?:the|this)" + B + r"lot\b"
-                             r"|\bthis" + B + r"lot" + APOS + r"s\b|\bcomposition" + B + r"of" + B + r"lots\b")),
+                             r"|\bthis" + B + r"lot" + APOS + r"s\b|\bthe" + B + r"lot" + APOS + r"s" + B +
+                             r"(?:own|mutants?|measures?|base|tree|changes?|commits?)\b"
+                             r"|(?<!\ba[ \t])\blots?" + B + r"#?\d+\b|\bbrief" + APOS + r"s\b"
+                             r"|\bcomposition" + B + r"of" + B + r"lots\b")),
     ("suite-spec", re.compile(r"\b(?:[Rr]estructure|[Ss]uite|[Tt]est-suite)" + B + r"spec\b|\bspec" + B + r"§"
                               r"|\b[Ss]pec" + B + r"(?:addition|strengthening)s?\b|\b[Pp]er" + B + r"the" + B +
                               r"spec\b|\bthe" + B + r"spec(?:" + APOS + r"s\b|" + B + r"calls" + B + r"for\b)"
@@ -207,7 +227,10 @@ PATTERN_NAMES = [name for name, _ in PATTERNS]
 # none. Assembled from pieces at run time, so that this file's own text holds none of the phrases it refuses.
 LIVE_EXAMPLES = [
     ("review-number", "(Huly QB-1, " + "review" + " 12, m3)"),
+    ("review-number", "(" + "review" + " #12)"),
+    ("review-number", "R12" + "-m3: the case"),
     ("review-ordinal", "the " + "twelfth independent" + " review"),
+    ("review-ordinal", "the " + "12th" + " review"),
     ("round-number", "red on " + "round" + " 10"),
     ("pass-ordinal", "the " + "fourteenth" + " pass"),
     ("pilot", "the " + "pilot" + "'s decision"),
@@ -217,17 +240,20 @@ LIVE_EXAMPLES = [
     ("plan-finding", "(" + "Finding" + " 2.B.5)"),
     ("defect-list", "red (" + "io-defect" + "-3)"),
     ("work-unit", "red before " + "the" + " lot"),
+    ("work-unit", "lot" + " 5 measured it"),
     ("suite-spec", "(per the " + "restructure" + " spec)"),
     ("superproject-doc", "see " + "dev/" + "analysis/a.md"),
 ]
 NEAR_MISSES = [
-    "a code review", "peer review", "pass by value", "the first pass of the loop", "a second pass over the buffer",
+    "a code review", "peer review", "one review (2 files)", "a preview-12 build",
+    "pass by value", "the first pass of the loop", "a second pass over the buffer",
     "a two-pass scan", "pass through", "it passes the test", "the role of the user", "a PostgreSQL role",
     "round 1 below", "a round trip", "pass 0", "past the sixteenth pass", "the compiler is the reviewer",
     "a reviewer should know", "istio-pilot", "other machines", "the machine that built it", "the MAC of a record",
     "X-Forwarded-For",
     "finding it", "each finding the peer's index", "the record the finding names", "class Finding:",
-    "defect 2 is back", "sleep a lot longer", "a lot of extra syscalls", "lots of weird code", "module_from_spec(spec)",
+    "defect 2 is back", "sleep a lot longer", "a lot of extra syscalls", "lots of weird code",
+    "it runs a lot 2 times out of 3", "takes the lot's row lock", "in brief, no", "module_from_spec(spec)",
     "the spec requires it", "when the spec is empty", "[temp.spec.general]", "RFC 9000 §8.1", "docs/TUNING.md §21.8",
     "dev/agent/verify.sh", "dev/githooks/pre-push",
 ]
@@ -302,6 +328,31 @@ def listing(top: str, rev: str | None) -> list[tuple[str, str, str]]:
     return out
 
 
+def not_added(top: str) -> list[str]:
+    """The files of the working tree git neither tracks nor ignores; a repository in it (`dir/`) is not this one's."""
+    out = git(top, "ls-files", "-z", "--others", "--exclude-standard").split(b"\0")
+    return [p.decode("utf-8", "surrogateescape") for p in out if p and not p.endswith(b"/")]
+
+
+def text_of(data: bytes) -> str | None:
+    """The text of a file's bytes, its byte-order mark dropped; None for a binary."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") and data[:4] != b"\xff\xfe\0\0":
+        return data.decode("utf-16", "replace")
+    if b"\0" in data[:8000]:
+        return None
+    text = data.decode("utf-8", "replace")
+    return text[1:] if text.startswith("\ufeff") else text
+
+
+def scan_name(path: str) -> list[tuple[int, str, str]]:
+    """The hits of a file's name, each pattern once: as it stands, then with its separators read as blanks."""
+    seen: dict[str, str] = {}
+    for spelled in (path, re.sub(r"[-_./]+", " ", path)):
+        for _, name, words in scan_text(spelled):
+            seen.setdefault(name, words)
+    return [(0, name, words + " (the file's name)") for name, words in seen.items()]
+
+
 def blobs(top: str, oids: list[str]) -> list[bytes]:
     """The contents of the objects, in order, through one `git cat-file --batch`."""
     p = subprocess.Popen(["git", "-C", top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -359,11 +410,14 @@ def main() -> int:
     try:
         top = git(a.root or here, "rev-parse", "--show-toplevel").decode().strip()
         entries = listing(top, a.rev)
+        added = [] if a.rev else not_added(top)
     except (RuntimeError, OSError) as e:
         print(f"::error::{PROG}: {e}", file=sys.stderr)
         return 2
 
     entries = [e for e in entries if e[0] not in ("120000", "160000")]  # links and submodules are not text here
+    tracked = len(entries)
+    entries += [("", "", p) for p in added if not os.path.islink(os.path.join(top, p))]
     try:
         if a.rev is None:
             contents: list[bytes | None] = []
@@ -379,23 +433,27 @@ def main() -> int:
         print(f"::error::{PROG}: {e}", file=sys.stderr)
         return 2
 
-    read = binary = absent = lines = 0
+    read = binary = absent = lines = new = 0
     hits: list[tuple[str, int, str, str]] = []
     per_dir: dict[str, int] = {}
-    for (_, _, path), data in zip(entries, contents):
+    for k, ((_, _, path), data) in enumerate(zip(entries, contents)):
         if data is None:
             absent += 1
             continue
-        if b"\0" in data[:8000]:
+        text = text_of(data)
+        found = scan_name(path)
+        if text is None:
             binary += 1
-            continue
-        read += 1
-        per_dir.setdefault(top_dir(path), 0)
-        text = data.decode("utf-8", "replace")
-        if text.startswith("\ufeff"):
-            text = text[1:]
-        lines += text.count("\n") + (0 if text.endswith("\n") or not text else 1)
-        for line_no, name, words in scan_text(text):
+        else:
+            if k < tracked:
+                read += 1
+            else:
+                new += 1
+            lines += text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+            found += scan_text(text)
+        if text is not None or found:
+            per_dir.setdefault(top_dir(path), 0)
+        for line_no, name, words in found:
             hits.append((path, line_no, name, words))
             per_dir[top_dir(path)] += 1
 
@@ -407,7 +465,8 @@ def main() -> int:
         return 2
 
     summary = (f"{len(hits)} hit(s) in {len({h[0] for h in hits})} file(s); {read} text files ({lines} lines) read in "
-               f"{where}, {binary} binary skipped" + (f", {absent} absent" if absent else ""))
+               f"{where}, {binary} binary skipped" + (f", {absent} absent" if absent else "") +
+               (f", and {new} not yet added" if new else ""))
     if a.census:
         print(f"census of {os.path.basename(top)} ({where}): {summary}")
         print("  per top-level directory:")

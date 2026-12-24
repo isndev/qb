@@ -13,6 +13,7 @@ process, `--root`), and requires its verdict:
     word, and the innocent uses the corpus holds -- planted alone and NOT caught;
   * the vacuous runs refused (exit 2): an empty repository, a tree under its floor, a binary file alone, a floor of
     zero, a directory git does not know;
+  * a hit in a file's name, in a file not yet added, in a text of 16-bit units; a file git ignores left alone;
   * a run from a hook, where git exports GIT_DIR: the guard reads the directory asked for, and this control leaves the
     caller's repository as it was;
   * a CRLF file read exactly as its LF twin, a binary file skipped, a path printed with `/` on every platform, a
@@ -58,6 +59,14 @@ PLANTS = [
     ("review-number", "/// the three close it (" + "X-" + "SEAMS-I, d5).", "X-" + "SEAMS-I"),
     ("review-number", "  " + "XH" + "-A, F1: the alert", "XH" + "-A"),
     ("review-number", "// a clean end (the addendum to " + "review" + " K).", "review" + " K"),
+    ("review-number", "// red before " + "review" + " #12", "review" + " #12"),
+    ("review-number", "// red before " + "review" + " no. 12", "review" + " no. 12"),
+    ("review-number", "// red before " + "review" + "-12", "review" + "-12"),
+    ("review-number", "// found in " + "review" + " R12", "review" + " R12"),
+    ("review-number", "// see the " + "review" + " (12th)", "review" + " (12th"),
+    ("review-number", "// " + "R12" + "-m3: the case that failed", "R12" + "-m3"),
+    ("review-ordinal", "// " + "the " + "12th" + " review said so", "12th" + " review"),
+    ("review-ordinal", "// the " + "1st independent" + " review", "1st independent" + " review"),
     ("review-ordinal", "A " + "second" + " review found the docs promising more.", "second" + " review"),
     ("review-ordinal", "// the " + "twenty-first independent" + " review", "twenty-first independent" + " review"),
     ("review-ordinal", "// (the " + "fourth focused" + " review's finding)", "fourth focused" + " review"),
@@ -67,6 +76,9 @@ PLANTS = [
     ("round-number", "/// " + "Round" + " 11 made them one datagram", "Round" + " 11"),
     ("round-number", "// since " + "round" + " 3 the free operator", "round" + " 3"),
     ("round-number", "// ---- " + "ROUND" + " 12: THE BUILDER", "ROUND" + " 12"),
+    ("round-number", "// red on " + "round" + " #4", "round" + " #4"),
+    ("round-number", "// red since " + "round" + "-10", "round" + "-10"),
+    ("round-number", "// asked for in " + "round" + " five", "round" + " five"),
     ("pass-ordinal", "where the " + "twelfth" + " pass's record took 200", "twelfth" + " pass's"),
     ("pass-ordinal", "// the " + "seventh" + "-pass decision", "seventh" + "-pass"),
     ("pass-ordinal", "// The " + "Fourth" + " pass dropped each such send", "Fourth" + " pass"),
@@ -74,6 +86,8 @@ PLANTS = [
     ("pilot", "// ---- " + "pilot" + "'s decision 6: a debug build", "pilot" + "'s"),
     ("pilot", "// re-run by " + "the" + " pilot on the commit itself", "the" + " pilot"),
     ("pilot", "// " + "THE" + " PILOT" + "'S DECISION 2", "THE" + " PILOT"),
+    ("pilot", "// asked by " + "the" + " pilots", "the" + " pilots"),
+    ("pilot", "// a limit " + "the" + " `pilot` decided", "the" + " `pilot"),
     ("reviewer", "// where the " + "reviewer" + "'s witness asserted the contrary", "reviewer" + "'s"),
     ("reviewer", "// d6: measured " + "by the" + " reviewer, each told reason 0", "by the" + " reviewer"),
     ("implementer", "// the case " + "the" + " implementer added", "the" + " implementer"),
@@ -98,6 +112,9 @@ PLANTS = [
     ("work-unit", "// a case " + "outside" + " this lot", "outside" + " this lot"),
     ("work-unit", '    "re-measure, and the ' + "composition" + ' of lots re-measures on its own tree")',
      "composition" + " of lots"),
+    ("work-unit", "// " + "lot" + " 5 measured it", "lot" + " 5"),
+    ("work-unit", "// " + "the" + " lot's own measure", "the" + " lot's own"),
+    ("work-unit", "// as the " + "brief" + "'s fourth point asks", "brief" + "'s"),
     ("suite-spec", " * CRITICAL invariant (per the " + "restructure" + " spec): NO fixed ports anywhere",
      "restructure" + " spec"),
     ("suite-spec", " * Per the " + "test-suite" + " spec" + " §7 the harness ships the certificate",
@@ -139,11 +156,13 @@ SPLITS = [
      "composition" + " of lots"),
 ]
 
-# Not targets: the brief's near-misses, then the innocent uses the corpus holds. Literal on purpose -- they must not
+# Not targets: near-misses of each pattern, then the innocent uses the corpus holds. Literal on purpose -- they must not
 # trip the guard, here as anywhere.
 NEAR_MISSES = [
     "// sent for code review before it lands",
     "// a peer review of the protocol",
+    "// one review (2 files), a preview-12 build, no review at all",
+    "// So round 2 below; rounds of three requests, a round-2 key",
     "// pass by value, never by reference",
     "// the first pass of the loop flushes it",
     "// a second pass over the buffer",
@@ -171,6 +190,7 @@ NEAR_MISSES = [
     "# `set -e` cannot see defect 2 -- no command failed; defect 2 is back",
     "/* sleep a lot longer when we can reliably detect timejumps */",
     "// a lot of extra syscalls and lots of weird code",
+    "// it runs a lot 2 times out of 3; an UPDATE takes the lot's row lock; in brief, nothing",
     "    module = importlib.util.module_from_spec(spec)",
     "That region holds the blockquote the spec requires; the spec gives that title its meaning",
     "// Returns 0 (\"any interface\") when the spec is empty or cannot be resolved.",
@@ -350,6 +370,34 @@ def main() -> int:
                   "--rev reads the committed plant the working tree no longer holds",
                   f"working tree exit {rc_wt}, --rev exit {rc_rev} {hit_lines(out_rev)}")
 
+        print("a file's name, a file not yet added, a text of 16-bit units:")
+        for path, pattern, words in (("notes/" + "review" + "-12.md", "review-number", "review" + "-12"),
+                                     ("tests/" + "round" + "_10/a.cpp", "round-number", "round" + " 10"),
+                                     ("the" + "-pilot.png", "pilot", "the" + " pilot")):
+            # The third is a binary: its bytes are not read, its name is.
+            repo = r.repo({path: b"\0\1" if path.endswith(".png") else b"clean\n", "ok.txt": b"clean\n"})
+            rc, out = r.run("--root", repo)
+            r.verdict(rc == 1 and hit_lines(out) == [f"{path}:0: {words} (the file's name)"], "CAUGHT",
+                      f"{pattern} in a file's name: {path}", f"exit {rc}, hits {hit_lines(out)}")
+        repo = r.repo({"ok.txt": b"clean\n", ".gitignore": b"build/\n"})
+        for rel in ("new/case.cpp", "build/out.txt"):
+            os.makedirs(os.path.join(repo, os.path.dirname(rel)))
+            with open(os.path.join(repo, *rel.split("/")), "wb") as fh:
+                fh.write((FIRST["pilot"][1] + "\n").encode())
+        rc, out = r.run("--root", repo)
+        r.verdict(rc == 1 and hit_lines(out) == ["new/case.cpp:1: " + FIRST["pilot"][2]] and
+                  "2 text files" in out and "and 1 not yet added" in out, "CAUGHT",
+                  "a file not yet added is read and counted apart, an ignored one is not read",
+                  f"exit {rc}, hits {hit_lines(out)}, {out.strip()[-300:]!r}")
+        rc, out = r.run("--root", repo, "--min-files", "3")
+        r.verdict(rc == 2 and "VACUOUS" in out, "CAUGHT", "no floor counts a file not yet added", f"exit {rc}")
+        for label, encoded in (("little-endian", b"\xff\xfe" + ("x\n" + FIRST["pilot"][1] + "\n").encode("utf-16-le")),
+                               ("big-endian", b"\xfe\xff" + ("x\n" + FIRST["pilot"][1] + "\n").encode("utf-16-be"))):
+            repo = r.repo({"wide.txt": encoded})
+            rc, out = r.run("--root", repo)
+            r.verdict(rc == 1 and hit_lines(out) == ["wide.txt:2: " + FIRST["pilot"][2]], "CAUGHT",
+                      f"a text of 16-bit units, {label}, with its byte-order mark", f"exit {rc}, hits {hit_lines(out)}")
+
         print("from a hook, where git exports the repository it works on:")
         caller = r.repo({"caller.txt": b"clean\n"})
         asked = r.repo({"t.md": (FIRST["pilot"][1] + "\n").encode()})
@@ -471,8 +519,8 @@ def main() -> int:
         # Each mutation names the guard's own source text: it must occur exactly once (the plant landed) or the case
         # is MISSED, never skipped -- a guard rewritten past this control is a control to rewrite with it.
         for k, (label, old, new) in enumerate((
-                ("the role noun's word no longer read", r'r"pilot\b|(?<![\w-])pilot" + APOS',
-                 r'r"pil0t\b|(?<![\w-])pil0t" + APOS'),
+                ("the role noun's word no longer read", r'pilots?\b|(?<![\w-])pilot" + APOS',
+                 r'pil0ts?\b|(?<![\w-])pil0t" + APOS'),
                 ("a number after the word no longer read", r'"(?:\d+[\w-]*|X[A-Z]*', r'"(?:\d{9}[\w-]*|X[A-Z]*'),
                 ("the first round read, a near-miss", r'(?:[3-9]|[1-9]\d+)', r'(?:[1-9]|[1-9]\d+)'),
                 ("the plan's dotted number no longer read", r'#?\d+(?:\.[A-Z0-9]+)+', r'#?\d{9}(?:\.[A-Z0-9]+)+'),
