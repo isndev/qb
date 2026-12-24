@@ -21,8 +21,9 @@
 #ifndef QB_CORE_PATTERNS_PUBSUB_H
 #define QB_CORE_PATTERNS_PUBSUB_H
 
-#include <algorithm>
 #include <cstddef>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <qb/core/Actor.h>
 #include <qb/core/detail/ordered_table.h>
@@ -39,16 +40,104 @@ namespace detail {
  *          prune kept what it kept: a prune of n entries follows at least n / 2 adds, so a subscribe pays O(1) alive
  *          checks amortized, and between two prunes the list holds at most twice the entries the last one kept, plus
  *          one -- each of them alive then, so at most 2 (L + D) + 1 for L subscribers alive now and D dead since --,
- *          its slots at most twice that, plus one. A publication walks the slots (`for_each()`): with no hole no test,
- *          else one test a slot; no pack and no hash -- an unsubscribe's hole is packed once the holes outnumber the
- *          subscribers, or by the next prune. Before,
- *          each subscribe asked every subscriber whether it was alive and scanned them all for a duplicate, each
- *          unsubscribe walked them all. `Id` is `qb::ActorId`; a test's ids count what the list reads.
+ *          its slots at most twice that, plus one. Before, each subscribe asked every subscriber whether it was alive
+ *          and scanned them all for a duplicate, each unsubscribe walked them all. `Id` is `qb::ActorId`; a test's ids
+ *          count what the list reads.
+ *
+ *          `publish()` is a publication's walk: it visits the ids the list held when it began, whatever its callback
+ *          does to the list meanwhile -- the event it builds for each may have a constructor that subscribes,
+ *          unsubscribes or publishes. It reads one number, `_plain`, and asks nothing else: a list that must be looked
+ *          at first -- pruned, once every `kPublishesAPrune`, or walked with a test a slot, one being empty -- makes
+ *          itself known through that number, and so does a walk under way to what changes the list.
  */
 template <typename Id>
 class subscriber_list {
-    ordered_table<Id, no_value> _ids;
-    std::size_t                 _prune_at = 1; ///< `add()` prunes first once the list holds this many
+public:
+    static constexpr std::ptrdiff_t kPublishesAPrune = 1024; ///< the dead are reclaimed so often when nobody subscribes
+    static constexpr unsigned       kWalksOverHoles  = 8;    ///< then the list is packed: a pack costs what about as many lose to the test
+
+private:
+    using table                               = ordered_table<Id, no_value>;
+    static constexpr std::ptrdiff_t kReplaced = -1;
+
+    table       _ids;
+    std::size_t _prune_at = 1; ///< `add()` prunes first once the list holds this many
+    /// The publications up to the next one that looks before it walks, that one included: the one that prunes, or the
+    /// next one of all while a slot is empty. 0 while a publication walks `_ids`; `kReplaced` while one walks a table
+    /// `_ids` has taken the place of.
+    std::ptrdiff_t     _plain       = kPublishesAPrune;
+    std::ptrdiff_t     _to_prune    = 0; ///< while a slot is empty: the publications up to the one that prunes, that one included; else 0
+    unsigned           _holed_walks = 0; ///< the publications that walked over an empty slot since the list was last packed
+    std::vector<table> _walked;          ///< the tables a publication under way walks, that a change of the list has left to it
+
+    // Before `_ids` changes. A publication that walks it keeps it as it is, its arrays where they are; a packed copy
+    // takes its place, once: what the same publication changes next finds a list nobody walks.
+    void
+    leave_the_walked_one() {
+        if (_plain > 0) [[likely]] {
+            if (!_walked.empty()) [[unlikely]]
+                _walked.clear(); // of a publication that is over
+        } else if (_plain == 0) {
+            _walked.reserve(_walked.size() + 1);
+            table copy(_ids);
+            copy.close_ranks();
+            _walked.push_back(std::move(_ids));
+            _ids   = std::move(copy);
+            _plain = kReplaced;
+        }
+    }
+
+    // `publish()` when `_plain` says more than a count: the publication that prunes, those over an empty slot, and one
+    // inside another. The last prunes nothing and packs nothing: the outermost, which put its count aside, knows nothing
+    // of an empty slot, and `remove()` leaves none to it. Both functions by value: `publish()` keeps its own in registers.
+    template <typename F, typename Alive>
+    QB_NOINLINE void
+    publish_apart(F f, Alive alive) {
+        auto const visit = [&f](Id const &id, no_value const &) {
+            f(id);
+        };
+        if (_plain == 0) // the one it is inside of walks the same table
+            return _ids.for_each(visit);
+        const bool     outermost = _plain != kReplaced;
+        std::ptrdiff_t next      = kReplaced;
+        if (outermost) {
+            _walked.clear(); // of a publication that is over
+            next = look();
+            if (next == 0) {
+                prune(alive);
+                next = kPublishesAPrune;
+            }
+        }
+        const std::size_t outer = _walked.size();
+        _plain                  = 0;
+        _ids.for_each(visit);
+        if (_plain != 0) { // replaced under this walk, which is over
+            _walked.erase(_walked.begin() + static_cast<std::ptrdiff_t>(outer), _walked.end());
+            if (outermost && _to_prune != 0)
+                next = packed_now(); // the empty slot was the walked one's
+        }
+        _plain = next;
+    }
+
+    // What the outermost publication finds: 0 when it is the one that prunes, else what `_plain` is once it is over.
+    [[nodiscard]] std::ptrdiff_t
+    look() noexcept {
+        if (_to_prune <= 1) {
+            _to_prune    = 0;
+            _holed_walks = 0;
+            return 0;
+        }
+        --_to_prune;
+        if (!_ids.packed() && ++_holed_walks <= kWalksOverHoles)
+            return 1;
+        _ids.close_ranks();
+        return packed_now();
+    }
+    [[nodiscard]] std::ptrdiff_t
+    packed_now() noexcept {
+        _holed_walks = 0;
+        return std::exchange(_to_prune, 0);
+    }
 
 public:
     /// The subscribers held, dead ones not yet reclaimed included.
@@ -68,21 +157,44 @@ public:
     add(Id const &who, Alive &&alive) {
         if (_ids.contains(who))
             return false;
+        leave_the_walked_one();
         if (_ids.size() >= _prune_at)
             prune(alive);
         return _ids.insert(who);
     }
     /// Visits `f(id)` for each subscriber, in the order they subscribed: with no hole no test, else one test a slot;
-    /// nothing packed, nothing hashed. The callback changes nothing of the list it walks.
+    /// nothing packed, nothing hashed. The callback changes nothing of the list it walks: `publish()` is the walk of one
+    /// that does.
     template <typename F>
     void
     for_each(F f) const {
         _ids.for_each([f = std::move(f)](Id const &id, no_value const &) { f(id); });
     }
+    /// A publication: visits `f(id)` for each subscriber the list holds now, in the order they subscribed, whatever `f`
+    /// changes of it: what it adds or removes is the next publication's. @p f throws nothing.
+    template <typename F, typename Alive>
+    void
+    publish(F f, Alive alive) {
+        std::ptrdiff_t const plain = _plain - 1;
+        if (plain <= 0) [[unlikely]]
+            return publish_apart(F(f), Alive(alive));
+        _plain = 0;
+        _ids.for_each_packed([f](Id const &id, no_value const &) { f(id); });
+        _plain = plain;
+    }
     /// Removes @p who, the others keeping their order. False when @p who is not in the list.
     bool
-    remove(Id const &who) noexcept {
-        return _ids.erase(who);
+    remove(Id const &who) {
+        leave_the_walked_one();
+        if (!_ids.erase(who))
+            return false;
+        if (!_ids.packed()) {
+            if (_plain == kReplaced)
+                _ids.close_ranks(); // O(slots), for this one: see `publish_apart()`
+            else if (_to_prune == 0)
+                _to_prune = std::exchange(_plain, 1);
+        }
+        return true;
     }
     /// Removes every id @p alive says is dead, the others keeping their order; the next prune waits for twice what is
     /// left.
@@ -90,6 +202,7 @@ public:
     void
     prune(Alive &&alive) {
         static_assert(std::is_nothrow_invocable_r_v<bool, Alive &, Id const &>, "a prune's test may not throw");
+        leave_the_walked_one();
         _ids.erase_if([&alive](Id const &id, no_value const &) noexcept { return !alive(id); });
         _prune_at = 2 * _ids.size() > 1 ? 2 * _ids.size() : 1;
     }
@@ -125,14 +238,18 @@ public:
  * `stash_overflow` dead letter, an `init_failed` one for each event held). Subscribe once `onInit()`'s
  * awaits are done, unless what is published meanwhile is wanted on activation and fits that bound.
  *
- * `subscribe()` prunes once the list has doubled since the last prune, `publish()` once every
- * `kPruneEveryPublishes` publishes; neither prunes per call (a prune on every publish measured at
- * 10-14% of dispatch throughput). The list holds at most twice what the last prune kept, plus one
+ * **A publication reaches the actors subscribed when it began**, in the order they subscribed. `publish()`
+ * builds one `Topic` for each, and the `Topic`'s constructor may call this bus -- subscribe, unsubscribe,
+ * publish: what it changes, the next publication sees. In 3.3.0 a `Topic` whose constructor subscribed
+ * could have the publication read freed memory.
+ *
+ * `subscribe()` prunes once the list has doubled since the last prune, `publish()` once every 1,024
+ * publications; neither prunes per call (a prune on every publish measured at 10-14% of dispatch
+ * throughput). The list holds at most twice what the last prune kept, plus one
  * (`detail::subscriber_list`; a subscribe and an unsubscribe find the subscriber by its id, O(1)
  * amortized, Huly QB-1284). `subscribe()` refuses an id that names no actor of this core -- another
- * core's, a broadcast one, an invalid one, a dead actor's -- and returns `false`. A publication walks the subscribers in
- * the order they subscribed, whatever was removed; after an unsubscribe it tests each slot until the
- * next prune, at most `kPruneEveryPublishes` publications later, which packs the list.
+ * core's, a broadcast one, an invalid one, a dead actor's -- and returns `false`. After an unsubscribe the
+ * next eight publications test each slot; then the list is packed.
  * @code
  * struct PriceTick : qb::Event { explicit PriceTick(int p) : price(p) {} int price; };
  * struct Feed : qb::Actor { // The bus and the actors using it share a core.
@@ -143,17 +260,7 @@ public:
  */
 template <class Topic>
 class PubSub : public qb::ServiceActor<PubSub<Topic>> {
-    /// One amortized sweep every N publishes — see `publish()` for why this is not per-publish.
-    static constexpr std::size_t kPruneEveryPublishes = 1024;
-
     detail::subscriber_list<qb::ActorId> _subscribers;
-    std::size_t                          _publishes_to_prune = kPruneEveryPublishes;
-
-    /// Drop ids that name no live actor of this core (one still in its `onInit()` is kept).
-    QB_NOINLINE QB_COLD void
-    prune_dead() {
-        _subscribers.prune([this](qb::ActorId s) noexcept { return this->is_actor_alive_or_activating(s); });
-    }
 
 public:
     qb::io::async::task<bool>
@@ -209,7 +316,7 @@ public:
     }
 
     /**
-     * @brief Publish: build a `Topic` from `args` and push a copy to every subscriber.
+     * @brief Publish: build a `Topic` from `args` for every subscriber of now and push it.
      * @tparam Args Constructor arguments for `Topic` (or a `Topic` to copy).
      */
     template <class... Args>
@@ -220,21 +327,16 @@ public:
         // a measured 10-14% of dispatch throughput (one hash lookup per subscriber per publish,
         // plus a second traversal to compact), which is not a price a fan-out hot path should pay
         // for bookkeeping. `_subscribers` only ever GROWS in `subscribe()`, so that is where the
-        // bound belongs, and that is where it now is. The walk below packs nothing and hashes nothing:
-        // with no hole one push a subscriber; after an unsubscribe one test a slot more, until the next
-        // prune -- the sweep below at the latest -- or the holes outnumber the subscribers (QB-1284).
+        // bound belongs, and that is where it now is.
         //
-        // The rare sweep below is the belt-and-braces for the one case `subscribe()` cannot cover:
-        // every subscriber dies and no new one ever arrives, so nothing calls `subscribe()` again.
-        // At one sweep per `kPruneEveryPublishes`, its amortized cost is under a thousandth of a
-        // hash lookup per subscriber per publish — unmeasurable — while still guaranteeing the
-        // list converges to the live set. Pinned by
+        // The rare sweep of `subscriber_list::publish()` is the belt-and-braces for the one case
+        // `subscribe()` cannot cover: every subscriber dies and no new one ever arrives, so nothing
+        // calls `subscribe()` again. At one sweep per 1,024 publications, its amortized cost is under a
+        // thousandth of a hash lookup per subscriber per publish — unmeasurable — while still
+        // guaranteeing the list converges to the live set. Pinned by
         // `PubSubDeadSubscribers.KilledSubscribersAreNeitherCountedNorPublishedTo`.
-        if (--_publishes_to_prune == 0) [[unlikely]] {
-            _publishes_to_prune = kPruneEveryPublishes;
-            prune_dead();
-        }
-        _subscribers.for_each([&](qb::ActorId const s) { this->template push<Topic>(s, args...); });
+        _subscribers.publish([&](qb::ActorId const s) { this->template push<Topic>(s, args...); },
+                             [this](qb::ActorId const s) noexcept { return this->is_actor_alive_or_activating(s); });
     }
 };
 

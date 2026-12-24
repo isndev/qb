@@ -35,6 +35,7 @@
 #include <functional>
 #include <set>
 #include <string>
+#include <utility>
 #include <gtest/gtest.h>
 #include <vector>
 #include <qb/actor.h>
@@ -651,6 +652,159 @@ TEST(SubscriberList, APublicationAfterAnUnsubscribeHashesNothingAndTheIdsMovedSt
         EXPECT_LE(g_moved, 2 * n) << n << " subscribers: the packs moved more than the unsubscribes pay for";
         EXPECT_EQ(reached, n * (n - 1) / 2) << n << " subscribers: each publication reaches the subscribers left, once each";
     }
+}
+
+// The same with the publication itself: it packs the list once eight of them have tested the slots since the last pack,
+// so the ids the packs move, and look up, come to one for each eight events or so.
+TEST(SubscriberList, APublicationOverAHoleMovesAnIdForEachEightItReaches) {
+    const std::set<std::uint64_t> none;
+    for (const std::uint64_t n : {std::uint64_t{16}, std::uint64_t{1000}, std::uint64_t{4000}}) {
+        List list;
+        for (std::uint64_t i = 1; i <= n; ++i)
+            ASSERT_TRUE(list.add(CountedId{i}, Alive{&none}));
+        std::uint64_t ids     = 0;
+        std::uint64_t reached = 0;
+        g_moved               = 0;
+        for (std::uint64_t k = 1; k <= n; ++k) {
+            ASSERT_TRUE(list.remove(CountedId{k}));
+            const std::uint64_t before = g_ids;
+            list.publish([&reached](CountedId const &) { ++reached; }, Alive{&none});
+            ids += g_ids - before;
+        }
+        EXPECT_EQ(reached, n * (n - 1) / 2) << n;
+        EXPECT_LE(g_moved, reached / 8 + 2 * n) << n;
+        EXPECT_LE(ids, 3 * (reached / 8 + 2 * n)) << n;
+    }
+    List list;
+    for (std::uint64_t i = 1; i <= 16; ++i)
+        list.add(CountedId{i}, Alive{&none});
+    list.remove(CountedId{8});
+    for (int publication = 1; publication <= 12; ++publication) {
+        list.publish([](CountedId const &) {}, Alive{&none});
+        EXPECT_EQ(list.slots(), publication <= 8 ? 16u : 15u) << "publication " << publication;
+    }
+}
+
+// The publication that reclaims the dead is the 1,024th since the last that did, whether slots were empty in between,
+// packed since or not, and whatever is subscribed or removed by the callback of one on the way.
+TEST(SubscriberList, TheDeadAreReclaimedByTheSamePublicationWhateverWasUnsubscribedMeanwhile) {
+    struct Way {
+        char const *what;
+        int         hole_before; // the publication before which one unsubscribes, 0: none
+        int         change_in;   // the one in which the callback unsubscribes one and subscribes another, 0: none
+    };
+    for (Way const &way :
+         {Way{"nothing", 0, 0}, Way{"a hole at once", 1, 0}, Way{"a hole packed long since", 500, 0}, Way{"a hole the nine before", 1016, 0},
+          Way{"a hole not packed yet", 1020, 0}, Way{"a hole just before", 1024, 0}, Way{"a change in one", 0, 77},
+          Way{"a change over a hole", 70, 73}, Way{"a change as the hole is packed", 70, 78}, Way{"a change in the last but one", 0, 1023},
+          Way{"a change over a hole, in the last but one", 1021, 1023}}) {
+        SCOPED_TRACE(way.what);
+        std::set<std::uint64_t> dead;
+        List                    list;
+        for (std::uint64_t i = 1; i <= 32; ++i)
+            list.add(CountedId{i}, Alive{&dead});
+        dead = {3, 30};
+        for (int publication = 1; publication <= 2 * 1024; ++publication) {
+            if (publication == way.hole_before)
+                ASSERT_TRUE(list.remove(CountedId{10}));
+            bool changed = publication != way.change_in;
+            list.publish(
+                [&](CountedId const &) {
+                    if (std::exchange(changed, true))
+                        return;
+                    EXPECT_TRUE(list.remove(CountedId{12}));
+                    EXPECT_TRUE(list.add(CountedId{100}, Alive{&dead}));
+                },
+                Alive{&dead});
+            std::set<std::uint64_t> held;
+            list.for_each([&held](CountedId const &id) { held.insert(id.value); });
+            ASSERT_EQ(held.count(3) + held.count(30), publication < 1024 ? 2u : 0u) << "publication " << publication;
+        }
+    }
+}
+
+// A publication reaches what the list held when it began, once each, in the order they subscribed, whatever its callback
+// does -- subscribe, unsubscribe, publish again, and so on inside --, and leaves the list as those calls made it. A model
+// beside it, a vector, for 8 000 seeded publications, dead subscribers among them; what is held of the dead is the prunes'.
+TEST(SubscriberList, APublicationReachesTheListItFoundWhateverItsCallbackDoes) {
+    std::set<std::uint64_t>    dead;
+    List                       list;
+    std::vector<std::uint64_t> model;
+    std::uint64_t              next = 1;
+    Seeded                     random{0x6a09e667f3bcc909ull};
+    std::uint64_t              nested = 0, changes = 0;
+
+    auto const subscribe = [&] {
+        list.add(CountedId{next}, Alive{&dead});
+        model.push_back(next++);
+    };
+    auto const unsubscribe = [&] {
+        if (model.empty())
+            return;
+        const auto at = model.begin() + static_cast<std::ptrdiff_t>(random.next() % model.size());
+        EXPECT_TRUE(list.remove(CountedId{*at}) || dead.count(*at) != 0);
+        model.erase(at);
+    };
+    auto const live = [](std::vector<std::uint64_t> ids, std::set<std::uint64_t> const &without) {
+        std::erase_if(ids, [&without](std::uint64_t const id) { return without.count(id) != 0; });
+        return ids;
+    };
+    std::function<void(int)> const publication = [&](int const depth) {
+        const std::vector<std::uint64_t> found = model;
+        const std::set<std::uint64_t>    gone  = dead;
+        std::vector<std::uint64_t>       reached;
+        list.publish(
+            [&](CountedId const &id) {
+                reached.push_back(id.value);
+                if (random.next() % (depth == 0 ? 6 : 24) != 0)
+                    return;
+                ++changes;
+                switch (random.next() % 5) {
+                    case 0:
+                        subscribe();
+                        break;
+                    case 1:
+                        unsubscribe();
+                        break;
+                    case 2:
+                        if (!model.empty())
+                            dead.insert(model[random.next() % model.size()]);
+                        break;
+                    case 3:
+                        EXPECT_FALSE(list.remove(CountedId{0}));
+                        break;
+                    default:
+                        if (depth < 3) {
+                            ++nested;
+                            publication(depth + 1);
+                        }
+                }
+            },
+            Alive{&dead});
+        ASSERT_EQ(live(std::move(reached), gone), live(found, gone)) << "depth " << depth;
+    };
+    for (int round = 0; round < 8'000; ++round) {
+        while (model.size() > 40 || (random.next() % 4 == 0 && !model.empty()))
+            unsubscribe();
+        while (model.size() < 4 || random.next() % 3 == 0)
+            subscribe();
+        publication(0);
+        if (HasFatalFailure())
+            FAIL() << "round " << round;
+        std::vector<std::uint64_t> held;
+        list.for_each([&held](CountedId const &id) { held.push_back(id.value); });
+        ASSERT_EQ(live(std::move(held), dead), live(model, dead)) << "round " << round;
+        ASSERT_LE(list.slots(), 2 * list.size() + 1) << "round " << round;
+        std::erase_if(model, [&dead](std::uint64_t const id) { return dead.count(id) != 0; });
+        std::set<std::uint64_t> tracked; // of the dead, those a prune has not met yet
+        list.for_each([&](CountedId const &id) {
+            if (dead.count(id.value) != 0)
+                tracked.insert(id.value);
+        });
+        dead = std::move(tracked);
+    }
+    EXPECT_GT(nested, 3'000u);
+    EXPECT_GT(changes, 15'000u);
 }
 
 } // namespace pubsub_subscriber_list_test
