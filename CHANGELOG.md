@@ -1682,23 +1682,21 @@ policy.
 
 ### Fixed
 
-- **A `QB_SANITIZE` no unit of qb compiles with stops the configure (Huly QB-1284).** A name that is no sanitizer's, one
-  the compiler has not for its target (`leak` and `memory` with Apple's clang, `memory` with g++), two that exclude each
-  other, a list with a space or a semicolon in it: the configure said "Sanitizers enabled" and every unit of the build
-  then failed. qb now compiles one empty program with the options its targets get, under the tree's flags and its
-  toolchain file. clang takes some sanitizers beside another option only -- `cfi` beside `-flto`, `memtag-stack` beside
-  `-march=..+memtag` --, so where that program does not compile it is asked again beside what a unit of qb has on its
-  line besides: `QB_ENABLE_LTO`'s options and the configuration's, and those the project gave the directory by
-  `add_compile_options()` before it added qb. The configure stops when every answer is no, with the value, the options
-  it asked with and the compiler's own words. The compiler's exit status is the answer: a value it takes passes as it
-  did, at the cost of one compile the first time -- a second one a configuration where it wants another option --, kept
-  in the cache. No program is linked, so a tree that links none is not refused. The configure warns and goes on where
-  the empty program does not compile without the sanitizers either, and where the directory's options hold a generator
-  expression or come from a library of `link_libraries()`, which it does not read; a value with a generator expression
-  is not asked about. An option given to qb's targets after qb is added, or by `add_definitions()`, is not seen:
-  `CMAKE_CXX_FLAGS` is the place for it, and always was. With cl and clang-cl nothing changes.
-  `readme/7_reference/cmake_options.md` says where `leak` and `memory` are found, and that a program linking an
-  instrumented qb needs the same `-fsanitize=`. Held by `qb-core-test-unit-sanitize-refused`.
+- **The configure says what the compiler answers to a `QB_SANITIZE` it refuses (Huly QB-1284).** A name that is no
+  sanitizer's, one the compiler has not for its target (`leak` and `memory` with Apple's clang, `memory` with g++), two
+  that exclude each other, a list with a space in it: the configure said "Sanitizers enabled" and every unit of the build
+  then failed. The configure now compiles one empty program as a unit of qb is compiled -- the toolchain file, the
+  target, `CMAKE_CXX_FLAGS` and the configuration's, the options a project gave the directory by `add_compile_options()`
+  before it added qb, qb's own -- and warns when that fails, with the value and the compiler's own words. It stops
+  nothing and takes nothing back: every unit of qb is given the value as it is written, as in 3.3.0, and the build
+  judges. A value may want an option the configure does not see -- clang's `cfi` wants `-flto`, and a project may give it
+  to qb's targets once qb is added: such a build warns, and succeeds. What was not asked is said in one line: a generator
+  expression, in the value or among the directory's options, and what the libraries of `link_libraries()` give. An option
+  of `add_definitions()` is not seen. No program is linked, so a tree that links none is asked the same. It costs one
+  compile at each configure, and one a configuration where a multi-configuration tree refuses the value. With cl and
+  clang-cl nothing changes. `readme/7_reference/cmake_options.md` says how the list is written, where `leak` and `memory`
+  are found, and that a program linking an instrumented qb needs the same `-fsanitize=`. Held by
+  `qb-core-test-unit-sanitize-refused`.
 
 - **A date the wall clock does not hold is its nearer end or "no", never another date (Huly QB-1284).** With libstdc++
   the clock counts nanoseconds and ends in 2262: `parse_utc("9999-12-31T00:00:00Z", ...)`, `wall_from_unix_seconds()`,
