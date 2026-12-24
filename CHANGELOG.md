@@ -1754,10 +1754,11 @@ policy.
   `starttls_connect()` --, which handed over an open socket and no error, now try the next address, or complete with
   that failure. A program that completes a non-blocking connect itself asks
   `qb::io::socket::refuse_self_connection(handle, port)`, new; answered no, it leaves the last error alone. A socket the
-  program bound to the port it then connects to is refused too. What it costs: one `getsockname()` a connection. A
-  datagram socket's `connect()` makes it too, once a connect and never a datagram -- 130 instructions where 3.3.0 spent
-  84, g++ 14 --: a socket does not know the type it was opened with, and asking the system would be that call again. The
-  static `socket::connect(handle, endpoint)` asks nothing.
+  program bound to the port it then connects to is refused too. What it costs: one `getsockname()` a connection. With
+  clang 19 a TCP connect, its accept and the two closes execute 557 instructions where 3.3.0 took 532; with g++ 14, 683
+  where it took 705. A datagram socket's `connect()` makes it too, once a connect and never a datagram -- 130
+  instructions where 3.3.0 spent 84, g++ 14 --: a socket does not know the type it was opened with, and asking the
+  system would be that call again. The static `socket::connect(handle, endpoint)` asks nothing.
 - **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
   non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
   its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two
@@ -1783,7 +1784,10 @@ policy.
   at the cut one, now has both refused: shorten the path. A path of 107 octets is served as before. An endpoint made of
   a `sockaddr_un` whose path fills `sun_path`, with no NUL, holds it whole: it was read past the structure, then cut. On
   macOS and the BSDs, where an address says its own length, one is read no further than that. `udp::socket::bind()` on a
-  socket of another family now tells `EAFNOSUPPORT`, as `tcp::socket`'s calls do.
+  socket of another family now tells `EAFNOSUPPORT`, as `tcp::socket`'s calls do. What it costs a datagram: its send
+  asks whether the address given is one, and whether the socket was adopted with a Unix peer (under the datagram
+  objects' errors), 4 instructions more than in 3.3.0 with g++ 14 and 8 with clang 19; its receive asks whether an
+  endpoint can hold the sender's address, 6 and 3.
 - **`listen_un()` and `listen("unix://...")` work on Windows (Huly QB-1284).** In 3.3.0 every one failed there: the
   listener set `SO_EXCLUSIVEADDRUSE`, an option about a port, on a socket that has none; Winsock takes it, then
   answers that socket's `bind()` `WSAEOPNOTSUPP`. The options of a port are now asked of IPv4 and IPv6 sockets alone,
