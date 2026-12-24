@@ -48,6 +48,10 @@ public:
     }
 };
 
+// Its `disconnect()` and `close()` are the ones `detail::ends_as_a_socket` knows, their types to the letter: the end of its
+// stream asks for one shutdown. A qualifier changed on either would bring the second back, and say nothing.
+static_assert(qb::io::detail::ends_as_a_socket<qb::io::tcp::socket>);
+
 } // namespace qb::io::transport
 
 #endif // QB_IO_TRANSPORT_TCP_H
