@@ -4525,6 +4525,7 @@ class io : public base<io<_Derived>, event::io> {
     bool                  _tls_held     = false;     /**< TLS: OpenSSL holds a record the socket did not take (Huly QB-1270). */
     std::uint8_t          _read_paused  = 0;         /**< Where reading stands, a `detail::read_state` (`pause_reading()`). */
     bool                  _nonblocking  = false;     /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
+    bool                  _read_waits   = false;     /**< TLS: writability was watched for a read; the transport says if one waits still. */
     std::size_t _max_message_size       = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size for DoS protection. Configurable at runtime. */
     std::size_t _bytes_read             = 0;                   /**< Total number of bytes read from the transport. */
     std::size_t _bytes_written          = 0;                   /**< Total number of bytes written to the transport. */
@@ -4706,6 +4707,7 @@ class io : public base<io<_Derived>, event::io> {
      */
     QB_NOINLINE QB_COLD void
     watch_write_for_read() noexcept {
+        _read_waits       = true;
         const int watched = this->_async_event.events & (EV_READ | EV_WRITE);
         if (watched != EV_WRITE) {
             if ((watched & EV_WRITE) && !detail::asked<detail::operation::pending_write>(Derived).pendingWrite())
@@ -4728,8 +4730,10 @@ class io : public base<io<_Derived>, event::io> {
     [[nodiscard]] int
     start_events() noexcept {
         if constexpr (detail::tls_io<_Derived>) {
-            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
+            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write()) {
+                _read_waits = true;
                 return EV_WRITE;
+            }
         }
         return detail::asked<detail::operation::pending_write>(Derived).pendingWrite() ? read_interest() | EV_WRITE
                                                                                        : read_interest(); // none under a suspension
@@ -4842,8 +4846,10 @@ class io : public base<io<_Derived>, event::io> {
         if (!(this->_async_event.events & EV_READ)) {
             int awaited = EV_READ; // a TLS read that waits to write reads again once that write leaves
             if constexpr (detail::tls_io<_Derived>) {
-                if (_protocol->ok() && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
-                    awaited = EV_WRITE;
+                if (_protocol->ok() && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write()) {
+                    _read_waits = true;
+                    awaited     = EV_WRITE;
+                }
             }
             this->_async_event.set(this->_async_event.events | awaited);
         }
@@ -4925,6 +4931,22 @@ class io : public base<io<_Derived>, event::io> {
     }
 
     /**
+     * @brief The writability a suspended TLS component watches, nothing queued: whether an empty arm asked for it, which is
+     *        answered here as any write pass answers it, with its `eos`.
+     * @details It may be a read's instead: when a handshake is under way, or when this object watched it for one
+     *          (`_read_waits`), and the transport says that a read waits to write. The drain's own question -- a
+     *          handshake under way? -- is asked once for both (Huly QB-1284).
+     */
+    QB_NOINLINE QB_COLD bool
+    suspended_arm() noexcept {
+        const bool handshaking = transport_needs_read();
+        if ((handshaking || _read_waits) && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
+            return false;
+        _tls_arm = _read_waits = false;
+        return drained(handshaking ? EV_READ : EV_NONE);
+    }
+
+    /**
      * @brief A TLS write pass that took nothing (Huly QB-1270): whether this answered the dispatch.
      * @details Nothing queued, readability watched: an empty arm (`ready_to_write()`, `publish()` with no operand),
      *          answered as any write pass answers it, with its `eos`. Nothing queued, writability alone: the
@@ -4944,9 +4966,10 @@ class io : public base<io<_Derived>, event::io> {
             if ((this->_async_event.events & EV_READ) || _reason || !_protocol->ok())
                 return false;
             // Writability alone is also what a SUSPENDED component watches when it is asked for an empty arm
-            // (`pause_reading()`): that one is answered as any write pass answers it -- the transport says which.
-            if (_read_paused == detail::read_suspended && !qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
-                return false;
+            // (`pause_reading()`).
+            if (_read_paused == detail::read_suspended && suspended_arm())
+                return true;
+            _read_waits = false;
             this->_async_event.set(EV_READ);
             this->_async_event.feed_event(EV_READ);
             return !_tls_arm; // an empty arm earns its eos (cleared with it), the read's writability none
