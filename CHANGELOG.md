@@ -655,6 +655,14 @@ policy.
 
 ### Changed
 
+- **A `with_timeout` timer armed again by hand reads the clock once for one activity (Huly QB-1284).** A fire reads
+  the loop's clock to measure the time left since the activity recorded (`updateTimeout()`, `setTimeout()`). A fire
+  that finds that activity's timeout behind it now clears the activity before it calls the handler: the clock only
+  grows and the timeout changes only with a new activity, so every later fire is the timeout too, and reads no clock
+  until an activity is recorded again. A timer its handler arms again by hand read the clock at every fire for an
+  activity recorded once, which 3.3.0 did not. No fire calls its handler at another time than before. Instructions
+  for such a fire and its re-arming, 3.3.0 then now: 669 then 647 with g++ 14, 641 then 625 with clang 19.
+
 - **A non-blocking pass of the event loop on io_uring costs less than in 3.3.0 (Huly QB-1284).** With
   `QB_EV_BACKEND=iouring`, the loop makes its non-blocking pass -- what a core that polls every pass runs -- and its
   blocking pass in two functions: the non-blocking one submits what is pending, drains what completed and asks for what
