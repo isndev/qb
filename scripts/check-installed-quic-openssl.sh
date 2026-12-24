@@ -42,6 +42,12 @@
 set -euo pipefail
 unset CDPATH # cd prints the directory a CDPATH entry gave it, and the paths below are read from cd
 
+# The run ends within a bound, and what it starts with it: exit 3 and DID NOT END then (scripts/bounded.py). Its
+# step's bound alone where there is no Python, as in the image install-consume.yml runs it in.
+if [[ -z "${QB_GUARD_UNDER_A_BOUND:-}" && "${OSTYPE:-}" != msys* && "${OSTYPE:-}" != cygwin* ]] && command -v python3 >/dev/null; then
+    exec python3 "$(dirname "${BASH_SOURCE[0]}")/bounded.py" 3600 "${BASH}" "${BASH_SOURCE[0]}" "$@"
+fi
+
 prefix=""
 work=""
 extra=()

@@ -127,6 +127,9 @@ jobs:
             git diff -- src/qb/utility/abi.h
             exit 1
           fi
+          if grep -q 'DID NOT END' /tmp/control.log; then
+            echo "::error::the check did not end with \`retain\` removed: no verdict, and no control"; exit 1
+          fi
           if [ "$rc" -eq 0 ]; then
             echo "::error::the ABI fingerprint check PASSED with \`retain\` removed."
             echo "::error::It is therefore not testing what it claims, on the one platform where"
@@ -162,6 +165,9 @@ jobs:
             echo "::error::failed to restore abi.h byte-exact after the control"
             git diff -- src/qb/utility/abi.h
             exit 1
+          fi
+          if grep -q 'DID NOT END' /tmp/control.log; then
+            echo "::error::the check did not end with \`used\` removed: no verdict, and no control"; exit 1
           fi
           if [ "$rc" -eq 0 ]; then
             echo "::error::the ABI fingerprint check PASSED with \`used\` removed."

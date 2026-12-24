@@ -171,11 +171,20 @@ if(CMAKE_SCRIPT_MODE_FILE AND DEFINED QB_DEBUG_MACRO_UNITS)
     # in its ctest entry's directory, never where Ninja (the build's root) or Visual Studio (the project's directory)
     # compiles; CMake writes the include directories absolute. A compiler that says it ignored an option (cl's D9002 on
     # a GNU option, a GNU driver's "unknown argument") did not do what was asked -- it may have compiled and linked: a
-    # failure.
+    # failure. The check ends within 280 s, under its entry's CTest TIMEOUT: a compile that does not is stopped and said.
+    string(TIMESTAMP _qb_dm_from "%s")
     function(_qb_dm_compile _compiler _syntax _flags _source _rc _text)
+        string(TIMESTAMP _now "%s")
+        math(EXPR _left "280 - (${_now} - ${_qb_dm_from})")
+        if(_left LESS 1)
+            set(_left 1)
+        endif()
         execute_process(COMMAND "${_compiler}" ${_flags} -UNDEBUG -DDEBUG=1 -w ${_syntax} "${_source}"
-                        WORKING_DIRECTORY "${_qb_dm_cwd}"
+                        WORKING_DIRECTORY "${_qb_dm_cwd}" TIMEOUT ${_left}
                         RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
+        if(_result MATCHES "timeout")
+            _qb_dm_fail("debug-macro build: DID NOT END -- 280 s are over, at ${_source}")
+        endif()
         if(_output MATCHES "D9002|[Ii]gnoring unknown option|unknown argument|unrecognized command[- ]line option")
             set(_result "an option ignored")
         endif()

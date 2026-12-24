@@ -38,13 +38,16 @@ if(NOT EXISTS "${ARCHIVE}")
 endif()
 
 if(TOOL_KIND STREQUAL "nm")
-    execute_process(COMMAND "${TOOL}" -g --defined-only "${ARCHIVE}"
+    execute_process(COMMAND "${TOOL}" -g --defined-only "${ARCHIVE}" TIMEOUT 50
                     OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 elseif(TOOL_KIND STREQUAL "dumpbin")
-    execute_process(COMMAND "${TOOL}" /NOLOGO /LINKERMEMBER:1 "${ARCHIVE}"
+    execute_process(COMMAND "${TOOL}" /NOLOGO /LINKERMEMBER:1 "${ARCHIVE}" TIMEOUT 50
                     OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 else()
     message(FATAL_ERROR "check_symbol_prefix: TOOL_KIND must be nm or dumpbin, not ${TOOL_KIND}")
+endif()
+if(_rc MATCHES "timeout")
+    message(FATAL_ERROR "check_symbol_prefix: ${TOOL} DID NOT END -- stopped after 50 s")
 endif()
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "check_symbol_prefix: ${TOOL} failed (${_rc}): ${_err}")

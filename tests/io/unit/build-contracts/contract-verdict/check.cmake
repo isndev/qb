@@ -22,7 +22,10 @@
 # - built in the configuration it is asked (--config): in a multi-config fixture (Ninja Multi-Config: this tree's Ninja,
 #   else one on the PATH) a target printing the expected error in the configuration asked and another in the default
 #   one is accepted when that configuration is asked, and refused for the other error when none is (the premise).
-# Every output planted is judged, and only those.
+# - a build that does not end: stopped at the verdict's LIMIT, what it started with it, and said to DID NOT END -- no
+#   refusal, whatever error it printed before.
+# Every output planted is judged, and only those. The bound of the contracts themselves (tests/shared/bounded.cmake) is
+# held too, on one that does not end, one that ends and one that fails (hang.cmake).
 # The verdict's LANGUAGE=C cannot be held by a planted output (none is translated by it).
 # The fixture's generator: this build's when it is Ninja or GNU make (their `FAILED:` and `*** [...] Error 1` are no
 # error line); otherwise a Ninja found on the PATH -- MSBuild adds `error MSB8066` and NMake `fatal error U1077` to a
@@ -34,6 +37,8 @@
 #         [-DPLATFORM=..] [-DTOOLSET=..] [-DMAKE_PROGRAM=..] [-DCONFIG=..] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
+qb_bounded_contract(110)
 
 foreach(_required VERDICT WORK_DIR GENERATOR)
     if(NOT ${_required})
@@ -45,7 +50,8 @@ if(NOT _bcv_absolute) # the fixture reads OUT_DIR from its own build directory
     message(FATAL_ERROR "build-contract-verdict: WORK_DIR must be an absolute path (${WORK_DIR})")
 endif()
 # What the entry made there before, and nothing else: WORK_DIR may be a directory a hand run names.
-file(REMOVE_RECURSE "${WORK_DIR}/out" "${WORK_DIR}/build" "${WORK_DIR}/build-configs" "${WORK_DIR}/out.path")
+file(REMOVE_RECURSE "${WORK_DIR}/out" "${WORK_DIR}/build" "${WORK_DIR}/build-configs" "${WORK_DIR}/out.path"
+     "${WORK_DIR}/contract.alive")
 file(MAKE_DIRECTORY "${WORK_DIR}/out")
 unset(ENV{CMAKE_TOOLCHAIN_FILE}) # every fresh build tree takes it (3.21 on): the fixture has no language to cross-build
 set(ENV{CLICOLOR_FORCE} 1)
@@ -104,6 +110,7 @@ file(WRITE "${_out}/context.txt" "${_c} context\n" "unit.cpp: In instantiation o
 file(WRITE "${_out}/trailing.txt" "${_c} trailing\n" "unit.cpp:5:3: error: static assertion failed: ${_msg} \\\n"
      "unit.cpp:3:9: note: in expansion of macro 'REFUSE'\n")
 file(WRITE "${_out}/built.txt" "${_c} built\n" "${_expected}")
+file(WRITE "${_out}/hanging.txt" "${_c} hanging\n" "${_expected}")
 file(WRITE "${_out}/twice.txt" "${_c} twice\n" "${_expected}" "${_expected}")
 file(WRITE "${_out}/beside.txt" "${_c} beside\n" "${_expected}"
      "unit.cpp:9:1: error: expected unqualified-id before 'return'\n")
@@ -157,6 +164,7 @@ set(_why_quoted "was refused for another reason: unit.cpp:9:1: error: no member 
 foreach(_case silent warned hashwarn semi translated)
     set(_why_${_case} "no error line was read")
 endforeach()
+set(_why_hanging "hanging DID NOT END")
 
 set(_config_arg)
 if(CONFIG)
@@ -164,9 +172,13 @@ if(CONFIG)
 endif()
 set(_wrong "") # a string, not a list: an output holds `;` and square brackets, which a list would split or keep open
 set(_judged)
-foreach(_case IN LISTS _accepted _refused ITEMS built)
+foreach(_case IN LISTS _accepted _refused ITEMS built hanging)
+    set(_limit)
+    if(_case STREQUAL "hanging")
+        set(_limit -DLIMIT=2)
+    endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${WORK_DIR}/build" "-DTARGET=${_case}" ${_config_arg}
-                            "-DMESSAGE=${_msg}" -P "${VERDICT}"
+                            "-DMESSAGE=${_msg}" ${_limit} -P "${VERDICT}"
                     RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
     list(APPEND _judged ${_case})
     string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
@@ -180,7 +192,7 @@ foreach(_case IN LISTS _accepted _refused ITEMS built)
     endif()
     string(FIND "${_flat}" "${_why}" _says_why)
     string(FIND "${_said}" "contract-verdict case ${_case}" _saw_planted)
-    if(_saw_planted EQUAL -1)
+    if(_saw_planted EQUAL -1 AND NOT _case STREQUAL "hanging") # Ninja prints what a command says when it ends
         string(APPEND _wrong "\n${_case}: its planted output never reached the verdict (rc ${_rc}):\n${_said}")
     elseif(_case IN_LIST _accepted AND NOT _rc EQUAL 0)
         string(APPEND _wrong "\n${_case} (to be accepted) -- refused, rc ${_rc}:\n${_said}")
@@ -286,6 +298,32 @@ if(_mc_ninja)
     set(_config_check "the configuration asked held (Ninja Multi-Config, ${_mc_ninja})")
 endif()
 
+# A contract's own bound: hang.cmake as one, its command line holding what a list would split, its output read as
+# CTest reads it. The marker is looked for once the time a child left alive needs to write it is over.
+set(_hang "${CMAKE_CURRENT_LIST_DIR}/hang.cmake")
+unset(ENV{QB_CONTRACT_UNDER_A_BOUND}) # this contract's own: a contract started here gets its own bound
+set(_why_pass "said: a;b[c")
+set(_why_fail "hang.cmake: failed (1), for what is said above")
+set(_why_never "hang.cmake: DID NOT END -- 2 s are over")
+foreach(_case pass fail never)
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DALIVE=${WORK_DIR}/contract.alive" -DCONTRACT=2 "-DSAYS=a;b[c"
+                            -DENDS=${_case} -P "${_hang}"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+    string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
+    string(FIND "${_flat}" "${_why_pass}" _says)
+    string(FIND "${_flat}" "${_why_${_case}}" _says_why)
+    if(_says EQUAL -1 OR _says_why EQUAL -1 OR (_case STREQUAL "pass" AND NOT _rc EQUAL 0)
+       OR (NOT _case STREQUAL "pass" AND _rc EQUAL 0))
+        string(APPEND _wrong "\na contract to end: ${_case} (to say: ${_why_${_case}}) -- rc ${_rc}:\n${_said}")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
+foreach(_alive "${_out}/hanging.alive" "${WORK_DIR}/contract.alive")
+    if(EXISTS "${_alive}")
+        string(APPEND _wrong "\n${_alive}: a child of a run that was stopped went on")
+    endif()
+endforeach()
+
 list(LENGTH _accepted _n_accepted)
 list(LENGTH _refused _n_refused)
 list(LENGTH _judged _n_judged)
@@ -293,4 +331,5 @@ if(NOT _wrong STREQUAL "")
     message(FATAL_ERROR "build-contract-verdict: the verdict judged wrong:${_wrong}")
 endif()
 message(STATUS "build-contract-verdict: ${_n_judged} cases -- ${_n_accepted} accepted, ${_n_refused} refused for their "
-               "reason and `built` refused as built, the fixture built with ${_fixture_generator}; ${_config_check}")
+               "reason, `built` refused as built and `hanging` as a build that did not end, the fixture built with "
+               "${_fixture_generator}; ${_config_check}; a contract's own bound held")

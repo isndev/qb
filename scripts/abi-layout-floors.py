@@ -394,4 +394,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from bounded import bounded
+    sys.exit(bounded(lambda: main(sys.argv[1:]), 4200))  # sixteen configurations: under its CI job's 75 min

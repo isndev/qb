@@ -43,6 +43,8 @@
 #         [-DSYSROOT=..] [-DPLATFORM=..] [-DTOOLSET=..] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
+qb_bounded_contract(280)
 foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
     if(NOT ${_required})
         message(FATAL_ERROR "debug-macro-scope: ${_required} is required")

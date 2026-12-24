@@ -7508,4 +7508,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # not there under -I, as the entries run it
+    from bounded import bounded
+    sys.exit(bounded(lambda: main(sys.argv[1:]), 3600))  # a run by hand: an entry has its CTest TIMEOUT
