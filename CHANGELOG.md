@@ -2394,8 +2394,9 @@ policy.
   start: the handshake refuses the peers it cannot verify, as before. A refused start leaves no entry of its own in
   the thread's OpenSSL error queue. Witnessed in `qb-io-test-system-quic-native-alloc-failure`
   (`ACallOpensslRefusesRefusesTheStartAndLeavesNothing`, one case a call,
-  `WhatTheProgramGaveWrongIsRefusedAndLeavesNoOpensslEntryOfItsOwn`, and
-  `ATrustStoreAnAllocationRefusedRefusesNoStartAndEveryPeerItCannotVerify`).
+  `WhatTheProgramGaveWrongIsRefusedAndLeavesNoOpensslEntryOfItsOwn`,
+  `ATrustStoreAnAllocationRefusedRefusesNoStartAndEveryPeerItCannotVerify`, and, on the event loop,
+  `AServersStartRefusedByOpensslEndsInTheLoopAndTheClientsNextDatagramIsServed`).
 - **A QUIC `reset_stream()` or `stop_stream()` that an allocation refuses leaves the stream as it was (Huly QB-1284).**
   Both calls acted, then made the event that tells the stream's close, in 3.3.0 as well: when that allocation failed the
   call threw with the stream already reset, or no longer read, and the close it should have told was not. The native
