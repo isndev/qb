@@ -637,8 +637,32 @@ policy.
   3.3.0 the pass walked every slot of the table that holds them, a table that never gives one back: a core that had
   4 096 at once paid for them at each later pass with one in flight. It now walks those in flight alone, in the order
   their `onInit()` suspended, and completes them in that order (3.3.0: the table's). Instructions a pass, one tick
-  callback included, here against 3.3.0 (g++ 14, arm64): 594 against 705 with one in flight, 1 413 against 3 768 with
-  64, 600 against 13 621 with one after a burst of 4 096; with none, 333 as before.
+  callback included, here against 3.3.0 (g++ 14, arm64): 882 against 1 147 with one in flight, 1 698 against 4 206 with
+  64, 965 against 14 144 with one after a burst of 4 096; with none, 318 against 401.
+
+- **What an actor does most often costs less (Huly QB-1284).** Instructions here against 3.3.0, g++ 14 on Linux arm64
+  unless said:
+  - `defer()` and the turn that runs what it queued: 215 against 231 for one callable, 24 816 against 29 821 for 256.
+    Turns that defer up to 31 callables allocate nothing (3.3.0: a block for each sixteen): a callable stays where it
+    was put, runs there and dies there.
+  - `sleep()`: 1 001 against 1 139. `cancellable_sleep()`: 1 631 against 3 045, and 32 020 against 52 526 when it is
+    cancelled. It is one coroutine, with no allocation of its own (3.3.0: two), and no longer spawns one for its timer.
+    A cancelled one still throws `cancelled_error` where it is awaited.
+  - A registration with the loop and its end, what an io object or a timer pays: 94 against 103.
+  - `watch()` and its `unwatch()`: 1 163 against 1 715 for the only watcher of an actor, 834 against 1 184 among eight,
+    1 436 against 2 207 among 128; two allocations against four for the only one. Past 32, what a watch reads no longer
+    grows with the number of the actor's other watchers.
+  - An `ask()` with a timeout and its reply on one core: 1 298 against 1 334; with 1 000 others waiting, 1 379 against
+    6 360.
+  - A coroutine spawned that ends at once: 735 against 840. `when_all()` of two that wait: 4 263 against 4 643,
+    `when_any()` of two: 4 322 against 4 584.
+  - An actor created and destroyed: 861 against 876 (macOS arm64).
+
+- **Three members that no document named are not what they were (Huly QB-1284).**
+  `task<void>::promise_type::scheduler_`, which a program reaches through a coroutine handle, no longer holds a
+  pointer: read, it converts to the scheduler that resumes the coroutine, as before; a program that assigns it, or
+  deduces its type (`auto *s = promise.scheduler_`), no longer compiles: write `CoroutineScheduler *s`.
+  `cancellable_sleep_awaiter::state` and its type `sleep_state` are gone with the coroutine they were shared with.
 
 - **TCP resumes a suspended read through the ordinary framing loop (Huly QB-1284).** The client consumes retained
   bytes before reading the socket again. For single-byte delimiters the input pipe checks a short prefix inline
@@ -1442,7 +1466,7 @@ policy.
   `SpawnThroughput/1000` -2.3 %, `SelectFanIn/256` -1.6 %; a core's pass is unchanged (`run()` 56, `has_work()` 49).
   `flat_ptr_set::insert()` and `erase()` are forced inline on GCC and Clang for it. What costs more: a scheduler's own
   life +36 instructions (+57 with a spawn), a loop destroyed +493 and 31 per watcher still on it (teardown only),
-  `registerEvent()` + `unregisterEvent()` +12 for the pair, `ChildTokenChurn/1024` +0.35 %.
+  `ChildTokenChurn/1024` +0.35 %.
 
 - **`listener::release()` is how an io object gives its registration back (Huly QB-1246).** In 3.3.0
   `io::async::base`, the QUIC endpoint and the tcp connector called `listener::current.unregisterEvent()`, which read
@@ -3355,7 +3379,8 @@ policy.
   with their handles still recorded, and when its owner destroyed it the helper's teardown reclaimed whatever frame
   the frame pool had placed at those addresses since -- a frame of an unrelated coroutine of the next scheduler,
   which then never finished. Each of those frames now holds its helper's state as its parameter,
-  `detail::spawned_state`, whose destruction clears the slot: whether the frame ran, parked or never started. The
+  `detail::spawned_state`, whose destruction clears the slot: whether the frame ran, parked or never started;
+  `cancellable_sleep()` spawns none any more, its timer is in its own frame. The
   detached workers of `make_pipeline()`, `async_stream::backpressure()` and `debounce()` had the same defect through
   their lease (`detail::worker_lease`): a worker the reset destroyed before it ever ran left its slot behind; their
   `slot_guard` is now the worker's parameter. The inner tasks those frames awaited keep no continuation to them
@@ -3441,6 +3466,25 @@ policy.
   awaits are done, unless what is published meanwhile is wanted. Witnessed in
   `qb-core-test-system-pubsub-subscriber-states`: 28 states of a subscriber, by its id and by a service's address.
 
+- **A published event may call its bus from its constructor (Huly QB-1284).** `qb::PubSub::publish()` builds one event
+  for each subscriber. In 3.3.0 one whose constructor subscribed an actor, or unsubscribed one, had the publication go
+  on over memory the list had given back, or pass a subscriber over. A publication now reaches the subscribers of when
+  it began, each once, and what its events change is there for the next one: subscribe, unsubscribe, publish, kill.
+  Witnessed in `qb-core-test-system-pubsub-fanout`.
+
+- **A `ready_async()` or an `ask()` whose coroutine outlives its core leaves nothing behind (Huly QB-1284).** A program
+  may hold a coroutine outside every actor, and destroy it between two engines, or under another engine on the same
+  thread. In 3.3.0 the deadline of its wait stayed linked to the others of the core that had ended: destroying two such
+  coroutines wrote to the memory of the first. The end of a core now takes every deadline out of its order, and fires
+  none.
+
+- **`ready_async()` waits for an actor that is still being added (Huly QB-1284).** Asked on an actor from its own
+  constructor, or from what its `onInit()` runs before it first awaits, it answered `false` at once in 3.3.0, whatever
+  became of the actor. It now answers what the activation comes to, within its timeout.
+
+- **A core that ends with many actors alive ends in time proportional to their number (Huly QB-1284).** In 3.3.0 each
+  removal looked for the next actor from the first slot on. The actors are destroyed in the same order.
+
 - **An activation whose stash overflowed fails, even when its `onInit()` returns `true` before the core cancels it
   (Huly QB-1284).** An event that finds the stash of an Activating actor full (`VirtualCore::kActivationStashCap`) is a
   `stash_overflow` dead letter and fails the activation on the next pass, which cancels the `onInit()`. In 3.3.0 an
@@ -3460,9 +3504,11 @@ policy.
   dies at the end of `put()`, the new value in and the map within its capacity, whether its type moves or only copies.
   `clear()`, the destructor and a move assignment empty the index, then take each entry out of the list before it dies,
   so a dying value meets a consistent map; what it puts goes too, and `clear()` returns an empty map. Nothing allocates that
-  did not, and the key and value types need nothing they did not. A `put()` that memory was refused to leaves a map that
-  works on: in 3.3.0 it could leave an entry the index did not name, whose eviction took the entry of a later `put()` of
-  the same key out of the index -- never found again, its effect run a second time.
+  did not, and the key and value types need nothing they did not. A `put()` that throws --
+  memory refused, a hash, a copy of the key, a move or an assignment of the value -- leaves the key the value it had, or
+  none, and a map that works on, within its capacity: in 3.3.0 it could leave an entry the index did not name, whose
+  eviction took the entry of a later `put()` of the same key out of the index -- never found again, its effect run a
+  second time --, or a value moved from, which `find()` then answered.
 
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0 a
