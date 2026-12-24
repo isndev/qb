@@ -4613,16 +4613,24 @@ policy.
   (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesTheOldestEntryAndEmptiesTheQueue`).
 
 - **`ec_sign()`, `rsa_sign()` and `ed25519_sign()` return a signature or throw when OpenSSL is refused an allocation
-  (Huly QB-1284).** With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length of
-  4294967295, at the call that asks the signature's length and at the one that signs (OpenSSL 3.5 and 4.x):
-  `ec_sign()` returned that many octets, or 72 that verify nothing, as in 3.3.0, and so did `ed25519_sign()` handed
-  the PEM of an EC key, which signs with the key its PEM holds. The length OpenSSL answers is now held to the key's
-  own bound -- before the room for it is asked of the program: 4 GiB otherwise -- and to the room given for the
-  signature; past either, the call throws. Witnessed in
+  (Huly QB-1284).** With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length of 0
+  at the call that asks the signature's length and of 4294967295 at the one that signs (OpenSSL 3.0 to 4.0):
+  `ec_sign()` returned that many octets, 72 that verify nothing or, with no memory coming back, none at all, as in
+  3.3.0, and so did `ed25519_sign()` handed the PEM of an EC key, which signs with the key its PEM holds. A length of 0,
+  or past the room given for the signature, is now a refusal: the call throws. Witnessed in
   `qb-io-test-unit-crypto-refused-allocation`, where each allocation is refused in turn
   (`ASignatureIsARealOneOrAnException`; `ACallOpenSslRefusesForWantOfMemoryLeavesNothing` and
   `AFailureWhoseTextCannotBeBuiltLeavesNeitherEntryNorMark` hold the queue of the entry above through the same
   refusals, OpenSSL's allocations and the program's).
+
+- **`verify_password()` throws when it could not judge the password, instead of answering false (Huly QB-1284).** Argon2
+  takes 64 MiB to judge a password `hash_password()` hashed. With no memory left for them, or no thread for a hash that
+  asks for lanes, it judged nothing and `verify_password()` answered false, as in 3.3.0: the right password was a wrong
+  one while the host was short of memory. It now throws `std::runtime_error` with Argon2's reason, as `hash_password()`
+  does. A build without Argon2, whose PBKDF2 or base64 OpenSSL refuses memory to, throws as well. Everything else is
+  answered as before: false for a wrong password, for a text that is no hash and for a length past INT_MAX. Witnessed in
+  `qb-io-test-unit-crypto-refused-allocation` (`ARightPasswordIsNoWrongOneForWantOfMemory`,
+  `ARightPasswordIsNoWrongOneForWantOfAThread`).
 
 - **The `error()` of a refused `ssl::Context` setting names the OpenSSL error of its own call, and the thread's OpenSSL
   error queue keeps what the call found there -- where OpenSSL does not empty it, or drop its oldest past 15 entries,

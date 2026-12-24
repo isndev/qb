@@ -1134,7 +1134,7 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `static std::vector<unsigned char> hkdf(const std::vector<unsigned char>& ikm, const std::vector<unsigned char>& salt, const std::vector<unsigned char>& info, size_t output_length, DigestAlgorithm = DigestAlgorithm::SHA256)`
 *   `static std::vector<unsigned char> derive_key(const std::string& password, const std::vector<unsigned char>& salt, size_t key_length, KdfAlgorithm = KdfAlgorithm::Argon2, int iterations = 10000, const Argon2Params& = Argon2Params())`
 *   `static std::string hash_password(const std::string& password, Argon2Variant = Argon2Variant::Argon2id)` — Argon2 hash-with-params string.
-*   `static bool verify_password(const std::string& password, const std::string& hash)`
+*   `static bool verify_password(const std::string& password, const std::string& hash)` — false for a wrong password and for a text that is no hash. Throws `std::runtime_error` when the password could not be judged (no memory left -- Argon2 takes 64 MiB -- or no thread): never take that for a wrong password.
 
 ### Asymmetric crypto & signatures (PEM unless noted)
 *   `static std::pair<std::string,std::string> generate_rsa_keypair(int bits = 2048)` — `{private, public}`.

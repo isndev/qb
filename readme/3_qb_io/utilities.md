@@ -117,7 +117,7 @@ using C = qb::crypto;
 
 // Password hashing (Argon2id by default) -> self-describing encoded string.
 std::string stored = C::hash_password("correct horse battery staple");
-bool ok            = C::verify_password("correct horse battery staple", stored);
+bool ok            = C::verify_password("correct horse battery staple", stored); // throws when it could not judge
 
 // Lower-level derivation
 auto salt = C::generate_salt(16);
@@ -417,6 +417,7 @@ A log record owns its text: nanolog's writer thread formats it later, so every a
 - **The `std::string` digest overloads return raw bytes.** `sha256("x")` is 32 bytes, not 64 hex characters (the header's Doxygen said otherwise through 3.3). Hex is a separate `to_hex_string` call whose default range is **uppercase**. _(`qb/src/qb/io/crypto.cpp:180-190`; `qb/src/qb/io/crypto.h:405`.)_
 - **Empty result means authentication failure — for AEAD only.** `crypto::decrypt` returns an empty vector when a GCM or ChaCha20-Poly1305 tag fails _(`qb/src/qb/io/crypto.h:666-670`)_, and `verify_token` returns an empty string on a failed check _(`qb/src/qb/io/crypto.h:914`)_. A **CBC** algorithm does not: a failed final block **throws** `std::runtime_error` instead. `encrypt` and `decrypt` also throw `std::invalid_argument` on a wrong-size key or IV — the length requirement is exact, not a minimum. Branch on emptiness *and* be ready for the throw. _(`qb/src/qb/io/crypto_modern.cpp:47-61`, `:268`, `:370-371`.)_
 - **Everything on this page is synchronous, and some of it is expensive.** `hash_password` defaults to Argon2id with the 64 MiB `Argon2Params` memory cost, and its no-libargon2 fallback is 100 000 PBKDF2 iterations _(`qb/src/qb/io/crypto.h:793-803`, `:952`; `qb/src/qb/io/crypto_advanced.cpp:431`)_; `generate_rsa_keypair(2048)` is the most expensive call in the header; decompression with no `max` is unbounded. None of these belongs on a `VirtualCore` — see [what has no coroutine form](./gaps.md#cryptography-and-compression-are-cpu-work-on-the-calling-thread).
+- **An exception out of `verify_password` is no verdict.** It answers `false` for a wrong password and for a text that is no hash, and throws `std::runtime_error` when it could not judge: no memory left for Argon2's 64 MiB, or no thread. Answer that request with an error of the server's, not with "wrong password".
 - **`generate_random_string` is not cryptographic.** It is a Mersenne Twister. Use `generate_secure_random_string`, `generate_random_bytes`, or `generate_salt` for any security-sensitive value. _(`qb/src/qb/io/crypto.h:292-365`.)_
 - **JWT and token TTLs are wall-clock seconds.** `create_token`'s `expires_in`/`not_before` and `generate_token`'s `ttl` resolve to whole-second `exp`/`nbf` claims evaluated against `system_clock`. Sub-second precision is lost and expiry follows wall-clock changes — by design, since expiry is a `wall_time` concept. _(`qb/src/qb/io/crypto_jwt.h:189-197`; `qb/src/qb/io/crypto.h:901-914`.)_
 - **`u_port()` returns `0` on failure.** A missing, malformed, or out-of-range port yields `0`, which is indistinguishable from an explicit `:0`. Check `is_valid()` and the raw `port()` string if `0` is meaningful in your scheme. _(`qb/src/qb/io/uri.h:600-610`.)_

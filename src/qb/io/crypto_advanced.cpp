@@ -474,6 +474,9 @@ crypto::verify_password(const std::string &password, const std::string &hash) {
                                password.length(), // Password length
                                type               // Argon2 variant from the hash
     );
+    // With no memory or no thread left the password was not judged: false would refuse the right one (Huly QB-1284).
+    if (result == ARGON2_MEMORY_ALLOCATION_ERROR || result == ARGON2_THREAD_FAIL)
+        throw std::runtime_error("Password verification failed: " + std::string(argon2_error_message(result)));
 
     return (result == ARGON2_OK);
 #else
@@ -523,7 +526,13 @@ crypto::verify_password(const std::string &password, const std::string &hash) {
     try {
         salt        = base64_decode(salt_base64);
         stored_hash = base64_decode(stored_hash_base64);
+    } catch (const std::bad_alloc &) {
+        throw;
     } catch (const std::exception &) {
+        // OpenSSL answers an error for a text that is no whole quanta, and for any when it is out of memory: the password was
+        // not judged then (Huly QB-1284).
+        if (salt_base64.size() % 4 == 0 && stored_hash_base64.size() % 4 == 0)
+            throw;
         return false; // Invalid base64 encoding
     }
 
@@ -533,10 +542,12 @@ crypto::verify_password(const std::string &password, const std::string &hash) {
     if (password.length() > int_max || salt.size() > int_max || stored_hash.size() > int_max) {
         return false; // an OpenSSL int length would wrap (Huly QB-973): not a verifiable hash
     }
+    if (iterations < 1 || stored_hash.empty())
+        return false; // nothing PBKDF2 derives
     if (PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.length()), salt.data(), static_cast<int>(salt.size()), iterations,
                           EVP_sha256(), static_cast<int>(stored_hash.size()), computed_hash.data())
         != 1) {
-        return detail::openssl_error_drain{}.refused();
+        throw std::runtime_error(detail::openssl_error_drain{}.refused("PBKDF2 password verification failed (Argon2 fallback)"));
     }
 
     // Compare in constant time
