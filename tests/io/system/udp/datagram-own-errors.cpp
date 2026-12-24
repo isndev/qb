@@ -7638,6 +7638,58 @@ TEST(UdpDatagramOwnErrors, WhatTheSocketRefusesOfAnEndingObjectsLastPassStaysFor
     qb::io::async::listener::current.clear();
 }
 
+// The mark of a raw build that was cut is a record as any for what ends an object and for what starts it again: the
+// head of the queue of a handler that then answers twice and disconnects, it is retired by the last pass -- one
+// write, counted, nothing of the build sent --, and the two answers behind it leave; with a socket that refuses that
+// last pass it stays queued, the head, with the answers, and the object started again retires it and sends them.
+TEST(UdpDatagramOwnErrors, AMarkAtTheHeadOfAnEndingObjectsQueueIsRetiredByItsLastPassOrAtItsRestart) {
+    const std::size_t one = queued_size_of(3), mark = queued_size_of(0);
+    for (const bool refused_first : {false, true}) {
+        SCOPED_TRACE(refused_first ? "the socket refuses the last pass: the mark is the head at the restart"
+                                   : "the mark is the head of the last pass");
+        qb::io::async::init();
+        {
+            qb::io::udp::socket client, other;
+            ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+            ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+            ASSERT_EQ(client.set_nonblocking(true), 0);
+            Paced server;
+            ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+            server.per_request   = 2;
+            server.cuts_first    = true;
+            server.then          = ends::disconnects;
+            const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+            server.start();
+            ASSERT_EQ(client.write("ask", 3, server_at), 3);
+            ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+            if (refused_first)
+                server.refuse_after = 0; // the socket takes nothing of the last pass
+            qb::io::async::run(EVRUN_NOWAIT);
+            ASSERT_EQ(server.received, 1u);
+            EXPECT_EQ(server.peak, mark + 2 * one) << "the handler did not leave a mark and two answers";
+            EXPECT_EQ(server.disconnected_events, 1u);
+            if (refused_first) {
+                EXPECT_EQ(server.writes, 0u);
+                EXPECT_EQ(server.pendingWrite(), mark + 2 * one) << "what the socket refused did not stay queued, the mark first";
+                EXPECT_EQ(server.dropped_writes(), 0u) << "a mark was counted before a write() met it";
+                server.refuse_after = static_cast<std::size_t>(-1);
+                server.then         = ends::never;
+                server.cuts_first   = false;
+                ASSERT_NO_FATAL_FAILURE(open_again(server));
+                server.start();
+                EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }, 2000ms))
+                    << "a queue whose head is a mark never left once the object was started again";
+            }
+            EXPECT_EQ(server.pendingWrite(), 0u) << "the last pass stopped at the mark";
+            EXPECT_EQ(server.writes, 3u) << "one write for the mark, one an answer";
+            EXPECT_EQ(server.dropped_writes(), 1u) << "the build that was cut is counted once";
+            EXPECT_EQ(received_of(client, 2), 2u) << "the two answers queued behind the mark";
+            EXPECT_EQ(take_all(client), 0u) << "something of the build that was cut left";
+        }
+        qb::io::async::listener::current.clear();
+    }
+}
+
 // An object destroyed after the pass of a handler that answered in several datagrams: they have left, the pass
 // wrote them (red before: the first alone). Up to the budget of a pass -- an object that does not end has its other
 // passes, and one destroyed before them takes what is still queued with it, as it takes anything queued.
