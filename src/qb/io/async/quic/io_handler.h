@@ -6,10 +6,12 @@
 #ifndef QB_IO_ASYNC_QUIC_IO_HANDLER_H_
 #define QB_IO_ASYNC_QUIC_IO_HANDLER_H_
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -26,6 +28,11 @@
 #include <qb/utility/type_traits.h>
 #include "events.h"
 #include "stream.h" /* detail::session_base: what only the registry knows of a session's stream */
+
+namespace qb::io::async {
+template <typename _Derived>
+class with_timeout; // io.h: the inactivity timer a session may have (`use<T>::timeout`)
+} // namespace qb::io::async
 
 namespace qb::io::async::quic {
 struct stream_key {
@@ -165,7 +172,9 @@ private:
     // How many taken-out sessions left their streams unended since the last settlement: counted by a session's
     // destruction (`session_base::_taken_out_notice`) and by a disposal outside its end; read by settle_taken_out()
     // after each drain of the facade's endpoint (`endpoint::drained()`). Created at the first take-out
-    // (atomic -- a session is still destroyed on its loop's thread only, as every session).
+    // (atomic -- a session is still destroyed on its loop's thread only, as every session). The first of two counts: the
+    // second is read by nobody. A session let go that is not counted any more points there: its notice says whether the
+    // registry still is (`outlived()`).
     std::shared_ptr<std::atomic<std::size_t>> _taken_out_deaths;
     // The finishes on the stack (`finish_session()`), innermost first, each told when its session's FIN went out: a
     // finish of itself its on(eos) made sent one, and the finish around it a second.
@@ -184,12 +193,17 @@ public:
         end_(); // its sessions let go while every member lives, nothing taken in after (Huly QB-1284)
     }
 
+    /// The table itself. A session kept past the registry's end by its owner taken from here ends with the registry
+    /// (`ends_with_the_registry()`); one the program takes out of the table itself is the program's: disposed of after
+    /// the registry's end, it reads its server.
     [[nodiscard]] session_map_t &
     sessions() noexcept {
+        hands_out();
         return _sessions;
     }
     [[nodiscard]] session_map_t const &
     sessions() const noexcept {
+        hands_out();
         return _sessions;
     }
     [[nodiscard]] std::size_t
@@ -257,44 +271,26 @@ public:
     /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] std::shared_ptr<StreamSession>
     session_handle(std::uint64_t stream_id) noexcept {
-        if (auto exact = session_handle(0, stream_id))
-            return exact;
-        std::shared_ptr<StreamSession> match;
-        for (auto &entry : _sessions) {
-            if (entry.first.stream_id != stream_id)
-                continue;
-            if (match)
-                return nullptr;
-            match = entry.second;
-        }
-        return match;
+        hands_out();
+        return owner_of(stream_id);
     }
 
     [[nodiscard]] std::shared_ptr<StreamSession>
     session_handle(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
-        auto it = _sessions.find({connection_id, stream_id});
-        return it == _sessions.end() ? nullptr : it->second;
+        hands_out();
+        return owner_of(connection_id, stream_id);
     }
     /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] std::shared_ptr<const StreamSession>
     session_handle(std::uint64_t stream_id) const noexcept {
-        if (auto exact = session_handle(0, stream_id))
-            return exact;
-        std::shared_ptr<const StreamSession> match;
-        for (auto const &entry : _sessions) {
-            if (entry.first.stream_id != stream_id)
-                continue;
-            if (match)
-                return nullptr;
-            match = entry.second;
-        }
-        return match;
+        hands_out();
+        return owner_of(stream_id);
     }
 
     [[nodiscard]] std::shared_ptr<const StreamSession>
     session_handle(std::uint64_t connection_id, std::uint64_t stream_id) const noexcept {
-        auto it = _sessions.find({connection_id, stream_id});
-        return it == _sessions.end() ? nullptr : it->second;
+        hands_out();
+        return owner_of(connection_id, stream_id);
     }
 
     [[nodiscard]] StreamSession *
@@ -868,7 +864,7 @@ private:
         auto end = stream_end::open;
         end_then_give(
             [&] {
-                if (auto session = session_handle(ev.connection_id, ev.id))
+                if (auto session = owner_of(ev.connection_id, ev.id))
                     end = hand_over_kept(ep, std::move(session), server_role);
             },
             [&] { give(ev.connection_id, ev.id, later); });
@@ -1412,8 +1408,7 @@ private:
     void
     remember_taken_out(stream_key const &key, std::shared_ptr<StreamSession> const &session, bool input_owed, std::size_t unread = 0) noexcept {
         try {
-            if (!_taken_out_deaths)
-                _taken_out_deaths = std::make_shared<std::atomic<std::size_t>>(0);
+            make_the_counts();
             index_if_new_(key, _taken_out.insert_or_assign(key, taken_out{session, input_owed, unread, tracked(*session)._fin_went}).second);
             tracked(*session)._taken_out_notice = _taken_out_deaths;
         } catch (...) {
@@ -1454,11 +1449,12 @@ private:
         }
     }
 
-    /// A session whose entry leaves the list while it lives: its destruction is no longer counted.
-    static void
+    /// A session whose entry leaves the list while it lives: its destruction is no longer counted, and it still knows
+    /// whether the registry is there (`outlived()`).
+    void
     untrack_notice(StreamSession &session) noexcept {
         if constexpr (tracks_stream())
-            tracked(session)._taken_out_notice.reset();
+            tracked(session)._taken_out_notice = uncounted();
     }
 
     /// Whether a taken-out session left its stream unended: it was destroyed, or disposed of outside its end -- told by
@@ -2235,6 +2231,8 @@ private:
     let_go(typename session_map_t::iterator at) noexcept {
         std::shared_ptr<StreamSession> session = std::move(at->second);
         erase_indexed_(at);
+        if (owned_elsewhere(session)) [[unlikely]]
+            may_outlive(*session);
         release_under_a_frame(std::move(session));
     }
 
@@ -2489,46 +2487,36 @@ private:
     /// The registry's end, from a destructor's body -- `endpoint_with_sessions`'s, else its own (Huly QB-1284): every
     /// session let go while its members live, nothing taken in after. They die after its own body, `_sessions` -- the
     /// first declared -- last: a session the table let go there ran its destructor, the program's code, after the
-    /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a
-    /// session read them freed. The sessions go in the order the table's own destruction let them go, 3.3.0's -- its
-    /// slots ascending, each slot's chain from its head --, taking the slot's head again after each release: no place is
-    /// held across one, and nothing is allocated. An erase never rehashes, and nothing is taken in from the first
-    /// release on, so the slots stay where they are. A release here takes no frame of the endpoint (`release_at_end_()`).
-    /// From the first release on, an admission is refused -- `registerSession()` and `register_stream_session()`, the facades'
+    /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a session read
+    /// them freed. The table lets them go itself, in 3.3.0's order: each entry leaves it before its session is released,
+    /// each slot's head is read again after, and a destructor may take out any other. It must not change its number of
+    /// slots: an admission is refused from here on -- `registerSession()` and `register_stream_session()`, the facades'
     /// `open_stream_session()` and the data for a new stream answer nullptr for a key not registered, nothing
-    /// constructed --, a session taken out is not kept (`remember_taken_out()` is not reached), and nothing is listed
-    /// (`index_if_new_()`). The walk makes as many releases as the table held when it began; what a destructor put in
-    /// through the mutable `sessions()` is let go by one more pass, of as many releases as the table holds then.
+    /// constructed --, and what a destructor puts in through the mutable `sessions()` finds a table that does not grow.
+    /// One put in behind the walk goes with a second one. A session taken out is not kept (`remember_taken_out()` is not
+    /// reached), and nothing is allocated here.
+    /// A session is released with no frame of the endpoint, which a frame cannot protect here. Where the registry takes
+    /// frames, its endpoint is its derived class (or a base of it), so a base subobject of the object being destroyed:
+    /// its destruction has begun, and only that destruction ends the endpoint. A session's destructor that destroyed it
+    /// again -- the owner deleted a second time, or its destructor called -- is a double destruction, undefined before
+    /// any frame is read: the object's own parts already died, and its storage is freed under the destructors still
+    /// running. And a frame needs a live endpoint: a class that derives from the registry before its endpoint has
+    /// destroyed the endpoint by now -- a frame would be written into it -- where the defaulted destructor of 3.3.0 read
+    /// nothing of it.
     void
     end_() noexcept {
         // A callback can destroy its facade. Detach the frames before they return to a dead registry.
         for (auto *caller = _disposing; caller; caller = caller->previous)
             caller->registry = nullptr;
-        _ending            = true;
-        const auto head_of = [this](std::size_t slot) noexcept { // a slot's chain, through the table's detail access
-            return ska::detailv10::slot_access::head(_sessions, slot);
-        };
-        auto left = _sessions.size();
-        for (std::size_t slot = 0; left > 0 && slot < _sessions.bucket_count(); ++slot)
-            for (auto head = head_of(slot); left > 0 && head != _sessions.end(); head = head_of(slot), --left)
-                release_at_end_(head);
-        for (left = _sessions.size(); left > 0 && !_sessions.empty(); --left)
-            release_at_end_(_sessions.begin());
-    }
-
-    /// A session let go at the registry's end: out of the table, then its owner released -- with no frame of the
-    /// endpoint, which a frame cannot protect here. Where the registry takes frames, its endpoint is its derived class
-    /// (or a base of it), so a base subobject of the object being destroyed: its destruction has begun, and only that
-    /// destruction ends the endpoint. A session's destructor that destroyed it again -- the owner deleted a second time,
-    /// or its destructor called -- is a double destruction, undefined before any frame is read: the object's own parts
-    /// already died, and its storage is freed under the destructors still running. And a frame needs a live endpoint:
-    /// a class that derives from the registry before its endpoint has destroyed the endpoint by now -- a frame would be
-    /// written into it -- where the defaulted destructor of 3.3.0 read nothing of it.
-    void
-    release_at_end_(typename session_map_t::iterator at) noexcept {
-        std::shared_ptr<StreamSession> last = std::move(at->second);
-        erase_indexed_(at);
-        last.reset();
+        _ending = true;
+        if (_sessions.empty())
+            return;
+        if (_handed_out || owns_itself()) [[unlikely]]
+            end_those_owned_elsewhere();
+        _sessions.max_load_factor(std::numeric_limits<float>::max());
+        _sessions.clear();
+        if (!_sessions.empty()) [[unlikely]]
+            _sessions.clear();
     }
 
     // What a disposal left at a hand-over (Huly QB-1283). At the end of the class: the lines other repositories cite
@@ -2664,10 +2652,123 @@ private:
         return {nullptr, true};
     }
 
+    // A session that outlives the registry: someone else owns it (Huly QB-1284). At the end of the class: the lines other
+    // repositories cite above it do not move.
+
+    /// The two counts a session's notice points to, made at the first one (`_taken_out_deaths`).
+    void
+    make_the_counts() {
+        if (_taken_out_deaths)
+            return;
+        const auto both   = std::make_shared<std::array<std::atomic<std::size_t>, 2>>();
+        _taken_out_deaths = {both, both->data()};
+    }
+    /// The count nobody reads, as a notice points to it. Once the counts are made.
+    [[nodiscard]] std::shared_ptr<std::atomic<std::size_t>>
+    uncounted() const noexcept {
+        return {_taken_out_deaths, _taken_out_deaths.get() + 1};
+    }
+
+    /// By stream id alone: connection 0's session, else the only one of that id: every session read.
+    [[nodiscard]] std::shared_ptr<StreamSession>
+    owner_of(std::uint64_t stream_id) const noexcept {
+        if (auto exact = owner_of(0, stream_id))
+            return exact;
+        std::shared_ptr<StreamSession> match;
+        for (auto const &entry : _sessions) {
+            if (entry.first.stream_id != stream_id)
+                continue;
+            if (match)
+                return nullptr;
+            match = entry.second;
+        }
+        return match;
+    }
+    /// The owner of a session of the registry, for a call of the registry's own: nothing is handed out.
+    [[nodiscard]] std::shared_ptr<StreamSession>
+    owner_of(std::uint64_t connection_id, std::uint64_t stream_id) const noexcept {
+        const auto at = _sessions.find({connection_id, stream_id});
+        return at == _sessions.end() ? nullptr : at->second;
+    }
+
+    /// Whether the program was ever given an owner of a session, or the table: with none given, a session let go has no
+    /// owner but the calls of the registry on the stack, and nothing is asked of it.
+    mutable bool _handed_out = false;
+
+    /// The program is given an owner, or the table. Once the registry ends, every session it still holds ends with it
+    /// there: one a destructor keeps then is one the program keeps past that end.
+    void
+    hands_out() const noexcept {
+        _handed_out = true;
+        if (_ending) [[unlikely]]
+            for (auto const &[key, session] : _sessions)
+                ends_with_the_registry(*session);
+    }
+    /// A class whose objects give owners of themselves (`std::enable_shared_from_this`).
+    [[nodiscard]] static constexpr bool
+    owns_itself() noexcept {
+        return requires(StreamSession &session) { session.weak_from_this(); };
+    }
+    /// Whether someone else may own a session the registry holds no more: the program, or a call of the registry on the
+    /// stack, for which the answer changes nothing.
+    [[nodiscard]] bool
+    owned_elsewhere(std::shared_ptr<StreamSession> const &session) const noexcept {
+        return (_handed_out || owns_itself()) && session.use_count() > 1;
+    }
+
+    /// A session let go while someone else owns it keeps a notice of the registry, so that a `dispose()` made after the
+    /// server's destruction tells no server (`outlived()`): it read the one destroyed. None for a session disposed of --
+    /// its `dispose()` answers at once --, nor for one taken out, whose notice counts its death. With no room for the
+    /// counts it is disposed of now, nothing told: what is left to it is that `dispose()`.
+    QB_NOINLINE QB_COLD void
+    may_outlive(StreamSession &session) noexcept {
+        if constexpr (qb::detail::has_part<StreamSession, quic::client, detail::session_base>) {
+            auto &notice = detail::session_part(session)._taken_out_notice;
+            if (disposed(session) || !notice.expired())
+                return;
+            try {
+                make_the_counts();
+                notice = uncounted();
+            } catch (...) {
+                session_io(session)._is_disposed = true;
+            }
+        }
+    }
+
+    /// A session the registry's end lets go while someone else owns it ends with the registry: disposed of, with nothing
+    /// told -- its server is being destroyed. From then on it is not connected, takes no output, dispatches nothing it is
+    /// handed, and its `dispose()` does nothing; its inactivity timer (`use<T>::timeout`), if it has one, is stopped. It
+    /// was left as it was, with a `server()` that names a destroyed object, which its `dispose()` told of its end.
+    QB_NOINLINE QB_COLD static void
+    ends_with_the_registry(StreamSession &session) noexcept {
+        if constexpr (qb::detail::has_part<StreamSession, quic::client, detail::session_base>) {
+            session_io(session)._is_disposed = true;
+            if constexpr (requires { requires !std::is_void_v<qb::detail::found_part<StreamSession, with_timeout>>; })
+                static_cast<qb::detail::found_part<StreamSession, with_timeout> &>(session).setTimeout({});
+        }
+    }
+
+    /// The registry's end, before the first release: the sessions someone else owns (`ends_with_the_registry()`).
+    QB_NOINLINE QB_COLD void
+    end_those_owned_elsewhere() noexcept {
+        for (auto const &[key, session] : _sessions)
+            if (session.use_count() > 1)
+                ends_with_the_registry(*session);
+    }
+
+    /// Whether the registry that let this session go was destroyed since: its notice points to nothing any more.
+    template <typename Session>
+    [[nodiscard]] static bool
+    outlived(detail::session_base<Session> const &session) noexcept {
+        const std::weak_ptr<std::atomic<std::size_t>> none;
+        auto const                                   &notice = session._taken_out_notice;
+        return notice.expired() && (none.owner_before(notice) || notice.owner_before(none));
+    }
+
     template <typename, typename, typename>
     friend class endpoint_with_sessions; // ends the registry from its own destructor
     template <typename>
-    friend class qb::io::async::buffered_io; // a session's dispose() asks whether the registry ends
+    friend class qb::io::async::buffered_io; // a session's dispose() asks whether the registry ends, and whether it has ended
 };
 
 /**
@@ -2737,13 +2838,13 @@ public:
     /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     flush_stream_session(std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(stream_id);
+        const auto session = handler_type::owner_of(stream_id);
         return session && flush_stream_session(*session);
     }
 
     bool
     flush_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(connection_id, stream_id);
+        const auto session = handler_type::owner_of(connection_id, stream_id);
         return session && flush_stream_session(*session);
     }
 
@@ -2759,13 +2860,13 @@ public:
     /// By stream id alone: every session of the registry read when no connection 0 holds it -- on a server, name the connection.
     bool
     finish_stream_session(std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(stream_id);
+        const auto session = handler_type::owner_of(stream_id);
         return session && finish_stream_session(*session);
     }
 
     bool
     finish_stream_session(std::uint64_t connection_id, std::uint64_t stream_id) {
-        auto session = handler_type::session_handle(connection_id, stream_id);
+        const auto session = handler_type::owner_of(connection_id, stream_id);
         return session && finish_stream_session(*session);
     }
 

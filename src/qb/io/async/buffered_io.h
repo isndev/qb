@@ -6,6 +6,7 @@
 #ifndef QB_IO_ASYNC_BUFFERED_IO_H_
 #define QB_IO_ASYNC_BUFFERED_IO_H_
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -39,6 +40,8 @@ namespace detail {
 /// A facade can forward its two-id notification after registering a successor. Save the caller for
 /// that synchronous call only. Nested notifications restore the outer caller even on an exception.
 /// The inherited overload needs no such scope: the registry already checked identity on its way in.
+/// A call's local, and nothing else: no `new`, no copy, no move -- the calls end innermost first, each taking itself off the
+/// registry's chain, and one that ended out of its turn left a frame that is gone on it.
 template <typename Registry>
 struct disposal {
 private:
@@ -56,7 +59,7 @@ public:
         , previous(owner._disposing)
         , connection_id(connection)
         , stream_id(stream)
-        , keep(owner.session_handle(connection, stream)) {
+        , keep(owner.owner_of(connection, stream)) {
         // Pin a matching entry so its address cannot be recycled during the callback.
         if (keep.get() != object)
             keep.reset();
@@ -71,11 +74,17 @@ public:
 #pragma GCC diagnostic pop
 #endif
     }
-    disposal(disposal const &)            = delete;
-    disposal &operator=(disposal const &) = delete;
+    disposal(disposal const &)               = delete;
+    disposal &operator=(disposal const &)    = delete;
+    disposal(disposal &&)                    = delete;
+    disposal    &operator=(disposal &&)      = delete;
+    static void *operator new(std::size_t)   = delete;
+    static void *operator new[](std::size_t) = delete;
     ~disposal() {
-        if (registry)
-            registry->_disposing = previous;
+        if (!registry)
+            return;
+        assert(registry->_disposing == this && "a disposal's frame ended out of its turn: it is a local of the call it frames");
+        registry->_disposing = previous;
     }
 };
 
@@ -446,11 +455,15 @@ public:
     /// its own that was false the server was never told and kept the session, with a `connection_id()` or an `id()`
     /// of its own the server was told of another stream, with a `server()` of its own another object was told, or
     /// nothing compiled (Huly QB-1284). A class built on this one directly has no such part and is asked itself.
+    /// Past its server's destruction a session ends without a word: one the server held then was disposed of by it, and
+    /// this does nothing; one it had let go before is disposed of here, no handler run, nothing of the server read.
     void
     dispose() {
         if (_is_disposed)
             return;
         _is_disposed = true;
+        if (outlived_its_server()) [[unlikely]]
+            return;
 
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             [[maybe_unused]] const auto frame = frame_of_its_server(); // its handler alone (Huly QB-1284)
@@ -542,6 +555,20 @@ protected:
     }
 
 private:
+    /// Whether this is a QUIC server's session whose server let it go -- unregistered, its stream closed, its
+    /// connection's sessions cleared -- while someone else owned it, and was destroyed since (Huly QB-1284).
+    [[nodiscard]] bool
+    outlived_its_server() noexcept {
+        using session_type = qb::detail::part_t<_Derived, quic::client>;
+        if constexpr (requires { requires session_type::has_server; }) {
+            using server_type   = std::remove_cvref_t<decltype(qb::detail::part<quic::client>(derived()).server())>;
+            using registry_type = qb::detail::part_t<server_type, quic::io_handler>;
+            if constexpr (!std::is_same_v<registry_type, server_type>)
+                return registry_type::outlived(qb::detail::part<quic::client>(derived()));
+        }
+        return false;
+    }
+
     /// No frame: what every session whose server has no endpoint frame gets -- a TCP server's, a client's --, empty and
     /// trivially destructible, so that its dispose is the same instructions as without one.
     struct no_frame {};
