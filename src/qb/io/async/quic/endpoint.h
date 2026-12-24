@@ -586,11 +586,11 @@ protected:
             kept[peer] = true;
             _pending_closes.push_back(pending_close{std::move(event), false});
         };
-        // The batch a drain is telling, from the event after the one whose handler runs; with none, the batch a failed
-        // registration kept, from the event that failed.
-        auto &rest = _active_batch ? *_active_batch : _batch;
-        for (auto i = _batch_at; i < rest.size(); ++i)
-            take(rest[i]);
+        // The batch a drain is telling, from the event after the one whose handler runs. A batch kept between drains
+        // holds nothing for a take-out: close() tells it first, and a failed transport told every peer's close itself.
+        if (_active_batch)
+            for (auto i = _batch_at; i < _active_batch->size(); ++i)
+                take((*_active_batch)[i]);
         for (auto &event : held)
             take(event);
         for (std::size_t i = 0; i < peers.size(); ++i) {
