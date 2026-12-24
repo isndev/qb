@@ -819,6 +819,23 @@ struct keeps_all_virtually : virtual qb::string_to_lower {};
 struct keeps_all_twice
     : keeps_all
     , keeps_all_virtually {};
+/// Two traits with a `fold_in_place` of their own, over one that has none, and which do not name themselves.
+struct adds_fold_in_place : qb::string_to_lower {
+    static void
+    fold_in_place(char *text, std::size_t n) noexcept {
+        for (std::size_t i = 0; i < n; ++i)
+            text[i] = '?';
+    }
+};
+struct names_itself_without_fold_in_place : qb::string_to_lower {
+    using folds_as = names_itself_without_fold_in_place;
+};
+struct adds_fold_in_place_over_named : names_itself_without_fold_in_place {
+    static void
+    fold_in_place(char *text, std::size_t n) noexcept {
+        adds_fold_in_place::fold_in_place(text, n);
+    }
+};
 struct redeclares_convert_final final : qb::string_to_lower {
     QB_TEST_UPPER_CONVERT
 };
@@ -884,6 +901,18 @@ TEST(IcaseMapTraitPaths, AFoldKeptUnderAnotherConvertServesNoLookup) {
     expect_every_short_key_found<redeclares_convert_privately>(0u);
     expect_every_short_key_found<imports_fold_and_redeclares_convert>(0u);
     expect_every_short_key_found<redeclares_convert_over_named_final>(0u);
+}
+
+// The map asks for a fold_in_place() the trait that names itself, or what it has from a base that does. A function of that
+// name in any other is the program's, for a use of its own: a string given up is converted, as in 3.3.0.
+TEST(IcaseMapTraitPaths, AFoldInPlaceOfATraitThatDoesNotNameItselfIsNotTheMaps) {
+    const auto check = [](auto &map) {
+        EXPECT_TRUE(map.try_emplace(std::string("Content-Security-Policy-Report-Only"), 1).second);
+        EXPECT_EQ(map.begin()->first, "content-security-policy-report-only");
+        EXPECT_TRUE(map.has("CONTENT-SECURITY-POLICY-REPORT-ONLY"));
+    };
+    on_both_kinds<adds_fold_in_place>(check);
+    on_both_kinds<adds_fold_in_place_over_named>(check);
 }
 
 struct account {

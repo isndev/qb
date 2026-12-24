@@ -360,7 +360,10 @@ class icase_kept {
     static consteval bool
     keeps_fold_in_place() {
         if constexpr (two_paths)
-            return requires(char *text, std::size_t size) { icase_two_paths<Trait, Owner>::fold_in_place(text, size); };
+            return requires(char *text, std::size_t size) {
+                Owner::fold_in_place(text, size);
+                icase_two_paths<Trait, Owner>::fold_in_place(text, size);
+            };
         else
             return false;
     }
