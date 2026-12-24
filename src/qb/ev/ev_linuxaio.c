@@ -274,6 +274,39 @@ linuxaio_fd_rearm(EV_P_ int fd) {
     fd_change(EV_A_ fd, EV_ANFD_REIFY);
 }
 
+/* The backend ends here and the loop goes on as an epoll loop, on the epoll set it embeds: upstream's road for a
+ * context that cannot be made again (linuxaio_poll()), and the one a refusal takes (linuxaio_refused()). */
+ecb_cold static void
+linuxaio_becomes_epoll(EV_P) {
+    linuxaio_free_arrays(EV_A);
+    ev_io_stop(EV_A_ & linuxaio_epoll_w);
+    ev_ref(EV_A);
+    linuxaio_ctx = 0;
+
+    backend        = EVBACKEND_EPOLL;
+    backend_modify = epoll_modify;
+    backend_poll   = epoll_poll;
+}
+
+/* qev (qb Huly QB-1284): io_submit or io_getevents failed with an errno the call does not have -- of io_submit EAGAIN,
+ * EBADF, EFAULT, EINTR and EINVAL, of io_getevents EFAULT, EINTR and EINVAL --, in a loop both worked for as it came
+ * up: a seccomp filter put on the process since. Taken for fatal, it ended the process at that pass. The context is
+ * given up, every descriptor with a request in it is armed again, and the loop goes on as an epoll loop: the next
+ * reify adds each to the embedded set, where the descriptors io_submit never took already are. */
+ecb_noinline ecb_cold static void
+linuxaio_refused(EV_P) {
+    int fd;
+
+    evsys_io_destroy(linuxaio_ctx); /* refused as well, or not: nothing reads the context again */
+    linuxaio_submitcnt = 0;
+
+    for (fd = 0; fd < linuxaio_iocbpmax; ++fd)
+        if (linuxaio_iocbps[fd]->io.aio_buf)
+            linuxaio_fd_rearm(EV_A_ fd);
+
+    linuxaio_becomes_epoll(EV_A);
+}
+
 /* qev (qb Huly QB-1283): the descriptors io_submit refuses -- a terminal polled for input -- are watched
  * in the embedded epoll set, and the set through its own descriptor's poll here. A watcher stopped on one of them has
  * it taken out of the set by its reify (linuxaio_modify()), but a completion of the set's poll posted before -- the
@@ -445,7 +478,10 @@ linuxaio_get_events(EV_P_ ev_tstamp timeout) {
         if (res < 0) {
             if (errno == EINTR)
                 interrupted = 1; /* ignored, retry without waiting */
-            else
+            else if (errno != EFAULT && errno != EINVAL) {
+                linuxaio_refused(EV_A); /* no wait: the next pass is an epoll one */
+                return;
+            } else
                 ev_syserr("(libev) linuxaio io_getevents");
         } else if (res) {
             /* at least one event available, handle them */
@@ -542,14 +578,7 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
                     /* TODO: might be more prudent? */
 
                     /* to bad, we can't get a new aio context, go 100% epoll */
-                    linuxaio_free_arrays(EV_A);
-                    ev_io_stop(EV_A_ & linuxaio_epoll_w);
-                    ev_ref(EV_A);
-                    linuxaio_ctx = 0;
-
-                    backend        = EVBACKEND_EPOLL;
-                    backend_modify = epoll_modify;
-                    backend_poll   = epoll_poll;
+                    linuxaio_becomes_epoll(EV_A);
                 }
 
                 timeout = EV_TS_CONST(0.);
@@ -562,7 +591,10 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
                 res = 1;               /* skip this iocb */
             } else if (errno == EINTR) /* not seen in reality, not documented */
                 res = 0;               /* silently ignore and retry */
-            else {
+            else if (errno != EFAULT) {
+                linuxaio_refused(EV_A); /* no wait: the next pass is an epoll one */
+                return;
+            } else {
                 ev_syserr("(libev) linuxaio io_submit");
                 res = 0;
             }
@@ -598,7 +630,7 @@ linuxaio_init(EV_P_ int flags) {
      * io_submit of nothing, and io_getevents for nothing, at once. The backend serves only if all three WORKED;
      * refused, whatever the errno (a seccomp filter that lets io_setup through and not these), it is not available and
      * the loop takes the next one it was asked for: a pass that meets the refusal is fatal (ev_syserr). A call that
-     * worked here and fails later is that error still. EINTR is no refusal: io_getevents answers it when it has no
+     * worked here and is refused later makes the loop an epoll one (linuxaio_refused()). EINTR is no refusal: io_getevents answers it when it has no
      * event to give and a signal is pending, and is asked again. */
     {
         struct timespec zero  = {0, 0};

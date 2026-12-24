@@ -3894,7 +3894,17 @@ timerfd_armed(EV_P) {
 
 static void
 timerfdcb(EV_P_ ev_io *iow, int revents) {
-    (void) timerfd_arm(EV_A);
+    /* qev (qb Huly QB-1284): an arming the kernel does not take once the loop is up -- a seccomp filter put on the
+     * process since -- leaves a timerfd that says nothing when the wall clock is set, under a loop that sleeps
+     * MAX_BLOCKTIME2 on its word; the answer was not read. The loop has no timerfd from here on, as one refused its
+     * first arming (evtimerfd_init()): a blocking pass keeps MAX_BLOCKTIME, and time_update() sees the jump. */
+    if (ecb_expect_false(!timerfd_arm(EV_A))) {
+        ev_ref(EV_A);
+        ev_io_stop(EV_A_ & timerfd_w);
+        close(timerfd);
+        timerfd = -1;
+    }
+
     timerfd_armed(EV_A);
 }
 
@@ -6418,6 +6428,7 @@ embed_io_cb(EV_P_ ev_io *io, int revents) {
 static void
 embed_prepare_cb(EV_P_ ev_prepare *prepare, int revents) {
     ev_embed *w = (ev_embed *) (void *) (((char *) prepare) - offsetof(ev_embed, prepare));
+    int       other_fd;
 
     {
         EV_P = w->other;
@@ -6426,6 +6437,17 @@ embed_prepare_cb(EV_P_ ev_prepare *prepare, int revents) {
             fd_reify(EV_A);
             ev_run(EV_A_ EVRUN_NOWAIT);
         }
+
+        other_fd = (int) (uintptr_t) backend_fd;
+    }
+
+    /* qev (qb Huly QB-1284): the embedded loop is watched through its backend's descriptor, and a backend that became
+     * another one in a pass above -- io_uring refused one of its calls, and epoll since -- has another: the watcher
+     * moves to it before this loop waits. */
+    if (ecb_expect_false(w->io.fd != other_fd)) {
+        ev_io_stop(EV_A_ & w->io);
+        ev_io_set(&w->io, other_fd, EV_READ);
+        ev_io_start(EV_A_ & w->io);
     }
 }
 

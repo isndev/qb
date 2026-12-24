@@ -17,6 +17,12 @@
  * is on: the loop's questions are asked under it. qev's own suite refuses each of the loop's calls the same way
  * (tests/test-loops.c) and reads the loop's state (tests/test-linux-internals.c).
  *
+ * A filter put on AFTER the listener came up -- a process that restricts itself once it has started -- refuses a call
+ * that worked when the loop asked: the wait, or the submission, fails with an errno the call does not have, which the
+ * loop took for fatal. The loop goes on through the oldest path's calls: `epoll_wait` for `epoll_pwait2`, in whole
+ * milliseconds from there on, and an epoll loop for an io_uring one. The late cases build the listener first, see it
+ * serve, put the filter on, and ask for six timers in order and a pipe told.
+ *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
  * Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
@@ -27,6 +33,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include <linux/filter.h>
@@ -43,7 +50,16 @@
 namespace refused_syscall_test {
 
 // What a case's process says by its exit code.
-enum : int { told = 0, no_filter = 10, other_backend = 12, not_told = 13, threw = 15 };
+enum : int {
+    told                = 0,
+    no_filter           = 10,
+    other_backend       = 12,
+    not_told            = 13,
+    threw               = 15,
+    not_served_before   = 16,
+    out_of_order        = 17,
+    other_backend_after = 18
+};
 
 struct Fired {
     int times = 0;
@@ -94,12 +110,99 @@ in_its_process(char const *const backend, int const nr, int const error, unsigne
     }
 }
 
-// Runs it: its exit code, or minus the signal that ended it.
+struct Read {
+    int times = 0;
+
+    void
+    on_io(ev::io &watcher, int) {
+        char octet;
+        if (::read(watcher.fd, &octet, 1) == 1)
+            ++times;
+    }
+};
+
+struct Order {
+    int fired    = 0;
+    int order[6] = {};
+};
+
+struct Nth {
+    Order *into = nullptr;
+    int    n    = 0;
+
+    void
+    on_timer(ev::timer &, int) {
+        if (into->fired < 6)
+            into->order[into->fired] = n;
+        ++into->fired;
+    }
+};
+
+// The process of one late case: a listener on `backend`, which must be `before`; a pipe told and a 5 ms timer fired
+// through blocking passes, the loop's calls working; then the filter; then six timers two milliseconds apart, which
+// must fire in order, the pipe written again and told, and the loop on `after`.
+[[noreturn]] void
+filtered_once_up(char const *const backend, int const nr, int const error, unsigned const before, unsigned const after) {
+    ::alarm(20);
+    ::setenv("QB_EV_BACKEND", backend, 1);
+    try {
+        qb::io::async::listener handler;
+        if (ev_backend(handler.loop()) != before)
+            ::_exit(other_backend);
+        int ends[2];
+        if (::pipe(ends) != 0 || ::write(ends[1], "x", 1) != 1)
+            ::_exit(not_served_before);
+        Read   read_end;
+        ev::io io(handler.loop());
+        io.set<Read, &Read::on_io>(&read_end);
+        io.start(ends[0], ev::READ);
+        Fired     fired;
+        ev::timer timer(handler.loop());
+        timer.set<Fired, &Fired::on_timer>(&fired);
+        timer.start(0.005, 0.);
+        for (int pass = 0; pass < 1000 && !(fired.times && read_end.times); ++pass)
+            handler.run(EVRUN_ONCE);
+        if (fired.times != 1 || read_end.times != 1)
+            ::_exit(not_served_before);
+
+        if (error && !refuse(nr, error))
+            ::_exit(no_filter);
+
+        Order                      order;
+        Nth                        nth[6];
+        std::unique_ptr<ev::timer> timers[6];
+        for (int i = 0; i < 6; ++i) {
+            nth[i]    = Nth{&order, i};
+            timers[i] = std::make_unique<ev::timer>(handler.loop());
+            timers[i]->set<Nth, &Nth::on_timer>(&nth[i]);
+            timers[i]->start(0.002 * (i + 1), 0.);
+        }
+        for (int pass = 0; pass < 1000 && order.fired < 6; ++pass)
+            handler.run(EVRUN_ONCE);
+        if (order.fired != 6)
+            ::_exit(out_of_order);
+        for (int i = 0; i < 6; ++i)
+            if (order.order[i] != i)
+                ::_exit(out_of_order);
+        if (::write(ends[1], "x", 1) != 1)
+            ::_exit(not_told);
+        for (int pass = 0; pass < 1000 && read_end.times < 2; ++pass)
+            handler.run(EVRUN_ONCE);
+        if (read_end.times != 2)
+            ::_exit(not_told);
+        ::_exit(ev_backend(handler.loop()) == after ? told : other_backend_after);
+    } catch (...) {
+        ::_exit(threw);
+    }
+}
+
+// Runs a case's process: its exit code, or minus the signal that ended it.
+template <typename Process>
 [[nodiscard]] int
-ending_of(char const *const backend, int const nr, int const error, unsigned const expected) {
+ending(Process &&process) {
     pid_t const child = ::fork();
     if (child == 0)
-        in_its_process(backend, nr, error, expected);
+        process();
     if (child < 0)
         return -1000;
     int   status = 0;
@@ -112,6 +215,16 @@ ending_of(char const *const backend, int const nr, int const error, unsigned con
     return WIFSIGNALED(status) ? -WTERMSIG(status) : WEXITSTATUS(status);
 }
 
+[[nodiscard]] int
+ending_of(char const *const backend, int const nr, int const error, unsigned const expected) {
+    return ending([&] { in_its_process(backend, nr, error, expected); });
+}
+
+[[nodiscard]] int
+ending_once_up(char const *const backend, int const nr, int const error, unsigned const before, unsigned const after) {
+    return ending([&] { filtered_once_up(backend, nr, error, before, after); });
+}
+
 constexpr struct {
     int         error;
     char const *name;
@@ -119,6 +232,11 @@ constexpr struct {
 
 char const *const endings = " (0 told; 10 no filter; 12 another backend; 13 its timer did not fire; 15 it threw; under 0: ended by that "
                             "signal, 6 the loop's abort, 14 the watchdog)";
+
+char const *const late_endings =
+    " (0 served before and after; 10 no filter; 12 another backend before the filter; 13 its pipe not told after "
+    "it; 15 it threw; 16 not served before it; 17 the six timers not all fired, or not in order; 18 another backend "
+    "after it; under 0: ended by that signal, 6 the loop's abort, 14 the watchdog)";
 
 } // namespace refused_syscall_test
 
@@ -155,6 +273,41 @@ TEST(RefusedSystemCall, TheListenerFallsBackWhenAFilterRefusesIoUringEnter) {
         if (ending == no_filter)
             GTEST_SKIP() << "no seccomp filter can be put on a process here";
         EXPECT_EQ(ending, told) << "io_uring_enter refused " << e.name << endings;
+    }
+}
+#endif
+
+#if defined(SYS_epoll_pwait2) && EV_USE_EPOLL_PWAIT2
+/**
+ * @test An epoll loop whose `epoll_pwait2` a filter refuses once the loop is up goes on through `epoll_wait`
+ * @brief The call worked when the loop asked, so the loop waits through it; the first blocking wait after the filter
+ *        failed with the filter's errno, and a wait that fails ended the process.
+ */
+TEST(RefusedSystemCall, EpollGoesOnThroughEpollWaitWhenAFilterIsPutOnOnceTheLoopIsUp) {
+    ASSERT_EQ(ending_once_up("epoll", 0, 0, EVBACKEND_EPOLL, EVBACKEND_EPOLL), told) << "control, no filter" << late_endings;
+    for (auto const &e : errors) {
+        int const ending = ending_once_up("epoll", SYS_epoll_pwait2, e.error, EVBACKEND_EPOLL, EVBACKEND_EPOLL);
+        if (ending == no_filter)
+            GTEST_SKIP() << "no seccomp filter can be put on a process here";
+        EXPECT_EQ(ending, told) << "epoll_pwait2 refused " << e.name << " once the loop is up" << late_endings;
+    }
+}
+#endif
+
+#if defined(SYS_io_uring_enter)
+/**
+ * @test An io_uring listener whose `io_uring_enter` a filter refuses once it is up goes on as an epoll loop
+ * @brief Its first submission after the filter failed with the filter's errno and ended the process. The ring is
+ *        released, an epoll set made and every descriptor armed again: the timers fire in order and the pipe is told.
+ */
+TEST(RefusedSystemCall, AnIoUringListenerGoesOnAsEpollWhenAFilterIsPutOnOnceItIsUp) {
+    if (ending_once_up("iouring", 0, 0, EVBACKEND_IOURING, EVBACKEND_IOURING) != told)
+        GTEST_SKIP() << "without a filter QB_EV_BACKEND=iouring gives no io_uring loop that serves here: the case would refuse nothing";
+    for (auto const &e : errors) {
+        int const ending = ending_once_up("iouring", SYS_io_uring_enter, e.error, EVBACKEND_IOURING, EVBACKEND_EPOLL);
+        if (ending == no_filter)
+            GTEST_SKIP() << "no seccomp filter can be put on a process here";
+        EXPECT_EQ(ending, told) << "io_uring_enter refused " << e.name << " once the loop is up" << late_endings;
     }
 }
 #endif

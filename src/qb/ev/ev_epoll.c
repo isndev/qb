@@ -195,6 +195,27 @@ dec_egen:
 #define EV_EPOLL_WAIT_INLINE static inline
 #endif
 
+#if EV_USE_EPOLL_PWAIT2
+/* qev (qb Huly QB-1284): a wait through epoll_pwait2 failed with an errno the call does not have -- its own are EBADF,
+ * EFAULT, EINTR and EINVAL (epoll_pwait2(2)) --, in a loop the call worked for as it came up: a seccomp filter put on
+ * the process since. Taken for fatal, as every failed wait, it ended the process at its first blocking pass. The call
+ * is given up as loop init gives it up -- epoll_wait, whole milliseconds rounded up and the millisecond minimum from
+ * here on: a timer under a millisecond away fires up to a millisecond late, as on a kernel without the call --, and
+ * the wait is made through epoll_wait at once. Its own failure is the error it always was: a filter that refuses
+ * epoll_wait too ends the loop as before. The call's own errors are still errors, and leave the call in place. */
+ecb_noinline ecb_cold static int
+epoll_pwait2_refused(EV_P_ ev_tstamp timeout) {
+    int eventcnt;
+
+    epoll_have_pwait2 = 0;
+    backend_mintime   = EV_TS_CONST(1e-3);
+    EV_RELEASE_CB;
+    eventcnt = epoll_wait(EV_EPOLL_API_HND, epoll_events, epoll_eventmax, EV_TS_TO_MSEC(timeout));
+    EV_ACQUIRE_CB;
+    return eventcnt;
+}
+#endif
+
 /* One wait of the kernel's set, and what it fed (upstream's epoll_poll, the events it feeds counted). Returns 1 when
  * the wait may be made again (qb Huly QB-1283): it fed nothing -- every event for a descriptor no
  * watcher wants, its removal made by that event --, and events ended it or it was not made at all (the epoll_eperms
@@ -237,11 +258,18 @@ epoll_wait_once(EV_P_ ev_tstamp timeout, int *told) {
     EV_ACQUIRE_CB;
 
     if (ecb_expect_false(eventcnt < 0)) {
-        if (errno != EINTR)
-            ev_syserr("(libev) epoll_wait");
+#if EV_USE_EPOLL_PWAIT2
+        /* made through epoll_pwait2 (the test above), and refused: through epoll_wait, from here on */
+        if (epoll_have_pwait2 && timeout > EV_TS_CONST(0.) && errno != EINTR && errno != EBADF && errno != EFAULT && errno != EINVAL)
+            eventcnt = epoll_pwait2_refused(EV_A_ timeout);
+#endif
+        if (eventcnt < 0) {
+            if (errno != EINTR)
+                ev_syserr("(libev) epoll_wait");
 
-        *told = 0;
-        return 0;
+            *told = 0;
+            return 0;
+        }
     }
 
     for (i = 0; i < eventcnt; ++i) {
@@ -385,7 +413,9 @@ epoll_init(EV_P_ int flags) {
      * keeps epoll_wait, the millisecond wait and its minimum: ENOSYS is a kernel older than the call (< 5.11); EPERM,
      * or the errno it was written with, a seccomp filter older than the call -- a container's default profile, a
      * service's SystemCallFilter= --, under which a wait through the call fails, and a wait that fails is fatal
-     * (ev_syserr). A call that worked here and fails later is that error still. Where it works, the minimum wait
+     * (ev_syserr). A call that worked here and is refused later is given up then (epoll_pwait2_refused()). A zero
+     * timeout answers before the kernel looks at a pending signal (ep_poll(), Linux 5.11 to 6.12): never EINTR, so
+     * a signal as the loop comes up does not cost it the call. Where it works, the minimum wait
      * follows the select backend's microsecond: a wait shorter than the slack returns when the slack does, late by at
      * most that and never early, so a timer a few microseconds away costs one pass, not a spin. */
     {
