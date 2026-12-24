@@ -93,7 +93,7 @@ flowchart TD
     ACT["ACTIVE<br/>on(Event&amp;) handlers · on(LoopEvent) ticks · coroutines"] --> K
     K["kill()<br/>_alive = false · coro scope cancelled<br/>id added to _actor_to_remove"] --> DR
     DR["same pass: already-queued events still<br/>dispatch to other actors; this one's<br/>handler calls are skipped by is_alive()"] --> RP
-    RP["reap phase — removeActor(id)<br/>unregister callback + events · cancel scope<br/>erase from _actors → ~A()"] --> DX
+    RP["reap phase — removeActor(id)<br/>cancel scope · erase from _actors → ~A()<br/>unregister callback + events"] --> DX
     DX["destroyed · slot generation advanced<br/>ordinary slot reusable · exhausted incarnation retired"]
 ```
 
@@ -307,13 +307,13 @@ What follows, in order, on the same pass:
 
 1. **The actor stops being called.** It is still in the router's handler map, so events addressed to it are still copied and routed — but the dispatch trampoline checks `handler.is_alive()` first, so no handler runs ([dispatch-time liveness](./messaging.md#is_alive-is-checked-at-dispatch-not-at-enqueue)).
 2. **Its `ICallback` tick is skipped** if it was killed earlier in the same pass (`src/qb/core/VirtualCore.cpp:2228-2232`).
-3. **The reap phase destroys it**: `removeActor(id)` unregisters the callback, unsubscribes every event type, cancels the coroutine scope again as a catch-all, moves the `unique_ptr` out of its registry slot, then resets it — which is where `~Actor()` finally runs (`src/qb/core/VirtualCore.cpp:1356-1431`) and where the sized `operator delete` hands the block back to its size class in the thread's arena (`src/qb/system/allocator/thread_arena.h:155-171`).
+3. **The reap phase destroys it**: `removeActor(id)` cancels the coroutine scope again as a catch-all, moves the `unique_ptr` out of its registry slot, then resets it — which is where `~Actor()` finally runs — and only then unregisters the callback and unsubscribes every event type, so that a tick or a handler registered by a cancellation hook or by the destructor goes with the actor (Huly QB-1284; `src/qb/core/VirtualCore.cpp:1356-1431`) and where the sized `operator delete` hands the block back to its size class in the thread's arena (`src/qb/system/allocator/thread_arena.h:155-171`).
 4. **The incarnation is released.** After the destructor, its slot advances generation; an ordinary slot becomes reusable and a service tag can admit a new service instance. Generation exhaustion retires the slot. `ServiceIndex` remains the stable tag, not the instance ID. Source: `src/qb/core/VirtualCore.cpp` (`removeActor`), `src/qb/core/detail/actor_id_pool.h` (`ActorIdPool::finish_retirement`).
 5. **Its watchers are told.** Each actor that `watch()`ed it is sent one `qb::DownEvent{id, killed}`, from here, by `__on_actor_down__` — after the destructor, the id back in the pool ([death watch](#death-watch-learning-that-another-actor-is-gone); `src/qb/core/VirtualCore.cpp:1426-1429`).
 
 `kill()` sets `is_alive()` to `false` immediately; the object remains allocated until step 3. Do not send events from `~Actor()`: the actor is mid-teardown and its instance is being retired (`src/qb/core/Actor.h:864-872`; `src/qb/core/Actor.cpp:823-834`).
 
-There is exactly one case where destruction is *deferred past* the reap. If the actor is killed while its `onInit()` frame is still suspended, `removeActor` cancels the scope, records the id in `_dying_with_frame` and **returns without destroying anything** — the actor must outlive its own coroutine frame. Teardown completes on a later pass, once the frame reports `done()` (`src/qb/core/VirtualCore.cpp:1328-1364`, `:844-889`). Pinned by `InitLifecycle.KillDuringInitCancelsAndDestroysCleanly`.
+There is exactly one case where destruction is *deferred past* the reap. If the actor is killed while its `onInit()` frame is still suspended, `removeActor` cancels the scope, records the id in `_dying_with_frame`, drops its tick and **returns without destroying anything** — the actor must outlive its own coroutine frame. Teardown completes on a later pass, once the frame reports `done()` (`src/qb/core/VirtualCore.cpp:1328-1364`, `:844-889`). Pinned by `InitLifecycle.KillDuringInitCancelsAndDestroysCleanly`.
 
 ## Death watch: learning that another actor is gone
 
