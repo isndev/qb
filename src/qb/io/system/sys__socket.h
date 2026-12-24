@@ -1660,10 +1660,6 @@ public:
     QB__DECL static void traverse_local_address(std::function<bool(const ip::endpoint &)> handler);
 
 protected:
-    /// The address of the Unix socket at `path`. False for a name the system cannot take, the last error saying so:
-    /// EINVAL, WSAEINVAL on Windows. A path too long makes an endpoint that says it (`path_too_long()`).
-    QB__DECL static bool unix_address(const std::filesystem::path &path, endpoint &at) noexcept;
-
     // The exported send() and a TCP write share this leaf. A call through the exported symbol can cost
     // a second frame even when its definition is visible in the same translation unit.
     int
@@ -1674,9 +1670,6 @@ protected:
     QB__DECL static void reregister_descriptor(socket_type s, fd_set *fds);
 
 private:
-    /// The answer of a connect this object made to `to`: -1 for one that reached the socket itself.
-    QB__DECL int never_itself(int answer, const endpoint &to);
-
     socket_type fd;
 #if defined(_WIN32)
     // Winsock has no FIONBIO getter: there is no portable way to *query* whether
@@ -1696,6 +1689,12 @@ private:
 using namespace qb::io::inet;
 #endif
 } // namespace qb::io
+
+namespace qb::io::detail {
+/// The address of the Unix socket at `path`. False for a name the system cannot take, the last error saying so: EINVAL,
+/// WSAEINVAL on Windows. A path too long makes an endpoint that says it (`path_too_long()`).
+QB__DECL bool unix_address(const std::filesystem::path &path, endpoint &at) noexcept;
+} // namespace qb::io::detail
 
 namespace std { // VS2013 the operator must be at namespace std
 inline bool

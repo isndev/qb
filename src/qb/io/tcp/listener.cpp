@@ -62,7 +62,7 @@ listener::listen_v6(uint16_t port, std::string const &host, listen_options const
 int
 listener::listen_un(std::filesystem::path const &path) noexcept {
     io::endpoint at;
-    return unix_address(path, at) ? listen(at) : -1;
+    return qb::io::detail::unix_address(path, at) ? listen(at) : -1;
 }
 
 namespace {

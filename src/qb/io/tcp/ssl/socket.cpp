@@ -1038,7 +1038,7 @@ int
 socket::connect_un(std::filesystem::path const &path) noexcept {
     begin_connect_(); // a record speaks of the connect that carries it, one whose name is refused too
     endpoint at;
-    return unix_address(path, at) ? connect(at) : -1;
+    return qb::io::detail::unix_address(path, at) ? connect(at) : -1;
 }
 
 // NON BLOCKING
@@ -1183,7 +1183,7 @@ int
 socket::n_connect_un(std::filesystem::path const &path) noexcept {
     begin_connect_(); // a record speaks of the connect that carries it, one whose name is refused too
     endpoint at;
-    return unix_address(path, at) ? n_connect(at) : -1;
+    return qb::io::detail::unix_address(path, at) ? n_connect(at) : -1;
 }
 
 // TLS has its own end of stream, the close_notify alert: a peer that reads the TCP FIN without it cannot tell a stream

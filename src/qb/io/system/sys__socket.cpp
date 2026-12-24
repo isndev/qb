@@ -219,6 +219,18 @@ wait_ready(socket_type s, readiness wanted, qb::duration timeout) {
     return socket::select(s, wanted != readiness::write ? &readfds : nullptr, wanted != readiness::read ? &writefds : nullptr, failed, timeout);
 }
 
+/// The answer of a connect that `s` made to `to`: -1 for one that reached the socket itself.
+[[nodiscard]] int
+never_itself(socket &s, int answer, const endpoint &to) {
+    if (answer != 0 || to.af() == AF_UNIX || !socket::refuse_self_connection(s.native_handle(), to.port())) [[likely]]
+        return answer;
+#if !defined(__linux__)
+    s.close(QB_SD_NONE);
+    socket::set_last_errno(ECONNREFUSED); // the close cleared it on Windows
+#endif
+    return -1;
+}
+
 // The answer of a call given an endpoint whose Unix path does not fit (`endpoint::path_too_long()`).
 [[nodiscard]] int
 refuse_long_path() noexcept {
@@ -838,7 +850,7 @@ socket::connect(const char *addr, u_short port) {
 int
 socket::connect(const endpoint &ep) {
     invalidate_peer_ip();
-    return never_itself(socket::connect(fd, ep), ep);
+    return never_itself(*this, socket::connect(fd, ep), ep);
 }
 int
 socket::connect(socket_type s, const char *addr, u_short port) {
@@ -869,7 +881,7 @@ socket::connect_n(const endpoint &ep, const qb::duration &wtimeout) {
 #if defined(_WIN32)
     _nonblocking = 0; // the timed connect leaves the socket blocking, connected or not
 #endif
-    return never_itself(r, ep);
+    return never_itself(*this, r, ep);
 }
 int
 socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeout) {
@@ -935,28 +947,13 @@ socket::connect_n(const endpoint &ep) {
 #if defined(_WIN32)
     _nonblocking = 1; // the untimed connect leaves the socket non-blocking (its connect is in progress)
 #endif
-    return never_itself(r, ep);
+    return never_itself(*this, r, ep);
 }
 int
 socket::connect_n(socket_type s, const endpoint &ep) {
     if (set_nonblocking(s, true) != 0)
         return -1;
     return socket::connect(s, ep);
-}
-
-bool
-socket::unix_address(const std::filesystem::path &path, endpoint &at) noexcept {
-#if defined(_WIN32)
-    std::string octets;
-    if (const std::errc refused = sys::path_octets(path, sys::path_reader::unix_socket, octets); refused != std::errc{}) {
-        set_last_errno(refused == std::errc::not_enough_memory ? WSA_NOT_ENOUGH_MEMORY : WSAEINVAL);
-        return false;
-    }
-    at.as_un(octets.c_str());
-#else
-    at.as_un(path.c_str()); // its own octets: no copy, nothing to refuse
-#endif
-    return true;
 }
 
 bool
@@ -994,17 +991,6 @@ socket::refuse_self_connection(socket_type s, unsigned short port) {
 #endif
     set_last_errno(ECONNREFUSED);
     return true;
-}
-
-int
-socket::never_itself(int answer, const endpoint &to) {
-    if (answer != 0 || to.af() == AF_UNIX || !refuse_self_connection(this->fd, to.port())) [[likely]]
-        return answer;
-#if !defined(__linux__)
-    this->close(QB_SD_NONE);
-    set_last_errno(ECONNREFUSED); // the close cleared it on Windows
-#endif
-    return -1;
 }
 
 int
@@ -1533,6 +1519,23 @@ socket::gai_strerror(int error) {
 }
 } // namespace inet
 } // namespace qb::io
+
+namespace qb::io::detail {
+bool
+unix_address(const std::filesystem::path &path, endpoint &at) noexcept {
+#if defined(_WIN32)
+    std::string octets;
+    if (const std::errc refused = path_octets(path, path_reader::unix_socket, octets); refused != std::errc{}) {
+        socket::set_last_errno(refused == std::errc::not_enough_memory ? WSA_NOT_ENOUGH_MEMORY : WSAEINVAL);
+        return false;
+    }
+    at.as_un(octets.c_str());
+#else
+    at.as_un(path.c_str()); // its own octets: no copy, nothing to refuse
+#endif
+    return true;
+}
+} // namespace qb::io::detail
 
 // initialize win32 socket library
 #ifdef _WIN32

@@ -646,7 +646,7 @@ socket::bind_v6(uint16_t port, std::string const &host) noexcept {
 int
 socket::bind_un(const std::filesystem::path &path) noexcept {
     qb::io::endpoint at;
-    return unix_address(path, at) ? bind(at) : -1;
+    return qb::io::detail::unix_address(path, at) ? bind(at) : -1;
 }
 
 int
