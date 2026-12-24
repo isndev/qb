@@ -276,7 +276,8 @@ line(std::uint64_t sequence = 0) {
 
 std::uint64_t
 sequence_of(nanolog::NanoLogLine &record) {
-    std::ostringstream output;
+    thread_local std::ostringstream output; // kept from call to call: a new one is slow under g++'s AddressSanitizer
+    output.str(std::string());
     record.stringify(output);
     std::string const text = output.str();
     return std::stoull(text.substr(text.rfind("] ") + 2));
