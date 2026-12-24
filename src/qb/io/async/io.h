@@ -35,7 +35,7 @@
 #include <memory>
 #include <new>
 #include <type_traits>
-#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+#if defined(__APPLE__) && __has_include(<__cxxabi_config.h>)
 #include <cxxabi.h> /* abi::__cxa_uncaught_exceptions(): detail::exceptions_in_flight() */
 #endif
 #include <qb/system/time.h>
@@ -556,7 +556,7 @@ cut_datagram_under_construction(Component &component) noexcept {
  */
 [[nodiscard]] inline int
 exceptions_in_flight() noexcept {
-#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+#if defined(__APPLE__) && __has_include(<__cxxabi_config.h>) /* libc++abi's header: a library's macro follows a build's mode */
     return static_cast<int>(abi::__cxa_uncaught_exceptions());
 #else
     return std::uncaught_exceptions();
