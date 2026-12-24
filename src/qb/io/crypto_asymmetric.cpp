@@ -595,6 +595,11 @@ unsigned long
 detail::openssl_error_scope::code() const noexcept {
     const char         *file = nullptr, *func = nullptr, *data = nullptr;
     int                 line = 0, flags = 0;
+    if (_kept) {
+        if (_marked)
+            ERR_clear_last_mark(); // the scope's mark alone: what was queued since stays, above what was found
+        return;
+    }
     const unsigned long newest = ERR_peek_last_error_all(&file, &line, &func, &data, &flags);
     if (!_marked || newest == 0)
         return newest; // the queue was empty when the scope began: all of it is the call's

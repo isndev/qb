@@ -1239,6 +1239,12 @@ private:
     const char   *_func  = nullptr;
     const char   *_data  = nullptr;
     unsigned long _code  = 0;
+    /// What was queued since the scope began stays in the queue at its end, above what the scope found: the mark alone
+    /// is removed. For a refusal whose entries the program reads back -- a TLS client's set-up.
+    void
+    keep() const noexcept {
+        _kept = true;
+    }
     int           _line  = 0;
     int           _flags = 0;
     // The queue held an entry when the scope began: the newest carries the scope's mark. Cleared by code() when the
@@ -1251,3 +1257,4 @@ private:
 } // namespace qb
 
 #endif // QB_IO_CRYPTO_H
+    mutable bool _kept   = false; // keep() was called

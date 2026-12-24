@@ -87,15 +87,34 @@ abort_accepted(tcp::socket &sock, unsigned long const reason, bool const no_cont
 }
 
 /// The TLS session of an accepted connection, in the server state and attached to `descriptor`; nullptr when OpenSSL
-/// refuses it, `reason` then the newest entry it queued. Under a scope -- a mark, paid once a connection (crypto.h) --:
-/// what OpenSSL queues here is the session's and goes with the scope, so a connection accepted or refused leaves the
-/// thread's queue as it found it. 3.3.0 left an entry there for each one accepted, and a thread that only accepts
-/// never emptied it. SSL_set_accept_state() returns nothing: an allocation refused inside it is told by the queue
-/// alone, and leaves a session whose next use reads a null pointer inside libssl -- such a session is let go of. The
-/// call has a scope of its own: what stands above ITS mark is what it queued, whatever a served SSL_new() left before
-/// it, the same code included.
+/// refuses it, `reason` then the newest entry it queued. A connection accepted or refused leaves the thread's queue as
+/// it found it: 3.3.0 left an entry there for each one accepted, and a thread that only accepts never emptied it.
+/// SSL_set_accept_state() returns nothing: an allocation refused inside it is told by the queue alone, and leaves a
+/// session whose next use reads a null pointer inside libssl -- such a session is let go of.
+///
+/// The ordinary thread's queue is empty: ERR_set_mark() answers 0 there and sets nothing, and nothing is there to keep.
+/// Three calls into the queue then: that one, one after the state, one after the attach; whatever they find is this
+/// accept's. When one finds something -- the state's refusal, or an entry a step left while it was served, which may
+/// say the same -- the session is let go of, the queue emptied, and the accept made again as below: never the state
+/// asked twice of one session.
+///
+/// With entries of the program's in the queue, under a scope -- a mark (crypto.h) --: what OpenSSL queues is the
+/// session's and goes with the scope, the program's entries and marks stay. The state call has a scope of its own:
+/// what stands above ITS mark is what it queued, whatever a served SSL_new() left before it, the same code included.
 SSL *
 accepted_session(SSL_CTX *const context, ::socket_type const descriptor, unsigned long &reason) noexcept {
+    if (ERR_set_mark() == 0) {
+        SSL *const session = SSL_new(context);
+        if (session != nullptr) {
+            SSL_set_accept_state(session);
+            if (ERR_peek_last_error() == 0 && qb::io::ssl::attach_socket(session, descriptor) && ERR_peek_last_error() == 0)
+                return session;
+        }
+        SSL_free(session);
+        ERR_clear_error(); // the queue was empty: emptied is as it was found
+    } else {
+        ERR_clear_last_mark(); // the question set a mark: the scope below sets its own
+    }
     const qb::detail::openssl_error_scope errors;
     SSL *const                            session = SSL_new(context);
     reason                                        = 0;
