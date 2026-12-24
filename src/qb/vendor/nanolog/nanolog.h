@@ -282,11 +282,13 @@ bool is_logged(LogLevel level) noexcept;
  * Non guaranteed logging. Uses a ring buffer to hold log lines.
  * When the ring gets full, the previous log line in the slot will be dropped.
  * Does not block producer even if the ring buffer is full.
+ * qb fork (Huly QB-1284): what an overrun leaves in the ring, its newest lines, is written in their order -- as soon as
+ * the writer thread comes to them, and at exit.
  * ring_buffer_size_mb - LogLines are pushed into a mpsc ring buffer whose size
  * is determined by this parameter. Since each LogLine is 256 bytes,
  * ring_buffer_size = ring_buffer_size_mb * 1024 * 1024 / 256
- * qb fork (Huly QB-368): at least 1 MB, at most 1048575 MB -- the ring is indexed by 32-bit counters, and 1048576 MB
- * is 2^32 items. initialize() refuses a larger ring with std::length_error before it allocates the ring's slots.
+ * qb fork (Huly QB-368): at least 1 MB, at most 1048575 MB, under 2^32 items: initialize() refuses a larger ring with
+ * std::length_error before it allocates the ring's slots.
  */
 struct NonGuaranteedLogger {
     NonGuaranteedLogger(uint32_t ring_buffer_size_mb_)

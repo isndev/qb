@@ -445,17 +445,17 @@ private:
 };
 
 /* Multi Producer Single Consumer Ring Buffer */
+// qb fork (Huly QB-1284): each slot says which record it holds, by its number in the order the producers claimed them. It
+// said only that it held one not read yet: once the producers had passed the reader by a lap, the reader took the
+// newest records for the oldest ones, out of their order, then waited at a slot no producer had come back to while the
+// lines behind it -- the last of a burst, those before a crash -- stayed in the ring, at the exit too. The reader sees now
+// that it was passed, and goes on from the oldest record the ring still holds.
 class RingBuffer : public BufferBase {
 public:
     struct alignas(64) Item {
-        Item()
-            : written(0)
-            , logline(LogLevel::INFO, nullptr, nullptr, 0) {}
-
-        std::atomic_flag flag{};
-        char             written;
-        char             padding[256 - sizeof(std::atomic_flag) - sizeof(char) - sizeof(NanoLogLine)];
-        NanoLogLine      logline;
+        // The number of the record held, plus 1; 0 before the first; `held` while a thread reads or writes the slot.
+        std::atomic<std::uint64_t> stamp{0};
+        NanoLogLine                logline{LogLevel::INFO, nullptr, nullptr, 0};
     };
 
     RingBuffer(size_t const size)
@@ -485,35 +485,58 @@ public:
 
     void
     push(NanoLogLine &&logline) noexcept override {
-        unsigned int write_index = m_write_index.fetch_add(1, std::memory_order_relaxed) % m_size;
-        Item        &item        = m_ring[write_index];
-        SpinLock     spinlock(item.flag);
-        item.logline = std::move(logline);
-        item.written = 1;
+        std::uint64_t const number = m_write_index.fetch_add(1, std::memory_order_relaxed);
+        Item               &item   = m_ring[number % m_size];
+        std::uint64_t const before = hold(item);
+        if (before <= number) {
+            item.logline = std::move(logline);
+            item.stamp.store(number + 1, std::memory_order_release);
+        } else { // passed by a lap since its number was taken: the newer record stays
+            item.stamp.store(before, std::memory_order_release);
+        }
     }
 
     bool
     try_pop(NanoLogLine &logline) override {
-        Item    &item = m_ring[m_read_index % m_size];
-        SpinLock spinlock(item.flag);
-        if (item.written == 1) {
-            logline      = std::move(item.logline);
-            item.written = 0;
-            ++m_read_index;
-            return true;
+        for (std::uint64_t ahead = 0;; ahead = std::min(2 * ahead + 1, std::uint64_t{m_size / 2})) {
+            Item               &item  = m_ring[m_read_index % m_size];
+            std::uint64_t const stamp = hold(item);
+            bool const          mine  = stamp == m_read_index + 1;
+            if (mine)
+                logline = std::move(item.logline);
+            item.stamp.store(stamp, std::memory_order_release);
+            if (mine) {
+                ++m_read_index;
+                return true;
+            }
+            if (stamp <= m_read_index)
+                return false; // not written yet
+            // Passed by a lap. The oldest record the ring still holds is the next one the producers write over: passed
+            // again before it is read, the reader looks 1, 3, 7... records further, up to half the ring.
+            m_read_index = m_write_index.load(std::memory_order_relaxed) - m_size + ahead;
         }
-        return false;
     }
 
     RingBuffer(RingBuffer const &)            = delete;
     RingBuffer &operator=(RingBuffer const &) = delete;
 
 private:
-    size_t const              m_size;
-    Item                     *m_ring;
-    std::atomic<unsigned int> m_write_index;
-    QB_UNUSED_VAR char        pad[64];
-    unsigned int              m_read_index;
+    static constexpr std::uint64_t held = std::numeric_limits<std::uint64_t>::max();
+
+    // Takes the slot from every other thread, until its stamp is stored again: returned, the stamp it had.
+    static std::uint64_t
+    hold(Item &item) noexcept {
+        std::uint64_t stamp;
+        while ((stamp = item.stamp.exchange(held, std::memory_order_acquire)) == held)
+            ;
+        return stamp;
+    }
+
+    size_t const               m_size;
+    Item                      *m_ring;
+    std::atomic<std::uint64_t> m_write_index; // the next record's number
+    QB_UNUSED_VAR char         pad[64];
+    std::uint64_t              m_read_index;
 };
 
 class Buffer {
@@ -738,15 +761,15 @@ private:
 
 // qb fork (Huly QB-368): the items of a NonGuaranteedLogger ring of `ring_buffer_size_mb` megabytes, at least one --
 // 4096 items of 256 bytes per MB, on 64 bits. The product was taken in 32 bits and wrapped to ZERO at 1048576 MB: an
-// empty ring, whose writer thread computed `index % 0`. The ring's indices are 32-bit counters, so a ring of more
-// items than they count is refused here: before its slots are allocated, its file opened or its writer thread started.
+// empty ring, whose writer thread computed `index % 0`. A ring of 2^32 items or more -- a TiB -- is refused here: before
+// its slots are allocated, its file opened or its writer thread started.
 static std::size_t
 ring_buffer_items(uint32_t ring_buffer_size_mb) {
     constexpr std::uint64_t items_per_mb = 1024 * 1024 / sizeof(RingBuffer::Item);
     std::uint64_t const     items        = std::uint64_t{std::max(1u, ring_buffer_size_mb)} * items_per_mb;
     if (items > std::numeric_limits<unsigned int>::max())
         throw std::length_error("nanolog: a NonGuaranteedLogger ring of " + std::to_string(ring_buffer_size_mb)
-                                + " MB has more items than its 32-bit indices count (at most "
+                                + " MB has more items than a ring may have (at most "
                                 + std::to_string(std::numeric_limits<unsigned int>::max() / items_per_mb) + " MB)");
     return static_cast<std::size_t>(items);
 }
