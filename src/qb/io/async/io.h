@@ -58,6 +58,21 @@
 
 #define Derived static_cast<_Derived &>(*this)
 
+// What `detail::class_operations` asks of the class on an io base, asked by that base: with its access, which a class may
+// give to it alone. The uses are those 3.3.0 made of each member. For the two bases that a component of qb's is built on.
+#define QB_ASKS_THE_CLASS                                                                                              \
+    friend struct detail::class_operations;                                                                            \
+    template <detail::operation Asked, typename T>                                                                     \
+    [[nodiscard]] static constexpr bool qb_class_answers() noexcept {                                                  \
+        static_assert(Asked == detail::operation::shared);                                                             \
+        return requires(T &object, std::shared_ptr<void> &held) { held = object.shared(); };                           \
+    }                                                                                                                  \
+    template <detail::operation Asked, typename T>                                                                     \
+    [[nodiscard]] static constexpr bool qb_component_answers() noexcept {                                              \
+        static_assert(Asked == detail::operation::shared);                                                             \
+        return requires { requires std::is_same_v<decltype(&T::shared), decltype(&detail::component_t<T>::shared)>; }; \
+    }
+
 namespace qb::io::transport {
 class stcp;
 class udp;
@@ -1594,6 +1609,7 @@ scoped_callback(_Func &&func, std::chrono::duration<Rep, Period> timeout) {
  */
 template <typename _Derived>
 class file_watcher : public base<file_watcher<_Derived>, event::file> {
+    QB_ASKS_THE_CLASS
     friend std::type_identity<file_watcher>
     qb_part_found(qb::detail::part_tag<file_watcher>, const volatile void *) {
         return {};
@@ -3812,6 +3828,7 @@ protected:
  */
 template <typename _Derived>
 class io : public base<io<_Derived>, event::io> {
+    QB_ASKS_THE_CLASS
     friend std::type_identity<io>
     qb_part_found(qb::detail::part_tag<io>, const volatile void *) {
         return {};
@@ -5671,6 +5688,11 @@ private:
         // made clang reserve and clear a slot on every dispatch.
         constexpr bool has_owner = qb::has_shared_from_this<_Derived> || requires { detail::component_of(Derived).shared(); };
         [[maybe_unused]] std::conditional_t<has_owner, std::shared_ptr<void>, int> _self_guard{};
+        // What the class's own `shared()` returns, held beside the server's reference: the object that contains a
+        // standalone client, which alone knows its owner, or what a session shares its life with.
+        constexpr bool names_owner =
+            !qb::has_shared_from_this<_Derived> && detail::class_operations::declared<detail::operation::shared, _Derived>();
+        [[maybe_unused]] std::conditional_t<names_owner, std::shared_ptr<void>, int> _named_guard{};
         bool ok = false; // Declare early to avoid goto bypassing initialization
         // An object its handlers may destroy (`destructible_in_handlers`): every return of a handler below -- or of a
         // function that ran one -- is tested against this frame's mark before anything of the object, its protocol or
@@ -5697,6 +5719,8 @@ private:
         } else if constexpr (requires { detail::component_of(Derived).shared(); }) {
             _self_guard = detail::component_of(Derived).shared();
         }
+        if constexpr (names_owner)
+            _named_guard = Derived.shared();
 
         if (_reason) [[unlikely]]
             goto error;
@@ -6253,5 +6277,6 @@ io<_Derived>::feed_held_input(std::size_t const taken) noexcept {
 
 } // namespace qb::io::async
 
+#undef QB_ASKS_THE_CLASS
 #undef Derived
 #endif // QB_IO_ASYNC_IO_H

@@ -447,6 +447,42 @@ struct session_io_base<T> {
 template <typename T>
 using session_io_base_t = typename session_io_base<T>::type;
 
+/// An operation of qb's component that a class of the program's may declare for itself, under the same name.
+enum class operation : unsigned char { shared };
+
+/**
+ * @brief Of whom qb asks an operation that the class on a component declares too (Huly QB-1284).
+ * @details A class wraps one of qb's operations by a member of its name, and 3.3.0 called the class's. It is called
+ *          still, wherever 3.3.0's use of the member compiles on that class; the component's own is called where it does
+ *          not -- a member of that name with another purpose, `int write = 0;`, which 3.3.0 refused to compile.
+ *
+ *          The io base puts the question, with its own access: a class may let that base alone call the member (`friend
+ *          qb::io::async::io<session>;`). Asked in a function's body, where the class is complete. A constant: no
+ *          instruction is paid for it.
+ */
+struct class_operations {
+    /// Whether 3.3.0's use of the operation compiles on the class. A class that declares no such member answers with its
+    /// component's; one that is its own component is the only one there is to ask.
+    template <operation Asked, typename T>
+    [[nodiscard]] static constexpr bool
+    answered() noexcept {
+        if constexpr (std::is_same_v<component_t<T>, T>)
+            return true;
+        else
+            return io_base_t<T>::template qb_class_answers<Asked, T>();
+    }
+
+    /// Whether the class answers with a member of its own.
+    template <operation Asked, typename T>
+    [[nodiscard]] static constexpr bool
+    declared() noexcept {
+        if constexpr (std::is_same_v<component_t<T>, T>)
+            return false;
+        else
+            return answered<Asked, T>() && !io_base_t<T>::template qb_component_answers<Asked, T>();
+    }
+};
+
 } // namespace qb::io::async::detail
 
 #endif // QB_UTILITY_PART_H
