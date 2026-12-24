@@ -420,7 +420,7 @@ namespace detail {
  *          destroyed at once -- so `disconnect_now()` leaves its teardown to the event `disconnect()` fed. Ending
  *          entries mean a clear is under way (a dispatch on the stack, or a destructor running), so a clear that
  *          finds some joins it rather than destroying under it. The component's own end is such a clear, the last one:
- *          it goes on until the list is empty, what a destructor switches in then included.
+ *          it goes on until none is left, what a destructor switches in then included.
  *
  *          A component also runs member functions of its protocol OUTSIDE the read loop, and opens a `pass` across
  *          them: a clear under a pass retires too, and the outermost of the passes and the read pass on the stack
@@ -578,16 +578,17 @@ public:
     protocol_list() = default;
     /// A pass holds a reference to its component: one that outlives it writes into freed memory when it returns. Not a
     /// pass, nor an ending, of a component its frames tell of its destruction (`framed`).
-    /// The protocols end as in a clear, front to back, the order they were switched in: each out of the list before its
-    /// destructor runs, which may clear or switch another in -- that one ends here too.
+    /// The protocols end as in a clear, front to back, the order they were switched in. A destructor may call the
+    /// component back: what it switches in ends here too, and a clear it makes, a dispatch or a pass that ends under it,
+    /// destroys nothing, for this end is the outermost pass.
     ~protocol_list() noexcept {
         assert((_passes == 0u || (_passes & framed) != 0u)
                && "a protocol_pass() outlived its component: a pass is one call's scope -- or a protocol's "
                   "destructor destroyed the component that was ending it");
-        while (_count != 0u) {
-            _ending = _count;
-            destroy_ending();
-        }
+        _passes = 1u;
+        // The count and the array are read again after each destructor, for what it switched in.
+        for (std::uint32_t at = 0u; at != _count; ++at)
+            delete _owned[at];
     }
     protocol_list(protocol_list const &)            = delete; // `_ending` counts entries of this very list: never copied nor moved
     protocol_list &operator=(protocol_list const &) = delete;

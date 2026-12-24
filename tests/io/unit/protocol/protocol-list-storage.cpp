@@ -260,18 +260,55 @@ TYPED_TEST(ProtocolsOfAnEndingComponent, EndOnceWhereADestructorDoesBoth) {
 }
 
 // Under the read loop's dispatch a clear retires: an object destroyed in its own handler ends what a destructor of its
-// protocols retires there.
+// protocols retires there, the one that needs a wider list included.
 TEST(ProtocolListStorage, EndsWhatADestructorRetiresAtItsEnd) {
-    ended_t ended;
-    {
+    const auto ended_with = [](int count) {
+        ended_t ended;
+        {
+            protocol_list list;
+            for (int i = 0; i < count; ++i)
+                list.push_back(std::make_unique<Numbered>(i, ended, [&list, &ended, i] {
+                    list.push_back(std::make_unique<Numbered>(10 + i, ended));
+                    list.push_back(std::make_unique<Numbered>(20 + i, ended));
+                    list.clear(true);
+                }));
+            list.clear(true);
+            EXPECT_TRUE(ended.empty());
+        }
+        return ended;
+    };
+    EXPECT_EQ(ended_with(1), (ended_t{0, 10, 20}));
+    EXPECT_EQ(ended_with(3), (ended_t{0, 1, 2, 10, 20, 11, 21, 12, 22}));
+}
+
+// A destructor may run the loop: a dispatch of its object, or a pass it opened, ends there and finds nothing to end.
+TEST(ProtocolListStorage, EndsWhatADispatchOrAPassWouldInADestructorAtItsEnd) {
+    struct Owner {
+        bool          in_dispatch = false;
         protocol_list list;
-        for (int i = 0; i < 3; ++i)
-            list.push_back(std::make_unique<Numbered>(i, ended, [&list, &ended, i] {
-                list.push_back(std::make_unique<Numbered>(10 + i, ended));
-                list.clear(true);
-            }));
-        list.clear(true);
-        EXPECT_TRUE(ended.empty());
-    }
-    EXPECT_EQ(ended, (ended_t{0, 1, 2, 10, 11, 12}));
+    };
+    using pass            = protocol_list::pass<&Owner::list, &Owner::in_dispatch, Owner>;
+    const auto ended_with = [](int count, auto const &does) {
+        ended_t ended;
+        {
+            Owner owner;
+            for (int i = 0; i < count; ++i)
+                owner.list.push_back(std::make_unique<Numbered>(i, ended, [&owner, &does] { does(owner); }));
+            owner.list.clear(true); // as in its own handler: they are retired
+            EXPECT_TRUE(ended.empty());
+        }
+        return ended;
+    };
+    const auto dispatch = [](Owner &owner) {
+        EXPECT_TRUE((owner.list.end_dispatch<&Owner::list, &Owner::in_dispatch>(true, owner)));
+        EXPECT_FALSE(owner.in_dispatch);
+    };
+    const auto passes = [](Owner &owner) {
+        const pass opened(owner);
+        owner.list.clear(false);
+    };
+    EXPECT_EQ(ended_with(1, dispatch), (ended_t{0}));
+    EXPECT_EQ(ended_with(3, dispatch), (ended_t{0, 1, 2}));
+    EXPECT_EQ(ended_with(1, passes), (ended_t{0}));
+    EXPECT_EQ(ended_with(3, passes), (ended_t{0, 1, 2}));
 }
