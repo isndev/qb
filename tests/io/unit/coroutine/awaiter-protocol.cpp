@@ -44,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -1253,4 +1254,324 @@ TEST_F(CoroutineAwaiterTests, AsyncAwaiterBridgesACallbackResult) {
     deferred_cb(42); // complete the deferred operation
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "deferred async_awaiter never resumed";
     EXPECT_EQ(got_int.load(), 42) << "deferred async_awaiter delivered the wrong result";
+}
+
+// =============================================================================
+// A WAIT THAT ENDED, RESUMED BY ITS HANDLE BEFORE THE DRAIN REACHES IT
+// =============================================================================
+
+namespace awaiter_protocol_test {
+
+/// What queued the coroutine: its timer, its descriptor's watcher, or `sleep(0)` itself, which is one turn of the queue.
+enum class wait_kind { timer, socket, turn };
+/// What the coroutine does once its first wait is over.
+enum class next_step { sleeps, receives, waits_on_its_own, ends };
+
+inline std::string
+name_of(wait_kind const kind) {
+    return kind == wait_kind::timer ? "ASleep" : kind == wait_kind::socket ? "ASocketWait" : "ATurn";
+}
+inline std::string
+name_of(next_step const next) {
+    return next == next_step::sleeps             ? "ThenSleeps"
+           : next == next_step::receives         ? "ThenReceives"
+           : next == next_step::waits_on_its_own ? "ThenWaitsOnItsOwn"
+                                                 : "ThenEnds";
+}
+
+/// An awaitable of the program's own: nothing of qb wakes it.
+struct own_wait {
+    std::coroutine_handle<> &parked;
+    [[nodiscard]] bool
+    await_ready() const noexcept {
+        return false;
+    }
+    void
+    await_suspend(std::coroutine_handle<> h) noexcept {
+        parked = h;
+    }
+    void
+    await_resume() const noexcept {}
+};
+
+struct two_waits {
+    awaiter_base           *first = nullptr; ///< the first wait's awaiter while the coroutine is parked on it
+    channel<int>            open{0};         ///< nobody ever sends
+    int                     read_fd   = -1;  ///< readable from the start
+    int                     went_on   = 0;   ///< times the coroutine went past its first wait
+    int                     came_back = 0;   ///< times it went past what it waits for next, which nothing ends
+    char                   *held      = nullptr;
+    std::coroutine_handle<> own{};
+};
+
+/// Its frame is larger than the frame pool's largest, so that it goes back to the allocator when it is destroyed: a read
+/// of it after that is AddressSanitizer's to see.
+inline task<void>
+waits_then(two_waits &w, wait_kind const kind, next_step const next) {
+    char room[8192];
+    room[0] = 1;
+    w.held  = room;
+    switch (kind) {
+        case wait_kind::socket: {
+            auto wait = wait_readable(w.read_fd);
+            w.first   = &wait;
+            co_await wait;
+            break;
+        }
+        case wait_kind::timer:
+        case wait_kind::turn: {
+            auto nap = sleep(kind == wait_kind::timer ? 1ms : 0ms);
+            w.first  = &nap;
+            co_await nap;
+            break;
+        }
+    }
+    w.first = nullptr;
+    ++w.went_on;
+    switch (next) {
+        case next_step::sleeps:
+            co_await sleep(3600s);
+            ++w.came_back;
+            break;
+        case next_step::receives:
+            (void) co_await w.open.recv();
+            ++w.came_back;
+            break;
+        case next_step::waits_on_its_own:
+            co_await own_wait{w.own};
+            ++w.came_back;
+            break;
+        case next_step::ends:
+            break;
+    }
+    w.held[1] = w.held[0];
+}
+
+/// The first wait's awaiter is a local that outlives the second wait.
+inline task<void>
+keeps_its_awaiter(two_waits &w, wait_kind const kind) {
+    if (kind == wait_kind::socket) {
+        auto wait = wait_readable(w.read_fd);
+        w.first   = &wait;
+        co_await wait;
+        ++w.went_on;
+        co_await own_wait{w.own};
+        ++w.came_back;
+    } else {
+        auto nap = sleep(kind == wait_kind::timer ? 1ms : 0ms);
+        w.first  = &nap;
+        co_await nap;
+        ++w.went_on;
+        co_await own_wait{w.own};
+        ++w.came_back;
+    }
+}
+
+/// The loop alone, which drains nothing: the watcher of the first wait falls and queues the coroutine.
+inline void
+let_the_watcher_fall(two_waits const &w) {
+    while (!w.first->ready_)
+        ev_run(static_cast<struct ev_loop *>(listener::current.loop()), EVRUN_ONCE);
+}
+
+} // namespace awaiter_protocol_test
+
+using awaiter_protocol_test::next_step;
+using awaiter_protocol_test::two_waits;
+using awaiter_protocol_test::wait_kind;
+
+class AWaitThatEndedTests : public CoroutineAwaiterTests {
+protected:
+    two_waits   w;
+    task<void>  held;
+    std::size_t queued = 0; ///< the coroutines queued besides the one under test
+
+    void
+    SetUp() override {
+        CoroutineAwaiterTests::SetUp();
+#if !defined(_WIN32)
+        ASSERT_EQ(::pipe(_fds), 0);
+        ASSERT_EQ(::write(_fds[1], "x", 1), 1);
+        w.read_fd = _fds[0];
+#endif
+    }
+
+    void
+    TearDown() override {
+        held = {};
+        CoroutineAwaiterTests::TearDown();
+#if !defined(_WIN32)
+        ::close(_fds[0]);
+        ::close(_fds[1]);
+#endif
+    }
+
+    /// Parks the coroutine on its first wait and lets that wait end: the coroutine is queued, and nothing has resumed it.
+    void
+    park_and_queue(task<void> coroutine, wait_kind const kind) {
+        held = std::move(coroutine);
+        held.handle().resume();
+        ASSERT_NE(w.first, nullptr);
+        ASSERT_EQ(w.went_on, 0);
+        if (kind != wait_kind::turn)
+            awaiter_protocol_test::let_the_watcher_fall(w);
+        ASSERT_EQ(coro_scheduler().pending_count(), queued + 1) << "the coroutine is not queued: the case tests nothing";
+        ASSERT_EQ(w.went_on, 0) << "the coroutine was resumed already: the case tests nothing";
+    }
+
+    /// Whoever holds the coroutine resumes it by its handle, then the scheduler drains what it has.
+    void
+    resume_by_hand_then_drain() {
+        held.handle().resume();
+        EXPECT_EQ(w.went_on, 1);
+        EXPECT_EQ(coro_scheduler().pending_count(), queued) << "a coroutine that went on is still queued for the wait it left";
+        if (held.handle().done())
+            held = {}; // it ended: its owner drops it
+        for (int turn = 0; turn < 3; ++turn)
+            coro_scheduler().run_ready();
+        EXPECT_EQ(w.went_on, 1);
+        EXPECT_EQ(w.came_back, 0) << "the drain resumed it a second time, in a wait nothing ended";
+    }
+
+private:
+#if !defined(_WIN32)
+    int _fds[2]{-1, -1};
+#endif
+};
+
+class AWaitThatEndedThen
+    : public AWaitThatEndedTests
+    , public ::testing::WithParamInterface<std::tuple<wait_kind, next_step>> {};
+
+/**
+ * @test A wait that ended and queued its coroutine, which is resumed by its handle before the drain reaches it
+ * @brief The coroutine has gone on: the drain does not resume it for that wait, whatever it does next. Resumed twice, a
+ *        `sleep()` of an hour ends at once, a `recv()` on an open channel answers that it is closed, a wait of the
+ *        program's own ends though nobody ended it, and a coroutine that has ended is read after its frame is freed.
+ */
+TEST_P(AWaitThatEndedThen, IsResumedOnce) {
+    auto const [kind, next] = GetParam();
+    ASSERT_NO_FATAL_FAILURE(park_and_queue(awaiter_protocol_test::waits_then(w, kind, next), kind));
+    resume_by_hand_then_drain();
+}
+
+class AKeptAwaiterOf
+    : public AWaitThatEndedTests
+    , public ::testing::WithParamInterface<wait_kind> {};
+
+/**
+ * @test The same, the awaiter kept in a local that outlives the coroutine's next wait
+ * @brief What the wait left in the queue is taken out when the coroutine goes on, not when the awaiter is destroyed.
+ */
+TEST_P(AKeptAwaiterOf, AWaitThatEndedIsResumedOnce) {
+    ASSERT_NO_FATAL_FAILURE(park_and_queue(awaiter_protocol_test::keeps_its_awaiter(w, GetParam()), GetParam()));
+    resume_by_hand_then_drain();
+}
+
+/**
+ * @test The same, the coroutine queued by its owner and not by its timer or its descriptor
+ * @brief `schedule_resume()` queues a coroutine whose wait has not ended; resumed by its handle first, it is not resumed
+ *        for it again, and its watcher never falls.
+ */
+TEST_P(AKeptAwaiterOf, AWaitItsOwnerQueuedIsResumedOnce) {
+    held = awaiter_protocol_test::keeps_its_awaiter(w, GetParam());
+    held.handle().resume();
+    ASSERT_FALSE(w.first->ready_);
+    coro_scheduler().schedule_resume(held.handle());
+    ASSERT_EQ(coro_scheduler().pending_count(), 1u);
+    resume_by_hand_then_drain();
+}
+
+/**
+ * @test The same, the owner having queued the coroutine before its watcher fell
+ * @brief The watcher finds it queued and adds nothing: the one entry is the owner's, and it goes with the wait.
+ */
+TEST_P(AKeptAwaiterOf, AWaitItsOwnerQueuedThatThenEndedIsResumedOnce) {
+    held = awaiter_protocol_test::keeps_its_awaiter(w, GetParam());
+    held.handle().resume();
+    coro_scheduler().schedule_resume(held.handle());
+    if (GetParam() != wait_kind::turn)
+        awaiter_protocol_test::let_the_watcher_fall(w);
+    ASSERT_EQ(coro_scheduler().pending_count(), 1u);
+    resume_by_hand_then_drain();
+}
+
+/**
+ * @test The same, the ready queue having grown since the wait ended
+ * @brief The queue has popped a thousand coroutines before, then doubles with this one in it: the place the wait kept is
+ *        still its own.
+ */
+TEST_P(AKeptAwaiterOf, AWaitThatEndedBeforeTheQueueGrewIsResumedOnce) {
+    auto const one_turn = []() -> task<void> {
+        co_return;
+    };
+    for (int i = 0; i < 1000; ++i) {
+        coro_scheduler().spawn(one_turn);
+        ASSERT_EQ(coro_scheduler().run_ready(), 1u);
+    }
+    ASSERT_NO_FATAL_FAILURE(park_and_queue(awaiter_protocol_test::keeps_its_awaiter(w, GetParam()), GetParam()));
+    for (queued = 0; queued < 200; ++queued)
+        coro_scheduler().spawn(one_turn);
+    held.handle().resume();
+    EXPECT_EQ(coro_scheduler().pending_count(), queued) << "a coroutine that went on is still queued for the wait it left";
+    EXPECT_EQ(coro_scheduler().run_ready(), queued);
+    EXPECT_EQ(w.came_back, 0) << "the drain resumed it a second time, in a wait nothing ended";
+}
+
+#if defined(_WIN32) // no pipe there that a loop can watch
+#define QB_TEST_WAIT_KINDS wait_kind::timer, wait_kind::turn
+#else
+#define QB_TEST_WAIT_KINDS wait_kind::timer, wait_kind::socket, wait_kind::turn
+#endif
+INSTANTIATE_TEST_SUITE_P(EachWaitAndWhatFollows, AWaitThatEndedThen,
+                         ::testing::Combine(::testing::Values(QB_TEST_WAIT_KINDS),
+                                            ::testing::Values(next_step::sleeps, next_step::receives, next_step::waits_on_its_own,
+                                                              next_step::ends)),
+                         [](auto const &info) {
+                             return awaiter_protocol_test::name_of(std::get<0>(info.param))
+                                    + awaiter_protocol_test::name_of(std::get<1>(info.param));
+                         });
+INSTANTIATE_TEST_SUITE_P(EachWait, AKeptAwaiterOf, ::testing::Values(QB_TEST_WAIT_KINDS),
+                         [](auto const &info) { return awaiter_protocol_test::name_of(info.param); });
+
+/**
+ * @test The same, the wait having ended while another scheduler of the thread was the current one
+ * @brief A watcher queues its coroutine on the scheduler current when it falls: that one forgets it, not the one the wait
+ *        began on.
+ */
+TEST_F(AWaitThatEndedTests, AWaitThatEndedOnAnotherSchedulerIsResumedOnce) {
+    CoroutineScheduler &own = coro_scheduler();
+    CoroutineScheduler  other;
+    held = awaiter_protocol_test::keeps_its_awaiter(w, wait_kind::timer);
+    held.handle().resume();
+    CoroutineScheduler::set_current(&other);
+    awaiter_protocol_test::let_the_watcher_fall(w);
+    CoroutineScheduler::set_current(&own);
+    ASSERT_EQ(other.pending_count(), 1u) << "the coroutine is not queued there: the case tests nothing";
+    held.handle().resume();
+    EXPECT_EQ(other.pending_count(), 0u) << "a coroutine that went on is still queued for the wait it left";
+    other.run_ready();
+    own.run_ready();
+    EXPECT_EQ(w.went_on, 1);
+    EXPECT_EQ(w.came_back, 0) << "the drain resumed it a second time, in a wait nothing ended";
+}
+
+/**
+ * @test The usual order is not touched: a coroutine the drain resumes waits again and is resumed for that wait too
+ * @brief Each of a thousand sleeps in a row ends once, the queue turning and growing meanwhile.
+ */
+TEST_F(AWaitThatEndedTests, AWaitTheDrainResumesLeavesTheNextOneItsPlace) {
+    int  turns     = 0;
+    auto turns_ptr = &turns;
+    coro_scheduler().spawn([turns_ptr]() -> task<void> {
+        auto kept = sleep(0ms); // destroyed after every wait below
+        co_await kept;
+        for (int i = 0; i < 1000; ++i) {
+            co_await sleep(0ms);
+            ++*turns_ptr;
+        }
+    });
+    coro_scheduler().run_ready();
+    EXPECT_EQ(turns, 1000);
+    EXPECT_EQ(coro_scheduler().pending_count(), 0u);
 }
