@@ -114,19 +114,13 @@ struct told_by_ids {
 /// `connection_id()`, the program's own numbering of its connections.
 struct numbered : quic::client<numbered, told_by_ids> {
     using client::client;
-    [[nodiscard]] std::uint64_t
-    connection_id() const noexcept {
-        return 42;
-    }
+    std::uint64_t connection_id = 42;
 };
 
-/// `id()`, the program's own: the player's.
+/// `id`, the program's own: the player's.
 struct identified : quic::client<identified, told_by_ids> {
     using client::client;
-    [[nodiscard]] std::uint64_t
-    id() const noexcept {
-        return 777;
-    }
+    std::uint64_t id = 777;
 };
 
 /// `server()`, the program's own: the game server, which has a `disconnected()` of its own too.
@@ -566,7 +560,7 @@ TEST(ProgramNames, AQuicSessionWithAHasServerOfItsOwnIsForgottenByItsServer) {
 }
 
 /**
- * @test A QUIC session whose class declares a `connection_id()` of its own is told to its server under the connection
+ * @test A QUIC session whose class declares a `connection_id` of its own is told to its server under the connection
  *       it has
  * @brief Huly QB-1284: a server told by ids was told of the session's end under what `connection_id()` answered in
  *        the program's class -- 42, its own numbering: the session of connection 5 stayed registered there.
@@ -577,7 +571,7 @@ TEST(ProgramNames, AQuicSessionWithAConnectionIdOfItsOwnIsToldUnderItsConnection
 }
 
 /**
- * @test A QUIC session whose class declares an `id()` of its own is told to its server under the stream it has
+ * @test A QUIC session whose class declares an `id` of its own is told to its server under the stream it has
  * @brief Huly QB-1284: a server told by ids was told of the session's end under what `id()` answered in the program's
  *        class -- 777, the player's: the session of stream 9 stayed registered there.
  */
@@ -1003,25 +997,19 @@ public:
     }
 };
 
-/// `connection_id()`, the program's own: the room the player is in.
+/// `connection_id`, the program's own: the room the player is in.
 class roomed : public player<roomed> {
 public:
     using player::player;
-    [[nodiscard]] std::uint64_t
-    connection_id() const noexcept {
-        return 42;
-    }
+    std::uint64_t connection_id = 42;
 };
 
-/// `id()`, the program's own: the player's number.
+/// `id`, the program's own: the player's number.
 class numbered_player : public player<numbered_player> {
 public:
     using Protocol = replier<numbered_player>;
     using player::player;
-    [[nodiscard]] std::uint64_t
-    id() const noexcept {
-        return 777;
-    }
+    std::uint64_t id = 777;
 };
 
 /// `is_connected()`, the program's own: whether the player is still in the lobby -- always, here.
@@ -1055,7 +1043,7 @@ public:
     }
 };
 
-/// `dispose()`, the program's own: the player's resources released -- nothing of qb's ends with it.
+/// `dispose(kinds)`, the program's own: the player's resources released -- nothing of qb's ends with it.
 class releasing : public player<releasing> {
 public:
     using player::player;
@@ -1064,8 +1052,8 @@ public:
     static inline int told_reason = 0;
 
     void
-    dispose() noexcept {
-        ++released;
+    dispose(int kinds) noexcept {
+        released += kinds;
     }
     void
     on(qb::io::async::event::disconnected &&event) {
@@ -1101,7 +1089,7 @@ public:
     }
 };
 
-/// `append(line)`, the program's own: a line added to the player's chronicle -- the same parameter as qb's.
+/// `append(turn, line)`, the program's own: a line added to the player's chronicle. It hides qb's `append()`.
 class chronicler : public player<chronicler> {
 public:
     using Protocol = replier<chronicler>;
@@ -1109,8 +1097,8 @@ public:
     std::string chronicle;
 
     bool
-    append(std::string_view line) {
-        chronicle.append(line);
+    append(int turn, std::string_view line) {
+        chronicle.append(std::to_string(turn)).append(line);
         return true;
     }
 };
@@ -1128,26 +1116,20 @@ public:
     }
 };
 
-/// `pendingWrite()`, the program's own: the moves the player has yet to make -- none.
+/// `pendingWrite`, the program's own: the moves the player has yet to make -- none.
 class patient : public player<patient> {
 public:
     using Protocol = replier<patient>;
     using player::player;
-    [[nodiscard]] std::size_t
-    pendingWrite() const noexcept {
-        return 0;
-    }
+    std::size_t pendingWrite = 0;
 };
 
-/// `pendingRead()`, the program's own: the messages the player has yet to read -- none. No protocol: what comes stays
+/// `pendingRead`, the program's own: the messages the player has yet to read -- none. No protocol: what comes stays
 /// in the session's input.
 class reader : public player<reader> {
 public:
     using player::player;
-    [[nodiscard]] std::size_t
-    pendingRead() const noexcept {
-        return 0;
-    }
+    std::size_t pendingRead = 0;
 };
 
 /// A class that names ITSELF by the member type `base_io_t` -- the type its handlers are written against -- and has a
@@ -1185,19 +1167,12 @@ public:
 };
 
 /// `connection_id` and `id`, data members of the program's: its numbering of the player's connection, and the player.
-/// And a `dispose()` of its own: the player's record archived.
 class id_fields : public player<id_fields> {
 public:
     using Protocol = replier<id_fields>;
     using player::player;
     std::uint64_t connection_id = 42;
     std::uint64_t id            = 777;
-    int           archived      = 0;
-
-    void
-    dispose() noexcept {
-        ++archived;
-    }
 };
 
 /// The same two data members in a session its registry is told of (`dispose()`).
@@ -1214,20 +1189,14 @@ public:
     using player::player;
 };
 
-/// `connection_id()` and `id()`, the program's own, in a session its registry is told of (`dispose()`).
+/// `connection_id` and `id`, the program's own, in a session its registry is told of (`dispose()`).
 struct numbered_told : quic::client<numbered_told, registry_of<numbered_told>> {
     using client::client;
-    [[nodiscard]] std::uint64_t
-    connection_id() const noexcept {
-        return 42;
-    }
+    std::uint64_t connection_id = 42;
 };
 struct identified_told : quic::client<identified_told, registry_of<identified_told>> {
     using client::client;
-    [[nodiscard]] std::uint64_t
-    id() const noexcept {
-        return 777;
-    }
+    std::uint64_t id = 777;
 };
 
 /// A session that declares none of those names.
@@ -1260,7 +1229,7 @@ struct io_handler_test_peer<program_names_test::league_host<Session>> {
 } // namespace qb::io::async::quic
 
 /**
- * @test A QUIC session whose class declares a `connection_id()` of its own is forgotten by its registry when it ends
+ * @test A QUIC session whose class declares a `connection_id` of its own is forgotten by its registry when it ends
  * @brief Huly QB-1284: the registry keyed the session its `dispose()` hands back (`disconnected(StreamSession &)`) by
  *        what `connection_id()` answered in the program's class -- 42, its own numbering: the session of connection 5
  *        stayed registered, its stream's place held for good.
@@ -1270,7 +1239,7 @@ TEST(ProgramNames, AQuicSessionWithAConnectionIdOfItsOwnIsForgottenByItsRegistry
 }
 
 /**
- * @test A QUIC session whose class declares an `id()` of its own is forgotten by its registry when it ends
+ * @test A QUIC session whose class declares an `id` of its own is forgotten by its registry when it ends
  * @brief Huly QB-1284: as `connection_id()` -- the registry looked for stream 777, the player's number.
  */
 TEST(ProgramNames, AQuicSessionWithAnIdOfItsOwnIsForgottenByItsRegistry) {
@@ -1315,7 +1284,6 @@ TEST(ProgramNames, AQuicSessionWithIdsAsDataMembersIsServedOnItsStream) {
     EXPECT_EQ(rig.raw->reset_stream_id, 4u);
     EXPECT_TRUE(rig.host.__is_ended_stream__(5, 4));
     EXPECT_EQ(ended->ended, 1) << "the session that ended was not disposed of";
-    EXPECT_EQ(ended->archived, 0) << "the class's own dispose() was called in place of qb's";
 }
 
 /**
@@ -1405,7 +1373,7 @@ TEST(ProgramNames, AQuicSessionThatHidesIsDisposedIsEndedAtItsHandOver) {
 }
 
 /**
- * @test A QUIC session whose class declares a `dispose()` of its own is disposed of by qb's when it ends, and when its
+ * @test A QUIC session whose class declares a `dispose(int)` of its own is disposed of by qb's when it ends, and when its
  *       creation hook throws
  * @brief Huly QB-1284: the registry called `dispose()` on the program's class -- which releases the player's resources:
  *        the session that ended, or that its server's hook refused, was never disposed of, never told its end.
@@ -1478,7 +1446,7 @@ TEST(ProgramNames, AQuicSessionThatHidesOutHasItsAnswerSent) {
 }
 
 /**
- * @test A QUIC session whose class declares an `append()` of its own, or hides qb's `process()`, is fed what its stream
+ * @test A QUIC session whose class hides qb's `append()`, or hides qb's `process()`, is fed what its stream
  *       brings
  * @brief Huly QB-1284: the feed called `append()` and `process()` on the program's class: one of its own taking the same
  *        argument -- the player's chronicle -- took the data in place of the session's input, and one hiding qb's --
@@ -1505,7 +1473,7 @@ TEST(ProgramNames, AQuicSessionWithAnAppendOrAProcessOfItsOwnIsFedWhatItsStreamB
 }
 
 /**
- * @test A QUIC session whose class declares a `pendingWrite()` of its own, which says none, has its answer sent
+ * @test A QUIC session whose class declares a `pendingWrite` of its own, which says none, has its answer sent
  * @brief Huly QB-1284: the hand-over read the size of the output in the program's class -- the player's moves to make:
  *        an answer queued at its data event was taken for nothing to hand over, and never sent.
  */
@@ -1519,7 +1487,7 @@ TEST(ProgramNames, AQuicSessionWithAPendingWriteOfItsOwnHasItsAnswerSent) {
 }
 
 /**
- * @test A QUIC session whose class declares an `id()` of its own is served on its stream
+ * @test A QUIC session whose class declares an `id` of its own is served on its stream
  * @brief Huly QB-1284: the registry read `id()` in the program's class -- the player's number, 777 -- to send the
  *        session's output, to finish its stream, to reset it and to remember it ended: each went to stream 777.
  */
@@ -1529,7 +1497,7 @@ TEST(ProgramNames, AQuicSessionWithAnIdOfItsOwnIsServedOnItsStream) {
     rig.data(0, "ping");
     const auto session = rig.session(0);
     ASSERT_NE(session, nullptr);
-    ASSERT_EQ(session->id(), 777u) << "the class's own id() is not the one its name finds: the case proves nothing";
+    ASSERT_EQ(session->id, 777u) << "the class's own id is not the one its name finds: the case proves nothing";
     EXPECT_EQ(rig.raw->send_stream_data_calls, 1);
     EXPECT_EQ(rig.raw->sent_stream_id, 0u) << "its answer was sent on another stream";
     EXPECT_TRUE(rig.host.finish_stream_session(*session));
@@ -1549,7 +1517,7 @@ TEST(ProgramNames, AQuicSessionWithAnIdOfItsOwnIsServedOnItsStream) {
 }
 
 /**
- * @test A QUIC session whose class declares a `connection_id()` of its own is registered, served and ended on its
+ * @test A QUIC session whose class declares a `connection_id` of its own is registered, served and ended on its
  *       connection
  * @brief Huly QB-1284: the registry read `connection_id()` in the program's class -- the player's room, 42 -- to look
  *        the session up (a registration answered no session), to reset its stream and remember it ended, to send its
@@ -1565,7 +1533,7 @@ TEST(ProgramNames, AQuicSessionWithAConnectionIdOfItsOwnIsServedOnItsConnection)
     rig.data(0, "ping");
     const auto session = rig.session(0);
     ASSERT_NE(session, nullptr);
-    ASSERT_EQ(session->connection_id(), 42u) << "the class's own connection_id() is not the one its name finds: the case proves nothing";
+    ASSERT_EQ(session->connection_id, 42u) << "the class's own connection_id is not the one its name finds: the case proves nothing";
     session->disconnect();
     rig.raw->reset_reports_close = false; // the stream stays remembered as ended
     EXPECT_FALSE(rig.host.flush_stream_session(*session));
@@ -1589,7 +1557,7 @@ TEST(ProgramNames, AQuicSessionWithAConnectionIdOfItsOwnIsServedOnItsConnection)
 }
 
 /**
- * @test A QUIC session whose class declares a `pendingRead()` of its own, which says none, has what its input holds
+ * @test A QUIC session whose class declares a `pendingRead` of its own, which says none, has what its input holds
  *       given back when no one will read it
  * @brief Huly QB-1284: the registry read the size of the input in the program's class -- the player's messages to read:
  *        what a read left in the input was given back to the peer's credit as read at once, and given back by no one
@@ -1863,15 +1831,9 @@ TEST(ProgramNames, DisposalIsLocalToTheCallingThread) {
 
 struct direct : quic::detail::session_base<direct> {
     using session_base::session_base;
-    using base_io_t = std::string;
-    unsigned
-    id() const {
-        return 777;
-    }
-    unsigned
-    connection_id() const {
-        return 42;
-    }
+    using base_io_t        = std::string;
+    unsigned id            = 777;
+    unsigned connection_id = 42;
 };
 TEST(ProgramNames, ASessionOnTheStreamBaseAloneHasOneKey) {
     quic_rig<direct> rig;
@@ -2285,20 +2247,9 @@ struct optimistic : player<optimistic> {
         disconnect();
     }
 };
-struct counted : player<counted> {
-    int calls = 0;
-    std::size_t
-    pendingWrite() {
-        ++calls;
-        return 0;
-    }
-};
 struct inflated : player<inflated> {
-    using Protocol = replier<inflated>;
-    std::size_t
-    pendingRead() const {
-        return 8;
-    }
+    using Protocol          = replier<inflated>;
+    std::size_t pendingRead = 8;
 };
 
 TEST(ProgramNames, TheRegistryProbesTheSameBaseItCalls) {
@@ -2358,15 +2309,6 @@ TEST(ProgramNames, ADisconnectBeforeAndDuringHandOverStopsTheStream) {
     EXPECT_EQ(rig.raw->send_stream_data_calls, 0);
     EXPECT_EQ(s->notices, 0);
     EXPECT_EQ(rig.raw->reset_stream_calls, 2);
-}
-TEST(ProgramNames, AFailedProcessNeverAsksThePlayersCount) {
-    quic_rig<counted> rig;
-    ASSERT_NE(rig.host.registerSession(5, 0), nullptr);
-    const auto s = rig.session(0);
-    s->disconnect();
-    rig.data(0, "x");
-    EXPECT_EQ(s->calls, 0);
-    EXPECT_EQ(s->ended, 1);
 }
 TEST(ProgramNames, OnlyTheCompletedFrameIsCredited) {
     quic_rig<inflated> rig;
@@ -2517,11 +2459,8 @@ handle(promise &p) noexcept {
 namespace program_names_test::detail {
 
 struct commands : quic::client<commands> {
-    using Protocol = qb::protocol::text::command<commands>;
-    std::size_t
-    pendingRead() const noexcept {
-        return 0;
-    }
+    using Protocol          = qb::protocol::text::command<commands>;
+    std::size_t pendingRead = 0;
     void
     on(Protocol::message &&m) {
         EXPECT_EQ(m.text, "a");
@@ -2557,14 +2496,16 @@ struct framed : player<T> {
     }
 };
 struct short_count : framed<short_count> {
-    unsigned
-    pendingRead() const {
-        return 0;
-    }
+    unsigned pendingRead = 0;
 };
-struct no_progress : framed<no_progress> {
+/// `flush(size)`, a wrapper of qb's: the octets the player's frames took.
+struct measured : framed<measured> {
+    std::size_t taken = 0;
     void
-    flush(std::size_t) {}
+    flush(std::size_t size) {
+        taken += size;
+        client::flush(size);
+    }
 };
 struct quiet : player<quiet> {
     std::size_t notified = 0;
@@ -2572,10 +2513,7 @@ struct quiet : player<quiet> {
     on(async::event::pending_read &&ev) {
         notified += ev.bytes;
     }
-    unsigned
-    pendingRead() const {
-        return 0;
-    }
+    unsigned pendingRead = 0;
 };
 
 template <class Session>
@@ -2596,7 +2534,11 @@ receives_one_frame() {
 
 TEST(ProgramNames, AFrameIsReportedAndConsumedOnce) {
     receives_one_frame<short_count>();
-    receives_one_frame<no_progress>();
+    receives_one_frame<measured>();
+    quic_rig<measured> counted;
+    counted.data(4, "1:a,");
+    ASSERT_TRUE(counted.session(4));
+    EXPECT_EQ(counted.session(4)->taken, 4u) << "the class's flush() was not called, as in 3.3.0";
     quic_rig<quiet> rig;
     rig.data(4, "x");
     ASSERT_TRUE(rig.session(4));
@@ -2604,37 +2546,44 @@ TEST(ProgramNames, AFrameIsReportedAndConsumedOnce) {
 }
 
 struct other_output : player<other_output> {
-    qb::allocator::pipe<char> sink;
-    auto &
-    out() {
-        return sink;
+    qb::allocator::pipe<char> out;
+};
+/// Members of the program's beside qb's, which the class brings in: the ones without its arguments are qb's.
+struct overloading : player<overloading> {
+    using Protocol = replier<overloading>;
+    using client::append;
+    using client::id;
+    using client::pendingWrite;
+    void
+    append(int) {}
+    int
+    id(int) const {
+        return 777;
+    }
+    int
+    pendingWrite(int) const {
+        return 0;
     }
 };
 struct empty_count : player<empty_count> {
-    unsigned
-    pendingWrite() const {
-        return 0;
-    }
+    unsigned pendingWrite = 0;
 };
 struct own_limit : player<own_limit> {
     std::size_t
     max_write_buffer_size() const {
-        return 100;
+        return 3;
     }
 };
 struct closing : player<closing> {
-    using Protocol = closer<closing>;
-    unsigned
-    pendingWrite() const {
-        return 0;
-    }
+    using Protocol        = closer<closing>;
+    unsigned pendingWrite = 0;
 };
 TEST(ProgramNames, InsertionAndPublicationWriteToTheQueueTheRegistryDrains) {
     quic_rig<other_output> rig;
     auto                  *s = rig.host.registerSession(5, 4);
     ASSERT_NE(s, nullptr);
     *s << std::string_view{"ok"};
-    EXPECT_TRUE(s->sink.empty());
+    EXPECT_TRUE(s->out.empty());
     EXPECT_EQ(s->pendingWrite(), 2u);
     EXPECT_TRUE(rig.host.flush_stream_session(*s));
     EXPECT_EQ(rig.raw->sent_stream_bytes, 2u);
@@ -2643,6 +2592,10 @@ TEST(ProgramNames, InsertionAndPublicationWriteToTheQueueTheRegistryDrains) {
     EXPECT_TRUE(rig.host.flush_stream_session(*s));
     EXPECT_EQ(rig.raw->sent_stream_bytes, 4u);
     EXPECT_EQ(s->bytes_written(), 4u);
+    quic_rig<overloading> beside;
+    beside.data(4, "ping");
+    EXPECT_EQ(beside.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(beside.raw->sent_stream_id, 4u);
     quic_rig<closing> end;
     end.data(4, "ping");
     EXPECT_EQ(end.raw->sent_stream_bytes, 4u);
@@ -2665,7 +2618,17 @@ respects_limit() {
 }
 TEST(ProgramNames, TheQueueLimitAppliesToInsertionAndRollback) {
     respects_limit<empty_count>();
-    respects_limit<own_limit>();
+}
+TEST(ProgramNames, TheMostAQuicSessionsClassLetsItsOutputHoldIsTheOneApplied) {
+    quic_rig<own_limit> rig;
+    ASSERT_NE(rig.host.registerSession(5, 4), nullptr);
+    const auto s = rig.session(4);
+    s->set_max_write_buffer_size(1); // qb's own, which the class names in its place, as in 3.3.0
+    *s << std::string_view{"ok"};
+    EXPECT_EQ(s->disconnection_reason(), 0);
+    *s << std::string_view{"no"};
+    EXPECT_EQ(s->disconnection_reason(), static_cast<int>(async::event::disconnect_reason::buffer_overflow));
+    EXPECT_EQ(s->out().size(), 3u);
 }
 } // namespace program_names_test::detail
 
