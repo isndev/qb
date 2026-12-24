@@ -263,6 +263,8 @@ public:
 
     bool
     process() noexcept {
+        base_t::template qb_is_fed<Derived>();
+        base_t::template qb_names_its_stream<Derived>();
         return base_t::process_input();
     }
 

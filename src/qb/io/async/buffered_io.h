@@ -7,10 +7,13 @@
 #define QB_IO_ASYNC_BUFFERED_IO_H_
 
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <qb/io/config.h>
 #include <qb/io/async/event/all.h>
@@ -24,6 +27,14 @@ namespace qb::io {
 template <typename IO>
 class stream;
 } // namespace qb::io
+
+// Whether the member that a call without arguments finds in a session's class is the one its stream's part gives it, whatever
+// other overloads the class adds. The two are compared: a pointer to an overload that a using-declaration brings has another
+// type for MSVC.
+#define QB_GIVEN_BY_THE_STREAM(name, result, qualifiers)                                                                                       \
+    requires {                                                                                                                                 \
+        requires static_cast<result (T::*)() qualifiers>(&T::name) == static_cast<result (T::*)() qualifiers>(&detail::write_part_t<T>::name); \
+    }
 
 namespace qb::io::async {
 namespace detail {
@@ -182,6 +193,27 @@ class buffered_io {
     template <typename, typename>
     friend class quic::io_handler;
 
+    template <typename T>
+    static constexpr bool qb_has_a_stream = !std::is_same_v<detail::write_part_t<T>, T>;
+
+    // Asked of the class where 3.3.0's call compiles on it, as in 3.3.0 (Huly QB-1284): the most it lets its output hold,
+    // and what empties its input of a frame it was given. In functions of their own, compiled where every function of
+    // the class has its type.
+    [[nodiscard]] std::size_t
+    qb_max_write_buffer_size() {
+        if constexpr (requires(_Derived &session) { static_cast<std::size_t>(session.max_write_buffer_size()); })
+            return static_cast<std::size_t>(derived().max_write_buffer_size());
+        else
+            return qb::detail::reach<detail::write_part_t<_Derived>>(derived()).max_write_buffer_size();
+    }
+    void
+    qb_flush(std::size_t size) {
+        if constexpr (requires(_Derived &session) { session.flush(size); })
+            derived().flush(size);
+        else
+            qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(size);
+    }
+
     [[nodiscard]] _Derived &
     derived() noexcept {
         return static_cast<_Derived &>(*this);
@@ -255,6 +287,7 @@ public:
 
     [[nodiscard]] bool
     has_pending_read() const noexcept {
+        qb_counts_its_input<_Derived>();
         return _protocol->ok()
                && qb::detail::reach<detail::stream_part_t<_Derived> const>(derived()).pendingRead()
                       > 0; // sentinel ok()==false ⇒ no framed read
@@ -262,6 +295,7 @@ public:
 
     [[nodiscard]] bool
     has_pending_write() const noexcept {
+        qb_holds_its_output<_Derived>();
         return qb::detail::reach<detail::write_part_t<_Derived> const>(derived()).pendingWrite() > 0;
     }
 
@@ -311,11 +345,12 @@ public:
     template <typename... _Args>
     auto &
     publish(_Args &&...args) {
+        qb_holds_its_output<_Derived>();
         auto &d = qb::detail::reach<detail::write_part_t<_Derived>>(derived());
         if (unlikely(_is_disposed || _reason))
             return d.out();
 
-        const auto max_write = d.max_write_buffer_size();
+        const auto max_write = qb_max_write_buffer_size();
         if (unlikely(max_write != static_cast<std::size_t>(-1) && d.pendingWrite() >= max_write)) {
             _system_error = 0;
             disconnect(event::disconnect_reason::buffer_overflow);
@@ -371,6 +406,8 @@ public:
 
     [[nodiscard]] bool
     process_input() noexcept {
+        qb_counts_its_input<_Derived>();
+        qb_holds_its_output<_Derived>();
         if (unlikely(_is_disposed || _reason))
             return false;
         if (_protocol == no_protocol()) { // no real protocol (NoProtocol sentinel): raw passthrough
@@ -442,7 +479,7 @@ public:
 
             if (unlikely(_reason)) {
                 if (likely(old_should_flush))
-                    qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
+                    qb_flush(ret);
                 qb_buffered_io_::end_dispatch(*this);
                 return qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0;
             }
@@ -451,7 +488,7 @@ public:
             // NoProtocol sentinel, ok()==false). Caught by ok() alone; no per-message null check.
             if (unlikely(!_protocol->ok())) {
                 if (likely(old_should_flush))
-                    qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
+                    qb_flush(ret);
                 if (qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0) {
                     qb_buffered_io_::end_dispatch(*this);
                     return true;
@@ -463,7 +500,7 @@ public:
             }
 
             if (likely(old_should_flush))
-                qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
+                qb_flush(ret);
         }
         qb_buffered_io_::end_dispatch(*this);
 
@@ -523,6 +560,7 @@ public:
 
         if constexpr (requires { qb::detail::part_t<_Derived, quic::client>::has_server; }) {
             if constexpr (qb::detail::part_t<_Derived, quic::client>::has_server) {
+                qb_names_its_stream<_Derived>();
                 auto &session = qb::detail::part<quic::client>(derived());
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283).
@@ -574,6 +612,76 @@ public:
     }
 
 protected:
+    // The names a stream session's class may not take for its own (Huly QB-1284): id(), connection_id(), pendingWrite(),
+    // out(), pendingRead(), append(), process() and dispose(). 3.3.0 asked them of the class, and the class's answer
+    // decided for the stream: under an id() of its own the output went to another stream, an answer waited for ever
+    // behind its pendingWrite(). qb asks its own part of the session now; a class whose member 3.3.0 called is told so
+    // here, where qb makes the call. A member that 3.3.0's call could not use -- a data member, other arguments -- is
+    // the program's, and changes nothing. A class built on no stream of qb's supplies them all.
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_names_its_stream() noexcept {
+        if constexpr (qb_has_a_stream<T>) {
+            constexpr bool id_is_its_streams = !requires(T &session) {
+                { session.id() } -> std::convertible_to<std::uint64_t>;
+            } || QB_GIVEN_BY_THE_STREAM(id, std::uint64_t, const);
+            constexpr bool connection_id_is_its_streams = !requires(T &session) {
+                { session.connection_id() } -> std::convertible_to<std::uint64_t>;
+            } || QB_GIVEN_BY_THE_STREAM(connection_id, std::uint64_t, const);
+            static_assert(id_is_its_streams,
+                          "qb::io: id() is the stream a QUIC session serves, and this class declares one of its own: rename it");
+            static_assert(
+                connection_id_is_its_streams,
+                "qb::io: connection_id() is the connection of a QUIC session's stream, and this class declares one of its own: rename it");
+        }
+    }
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_holds_its_output() noexcept {
+        if constexpr (qb_has_a_stream<T>) {
+            constexpr bool pending_write_is_its_streams = !requires(T &session) { static_cast<std::size_t>(session.pendingWrite()); }
+                                                          || QB_GIVEN_BY_THE_STREAM(pendingWrite, std::size_t, const);
+            constexpr bool out_is_its_streams = !requires(T &session) { session.out().size(); }
+                                                || QB_GIVEN_BY_THE_STREAM(out, decltype(std::declval<detail::write_part_t<T> &>().out()), );
+            static_assert(
+                pending_write_is_its_streams,
+                "qb::io: pendingWrite() counts the output queued for a session's stream, and this class declares one of its own: rename it");
+            static_assert(out_is_its_streams,
+                          "qb::io: out() is the output queued for a session's stream, and this class declares one of its own: rename it");
+        }
+    }
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_counts_its_input() noexcept {
+        if constexpr (qb_has_a_stream<T>) {
+            constexpr bool pending_read_is_its_streams = !requires(T &session) { static_cast<std::size_t>(session.pendingRead()); }
+                                                         || QB_GIVEN_BY_THE_STREAM(pendingRead, std::size_t, const);
+            static_assert(
+                pending_read_is_its_streams,
+                "qb::io: pendingRead() counts the input a session's stream brought, and this class declares one of its own: rename it");
+        }
+    }
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_is_fed() noexcept {
+        if constexpr (qb_has_a_stream<T>) {
+            constexpr bool append_is_its_streams =
+                !requires(T &session, std::string const &octets) { static_cast<bool>(session.append(octets)); } || requires {
+                    requires static_cast<bool (T::*)(std::string_view)>(&T::append)
+                                 == static_cast<bool (T::*)(std::string_view)>(&detail::write_part_t<T>::append);
+                };
+            constexpr bool process_is_its_streams =
+                !requires(T &session) { static_cast<bool>(session.process()); } || QB_GIVEN_BY_THE_STREAM(process, bool, );
+            constexpr bool dispose_is_its_streams = !requires(T &session) { session.dispose(); } || QB_GIVEN_BY_THE_STREAM(dispose, void, );
+            static_assert(append_is_its_streams, "qb::io: append() takes what a session's stream brings, and this class declares one of its "
+                                                 "own: rename it, and count in a handler or in the protocol");
+            static_assert(process_is_its_streams, "qb::io: process() frames what a session's stream brought, and this class declares one of "
+                                                  "its own: rename it, and count in a handler or in the protocol");
+            static_assert(dispose_is_its_streams, "qb::io: dispose() ends a QUIC session, and this class declares one of its own: rename it, "
+                                                  "and do its work in on(qb::io::async::event::disconnected &&)");
+        }
+    }
+
     void
     reset_buffered_io_state() noexcept {
         // Not the dispatch flag: it is process_input()'s own, and a handler that resets its component is still
@@ -648,5 +756,7 @@ struct buffered_io<_Derived>::qb_buffered_io_ {
 };
 
 } // namespace qb::io::async
+
+#undef QB_GIVEN_BY_THE_STREAM
 
 #endif // QB_IO_ASYNC_BUFFERED_IO_H_
