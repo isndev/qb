@@ -203,7 +203,7 @@ TEST(UriParse, DefaultPortLookupPreservesSourceSchemeAndRejectsUnknownDefault) {
     EXPECT_EQ(mixed_https.port(), lowercase_https.port());
     EXPECT_EQ(mixed_http.u_port(), 80u);
     EXPECT_EQ(mixed_https.u_port(), 443u);
-    EXPECT_EQ(long_known.u_port(), 9093u); // longest current default-port scheme also fits the stack key
+    EXPECT_EQ(long_known.u_port(), 9093u); // the longest scheme of the table
     EXPECT_TRUE(unknown.is_valid());       // syntactically valid; no default service is registered
     EXPECT_TRUE(unknown.port().empty());
     EXPECT_EQ(unknown.u_port(), 0u); // caller must supply a port for an unknown scheme

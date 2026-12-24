@@ -1559,6 +1559,16 @@ policy.
 
 ### Fixed
 
+- **A `qb::io::uri` may have static storage: it is built, copied, moved, read and destroyed at any moment of a
+  program, before `main` and after it (Huly QB-1284).** A uri with a scheme and no port reads its default port in a
+  table. In 3.3.0 that table has a constructor, which runs before `main` with the initialisers of qb's own files, and
+  the order of the initialisers of two files is the linker's: a program with such a uri at namespace scope -- `const
+  qb::io::uri api{"https://api.example/"};`, or a client made from one -- whose files come before the static library
+  in the link ends with a segmentation fault before `main`; and a uri that the destructor of a static object makes
+  reads the table after its destruction. The table, its 659 schemes and its index are now constants the compiler
+  builds: `uri` depends on no initialiser and no destructor. A scheme is looked up once, whatever its case and without
+  allocation, and has the port it had. Witnessed in `qb-io-test-unit-uri-static-storage`, linked before the library:
+  its uris are parsed before `main`, and one of its static objects makes others after it.
 - **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
   QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
   builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that
