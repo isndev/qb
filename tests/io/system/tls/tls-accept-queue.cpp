@@ -24,6 +24,8 @@
  *   - an entry the program left in the queue, one that says what a refused state says included, makes no sound session
  *     read as refused, at the accept, at the client's set-up or at the attach; and an entry a served step of the call
  *     left, saying the same, hides no refused state and fails no served one;
+ *   - a set-up served carries what the program set on its session: what is applied once, and a session of the
+ *     program's own, are never made a second time;
  *   - `SSL_set_accept_state()` and `SSL_set_connect_state()` return nothing: with one of their allocations refused,
  *     OpenSSL leaves a session whose next use reads a null pointer inside libssl. Each allocation of an accept, and of a
  *     client's set-up and first step, is refused in turn: the call refuses the connection or goes on with a session
@@ -670,6 +672,150 @@ TEST(TlsAcceptQueue, AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOn
         ASSERT_NO_FATAL_FAILURE(accept_through_every_refused_allocation({refused_accept, planted, false}));
         ASSERT_NO_FATAL_FAILURE(set_up_through_every_refused_allocation({refused_connect, planted, false}));
     }
+}
+
+/// A verify callback of the program's own: OpenSSL's verdict, unchanged.
+int
+the_programs_verify_callback(int const verified, X509_STORE_CTX *) {
+    return verified;
+}
+
+// A set-up whose first attempt is in doubt is made again on another session, and that is done only where a second
+// session loses nothing. What is applied once and forgotten -- resumption forbidden, a session to resume, OCSP asked
+// for -- and a session that is the program's own -- one it gave through init(), one the socket already had and the
+// program configured -- are not made again: such a set-up is judged where nothing is done twice. Each of the five,
+// first with a step served that leaves an entry (the session the set-up makes), then with each allocation of the
+// set-up refused in turn (a refused state among them): the set-up is refused, or it is served and the SESSION ITSELF
+// carries what the program set -- its options, its session, its status type, its verify callback and the program's
+// own datum. A set-up served on a second session answered 0 and connected without them.
+TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    ASSERT_GE(served_step_index, 0) << "OpenSSL refused the callback: the case proves nothing";
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const unsigned long refused_connect = the_code_of_a_refused_state(false);
+    ASSERT_NE(refused_connect, 0ul) << "no refusal of the client state could be provoked: the case proves nothing";
+    // A TLS session to resume, from a handshake.
+    qb::io::ssl::Session saved;
+    {
+        listening server(Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")));
+        ASSERT_EQ(server.listener.set_nonblocking(true), 0);
+        connection both;
+        both.client.set_insecure();
+        const int connecting = both.client.n_connect(server.at, "localhost");
+        ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+        ASSERT_EQ(both.client.set_nonblocking(true), 0);
+        int        answer = -1;
+        const auto until  = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while ((answer = server.listener.accept(both.server)) != 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_EQ(answer, 0);
+        ASSERT_EQ(both.server.set_nonblocking(true), 0);
+        ASSERT_EQ(shake_hands(both), std::make_pair(1, 1));
+        saved = both.client.get_session();
+        ASSERT_TRUE(saved.is_valid());
+        ERR_clear_error();
+    }
+    qb::io::tcp::listener plain;
+    ASSERT_EQ(plain.listen_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(plain.set_nonblocking(true), 0);
+    const qb::io::endpoint at("127.0.0.1", plain.local_endpoint().port());
+    const Context          context = Context::client().trust(ssl_resource_path("cert.pem"));
+    ASSERT_TRUE(context.ok()) << context.error();
+    static int the_programs_datum = 0;
+    // The session is the program's own: it carries the program's datum, and a verify callback -- the program's, or, when
+    // OpenSSL was refused the name to check, the one that refuses every certificate (the set-up fails closed there).
+    const auto its_own = [](SSL *const session) {
+        return session != nullptr && SSL_get_app_data(session) == &the_programs_datum && SSL_get_verify_callback(session) != nullptr;
+    };
+    struct row {
+        const char                                     *name;
+        std::function<void(qb::io::tcp::ssl::socket &)> set;    ///< what the program does before it connects
+        std::function<bool(qb::io::tcp::ssl::socket &)> kept;   ///< the session carries it
+        bool                                            minted; ///< the set-up makes the session
+    };
+    const row rows[] = {
+        {"resumption forbidden", [](qb::io::tcp::ssl::socket &c) { ASSERT_TRUE(c.disable_session_resumption()); },
+         [](qb::io::tcp::ssl::socket &c) { return (SSL_get_options(c.ssl_handle()) & SSL_OP_NO_TICKET) != 0; }, true},
+        {"a session to resume", [&](qb::io::tcp::ssl::socket &c) { ASSERT_TRUE(c.set_session(saved)); },
+         [&](qb::io::tcp::ssl::socket &c) { return SSL_get_session(c.ssl_handle()) == saved._session_handle; }, true},
+        {"OCSP asked for", [](qb::io::tcp::ssl::socket &c) { ASSERT_TRUE(c.request_ocsp_stapling(true)); },
+         [](qb::io::tcp::ssl::socket &c) { return SSL_get_tlsext_status_type(c.ssl_handle()) == TLSEXT_STATUSTYPE_ocsp; }, true},
+        {"init() given a session of the program's own",
+         [&](qb::io::tcp::ssl::socket &c) {
+             SSL *const own = SSL_new(context.native());
+             ASSERT_NE(own, nullptr);
+             SSL_set_app_data(own, &the_programs_datum);
+             SSL_set_verify(own, SSL_VERIFY_PEER, &the_programs_verify_callback);
+             c.init(own);
+         },
+         [&](qb::io::tcp::ssl::socket &c) { return its_own(c.ssl_handle()); }, false},
+        {"a socket that already has its session, which the program configured",
+         [&](qb::io::tcp::ssl::socket &c) {
+             ASSERT_EQ(c.init_client("localhost"), 0);
+             SSL_set_app_data(c.ssl_handle(), &the_programs_datum);
+             SSL_set_verify(c.ssl_handle(), SSL_VERIFY_PEER, &the_programs_verify_callback);
+         },
+         [&](qb::io::tcp::ssl::socket &c) { return its_own(c.ssl_handle()); }, false},
+    };
+    const auto drain = [&plain] {
+        qb::io::tcp::socket peer;
+        while (plain.accept(peer) == 0)
+            peer.disconnect();
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.name);
+        if (r.minted) {
+            // A step served that leaves an entry: SSL_new(), inside the set-up.
+            qb::io::tcp::ssl::socket client(context);
+            ASSERT_NO_FATAL_FAILURE(r.set(client));
+            ERR_clear_error();
+            a_served_step_leaves = refused_connect;
+            const int connecting = client.n_connect(at, "localhost");
+            const int error      = qb::io::socket::get_last_errno();
+            a_served_step_leaves = 0;
+            ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(error)) << "the set-up took a served step's entry for a refused state";
+            EXPECT_TRUE(r.kept(client)) << "a step served left an entry: the set-up is served on a session without what the program set";
+            ERR_clear_error();
+            client.disconnect();
+            drain();
+        }
+        long places = 0, served = 0, refused = 0;
+        for (long n = 0;; ++n) {
+            qb::io::tcp::ssl::socket client(context);
+            ASSERT_NO_FATAL_FAILURE(r.set(client));
+            ERR_clear_error();
+            one_was_refused      = false;
+            refuse_after         = n;
+            const int connecting = client.n_connect(at, "localhost");
+            const int error      = qb::io::socket::get_last_errno();
+            refuse_after         = -1;
+            const bool set_up    = connecting == 0 || qb::io::socket_no_error(error);
+            if (set_up) {
+                ++served;
+                EXPECT_TRUE(r.kept(client)) << "allocation " << n << ": the set-up is served on a session without what the program set";
+            } else {
+                ++refused;
+            }
+            ERR_clear_error();
+            client.disconnect();
+            drain();
+            if (!one_was_refused) {
+                EXPECT_TRUE(set_up) << "the set-up failed with every allocation granted";
+                if (!r.minted) {
+                    EXPECT_EQ(SSL_get_verify_callback(client.ssl_handle()), &the_programs_verify_callback)
+                        << "with every allocation granted the program's own callback is the session's";
+                }
+                break; // every allocation of the set-up was refused once
+            }
+            ++places;
+            ASSERT_LT(n, 100000) << "the sweep does not end";
+        }
+        std::cout << "[  ALLOC   ] a set-up, " << r.name << ": " << places << " allocations refused in turn, " << refused
+                  << " set-ups refused, " << served << " served\n";
+        EXPECT_GT(places, 0) << "no allocation of OpenSSL's was met: the case proves nothing";
+        EXPECT_GT(refused, 0) << "no refused allocation refused a set-up: the state's refusal was not reached";
+    }
+    qb::io::ssl::free_session(saved);
 }
 
 } // namespace tls_accept_queue_test
