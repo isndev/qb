@@ -2513,13 +2513,6 @@ struct no_progress : framed<no_progress> {
     void
     flush(std::size_t) {}
 };
-struct other_input : framed<other_input> {
-    qb::allocator::pipe<char> other;
-    auto &
-    in() {
-        return other;
-    }
-};
 struct quiet : player<quiet> {
     std::size_t notified = 0;
     void
@@ -2551,7 +2544,6 @@ receives_one_frame() {
 TEST(ProgramNames, AFrameIsReportedAndConsumedOnce) {
     receives_one_frame<short_count>();
     receives_one_frame<no_progress>();
-    receives_one_frame<other_input>();
     quic_rig<quiet> rig;
     rig.data(4, "x");
     ASSERT_TRUE(rig.session(4));

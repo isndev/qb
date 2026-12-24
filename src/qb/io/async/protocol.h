@@ -53,6 +53,20 @@ namespace detail {
 /// a public using-declaration. A component with none of these bases supplies its own buffer.
 template <typename IO>
 using stream_part_t = typename asked_part<IO, quic::client, quic::detail::session_base, tcp::client, file, qb::io::istream>::type;
+
+/// The input a framer reads: what the class's own `in()` returns where a framer can read it, as in 3.3.0 -- a class that
+/// decodes what it reads frames what it decoded (Huly QB-1284) --, the input of the stream it is built on otherwise.
+struct framed_input_fn {
+    template <typename IO>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr decltype(auto)
+    operator()(IO &io) const {
+        if constexpr (requires { static_cast<bool>(io.in().begin() == io.in().end()); })
+            return io.in();
+        else
+            return qb::detail::reach<stream_part_t<IO>>(io).in();
+    }
+};
+inline constexpr framed_input_fn framed_input{};
 } // namespace detail
 
 /**

@@ -546,14 +546,13 @@ class SpelledFileReader : public qb::io::use<SpelledFileReader>::file {
 public:
     using Protocol = qb::protocol::text::command<SpelledFileReader>;
 
-    int                   lines       = 0;
-    int                   read        = 0;
-    int                   flush       = 0;
-    bool                  eof         = false;
-    int                   close       = 0;
-    int                   pendingRead = 0;
-    int                   ends        = 0; ///< `eof` events: a read that left nothing unread
-    static constexpr bool do_read     = false;
+    int  lines       = 0;
+    int  read        = 0;
+    int  flush       = 0;
+    bool eof         = false;
+    int  close       = 0;
+    int  pendingRead = 0;
+    int  ends        = 0; ///< `eof` events: a read that left nothing unread
 
     void
     on(Protocol::message &&) {
