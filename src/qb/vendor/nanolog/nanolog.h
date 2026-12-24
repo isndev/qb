@@ -55,7 +55,8 @@ inline constexpr LogLevel log_level_debug = LogLevel::DEBUG;
 // one again (see GuaranteedLogger). Only the evaluation of a field's own expression -- the caller's code -- can still
 // throw out of a statement. qb fork (Huly QB-1284): what ends a thread is no exception: where the C library unwinds a
 // cancelled thread's stack -- glibc's pthread_cancel(), pthread_exit() --, that unwinding goes through a statement whose
-// field's operator<< it caught, in a catch block too, and the line is not logged.
+// field's operator<< it caught, in a catch block too, and the line is not logged. (From a destructor that another
+// unwinding runs none can go on, whatever the destructor calls: C++ ends the process.)
 class NanoLogLine {
 public:
     NanoLogLine(LogLevel level, char const *file, char const *function, uint32_t line) noexcept;
@@ -359,9 +360,10 @@ struct NonGuaranteedLogger {
  * again 64 KiB further, until it can be: it ended the log, or the program. qb fork (Huly QB-1284), for either queue: a
  * line the log file does not take -- its disk or its quota full -- is dropped and counted, at one attempt to write a line,
  * and the file, once it takes a line again, first says how many, at CRIT, where they are missing: after the end of the
- * one it took in part, marked [cut]. A file that fails for a reason of its own (its descriptor closed) is left for the
- * next one, which the line goes to -- once: the next is left only after it took a line. When the logger stops it tries a
- * last time to say how many. It made a next file for each line, or ended the log.
+ * one it took in part, marked [cut]. After a write that fails for any other reason (its descriptor closed, its server gone,
+ * an input/output error), a file that holds a line is left for the next one, which the line goes to: the next is left in
+ * its turn only after it took a line. When the logger stops it tries a last time to say how many. It made a next file for
+ * each line, or ended the log.
  */
 struct GuaranteedLogger {};
 
