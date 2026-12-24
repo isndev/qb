@@ -216,6 +216,13 @@ struct server_end_access {
             complete = component.pendingWrite() == 0;
         end_transport(component.transport(), true, complete, qb::duration::zero());
     }
+
+    /// Whether a session was told already: it is told once.
+    template <template <typename> class Base, typename D>
+    [[nodiscard]] static bool
+    told(Base<D> const &io) noexcept {
+        return io._is_disposed == ended_with_its_server;
+    }
 };
 
 /**
@@ -547,6 +554,90 @@ struct handler_mark_of<io<D>> {
     static constexpr bool marked = destructible_object<D>;
     using type                   = frame_mark;
 };
+
+struct registry_link_access;
+
+/// The place of a session in the list of the registry that registered it (`io_handler::registerSession()`), a member
+/// of its `tcp::client<>` part: the session that follows it, and where it is named -- the registry's head, or the
+/// `next` of the session before it. Written by the registration, and by the registry's end for a session the program
+/// put in its table and somebody else holds; the session leaves the list as it dies, here, and the registry's end
+/// takes every session still on it off, telling it (`detail::server_end_access`). A copy of a session is on no list:
+/// it is a session of its own.
+template <typename Part>
+class registry_link {
+public:
+    registry_link() noexcept = default;
+    registry_link(registry_link const &) noexcept {}
+    registry_link &
+    operator=(registry_link const &) noexcept {
+        return *this;
+    }
+    ~registry_link() noexcept;
+
+private:
+    friend struct registry_link_access;
+    Part  *_next;            ///< read only while it is on a list
+    Part **_named = nullptr; ///< where it is named; null: on no list
+};
+
+/// How qb reaches a session's place (`registry_link`): `tcp::client<>` befriends this struct, and nothing of it is a
+/// name in the program's classes.
+struct registry_link_access {
+    template <typename Part>
+    [[nodiscard]] static auto
+    of(Part &part) noexcept -> decltype((part._registry_link)) {
+        return part._registry_link;
+    }
+
+    /// Whether the session is on a list.
+    template <typename Part>
+    [[nodiscard]] static bool
+    listed(Part &part) noexcept {
+        return of(part)._named != nullptr;
+    }
+
+    /// The session, which `part` is a base of, put first on the list that `head` starts.
+    template <typename Part>
+    static void
+    link(Part &part, Part *&head) noexcept {
+        auto &place  = of(part);
+        place._next  = head;
+        place._named = &head;
+        if (head)
+            of(*head)._named = &place._next;
+        head = &part;
+    }
+
+    /// The first session of the list `head` starts, taken off it -- on no list from here --, or null.
+    template <typename Part>
+    [[nodiscard]] static Part *
+    take_first(Part *&head) noexcept {
+        Part *const first = head;
+        if (first) {
+            auto &place = of(*first);
+            head        = place._next;
+            if (head)
+                of(*head)._named = &head;
+            place._named = nullptr;
+        }
+        return first;
+    }
+
+    template <typename Part>
+    static void
+    leave(registry_link<Part> &place) noexcept {
+        if (place._named) {
+            *place._named = place._next;
+            if (place._next)
+                of(*place._next)._named = place._named;
+        }
+    }
+};
+
+template <typename Part>
+registry_link<Part>::~registry_link() noexcept {
+    registry_link_access::leave(*this);
+}
 
 } // namespace detail
 

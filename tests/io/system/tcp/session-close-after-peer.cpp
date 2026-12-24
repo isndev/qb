@@ -1490,6 +1490,81 @@ protected:
     }
 };
 
+/// A socket of the program's whose close() first runs what the case gives it: code of the program's that the end of a
+/// session runs -- inside its server's end, when the session ends with it.
+struct HookedSocket : public qb::io::tcp::socket {
+    std::function<void()> on_close;
+
+    HookedSocket() = default;
+    explicit HookedSocket(qb::io::tcp::socket &&taken)
+        : qb::io::tcp::socket(std::move(taken)) {}
+    void
+    close(int how = QB_SD_BOTH) {
+        if (auto run = std::exchange(on_close, {}))
+            run();
+        qb::io::tcp::socket::close(how);
+    }
+};
+class HookedTransport : public qb::io::stream<HookedSocket> {
+public:
+    static constexpr bool
+    is_secure() noexcept {
+        return false;
+    }
+};
+class HookedRegistry;
+class HookedSession : public qb::io::async::tcp::client<HookedSession, HookedTransport, HookedRegistry> {
+public:
+    using Protocol = qb::protocol::text::command<HookedSession>;
+    explicit HookedSession(HookedRegistry &registry)
+        : client(registry) {}
+    ~HookedSession() {
+        ++g_end->destroyed;
+    }
+    void
+    on(Protocol::message &&) {
+        ++g_end->messages;
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++g_end->disconnected;
+    }
+};
+class HookedRegistry : public qb::io::async::io_handler<HookedRegistry, HookedSession> {
+public:
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A server whose sessions' destructors read what their registry holds: a destructor run at its end finds no session.
+class CountingServer;
+inline std::size_t g_found_at_end = 0;
+class CountingSession : public qb::io::use<CountingSession>::tcp::client<CountingServer> {
+    qb::io::async::io_handler<CountingServer, CountingSession> &_registry;
+
+public:
+    using Protocol = qb::protocol::text::command<CountingSession>;
+    explicit CountingSession(CountingServer &server);
+    ~CountingSession() {
+        ++g_end->destroyed;
+        g_found_at_end += _registry.session_count();
+    }
+    void
+    on(Protocol::message &&) {}
+};
+class CountingServer : public qb::io::use<CountingServer>::tcp::server<CountingSession> {
+public:
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+inline CountingSession::CountingSession(CountingServer &server)
+    : client(server)
+    , _registry(server) {}
+
 } // namespace session_close_after_peer_test
 
 // The program holds a session, the server ends from outside every handler: the session ends with it -- its connection
@@ -1704,4 +1779,162 @@ TEST_F(ASessionEndsWithItsServer, ALingeringSessionTheProgramHoldsEndsWithItsSer
     EXPECT_EQ(book.disconnected, 0);
     held.reset();
     EXPECT_EQ(book.destroyed, 1);
+}
+
+// A session the program took out of its server's table -- erased with an owner kept, its owner moved out of its entry,
+// the whole table swapped out and kept, extracted through the registry --, one that ended while its server lived and is
+// started again after, and one the program made itself and put in the table: each is still a session of that server,
+// and ends with it. Red before, all but the last: the next dispatch asked the freed registry for the session's owner
+// (tcp/client.h).
+TEST_F(ASessionEndsWithItsServer, ASessionOutOfItsServersTableEndsWithItsServerWhicheverWayItLeft) {
+    using session_t = EndingSession<EndingServer>;
+    for (const std::string_view door : {"erased", "moved", "swapped", "extracted", "ended", "made"}) {
+        SCOPED_TRACE(door);
+        book                               = EndBook{};
+        auto                       *server = serving<EndingServer>(2);
+        auto                       &table  = server->sessions();
+        EndingServer::session_map_t kept;
+        std::shared_ptr<session_t>  held;
+        if (door == "erased") {
+            held = table.begin()->second;
+            table.erase(held->id());
+        } else if (door == "moved") {
+            const auto at = table.begin();
+            held          = std::move(at->second);
+            table.erase(at);
+        } else if (door == "swapped") {
+            table.swap(kept);
+            held = kept.begin()->second;
+        } else if (door == "extracted") {
+            held          = table.begin()->second;
+            auto [io, ok] = server->extractSession(held->id());
+            EXPECT_TRUE(ok);
+            io.close();
+        } else if (door == "ended") {
+            held = table.begin()->second;
+            table.erase(held->id());
+            held->disconnect();
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return book.disconnected == 1; })) << "the session never ended";
+        } else {
+            held              = std::make_shared<session_t>(*server);
+            held->transport() = accepted();
+            held->start();
+            table.emplace(held->id(), held);
+        }
+        const int heard = book.disconnected;
+        delete server;
+        EXPECT_FALSE(held->is_connected());
+        if (door == "ended") {
+            held->reset();
+            held->transport() = accepted();
+            held->start();
+            EXPECT_FALSE(held->is_connected()) << "a start brought back a session whose server had ended";
+            ASSERT_EQ(peers.back().write("again\n", 6), 6);
+        }
+        held->disconnect();
+        for (auto &peer : peers)
+            peer.close();
+        for (int pass = 0; pass < 50; ++pass) {
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        EXPECT_EQ(book.disconnected, heard) << "a session whose server had ended was told it disconnected";
+        EXPECT_EQ(book.messages, 0) << "a session whose server had ended was dispatched";
+        held.reset();
+        kept.clear();
+        EXPECT_EQ(book.destroyed, door == "made" ? 3 : 2);
+        peers.clear();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// Two servers whose sessions changed tables, each by hand: a session ends with the server it names, never with the one
+// whose table holds it -- that one lets it go and tells it nothing. Red before: A's session, in B's table, was
+// dispatched after A's end and asked the freed A for its owner.
+TEST_F(ASessionEndsWithItsServer, ASessionInAnotherServersTableEndsWithTheServerItNames) {
+    auto *a  = serving<EndingServer>(2);
+    auto *b  = serving<EndingServer>(2);
+    auto  sa = a->sessions().begin()->second;
+    auto  sb = b->sessions().begin()->second;
+    a->sessions().erase(sa->id());
+    b->sessions().erase(sb->id());
+    b->sessions().emplace(sa->id(), sa);
+    a->sessions().emplace(sb->id(), sb);
+    const auto of_a = sa->id();
+    sa.reset();
+    sb.reset();
+    delete a; // its own session and B's die with A's table; A's session in B's table ends with A
+    EXPECT_EQ(book.destroyed, 2);
+    ASSERT_NE(b->session(of_a), nullptr);
+    EXPECT_FALSE(b->session(of_a)->is_connected()) << "a session of A held by B's table outlived A";
+    for (std::size_t i = 0; i < 2; ++i)
+        peers[i].close(); // A's peers
+    for (int pass = 0; pass < 50; ++pass) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(book.disconnected, 0);
+    EXPECT_EQ(b->session_count(), 2u);
+    delete b;
+    EXPECT_EQ(book.destroyed, 4);
+}
+
+// Telling a session that ends with its server may run code of the program's -- here its transport's close() -- that
+// destroys another, moves it to another table, or registers one: the end takes the first session of its list each time,
+// never one it read before. Red with a walk that keeps the next session: it reads the one the close() destroyed.
+TEST_F(ASessionEndsWithItsServer, WhatTellingOneSessionDoesToAnotherLeavesTheServersEndRight) {
+    using registry_t = qb::io::async::io_handler<HookedRegistry, HookedSession>;
+    for (const std::string_view act : {"destroys", "moves", "registers"}) {
+        SCOPED_TRACE(act);
+        book                 = EndBook{};
+        auto       *registry = new HookedRegistry;
+        auto       *other    = new HookedRegistry;
+        registry_t &ending   = *registry;
+        auto *const second   = registry->registerSession(HookedSocket{});
+        auto *const first    = registry->registerSession(HookedSocket{}); // the last registered: the first told
+        ASSERT_NE(second, nullptr);
+        ASSERT_NE(first, nullptr);
+        auto held_first  = registry->session(first->id());
+        auto held_second = registry->session(second->id());
+        registry->sessions().clear(); // both taken out by the program, which holds them
+        first->transport().on_close = [&] {
+            if (act == "destroys")
+                held_second.reset();
+            else if (act == "moves") {
+                other->sessions().emplace(held_second->id(), held_second);
+                held_second.reset();
+            } else {
+                EXPECT_EQ(ending.registerSession(HookedSocket{}), nullptr) << "a registry that ends registered a session";
+                EXPECT_NE(other->registerSession(HookedSocket{}), nullptr);
+            }
+        };
+        delete registry;
+        EXPECT_FALSE(held_first->is_connected());
+        EXPECT_EQ(book.destroyed, act == "destroys" ? 1 : 0);
+        if (held_second) {
+            EXPECT_FALSE(held_second->is_connected()) << "the second session outlived its server";
+        }
+        held_first.reset();
+        held_second.reset();
+        delete other;
+        EXPECT_EQ(book.destroyed, act == "registers" ? 3 : 2);
+        EXPECT_EQ(book.disconnected, 0);
+    }
+}
+
+// A server that ends with one, TWO or three sessions: no destructor run at its end finds a session -- two is the
+// boundary of the way a lone session is let go.
+TEST_F(ASessionEndsWithItsServer, NoDestructorFindsASessionAtTheEndOfAServerOfOneTwoOrThree) {
+    for (const std::size_t count : {1u, 2u, 3u}) {
+        book           = EndBook{};
+        g_found_at_end = 0;
+        auto *server   = serving<CountingServer>(count);
+        delete server;
+        EXPECT_EQ(book.destroyed, static_cast<int>(count));
+        EXPECT_EQ(g_found_at_end, 0u) << count << " sessions: a destructor at the server's end found a session";
+        for (auto &peer : peers)
+            peer.close();
+        peers.clear();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
 }
