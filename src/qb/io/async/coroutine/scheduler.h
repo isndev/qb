@@ -1492,6 +1492,15 @@ current_scheduler_ptr() noexcept {
     return CoroutineScheduler::current_ptr();
 }
 
+inline detail::running_scheduler::
+operator CoroutineScheduler *() const noexcept {
+    return CoroutineScheduler::current_ptr();
+}
+inline CoroutineScheduler *
+detail::running_scheduler::operator->() const noexcept {
+    return CoroutineScheduler::current_ptr();
+}
+
 /**
  * @brief Schedule a coroutine via the current scheduler
  *
@@ -1646,8 +1655,8 @@ CoroutineScheduler::spawn_tracked(task<void> &&t) {
     if (!handle)
         return {};
 
-    // Set this scheduler as the coroutine's scheduler
-    detail::promise_of(handle).scheduler_ = this;
+    // Nobody owns the frame from here: its end hands it to the scheduler current then.
+    detail::promise_of(handle).spawned_ = true;
 
     owned_frames_.insert(handle.address());
     in_flight_.insert(handle.address());

@@ -46,8 +46,10 @@
  */
 
 #include <atomic>
+#include <coroutine>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -466,6 +468,67 @@ TEST_F(CoroutineSchedulerTests, SchedulerTracksInFlightCoroutines) {
     // Drive the timers to completion: every coroutine finishes and the scheduler drains.
     EXPECT_TRUE(pump_until([&] { return completed.load() == kCount; })) << "not all coroutines completed";
     EXPECT_EQ(sched.active_count(), 0u);
+}
+
+namespace scheduler_lifecycle_test {
+/// Hands a coroutine its own promise, as a program that reaches one through its handle does.
+template <typename Promise>
+struct own_promise {
+    Promise *promise = nullptr;
+    bool
+    await_ready() const noexcept {
+        return false;
+    }
+    bool
+    await_suspend(std::coroutine_handle<Promise> const self) noexcept {
+        promise = &self.promise();
+        return false;
+    }
+    Promise &
+    await_resume() const noexcept {
+        return *promise;
+    }
+};
+using void_promise = task<void>::promise_type;
+using int_promise  = task<int>::promise_type;
+
+#ifndef QB_DEBUG_COROUTINES
+// What a promise adds to every coroutine's frame, a spawned one's included: its exception, its continuation, who borrows
+// it, and one word for its two flags and its place in the deferred destructions.
+static_assert(sizeof(void_promise) <= sizeof(std::exception_ptr) + 3 * sizeof(void *));
+#endif
+
+task<int>
+reads_its_scheduler(std::vector<CoroutineScheduler *> &read) {
+    read.push_back((co_await own_promise<int_promise>{}).scheduler_);
+    co_return 7;
+}
+
+task<void>
+reads_its_scheduler(std::vector<CoroutineScheduler *> &read, bool &asked) {
+    auto &promise = co_await own_promise<void_promise>{};
+    read.push_back(promise.scheduler_);
+    co_await sleep(1ms);
+    CoroutineScheduler *const later = promise.scheduler_;
+    read.push_back(later);
+    asked = promise.scheduler_ != nullptr && promise.scheduler_ == later && promise.scheduler_->is_draining_ready();
+    (void) co_await reads_its_scheduler(read);
+}
+} // namespace scheduler_lifecycle_test
+
+/**
+ * @test A promise's `scheduler_` still reads
+ * @brief The promise keeps no scheduler any more. A program that read the public member it was keeps compiling, and reads in
+ *        a spawned coroutine the scheduler that resumes it, before and after a suspension; in a `task<T>`'s, null, as ever.
+ */
+TEST_F(CoroutineSchedulerTests, ASpawnedCoroutinesPromiseReadsTheSchedulerThatResumesIt) {
+    auto                             &sched = coro_scheduler();
+    std::vector<CoroutineScheduler *> read;
+    bool                              asked = false;
+    sched.spawn(scheduler_lifecycle_test::reads_its_scheduler(read, asked));
+    ASSERT_TRUE(pump_until([&] { return read.size() == 3; }));
+    EXPECT_EQ(read, (std::vector<CoroutineScheduler *>{&sched, &sched, nullptr}));
+    EXPECT_TRUE(asked);
 }
 
 /**
