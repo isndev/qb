@@ -759,6 +759,48 @@ TEST(TlsTextRoundtrip, AStoppedSessionIsNotDispatchedForWhatItsTlsStreamHoldsAnd
     EXPECT_EQ(g_read_cap.disconnections, 0) << "disconnected with reason " << g_read_cap.reason;
 }
 
+// A handshake and a first look at the input that the program made on the SSL object itself: the socket was told of
+// neither, and what the session holds decrypted is read from start() on, with nothing left in the socket.
+TEST(TlsTextRoundtrip, InputASessionHeldBeforeTheStartIsReadWhoeverMadeItsHandshake) {
+    using namespace tls_text_roundtrip_test;
+    constexpr std::size_t kLines = 3u;
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    async::init();
+    qb::io::tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    for (const bool by_hand : {false, true}) {
+        SCOPED_TRACE(by_hand ? "SSL_do_handshake()" : "handshake_status()");
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure(); // self-signed local cert
+        ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+        SSL *const session  = pair.server.ssl_handle();
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        for (int ours = 0, theirs = 0; ours != 1 || theirs != 1;) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+            theirs = pair.client.handshake_status();
+            ASSERT_GE(theirs, 0);
+            ours = by_hand ? SSL_do_handshake(session) : pair.server.handshake_status();
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(pair.server.handshake_complete(), !by_hand);
+        const std::string record = lines(kLines);
+        ASSERT_EQ(pair.client.write(record.data(), record.size()), static_cast<int>(record.size()));
+        char octet = 0;
+        while (SSL_peek(session, &octet, 1) != 1) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+            std::this_thread::sleep_for(1ms);
+        }
+        TlsLineReader reader;
+        reader.transport() = std::move(pair.server);
+        EXPECT_EQ(reader.held_input(), record.size());
+        reader.start();
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines >= kLines || reader.seen.disconnections > 0; }, 5s))
+            << "octets held inside the TLS session were never read: " << reader.seen.lines << " of " << kLines << " lines delivered";
+        EXPECT_EQ(reader.seen.lines, kLines);
+        EXPECT_EQ(reader.seen.disconnections, 0) << "disconnected with reason " << reader.seen.reason;
+    }
+}
+
 // The same for a component built on `input<>` -- the other base that reads -- over a TLS stream it inherits in the
 // open, where `held_input()` can be read: it is what OpenSSL counts at every delivery, nothing once the record is read,
 // and nothing for a transport that has no session.

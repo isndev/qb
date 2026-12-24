@@ -142,10 +142,13 @@ listener::accept() const noexcept {
         return {};
     unsigned long reason  = 0;
     auto *const   session = accepted_session(ssl_handle(), sock.native_handle(), reason);
-    if (session != nullptr)
-        return {session, sock};
-    static_cast<void>(abort_accepted(sock, reason, ssl_handle() == nullptr, _no_context_told));
-    return {};
+    if (session == nullptr) {
+        static_cast<void>(abort_accepted(sock, reason, ssl_handle() == nullptr, _no_context_told));
+        return {};
+    }
+    ssl::socket accepted{session, sock};
+    accepted.awaits_its_peer_();
+    return accepted;
 }
 
 int
@@ -158,6 +161,7 @@ listener::accept(ssl::socket &ssock) const noexcept {
         if (session == nullptr)
             return abort_accepted(sock, reason, ssl_handle() == nullptr, _no_context_told);
         ssock = ssl::socket{session, sock};
+        ssock.awaits_its_peer_();
     }
     return ret;
 }

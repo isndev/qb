@@ -52,6 +52,7 @@
 #include <utility>
 #if !defined(_WIN32)
 #include <poll.h>
+#include <unistd.h>
 #endif
 
 #include <gtest/gtest.h>
@@ -73,8 +74,10 @@
 
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/loop_kill.h"
+#include "../../shared/loopback_fixture.h"
 #include "../../shared/ssl_fixtures.h"
 #include "../../shared/tls_wrapping_bio.h"
+#include "../../shared/wrapped_tls_socket.h"
 
 using namespace std::chrono_literals;
 
@@ -2892,13 +2895,36 @@ public:
     }
 };
 
-/// A TLS transport of the program's own that says neither that it begins a handshake nor how to step one.
+/// A socket built on qb's. None of these names belongs to the handshake the object drives.
 class OwnTlsSocket : public qb::io::tcp::ssl::socket {
 public:
-    bool begins_handshake() const = delete;
-    int  handshake_status()       = delete;
+    mutable int asked = 0;
+    [[nodiscard]] bool
+    read_wants_write() const noexcept {
+        ++asked;
+        return false;
+    }
+    int handshake_status() = delete;
+    [[nodiscard]] bool
+    handshake_wants_write() const noexcept {
+        ++asked;
+        return true;
+    }
 };
-static_assert(qb::io::async::detail::tls_io<DriveOutput<OwnTlsSocket>> && !qb::io::async::detail::steps_handshake<DriveOutput<OwnTlsSocket>>);
+static_assert(qb::io::async::detail::tls_io<DriveOutput<OwnTlsSocket>>);
+
+/// The fixture can step either socket by hand. Only a socket built on qb's is stepped by the object.
+using HeldTlsSocket = qb::io::test::wrapped_tls_socket;
+static_assert(!qb::io::async::detail::tls_io<DriveBoth<HeldTlsSocket>> && !qb::io::async::detail::tls_io<DriveOutput<HeldTlsSocket>>);
+
+qb::io::tcp::ssl::socket &
+session_of(qb::io::tcp::ssl::socket &socket) {
+    return socket;
+}
+qb::io::tcp::ssl::socket &
+session_of(HeldTlsSocket &socket) {
+    return socket.tls();
+}
 
 struct Side {
     const char *name;
@@ -2927,17 +2953,19 @@ struct Wired {
 
     void
     connect(const Side &side, qb::io::tcp::listener &listener) {
-        auto &transport = static_cast<qb::io::tcp::ssl::socket &>(object.transport());
+        auto &transport = session_of(object.transport());
         if (side.server) {
             qb::io::tcp::ssl::listener tls_listener;
             tls_listener.init(qb::io::ssl::create_server_context(TLS_server_method(), qb::io::test::ssl_resource_path("cert.pem"),
                                                                  qb::io::test::ssl_resource_path("key.pem")));
             ASSERT_EQ(tls_listener.listen_v4(0, "127.0.0.1"), 0);
             ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", tls_listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+            ASSERT_TRUE(qb::io::test::wait_acceptable_within(tls_listener.native_handle()));
             ASSERT_EQ(tls_listener.accept(transport), 0);
         } else {
             transport.set_insecure();
             static_cast<void>(transport.n_connect(qb::io::endpoint{"127.0.0.1", listener.local_endpoint().port()}, "localhost"));
+            ASSERT_TRUE(qb::io::test::wait_acceptable_within(listener.native_handle()));
             ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
         }
         ASSERT_NO_FATAL_FAILURE(peer.attach());
@@ -2950,7 +2978,7 @@ struct Wired {
         return pump_while_not([&] {
                    if (theirs == 0)
                        theirs = peer.handshake_step();
-                   return theirs != 0 && (object.told.disconnected != 0u || object.transport().handshake_complete());
+                   return theirs != 0 && (object.told.disconnected != 0u || session_of(object.transport()).handshake_complete());
                })
                && theirs == 1 && object.told.disconnected == 0u;
     }
@@ -3120,21 +3148,126 @@ TYPED_TEST(TlsHandshakeDriveOfAReader, ASuspendedReadingDoesNotHoldTheHandshake)
     }
 }
 
-// A transport that says neither: the object does what it did, and nothing asks the transport what it does not say.
+// The first send after a connect that failed answers EPIPE on macOS, the connect's own error left in SO_ERROR: the step
+// tells that one. A connection that was up tells the error of its own call, whatever SO_ERROR holds, and one that holds
+// none keeps its EPIPE. The BIO answers the EPIPE here, on every system.
+TEST_F(TlsReadWantsWrite, AStepThatFailsWithABrokenPipeTellsTheErrorOfTheConnectThatFailed) {
+    using qb::io::socket;
+    const auto held_error = [](qb::io::tcp::socket &of) { // the error the system holds for it, waited for and taken
+        int error = 0;
+        static_cast<void>(pump_while_not([&] { return error != 0 || (of.get_optval(SOL_SOCKET, SO_ERROR, error) == 0 && error != 0); }, 10s));
+        return error;
+    };
+    { // refused: nobody listens there
+        qb::io::inet::socket nobody;
+        ASSERT_TRUE(nobody.open());
+        ASSERT_EQ(nobody.bind("127.0.0.1", 0), 0);
+        const qb::io::endpoint endpoint{"127.0.0.1", nobody.local_endpoint().port()};
+#if defined(__APPLE__)
+        nobody.close(); // held, macOS drops the SYN and the connect lasts 7.8 s; let go, it is refused at once
+#endif
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        static_cast<void>(client.n_connect(endpoint, "localhost"));
+        qb::io::tcp::socket plain; // the same connect, begun after it: once it has failed, so has the client's
+        static_cast<void>(plain.n_connect(endpoint));
+        const int own = held_error(plain);
+        ASSERT_NE(own, 0) << "the case proves nothing: the connect did not fail";
+        ASSERT_TRUE(qb::io::ssl::attach_socket(client.ssl_handle(), client.native_handle()));
+        ASSERT_NO_FATAL_FAILURE(refuse::install(client.ssl_handle()));
+        refuse::fail_with = EPIPE;
+        EXPECT_EQ(client.handshake_status(), -1);
+        EXPECT_EQ(socket::get_last_errno(), own);
+    }
+    { // up, and nothing held: the EPIPE is the call's own
+        Wired<DriveBoth<qb::io::tcp::ssl::socket>> wired{kSides[2], listener};
+        auto                                      &client = wired.object.transport();
+        ASSERT_TRUE(qb::io::ssl::attach_socket(client.ssl_handle(), client.native_handle()));
+        ASSERT_NO_FATAL_FAILURE(refuse::install(client.ssl_handle()));
+        refuse::fail_with = EPIPE;
+        EXPECT_EQ(client.handshake_status(), -1);
+        EXPECT_EQ(socket::get_last_errno(), EPIPE);
+    }
+#if defined(__linux__) // where the reset waits in SO_ERROR for the call that reads it
+    {                  // up, its ClientHello sent, then reset by its peer: the error the system holds is not the connect's
+        Wired<DriveBoth<qb::io::tcp::ssl::socket>> wired{kSides[2], listener};
+        auto                                      &client = wired.object.transport();
+        ASSERT_EQ(client.handshake_status(), 0);
+        ASSERT_NO_FATAL_FAILURE(refuse::install_reads(client.ssl_handle()));
+        const ::linger reset{1, 0};
+        ASSERT_EQ(wired.peer.tcp.set_optval(SOL_SOCKET, SO_LINGER, reset), 0);
+        ::close(wired.peer.tcp.release_handle()); // the reset alone: a FIN before it would make the error held an EPIPE
+        wait_for([&] { return readable_now(client.native_handle()); });
+        refuse::read_fail_with = EPIPE;
+        EXPECT_EQ(client.handshake_status(), -1);
+        EXPECT_EQ(socket::get_last_errno(), EPIPE);
+    }
+#endif
+}
+
+// A step the program made before the start, whose message the socket had no room for: it is made again when the socket
+// can take it, not when the peer, which waits for it, speaks.
+TYPED_TEST(TlsHandshakeDrive, AStepTheSocketRefusedBeforeTheStartIsMadeAgain) {
+    for (const auto &side : kSides) {
+        for (const bool error : {false, true}) {
+            SCOPED_TRACE(std::string(side.name) + (error ? ", ENOBUFS" : ", no room"));
+            Wired<TypeParam> wired{side, this->listener};
+            if (this->HasFatalFailure())
+                return;
+            auto &transport = wired.object.transport();
+            if (side.server) {
+                ASSERT_EQ(wired.peer.handshake_step(), 0); // the ClientHello leaves
+                wait_for([&] { return readable_now(transport.native_handle()); });
+            } else
+                ASSERT_TRUE(qb::io::ssl::attach_socket(transport.ssl_handle(), transport.native_handle()));
+            ASSERT_NO_FATAL_FAILURE(refuse::install(transport.ssl_handle()));
+            refuse::would_block = error ? 0 : 1;
+            refuse::fail_with   = error ? ENOBUFS : 0;
+            ASSERT_EQ(transport.handshake_status(), 0);
+            ASSERT_EQ(refuse::would_block + refuse::fail_with, 0) << "the case proves nothing: the step wrote nothing";
+            EXPECT_TRUE(transport.read_wants_write());
+            wired.object.start();
+            EXPECT_TRUE(wired.both_end()) << "each end waits for the other: " << wired.object.told.message;
+            EXPECT_FALSE(transport.read_wants_write());
+        }
+    }
+}
+
+// A client built on qb's TLS socket sends its ClientHello at start(), whatever its own names say.
+TEST_F(TlsReadWantsWrite, AClientBuiltOnQbsStartsItsOwnHandshakeThroughQbs) {
+    const auto drive = [&]<typename Object>() {
+        for (const Side &side : kSides) {
+            if (side.server)
+                continue;
+            SCOPED_TRACE(side.name);
+            Wired<Object> wired{side, listener};
+            if (HasFatalFailure())
+                return;
+            wired.object.start();
+            ASSERT_TRUE(wired.reaches_the_middle(side)) << "the ClientHello never left";
+            EXPECT_TRUE(wired.both_end()) << wired.object.told.message;
+            EXPECT_EQ(wired.object.transport().asked, 0);
+        }
+    };
+    drive.template operator()<DriveInput<OwnTlsSocket>>();
+    drive.template operator()<DriveBoth<OwnTlsSocket>>();
+}
+
+// A socket that holds qb's as a member: the client waits for a step by hand and the server for its first publication.
 TEST_F(TlsReadWantsWrite, AnObjectOverATransportThatSaysNoHandshakeStepWaitsAsBefore) {
     const Side &client = kSides[2];
     {
-        Wired<DriveBoth<OwnTlsSocket>> wired{client, listener};
+        Wired<DriveBoth<HeldTlsSocket>> wired{client, listener};
         wired.object.start();
         pump(50ms);
         EXPECT_FALSE(readable_now(wired.peer.tcp.native_handle())) << "the ClientHello left by itself";
-        auto &transport = static_cast<qb::io::tcp::ssl::socket &>(wired.object.transport());
+        auto &transport = wired.object.transport().tls();
         ASSERT_EQ(transport.handshake_status(), 0); // the program's own first step, as before
         EXPECT_TRUE(wired.both_end());
         EXPECT_EQ(wired.object.told.disconnected, 0u);
     }
     {
-        Wired<DriveOutput<OwnTlsSocket>> wired{kSides[0], listener};
+        Wired<DriveOutput<HeldTlsSocket>> wired{kSides[0], listener};
         wired.object.start();
         ASSERT_EQ(wired.peer.handshake_step(), 0);
         pump(50ms);

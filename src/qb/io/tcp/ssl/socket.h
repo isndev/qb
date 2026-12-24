@@ -345,11 +345,15 @@ void free_session(Session &session);
 bool enable_post_handshake_auth_server(SSL_CTX *ctx);
 
 } // namespace qb::io::ssl
+namespace qb::io::transport {
+class stcp; // asks what the session holds: `socket::held_()`
+}
 namespace qb::io::async::tcp {
 template <typename Socket_, typename Func_, typename Negotiator_>
 class connector; // hands a failed connect's record over: `socket::carry_failure_()`
 } // namespace qb::io::async::tcp
 namespace qb::io::tcp::ssl {
+class listener; // says of the sockets it hands out that their peer speaks first: `socket::awaits_its_peer_()`
 
 /*!
  * @class socket
@@ -374,9 +378,14 @@ class QB_API socket : public tcp::socket {
     }; /**< Session to resume, held (own ref) until the SSL is minted at connect. */
     bool _pending_disable_resumption = false; /**< Deferred disable_session_resumption(): applied when the SSL is minted at connect. */
     bool _pending_request_ocsp       = false; /**< Deferred request_ocsp_stapling(true): applied when the SSL is minted at connect. */
-    bool _read_wants_write           = false; /**< `read_wants_write()`: the read that answered -1 must write first. */
-    bool _write_wants_read           = false; /**< `write_wants_read()`: the write that answered 0 waits for the peer. */
-    bool _handshake_retry            = false; /**< handCheck() kept a socket error: `handshake_wants_write()`. */
+    /// What the next read writes before it reads anything (`read_wants_write()`), one octet.
+    enum class write_first : std::uint8_t {
+        no,
+        refused,   ///< what the last read, or the last step of the first handshake, could not write
+        first_step ///< no step was made through this socket: OpenSSL says whose is the first, and may hold no descriptor
+    } _read_wants_write    = write_first::no;
+    bool _write_wants_read = false; /**< `write_wants_read()`: the write that answered 0 waits for the peer. */
+    bool _handshake_retry  = false; /**< handCheck() kept a socket error: `handshake_wants_write()`. */
     bool _verify_peer = true; /**< Secure-by-default: verify the server certificate chain + hostname on the auto-created client context. Cleared
                                  by set_insecure(). */
     /// `tls_failure_message()`'s detail: the verification's result, an `SSL_get_error()` answer.
@@ -520,6 +529,27 @@ class QB_API socket : public tcp::socket {
     }
     template <typename Socket_, typename Func_, typename Negotiator_>
     friend class qb::io::async::tcp::connector;
+
+    /// The first step is this side's: its peer sends nothing before it. OpenSSL's own state, whoever made a step of it.
+    [[nodiscard]] bool
+    begins_handshake_() const noexcept {
+        const SSL *const ssl = _ssl_handle.get();
+        return ssl && SSL_in_before(ssl) == 1 && SSL_is_server(ssl) == 0;
+    }
+    /// An accepted session, its descriptor given: the first step is its peer's, and nothing asks OpenSSL whose it is.
+    void
+    awaits_its_peer_() noexcept {
+        _read_wants_write = write_first::no;
+    }
+    friend class listener;
+
+    /// The decrypted octets the session holds: none before the end of its first handshake.
+    [[nodiscard]] std::size_t
+    held_() const noexcept {
+        const SSL *const ssl = _ssl_handle.get();
+        return ssl && (_connected || SSL_in_init(ssl) == 0) ? static_cast<std::size_t>(SSL_pending(ssl)) : 0u;
+    }
+    friend class qb::io::transport::stcp;
 
 public:
     /** @brief Indicates that this socket implementation is secure */
@@ -742,8 +772,9 @@ public:
     [[nodiscard]] bool handshake_complete() const noexcept;
 
     /**
-     * @brief Whether the `read()` that just answered -1 with a would-block must WRITE before it can read: it is made
-     *        again when the socket can take a write, not when it is readable (Huly QB-1270).
+     * @brief Whether the next `read()` must WRITE before it can read: the one that just answered -1 with a would-block,
+     *        made again when the socket can take a write, not when it is readable (Huly QB-1270), and the first one of a
+     *        connection this side opens, which sends the ClientHello (Huly QB-1284).
      * @details A read writes when a handshake message answers what it read -- a TLS 1.2 client's ClientHello answering
      *          its server's HelloRequest, a server's answer to a renegotiation its context allows the client, a TLS 1.3
      *          client's Certificate and Finished answering a post-handshake CertificateRequest, a server's own
@@ -755,12 +786,15 @@ public:
      *          `read()` that answered -1 so, as `handshake_wants_write()` is by a `handshake_status()` that answered 0,
      *          and lowered by the next `read()`, whatever that one answers -- data included (3.4): the io objects read
      *          it after the -1, watch writability too, and read again when it comes; a component whose reading is
-     *          suspended asks it later, to tell that wait from its suspension. A TLS 1.3 KeyUpdate the
+     *          suspended asks it later, to tell that wait from its suspension. Before the end of the first handshake it
+     *          speaks of the step to make, whichever call makes it: true from a connect until this side's ClientHello,
+     *          false on a server's side, whose peer speaks first, then true after a step the socket refused. An io object
+     *          started there makes its first read when the socket can take a write. A TLS 1.3 KeyUpdate the
      *          peer requests is answered by this side's next `write()`, never by a read (OpenSSL's choice; measured).
      */
     [[nodiscard]] bool
     read_wants_write() const noexcept {
-        return _read_wants_write;
+        return _read_wants_write != write_first::no && (_read_wants_write == write_first::refused || begins_handshake_());
     }
 
     /**
@@ -802,18 +836,6 @@ public:
     [[nodiscard]] bool
     handshaking() const noexcept {
         return _ssl_handle && SSL_in_init(_ssl_handle.get()) == 1;
-    }
-
-    /**
-     * @brief Whether the handshake waits for this side to begin it: a connection this side opened, its ClientHello not
-     *        sent yet.
-     * @details What an async io object asks when it is started: its peer sends nothing before that message, so the
-     *          first read, which sends it, is made when the socket can take a write. False on the server's side, whose
-     *          peer speaks first, and once a step was made. No I/O.
-     */
-    [[nodiscard]] bool
-    begins_handshake() const noexcept {
-        return !_connected && _ssl_handle && SSL_in_before(_ssl_handle.get()) == 1 && SSL_is_server(_ssl_handle.get()) == 0;
     }
 
     /**
@@ -1256,8 +1278,6 @@ public:
     }
 
 private:
-    //    friend class ssl::listener; // If listener needs to call private methods for accept
-
     /**
      * @brief Release the owned `SSL` (shared teardown for the destructor and move-assignment).
      * @details `SSL_free` (via the `unique_ptr` deleter) drops this `SSL`'s reference to its

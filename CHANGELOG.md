@@ -225,8 +225,8 @@ policy.
   lowers it whatever it answers, data included. `[[nodiscard]] bool write_wants_read() const noexcept` is true after
   a `write()` that answered `0` because OpenSSL waits for the peer's next handshake message: write again once a read
   has taken it. It is meaningful right after that answer only, as `handshake_wants_write()` is after
-  `handshake_status()` answered `0`: a write that succeeds does not lower it. Both are flags the last call left, read
-  with no I/O and no OpenSSL call. `[[nodiscard]] bool rehandshaking() const noexcept` is true while a handshake is
+  `handshake_status()` answered `0`: a write that succeeds does not lower it. Both are what the last call left, read
+  with no I/O. `[[nodiscard]] bool rehandshaking() const noexcept` is true while a handshake is
   under way on a connection whose first one completed -- a TLS 1.2 renegotiation, a TLS 1.3 post-handshake message
   being taken or answered --, during which OpenSSL takes the peer's application data from `SSL_read()` alone.
   `[[nodiscard]] bool handshaking() const noexcept` is OpenSSL's `SSL_in_init()` whether the first handshake
@@ -4239,8 +4239,9 @@ policy.
   -1 and sent nothing, in 3.3.0 too. Each now begins the handshake, as `handshake_status()` does. While the TCP connect
   is still under way, Windows refuses that step with ENOTCONN, which ended the connection, `handshake_status()` included:
   it is now a "try again", as on the other systems, and `handshake_wants_write()` says to wait for the socket's
-  writability. A connect that failed tells its own error. Cases: `SslFirstStep`
-  (`qb-io-test-system-ssl-context-handshake`).
+  writability. A connect that failed tells its own error, on macOS too, where every send after it answers EPIPE and the
+  system keeps the connect's error apart. Cases: `SslFirstStep` (`qb-io-test-system-ssl-context-handshake`),
+  `AStepThatFailsWithABrokenPipeTellsTheErrorOfTheConnectThatFailed` (`qb-io-test-system-tls-read-wants-write`).
 
 - **An object started on a TLS transport ends the handshake that transport is in, whichever half and whichever side it is
   (Huly QB-1284).** Before anything was published, an `output<>` on the server's side left the ClientHello unanswered: its
@@ -4249,10 +4250,12 @@ policy.
   started on a connection `n_connect()` opened never sent its ClientHello, in 3.3.0 too, unless the program stepped the
   handshake itself. All three now drive it with TLS 1.2 and 1.3, under `pause_reading()` as well. A handshake that fails
   ends the object once, with its error. An `output<>` hears `eos` for its `start()` at once, as before; when the
-  socket has no room for its first flight, `eos` comes once that flight has left. A transport of the program's own that
-  declares neither `begins_handshake()` nor `handshake_status()` keeps the earlier behaviour. `ssl::socket` gains
-  `begins_handshake()`: this side opened the connection and has sent nothing yet. Cases: `TlsHandshakeDrive`
-  (`qb-io-test-system-tls-read-wants-write`), `AWriteOnlyTlsObject` (`qb-io-test-system-tls-text-roundtrip`).
+  socket has no room for its first flight, `eos` comes once that flight has left. `ssl::socket::read_wants_write()` says
+  what the objects ask at `start()`: before the end of the first handshake it speaks of the step to make -- true from a
+  connect until this side's ClientHello, and after a step the socket refused, whichever call made it. A transport whose
+  socket holds qb's TLS socket as a member keeps the earlier behaviour. Cases:
+  `TlsHandshakeDrive` (`qb-io-test-system-tls-read-wants-write`), `AWriteOnlyTlsObject`
+  (`qb-io-test-system-tls-text-roundtrip`), `SslBeginsHandshake` (`qb-io-test-system-ssl-context-handshake`).
 
 - **On macOS a `sleep` or an `async::callback` no longer ends before its delay measured on `qb::mono_now()` (Huly
   QB-1181).** The event loop arms and fires every timer on its own clock, and in 3.3.0 on macOS that clock was
