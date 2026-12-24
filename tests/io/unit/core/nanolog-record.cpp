@@ -635,8 +635,9 @@ namespace nanolog_record_test {
 // unwinding of its stack made here, which is how glibc ends it in the first two ways and no other C library does.
 enum class End { cancelled, exits, unwound };
 
-// Where the statement of that field runs.
-enum class Place { plain, handler, nested_handlers };
+// Where the statement of that field runs. The last, a destructor that an unwinding runs, is one only where the C library ends a
+// thread with its stack as it is: C++ lets no other unwinding out of it -- std::terminate(), whatever the statement does.
+enum class Place { plain, handler, nested_handlers, unwinding };
 
 // Counts the exceptions of a thread that live.
 struct Counted : std::runtime_error {
@@ -709,7 +710,15 @@ struct EndingThread {
                 text = payload_of(line);
             }
         } const logs{thread.last_words};
+        struct LogsLast {
+            EndingThread &thread;
+            ~LogsLast() {
+                if (thread.place == Place::unwinding)
+                    thread.log();
+            }
+        };
         try {
+            LogsLast const last{thread};
             if (thread.place == Place::plain)
                 thread.log();
             else
@@ -731,15 +740,24 @@ struct EndingThread {
 
 /**
  * @test A thread ended inside a field's operator<< ends there and its process goes on, wherever the statement runs: in no
- *       handler, in a catch block, in a catch block inside another (Huly QB-1284). Where its stack is unwound to end it, its
- *       objects are destroyed -- one of them logs --, and so are the exceptions it was handling, once each.
+ *       handler, in a catch block, in a catch block inside another, in a destructor where C++ allows it (Huly QB-1284).
+ *       Where its stack is unwound to end it, its objects are destroyed -- one of them logs --, and so are the exceptions it
+ *       was handling, once each.
  * @brief The statement's catch of everything is entered by that unwinding: it kept it, which ended the process; and a
  *        C++ runtime ends the process at that very entry when the thread is handling an exception.
  */
 TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
     using namespace nanolog_record_test;
-    for (Place const place : {Place::plain, Place::handler, Place::nested_handlers})
+#ifdef __GLIBC__
+    constexpr bool ends_by_unwinding = true;
+#else
+    constexpr bool ends_by_unwinding = false;
+#endif
+    for (Place const place : {Place::plain, Place::handler, Place::nested_handlers, Place::unwinding})
         for (End const end : {End::cancelled, End::exits, End::unwound}) {
+            bool const unwound = ends_by_unwinding || end == End::unwound;
+            if (unwound && place == Place::unwinding)
+                continue;
             SCOPED_TRACE("place " + std::to_string(static_cast<int>(place)) + ", end " + std::to_string(static_cast<int>(end)));
             EndingThread state{place, end};
             pthread_t    thread;
@@ -753,10 +771,8 @@ TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
             ASSERT_EQ(::pthread_join(thread, &result), 0);
             EXPECT_EQ(result, PTHREAD_CANCELED);
             EXPECT_FALSE(state.returned.load()) << "the statement kept the thread's end";
-#ifndef __GLIBC__
-            if (end != End::unwound)
+            if (!unwound)
                 continue; // ended with its stack as it was
-#endif
             EXPECT_EQ(state.last_words, "the thread ends [cut: a field could not be formatted]");
             EXPECT_EQ(state.exceptions.load(), 0) << "an exception the thread was handling was not destroyed";
         }
