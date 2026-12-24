@@ -2290,34 +2290,45 @@ policy.
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`,
   `AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel`).
 
-- **An accepted TLS connection leaves the thread's OpenSSL error queue as it found it, and a session OpenSSL could
-  not set up is refused, not used (Huly QB-1284).** `ssl::listener::accept()` attaches the accepted descriptor to its
-  new session, and the attach asked that session, which has no BIO yet, for its descriptor: OpenSSL queues "BIO
-  routines::passed a null parameter" for that. Every accepted connection left one such entry on the acceptor's thread,
-  and nothing removed it on a thread that only accepts and hands the connection over; OpenSSL 3 reads the queue in
-  `SSL_get_error()`, so a TLS session the program drives itself on that thread read a failure for a read that only had
-  to wait. `ssl::attach_socket()` no longer asks a session with no BIO, and the accept runs under a mark, paid once a
-  connection: what OpenSSL queues for the session goes with it, and the queue is as the thread had it -- the program's
-  entries and marks where they were -- after a connection accepted and after one refused. (An earlier state of this
-  release emptied the queue at each accept.)
+- **A TLS accept and a TLS client's set-up leave the thread's OpenSSL error queue as they found it, and a session
+  OpenSSL could not set up is refused, not used (Huly QB-1284).** `ssl::listener::accept()` attaches the accepted
+  descriptor to its new session, and the attach asked that session, which has no BIO yet, for its descriptor: OpenSSL
+  queues "BIO routines::passed a null parameter" for that. Every accepted connection left one such entry on the
+  acceptor's thread, and nothing removed it on a thread that only accepts and hands the connection over; OpenSSL 3
+  reads the queue in `SSL_get_error()`, so a TLS session the program drives itself on that thread read a failure for a
+  read that only had to wait. `ssl::attach_socket()` no longer asks a session with no BIO, and what OpenSSL queues
+  for an accepted session goes with it: the queue is as the thread had it -- the program's entries and marks where
+  they were -- after a connection accepted and after one refused. (An earlier state of this release emptied the queue
+  at each accept.)
   `SSL_set_accept_state()` and `SSL_set_connect_state()` return nothing: with one of their allocations refused, OpenSSL
   queues an error and leaves a session without its record method, and the session's next use -- the attach, a handshake
   step -- read a null pointer inside libssl (3.5 and 4.x): the accepting call, or the client's first step, killed the
   process, as in 3.3.0. The state is now judged by the queue: the accept aborts the connection (`ECONNABORTED`), the
   client's set-up is refused and told (`tls_failure()`), the session is let go of. It is judged by what the call
-  itself queued -- above a mark of its own at the accept, on a queue found or made empty at the client's set-up --, so
-  that an entry the program left fails no sound session, and one a served step left, saying what a refused state
-  says, hides no refused one. A client's set-up still empties the queue first, when it holds something, as each
-  handshake step, read and write of its connection does; 3.3.0's lost it in the store its context loads. The raw
-  helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
+  itself queued, so that an entry the program left fails no sound session, and one a served step left, saying what a
+  refused state says, hides no refused one. On a thread whose queue is empty, the ordinary one, no mark is set: the
+  accept asks the queue three times and the set-up twice, and when a question finds something the session is let go
+  of and made again under a mark -- an accept one allocation of which was refused alone is served by that second
+  attempt. Over entries of the program's, each runs under a mark, and the state call under a mark of its own.
+  A client's set-up keeps the program's entries and their marks, as 3.3.0 did; refused, the refusing call's entries
+  stay above them for the program to read back. The queue is emptied at the connection's first handshake step, as at
+  each step, read and write, in 3.3.0 as now. A socket that makes its own verifying context loses the queue at its
+  set-up, in 3.3.0 as now: OpenSSL's loader of the system's authorities empties it itself; a program that keeps
+  entries of its own there gives the socket a `Context`. (An earlier state of this release emptied the queue at every
+  set-up.) The raw helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
   `configure_client_certificate()`, ...) are unchanged: their reason is in the queue, for the caller to read.
-  Counted (callgrind, x86-64, g++ 14.2, OpenSSL 3.5.7): an accept runs some 400 instructions more than in 3.3.0 on
-  an empty queue (40 789 to 41 187), a client's set-up some 640 (39 093 to 39 734), three calls that find nothing.
+  Counted (callgrind, x86-64, g++ 14.2, OpenSSL 3.5.7), on an empty queue: an accept runs 40 354 instructions where
+  3.3.0 ran 40 789 -- it no longer pays for the entry 3.3.0 raised and left --, a client's set-up 39 495 where it ran
+  39 093, two calls that find nothing.
   Witnessed in `qb-io-test-system-tls-accept-queue` (`AnAcceptedConnectionLeavesTheQueueAsItFoundIt`,
   `AnAttachLeavesNothingInTheQueue`, `ARefusedSessionLeavesTheQueueAsItFoundIt`, `NoTlsCallThatSucceedsLeavesAnEntry`,
   `AnOldEntryOfTheProgramFailsNoSoundSession`, `AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOne`;
   `AnAcceptLivesThroughEveryAllocationOpenSslIsRefused` and `AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused`,
-  where each allocation OpenSSL makes is refused in turn).
+  where each allocation OpenSSL makes is refused in turn, alone and with every one after it, over an empty queue and
+  over the program's entries) and in `qb-io-test-system-tls-client-setup-queue`, whose cases run on 3.3.0 too
+  (`AServedSetUpLeavesTheProgramsEntriesAndItsMark`, `ASetUpOpenSslRefusesLeavesTheProgramsEntriesUnderItsOwn`,
+  `ASetUpRefusedOnAContextThatIsNotOkLeavesTheQueueAsItWas`,
+  `ASocketThatLoadsTheSystemsAuthoritiesLosesTheQueueInOpenSsl`).
 - **A connect to a name that resolves to no address tells an error of its own (Huly QB-1284).** In 3.3.0 the async
   connector set no error there: its completion was handed an empty socket at the next turn of the loop and read
   whatever the thread's last error held by then. The connector now sets it before the completion runs: the resolver's

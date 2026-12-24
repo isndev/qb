@@ -586,6 +586,11 @@ detail::openssl_error_scope::openssl_error_scope() noexcept {
 }
 
 detail::openssl_error_scope::~openssl_error_scope() {
+    if (_kept) {
+        if (_marked)
+            ERR_clear_last_mark(); // the scope's mark alone: what was queued since stays, above what was found
+        return;
+    }
     // What was queued since the mark, and the mark with it. With no mark -- the queue was empty, or OpenSSL dropped
     // the marked entry and with it every older one -- the whole queue, all of it queued since.
     ERR_pop_to_mark();

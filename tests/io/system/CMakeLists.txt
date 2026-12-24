@@ -254,6 +254,9 @@ qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-wo
 # TLS calls that succeed; an accept, and a client's set-up, with each of OpenSSL's allocations refused in turn. Alone in
 # its binary: OpenSSL is given the binary's allocator before it allocates.
 qb_add_test(MODULE qb-io TIER system NAME tls-accept-queue SOURCES tls/tls-accept-queue.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+# tls-client-setup-queue (Huly QB-1284): what a program left in the thread's OpenSSL error queue, read back after each
+# door of a client's set-up, served and refused. It calls nothing 3.3.0 lacks: the same file is run on 3.3.0.
+qb_add_test(MODULE qb-io TIER system NAME tls-client-setup-queue SOURCES tls/tls-client-setup-queue.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 
 # --- session (text/binary command loopback / json / text protocol roundtrip) ---
 # Every suite that runs a native QUIC server links qb-io's hooks variant INSTEAD of qb-io (src/qb/io's CMakeLists.txt,

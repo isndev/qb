@@ -1232,6 +1232,12 @@ public:
     /// OpenSSL's text for code() ("error:0A0000B9:SSL routines::no cipher match"), or its text for no error
     /// ("error:00000000:lib(0)::reason(0)") when none was queued since the scope began.
     [[nodiscard]] std::string reason() const;
+    /// What was queued since the scope began stays in the queue at its end, above what the scope found: the mark alone
+    /// is removed. For a refusal whose entries the program reads back -- a TLS client's set-up.
+    void
+    keep() const noexcept {
+        _kept = true;
+    }
 
 private:
     // The newest entry the scope found, as OpenSSL holds it: read by OpenSSL 3.0 and 3.1 alone, which have no count.
@@ -1244,6 +1250,7 @@ private:
     // The queue held an entry when the scope began: the newest carries the scope's mark. Cleared by code() when the
     // mark is found gone on OpenSSL 3.0 and 3.1.
     mutable bool _marked = false;
+    mutable bool _kept   = false; // keep() was called
 };
 
 } // namespace detail
