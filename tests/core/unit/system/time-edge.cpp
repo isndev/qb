@@ -29,7 +29,7 @@
  *   - format_date for year 0, negative years (BCE), and 5-digit years.
  *   - parse_date with a negative / BCE year field.
  *   - format_time_of_day for the 24:00:00 boundary and sub-second (1-digit) fraction.
- *   - parse_time_of_day verbatim-microseconds fraction + the <3-field reject branch.
+ *   - parse_time_of_day decimal fraction + the <3-field reject branch.
  *   - format_utc_offset for the +HH (>=10h), the sub-minute-dropped, and the
  *     negative-magnitude paths and the int32 extremes; parse_utc_offset for "z",
  *     malformed, +HH:MM:SS, the range-unvalidated forms and a total outside int32
@@ -464,15 +464,18 @@ TEST(TimeOfDayFormatEdge, MidnightFullDayAndSingleDigitFraction) {
     EXPECT_EQ(qb::format_time_of_day(23 * 3600LL * 1'000'000 + 999'999), "23:00:00.999999");
 }
 
-TEST(TimeOfDayParseEdge, VerbatimFractionAndShortRejects) {
-    // The contract: the fractional field is read by %d as a literal integer and
-    // taken VERBATIM as microseconds. So ".5" parses to 5 micros, NOT 500000.
-    // This is the documented (if surprising) behaviour — pin it so a future
-    // "scale the fraction" change is deliberate.
-    auto five = qb::parse_time_of_day("00:00:00.5");
-    ASSERT_TRUE(five.has_value());
-    EXPECT_EQ(*five, 5) << "fraction is verbatim micros, not scaled by digit count";
-    EXPECT_EQ(qb::format_time_of_day(*five), "00:00:00.000005");
+TEST(TimeOfDayParseEdge, DecimalFractionAndShortRejects) {
+    // The fraction is a decimal one: ".5" is half a second. Read as so many microseconds (Huly QB-1284), it was 5 of them, and
+    // PostgreSQL, which writes no trailing zero, sent a time that read otherwise in text than in binary.
+    EXPECT_EQ(qb::parse_time_of_day("00:00:00.5"), 500'000);
+    EXPECT_EQ(qb::parse_time_of_day("00:00:00.05"), 50'000);
+    EXPECT_EQ(qb::parse_time_of_day("00:00:00.123"), 123'000);
+    EXPECT_EQ(qb::format_time_of_day(*qb::parse_time_of_day("00:00:00.5")), "00:00:00.500000");
+    // To the microsecond: the digits past the sixth are dropped. A point with none after it adds nothing.
+    EXPECT_EQ(qb::parse_time_of_day("00:00:00.1234569"), 123'456);
+    EXPECT_EQ(qb::parse_time_of_day("00:00:00.99999999999999999999"), 999'999);
+    EXPECT_EQ(qb::parse_time_of_day("00:00:01."), 1'000'000);
+    EXPECT_EQ(qb::parse_time_of_day("00:00:01.-5"), 1'000'000);
 
     // A full 6-digit fraction round-trips exactly.
     auto six = qb::parse_time_of_day("01:02:03.000004");

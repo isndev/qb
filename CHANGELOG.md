@@ -1552,6 +1552,8 @@ policy.
   its clock holds, and for `%s` or `%k`. The conversions that are numbers are now written by qb; the names of days and
   months, and the numbers of weeks, stay `strftime`'s, and where Microsoft's would not return the answer is the empty
   string the text always promised. `%z`, `%Z` and `%s` are UTC's: they were the machine's time zone's.
+- **`parse_time_of_day()` reads a decimal fraction (Huly QB-1284).** `"14:30:45.5"` is half a second past; it was five
+  microseconds. A fraction of six digits, what `format_time_of_day()` writes, reads as before.
 - **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
   QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
   builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that
