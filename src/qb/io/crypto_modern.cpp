@@ -29,14 +29,14 @@
 
 namespace qb {
 
-// On a failure alone, the newest entry of the thread's OpenSSL queue -- the call's own when it queued one --, and the
-// queue left as it is (Huly QB-1284): a scope would cost 7 to 12 % of the calls measured (crypto.h says which).
-static std::string
-get_openssl_error() {
-    char err_buf[256];
-    ERR_error_string_n(ERR_peek_last_error(), err_buf, sizeof(err_buf));
-    return std::string(err_buf);
-}
+// Every member below that names OpenSSL's reason declares detail::openssl_error_drain first (crypto.h; Huly QB-1284).
+// A cipher, a digest, a random draw are paid for each message: a call that succeeds makes no call into the thread's
+// OpenSSL queue and runs what it ran in 3.3.0. A call OpenSSL refuses names the queue's oldest entry -- its own first
+// when the queue was empty, 3.3.0's words -- and leaves the queue empty: none of its entries stays, and the entries
+// another call had left there go with them. errors.reason() empties the queue BEFORE it builds its text, so that an
+// allocation refused there leaves neither an entry nor a mark. What a refused call does to the queue is decided in
+// one place, detail::openssl_error_drain::failed(), at the end of crypto.cpp: eight lines here, as many as the helper
+// that stood here, so that the lines below, which the documentation cites, did not move.
 
 static void
 validate_symmetric_parameters(const EVP_CIPHER *cipher, const std::vector<unsigned char> &key, const std::vector<unsigned char> &iv,
@@ -87,23 +87,29 @@ crypto::get_evp_md(DigestAlgorithm algorithm) {
     }
 }
 
+// RAND_bytes takes an int: a chunk at a time, or a buffer past 4 GiB was filled modulo 2^32 and the
+// rest left zero while the call reported success (Huly QB-344).
+static bool
+random_fill(std::vector<unsigned char> &buffer) {
+    return detail::for_each_openssl_chunk(
+        buffer.size(), [&buffer](std::size_t offset, int length) { return RAND_bytes(buffer.data() + offset, length) == 1; });
+}
+
 // Generate cryptographically secure random bytes
 std::vector<unsigned char>
 crypto::generate_random_bytes(size_t size) {
-    std::vector<unsigned char> bytes(size);
-    if (!secure_random_fill(bytes)) {
-        throw std::runtime_error("Failed to generate random bytes: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    const detail::openssl_error_drain errors;
+    std::vector<unsigned char>        bytes(size);
+    if (!random_fill(bytes)) {
+        throw std::runtime_error(errors.reason("Failed to generate random bytes: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     return bytes;
 }
 
 bool
 crypto::secure_random_fill(std::vector<unsigned char> &buffer) {
-    // RAND_bytes takes an int: a chunk at a time, or a buffer past 4 GiB was filled modulo 2^32 and the
-    // rest left zero while the call reported success (Huly QB-344).
-    return detail::for_each_openssl_chunk(
-        buffer.size(), [&buffer](std::size_t offset, int length) { return RAND_bytes(buffer.data() + offset, length) == 1; });
+    const detail::openssl_error_drain errors;
+    return random_fill(buffer) || errors.refused();
 }
 
 // Generate initialization vector (IV)
@@ -162,9 +168,10 @@ crypto::generate_key(SymmetricAlgorithm algorithm) {
 std::vector<unsigned char>
 crypto::encrypt(const std::vector<unsigned char> &plaintext, const std::vector<unsigned char> &key, const std::vector<unsigned char> &iv,
                 SymmetricAlgorithm algorithm, const std::vector<unsigned char> &aad) {
-    const EVP_CIPHER *cipher  = nullptr;
-    int               tag_len = 0;
-    bool              is_aead = false;
+    const detail::openssl_error_drain errors;
+    const EVP_CIPHER                 *cipher  = nullptr;
+    int                               tag_len = 0;
+    bool                              is_aead = false;
 
     // Select appropriate cipher
     switch (algorithm) {
@@ -206,8 +213,7 @@ crypto::encrypt(const std::vector<unsigned char> &plaintext, const std::vector<u
     // Owned the line it is created: the output allocation below may throw (Huly QB-345).
     const detail::openssl_ptr<EVP_CIPHER_CTX> ctx{EVP_CIPHER_CTX_new()};
     if (!ctx) {
-        throw std::runtime_error("Failed to create cipher context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create cipher context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // Room for the ciphertext (a block mode adds at most one block of padding) and the tag (if AEAD).
@@ -215,8 +221,7 @@ crypto::encrypt(const std::vector<unsigned char> &plaintext, const std::vector<u
     std::size_t                total = 0;
 
     if (EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, key.data(), iv.data()) != 1) {
-        throw std::runtime_error("Failed to initialize encryption: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize encryption: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // The AAD, then the plaintext, through EVP_EncryptUpdate's int length a chunk at a time (Huly
@@ -226,8 +231,7 @@ crypto::encrypt(const std::vector<unsigned char> &plaintext, const std::vector<u
             int ignored = 0;
             return EVP_EncryptUpdate(ctx.get(), nullptr, &ignored, aad.data() + offset, length) == 1;
         })) {
-        throw std::runtime_error("Failed to process AAD: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to process AAD: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     if (!detail::for_each_openssl_chunk(plaintext.size(), [&](std::size_t offset, int length) {
             int written = 0;
@@ -236,21 +240,19 @@ crypto::encrypt(const std::vector<unsigned char> &plaintext, const std::vector<u
             total += static_cast<std::size_t>(written);
             return true;
         })) {
-        throw std::runtime_error("Failed to encrypt data: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to encrypt data: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     int final_len = 0;
     if (EVP_EncryptFinal_ex(ctx.get(), ciphertext.data() + total, &final_len) != 1) {
-        throw std::runtime_error("Failed to finalize encryption: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to finalize encryption: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     total += static_cast<std::size_t>(final_len);
 
     // For AEAD modes, the tag goes straight after the ciphertext, in the room reserved above.
     if (is_aead) {
         if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, tag_len, ciphertext.data() + total) != 1) {
-            throw std::runtime_error("Failed to get authentication tag: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                     get_openssl_error());                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            throw std::runtime_error(errors.reason("Failed to get authentication tag: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
         total += static_cast<std::size_t>(tag_len);
     }
@@ -271,9 +273,10 @@ crypto::decrypt(const std::vector<unsigned char> &ciphertext, const std::vector<
 std::optional<std::vector<unsigned char>>
 crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, const std::vector<unsigned char> &key,
                               const std::vector<unsigned char> &iv, SymmetricAlgorithm algorithm, const std::vector<unsigned char> &aad) {
-    const EVP_CIPHER *cipher  = nullptr;
-    int               tag_len = 0;
-    bool              is_aead = false;
+    const detail::openssl_error_drain errors;
+    const EVP_CIPHER                 *cipher  = nullptr;
+    int                               tag_len = 0;
+    bool                              is_aead = false;
 
     // Select appropriate cipher
     switch (algorithm) {
@@ -320,8 +323,7 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
     // Owned the line it is created: the allocations below may throw (Huly QB-345).
     const detail::openssl_ptr<EVP_CIPHER_CTX> ctx{EVP_CIPHER_CTX_new()};
     if (!ctx) {
-        throw std::runtime_error("Failed to create cipher context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create cipher context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // The ciphertext proper is read in place -- no copy of a buffer that may be gigabytes -- and the
@@ -335,8 +337,7 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
     std::size_t                total = 0;
 
     if (EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, key.data(), iv.data()) != 1) {
-        throw std::runtime_error("Failed to initialize decryption: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize decryption: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // The AAD, then the ciphertext, through EVP_DecryptUpdate's int length a chunk at a time (Huly QB-973).
@@ -344,13 +345,11 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
             int ignored = 0;
             return EVP_DecryptUpdate(ctx.get(), nullptr, &ignored, aad.data() + offset, length) == 1;
         })) {
-        throw std::runtime_error("Failed to process AAD: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to process AAD: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (is_aead && EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tag_len, tag.data()) != 1) {
-        throw std::runtime_error("Failed to set authentication tag: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to set authentication tag: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (!detail::for_each_openssl_chunk(data_len, [&](std::size_t offset, int length) {
@@ -360,27 +359,24 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
             total += static_cast<std::size_t>(written);
             return true;
         })) {
-        throw std::runtime_error("Failed to decrypt data: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to decrypt data: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    // Keep an earlier OpenSSL error (possibly under the caller's mark) while removing
-    // the errors this finalisation adds on failure. With an empty queue, set_mark()
-    // returns 0 and the failure path clears only the call's own entries.
-    const bool had_queue_mark = ERR_set_mark() == 1;
     // For AEAD modes, finalisation is also where the tag is verified.
     int final_len = 0;
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + total, &final_len) != 1) {
-        const auto error = is_aead ? std::string{} : get_openssl_error();
-        if (had_queue_mark)
-            ERR_pop_to_mark();
-        else
-            ERR_clear_error();
-        if (is_aead)
+        if (is_aead) {
+            // A tag that does not verify, which the peer sends at will. The test buys an empty queue after it for one
+            // call that finds nothing, on top of what 3.3.0 ran; only where an entry is there -- queued for the tag, or
+            // left by the program before the call -- is the queue emptied, as after any other refusal.
+            if (ERR_peek_error() != 0)
+                errors.failed();
             return std::nullopt; // authentication failed
-        throw std::runtime_error("Failed to finalize decryption: " + error);
+        }
+        // A block cipher's padding, or its last block's length: one exception, OpenSSL's words for each as in 3.3.0, and
+        // the same work whatever the plaintext held.
+        throw std::runtime_error(errors.reason("Failed to finalize decryption: "));
     }
-    if (had_queue_mark)
-        ERR_clear_last_mark();
     total += static_cast<std::size_t>(final_len);
 
     plaintext.resize(total);
@@ -390,33 +386,31 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
 // Generic hash implementation
 std::vector<unsigned char>
 crypto::hash(const std::vector<unsigned char> &data, DigestAlgorithm algorithm) {
-    const EVP_MD *md = get_evp_md(algorithm);
+    const detail::openssl_error_drain errors;
+    const EVP_MD                     *md = get_evp_md(algorithm);
     if (!md) {
         throw std::runtime_error("Unknown digest algorithm");
     }
 
     const detail::openssl_ptr<EVP_MD_CTX> ctx{EVP_MD_CTX_new()};
     if (!ctx) {
-        throw std::runtime_error("Failed to create digest context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create digest context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1) {
-        throw std::runtime_error("Failed to initialize digest: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize digest: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // EVP_DigestUpdate takes a size_t: no chunking needed.
     if (EVP_DigestUpdate(ctx.get(), data.data(), data.size()) != 1) {
-        throw std::runtime_error("Failed to update digest: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to update digest: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> digest(static_cast<std::size_t>(EVP_MD_size(md)));
     unsigned int               digest_len = 0;
 
     if (EVP_DigestFinal_ex(ctx.get(), digest.data(), &digest_len) != 1) {
-        throw std::runtime_error("Failed to finalize digest: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to finalize digest: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     digest.resize(digest_len);
@@ -426,15 +420,15 @@ crypto::hash(const std::vector<unsigned char> &data, DigestAlgorithm algorithm) 
 // HMAC implementation
 std::vector<unsigned char>
 crypto::hmac(const std::vector<unsigned char> &data, const std::vector<unsigned char> &key, DigestAlgorithm algorithm) {
-    const EVP_MD *md = get_evp_md(algorithm);
+    const detail::openssl_error_drain errors;
+    const EVP_MD                     *md = get_evp_md(algorithm);
     if (!md) {
         throw std::runtime_error("Unknown digest algorithm");
     }
 
     const detail::openssl_ptr<EVP_MD_CTX> mdctx{EVP_MD_CTX_new()};
     if (!mdctx) {
-        throw std::runtime_error("Failed to create digest context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create digest context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // Both handles are owned, so no path frees anything by hand. That is load-bearing here: when
@@ -445,29 +439,26 @@ crypto::hmac(const std::vector<unsigned char> &data, const std::vector<unsigned 
     const detail::openssl_ptr<EVP_PKEY> pkey{EVP_PKEY_new_mac_key(EVP_PKEY_HMAC, nullptr, key.data(),
                                                                   detail::openssl_int_length(key.size(), "HMAC key"))};
     if (!pkey) {
-        throw std::runtime_error("Failed to create HMAC key: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create HMAC key: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestSignInit(mdctx.get(), nullptr, md, nullptr, pkey.get()) != 1) {
-        throw std::runtime_error("Failed to initialize HMAC: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize HMAC: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // EVP_DigestSignUpdate takes a size_t: no chunking needed.
     if (EVP_DigestSignUpdate(mdctx.get(), data.data(), data.size()) != 1) {
-        throw std::runtime_error("Failed to update HMAC: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to update HMAC: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     size_t hmac_len = 0;
     if (EVP_DigestSignFinal(mdctx.get(), nullptr, &hmac_len) != 1) {
-        throw std::runtime_error("Failed to determine HMAC size: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 get_openssl_error());               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to determine HMAC size: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> hmac_value(hmac_len);
     if (EVP_DigestSignFinal(mdctx.get(), hmac_value.data(), &hmac_len) != 1) {
-        throw std::runtime_error("Failed to finalize HMAC: " + get_openssl_error()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to finalize HMAC: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     hmac_value.resize(hmac_len);
     return hmac_value;

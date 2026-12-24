@@ -46,19 +46,19 @@ namespace qb {
 // throw that was not one of them -- a key_to_pem() failure, a std::vector or std::string allocation --
 // and leaked the handles it held.
 
-// Every member below that names OpenSSL's reason opens detail::openssl_error_scope first (crypto.h; Huly QB-1284): a
-// failure names the newest entry its own call queued -- OpenSSL's text for no error when it queued none --, and every
-// call removes what it queued, failed or not, leaving what it found in the thread's queue, marks included: a TLS call
-// that failed on the thread leaves its entries there for the application to read. The scope looks OpenSSL's thread
-// state up twice, some 445 instructions: under 0.3 % of each key operation measured (callgrind, OpenSSL 3.5.7).
-// crypto_modern.cpp's 64-octet AES-256-GCM run some 6 thousand, a 32-octet random draw 3.7, where it would cost 7 to
-// 12 % (hash() and hmac() unmeasured): they name the queue's newest entry on a failure alone and take nothing off it
-// (get_openssl_error() there), their own entries left in the queue.
+// Every member below that names OpenSSL's reason declares detail::openssl_error_drain first (crypto.h; Huly QB-1284),
+// as crypto_modern.cpp's members do: a signature, a verification, a key exchange are paid for each message, so a call
+// that succeeds makes no call into the thread's OpenSSL queue and runs what it ran in 3.3.0. One that OpenSSL refuses
+// -- it throws, or a signature does not verify -- names the queue's first entry, its own first when the queue was empty
+// (3.3.0's words), and empties the queue: none of its entries stays, and entries another call left there before it go
+// with them. errors.reason() empties the queue before it builds its text. The scope that keeps a call's entries apart
+// from those it found (detail::openssl_error_scope, defined at the end of this file) is for the calls paid once a
+// context: qb::io::ssl::Context's configuration.
 
 // Helper to convert EVP_PKEY to string
 static std::string
 key_to_pem(EVP_PKEY *pkey, bool is_private) {
-    const detail::openssl_error_scope errors;
+    const detail::openssl_error_drain errors;
     const detail::openssl_ptr<BIO>    bio{BIO_new(BIO_s_mem())};
     if (!bio) {
         throw std::runtime_error("Failed to allocate memory for key conversion"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -71,8 +71,7 @@ key_to_pem(EVP_PKEY *pkey, bool is_private) {
     }
 
     if (result != 1) {
-        throw std::runtime_error("Failed to write key to PEM: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to write key to PEM: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     char      *pem_ptr;
@@ -83,7 +82,7 @@ key_to_pem(EVP_PKEY *pkey, bool is_private) {
 // Helper to convert PEM string to EVP_PKEY
 static detail::openssl_ptr<EVP_PKEY>
 pem_to_key(const std::string &pem_str, bool is_private) {
-    const detail::openssl_error_scope errors;
+    const detail::openssl_error_drain errors;
     const detail::openssl_ptr<BIO>    bio{BIO_new_mem_buf(pem_str.c_str(), -1)};
     if (!bio) {
         throw std::runtime_error("Failed to allocate memory for key parsing"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -92,7 +91,7 @@ pem_to_key(const std::string &pem_str, bool is_private) {
         is_private ? PEM_read_bio_PrivateKey(bio.get(), NULL, NULL, NULL) : PEM_read_bio_PUBKEY(bio.get(), NULL, NULL, NULL)
     };
     if (!pkey) {
-        throw std::runtime_error("Failed to parse PEM key: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to parse PEM key: "));
     }
 
     return pkey;
@@ -101,22 +100,19 @@ pem_to_key(const std::string &pem_str, bool is_private) {
 // Helper to extract raw key bytes from EVP_PKEY
 static std::vector<unsigned char>
 get_raw_key_bytes(EVP_PKEY *pkey, bool is_private) {
-    const detail::openssl_error_scope errors;
+    const detail::openssl_error_drain errors;
     size_t                            key_len;
     if (EVP_PKEY_get_raw_private_key(pkey, NULL, &key_len) != 1 && EVP_PKEY_get_raw_public_key(pkey, NULL, &key_len) != 1) {
-        throw std::runtime_error("Failed to determine key length: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to determine key length: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     std::vector<unsigned char> key_bytes(key_len);
     if (is_private) {
         if (EVP_PKEY_get_raw_private_key(pkey, key_bytes.data(), &key_len) != 1) {
-            throw std::runtime_error("Failed to extract private key bytes: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                     errors.reason());                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            throw std::runtime_error(errors.reason("Failed to extract private key bytes: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
     } else {
         if (EVP_PKEY_get_raw_public_key(pkey, key_bytes.data(), &key_len) != 1) {
-            throw std::runtime_error("Failed to extract public key bytes: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                     errors.reason());                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            throw std::runtime_error(errors.reason("Failed to extract public key bytes: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
     }
 
@@ -128,23 +124,20 @@ get_raw_key_bytes(EVP_PKEY *pkey, bool is_private) {
 template <typename Configure>
 static std::pair<std::string, std::string>
 generate_pem_keypair(int type, const char *name, Configure &&configure) {
-    const detail::openssl_error_scope       errors;
+    const detail::openssl_error_drain       errors;
     const detail::openssl_ptr<EVP_PKEY_CTX> ctx{EVP_PKEY_CTX_new_id(type, NULL)};
     if (!ctx) {
-        throw std::runtime_error(std::string("Failed to create ") + name + " context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create ", name, " context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     if (EVP_PKEY_keygen_init(ctx.get()) != 1) {
-        throw std::runtime_error(std::string("Failed to initialize ") + name + " key generation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize ", name, " key generation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     configure(ctx.get());
 
     EVP_PKEY *generated = NULL;
     if (EVP_PKEY_keygen(ctx.get(), &generated) != 1) {
-        throw std::runtime_error(std::string(name) + " key generation failed: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason(name, " key generation failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     const detail::openssl_ptr<EVP_PKEY> pkey{generated};
 
@@ -162,10 +155,9 @@ crypto::generate_rsa_keypair(int bits) {
         throw std::runtime_error("RSA key size must be at least 2048 bits");
     }
     return generate_pem_keypair(EVP_PKEY_RSA, "RSA", [bits](EVP_PKEY_CTX *ctx) {
-        const detail::openssl_error_scope errors;
+        const detail::openssl_error_drain errors;
         if (EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits) != 1) {
-            throw std::runtime_error("Failed to set RSA key size: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                     errors.reason());                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            throw std::runtime_error(errors.reason("Failed to set RSA key size: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
     });
 }
@@ -180,10 +172,9 @@ crypto::generate_ec_keypair(const std::string &curve) {
         throw std::runtime_error("Unknown EC curve: " + curve);
     }
     return generate_pem_keypair(EVP_PKEY_EC, "EC", [nid](EVP_PKEY_CTX *ctx) {
-        const detail::openssl_error_scope errors;
+        const detail::openssl_error_drain errors;
         if (EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, nid) != 1) {
-            throw std::runtime_error("Failed to set EC curve: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                     errors.reason());            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            throw std::runtime_error(errors.reason("Failed to set EC curve: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
     });
 }
@@ -207,26 +198,23 @@ crypto::generate_ed25519_keypair_bytes() {
 // The one-shot signature of `data` with `pkey` (Ed25519 signs the message itself, no digest).
 static std::vector<unsigned char>
 ed25519_sign_with(EVP_PKEY *pkey, const std::vector<unsigned char> &data) {
-    const detail::openssl_error_scope     errors;
+    const detail::openssl_error_drain     errors;
     const detail::openssl_ptr<EVP_MD_CTX> md_ctx{EVP_MD_CTX_new()};
     if (!md_ctx) {
-        throw std::runtime_error("Failed to create signing context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create signing context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     if (EVP_DigestSignInit(md_ctx.get(), NULL, NULL, NULL, pkey) != 1) {
-        throw std::runtime_error("Failed to initialize signing operation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize signing operation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     // Determine the signature size
     size_t sig_len;
     if (EVP_DigestSign(md_ctx.get(), NULL, &sig_len, data.data(), data.size()) != 1) {
-        throw std::runtime_error("Failed to determine signature size: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to determine signature size: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> signature(sig_len);
     if (EVP_DigestSign(md_ctx.get(), signature.data(), &sig_len, data.data(), data.size()) != 1) {
-        throw std::runtime_error("Signing failed: " + errors.reason()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Signing failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // Resize to actual signature length (which might be smaller than initially allocated)
@@ -237,17 +225,15 @@ ed25519_sign_with(EVP_PKEY *pkey, const std::vector<unsigned char> &data) {
 // Whether `signature` is `pkey`'s Ed25519 signature of `data`.
 static bool
 ed25519_verify_with(EVP_PKEY *pkey, const std::vector<unsigned char> &data, const std::vector<unsigned char> &signature) {
-    const detail::openssl_error_scope     errors; // a refused signature queues one entry (3.5.7, 3.6.3; 3.0.2 none)
+    const detail::openssl_error_drain     errors; // a refused signature queues one entry (3.5.7, 3.6.3; 3.0.2 none)
     const detail::openssl_ptr<EVP_MD_CTX> md_ctx{EVP_MD_CTX_new()};
     if (!md_ctx) {
-        throw std::runtime_error("Failed to create verification context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create verification context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     if (EVP_DigestVerifyInit(md_ctx.get(), NULL, NULL, NULL, pkey) != 1) {
-        throw std::runtime_error("Failed to initialize verification operation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize verification operation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-    return EVP_DigestVerify(md_ctx.get(), signature.data(), signature.size(), data.data(), data.size()) == 1;
+    return EVP_DigestVerify(md_ctx.get(), signature.data(), signature.size(), data.data(), data.size()) == 1 || errors.refused();
 }
 
 // Implementation of Ed25519 signing with PEM key
@@ -259,11 +245,11 @@ crypto::ed25519_sign(const std::vector<unsigned char> &data, const std::string &
 // Implementation of Ed25519 signing with raw key bytes
 std::vector<unsigned char>
 crypto::ed25519_sign(const std::vector<unsigned char> &data, const std::vector<unsigned char> &private_key_bytes) {
-    const detail::openssl_error_scope   errors;
+    const detail::openssl_error_drain   errors;
     const detail::openssl_ptr<EVP_PKEY> pkey{EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, private_key_bytes.data(),
                                                                           private_key_bytes.size())};
     if (!pkey) {
-        throw std::runtime_error("Failed to create key from raw bytes: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to create key from raw bytes: "));
     }
     return ed25519_sign_with(pkey.get(), data);
 }
@@ -278,11 +264,11 @@ crypto::ed25519_verify(const std::vector<unsigned char> &data, const std::vector
 bool
 crypto::ed25519_verify(const std::vector<unsigned char> &data, const std::vector<unsigned char> &signature,
                        const std::vector<unsigned char> &public_key_bytes) {
-    const detail::openssl_error_scope   errors;
+    const detail::openssl_error_drain   errors;
     const detail::openssl_ptr<EVP_PKEY> pkey{EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, public_key_bytes.data(),
                                                                          public_key_bytes.size())};
     if (!pkey) {
-        throw std::runtime_error("Failed to create key from raw bytes: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to create key from raw bytes: "));
     }
     return ed25519_verify_with(pkey.get(), data, signature);
 }
@@ -306,31 +292,28 @@ crypto::generate_x25519_keypair_bytes() {
 // The shared secret of `priv_key` with `pub_key` (whose types the caller has made agree).
 static std::vector<unsigned char>
 derive_shared_secret(EVP_PKEY *priv_key, EVP_PKEY *pub_key) {
-    const detail::openssl_error_scope       errors;
+    const detail::openssl_error_drain       errors;
     const detail::openssl_ptr<EVP_PKEY_CTX> ctx{EVP_PKEY_CTX_new(priv_key, NULL)};
     if (!ctx) {
-        throw std::runtime_error("Failed to create key exchange context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create key exchange context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     if (EVP_PKEY_derive_init(ctx.get()) != 1) {
-        throw std::runtime_error("Failed to initialize key derivation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize key derivation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_PKEY_derive_set_peer(ctx.get(), pub_key) != 1) {
-        throw std::runtime_error("Failed to set peer key: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to set peer key: "));
     }
 
     // Determine buffer length for shared secret
     size_t secret_len;
     if (EVP_PKEY_derive(ctx.get(), NULL, &secret_len) != 1) {
-        throw std::runtime_error("Failed to determine shared secret length: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to determine shared secret length: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> shared_secret(secret_len);
     if (EVP_PKEY_derive(ctx.get(), shared_secret.data(), &secret_len) != 1) {
-        throw std::runtime_error("Key derivation failed: " + errors.reason()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Key derivation failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // Resize to actual secret length
@@ -382,17 +365,17 @@ crypto::x25519_key_exchange(const std::string &private_key_pem, const std::strin
 // Implementation of X25519 key exchange with raw key bytes
 std::vector<unsigned char>
 crypto::x25519_key_exchange(const std::vector<unsigned char> &private_key_bytes, const std::vector<unsigned char> &peer_public_key_bytes) {
-    const detail::openssl_error_scope errors;
+    const detail::openssl_error_drain errors;
     // Create keys from raw bytes
     const detail::openssl_ptr<EVP_PKEY> priv_key{EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, private_key_bytes.data(),
                                                                               private_key_bytes.size())};
     if (!priv_key) {
-        throw std::runtime_error("Failed to create private key from raw bytes: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to create private key from raw bytes: "));
     }
     const detail::openssl_ptr<EVP_PKEY> pub_key{EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, peer_public_key_bytes.data(),
                                                                             peer_public_key_bytes.size())};
     if (!pub_key) {
-        throw std::runtime_error("Failed to create public key from raw bytes: " + errors.reason());
+        throw std::runtime_error(errors.reason("Failed to create public key from raw bytes: "));
     }
 
     return derive_shared_secret(priv_key.get(), pub_key.get());
@@ -500,7 +483,7 @@ crypto::ecies_decrypt(const std::vector<unsigned char> &encrypted_data, const st
 // is parsed first, so a malformed PEM is reported before an invalid digest, as before.
 static std::vector<unsigned char>
 digest_sign_pem(const std::vector<unsigned char> &data, const std::string &private_key, crypto::DigestAlgorithm digest, const char *name) {
-    const detail::openssl_error_scope errors;
+    const detail::openssl_error_drain errors;
     const auto                        pkey = pem_to_key(private_key, true);
     const EVP_MD                     *md   = crypto::get_evp_md(digest);
     if (!md) {
@@ -509,29 +492,25 @@ digest_sign_pem(const std::vector<unsigned char> &data, const std::string &priva
 
     const detail::openssl_ptr<EVP_MD_CTX> md_ctx{EVP_MD_CTX_new()};
     if (!md_ctx) {
-        throw std::runtime_error("Failed to create signing context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create signing context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestSignInit(md_ctx.get(), nullptr, md, nullptr, pkey.get()) != 1) {
-        throw std::runtime_error(std::string("Failed to initialize ") + name + " signing operation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize ", name, " signing operation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestSignUpdate(md_ctx.get(), data.data(), data.size()) != 1) {
-        throw std::runtime_error(std::string("Failed to update ") + name + " signing context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to update ", name, " signing context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     size_t sig_len = 0;
     if (EVP_DigestSignFinal(md_ctx.get(), nullptr, &sig_len) != 1) {
-        throw std::runtime_error(std::string("Failed to determine ") + name + " signature size: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to determine ", name, " signature size: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::vector<unsigned char> signature(sig_len);
     if (EVP_DigestSignFinal(md_ctx.get(), signature.data(), &sig_len) != 1) {
-        throw std::runtime_error(std::string(name) + " signing failed: " + errors.reason()); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason(name, " signing failed: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     // Resize to actual signature length
@@ -543,7 +522,7 @@ digest_sign_pem(const std::vector<unsigned char> &data, const std::string &priva
 static bool
 digest_verify_pem(const std::vector<unsigned char> &data, const std::vector<unsigned char> &signature, const std::string &public_key,
                   crypto::DigestAlgorithm digest, const char *name) {
-    const detail::openssl_error_scope errors; // a refused RSA signature queues an entry (EC too on 3.5.7, 3.6.3)
+    const detail::openssl_error_drain errors; // a refused RSA signature queues entries (EC one on 3.5.7, 3.6.3)
     const auto                        pkey = pem_to_key(public_key, false);
     const EVP_MD                     *md   = crypto::get_evp_md(digest);
     if (!md) {
@@ -552,21 +531,18 @@ digest_verify_pem(const std::vector<unsigned char> &data, const std::vector<unsi
 
     const detail::openssl_ptr<EVP_MD_CTX> md_ctx{EVP_MD_CTX_new()};
     if (!md_ctx) {
-        throw std::runtime_error("Failed to create verification context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to create verification context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestVerifyInit(md_ctx.get(), nullptr, md, nullptr, pkey.get()) != 1) {
-        throw std::runtime_error(std::string("Failed to initialize ") + name + " verification operation: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to initialize ", name, " verification operation: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     if (EVP_DigestVerifyUpdate(md_ctx.get(), data.data(), data.size()) != 1) {
-        throw std::runtime_error(std::string("Failed to update ") + name + " verification context: " + // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                 errors.reason());                                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.reason("Failed to update ", name, " verification context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    return EVP_DigestVerifyFinal(md_ctx.get(), signature.data(), signature.size()) == 1;
+    return EVP_DigestVerifyFinal(md_ctx.get(), signature.data(), signature.size()) == 1 || errors.refused();
 }
 
 // Implementation of RSA signature

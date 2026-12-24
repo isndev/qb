@@ -477,24 +477,34 @@ TEST_F(CryptoPrimitivesTest, CbcFailureDoesNotLeakAnOpenSSLError) {
     EXPECT_EQ(leaked_error, 0ul);
 }
 
-TEST_F(CryptoPrimitivesTest, CbcFailureKeepsTheCallersOpenSSLError) {
+// What the caller left in the queue before a decryption OpenSSL refuses goes with the refusal's own entry: the queue is
+// empty after it, and the failure is named by the queue's oldest entry -- here the caller's (Huly QB-1284).
+TEST_F(CryptoPrimitivesTest, CbcFailureLeavesTheQueueEmptyAndNamesItsOldestEntry) {
     ERR_clear_error();
     ERR_raise(ERR_LIB_USER, 7);
     const auto prior = ERR_peek_error();
     ASSERT_NE(prior, 0ul);
     ASSERT_EQ(ERR_set_mark(), 1);
+    char prior_text[256];
+    ERR_error_string_n(prior, prior_text, sizeof(prior_text));
 
     const std::vector<unsigned char> key(32, 0x11);
     const std::vector<unsigned char> iv(16, 0x22);
     const std::vector<unsigned char> invalid_ciphertext(17, 0x5A);
-    EXPECT_THROW(qb::crypto::decrypt(invalid_ciphertext, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC), std::runtime_error);
-    const auto first                = ERR_peek_error();
-    const auto last                 = ERR_peek_last_error();
-    const auto caller_mark_survived = ERR_pop_to_mark();
+    std::string                      named;
+    try {
+        static_cast<void>(qb::crypto::decrypt(invalid_ciphertext, key, iv, qb::crypto::SymmetricAlgorithm::AES_256_CBC));
+    } catch (const std::runtime_error &e) {
+        named = e.what();
+    }
+    const auto first            = ERR_peek_error();
+    const auto last             = ERR_peek_last_error();
+    const auto a_mark_was_there = ERR_pop_to_mark();
     ERR_clear_error();
-    EXPECT_EQ(first, prior);
-    EXPECT_EQ(last, prior);
-    EXPECT_EQ(caller_mark_survived, 1);
+    EXPECT_EQ(named, std::string("Failed to finalize decryption: ") + prior_text);
+    EXPECT_EQ(first, 0ul);
+    EXPECT_EQ(last, 0ul);
+    EXPECT_EQ(a_mark_was_there, 0);
 }
 
 TEST_F(CryptoPrimitivesTest, CbcSuccessKeepsTheCallersOpenSSLError) {
