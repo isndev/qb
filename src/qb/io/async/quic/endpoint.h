@@ -145,9 +145,12 @@ private:
     qb::io::endpoint             _local_endpoint;
     qb::io::async::event::io    *_io_event    = nullptr;
     qb::io::async::event::timer *_timer_event = nullptr;
-    state                        _state       = state::idle;
-    bool                         _server_role = false;
-    bool                         _open        = false;
+    // The backend's deadline the timer was last armed at by a drain that completed (arm_after_a_drain()), while it is
+    // armed: max() when anything else armed it. A drain that finds the deadline where it was arms nothing.
+    std::chrono::steady_clock::time_point _armed_for   = std::chrono::steady_clock::time_point::max();
+    state                                 _state       = state::idle;
+    bool                                  _server_role = false;
+    bool                                  _open        = false;
     // Non-reentrant event-dispatch guard (see drain_backend_events): set while the dispatch loop runs, a send, credit or
     // reset from a handler re-enters it and only raises `_drain_events_again`, for the outermost loop to drain after it.
     bool _draining_events        = false;
@@ -185,7 +188,10 @@ private:
     // socket to the new backend (Huly QB-1283: one flag for both, a set_backend() after the told close
     // cleared it, and the old socket's flush told it again; kept past it, the rules silenced the new
     // backend).
-    bool _socket_close_told = false;
+    bool _socket_close_told    = false;
+    bool _native_backend_owned = false;
+    // The listener's close's code space, beside its other remembered fields.
+    qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
     // The backend's event drains in a row that failed -- a server's events given back: the timer is armed no later than
     // a backoff they lengthen, whoever arms it, until one completes (Huly QB-1283: nothing drained them again before
     // the connection's own deadline, the idle one).
@@ -315,11 +321,11 @@ private:
     // included: what a start from those hooks keeps, or a start under a drain
     // run from them, is the outermost drain's, which passes again after them.
     std::uint32_t _drain_depth = 0;
+    std::uint32_t _call_depth  = 0; ///< the calls open on the endpoint (_held, below)
     // What a dispatch threw, held until the outermost call of this endpoint is done (`call_scope`, Huly QB-1283): the
     // exception, the label of what threw it, and the number of calls open on the endpoint.
     std::exception_ptr _held;
-    char const        *_held_by    = nullptr;
-    std::uint32_t      _call_depth = 0;
+    char const        *_held_by = nullptr;
 
 public:
     /**
@@ -843,6 +849,7 @@ protected:
             _timer_event->stop();
             return;
         }
+        _armed_for     = std::chrono::steady_clock::time_point::max(); // capped, or a streak's: no drain's to keep
         const auto now = std::chrono::steady_clock::now();
         // A timer pass failing in a row: a deadline left in the past is served no sooner than the instant the streak's
         // backoff set, whoever arms -- a read's drain re-armed it at once, a failing pass at every read event
@@ -868,11 +875,14 @@ protected:
             _timer_event->stop();
             return;
         }
+        if (deadline == _armed_for && _timer_event->is_active())
+            return; // armed at it by an earlier drain -- the first of this call, a pass before --, nor fired since
         const auto now = std::chrono::steady_clock::now();
         if (deadline <= now && _timer_failures > 0) [[unlikely]] {
             arm_in_a_streak(deadline);
             return;
         }
+        _armed_for = deadline;
         _timer_event->start(qb::detail::to_ev_seconds(deadline <= now ? qb::duration::zero() : qb::duration{deadline - now}));
     }
     QB_NOINLINE QB_COLD void
@@ -938,8 +948,10 @@ protected:
                 // A start from a close's handler whose transport failed at once: its closes are told at a later pass,
                 // by the timer armed now -- the call that told the close returns, and the loop runs in between.
                 _deferred_closes += _pending_closes.size() - before;
-                if (_timer_event)
+                if (_timer_event) {
+                    _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
                     _timer_event->start(qb::detail::to_ev_seconds(qb::duration::zero()));
+                }
             }
             if (queued) {
                 call.finish();
@@ -2067,6 +2079,7 @@ public:
                     : owner(ep)
                     , held(std::exchange(ep._timer_event, nullptr)) {}
                 ~timer_aside() noexcept {
+                    owner._armed_for = std::chrono::steady_clock::time_point::max(); // of either watcher
                     if (auto *const second = std::exchange(owner._timer_event, held))
                         listener::release(second->_interface); // a derived endpoint's, never a start's: not left armed (QB-1246)
                 }
@@ -2323,6 +2336,7 @@ private:
         } catch (...) {
             // Its deadline could not be read: tried again at that instant all the same (Huly QB-1283: nothing was
             // armed, and only a drain tried the pass again).
+            _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
             _timer_event->start(qb::detail::to_ev_seconds(wait));
         }
     }
@@ -2711,11 +2725,8 @@ private:
         backend_replaced();
     }
 
-    bool _native_backend_owned = false;
-    // The listener's close's code space, beside its other remembered fields.
-    qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
-    detail::endpoint_frame        *_frames               = nullptr; ///< the chain of the frames the program built, the latest first
-    bool                          *_own_frames           = nullptr; ///< the mark of its outermost own frame on the stack, if any
+    detail::endpoint_frame *_frames     = nullptr; ///< the chain of the frames the program built, the latest first
+    bool                   *_own_frames = nullptr; ///< the mark of its outermost own frame on the stack, if any
 
     /// This side's socket failed -- a failed read or write, the loop's kill: the transport fails with the system's error,
     /// its space told (`close_code_space::system`, Huly QB-1284).
