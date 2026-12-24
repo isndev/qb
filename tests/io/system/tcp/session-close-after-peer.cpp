@@ -1606,8 +1606,9 @@ protected:
                 thrown = true;
             }
             EXPECT_EQ(thrown, throws);
-            if (!throws)
+            if (!throws) {
                 EXPECT_EQ(made, nullptr) << "a session reported registered in a server that had ended";
+            }
             EXPECT_TRUE(socket.is_open()) << "the caller's socket was touched after the server's end";
         } else {
             EXPECT_EQ(peers.emplace_back().connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
