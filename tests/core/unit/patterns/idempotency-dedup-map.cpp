@@ -26,15 +26,18 @@
  *   - a value whose destructor reaches back into its map dies with the map whole: evicted or replaced once the new
  *     value is in, cleared, destroyed with the map or moved over once nothing names it; clear() and the destructor
  *     allocate nothing; a key that cannot be assigned still evicts; a put() out of memory leaves a map that works on.
+ *   - a put() that throws, whatever threw, leaves for each key the old reply or the new one, within the capacity.
  */
 
 #include <atomic>
 #include <cstddef>
 #include <optional>
 #include <gtest/gtest.h>
+#include <memory_resource>
 #include <new>
 #include <qb/core/patterns.h>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -552,4 +555,211 @@ TEST(DedupMap, APutOutOfMemoryLeavesAMapThatWorksOn) {
         }
         EXPECT_GE(refused, 1) << "no allocation was refused";
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A put() that throws, whatever throws in it: the hash, the copy of the key, the copy, the move or the assignment of the
+// reply, an allocation. Each is made to throw at its n-th call, n = 1, 2, ... until the put() makes fewer. Whatever
+// threw, the map holds for a key the reply it held or the one being put -- never an empty one, which a repeated request
+// would be answered with --, no more entries than its capacity, and none that no key finds.
+// ---------------------------------------------------------------------------------------------
+namespace dedup_map_throw_test {
+
+struct Refused {};
+int g_until = 0; ///< n: the n-th call from now throws; 0: none does, or it did
+void
+may_throw() {
+    if (g_until != 0 && --g_until == 0)
+        throw Refused{};
+}
+
+struct Key {
+    int         v;
+    std::string text; ///< of the key: what a hash or a copy may allocate
+    explicit Key(int const k)
+        : v(k)
+        , text("order " + std::to_string(k)) {}
+    Key(Key const &o)
+        : v(o.v)
+        , text((may_throw(), o.text)) {}
+    Key(Key &&) noexcept = default;
+    Key &
+    operator=(Key const &o) {
+        may_throw();
+        v    = o.v;
+        text = o.text;
+        return *this;
+    }
+    Key &operator=(Key &&) noexcept = default;
+    bool
+    operator==(Key const &o) const {
+        return v == o.v;
+    }
+};
+
+/// Its copies may throw, its moves too (`MoveThrows`), or its assignments alone; one that throws changes nothing.
+template <bool MoveThrows>
+struct Reply {
+    std::string text;
+    explicit Reply(std::string t)
+        : text(std::move(t)) {}
+    Reply(Reply const &o)
+        : text((may_throw(), o.text)) {}
+    Reply(Reply &&o) noexcept(!MoveThrows)
+        : text((MoveThrows ? may_throw() : void(), std::move(o.text))) {}
+    Reply &
+    operator=(Reply const &o) {
+        may_throw();
+        text = o.text;
+        return *this;
+    }
+    Reply &
+    operator=(Reply &&o) noexcept(false) {
+        may_throw();
+        text = std::move(o.text);
+        return *this;
+    }
+};
+
+[[nodiscard]] std::string
+receipt(int const key, char const *const which) {
+    return "the receipt of order " + std::to_string(key) + ", already charged, " + which;
+}
+
+} // namespace dedup_map_throw_test
+
+template <>
+struct std::hash<dedup_map_throw_test::Key> { // not noexcept: the index then keeps no hash it could trust instead
+    std::size_t
+    operator()(dedup_map_throw_test::Key const &key) const {
+        dedup_map_throw_test::may_throw();
+        return std::hash<std::string>{}(key.text);
+    }
+};
+
+namespace dedup_map_throw_test {
+
+/// One put() of @p key in a map of @p held entries (capacity 4), @p refuse arming what throws at the n-th call.
+template <typename Resp, typename Refuse, typename Reached>
+int
+put_that_throws(int const held, int const key, Refuse const refuse, Reached const reached) {
+    int threw = 0;
+    for (int nth = 1;; ++nth) {
+        SCOPED_TRACE("the call " + std::to_string(nth));
+        qb::dedup_map<Key, Resp> m(4);
+        for (int k = 1; k <= held; ++k)
+            m.put(Key(k), Resp(receipt(k, "first")));
+        Key const  put(key);
+        Resp const value(receipt(key, "second"));
+        refuse(nth);
+        bool caught = false;
+        try {
+            m.put(put, value);
+        } catch (Refused const &) {
+            caught = true;
+        } catch (std::bad_alloc const &) {
+            caught = true;
+        }
+        const bool threw_it = reached();
+        EXPECT_EQ(caught, threw_it);
+        if (!threw_it) {
+            auto const *const now = m.find(put);
+            EXPECT_TRUE(now != nullptr && now->text == receipt(key, "second"));
+            return threw;
+        }
+        ++threw;
+        EXPECT_LE(m.size(), m.capacity());
+        std::size_t found = 0;
+        for (int k = 1; k <= 9; ++k)
+            if (auto const *const r = m.find(Key(k))) {
+                ++found;
+                EXPECT_TRUE(r->text == receipt(k, "first") || (k == key && r->text == receipt(k, "second")))
+                    << "key " << k << " is answered \"" << r->text << '"';
+            }
+        EXPECT_EQ(found, m.size()) << "an entry no key finds";
+        EXPECT_GE(found, static_cast<std::size_t>(held - 1)) << "more than one entry lost";
+        if (key <= held)
+            EXPECT_NE(m.find(put), nullptr) << "the reply being replaced is lost: the effect would run again";
+        for (int k = 11; k <= 20; ++k) { // it works on, within its capacity
+            m.put(Key(k), Resp(receipt(k, "first")));
+            EXPECT_LE(m.size(), m.capacity());
+            auto const *const r = m.find(Key(k));
+            EXPECT_TRUE(r != nullptr && r->text == receipt(k, "first"));
+        }
+    }
+}
+
+template <typename Resp>
+void
+every_put_that_throws() {
+    struct Row {
+        int         held, key;
+        char const *what;
+    };
+    for (Row const &row :
+         {Row{4, 3, "a replacement"}, Row{4, 1, "a replacement of the oldest"}, Row{4, 9, "a new key, the map full"},
+          Row{2, 9, "a new key, room in the map"}, Row{1, 1, "a replacement in a map of one"}}) {
+        SCOPED_TRACE(row.what);
+        EXPECT_GE(put_that_throws<Resp>(
+                      row.held, row.key, [](int const n) { g_until = n; }, [] { return std::exchange(g_until, 0) == 0; }),
+                  2)
+            << "the program's code was not called";
+        if (qb::test::global_allocation::replaced)
+            put_that_throws<Resp>(
+                row.held, row.key, [](int const n) { dedup_map_alloc::refuse.store(static_cast<std::size_t>(n)); },
+                [] { return dedup_map_alloc::refuse.exchange(0) == 0; });
+    }
+}
+
+} // namespace dedup_map_throw_test
+
+TEST(DedupMap, APutThatThrowsLeavesTheOldReplyOrTheNewOneWithinTheCapacity) {
+    using namespace dedup_map_throw_test;
+    static_assert(std::is_nothrow_move_constructible_v<Reply<false>> && !std::is_nothrow_move_assignable_v<Reply<false>>);
+    static_assert(!std::is_nothrow_move_constructible_v<Reply<true>>);
+    {
+        SCOPED_TRACE("a reply whose assignment may throw");
+        every_put_that_throws<Reply<false>>();
+    }
+    {
+        SCOPED_TRACE("a reply whose move may throw");
+        every_put_that_throws<Reply<true>>();
+    }
+}
+
+// A reply of the standard library's, in a memory resource with a budget: its assignment allocates in it.
+TEST(DedupMap, AReplyKeptInAMemoryResourceThatRunsOutIsNeverLeftEmpty) {
+    struct Budget final : std::pmr::memory_resource {
+        std::size_t left = 100;
+        void *
+        do_allocate(std::size_t const n, std::size_t const align) override {
+            if (n > left)
+                throw std::bad_alloc();
+            left -= n;
+            return std::pmr::new_delete_resource()->allocate(n, align);
+        }
+        void
+        do_deallocate(void *const p, std::size_t const n, std::size_t const align) override {
+            left += n;
+            std::pmr::new_delete_resource()->deallocate(p, n, align);
+        }
+        bool
+        do_is_equal(std::pmr::memory_resource const &o) const noexcept override {
+            return this == &o;
+        }
+    } budget;
+    constexpr char const *first  = "receipt 0001: charged 40 EUR, do not charge again";
+    constexpr char const *second = "receipt 0001: charged 40 EUR, do not charge again, second copy of it, longer";
+
+    qb::dedup_map<int, std::pmr::string> replies(8);
+    replies.put(1, std::pmr::string(first, &budget));
+    bool threw = false;
+    try {
+        replies.put(1, std::pmr::string(second));
+    } catch (std::bad_alloc const &) {
+        threw = true;
+    }
+    auto const *const now = replies.find(1);
+    ASSERT_NE(now, nullptr);
+    EXPECT_EQ(*now, threw ? first : second);
 }
