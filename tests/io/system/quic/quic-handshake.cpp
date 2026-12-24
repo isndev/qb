@@ -5080,13 +5080,29 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
     EXPECT_EQ(moves, 0u) << "a list in order was moved";
     EXPECT_LE(comparisons, 2u * 1001u) << "a list in order cost more than a comparison or two a close";
 }
+
+// Two hooks of these cases alone, defined with the others (quic_test_doubles.h) in qb-io's hooks variant (Huly QB-1284).
+namespace qb::io::quic::test {
+// The deadline the library gives now for a native server's connection, whatever the server keeps for it: a read, nothing of
+// the server's moves. next_timeout() cannot say it: it brings the kept deadline up to date first.
+std::optional<std::chrono::steady_clock::time_point> library_deadline(backend &server, std::uint64_t connection_id);
+// The close of a connection whose deadline is deferred, told and listed with no settling in between: no public call and no
+// failed allocation leaves that. False when the server holds no such connection, or its deadline is not deferred.
+bool list_close_with_deferred_deadline(backend &server, std::uint64_t connection_id);
+} // namespace qb::io::quic::test
+
 namespace quic_server_expiry_test {
 namespace h     = qb::io::quic::test;
 using direction = qb::io::quic::stream_direction;
 using clock     = std::chrono::steady_clock;
 
+// A handshake that a loaded host stalls reads as a long round trip, and the library then holds a small send back for its
+// pacing. Nothing here takes a datagram for granted after a send: what is held leaves at its side's own next deadline, where
+// that side's timer is served as an endpoint serves it. kGiveUp ends a wait that has failed, it paces none.
 class QuicServerExpiry : public ::testing::Test {
 protected:
+    static constexpr std::chrono::seconds kGiveUp{10};
+
     quic_handshake_order_test::peers p;
     std::uint64_t                    id = 0, stream = 0;
     const std::array<std::byte, 1>   bytes{std::byte{1}};
@@ -5096,13 +5112,87 @@ protected:
         ASSERT_TRUE(require_ssl_files());
         const auto ids = p.connect(1);
         ASSERT_EQ(ids.size(), 1u);
-        id           = ids.front();
-        auto &client = *p.clients.front();
-        stream       = client.open_stream(direction::bidirectional);
-        client.send_stream_data(0, stream, bytes, false);
-        qb::io::test::deliver_quic_packets(client, *p.server);
+        id     = ids.front();
+        stream = client().open_stream(direction::bidirectional);
+        ASSERT_NO_FATAL_FAILURE(read_from_client(bytes));
         static_cast<void>(p.server->next_timeout()); // settle the read so every case starts from a clean key
         ASSERT_TRUE(h::kept_deadline(*p.server, id));
+    }
+
+    qb::io::quic::backend &
+    client() {
+        return *p.clients.front();
+    }
+
+    struct nothing {
+        void
+        operator()() const {}
+    };
+
+    static void
+    serve_timer_at_its_deadline(qb::io::quic::backend &side, clock::time_point give_up) {
+        std::this_thread::sleep_until(std::min(side.next_timeout(), give_up));
+        side.on_timeout(clock::now());
+    }
+
+    /// `data` sent by the client and read by the server, until the server has told all of it. The server makes no write and
+    /// its deadline is not asked. `before_datagram` runs before each datagram is read, `before_events` before each drain
+    /// of the server's events -- the last one is the drain that told the end of `data`.
+    template <typename BeforeDatagram = nothing, typename BeforeEvents = nothing>
+    void
+    read_from_client(std::span<const std::byte> data, BeforeDatagram before_datagram = {}, BeforeEvents before_events = {}) {
+        const auto  give_up = clock::now() + kGiveUp;
+        std::size_t told    = 0;
+        client().send_stream_data(0, stream, data, false);
+        for (;;) {
+            for (auto const &packet : client().drain_packets()) {
+                before_datagram();
+                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+            }
+            before_events();
+            for (auto const &event : p.server->drain_events())
+                if (event.type == qb::io::quic::backend_event::kind::stream_data && event.stream_id == stream)
+                    told += event.payload.size();
+            if (told >= data.size())
+                return;
+            ASSERT_LT(clock::now(), give_up) << "the server was told " << told << " of the client's " << data.size() << " bytes";
+            serve_timer_at_its_deadline(client(), give_up);
+        }
+    }
+
+    /// Until what the server just sent has left a packet to collect.
+    void
+    wait_for_a_server_packet() {
+        const auto give_up = clock::now() + kGiveUp;
+        while (!p.server->wants_write()) { // a send takes the pending attempt: from there only a packet makes it true
+            ASSERT_LT(clock::now(), give_up) << "the server's send left no packet";
+            serve_timer_at_its_deadline(*p.server, give_up);
+        }
+    }
+
+    /// Everything exchanged and acknowledged both ways, each timer served when due: the server's next deadline is then its
+    /// idle timeout, thirty seconds after the last packet.
+    void
+    quiet() {
+        const auto give_up = clock::now() + kGiveUp;
+        for (;;) {
+            for (auto *const side : {&client(), p.server.get()})
+                if (const auto now = clock::now(); side->next_timeout() <= now)
+                    side->on_timeout(now);
+            qb::io::test::deliver_quic_packets(client(), *p.server);
+            qb::io::test::deliver_quic_packets(*p.server, client());
+            static_cast<void>(client().drain_events());
+            static_cast<void>(p.server->drain_events());
+            const auto now = clock::now();
+            ASSERT_LT(now, give_up) << "the connection never went quiet";
+            if (client().wants_write() || p.server->wants_write())
+                continue;
+            const auto next = p.server->next_timeout();
+            if (client().current_stats().bytes_in_flight == 0 && p.server->current_stats().bytes_in_flight == 0
+                && next > now + std::chrono::seconds(1))
+                return;
+            std::this_thread::sleep_until(std::min({next, client().next_timeout(), give_up}));
+        }
     }
 
     // One slot, so changing its key cannot change the heap order. Even when the library happens to
@@ -5112,9 +5202,22 @@ protected:
         ASSERT_TRUE(h::plant_kept_state_error(*p.server, id, h::kept_state_family::deadline));
     }
 
+    /// The kept deadline moved back to `now` or before, whatever the library's is.
+    void
+    stale_until_due(clock::time_point now) {
+        for (int i = 0; i < 64 && *h::kept_deadline(*p.server, id) > now; ++i)
+            stale();
+        ASSERT_LE(*h::kept_deadline(*p.server, id), now);
+    }
+
     std::uint64_t
     reads() const {
         return h::expiry_reads(*p.server, id).value();
+    }
+
+    std::uint64_t
+    attempts() const {
+        return h::write_attempts(*p.server, id).value();
     }
 
     void
@@ -5146,15 +5249,8 @@ protected:
  * @brief QB-1284: a second packet for the established connection, with its stored deadline displaced.
  */
 TEST_F(QuicServerExpiry, Read) {
-    auto &client = *p.clients.front();
-    client.send_stream_data(0, stream, bytes, false);
-    const auto before  = reads();
-    const auto packets = client.drain_packets();
-    ASSERT_FALSE(packets.empty());
-    for (auto const &packet : packets) {
-        stale();
-        p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
-    }
+    const auto before = reads();
+    ASSERT_NO_FATAL_FAILURE(read_from_client(bytes, [this] { stale(); }));
     EXPECT_EQ(reads(), before);
     expect_due(before);
 }
@@ -5233,23 +5329,25 @@ TEST_F(QuicServerExpiry, Stop) {
 TEST_F(QuicServerExpiry, Timeout) {
     const auto before = reads();
     const auto now    = clock::now();
-    for (int i = 0; i < 64 && *h::kept_deadline(*p.server, id) > now; ++i)
-        stale();
-    ASSERT_LE(*h::kept_deadline(*p.server, id), now);
+    ASSERT_NO_FATAL_FAILURE(stale_until_due(now));
     p.server->on_timeout(now);
     expect_due(before);
 }
 
 /**
  * @test Draining data events does not sample the library's expiry again
- * @brief QB-1284: a stream event kept the child on the ready list, its delivery makes no library call.
+ * @brief QB-1284: a stream event kept the child on the ready list, its delivery makes no library call. The deadline is
+ *        asked after the read: the drain that tells the byte finds a clean key and leaves it.
  */
 TEST_F(QuicServerExpiry, EventsKeepTheReadDeadline) {
-    const auto before   = reads();
-    const auto deadline = h::kept_deadline(*p.server, id);
-    const auto events   = p.server->drain_events();
-    ASSERT_TRUE(
-        std::any_of(events.begin(), events.end(), [](auto const &e) { return e.type == qb::io::quic::backend_event::kind::stream_data; }));
+    std::uint64_t                    before = 0;
+    std::optional<clock::time_point> deadline;
+    ASSERT_NO_FATAL_FAILURE(read_from_client(bytes, {}, [&] {
+        static_cast<void>(p.server->next_timeout());
+        before   = reads();
+        deadline = h::kept_deadline(*p.server, id);
+    }));
+    ASSERT_TRUE(deadline);
     EXPECT_EQ(h::kept_deadline(*p.server, id), deadline);
     EXPECT_EQ(reads(), before);
 }
@@ -5260,6 +5358,7 @@ TEST_F(QuicServerExpiry, EventsKeepTheReadDeadline) {
  */
 TEST_F(QuicServerExpiry, CollectWrittenPackets) {
     p.server->send_stream_data(id, stream, bytes, false);
+    ASSERT_NO_FATAL_FAILURE(wait_for_a_server_packet());
     const auto before = reads();
     const auto writes = h::write_attempts(*p.server, id);
     h::give_drain_time(clock::time_point::min());
@@ -5285,15 +5384,9 @@ TEST_F(QuicServerExpiry, ZeroCredit) {
  * @brief QB-1284: the drain of events between the read and the credits cannot force an early sample.
  */
 TEST_F(QuicServerExpiry, AReadAndItsCreditsShareOneSample) {
-    auto                          &client = *p.clients.front();
     const auto                     before = reads();
     const std::array<std::byte, 8> body{};
-    client.send_stream_data(0, stream, body, false);
-    const auto packets = client.drain_packets();
-    ASSERT_FALSE(packets.empty());
-    for (auto const &packet : packets)
-        p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
-    static_cast<void>(p.server->drain_events());
+    ASSERT_NO_FATAL_FAILURE(read_from_client(body)); // its events drained
     for (std::size_t i = 0; i < body.size(); ++i)
         p.server->extend_stream_credit(id, stream, 1);
     ASSERT_EQ(reads(), before);
@@ -5308,25 +5401,20 @@ TEST_F(QuicServerExpiry, AReadAndItsCreditsShareOneSample) {
  * @brief QB-1284: keep the send's packet and exclude the deadline as a cause for the write. One drain must suffice.
  */
 TEST_F(QuicServerExpiry, AReadOrCreditAfterASendStillGetsItsWrite) {
-    auto &client = *p.clients.front();
     for (bool const credit : {false, true}) {
         SCOPED_TRACE(credit ? "returned credit" : "received packet");
         p.server->send_stream_data(id, stream, bytes, false);
-        if (credit) {
+        ASSERT_NO_FATAL_FAILURE(wait_for_a_server_packet());
+        if (credit)
             p.server->extend_stream_credit(id, stream, 1);
-        } else {
-            client.send_stream_data(0, stream, bytes, false);
-            const auto sent = client.drain_packets();
-            ASSERT_FALSE(sent.empty());
-            for (auto const &packet : sent)
-                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
-        }
-        const auto before = h::write_attempts(*p.server, id).value();
+        else
+            ASSERT_NO_FATAL_FAILURE(read_from_client(bytes));
+        const auto before = attempts();
         h::give_drain_time(clock::time_point::min());
         const auto packets = p.server->drain_packets();
         h::give_drain_time(std::nullopt);
         EXPECT_FALSE(packets.empty());
-        EXPECT_EQ(h::write_attempts(*p.server, id).value(), before + 1);
+        EXPECT_EQ(attempts(), before + 1);
         EXPECT_FALSE(p.server->wants_write());
         static_cast<void>(p.server->drain_events());
     }
@@ -5348,19 +5436,62 @@ TEST_F(QuicServerExpiry, CloseReplacesADeferredDeadline) {
 }
 
 /**
+ * @test A close listed while its connection's deadline is deferred lets that deadline go
+ * @brief QB-1284: each call that tells a close reads the deadline as it settles, so the state is staged through a hook. The
+ *        next drain of events erases the connection: linked still, the listener's list would keep its address.
+ */
+TEST_F(QuicServerExpiry, AListedCloseLetsGoOfADeferredDeadline) {
+    p.server->extend_stream_credit(id, stream, 1); // the deadline waits for the write
+    ASSERT_TRUE(h::list_close_with_deferred_deadline(*p.server, id));
+    // The oracle walks the list after this call. next_timeout() would empty the list first and hide a link left behind.
+    EXPECT_EQ(p.server->current_stats().active_connections, 0u);
+    EXPECT_FALSE(h::kept_deadline(*p.server, id));
+    static_cast<void>(p.server->drain_events()); // erased
+    EXPECT_FALSE(h::write_attempts(*p.server, id));
+    EXPECT_EQ(p.server->next_timeout(), clock::time_point::max());
+}
+
+/**
  * @test A timer call can be the first reader of the deadline after a credit
- * @brief QB-1284: the deliberately early key cannot trigger a timer before the actual expiry.
+ * @brief QB-1284: the kept key is due, the library's own deadline seconds away. The pass is given the clock's time, one the
+ *        connection could be served at: served all the same, it would show as a write attempt.
  */
 TEST_F(QuicServerExpiry, TimerChecksThePendingDeadlineBeforeTakingTheDue) {
-    const auto real = p.server->next_timeout();
-    ASSERT_NE(real, clock::time_point::max());
-    stale();
-    const auto before  = h::write_attempts(*p.server, id);
+    ASSERT_NO_FATAL_FAILURE(quiet());
+    const auto now = clock::now();
+    ASSERT_NO_FATAL_FAILURE(stale_until_due(now));
+    const auto before  = attempts();
     const auto samples = reads();
     p.server->extend_stream_credit(id, stream, 1);
-    p.server->on_timeout(real - std::chrono::seconds(1));
-    EXPECT_EQ(h::write_attempts(*p.server, id), before);
+    p.server->on_timeout(now);
+    EXPECT_EQ(attempts(), before) << "a connection was served before its deadline";
     EXPECT_EQ(reads(), samples + 1);
+    EXPECT_GT(p.server->next_timeout(), now);
+    for (auto const &event : p.server->drain_events())
+        EXPECT_NE(event.type, qb::io::quic::backend_event::kind::connection_closed) << event.text;
+    EXPECT_TRUE(h::kept_deadline(*p.server, id)) << "the connection is no longer open";
+}
+
+/**
+ * @test A timer pass serves the connection a read made due before the deadline the listener keeps
+ * @brief QB-1284: the connection quiet, its kept deadline seconds away, a read gives the library an acknowledgement to send
+ *        within milliseconds. Nothing is drained and nothing asks the deadline: the timer, called once the library's own is
+ *        reached, is the first to read it. One pass, one write attempt, the acknowledgement written.
+ */
+TEST_F(QuicServerExpiry, ATimerPassServesWhatAReadMadeDueBeforeTheKeptDeadline) {
+    ASSERT_NO_FATAL_FAILURE(quiet());
+    const auto kept = h::kept_deadline(*p.server, id);
+    ASSERT_NO_FATAL_FAILURE(read_from_client(bytes));
+    ASSERT_EQ(h::kept_deadline(*p.server, id), kept) << "the read's deadline was sampled: the case proves nothing";
+    const auto due = h::library_deadline(*p.server, id).value();
+    ASSERT_LT(due, *kept) << "the read made nothing due earlier: the case proves nothing";
+    const auto before = attempts();
+    std::this_thread::sleep_until(due);
+    p.server->on_timeout(clock::now());
+    EXPECT_EQ(attempts(), before + 1) << "the timer pass left out a connection that was due";
+    h::give_drain_time(clock::time_point::min());
+    EXPECT_FALSE(p.server->drain_packets().empty());
+    EXPECT_EQ(attempts(), before + 1) << "the packet was the drain's, not the timer's";
 }
 
 } // namespace quic_server_expiry_test
@@ -5701,7 +5832,10 @@ TEST(QuicNativeServerTurn, AConnectionWhosePeerWithholdsItsCreditIsNeitherVisite
                 if (event.type == qb::io::quic::backend_event::kind::stream_data && event.stream_id == streams[i])
                     got[i] += event.payload.size();
     };
-    for (int round = 0; round < 10; ++round) { // what the credit lets through, and the acknowledgements
+    // What the credit lets through, and the acknowledgements, until a round brings the server nothing it has to answer: on a
+    // loaded host a peer's packet can come in the tenth, and the turn below would then have an input.
+    for (int round = 0; round < 10 || p.server->wants_write(); ++round) {
+        ASSERT_LT(round, 1000) << "the peers never went quiet";
         p.route_server();
         p.route_clients();
         static_cast<void>(p.server->drain_events());
