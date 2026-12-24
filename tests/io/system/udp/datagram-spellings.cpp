@@ -612,3 +612,53 @@ TEST(UdpDatagramSpellings, AnApplicationsOwnClassBringsItsBasesPublishIntoItsSco
     }
     qb::io::async::listener::current.clear();
 }
+
+namespace datagram_spellings_test {
+/// Declared, never defined: `holds<never_defined>` can be NAMED, and cannot be completed.
+struct never_defined;
+template <typename T>
+struct holds {
+    T value;
+};
+/// A write-only datagram object over an argument it only names.
+template <typename Tag>
+class NamesItsArgument
+    : public qb::io::async::output<NamesItsArgument<Tag>>
+    , public qb::io::transport::udp {};
+} // namespace datagram_spellings_test
+
+// A write-only object of a class template whose argument cannot be instantiated -- the class only names it --
+// compiles, as it does with 3.3.0, and its loop writes what it queued beyond one datagram. This file compiling is the
+// witness: a call the write pass made with the object to a function template of the library, written bare, had the
+// name looked up in the namespaces and classes of the object's template arguments too, which completes them --
+// "field has incomplete type", in the library's header.
+TEST(UdpDatagramSpellings, AWriteOnlyObjectOverAnArgumentItOnlyNamesCompilesAndWrites) {
+    qb::io::async::init();
+    {
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init(AF_INET));
+        ASSERT_EQ(peer.bind(qb::io::endpoint().as_in("127.0.0.1", 0)), 0);
+        ASSERT_EQ(peer.set_nonblocking(true), 0);
+        NamesItsArgument<holds<never_defined>> writer;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.local_endpoint().port()));
+        writer.start();
+        for (int datagram = 0; datagram < 3; ++datagram) {
+            ASSERT_TRUE(writer.qb::io::transport::udp::publish("x", 1));
+        }
+        writer.ready_to_write();
+        std::size_t      arrived = 0;
+        char             octet[8];
+        qb::io::endpoint from;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                while (peer.read(octet, sizeof(octet), from) > 0)
+                    ++arrived;
+                return arrived >= 3u;
+            },
+            2000ms));
+        EXPECT_EQ(arrived, 3u);
+        EXPECT_EQ(writer.pendingWrite(), 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
