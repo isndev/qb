@@ -314,22 +314,6 @@ concept steps_handshake = tls_io<T> && requires(component_t<T> &component) {
     { component.transport().handshake_wants_write() } -> std::same_as<bool>;
 };
 
-/// Whether a TLS transport's next read has to write before it reads anything: a handshake message the socket did not
-/// take (`read_wants_write()`), or the first message of a handshake this side begins (`begins_handshake()`), which its
-/// peer waits for. That read is made when the socket can take a write, never at once: a connect still under way
-/// refuses it (ENOTCONN on macOS and Windows), and its end is a writability. A transport of one's own that does not say
-/// it begins a handshake is asked the first alone.
-template <typename Transport>
-[[nodiscard]] bool
-read_writes_first(Transport &transport) noexcept {
-    if constexpr (requires {
-                      { transport.begins_handshake() } -> std::same_as<bool>;
-                  })
-        return qb::detail::tls_part(transport).read_wants_write() || transport.begins_handshake();
-    else
-        return qb::detail::tls_part(transport).read_wants_write();
-}
-
 /**
  * @brief Where a component's READING stands (`pause_reading()` / `resume_reading()`, Huly QB-1270): one byte, read
  *        with the disconnection reason -- the slicing loop tests both in one branch.
@@ -2536,7 +2520,8 @@ public:
         // compiled out in release → OOB, CWE-787). start() is "begin I/O on a connected transport"; if the transport is not
         // open, no-op. Gated on native_handle() (== is_open() here — sys__socket: `fd != invalid_socket`), NOT is_open(),
         // to keep the async transport surface minimal (native_handle/read/write/set_nonblocking/close).
-        if (unlikely(detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket))
+        const auto handle = detail::component_of(Derived).transport().native_handle();
+        if (unlikely(handle == qb::io::invalid_socket))
             return;
         // The reading stays where it stands: a suspension made before this start -- in a constructor, or under a
         // stop() -- holds from it (read_events()), and it ends with the connection, never with a start. So does the
@@ -2548,8 +2533,11 @@ public:
         _system_error = 0;
         detail::component_of(Derived).transport().set_nonblocking(true);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
-        this->_async_event.start(detail::component_of(Derived).transport().native_handle(), read_events());
-        feed_held_input(); // what the transport already holds is read from here: a restart, a transport taken over
+        this->_async_event.start(handle, read_events());
+        if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
+            if (qb_input_holder()->held_input() != 0 && takes_held_input()) [[unlikely]]
+                this->_async_event.feed_event(EV_READ); // what it already holds is read from here: a restart, a transport taken over
+        }
         if (_read_paused == detail::read_resumed) [[unlikely]] {
             _read_paused = detail::read_flowing;
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
@@ -3128,6 +3116,12 @@ private:
         } else
             return nullptr;
     }
+
+    /// Whether a dispatch may be asked for what the transport holds: the watcher started, no suspension, a protocol.
+    [[nodiscard]] bool
+    takes_held_input() const noexcept {
+        return this->_async_event.is_active() && _read_paused != detail::read_suspended && _protocol->ok();
+    }
     QB_NOINLINE void         feed_held_input() noexcept; ///< A transport's held input is read readiness: at the end of this file.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
 
@@ -3280,7 +3274,7 @@ private:
     [[nodiscard]] int
     read_events() noexcept {
         if constexpr (detail::tls_io<_Derived>) {
-            if (detail::read_writes_first(detail::component_of(Derived).transport()))
+            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
         if (_read_paused == detail::read_suspended && !transport_needs_read()) [[unlikely]]
@@ -4722,7 +4716,7 @@ class io : public base<io<_Derived>, event::io> {
     [[nodiscard]] int
     start_events() noexcept {
         if constexpr (detail::tls_io<_Derived>) {
-            if (detail::read_writes_first(detail::component_of(Derived).transport()))
+            if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
         return detail::asked<detail::operation::pending_write>(Derived).pendingWrite() ? read_interest() | EV_WRITE
@@ -4837,7 +4831,7 @@ class io : public base<io<_Derived>, event::io> {
             bool read_waits_to_write = false; // a TLS read that waits to write reads again once that write leaves
             if constexpr (detail::tls_io<_Derived>)
                 read_waits_to_write = (this->_async_event.events & EV_WRITE) && _protocol->ok()
-                                      && detail::read_writes_first(detail::component_of(Derived).transport());
+                                      && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write();
             if (!read_waits_to_write)
                 this->_async_event.set(this->_async_event.events | EV_READ);
         }
@@ -4939,7 +4933,7 @@ class io : public base<io<_Derived>, event::io> {
                 return false;
             // Writability alone is also what a SUSPENDED component watches when it is asked for an empty arm
             // (`pause_reading()`): that one is answered as any write pass answers it -- the transport says which.
-            if (_read_paused == detail::read_suspended && !detail::read_writes_first(detail::component_of(Derived).transport()))
+            if (_read_paused == detail::read_suspended && !qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return false;
             this->_async_event.set(EV_READ);
             this->_async_event.feed_event(EV_READ);
@@ -5148,7 +5142,8 @@ public:
         // compiled out in release → OOB, CWE-787). start() is "begin I/O on a connected transport"; if the transport is not
         // open, no-op. Gated on native_handle() (== is_open() here — sys__socket: `fd != invalid_socket`), NOT is_open(),
         // to keep the async transport surface minimal (native_handle/read/write/set_nonblocking/close).
-        if (unlikely(detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket))
+        const auto handle = detail::component_of(Derived).transport().native_handle();
+        if (unlikely(handle == qb::io::invalid_socket))
             return;
         // The reading stays where it stands: a suspension made before this start -- in a constructor, or under a
         // stop() -- holds from it (start_events()), and it ends with the connection, never with a start. So does the
@@ -5169,8 +5164,11 @@ public:
         // re-issued during the disconnect, or a session constructor's greeting, then waited for the
         // NEXT publish() to leave. A start() with nothing to write arms EV_READ alone, as before.
         // A TLS read that waited to write when the object was stopped waits for writability alone (start_events()).
-        this->_async_event.start(detail::component_of(Derived).transport().native_handle(), start_events());
-        feed_held_input(); // what the transport already holds is read from here: a restart, a transport taken over
+        this->_async_event.start(handle, start_events());
+        if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
+            if (qb_input_holder()->held_input() != 0 && takes_held_input()) [[unlikely]]
+                this->_async_event.feed_event(EV_READ); // what it already holds is read from here: a restart, a transport taken over
+        }
         if (_read_paused == detail::read_resumed) [[unlikely]] {
             _read_paused = detail::read_flowing;
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
@@ -6913,6 +6911,13 @@ private:
         } else
             return nullptr;
     }
+
+    /// Whether a dispatch may be asked for what the transport holds: the watcher started and reading, no suspension, a protocol.
+    [[nodiscard]] bool
+    takes_held_input() const noexcept {
+        return this->_async_event.is_active() && (this->_async_event.events & EV_READ) && _read_paused != detail::read_suspended
+               && _protocol->ok();
+    }
     QB_NOINLINE void         feed_held_input() noexcept;                  ///< A transport's held input is read readiness: defined below.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
 };
@@ -6934,7 +6939,7 @@ template <typename _Derived>
 QB_NOINLINE void
 input<_Derived>::feed_held_input() noexcept {
     if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
-        if (this->_async_event.is_active() && _read_paused != detail::read_suspended && _protocol->ok() && qb_input_holder()->held_input() != 0)
+        if (takes_held_input() && qb_input_holder()->held_input() != 0)
             this->_async_event.feed_event(EV_READ);
     }
 }
@@ -6966,8 +6971,7 @@ template <typename _Derived>
 QB_NOINLINE void
 io<_Derived>::feed_held_input() noexcept {
     if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
-        if (this->_async_event.is_active() && (this->_async_event.events & EV_READ) && _read_paused != detail::read_suspended && _protocol->ok()
-            && qb_input_holder()->held_input() != 0)
+        if (takes_held_input() && qb_input_holder()->held_input() != 0)
             this->_async_event.feed_event(EV_READ);
     }
 }

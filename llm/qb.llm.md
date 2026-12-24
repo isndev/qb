@@ -397,7 +397,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   it never started: the loop waited for readability). An empty arm made before or during the wait
   (`ready_to_write()`, `publish()` with no operand) still earns its `eos`; the read's writability earns none. An
   `io<>`, `input<>` or `output<>` started before the first handshake is over drives it to its end with nothing
-  published, on an accepted socket or on one `n_connect()` opened (`begins_handshake()`). A read
+  published, on an accepted socket or on one `n_connect()` opened (`read_wants_write()` says whose step is first). A read
   dispatched for input the session held (QB-86's read cap) waits the same way, nothing is fed after a read that must
   write first, and `start()` / `ready_to_read()` keep writability alone during the wait (`io<>`'s `ready_to_read()`
   while its protocol is in place). A hand-driven socket does the same. Through 3.3 a read that had to write waited for

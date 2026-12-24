@@ -87,8 +87,7 @@ public:
      */
     [[nodiscard]] std::size_t
     held_input() const noexcept {
-        const SSL *const session = transport().ssl_handle();
-        return session ? static_cast<std::size_t>(SSL_pending(session)) : 0u;
+        return qb::detail::tls_part(transport()).held_();
     }
 
     /**

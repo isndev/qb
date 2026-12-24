@@ -50,7 +50,8 @@
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 
-#include "x509_name_check.h" // name_check_error(): what a generated leaf's subjectAltName answers
+#include "loopback_fixture.h" // wait_acceptable_within()
+#include "x509_name_check.h"  // name_check_error(): what a generated leaf's subjectAltName answers
 
 namespace qb::io::test {
 
@@ -197,6 +198,8 @@ open_tls_connection(qb::io::tcp::ssl::listener &listener, uint16_t port, tls_pai
     const int err = qb::io::socket::get_last_errno();
     if (ret != 0 && !qb::io::socket_no_error(err))
         return ::testing::AssertionFailure() << "n_connect failed: ret=" << ret << " errno=" << err;
+    if (!wait_acceptable_within(listener.native_handle()))
+        return ::testing::AssertionFailure() << "no connection reached the listener within the bound";
     if (form == accept_form::into_socket) {
         if (listener.accept(pair.server) != 0)
             return ::testing::AssertionFailure() << "accept(ssl::socket&) failed";
