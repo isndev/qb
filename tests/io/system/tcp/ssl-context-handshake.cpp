@@ -33,9 +33,16 @@
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
+#if !defined(_WIN32)
+#include <poll.h>
+#endif
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <gtest/gtest.h>
@@ -46,6 +53,7 @@
 
 #include "../../shared/ssl_fixtures.h"
 #include "../../shared/loopback_fixture.h"
+#include "../../shared/tls_pump.h"
 
 using namespace std::chrono_literals;
 using qb::io::ssl::Context;
@@ -357,6 +365,286 @@ TEST(SslContextHandshake, SessionResumeBeforeConnectIsDeferredNotDropped) {
     qb::io::ssl::free_session(session);
     listener.disconnect();
     EXPECT_GE(accepted.load(), 2);
+}
+
+// ===========================================================================
+// The first step of the handshake of a connection n_connect() opened, made by a read() or a write(): it begins the
+// handshake, as handshake_status() does. OpenSSL held no descriptor until handshake_status() or connected() gave it
+// one, and a first read() or write() failed for it (3.3.0 too).
+// ===========================================================================
+namespace ssl_context_handshake_test {
+
+enum class first_call { read, write };
+
+/// The first call made on a socket: what it answers, and the error it leaves.
+struct Answer {
+    int value;
+    int error;
+};
+
+Answer
+make(first_call call, qb::io::tcp::ssl::socket &socket) {
+    char       octet = 'x';
+    const auto value = call == first_call::read ? socket.read(&octet, 1) : socket.write(&octet, 1);
+    return {value, qb::io::socket::get_last_errno()};
+}
+
+/// Whether the call began the handshake, or keeps it to begin later: nothing taken, no failure.
+bool
+goes_on(const Answer &answer) {
+    return answer.value == 0 || (answer.value == -1 && qb::io::socket::not_send_error(answer.error));
+}
+
+/// Whether the socket can take a write now: a TCP connect under way is over.
+bool
+takes_a_write(const qb::io::tcp::ssl::socket &socket) {
+#if defined(_WIN32)
+    WSAPOLLFD p{};
+    p.fd     = socket.native_handle();
+    p.events = POLLWRNORM;
+    return ::WSAPoll(&p, 1, 0) == 1;
+#else
+    pollfd p{};
+    p.fd     = socket.native_handle();
+    p.events = POLLOUT;
+    return ::poll(&p, 1, 0) == 1;
+#endif
+}
+
+} // namespace ssl_context_handshake_test
+
+TEST(SslFirstStep, AFirstReadOrWriteOnAConnectionNConnectOpenedBeginsTheHandshake) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure();
+        ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair)); // accepted: it is up
+        ASSERT_EQ(SSL_get_wbio(pair.client.ssl_handle()), nullptr) << "the case proves nothing: OpenSSL has the descriptor";
+        const auto answer = make(call, pair.client);
+        ASSERT_TRUE(goes_on(answer)) << "the first call failed: " << answer.value << ", error " << answer.error;
+        EXPECT_EQ(ERR_peek_error(), 0u);
+        // The peer received the ClientHello that call sent: its answer needs no other step of the client's.
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        char       octet    = 0;
+        while (::recv(pair.server.native_handle(), &octet, 1, MSG_PEEK) != 1 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        EXPECT_EQ(octet, '\x16') << "no TLS handshake record reached the peer";
+        ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+        EXPECT_TRUE(qb::io::test::tls_round_trip(pair, "ping", "pong"));
+        static_cast<void>(pair.client.disconnect());
+    }
+}
+
+// The same while the TCP connect is still under way: Linux answers the send with a would-block, macOS and Windows with
+// ENOTCONN, which OpenSSL takes for a would-block on macOS alone. None is a verdict: the step is made again when the
+// socket can take a write, and the connection serves.
+TEST(SslFirstStep, AFirstReadOrWriteOnAConnectStillUnderWayIsMadeAgainOnceItIsUp) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    SSL_CTX *const context =
+        qb::io::ssl::create_server_context(TLS_server_method(), ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"));
+    ASSERT_NE(context, nullptr);
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        qb::io::inet::socket listener;
+        ASSERT_TRUE(listener.open());
+        ASSERT_EQ(listener.bind("127.0.0.1", 0), 0);
+        const qb::io::endpoint endpoint{"127.0.0.1", listener.local_endpoint().port()};
+#if defined(_WIN32)
+        // A port nobody listens on yet: Windows sends the SYN again for two seconds before it tells the refusal.
+        const auto let_in = [&] {
+            ASSERT_EQ(listener.listen(4), 0);
+        };
+#else
+        // A listener whose queue is full drops the SYN, which is sent again after a second.
+        ASSERT_EQ(listener.listen(0), 0);
+        qb::io::tcp::socket fill[3];
+        for (auto &socket : fill)
+            static_cast<void>(socket.n_connect(endpoint));
+        std::this_thread::sleep_for(20ms);
+        const auto let_in = [&] {
+            for (auto &socket : fill)
+                socket.close();
+        };
+#endif
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        static_cast<void>(client.n_connect(endpoint, "localhost"));
+        ASSERT_NE(client.ssl_handle(), nullptr);
+        const auto answer = make(call, client);
+        ASSERT_FALSE(takes_a_write(client)) << "the case proves nothing: the connect is over already";
+        std::cout << "[ MEASURED ] a first " << (call == first_call::read ? "read()" : "write()") << " on a connect under way: " << answer.value
+                  << ", error " << answer.error << '\n';
+        ASSERT_TRUE(goes_on(answer)) << "a connect under way was taken for a verdict: " << answer.value << ", error " << answer.error;
+        EXPECT_TRUE(client.handshake_wants_write()) << "the step waits for the socket's writability";
+        let_in();
+
+        // The client's steps go on meanwhile, as a loop that watches writability makes them. The server's end is OpenSSL's.
+        ASSERT_EQ(listener.set_nonblocking(true), 0);
+        std::unique_ptr<SSL, decltype(&SSL_free)> server{nullptr, &SSL_free};
+        qb::io::inet::socket                      accepted;
+        const auto                                deadline = std::chrono::steady_clock::now() + 10s;
+        int                                       ours = 0, theirs = 0;
+        while ((ours != 1 || theirs != 1) && std::chrono::steady_clock::now() < deadline) {
+            if (ours == 0)
+                ours = client.handshake_status();
+            ASSERT_GE(ours, 0) << client.get_last_ssl_error_string() << ", error " << qb::io::socket::get_last_errno();
+            if (!server) {
+                auto taken = listener.accept();
+                if (taken.is_open() && taken.peer_endpoint().port() == client.local_endpoint().port()) {
+                    accepted = std::move(taken);
+                    accepted.set_nonblocking(true);
+                    server.reset(SSL_new(context));
+                    ASSERT_EQ(SSL_set_fd(server.get(), static_cast<int>(accepted.native_handle())), 1);
+                    SSL_set_accept_state(server.get());
+                }
+            } else if (theirs == 0) {
+                ERR_clear_error();
+                const int ret = SSL_do_handshake(server.get());
+                const int why = SSL_get_error(server.get(), ret);
+                theirs        = ret == 1 ? 1 : why == SSL_ERROR_WANT_READ || why == SSL_ERROR_WANT_WRITE ? 0 : -1;
+                ASSERT_GE(theirs, 0) << "the server's handshake failed";
+            }
+            std::this_thread::sleep_for(2ms);
+        }
+        ASSERT_EQ(ours, 1) << "the connect never came up";
+        ASSERT_EQ(theirs, 1);
+        ASSERT_EQ(client.write("ping", 4), 4);
+        char octets[8] = {};
+        int  got       = 0;
+        while (got != 4 && std::chrono::steady_clock::now() < deadline) {
+            const int n = SSL_read(server.get(), octets + got, 4 - got);
+            got += n > 0 ? n : 0;
+        }
+        EXPECT_EQ(std::string(octets, 4), "ping");
+        static_cast<void>(client.disconnect());
+    }
+    SSL_CTX_free(context);
+}
+
+// ...and once that connect has failed, the step tells the connect's own error: it is not made again for ever.
+TEST(SslFirstStep, AFirstReadOrWriteOnAConnectThatFailedTellsTheConnectsError) {
+    using namespace ssl_context_handshake_test;
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        qb::io::inet::socket nobody; // a port held and never listened on
+        ASSERT_TRUE(nobody.open());
+        ASSERT_EQ(nobody.bind("127.0.0.1", 0), 0);
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        static_cast<void>(client.n_connect(qb::io::endpoint{"127.0.0.1", nobody.local_endpoint().port()}, "localhost"));
+        auto       answer   = make(call, client);
+        const auto deadline = std::chrono::steady_clock::now() + 10s; // Windows tells the refusal after two seconds
+        while (goes_on(answer) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+            answer = make(call, client);
+        }
+        EXPECT_EQ(answer.value, -1);
+        EXPECT_EQ(answer.error, ECONNREFUSED);
+        client.close();
+    }
+}
+
+#if defined(_WIN32)
+// A socket nobody connected has no connect to wait for, and a connection that has sent something is past its own: "not
+// connected" is the end of both. Elsewhere OpenSSL takes ENOTCONN for a would-block before qb is told of it.
+TEST(SslFirstStep, AStepOnASocketThatIsNotConnectingIsTheEnd) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context{SSL_CTX_new(TLS_client_method()), &SSL_CTX_free};
+    ASSERT_NE(context, nullptr);
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        qb::io::tcp::socket plain;
+        ASSERT_EQ(plain.init(AF_INET), 0);
+        ASSERT_EQ(plain.set_nonblocking(true), 0);
+        SSL *const ssl = SSL_new(context.get());
+        ASSERT_NE(ssl, nullptr);
+        SSL_set_connect_state(ssl);
+        qb::io::tcp::ssl::socket never{ssl, plain};
+        const auto               refused = make(call, never);
+        EXPECT_EQ(refused.value, -1);
+        EXPECT_FALSE(goes_on(refused)) << "error " << refused.error;
+    }
+
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure();
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    ASSERT_TRUE(goes_on(make(first_call::write, pair.client))); // the ClientHello left
+    // The system's answer for a connection it holds no more, from a socket that never had one.
+    qb::io::inet::socket gone;
+    ASSERT_TRUE(gone.open());
+    BIO_set_fd(SSL_get_rbio(pair.client.ssl_handle()), static_cast<int>(gone.native_handle()), BIO_NOCLOSE);
+    const auto after = make(first_call::read, pair.client);
+    EXPECT_EQ(after.value, -1);
+    EXPECT_EQ(after.error, ENOTCONN) << "a connection that is over was taken for one that begins";
+    static_cast<void>(pair.client.disconnect());
+}
+#endif
+
+// A descriptor that cannot be given to OpenSSL -- the socket was closed --: the call says so, each time, the caller's
+// OpenSSL queue is as it was, and the socket connects again.
+TEST(SslFirstStep, ASocketWithNoDescriptorRefusesItsFirstReadAndWrite) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    const auto port = listener.local_endpoint().port();
+    for (const auto call : {first_call::read, first_call::write}) {
+        SCOPED_TRACE(call == first_call::read ? "read()" : "write()");
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure();
+        static_cast<void>(pair.client.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost"));
+        ASSERT_NE(pair.client.ssl_handle(), nullptr);
+        pair.client.close();
+        ERR_clear_error();
+        ERR_raise(ERR_LIB_USER, 1); // the caller's own
+        const auto theirs = ERR_peek_error();
+        for (int again = 0; again != 2; ++again) {
+            const auto answer = make(call, pair.client);
+            EXPECT_EQ(answer.value, -1);
+            EXPECT_EQ(answer.error, qb::io::socket_error_not_a_socket);
+            if (pair.client.ssl_handle()) {
+                EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), nullptr);
+            }
+        }
+        EXPECT_EQ(ERR_get_error(), theirs);
+        EXPECT_EQ(ERR_peek_error(), 0u) << "an entry of qb's was left behind the caller's";
+
+        qb::io::tcp::ssl::socket first;
+        static_cast<void>(listener.accept(first)); // the connection the close ended
+        ASSERT_TRUE(qb::io::test::open_tls_connection(listener, port, pair));
+        ASSERT_TRUE(goes_on(make(call, pair.client)));
+        ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+        static_cast<void>(pair.client.disconnect());
+    }
+}
+
+// connected() gives OpenSSL the descriptor; no later call gives it again.
+TEST(SslFirstStep, ADescriptorConnectedGaveIsGivenOnce) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure();
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    ASSERT_EQ(pair.client.connected(), 0);
+    BIO *const given = SSL_get_wbio(pair.client.ssl_handle());
+    ASSERT_NE(given, nullptr);
+    EXPECT_TRUE(goes_on(make(first_call::read, pair.client)));
+    EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), given);
+    EXPECT_TRUE(goes_on(make(first_call::write, pair.client)));
+    EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), given);
+    ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+    EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), given);
+    static_cast<void>(pair.client.disconnect());
 }
 
 // No in-file main(): links the framework's shared gtest-main.

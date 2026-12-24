@@ -4233,6 +4233,14 @@ policy.
   never by an empty write. Witnessed in `qb-io-test-system-tls-text-roundtrip`: a TLS session that arms an empty write
   hears `eos` once, stays connected and answers the next line, the TCP twin the control.
 
+- **A TLS client's first `read()` or `write()` after `n_connect()` begins the handshake (Huly QB-1284).** OpenSSL was
+  given the socket's descriptor by `handshake_status()` and `connected()` alone: a first `read()` or `write()` answered
+  -1 and sent nothing, in 3.3.0 too. Each now begins the handshake, as `handshake_status()` does. While the TCP connect
+  is still under way, Windows refuses that step with ENOTCONN, which ended the connection, `handshake_status()` included:
+  it is now a "try again", as on the other systems, and `handshake_wants_write()` says to wait for the socket's
+  writability. A connect that failed tells its own error. Cases: `SslFirstStep`
+  (`qb-io-test-system-ssl-context-handshake`).
+
 - **On macOS a `sleep` or an `async::callback` no longer ends before its delay measured on `qb::mono_now()` (Huly
   QB-1181).** The event loop arms and fires every timer on its own clock, and in 3.3.0 on macOS that clock was
   `CLOCK_MONOTONIC` -- there the wall clock less the boot time: it steps by the microsecond and runs fast or slow with
