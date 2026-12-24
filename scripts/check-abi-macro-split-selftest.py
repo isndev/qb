@@ -18,6 +18,8 @@ verdict: the exit status, the place of every finding and its words, and that not
   * the script's own table over qb's two files it pins: answered, stale, two files at its path, pinned twice;
   * roots, contexts and usage: what is judged, what is only read, the vacuous runs refused (exit 2);
   * the texts beside what the reading looks for, ordinary and not, and what a run tells its reader to do;
+  * of every run above, the numbers it closes with -- its findings, its pinned units, their governed lines -- against
+    the lines it printed;
   * the script's table again, with rows of this file's own in a copy of the guard;
   * the tree's own run, last: the headers the guard says it scanned under this repository's `src` counted again here
     by another reader, and its annotations counted again as comments -- the two must agree, so a guard that walks
@@ -79,6 +81,7 @@ NO_ANSWER = {"returns": "returns a value", "pragma": "is a pragma", "include": "
 FINDING = re.compile(r"^(?P<path>\S.*?)(?::(?P<line>\d+))?: error: (?P<words>.*)$")
 NOTE = re.compile(r"^(?P<path>\S.*?):(?P<line>\d+): note: pinned(?P<script> in the script)? (?P<digest>[0-9a-f]{12}), "
                   r"(?P<governed>\d+) governed line\(s\)")
+COUNTED = re.compile(r"^check-abi-macro-split: (\d+) finding\(s\) in ", re.M)
 TOTALS = re.compile(r"(?P<headers>\d+) header\(s\) scanned \((?P<roots>.*?)\), (?P<context>no context read|\d+ read "
                     r"as context \(.*?\)); (?P<pinned>\d+) unit\(s\) pinned \((?P<script>\d+) in the script\), "
                     r"(?P<governed>\d+) governed line\(s\); (?P<derived>\d+) derived macro\(s\)(?:: (?P<names>.*))?\.$")
@@ -172,6 +175,15 @@ class Result:
                 m = TOTALS.search(line)
                 self.totals = m.groupdict() if m else {}
 
+    def adds_up(self) -> bool:
+        """Whether the numbers a run closes with are those of the lines it printed: its findings', its pinned units' and
+        their governed lines'. A run that prints no such numbers -- a usage error, a vacuous one -- prints no finding."""
+        m = COUNTED.search(self.out)
+        if int(m.group(1) if m else 0) != len(self.findings) or (self.rc == 1) != bool(m):
+            return False
+        return not self.totals or (self.number("pinned") == len(self.notes)
+                                   and self.number("governed") == sum(n[4] for n in self.notes))
+
     def number(self, key: str) -> int:
         return int(self.totals.get(key) or -1)
 
@@ -189,7 +201,8 @@ class Control:
         self.guard, self.work, self.verbose = guard, work, verbose
         self.caught = self.confirmed = self.skipped = 0
         self.missed: list[str] = []
-        self.trees = 0
+        self.trees = self.runs = 0
+        self.miscounted: list[str] = []
         self.env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
     # ---- the scratch trees and the runs
@@ -221,7 +234,11 @@ class Control:
 
     def run(self, top: str, *args: str) -> Result:
         res = self.ended([sys.executable, self.guard] + list(args or ("src",)), top, capture_output=True)
-        return Result(res.returncode, (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n"))
+        got = Result(res.returncode, (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n"))
+        self.runs += 1
+        if not got.adds_up():
+            self.miscounted.append(got.brief() + " | " + got.out.strip().split("\n")[-1])
+        return got
 
     def verdict(self, ok: bool, kind: str, label: str, detail: str = "") -> bool:
         if ok:
@@ -554,12 +571,14 @@ def on_its_own(r: Control) -> None:
         Case("the argument never closed before a directive, a blank line between",
              fn("    assert(++n", "", "#error a", ");"),
              writes(2)),
+        Case("an `assert` on the file's first line", "inline void f(int n) { assert(++n); }\n", writes(1)),
         Case("the second `assert` of a line", fn("    assert(n == 1); assert(m = 2);"), writes(2)),
         Case("near it: comparisons and shifts",
              fn("    assert(n == 3 && n != 4 && n <= 5 && n >= 1 && n < 9 && m > 0);", "    assert(n << 2 | m >> 1);",
                 "    assert(-n + +m);")),
         Case("near it: a write in a comment, a string, a character", fn("    assert(n /* ++n */ == 3); // n = 4",
                                                                         "    assert(m == '=' || s == \"n = 3\");")),
+        Case("near it: a plus that ends a line, a plus that opens the next", fn("    assert(n +", "+ m == 3);")),
         Case("near it: another name", fn("    my_assert(++n);", "    assert_ok(n = 3);", "    static_assertion(n--);")),
         Case("near it: the write behind the `assert`, not in it", fn("    assert(n == 3); n = 4; ++m;")),
     ])
@@ -621,6 +640,8 @@ def no_reason_answers(r: Control) -> None:
              fn("#ifndef NDEBUG", "    return", "        // nothing", "", "        ;", "#endif"),
              under(2, "#ifndef NDEBUG", lines=2), pinned=1),
         Case("a name that holds return", fn("#ifndef NDEBUG", "    int return_code = 1, returns = 2;", "#endif"),
+             under(2, "#ifndef NDEBUG"), pinned=1),
+        Case("a name that ends in return", fn("#ifndef NDEBUG", "    int early_return = 1;", "#endif"),
              under(2, "#ifndef NDEBUG"), pinned=1),
         Case("a name that holds pragma, a #error", rec("#ifndef NDEBUG", "    int pragma_pack;", "#error stop",
                                                        "#endif"), under(3, "#ifndef NDEBUG", lines=2), pinned=1),
@@ -694,20 +715,28 @@ def refused_whole(r: Control) -> None:
              whole("a header-name holds `'` (line 1)")),
         Case("import and a header-name, in code", "import <vector>;\n", whole("`import` followed by a header-name")),
         Case("a #pragma line holds /*", "#pragma mark /* x */\n", whole(said % "pragma")),
+        Case("a #pragma line whose /* a line splice cuts", "#pragma mark /\\\n* x */\n", whole(said % "pragma")),
         Case("an #error line holds /*", "#if 0\n#error a /* b */\n#endif\n", whole(said % "error")),
         Case("a #warning line holds /*", "#if 0\n#warning a /* b */\n#endif\n", whole(said % "warning")),
         Case("a directive line holds a raw string's opener", '#define A R"x(a)x"\n', whole(raw)),
-        Case("the opener with its encoding prefix", '#define A u8R"(a)"\n', whole(raw)),
+        *[Case("the opener with its encoding prefix, " + p, '#define A %s"(a)"\n' % p, whole(raw))
+          for p in ("u8R", "uR", "UR", "LR")],
+        Case("the opener, cut by a line splice", '#define A R\\\n"(a)"\n', whole(raw)),
+        Case("near it: a macro's name that ends in R, a string that opens a parenthesis behind it",
+             '#define A QB_R"(a)"\n'),
         Case("a literal directly before a raw string's prefix", 'const char *s = "a"R"(b)";\n',
              whole("a literal followed directly by `R\"`")),
         Case("a conditional's directive begins a raw string's line", 'const char *t = R"x(\n#ifndef NDEBUG\n)x";\n',
              whole("line 2 " + trip)),
         Case("a conditional's directive begins a block comment's line", "/* a\n#ifndef NDEBUG\n*/\nint a;\n",
              whole("line 2 " + trip)),
+        *[Case("a comment's line begins with " + d, "/* a\n%s\n*/\nint a;\n" % d, whole("line 2 " + trip))
+          for d in ("#if 1", "#ifdef QB_X", "#elif 1", "#elifdef QB_X", "#elifndef QB_X", "#else", "#endif", "%:if 1")],
         Case("a conditional's directive begins a string's continued line", 'const char *s = "a\\\n#endif";\n',
              whole("line 2 " + trip)),
         Case("a spliced directive begins a comment's logical line", "/* a\n#\\\nifndef NDEBUG\n*/\nint a;\n",
              whole(trip)),
+        Case("the same behind an empty first line", "\n/* a\n#\\\nifndef NDEBUG\n*/\nint a;\n", whole(trip)),
         Case("#endif with no conditional open", "int a;\n#endif\n", whole("line 2: `#endif` with no conditional open")),
         Case("#else with no conditional open", "int a;\n#else\n", whole("line 2: `#else` with no conditional open")),
         Case("#elif with no conditional open", "int a;\n#elif 1\n", whole("line 2: `#elif` with no conditional open")),
@@ -754,6 +783,8 @@ def annotations(r: Control) -> None:
              " //  abi-lint :  allow %s \u0645\u062b\u0627\u0644", [], 1),
             ("a digest that is not the unit's", " // abi-lint: allow 0123456789ab " + REASON,
              [(3, "what this annotation pinned changed since its reason was written")], 0),
+            ("a digest one digit too long", " // abi-lint: allow %sf " + REASON,
+             [(3, "an annotation with no digest, a form that no longer exists")], 0),
             ("no digest", " // abi-lint: allow statements of a function's body",
              [(3, "an annotation with no digest, a form that no longer exists")], 0),
             ("no reason", " // abi-lint: allow %s", [(3, "an annotation with no reason")], 0),
@@ -1070,6 +1101,10 @@ def beside_the_reading(r: Control) -> None:
         Case("a variable named embed, first on its line", "void f(int embed) {\n    embed = 3;\n}\n"),
         Case("a division by a number, then the name", "int half = n/2; int level = NDEBUG;\n",
              own(1, "NDEBUG")),
+        *[Case("a raw string of prefix %s that holds a quote, then the name" % p,
+               'const auto *s = %s"x(")x"; int level = NDEBUG;\n' % p, own(1, "NDEBUG"))
+          for p in ("R", "u8R", "uR", "UR", "LR")],
+        Case("near it: a literal's suffix spelled as the name", "auto q = 1_DEBUG + 0x1NDEBUG;\n"),
         Case("a wide string that opens a parenthesis, then the name", 'const wchar_t *w = L"x("; int level = NDEBUG;\n',
              own(1, "NDEBUG")),
         Case("code behind a block comment that began on the line above", "int a; /* x\n y */ int level = NDEBUG;\n",
@@ -1170,6 +1205,11 @@ def what_is_said(r: Control) -> None:
            (comments, "to keep it, end line 1 with: "), absent=(rewriting,))
     r.said("a refusal no comment answers: the advice on rewriting, and no other",
            {"src/a.h": "#ifdef NDEBUG\n#pragma pack(1)\n#endif\n"}, (rewriting,), absent=(comments, "to keep it"))
+    r.said("a header refused whole alone: the advice on rewriting, and no other", {"src/a.h": "int a;\n#endif\n"},
+           (rewriting,), absent=(comments, "to keep it"))
+    r.said("a context's header refused whole alone: the same",
+           {"src/a.h": "int a;\n", "ctx/d.h": "int a;\n#endif\n"}, (rewriting,), "--context", "ctx", "src",
+           absent=(comments, "to keep it"))
     r.said("a // comment on another line leaves the place's instruction alone",
            {"src/a.h": "// top\nint level = NDEBUG;\n"}, ("to keep it, end line 2 with: ",))
     r.said("a block comment that ends the place is not replaced", {"src/a.h": "int level = NDEBUG; /* why */\n"},
@@ -1206,6 +1246,9 @@ def what_is_said(r: Control) -> None:
     r.said("two stale beside three that stand are no word on the root", dict(
         {"src/x.h": old, "src/y.h": old}, **{"src/%s.h" % n: member("#ifndef NDEBUG " + allow(
             n + ".h", "#ifndef NDEBUG", "int dbg;")) for n in "abc"}), ("2 finding(s)",), absent=(stale,))
+    r.said("nor are two stale beside two that stand", dict({"src/x.h": old, "src/y.h": old}, **{
+        "src/%s.h" % n: member("#ifndef NDEBUG " + allow(n + ".h", "#ifndef NDEBUG", "int dbg;")) for n in "ab"}),
+           ("2 finding(s)",), absent=(stale,))
     if os.name != "posix":
         r.skip("the system's own words on what cannot be read", "another system's words")
         return
@@ -1259,6 +1302,14 @@ def own_table(r: Control, guard: str) -> None:
                   {"src/a/x.h": x, "ctx/a/x.h": x.replace("+ 1", "+ 2")},
                   {name: [(0, "and 2 files are read at that path"), (0, "a stale pin never stays")],
                    "src/a/x.h": [under(1, "#ifdef NDEBUG")]}, "--context", "ctx", "src")
+        rewriting = "A finding that prints no comment to write"
+        r.said("two files at a row's path, both read as contexts: a finding of its own, answered by a rewriting",
+               {"src/z.h": "int z;\n", "one/a/x.h": x, "two/a/x.h": x},
+               ("and 2 files are read at that path", "check-abi-macro-split: 1 finding(s) in", rewriting), "--context",
+               "one", "--context", "two", "src")
+        with_rows(flat)
+        r.said("a row that answers no unit, alone: the same", {"src/y.h": "int y;\n"},
+               ("a stale pin never stays", "check-abi-macro-split: 1 finding(s) in", rewriting))
         with_rows(pack)
         r.refused("a row that pins a line no reason answers: the line is refused, the row is not stale",
                   {"src/a/p.h": body % "#pragma pack(1)"},
@@ -1426,6 +1477,8 @@ def main() -> int:
         own_table(r, guard)
         links_and_permissions(r)
         own_tree(r, args.tree)
+        r.verdict(r.runs > 0 and not r.miscounted, "CONFIRMED", "every run's own numbers are those of the lines it "
+                  "printed (%d runs)" % r.runs, "%d are not: %s" % (len(r.miscounted), r.miscounted[:3]))
         total = r.caught + r.confirmed + len(r.missed)
         print("%s: %d CAUGHT, %d CONFIRMED, %d SKIPPED, %d MISSED of %d case(s)" % (
             PROG, r.caught, r.confirmed, r.skipped, len(r.missed), total + r.skipped))
