@@ -2490,13 +2490,13 @@ policy.
     stream, and what the operator writes there, one chain or several statements, goes into that one datagram (the
     builder's own `<<` is a member of a base of it: the application's template is the better match for it, as it is
     for the object). A const operand that comes FIRST on the object, `*this << x`, is given the object, as in 3.3.0:
-    written `return s << a << b;` it no longer compiles (the builder is no `S &`), and written as statements it
-    publishes one datagram a statement. A NON-const operand or an rvalue for a template that takes `T const &` is not
-    portable: first on the object it is ambiguous, as on a stream object; to `publish()`, which 3.3.0 did not compile,
-    clang refuses it as ambiguous and g++ takes the template. Pass it const, or give the type a
-    `qb::allocator::pipe<char>::put<T>` specialization -- qb's own hook, `qb::json`'s, which every position takes on
-    the four compilers --, or format the value first, `*this << to_string(x)`. That put appends to the pipe it is
-    given and must not touch the object it is put into --
+    written `return s << a << b;` its chain is one datagram, as it was (what the chain returns converts to the
+    object), and written as statements it publishes one datagram a statement. A NON-const operand or an rvalue for a
+    template that takes `T const &` is not portable: first on the object it is ambiguous, as on a stream object; to
+    `publish()`, which 3.3.0 did not compile, clang refuses it as ambiguous and g++ takes the template. Pass it const,
+    or give the type a `qb::allocator::pipe<char>::put<T>` specialization -- qb's own hook, `qb::json`'s, which every
+    position takes on the four compilers --, or format the value first, `*this << to_string(x)`. That put appends to
+    the pipe it is given and must not touch the object it is put into --
     no publish to it, no raw `out()` append, no `publish_to()`, no other destination, no `write()`, no read, no
     `close()`: a build without NDEBUG asserts it where the touch is made, a release build checks nothing, and the misuse
     is undefined behaviour. An operand's EVALUATION may do all of that: it runs before the append. A derived class's
