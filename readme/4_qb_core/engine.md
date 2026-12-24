@@ -263,8 +263,10 @@ Six things read off that ordering, and each is a question people actually ask:
 while (!_actor_to_remove.empty()) {
     _actor_remove_batch.clear();
     _actor_remove_batch.swap(_actor_to_remove);
-    for (auto const actor : _actor_remove_batch)
+    for (auto const actor : _actor_remove_batch) {
+        ++_others; // each destructor is a run of its own
         removeActor(actor);
+    }
 }
 ```
 <!-- src: qb/src/qb/core/VirtualCore.cpp:2256-2263 -->

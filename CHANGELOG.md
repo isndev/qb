@@ -1947,7 +1947,7 @@ policy.
   destroyed, or a base of it, and none of its frames could stop a second destruction of it, undefined before any frame
   is read; a class deriving from the registry before its endpoint keeps a destruction that reads nothing of the dead
   endpoint, as in 3.3.0. From then on nothing is admitted: `registerSession()`, `register_stream_session()`, the
-  facades' `open_stream_session()` and the data for a new stream answer `nullptr` for a key not registered, nothing
+  facades' `__open_stream_session__()` and the data for a new stream answer `nullptr` for a key not registered, nothing
   constructed; a session taken out is not kept, nothing is listed. A program whose sessions' destructors do not reach
   the registry sees what it saw: each session destroyed once, in the same order, no callback added or taken away,
   nothing allocated. Witnessed in `qb-io-test-unit-quic-adapter`
@@ -2557,7 +2557,7 @@ policy.
     sends one FIN: in 3.3.0 that finish told `on(event::eos)` again, without end. An `on(event::eos)` that throws
     in that delivery ends the session with `handler_error` and resets its stream. The stream of a session that
     ended, of one whose data an admission refused, or whose open `open_*_stream_session()` refused, is remembered
-    (`is_ended_stream()`): what the backend still delivers for it is dropped -- never fed to a new session, never
+    (`__is_ended_stream__()`): what the backend still delivers for it is dropped -- never fed to a new session, never
     reset twice, the endpoint's `on(stream_data)` not told. Every byte dropped -- and the input a session still held
     when it ended or its stream closed, and the data an admission refused -- is given back to the peer's credit,
     where each one shrank the connection's window for good. A stream whose session's protocol finished it, on which
@@ -2578,18 +2578,19 @@ policy.
     a stop of our read -- leaves our sending half to whoever still holds the session; the backend says which close is
     of one half (`backend_event::one_half`, `event::stream_closed::one_half`, new), and a backend that does not say it
     has every close read as whole, as before. The registry keeps, weakly, every session it lets go while a half of its
-    stream is ours (`taken_out_count()`, new, counts them) and tells it when the stream closes whole; data for such a
-    stream admits no second session. A session held past its registry's entry whose stream is gone sends and takes
+    stream is ours (`__taken_out_count__()`, new, counts them) and tells it when the stream closes whole; data for such
+    a stream admits no second session. A session held past its registry's entry whose stream is gone sends and takes
     nothing more (`publish()` and `operator<<` refuse it); one left unended -- dropped by its holder, or disposed of
     outside its end -- is settled after the endpoint's next drain of its events. qb's facades settle in
     `endpoint::drained()` (protected, new; `final` in the facades), and a derived class puts its own work after a
     drain, sends included, in `settled()` (protected, new); a facade of one's own calls
-    `io_handler::settle_taken_out_streams()` (protected, new) after its own. An operation that began on a connection
+    `io_handler::__settle_taken_out_streams__()` (protected, new) after its own. An operation that began on a connection
     acts on nothing of it once its transport ended under it (`endpoint::transport_epoch()`, new).
     `io_handler::drain_stream_output()` (protected, for a facade of one's own) returns what it left of the session
-    (`stream_end`, `[[nodiscard]]`; it returned nothing), and a facade of one's own calls `admit_stream_data()`, as the
-    shipped ones do. A stream the transport closes forgets its session without `on(event::disconnected)`, which is for
-    an end the session or qb-io made: the endpoint's `on(stream_closed)` reports that one.
+    (`quic::detail::stream_end`, `[[nodiscard]]`; it returned nothing), and a facade of one's own calls
+    `__admit_stream_data__()`, as the shipped ones do. A stream the transport closes forgets its session without
+    `on(event::disconnected)`, which is for an end the session or qb-io made: the endpoint's `on(stream_closed)`
+    reports that one.
   - **an object that serves many peers, or reads one stream others write, goes on**: a datagram object (`udp::server`)
     drops the rest of THAT datagram with its protocol's state; a `file_watcher` skips the message and reads on, and its
     raw `on(event::file&)` no longer skips the read of the change it came with; an acceptor's message is ONE

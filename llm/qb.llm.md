@@ -1263,7 +1263,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   a `poll()` of the program hears it, a call made under a handler never does, the loop's listener contains it -- an
   actor calling an endpoint can hear there what an unrelated handler threw (catch it, or qb-core's fail-stop stops
   the core); an `on(StreamSession&)` that throws refuses that admission; a QUIC stream session that ended is disposed
-  of at its next hand-over, its queued output dropped, its stream reset and remembered as ended (`is_ended_stream()`):
+  of at its next hand-over, its queued output dropped, its stream reset and remembered as ended (`__is_ended_stream__()`):
   later data dropped and given back to the peer's credit, as is its unread input; one its own protocol ends
   (`close_after_deliver()`, `protocol_error`) delivers, then finishes its stream (FIN, none on a peer's unidirectional
   stream), and the peer's next data stops it (`STOP_SENDING`). A server's `on(Session&)` hook that throws ends that

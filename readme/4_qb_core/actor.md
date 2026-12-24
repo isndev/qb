@@ -294,14 +294,22 @@ Both `unregisterCallback()` and typed `unregisterCallback(*this)` queue an `Unre
 ```cpp
 void
 Actor::kill() const noexcept {
+    if (!_alive)
+        return; // the second kill() of one actor has nothing left to do
     _alive = false;
-    __cancel_coro_scope__();
-    VirtualCore::_handler->killActor(id());
+    VirtualCore &core = *VirtualCore::_handler;
+    if (_coro_scope) {
+        VirtualCore::killing const mark{id(), core._killing};
+        core._killing = &mark;
+        _coro_scope.cancel();
+        core._killing = mark.outer;
+    }
+    core.killActor(id());
 }
 ```
 <!-- src: qb/src/qb/core/Actor.cpp:826-848 -->
 
-Three effects, none of which is destruction. The flag flips, the actor's coroutine cancellation scope is cancelled (a no-op if it never spawned a scoped coroutine), and the id joins `_actor_to_remove`. `killActor` is one `push_back` onto the kill queue — a plain vector, because `kill()` returns early on an already-dead actor and so enqueues an id at most once (`src/qb/core/VirtualCore.cpp:1447-1449`).
+Three effects, none of which is destruction. The flag flips, the actor's coroutine cancellation scope is cancelled (there is none if it never spawned a scoped coroutine), and the id joins `_actor_to_remove` — after the scope's hooks, so an actor one of them kills is removed before this one. While the hooks run, `_killing` is what says of an actor still being added that it is killed. `killActor` is one `push_back` onto the kill queue — a plain vector, because `kill()` returns early on an already-dead actor and so enqueues an id at most once — and one store, which makes a tick phase in progress ask each remaining actor whether it is alive (`src/qb/core/VirtualCore.cpp:1447-1451`).
 
 What follows, in order, on the same pass:
 
