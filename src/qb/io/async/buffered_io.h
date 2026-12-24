@@ -465,7 +465,7 @@ public:
 
             // Snapshot the protocol pointer AND its should_flush() before onMessage():
             // onMessage() may switch_protocol() or clear_protocols() (retired: destroyed by
-            // __end_dispatch__() once this pass is over, QB-1278). should_flush() is a
+            // qb_buffered_io_::end_dispatch() once this pass is over, QB-1278). should_flush() is a
             // per-protocol invariant (no setter is ever called), so capturing the OLD
             // protocol's value now is equivalent and removes every post-onMessage deref.
             auto      *protocol         = _protocol;

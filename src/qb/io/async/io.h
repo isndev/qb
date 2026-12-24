@@ -63,7 +63,7 @@
 // no argument is compared with the component's. `std::bool_constant`: no pointer to a virtual function is compared in a
 // constant expression, and a class that declares one has a member of its own.
 #define QB_IS_THE_COMPONENTS(name, qualifiers)                                                                                            \
-    requires(T &object) {                                                                                                                 \
+    requires(T & object) {                                                                                                                \
         requires std::bool_constant<(static_cast<decltype(object.name()) (T::*)() qualifiers>(&T::name)                                   \
                                      == static_cast<decltype(object.name()) (T::*)() qualifiers>(&detail::component_t<T>::name))>::value; \
     }
@@ -1112,7 +1112,8 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// Inline from the object's operator through the first take to the proxy. Leaving any one forwarder out of
     /// line gave a single operand the frame of the constructor or of the append again (clang arm64).
     template <typename... T>
-    QB_GNU_ALWAYS_INLINE type(operands_t, Base &object, T &&...operands)
+    QB_GNU_ALWAYS_INLINE
+    type(operands_t, Base &object, T &&...operands)
         : type(object) {
         if constexpr (ByTheObject)
             (begin_with(std::forward<T>(operands)), ...);
@@ -1259,7 +1260,7 @@ public:
     /// which ends with that statement as any other does.
     [[nodiscard]]
     operator Object &() const noexcept {
-        return static_cast<Object &>(_object);
+        return qb::detail::reach<Object>(_object);
     }
 
     QB_GNU_ALWAYS_INLINE ~type() {
@@ -3952,7 +3953,7 @@ public:
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
     QB_GNU_ALWAYS_INLINE detail::datagram_builder<output, _Derived, true>
-    operator<<(T &&data) {
+                         operator<<(T &&data) {
         return detail::datagram_builder<output, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
@@ -5719,7 +5720,7 @@ public:
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
     QB_GNU_ALWAYS_INLINE detail::datagram_builder<io, _Derived, true>
-    operator<<(T &&data) {
+                         operator<<(T &&data) {
         return detail::datagram_builder<io, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
@@ -6105,8 +6106,8 @@ private:
     QB_NOINLINE QB_COLD int
     write_on_in_this_pass(int written, std::size_t const queued_before) noexcept(noexcept(qb_write(Derived))) {
         bool took_nothing = false;
-        written = detail::write_on<base_io_t>(Derived, this->_async_event, written, _bytes_written, _reason != 0 || !this->_async_event.is_active(),
-                                   &took_nothing, queued_before);
+        written           = detail::write_on<base_io_t>(Derived, this->_async_event, written, _bytes_written,
+                                                        _reason != 0 || !this->_async_event.is_active(), &took_nothing, queued_before);
         if (written >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0) {
             if (!took_nothing)
                 write_before_the_next_read();
