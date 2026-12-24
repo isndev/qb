@@ -100,15 +100,34 @@ crypto::base64::decode(const std::string &base64) noexcept {
     return ascii;
 }
 
-std::string
-crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
+// The iterations of a digest past the first, on the context that made the first: `hash` digested over itself `rounds`
+// times, in place. A context keeps its digest: begun again with none named, it fetches nothing and allocates nothing,
+// where the one-shot SHA1(), SHA256() or SHA512() 3.3.0 called for each iteration fetched the digest and allocated a
+// context every time. So OpenSSL can refuse the first digest, never an iteration in the middle, and an iteration of
+// SHA-256 runs some 2 700 instructions where it ran 4 900 (callgrind, OpenSSL 3.5.7). False when OpenSSL refuses one
+// all the same.
+static bool
+rehash(EVP_MD_CTX *context, std::string &hash, std::size_t rounds) noexcept {
+    auto *const  octets = reinterpret_cast<unsigned char *>(&hash[0]);
+    unsigned int length = 0;
+    for (; rounds != 0; --rounds)
+        if (EVP_DigestInit_ex(context, nullptr, nullptr) != 1 || EVP_DigestUpdate(context, octets, hash.size()) != 1
+            || EVP_DigestFinal_ex(context, octets, &length) != 1)
+            return false;
+    return true;
+}
+
+// The digest of a stream, iterated, read `buffer_size` octets at a time: evp()'s body, and the stream forms of sha1(),
+// sha256() and sha512(); md5()'s takes its first digest here.
+static std::string
+stream_digest(std::istream &stream, const EVP_MD *md, std::size_t iterations, std::size_t buffer_size) noexcept {
     const detail::openssl_ptr<EVP_MD_CTX> context{EVP_MD_CTX_new()};
     std::string                           hash;
 
     if (context && EVP_DigestInit_ex(context.get(), md, NULL)) {
         std::streamsize   read_length;
         std::vector<char> buffer(buffer_size);
-        while ((read_length = stream.read(&buffer[0], buffer_size).gcount()) > 0)
+        while ((read_length = stream.read(&buffer[0], static_cast<std::streamsize>(buffer_size)).gcount()) > 0)
             EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(read_length));
         unsigned int hash_len = 0;
         hash.resize(EVP_MAX_MD_SIZE);
@@ -118,29 +137,50 @@ crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
         // result returned when the context/init fails above).
         if (EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(hash.data()), &hash_len) == 1) {
             hash.resize(hash_len);
-            return hash;
+            if (iterations < 2 || rehash(context.get(), hash, iterations - 1))
+                return hash;
         }
         hash.clear();
     }
-    // OpenSSL refused the context, the digest or its end, and nothing of that stays in the thread's queue (Huly
-    // QB-1284). A stream that ends in error is no refusal: what was read is digested, the digest of nothing included.
+    // OpenSSL refused the context, the digest, its end or an iteration, and nothing of that stays in the thread's queue
+    // (Huly QB-1284). A stream that ends in error is no refusal: what was read is digested, the digest of nothing
+    // included.
     detail::openssl_error_drain{}.failed();
     return hash;
 }
 
-// The one-shot digests below answer nullptr when OpenSSL refuses them -- a provider that does not serve the digest,
-// an allocation. `last` is the answer of the last iteration: looked at once, after them all, so that an iteration runs
-// what it ran in 3.3.0; nothing of the refusal stays in the thread's queue (Huly QB-1284), and the hash is what 3.3.0
-// returned. A provider refuses every iteration or none; an allocation refused in one alone, the last one served, is
-// not seen.
+std::string
+crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
+    return stream_digest(stream, md, 1, buffer_size);
+}
+
+// The digest `md` of `input`, iterated more than once, into `hash` (sized for it): one context for the first digest
+// and its iterations. Refused, nothing of it stays in the thread's queue, and `hash` is what the iterations served
+// left -- its zeros when the first digest was refused.
 static void
-digested(const unsigned char *last) noexcept {
-    if (!last)
+iterated(const EVP_MD *md, const std::string &input, std::string &hash, std::size_t iterations) noexcept {
+    const detail::openssl_ptr<EVP_MD_CTX> context{EVP_MD_CTX_new()};
+    unsigned int                          length = 0;
+    if (!context || EVP_DigestInit_ex(context.get(), md, nullptr) != 1 || EVP_DigestUpdate(context.get(), input.data(), input.size()) != 1
+        || EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(&hash[0]), &length) != 1
+        || !rehash(context.get(), hash, iterations - 1))
+        detail::openssl_error_drain{}.failed();
+}
+
+// A one-shot SHA1(), SHA256() or SHA512() answers nullptr when OpenSSL refuses it -- a provider that does not serve the
+// digest, an allocation --: nothing of the refusal stays in the thread's queue (Huly QB-1284). The hash is then what
+// 3.3.0 returned.
+static void
+digested(const unsigned char *done) noexcept {
+    if (!done)
         detail::openssl_error_drain{}.failed();
 }
 
 DISABLE_WARNING_PUSH
 DISABLE_WARNING_DEPRECATED
+// MD5()'s one-shot is OpenSSL's own MD5 on a context of the stack: it fetches nothing and allocates nothing, so each
+// iteration keeps it -- 964 instructions an iteration, 1251 on a provider's context (callgrind, OpenSSL 3.5.7) -- and
+// its answer, which no refusal makes null today, is read once, the last one's.
 /// Returns md5 hash value from input string.
 std::string
 crypto::md5(const std::string &input, std::size_t iterations) noexcept {
@@ -160,10 +200,10 @@ crypto::md5(const std::string &input, std::size_t iterations) noexcept {
 /// Returns md5 hash value from input stream.
 std::string
 crypto::md5(std::istream &stream, std::size_t iterations) noexcept {
-    std::string          hash = evp(stream, EVP_get_digestbyname("MD5"));
-    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
+    std::string          hash = stream_digest(stream, EVP_get_digestbyname("MD5"), 1, buffer_size);
+    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // the stream's own digest answered above
 
-    // A digest evp() was refused is empty, and is not iterated: an iteration writes a whole digest where `hash` starts.
+    // A digest that was refused is empty, and is not iterated: an iteration writes a whole digest where `hash` starts.
     for (std::size_t c = hash.empty() ? iterations : 1; c < iterations; ++c)
         last = MD5(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
@@ -178,28 +218,18 @@ crypto::sha1(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA_DIGEST_LENGTH);
-    const unsigned char *last =
-        SHA1(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
+    if (iterations > 1)
+        iterated(EVP_sha1(), input, hash, iterations);
+    else
+        digested(SHA1(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
 
-    for (std::size_t c = 1; c < iterations; ++c)
-        last = SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
     return hash;
 }
 
 /// Returns sha1 hash value from input stream.
 std::string
 crypto::sha1(std::istream &stream, std::size_t iterations) noexcept {
-    std::string          hash = evp(stream, EVP_get_digestbyname("SHA1"));
-    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
-
-    // A digest evp() was refused is empty, and is not iterated: an iteration writes a whole digest where `hash` starts.
-    for (std::size_t c = hash.empty() ? iterations : 1; c < iterations; ++c)
-        last = SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
-    return hash;
+    return stream_digest(stream, EVP_get_digestbyname("SHA1"), iterations, buffer_size);
 }
 
 /// Returns sha256 hash value from input string.
@@ -208,28 +238,18 @@ crypto::sha256(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA256_DIGEST_LENGTH);
-    const unsigned char *last =
-        SHA256(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
+    if (iterations > 1)
+        iterated(EVP_sha256(), input, hash, iterations);
+    else
+        digested(SHA256(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
 
-    for (std::size_t c = 1; c < iterations; ++c)
-        last = SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
     return hash;
 }
 
 /// Returns sha256 hash value from input stream.
 std::string
 crypto::sha256(std::istream &stream, std::size_t iterations) noexcept {
-    std::string          hash = evp(stream, EVP_get_digestbyname("SHA256"));
-    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
-
-    // A digest evp() was refused is empty, and is not iterated: an iteration writes a whole digest where `hash` starts.
-    for (std::size_t c = hash.empty() ? iterations : 1; c < iterations; ++c)
-        last = SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
-    return hash;
+    return stream_digest(stream, EVP_get_digestbyname("SHA256"), iterations, buffer_size);
 }
 
 /// Returns sha512 hash value from input string.
@@ -238,28 +258,18 @@ crypto::sha512(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA512_DIGEST_LENGTH);
-    const unsigned char *last =
-        SHA512(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
+    if (iterations > 1)
+        iterated(EVP_sha512(), input, hash, iterations);
+    else
+        digested(SHA512(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
 
-    for (std::size_t c = 1; c < iterations; ++c)
-        last = SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
     return hash;
 }
 
 /// Returns sha512 hash value from input stream.
 std::string
 crypto::sha512(std::istream &stream, std::size_t iterations) noexcept {
-    std::string          hash = evp(stream, EVP_get_digestbyname("SHA512"));
-    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
-
-    // A digest evp() was refused is empty, and is not iterated: an iteration writes a whole digest where `hash` starts.
-    for (std::size_t c = hash.empty() ? iterations : 1; c < iterations; ++c)
-        last = SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
-
-    digested(last);
-    return hash;
+    return stream_digest(stream, EVP_get_digestbyname("SHA512"), iterations, buffer_size);
 }
 
 /// Returns PBKDF2 hash value from the given password
