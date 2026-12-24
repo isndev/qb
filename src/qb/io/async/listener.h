@@ -355,83 +355,75 @@ public:
         // class carries two intrusive-list pointers, so the storage is
         // available). No per-block header, no extra allocation.
         //
-        // Thread-exit draining (mirrors detail::CoroutineFrameAllocator): the
-        // pool is a thread_local RAII holder whose destructor returns every
-        // parked block to the global allocator at thread termination. The main
-        // thread keeps its pool reachable until process exit, but a *joined
-        // worker* thread abandons its TLS — without draining, any block parked
-        // here at exit (e.g. a watcher freed during `listener::clear()`) is lost
-        // and reported as a leak. A separate `_pool_alive()` guard (a trivially
-        // destructible bool that outlives the holder in TLS-teardown order) lets
-        // an `operator delete` that runs *after* the holder was destroyed —
-        // exactly the case when `~listener` frees a still-registered watcher,
-        // its own freelist TLS having been torn down first — bypass the dead
-        // free-list and go straight to the global allocator instead of pushing
-        // onto destroyed storage. This is what makes the teardown delete free to
-        // the OS rather than re-leak the block.
-        QB_ABI_ANCHOR static bool &
-        _pool_alive() noexcept {
-            thread_local bool alive = false;
-            return alive;
-        }
-
-        struct FreeList {
-            void *head = nullptr;
-            FreeList() noexcept {
-                _pool_alive() = true;
-            }
-            ~FreeList() noexcept {
-                _pool_alive() = false;
-                void *p       = head;
-                while (p) {
-                    void *next = *static_cast<void **>(p);
-                    ::operator delete(p, std::align_val_t{alignof(RegisteredKernelEvent)}); // UNSIZED on purpose: see qb/io/async/io.h
-                    p = next;
-                }
-                head = nullptr;
-            }
+        // Thread-exit draining (mirrors detail::CoroutineFrameAllocator): the main thread keeps its pool reachable until
+        // process exit, but a *joined worker* thread abandons its TLS -- without draining, any block parked here at exit
+        // (e.g. a watcher freed during `listener::clear()`) is lost and reported as a leak. The first block a thread
+        // asks for (`_allocate()`) arranges that every parked one goes back to the global allocator at thread
+        // termination. The pool itself has no constructor and no destructor: a registration and its end each read it
+        // once, with no initialisation guard, and an `operator delete` that runs *after* the drain -- exactly the case
+        // when `~listener` frees a still-registered watcher, the drain, constructed later than the listener, being
+        // destroyed first -- still reads it, finds it closed, and frees to the OS rather than re-leak the block.
+        struct Pool {
+            void *head; ///< the free blocks, linked
+            enum class phase : unsigned char { unborn, open, closed } state;
         };
 
-        QB_ABI_ANCHOR static FreeList &
-        _freelist() noexcept {
-            thread_local FreeList fl;
-            return fl;
+        QB_ABI_ANCHOR static Pool &
+        _pool() noexcept {
+            constinit thread_local Pool pool{};
+            return pool;
         }
 
-    public:
-        static void *
-        operator new(std::size_t sz) {
-            // `operator new` is only ever reached from a running listener (a live
-            // `registerEvent`), never during teardown, so the pool is always in
-            // its alive window here — touching `_freelist()` also (re)constructs
-            // the holder and arms `_pool_alive()`.
-            auto &fl = _freelist();
-            if (fl.head) {
-                void *p = fl.head;
-                fl.head = *static_cast<void **>(p);
-                return p;
+        // The pool holds nothing: a block of the allocator's. The first one this thread asks for arranges the drain.
+        QB_NOINLINE static void *
+        _allocate(Pool &pool) {
+            struct Drain {
+                Pool &pool;
+                ~Drain() noexcept {
+                    pool.state = Pool::phase::closed;
+                    void *p    = std::exchange(pool.head, nullptr);
+                    while (p) {
+                        void *next = *static_cast<void **>(p);
+                        ::operator delete(p, std::align_val_t{alignof(RegisteredKernelEvent)}); // UNSIZED on purpose: see qb/io/async/io.h
+                        p = next;
+                    }
+                }
+            };
+            if (pool.state == Pool::phase::unborn) {
+                thread_local Drain drain{pool};
+                pool.state = Pool::phase::open;
             }
             // Honour the type's alignment: a watcher may capture a by-value event
             // (cache-line aligned) in its callback closure; plain ::operator new
             // only guarantees 16 B, which under-aligns it and SIGSEGVs on the
             // aligned AVX moves the optimiser emits under -march=native.
-            return ::operator new(sz, std::align_val_t{alignof(RegisteredKernelEvent)});
+            return ::operator new(sizeof(RegisteredKernelEvent), std::align_val_t{alignof(RegisteredKernelEvent)});
+        }
+
+    public:
+        static void *
+        operator new(std::size_t) { // the class is final: one size
+            Pool &pool = _pool();
+            if (void *const p = pool.head) [[likely]] {
+                pool.head = *static_cast<void **>(p);
+                return p;
+            }
+            return _allocate(pool);
         }
 
         static void
         operator delete(void *p) noexcept {
             if (!p)
                 return;
-            // A delete that runs after this thread's pool was torn down (e.g.
-            // `~listener` freeing a still-registered watcher, the freelist TLS
-            // having destructed first) must not chain onto the dead free-list.
-            if (!_pool_alive()) {
+            // A delete that runs after this thread's pool was drained must not chain onto it (see `_allocate()`), nor
+            // one on a thread that never had one: nothing would drain it.
+            Pool &pool = _pool();
+            if (pool.state != Pool::phase::open) [[unlikely]] {
                 ::operator delete(p, std::align_val_t{alignof(RegisteredKernelEvent)});
                 return;
             }
-            auto &fl                 = _freelist();
-            *static_cast<void **>(p) = fl.head;
-            fl.head                  = p;
+            *static_cast<void **>(p) = pool.head;
+            pool.head                = p;
         }
 
         // C++14 sized-delete: forward to the unsized version so the pool
@@ -1191,8 +1183,10 @@ private:
         _wake.set(loop);
         _park_cap.set(loop);
         _calibrate_tsc(); // the interval itself stays 0 (poll every pass) until an embedder sets one
-        if (_is_thread_current())
-            detail::thread_loop().raw = static_cast<struct ev_loop *>(loop);
+        if (_is_thread_current()) {
+            detail::thread_loop().raw     = static_cast<struct ev_loop *>(loop);
+            detail::thread_loop().serving = this;
+        }
     }
 
     // This listener is the calling thread's `listener::current`: the thread's record names it.
@@ -1208,6 +1202,12 @@ private:
     // declared const built its loop in its constructor.
     void
     _require_loop(char const *const request) const {
+        if (detail::thread_loop().serving != this) [[unlikely]]
+            _open_loop(request);
+    }
+
+    QB_NOINLINE void
+    _open_loop(char const *const request) const {
         if (detail::is_gone_thread_listener(this)) [[unlikely]]
             detail::refuse_after_thread_loop(request);
         if (!_loop.raw_loop) [[unlikely]]
@@ -1448,6 +1448,7 @@ public:
             // From here the thread's loop is gone: what this listener owned was destroyed above, while it lived.
             // `owner` stays in the record, to be compared; nothing else of it names this listener any more.
             state.raw       = nullptr;
+            state.serving   = nullptr;
             state.scheduler = nullptr;
             state.phase     = detail::thread_loop_phase::gone;
         }
