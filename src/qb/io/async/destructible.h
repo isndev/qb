@@ -75,8 +75,17 @@ public:
     public:
         explicit frame(registry_lifetime *owner) noexcept
             : _owner(owner) {
-            _record.outer  = _owner->_frame;
+            _record.outer = _owner->_frame;
+            // The address of a record on the stack, stored in the registry or the acceptor: the false positive of g++ 12
+            // and later that handler_destructible::frame names below, silenced at this one store as there.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
             _owner->_frame = &_record;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
         }
         frame(frame const &)                     = delete;
         frame(frame &&)                          = delete;
