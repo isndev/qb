@@ -568,6 +568,16 @@ inline constexpr datagram_transport_fn datagram_transport{};
  *        kept for a would-block may be taken now -- the transport's own members, which it befriends this for.
  */
 struct write_pass_access {
+    /// Count the queue consumed by the selected write(), with the same access the first write had.
+    template <typename T>
+    [[nodiscard]] static std::size_t
+    queued(T &object) noexcept {
+        if constexpr (std::is_base_of_v<io<T>, T>)
+            return io<T>::qb_queued(object);
+        else
+            return output<T>::qb_queued(object);
+    }
+
     template <typename T>
     [[nodiscard]] static auto
     of(T &component) noexcept -> decltype((datagram_transport(component)._write_pass)) {
@@ -1479,7 +1489,7 @@ public:
             // reads given back with nothing queued, a handler having written what the pass left -- for the drain to
             // be told, as the writability 3.3.0 watched told it. Nothing is fed when a pass served meanwhile gave
             // the reads back and emptied the queue: it told its drain itself.
-            if (reads_again(_reader) || component_of(_component).pendingWrite() != 0)
+            if (reads_again(_reader) || write_pass_access::queued(_component) != 0)
                 _watcher.feed_event(EV_WRITE);
             return;
         }
@@ -1586,14 +1596,14 @@ QB_NOINLINE int
 write_on(Component &component, event::io &watcher, int written, std::size_t &bytes, bool const to_the_end = false,
          bool *const       took_nothing  = nullptr,
          std::size_t const queued_before = static_cast<std::size_t>(-1)) noexcept(noexcept(class_operations::write<Base>(component))) {
-    auto queued  = detail::asked<operation::pending_write>(component).pendingWrite();
+    auto queued  = write_pass_access::queued(component);
     bool nothing = queued >= queued_before; // the first write left the queue as it stood
     for (int left = datagrams_a_pass - 1; !nothing && written >= 0 && queued != 0 && (left > 0 || to_the_end); --left) {
         bytes += static_cast<std::size_t>(written);
         written = static_cast<int>(class_operations::write<Base>(component));
         if (written == qb::io::ErrDatagramDropped)
             written = 0;
-        const auto now = detail::asked<operation::pending_write>(component).pendingWrite();
+        const auto now = write_pass_access::queued(component);
         if (now >= queued) { // the queue no shorter: a head kept for a refusal, or a `write()` that took nothing
             nothing = written >= 0;
             break;
@@ -3504,6 +3514,11 @@ class output : public base<output<_Derived>, event::io> {
     qb_write(T &object) noexcept(noexcept(detail::octets_written(detail::component_for_write(object).write()))) {
         return detail::octets_written(detail::component_for_write(object).write());
     }
+    friend struct detail::write_pass_access;
+    [[nodiscard]] static std::size_t
+    qb_queued(_Derived &object) noexcept {
+        return static_cast<std::size_t>(detail::asked<detail::operation::pending_write>(object).pendingWrite());
+    }
     friend std::type_identity<output>
     qb_part_found(qb::detail::part_tag<output>, const volatile void *) {
         return {};
@@ -4384,6 +4399,11 @@ class io : public base<io<_Derived>, event::io> {
     QB_GNU_ALWAYS_INLINE static auto
     qb_write(T &object) noexcept(noexcept(detail::octets_written(detail::component_for_write(object).write()))) {
         return detail::octets_written(detail::component_for_write(object).write());
+    }
+    friend struct detail::write_pass_access;
+    [[nodiscard]] static std::size_t
+    qb_queued(_Derived &object) noexcept {
+        return static_cast<std::size_t>(detail::asked<detail::operation::pending_write>(object).pendingWrite());
     }
     friend std::type_identity<io>
     qb_part_found(qb::detail::part_tag<io>, const volatile void *) {
