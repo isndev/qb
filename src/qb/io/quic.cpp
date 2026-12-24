@@ -33,6 +33,7 @@
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 #include <ngtcp2/ngtcp2_crypto_ossl.h>
+#include <openssl/err.h> // the role's calls answer by the queue alone
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h> // X509_CHECK_FLAG_* for client hostname verification
@@ -1510,12 +1511,25 @@ private:
                 refuse_the_session("SSL_set_alpn_protos", errors); // 0 is its success
         }
         {
-            // The role. Both calls return nothing: a refused allocation is told by the entries they queue alone, and leaves
-            // the session without its record layer. Their own entries: a call above may queue one and succeed.
-            const qb::detail::openssl_error_scope role;
-            server ? SSL_set_accept_state(_ssl) : SSL_set_connect_state(_ssl);
-            if (role.code() != 0) [[unlikely]]
-                refuse_the_session(server ? "SSL_set_accept_state" : "SSL_set_connect_state", role);
+            // The role. Both calls return nothing: a refused allocation is told by the queue alone, and leaves the session
+            // without its record layer. The queue is empty, ordinarily -- ERR_set_mark() answers 0 there and sets nothing --:
+            // what it holds after the call is the call's. Else -- the program's entries, or one a call above queued and did
+            // without -- the call has a scope of its own.
+            const auto set_role = [&] {
+                server ? SSL_set_accept_state(_ssl) : SSL_set_connect_state(_ssl);
+            };
+            char const *const call = server ? "SSL_set_accept_state" : "SSL_set_connect_state";
+            if (ERR_set_mark() == 0) {
+                set_role();
+                if (ERR_peek_last_error() != 0) [[unlikely]]
+                    refuse_the_session(call, errors);
+            } else {
+                ERR_clear_last_mark(); // the question set one: the scope sets its own
+                const qb::detail::openssl_error_scope role;
+                set_role();
+                if (role.code() != 0) [[unlikely]]
+                    refuse_the_session(call, role);
+            }
         }
         _conn_ref.get_conn  = get_conn_cb;
         _conn_ref.user_data = &_conn;
