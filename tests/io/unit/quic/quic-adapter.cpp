@@ -16669,8 +16669,9 @@ two_nested_refusals_each_answer_for_their_stream() {
                 throw std::runtime_error("the creation hook");
             };
             rig.server.hook = [&](Session &session) {
-                if (session.id() == 0)
+                if (session.id() == 0) {
                     EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr); // stream 3
+                }
                 ends(session.id(), session.id() == 0 ? outer_resets : inner_resets);
             };
             EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
@@ -16689,9 +16690,9 @@ a_mark_goes_by_its_own_connection() {
     {
         Rig<Session> rig{true};
         rig.server.hook = [&](Session &session) {
-            if (session.id() == 0)
+            if (session.id() == 0) {
                 EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr); // stream 3
-            else
+            } else
                 rig.run(act::closes_the_connection, session.id());
         };
         EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
@@ -16862,8 +16863,9 @@ TEST(QuicAdapterServer, AStreamOpenedWhoseSessionItsCreditLosesIsMarkedOnlyWhile
                 if (made.id() != 4)
                     return;
                 rig.server.unregisterSession(t::peer, 0);
-                if (how == loss::replaced)
+                if (how == loss::replaced) {
                     EXPECT_NE(rig.server.register_stream_session(t::peer, 0), nullptr);
+                }
             },
             [&rig, how] {
                 if (how == loss::its_stream_closed)
