@@ -603,18 +603,25 @@ Context::session_timeout(std::chrono::seconds timeout) {
 // ---------------------------------------------------------------------------
 // Context — typed callbacks
 // ---------------------------------------------------------------------------
+// Each setter holds a reference of its own to the SSL_CTX for the whole call, and reads nothing of `*this` once it has
+// assigned. The assignment ends the callback it replaces -- with every standard library; with Microsoft's, the small
+// closure it moves from as well --, and that end may be the last hold on the object the program keeps this Context in:
+// the Context is gone under the setter, and `_ctx` with it (Huly QB-1284). The state the callbacks live in belongs to
+// the SSL_CTX, which the reference held here keeps: the assignment ends on a live state, and what follows reads that
+// state and the reference, never the Context.
 
 Context &
 Context::on_keylog(std::function<void(std::string_view)> cb) {
     if (!usable())
         return *this;
-    auto *st = ctx_require_state(_ctx.get());
+    const auto held = _ctx; // for the whole call: see above
+    auto      *st   = ctx_require_state(held.get());
     if (!st) {
         fail("on_keylog: could not attach context state"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return *this;
     }
     st->keylog = std::move(cb);
-    SSL_CTX_set_keylog_callback(_ctx.get(), st->keylog ? &ctx_keylog_trampoline : nullptr);
+    SSL_CTX_set_keylog_callback(held.get(), st->keylog ? &ctx_keylog_trampoline : nullptr);
     return *this;
 }
 
@@ -622,14 +629,15 @@ Context &
 Context::on_verify(std::function<bool(bool, VerifyContext &)> cb) {
     if (!usable())
         return *this;
-    auto *st = ctx_require_state(_ctx.get());
+    const auto held = _ctx; // for the whole call: see above
+    auto      *st   = ctx_require_state(held.get());
     if (!st) {
         fail("on_verify: could not attach context state"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return *this;
     }
     st->verify = std::move(cb);
     // Keep the current mode; install/remove the trampoline according to whether a callback is set.
-    SSL_CTX_set_verify(_ctx.get(), SSL_CTX_get_verify_mode(_ctx.get()), st->verify ? &ctx_verify_trampoline : nullptr);
+    SSL_CTX_set_verify(held.get(), SSL_CTX_get_verify_mode(held.get()), st->verify ? &ctx_verify_trampoline : nullptr);
     return *this;
 }
 
@@ -637,7 +645,8 @@ Context &
 Context::on_sni(std::function<Context(std::string_view)> cb) {
     if (!usable())
         return *this;
-    auto *st = ctx_require_state(_ctx.get());
+    const auto held = _ctx; // for the whole call: see above
+    auto      *st   = ctx_require_state(held.get());
     if (!st) {
         fail("on_sni: could not attach context state"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return *this;
@@ -646,7 +655,7 @@ Context::on_sni(std::function<Context(std::string_view)> cb) {
     // SSL_CTX_set_tlsext_servername_callback is a macro that C-casts its argument, so a ternary would
     // bind to the cast by precedence — pick the callback into a typed variable first.
     int (*sni_cb)(SSL *, int *, void *) = st->sni ? &ctx_sni_trampoline : nullptr;
-    SSL_CTX_set_tlsext_servername_callback(_ctx.get(), sni_cb);
+    SSL_CTX_set_tlsext_servername_callback(held.get(), sni_cb);
     return *this;
 }
 
@@ -654,13 +663,14 @@ Context &
 Context::on_ocsp_staple(std::function<std::vector<unsigned char>(std::string_view)> cb) {
     if (!usable())
         return *this;
-    auto *st = ctx_require_state(_ctx.get());
+    const auto held = _ctx; // for the whole call: see above
+    auto      *st   = ctx_require_state(held.get());
     if (!st) {
         fail("on_ocsp_staple: could not attach context state"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return *this;
     }
     st->ocsp_staple = std::move(cb);
-    ctx_install_ocsp(_ctx.get(), *st);
+    ctx_install_ocsp(held.get(), *st);
     return *this;
 }
 
@@ -668,7 +678,8 @@ Context &
 Context::on_ocsp_response(std::function<bool(OcspContext &)> cb) {
     if (!usable())
         return *this;
-    auto *st = ctx_require_state(_ctx.get());
+    const auto held = _ctx; // for the whole call: see above
+    auto      *st   = ctx_require_state(held.get());
     if (!st) {
         fail("on_ocsp_response: could not attach context state"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return *this;
@@ -676,8 +687,8 @@ Context::on_ocsp_response(std::function<bool(OcspContext &)> cb) {
     st->ocsp_check = std::move(cb);
     // A check needs something to judge: every client of this context asks for a staple while it is set. -1 is
     // OpenSSL's "nothing" status type (TLSEXT_STATUSTYPE_nothing in its sources, not exported by 3.x headers).
-    SSL_CTX_set_tlsext_status_type(_ctx.get(), st->ocsp_check ? TLSEXT_STATUSTYPE_ocsp : -1);
-    ctx_install_ocsp(_ctx.get(), *st);
+    SSL_CTX_set_tlsext_status_type(held.get(), st->ocsp_check ? TLSEXT_STATUSTYPE_ocsp : -1);
+    ctx_install_ocsp(held.get(), *st);
     return *this;
 }
 

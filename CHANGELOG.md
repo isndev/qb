@@ -1831,6 +1831,17 @@ policy.
 
 ### Fixed
 
+- **Replacing a TLS `Context` callback that was the last owner of the object the Context lives in no longer reads the
+  Context after it (Huly QB-1284).** `Context::on_keylog()`, `on_verify()`, `on_sni()`, `on_ocsp_staple()` and
+  `on_ocsp_response()` assign the callback into the state their `SSL_CTX` carries, then read the Context again to
+  install or remove OpenSSL's hook. The assignment ends the callback it replaces -- and, with Microsoft's standard
+  library, the small closure it moves from. A callback that held the last owner of the object a program keeps the
+  Context in ended that object inside the setter, the Context and its `SSL_CTX` with it: the assignment wrote into a
+  state already freed, and the setter read a Context already gone (AddressSanitizer: heap-use-after-free at each of
+  the five, with clang and libstdc++ for a callback replaced, with MSVC for a callback given too). In 3.3.0 as well.
+  Each setter now holds a reference of its own to the `SSL_CTX` for the whole call, and reads nothing of the Context
+  once it has assigned. Witnessed in `qb-io-test-unit-ssl-context-value`.
+
 - **What an insertion is given may be in its flat table (Huly QB-1284).** An insertion that made a
   `qb::unordered_flat_map` or a `qb::unordered_flat_set` grow moved the values to their new slots, then read the key
   and the value it was given: when these were references into the table -- `map.emplace(key, map.at(other))`,
