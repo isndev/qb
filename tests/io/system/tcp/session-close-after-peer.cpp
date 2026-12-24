@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -2206,6 +2207,110 @@ TEST_F(ASessionEndsWithItsServer, ASessionPutInWhileItsServerEndsIsLetGoWithTheO
         held.reset();
         EXPECT_EQ(book.destroyed, made);
     }
+}
+
+namespace session_close_after_peer_test {
+/// A server of 3.3.0 that keeps some of its sessions in a table of its own, and answers for them: its `session(id)`.
+class KeepingServer;
+class KeptSession : public qb::io::use<KeptSession>::tcp::client<KeepingServer> {
+public:
+    using Protocol = qb::protocol::text::command<KeptSession>;
+    explicit KeptSession(KeepingServer &server)
+        : client(server) {}
+    ~KeptSession() {
+        ++g_end->destroyed;
+    }
+    void
+    on(Protocol::message &&) {
+        ++g_end->messages;
+        g_end->at("message");
+    }
+};
+class KeepingServer : public qb::io::async::io_handler<KeepingServer, KeptSession> {
+public:
+    std::map<qb::uuid, std::shared_ptr<KeptSession>> kept;
+    std::shared_ptr<KeptSession>
+    session(qb::uuid id) {
+        const auto at = kept.find(id);
+        return at != kept.end() ? at->second : says_no_more ? nullptr : io_handler::session(id);
+    }
+    bool says_no_more = false; ///< it answers for the sessions it keeps alone: null for one its registry holds
+};
+/// A server whose `session` is not that function: a count it keeps, one that takes something else, one it keeps private.
+/// Asked as the registry it is.
+template <typename ServerT>
+class PlainSession : public qb::io::use<PlainSession<ServerT>>::tcp::template client<ServerT> {
+    using client_t = typename qb::io::use<PlainSession<ServerT>>::tcp::template client<ServerT>;
+
+public:
+    using Protocol = qb::protocol::text::command<PlainSession>;
+    explicit PlainSession(ServerT &server)
+        : client_t(server) {}
+    void
+    on(typename Protocol::message &&) {}
+};
+class CountServer : public qb::io::async::io_handler<CountServer, PlainSession<CountServer>> {
+public:
+    int session = 0;
+};
+class NumberServer : public qb::io::async::io_handler<NumberServer, PlainSession<NumberServer>> {
+public:
+    [[nodiscard]] int
+    session(std::string const &) const {
+        return 0;
+    }
+};
+class PrivateServer : public qb::io::async::io_handler<PrivateServer, PlainSession<PrivateServer>> {
+    [[nodiscard]] std::shared_ptr<PlainSession<PrivateServer>>
+    session(qb::uuid) {
+        return nullptr;
+    }
+};
+template <typename ServerT>
+class ServerWithASessionOfItsOwn : public ASessionEndsWithItsServer {};
+using ServersWithASessionOfTheirOwn = ::testing::Types<CountServer, NumberServer, PrivateServer>;
+TYPED_TEST_SUITE(ServerWithASessionOfItsOwn, ServersWithASessionOfTheirOwn);
+} // namespace session_close_after_peer_test
+
+// The owner the dispatch of a message holds is the one the server's own session(id) gives, as in 3.3.0: a session the
+// registry's table no longer has, let go by its server under its handler, lives until the dispatch is done. Red before:
+// the registry was asked, had none, and the dispatch read the session its handler had destroyed.
+TEST_F(ASessionEndsWithItsServer, ADispatchHoldsTheOwnerItsServersOwnSessionFunctionGives) {
+    KeepingServer server;
+    auto *const   session = server.registerSession(accepted());
+    ASSERT_NE(session, nullptr);
+    const auto id   = session->id();
+    server.kept[id] = server.session(id);
+    server.sessions().erase(id);
+    int destroyed_under_its_handler = -1;
+    book.door                       = "message";
+    book.act                        = [&] {
+        EXPECT_NE(session->shared(), nullptr);
+        server.kept.erase(id);
+        destroyed_under_its_handler = book.destroyed;
+    };
+    ASSERT_EQ(peers.back().write("ping\n", 5), 5);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return book.messages == 1; }));
+    EXPECT_EQ(destroyed_under_its_handler, 0) << "destroyed under its own handler";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return book.destroyed == 1; }));
+
+    // A server that answers null for a session its registry holds: null, as in 3.3.0, and the registry's owner keeps it.
+    server.says_no_more = true;
+    auto *const held    = server.registerSession(accepted());
+    ASSERT_NE(held, nullptr);
+    EXPECT_EQ(held->shared(), nullptr) << "the registry was asked in the server's place";
+    ASSERT_EQ(peers.back().write("ping\n", 5), 5);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return book.messages == 2; }));
+    EXPECT_EQ(server.session_count(), 1u);
+    EXPECT_EQ(book.destroyed, 1);
+}
+
+// A server whose `session` is not a function qb can ask for the owner -- 3.3.0 did not compile it --: its registry is.
+TYPED_TEST(ServerWithASessionOfItsOwn, IsAskedAsTheRegistryItIs) {
+    TypeParam   server;
+    auto *const session = server.registerSession(this->accepted());
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(session->shared().get(), session);
 }
 
 namespace session_close_after_peer_test {

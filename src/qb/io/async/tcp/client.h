@@ -28,6 +28,8 @@
 
 #include "../../../uuid.h"
 #include "../io.h"
+#include <concepts>
+#include <memory>
 #include <string>
 
 namespace qb::io::async {
@@ -212,10 +214,19 @@ public:
     /**
      * @brief Get the client as a shared pointer
      * @return Shared pointer to the client
+     *
+     * The server is asked by name, as in 3.3.0: one that has a `session(id)` of its own -- it keeps sessions elsewhere
+     * than in the registry's table -- gives the owner the dispatch of an event holds. A server whose `session` is
+     * something else is asked as the registry it is.
      */
     [[nodiscard]] inline auto
     shared() {
-        return qb::detail::part<qb::io::async::io_handler>(server()).session(id());
+        if constexpr (requires {
+                          { server().session(id()) } -> std::convertible_to<std::shared_ptr<_Derived>>;
+                      })
+            return server().session(id());
+        else
+            return qb::detail::part<qb::io::async::io_handler>(server()).session(id());
     }
 
     /**
