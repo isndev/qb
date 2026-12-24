@@ -550,3 +550,355 @@ TEST(ProgramTransportNamesOfAFailure, AreNotAskedForARecord) {
     EXPECT_TRUE(told.message.empty()) << told.message;
     EXPECT_EQ(asked, 0);
 }
+
+// =============================================================================
+// The write and read caps of a transport of the program's
+// =============================================================================
+//
+// `tcp::client` gives its session the four names of the two caps where its transport has them, as qb's have. A transport of
+// the program's may have none, or the one `publish()` reads: the session then names its own cap, or none, as in 3.3.0.
+
+namespace program_transport_names_test {
+
+/// A transport built on nothing of qb's, with no cap.
+class OwnWire {
+    qb::io::tcp::socket       _socket;
+    qb::allocator::pipe<char> _in, _out;
+
+public:
+    using transport_io_type = qb::io::tcp::socket;
+    transport_io_type &
+    transport() noexcept {
+        return _socket;
+    }
+    transport_io_type const &
+    transport() const noexcept {
+        return _socket;
+    }
+    qb::allocator::pipe<char> &
+    in() noexcept {
+        return _in;
+    }
+    qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+    std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    int
+    read() noexcept {
+        constexpr std::size_t room = 4096;
+        auto *const           into = _in.allocate_back(room);
+        const int             ret  = _socket.read(into, room);
+        _in.free_back(ret > 0 ? room - static_cast<std::size_t>(ret) : room);
+        return ret;
+    }
+    int
+    write() noexcept {
+        const int ret = _socket.write(_out.begin(), _out.size());
+        if (ret > 0)
+            _out.free_front(static_cast<std::size_t>(ret));
+        return ret;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _in.free_front(size);
+    }
+    void
+    eof() noexcept {
+        if (_in.empty())
+            _in.reset();
+    }
+    void
+    close() noexcept {
+        static_cast<void>(_socket.close());
+    }
+};
+struct Caps {
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return 8u;
+    }
+};
+struct WireWithAWriteCap
+    : OwnWire
+    , Caps {};
+struct WireWithTheFour : OwnWire {
+    std::size_t read_cap = 64u, write_cap = 64u;
+    std::size_t
+    max_read_buffer_size() const noexcept {
+        return read_cap;
+    }
+    void
+    set_max_read_buffer_size(std::size_t size) noexcept {
+        read_cap = size;
+    }
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return write_cap;
+    }
+    void
+    set_max_write_buffer_size(std::size_t size) noexcept {
+        write_cap = size;
+    }
+};
+
+struct WireWithTheWriteTwo : OwnWire {
+    std::size_t write_cap = 64u;
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return write_cap;
+    }
+    void
+    set_max_write_buffer_size(std::size_t size) noexcept {
+        write_cap = size;
+    }
+};
+/// Made to be inherited: every name of it is protected.
+class KeptWire : protected WireWithAWriteCap {};
+/// Its buffers and its socket are private, and the client is its friend.
+class BefriendingWire : WireWithAWriteCap {
+    template <typename, typename, typename>
+    friend class async::tcp::client;
+
+public:
+    using Caps::max_write_buffer_size;
+    using OwnWire::close;
+    using OwnWire::eof;
+    using OwnWire::flush;
+    using OwnWire::pendingRead;
+    using OwnWire::pendingWrite;
+    using OwnWire::read;
+    using OwnWire::write;
+};
+
+/// It never publishes, and so names no cap.
+template <typename Transport>
+class Listens : public async::tcp::client<Listens<Transport>, Transport, void> {
+public:
+    using Protocol = qb::protocol::text::command<Listens>;
+    int lines      = 0;
+    void
+    on(typename Protocol::message &&) {
+        ++lines;
+    }
+};
+
+/// What a session of the program's answers with, whoever its cap is.
+template <typename Derived, typename Transport, typename Server = void>
+class Answers : public async::tcp::client<Derived, Transport, Server> {
+public:
+    using async::tcp::client<Derived, Transport, Server>::client;
+    using Protocol = qb::protocol::text::command<Derived>;
+    int lines      = 0;
+    int reason     = 0;
+    void
+    on(typename Protocol::message &&message) {
+        ++lines;
+        this->publish(message.text, '\n');
+    }
+    void
+    on(async::event::disconnected &&event) {
+        reason = event.reason;
+    }
+};
+struct TransportCap : Answers<TransportCap, WireWithAWriteCap> {};
+struct OwnCap : Answers<OwnCap, OwnWire> {
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return 8u;
+    }
+};
+struct InheritedCap
+    : Answers<InheritedCap, OwnWire>
+    , Caps {};
+class PrivateCap : public Answers<PrivateCap, OwnWire> {
+    friend class async::io<PrivateCap>;
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return 8u;
+    }
+};
+struct QbsCap : Answers<QbsCap, qb::io::transport::tcp> {
+    QbsCap() {
+        set_max_write_buffer_size(8u);
+    }
+};
+struct FourCap : Answers<FourCap, WireWithTheFour> {
+    FourCap() {
+        set_max_write_buffer_size(8u);
+    }
+};
+/// The transport of a session, out of its reach but for a cast in the C style.
+template <typename Transport, typename Session>
+Transport &
+transport_of(Session &session) noexcept {
+    return (Transport &) session;
+}
+template <typename Session>
+void
+holds_eight(Session &session) noexcept {
+    transport_of<WireWithTheWriteTwo>(session).set_max_write_buffer_size(8u);
+}
+struct TwoCap : Answers<TwoCap, WireWithTheWriteTwo> {
+    TwoCap() {
+        holds_eight(*this);
+    }
+};
+struct KeptCap : Answers<KeptCap, KeptWire> {};
+struct BefriendedCap : Answers<BefriendedCap, BefriendingWire> {};
+
+/// A session's scope finds the program's names, and none of the class its transport lies in.
+struct client_transport {
+    std::size_t cap = 8u;
+};
+struct NamesItsOwn : Answers<NamesItsOwn, OwnWire> {
+    client_transport its;
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return its.cap;
+    }
+};
+struct OfAnotherBase {
+    std::size_t client_transport = 8u;
+};
+struct NamesAnotherBases
+    : Answers<NamesAnotherBases, OwnWire>
+    , OfAnotherBase {
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return client_transport;
+    }
+};
+struct Owner {
+    int told = 0;
+    std::shared_ptr<void>
+    session(qb::uuid const &) const noexcept {
+        return {};
+    }
+    void
+    disconnected(qb::uuid const &) noexcept {
+        ++told;
+    }
+};
+struct ServedOwnCap : Answers<ServedOwnCap, OwnWire, Owner> {
+    using Answers::Answers;
+    std::size_t
+    max_write_buffer_size() const noexcept {
+        return 8u;
+    }
+};
+struct ServedTransportCap : Answers<ServedTransportCap, WireWithAWriteCap, Owner> {
+    using Answers::Answers;
+};
+struct ServedBefriendedCap : Answers<ServedBefriendedCap, BefriendingWire, Owner> {
+    using Answers::Answers;
+};
+
+/// A session of either kind.
+template <typename Session>
+Session
+made([[maybe_unused]] Owner &owner) {
+    if constexpr (std::is_constructible_v<Session, Owner &>)
+        return Session(owner);
+    else
+        return Session();
+}
+template <typename Session>
+struct Held {
+    Owner   owner;
+    Session session = made<Session>(owner);
+};
+
+template <typename Session>
+class ProgramTransportNamesOfAWriteCap : public ProgramTransportNamesTest {};
+using Capped = ::testing::Types<TransportCap, OwnCap, InheritedCap, PrivateCap, QbsCap, FourCap, TwoCap, KeptCap, BefriendedCap, NamesItsOwn,
+                                NamesAnotherBases, ServedOwnCap, ServedTransportCap, ServedBefriendedCap>;
+template <typename Session>
+class ProgramTransportNamesOfNoWriteCap : public ProgramTransportNamesTest {};
+using Uncapped = ::testing::Types<Listens<OwnWire>, Listens<WireWithAWriteCap>, Listens<qb::io::transport::tcp>>;
+
+/// A session has the four names, or none.
+template <typename Session>
+concept sets_a_cap = requires(Session &session) { session.set_max_read_buffer_size(std::size_t{}); }
+                     || requires(Session &session) { session.set_max_write_buffer_size(std::size_t{}); };
+template <typename Session>
+concept reads_a_cap =
+    requires(Session &session) { session.max_read_buffer_size(); } || requires(Session &session) { session.max_write_buffer_size(); };
+template <typename Session>
+concept has_the_four = requires(Session &session, Session const &read) {
+    session.set_max_read_buffer_size(std::size_t{});
+    session.set_max_write_buffer_size(std::size_t{});
+    { read.max_read_buffer_size() } noexcept -> std::same_as<std::size_t>;
+    { read.max_write_buffer_size() } noexcept -> std::same_as<std::size_t>;
+};
+static_assert(!sets_a_cap<Listens<OwnWire>> && !reads_a_cap<Listens<OwnWire>>);
+static_assert(!sets_a_cap<TransportCap> && !reads_a_cap<TransportCap>);
+static_assert(!sets_a_cap<TwoCap> && !reads_a_cap<TwoCap> && !reads_a_cap<KeptCap> && !reads_a_cap<BefriendedCap>);
+static_assert(has_the_four<FourCap> && has_the_four<QbsCap>);
+
+/// The names cost a session's objects nothing: what the client inherits is its transport, no octet more.
+template <typename Transport>
+using inherited_t = async::detail::qb_client_transport<Transport, async::io<Listens<Transport>>>;
+static_assert(sizeof(inherited_t<OwnWire>) == sizeof(OwnWire));
+static_assert(sizeof(inherited_t<WireWithTheFour>) == sizeof(WireWithTheFour));
+static_assert(sizeof(inherited_t<qb::io::transport::tcp>) == sizeof(qb::io::transport::tcp));
+static_assert(sizeof(inherited_t<qb::io::transport::stcp>) == sizeof(qb::io::transport::stcp));
+
+} // namespace program_transport_names_test
+
+TYPED_TEST_SUITE(ProgramTransportNamesOfAWriteCap, Capped);
+TYPED_TEST_SUITE(ProgramTransportNamesOfNoWriteCap, Uncapped);
+
+// A line is answered under the cap; what passes it ends the session.
+TYPED_TEST(ProgramTransportNamesOfAWriteCap, IsTheTransportsOrTheSessions) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    Held<TypeParam>     held;
+    auto               &session = held.session;
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(session.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), 0);
+    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+    session.start();
+    ASSERT_EQ(peer.write("line\n", 5), 5);
+    ASSERT_TRUE(this->runs_until([&] { return session.lines == 1 && session.out().empty(); }));
+    char octets[8];
+    EXPECT_EQ(peer.read(octets, sizeof octets), 5);
+    session.publish("12345678");
+    EXPECT_EQ(session.disconnection_reason(), 0) << "the cap's own octets";
+    session.publish("9");
+    EXPECT_TRUE(this->runs_until([&] { return session.reason != 0; }));
+    EXPECT_EQ(session.reason, static_cast<int>(async::event::disconnect_reason::buffer_overflow));
+    EXPECT_EQ(held.owner.told, (std::is_constructible_v<TypeParam, Owner &> ? 1 : 0));
+}
+
+TYPED_TEST(ProgramTransportNamesOfNoWriteCap, IsNotAskedOfASessionThatPublishesNothing) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    TypeParam           session;
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(session.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), 0);
+    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+    session.start();
+    ASSERT_EQ(peer.write("line\n", 5), 5);
+    EXPECT_TRUE(this->runs_until([&] { return session.lines == 1; }));
+}
+
+TEST(ProgramTransportNamesOfTheFour, AreSetThroughTheSession) {
+    FourCap session;
+    EXPECT_EQ(session.max_write_buffer_size(), 8u);
+    EXPECT_EQ(session.max_read_buffer_size(), 64u);
+    session.set_max_read_buffer_size(32u);
+    EXPECT_EQ(session.max_read_buffer_size(), 32u);
+}
+
+TEST(ProgramTransportNamesOfTwo, AreTheTransportsThroughACast) {
+    TwoCap session;
+    EXPECT_EQ(transport_of<WireWithTheWriteTwo>(session).max_write_buffer_size(), 8u);
+}

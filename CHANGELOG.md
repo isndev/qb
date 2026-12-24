@@ -246,8 +246,9 @@ policy.
   once its input buffer holds that much with no message consumed, the next read is refused, whether more octets or
   the peer's end of stream brings it, and the session ends with `disconnect_reason::buffer_overflow`, not as closed by
   its peer (what a cap means for a read: under Fixed). A cap of 0 refuses every read. A member of the same name a
-  derived session declares hides them. A transport given to `tcp::client` provides the four names, as
-  `qb::io::stream`, the base of every shipped transport, does.
+  derived session declares hides them. A client has the four where its transport has them, as `qb::io::stream`, the base
+  of every shipped transport, has. A transport of the program's that has not is taken as in 3.3.0: `publish()` reads the
+  `max_write_buffer_size()` it has, or the session's own.
 
 - **`qb::io::transport::stcp::held_input()` and `last_read_filled()`: the decrypted octets a TLS transport holds that
   no read has taken (Huly QB-86).** `std::size_t held_input() const noexcept` is OpenSSL's `SSL_pending()` for the

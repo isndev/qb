@@ -35,6 +35,74 @@ template <typename Derived, typename Session>
 class io_handler;
 }
 
+namespace qb::io::async::detail {
+
+/// Whether a class built on `_Transport` reaches what a `tcp::client` names of it: public there, or protected.
+template <typename _Transport>
+struct its_names_reached : _Transport {
+    static constexpr bool
+    value() noexcept {
+        return requires(its_names_reached &self) {
+            self._Transport::in();
+            self._Transport::out();
+            self._Transport::transport();
+            typename _Transport::transport_io_type;
+        };
+    }
+};
+template <typename _Transport>
+concept names_reached = its_names_reached<_Transport>::value();
+template <typename _Transport>
+concept with_buffer_caps = names_reached<_Transport> && requires(_Transport &transport, std::size_t size) {
+    transport.max_read_buffer_size();
+    transport.set_max_read_buffer_size(size);
+    transport.max_write_buffer_size();
+    transport.set_max_write_buffer_size(size);
+};
+
+/// The transport of a `tcp::client`: a base out of its session's reach, but for the names a session calls. `_Io`, the io
+/// base of the client, asks it the others. Its name is qb's: every session inherits it, and a program's own
+/// `client_transport` is not to be found behind it. This one is of a transport that keeps those names private: only the
+/// client, its friend, may name them.
+template <typename _Transport, typename _Io>
+class qb_client_transport : _Transport {
+    friend _Io;
+    template <typename, typename, typename>
+    friend class qb::io::async::tcp::client;
+};
+template <names_reached _Transport, typename _Io>
+class qb_client_transport<_Transport, _Io> : _Transport {
+    friend _Io;
+
+public:
+    using _Transport::in;                         /**< The input buffer */
+    using _Transport::out;                        /**< The output buffer */
+    using _Transport::transport;                  /**< The socket */
+    using typename _Transport::transport_io_type; /**< The type of the socket */
+};
+/// The four names of the buffer caps too (Huly QB-86), of a transport that has them, as every one of qb's has. Of one
+/// that has not, the session gets none, and may take each from itself or from another base, as in 3.3.0.
+template <with_buffer_caps _Transport, typename _Io>
+class qb_client_transport<_Transport, _Io> : _Transport {
+    friend _Io;
+
+public:
+    using _Transport::in;                         /**< The input buffer */
+    using _Transport::max_read_buffer_size;       /**< The cap read() enforces */
+    using _Transport::max_write_buffer_size;      /**< The cap publish() enforces */
+    using _Transport::out;                        /**< The output buffer */
+    using _Transport::set_max_read_buffer_size;   /**< Its setter: a session sets its own */
+    using _Transport::set_max_write_buffer_size;  /**< Its setter: a session sets its own */
+    using _Transport::transport;                  /**< The socket */
+    using typename _Transport::transport_io_type; /**< The type of the socket */
+};
+
+/// What a `tcp::client` names the transport's members of.
+template <typename _Transport, typename _Io>
+using transport_names = std::conditional_t<names_reached<_Transport>, qb_client_transport<_Transport, _Io>, _Transport>;
+
+} // namespace qb::io::async::detail
+
 namespace qb::io::async::tcp {
 
 /**
@@ -52,7 +120,7 @@ namespace qb::io::async::tcp {
 template <typename _Derived, typename _Transport, typename _Server = void>
 class client
     : public io<_Derived>
-    , _Transport {
+    , public async::detail::qb_client_transport<_Transport, io<_Derived>> {
     friend std::type_identity<client>
     qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
         return {};
@@ -61,17 +129,12 @@ class client
     friend base_t;
 
 public:
-    using base_io_t         = io<_Derived>;                           /**< Base I/O type */
-    using transport_io_type = typename _Transport::transport_io_type; /**< Transport I/O type */
-    using _Transport::in;                                             /**< Import the in method from the transport */
-    using _Transport::max_write_buffer_size;                          /**< Import the write-buffer cap publish() enforces (Huly QB-86) */
-    using _Transport::out;                                            /**< Import the out method from the transport */
-    using _Transport::set_max_write_buffer_size;                      /**< Import its setter: a session sets its own (Huly QB-86) */
-    using _Transport::transport;                                      /**< Import the transport method from the transport */
-    using base_t::publish;                                            /**< Import the publish method from the base class */
-
-    using _Transport::max_read_buffer_size;     /**< Import the read-buffer cap read() enforces (Huly QB-86) */
-    using _Transport::set_max_read_buffer_size; /**< Import its setter: a session sets its own (Huly QB-86) */
+    using base_io_t         = io<_Derived>;                                                                   /**< Base I/O type */
+    using transport_io_type = typename async::detail::transport_names<_Transport, base_t>::transport_io_type; /**< Transport I/O type */
+    using async::detail::transport_names<_Transport, base_t>::in;        /**< Import the in method from the transport */
+    using async::detail::transport_names<_Transport, base_t>::out;       /**< Import the out method from the transport */
+    using async::detail::transport_names<_Transport, base_t>::transport; /**< Import the transport method from the transport */
+    using base_t::publish;                                               /**< Import the publish method from the base class */
 
 protected:
     const uuid _uuid;   /**< Unique identifier for this client */
@@ -193,7 +256,7 @@ public:
 template <typename _Derived, typename _Transport>
 class client<_Derived, _Transport, void>
     : public io<_Derived>
-    , _Transport {
+    , public async::detail::qb_client_transport<_Transport, io<_Derived>> {
     friend std::type_identity<client>
     qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
         return {};
@@ -205,17 +268,12 @@ protected:
     const uuid _uuid; /**< Unique identifier for this client */
 
 public:
-    using base_io_t         = io<_Derived>;                           /**< Base I/O type */
-    using transport_io_type = typename _Transport::transport_io_type; /**< Transport I/O type */
-    using _Transport::in;                                             /**< Import the in method from the transport */
-    using _Transport::max_write_buffer_size;                          /**< Import the write-buffer cap publish() enforces (Huly QB-86) */
-    using _Transport::out;                                            /**< Import the out method from the transport */
-    using _Transport::set_max_write_buffer_size;                      /**< Import its setter: a session sets its own (Huly QB-86) */
-    using _Transport::transport;                                      /**< Import the transport method from the transport */
-    using base_t::publish;                                            /**< Import the publish method from the base class */
-
-    using _Transport::max_read_buffer_size;     /**< Import the read-buffer cap read() enforces (Huly QB-86) */
-    using _Transport::set_max_read_buffer_size; /**< Import its setter: a session sets its own (Huly QB-86) */
+    using base_io_t         = io<_Derived>;                                                                   /**< Base I/O type */
+    using transport_io_type = typename async::detail::transport_names<_Transport, base_t>::transport_io_type; /**< Transport I/O type */
+    using async::detail::transport_names<_Transport, base_t>::in;        /**< Import the in method from the transport */
+    using async::detail::transport_names<_Transport, base_t>::out;       /**< Import the out method from the transport */
+    using async::detail::transport_names<_Transport, base_t>::transport; /**< Import the transport method from the transport */
+    using base_t::publish;                                               /**< Import the publish method from the base class */
 
     /**
      * @brief Default constructor: attaches an instance of the Protocol type the derived class defines, unless void.

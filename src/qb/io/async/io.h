@@ -5056,7 +5056,12 @@ public:
     publish(_Args &&...args) {
         if (unlikely(_is_disposed || _reason))
             return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
-        const auto max_write = detail::component_of(Derived).max_write_buffer_size();
+        // The transport's cap; the class's own where a `tcp::client`'s transport has none, as in 3.3.0.
+        std::size_t max_write;
+        if constexpr (requires { detail::component_of(Derived).max_write_buffer_size(); })
+            max_write = detail::component_of(Derived).max_write_buffer_size();
+        else
+            max_write = Derived.max_write_buffer_size();
         if (unlikely(max_write != static_cast<std::size_t>(-1) && detail::component_of(Derived).pendingWrite() >= max_write)) {
             _system_error = 0;
             disconnect(event::disconnect_reason::buffer_overflow);
