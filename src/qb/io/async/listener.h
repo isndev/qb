@@ -73,6 +73,155 @@ class listener;
 namespace detail {
 /// INTERNAL (Huly QB-251): the counter rate `loop` calibrated at construction; defined after the class.
 [[nodiscard]] inline double tsc_per_ns(listener const &loop) noexcept;
+
+/**
+ * @brief The callables `listener::defer()` holds, first in, first out, each in the place it was put until it has run.
+ * @details Blocks of thirty-one places, chained. A callable leaves the queue before it runs (`take()`), and runs and dies
+ *          where it stands: what it does there -- defer, run the loop, drop the queue, destroy the queue -- finds it out
+ *          of the queue and moves nothing under it, for a block goes only once each of its places has been used
+ *          (`finish()`). Two such blocks are kept aside for the next time one is wanted: turns that defer up to
+ *          thirty-one callables allocate nothing. (`std::deque` allocates as it goes, one node a callable with the MSVC
+ *          STL.) A queue that never held a callable owns nothing.
+ */
+class deferred_queue {
+public:
+    using callable = std::function<void()>;
+
+private:
+    static_assert(std::is_nothrow_move_constructible_v<callable>);
+    static constexpr std::size_t per_block = 31;
+
+    struct block {
+        block      *next   = nullptr;
+        std::size_t unused = per_block; ///< the places no callable has died in yet
+        union {
+            callable places[per_block];
+        };
+        block() noexcept {}
+        ~block() {}
+    };
+
+    callable *_head     = nullptr; ///< the first callable; `_tail` when there is none
+    callable *_head_end = nullptr;
+    callable *_tail     = nullptr; ///< where the next one goes, or the end of the last block
+    callable *_tail_end = nullptr;
+    block    *_first    = nullptr; ///< the head's block
+    block    *_last     = nullptr; ///< the tail's
+    block    *_spare    = nullptr; ///< two at most, chained
+
+    // The last block is full, or there is none.
+    QB_NOINLINE void
+    extend() {
+        block *const more = _spare != nullptr ? std::exchange(_spare, _spare->next) : new block;
+        more->next        = nullptr;
+        more->unused      = per_block;
+        _tail             = more->places;
+        _tail_end         = more->places + per_block;
+        if (_last != nullptr) {
+            _last->next = more;
+        } else {
+            _first    = more;
+            _head     = _tail;
+            _head_end = _tail_end;
+        }
+        _last = more;
+    }
+
+    // The last callable of the first block is out: the block is no longer the queue's.
+    QB_NOINLINE void
+    leave_block() noexcept {
+        _first = _first->next;
+        if (_first == nullptr) {
+            _last = nullptr;
+            _head = _head_end = _tail = _tail_end = nullptr;
+            return;
+        }
+        _head     = _first->places;
+        _head_end = _first->places + per_block;
+    }
+
+public:
+    /// A callable out of the queue, in its place.
+    struct entry {
+        callable *fn;
+        block    *in;
+    };
+
+    deferred_queue() noexcept                         = default;
+    deferred_queue(deferred_queue const &)            = delete;
+    deferred_queue &operator=(deferred_queue const &) = delete;
+    ~deferred_queue() {
+        clear();
+        if (_first != nullptr) { // a callable still running here, taken before: its `finish()` gives the block back
+            _first->unused -= static_cast<std::size_t>(_tail_end - _tail);
+            if (_first->unused == 0)
+                delete _first;
+        }
+        while (_spare != nullptr)
+            delete std::exchange(_spare, _spare->next);
+    }
+    [[nodiscard]] bool
+    empty() const noexcept {
+        return _head == _tail;
+    }
+    [[nodiscard]] std::size_t
+    size() const noexcept {
+        if (_first == _last) [[likely]]
+            return static_cast<std::size_t>(_tail - _head);
+        std::size_t n = static_cast<std::size_t>((_head_end - _head) + (_tail - _last->places));
+        for (block const *b = _first->next; b != _last; b = b->next)
+            n += per_block;
+        return n;
+    }
+    void
+    push(callable &&fn) {
+        if (_tail == _tail_end) [[unlikely]]
+            extend();
+        ::new (static_cast<void *>(_tail++)) callable(std::move(fn));
+    }
+    /// The first callable of a queue that holds one, out of it: the caller runs it, then `finish()`es it.
+    [[nodiscard]] entry
+    take() noexcept {
+        const entry taken{_head, _first};
+        if (++_head == _head_end) [[unlikely]]
+            leave_block();
+        return taken;
+    }
+    /// Ends the life of a callable taken, whose destructor is the program's code. True when its block is done with: the
+    /// caller hands it to `recycle()`, of whatever queue it has.
+    [[nodiscard]] static bool
+    finish(entry const taken) noexcept {
+        taken.fn->~callable();
+        return --taken.in->unused == 0;
+    }
+    /// The block of an entry whose `finish()` said true, kept for `extend()` or freed.
+    QB_NOINLINE void
+    recycle(block *const done) noexcept {
+        if (_spare != nullptr && _spare->next != nullptr) {
+            delete done;
+            return;
+        }
+        done->next = _spare;
+        _spare     = done;
+    }
+    /// Drops every callable without running it, and those their destructors push.
+    void
+    clear() noexcept {
+        while (!empty())
+            if (const entry taken = take(); finish(taken))
+                recycle(taken.in);
+    }
+    void
+    swap(deferred_queue &other) noexcept {
+        std::swap(_head, other._head);
+        std::swap(_head_end, other._head_end);
+        std::swap(_tail, other._tail);
+        std::swap(_tail_end, other._tail_end);
+        std::swap(_first, other._first);
+        std::swap(_last, other._last);
+        std::swap(_spare, other._spare);
+    }
+};
 } // namespace detail
 
 /**
@@ -545,19 +694,17 @@ private:
     // runs the loop -- `run_sync()`, `run_until()`, a module's `await()` -- opens a turn inside its
     // own, whose drain takes everything queued at that moment, what is left of the enclosing drain's
     // snapshot included, the callbacks executing excepted (they are off the queue). The enclosing
-    // drain then runs only what is LEFT of its snapshot: a drain is bounded by the count of entries
-    // TAKEN off the queue (`_deferred_taken`), whoever took them, never by a count of its own pops --
-    // so it cannot run a callback queued after it began, and `clear()`, which counts what it drops,
-    // ends every drain on the stack. Until 3.4 a nested `run()` drained nothing, and a callback that
-    // waited by pumping the loop for something delivered through `defer()` -- a connect refused at
-    // once is (`tcp::connector`) -- span for ever: the queue was never empty, so the pump never
-    // parked, and never drained, so it was never empty.
-    std::deque<std::function<void()>> _deferred;
-    bool                              _defer_held    = false; ///< `clear()` is running: no drain runs, `defer()` feeds no hook
-    bool                              _hook_drains   = false; ///< the in-loop hook is draining, nothing ended under it: `defer()` feeds no hook
-    bool                              _break_run     = false; ///< a run that only a break ends is on the stack (`_run_until_broken`)
-    bool                              _break_asked   = false; ///< a break was asked of that run, which has not ended yet
-    std::uint32_t                     _blocking_runs = 0;     ///< blocking `ev_run`s on the stack (`_run_blocking`): the hook's runs
+    // drain then finds nothing LEFT of its snapshot (`DrainFrame::left`): the drain it encloses took
+    // it, as `clear()` does, so neither runs a callback queued after it began. Until 3.4 a nested
+    // `run()` drained nothing, and a callback that waited by pumping the loop for something delivered
+    // through `defer()` -- a connect refused at once is (`tcp::connector`) -- span for ever: the queue
+    // was never empty, so the pump never parked, and never drained, so it was never empty.
+    detail::deferred_queue _deferred;
+    bool                   _defer_held    = false; ///< `clear()` is running: no drain runs, `defer()` feeds no hook
+    bool                   _hook_drains   = false; ///< the in-loop hook is draining, nothing ended under it: `defer()` feeds no hook
+    bool                   _break_run     = false; ///< a run that only a break ends is on the stack (`_run_until_broken`)
+    bool                   _break_asked   = false; ///< a break was asked of that run, which has not ended yet
+    std::uint32_t          _blocking_runs = 0;     ///< blocking `ev_run`s on the stack (`_run_blocking`): the hook's runs
 
     // ---- In-loop drain hook -------------------------------------------------
     // Draining only *after* `_loop.run()` returns is not enough: a blocking
@@ -771,11 +918,19 @@ private:
     /// draining is found out when that callback returns, by a frame that is still there to say so.
     struct DrainFrame {
         DrainFrame *outer;
+        std::size_t left; ///< entries of its snapshot still queued: the first `left` of `_deferred`
         bool        listener_gone = false;
     };
-    std::uint64_t _deferred_taken = 0;       ///< entries ever taken off `_deferred`, run or dropped: the head's sequence number
-    DrainFrame   *_drain_top      = nullptr; ///< the innermost drain on the stack
-    unsigned int  _break_depth    = 0;       ///< the loop's depth inside the innermost run that only a break ends
+    DrainFrame  *_drain_top   = nullptr; ///< the innermost drain on the stack
+    unsigned int _break_depth = 0;       ///< the loop's depth inside the innermost run that only a break ends
+
+    /// Nothing is left to the drains on the stack: what they had yet to run is taken off the queue, whoever takes it. One
+    /// that encloses another was ended when that one began.
+    void
+    _end_drain() noexcept {
+        if (_drain_top != nullptr)
+            _drain_top->left = 0;
+    }
 
     void
     _on_wake(ev::async &, int) noexcept {}
@@ -794,7 +949,7 @@ private:
     }
 
     // The drain itself, OUT OF LINE: `run()` is inlined into every core's pass, and this body
-    // inlined with it -- a deque walk, a call through `std::function`, an exception scope -- was
+    // inlined with it -- a queue's walk, a call through `std::function`, an exception scope -- was
     // code the pass carried for the passes that find a callback queued; its register pressure
     // spilled the pass around it, and any change to it moved the actor-only pass (+2 instructions a
     // push round trip under callgrind, g++-14). As a call it costs those passes one call.
@@ -807,42 +962,35 @@ private:
         if (_defer_wake.is_active() || _defer_held)
             return 0;
         // This drain's frame, taken off the stack below -- nothing between here and there throws: a callback's
-        // exception is contained, and what the loop does with the queue cannot (`std::function`'s move, the
-        // deque's `pop_front`). The one way out that leaves it is a listener its own callback destroyed, which
-        // returns nowhere.
-        DrainFrame frame{_drain_top};
-        _drain_top = &frame;
-        // The snapshot, as a bound on the count of entries TAKEN off the queue: by this drain, by a drain one of
-        // its callbacks opens (it takes what is left of this snapshot, and more), or by a `clear()` one of them
-        // calls (it drops the rest of it, and what is deferred after the clear is the next turn's, Huly QB-276).
-        // Past the bound nothing of the snapshot is left, whoever took it.
-        std::uint64_t       taken   = _deferred_taken;
-        const std::uint64_t end     = taken + _deferred.size();
-        std::size_t         drained = 0;
-        while (taken < end) {
-            {
-                std::function<void()> fn = std::move(_deferred.front());
-                _deferred.pop_front();
-                _deferred_taken = taken + 1; // before the call: the head's number whenever a callback runs
-                if (fn) {
-                    // Runs inside the loop: an escaping exception would unwind through
-                    // libev's C frames (UB). Contained, and said -- as a watcher's handler's is (`on()`):
-                    // dropped without a word, a deferred start's failure left its object closed in
-                    // silence (Huly QB-1283).
-                    try {
-                        fn();
-                    } catch (...) {
-                        log_contained_exception("a deferred callable");
-                    }
-                    ++drained;
+        // exception is contained, and what the loop does with the queue cannot. The one
+        // way out that leaves it is a listener its own callback destroyed, which returns nowhere.
+        DrainFrame frame{_drain_top, _deferred.size()};
+        _end_drain(); // the enclosing one, if any: this one takes all that is queued, what was left to it included
+        _drain_top          = &frame;
+        std::size_t drained = 0;
+        do {
+            --frame.left; // before the call: what a callback finds queued is what is left of the snapshot, and what came since
+            const auto taken = _deferred.take(); // out of the queue, and it stays where it is until it has run
+            if (*taken.fn) {
+                // Runs inside the loop: an escaping exception would unwind through
+                // libev's C frames (UB). Contained, and said -- as a watcher's handler's is (`on()`):
+                // dropped without a word, a deferred start's failure left its object closed in
+                // silence (Huly QB-1283).
+                try {
+                    (*taken.fn)();
+                } catch (...) {
+                    log_contained_exception("a deferred callable");
                 }
-            } // what the callable captured goes HERE, under this frame: its destructors are user code as its body was
-            // A listener destroyed by a callback it was draining -- or by what that callback captured -- has
-            // nothing left for this drain to read, and the `run()` it returns to reads its members too.
-            if (frame.listener_gone) [[unlikely]]
-                detail::refuse_listener_destroyed_under_its_drain();
-            taken = _deferred_taken; // read again: whoever took entries meanwhile, the bound is on the count
-        }
+                ++drained;
+            }
+            // What the callable captured goes HERE, under this frame: its destructors are user code as its body was.
+            if (detail::deferred_queue::finish(taken) && !frame.listener_gone) [[unlikely]]
+                _deferred.recycle(taken.in);
+        } while (frame.left != 0);
+        // A listener destroyed by a callback it was draining -- or by what that callback captured -- has
+        // nothing left for this drain to read, and the `run()` it returns to reads its members too.
+        if (frame.listener_gone) [[unlikely]]
+            detail::refuse_listener_destroyed_under_its_drain();
         _drain_top = frame.outer;
         return drained;
     }
@@ -850,21 +998,20 @@ private:
     // Drop every deferred callback without running it (`clear()`). By SWAPPING the queue out,
     // never `_deferred.clear()` in place: releasing a closure's captured state runs arbitrary
     // destructors -- a captured shared_ptr can be the last reference to an object whose teardown
-    // calls `defer()` again -- and a push_back into a deque halfway through its own clear() is
-    // undefined. After the swap the member is empty, so such a re-entrant defer lands in a fresh
-    // queue, which the loop drops in turn -- sixteen turns at most: a closure whose destructor defers again at
-    // every turn kept this loop running for ever (Huly QB-1246). What the sixteenth turn leaves is given up:
-    // never run, and never destroyed either (leaked), so that nothing defers again.
-    // What leaves the queue here is COUNTED as taken, like what a drain runs: that is what ends every drain on
-    // the stack at its next test (`_drain_queued`).
+    // calls `defer()` again, and one clear would take that too, for as long as it goes on. After the
+    // swap the member is empty, so such a re-entrant defer lands in a fresh queue, which the loop
+    // drops in turn -- sixteen turns at most: a closure whose destructor defers again at every turn
+    // kept this loop running for ever (Huly QB-1246). What the sixteenth turn leaves is given up:
+    // never run, and never destroyed either (leaked), so that nothing defers again. Every drain on
+    // the stack ends at its next test (`_drain_queued`): what comes after is the next turn's.
     void
     _drop_deferred() {
+        _end_drain();
         for (unsigned turn = 0; !_deferred.empty(); ++turn) {
             if (turn == kMaxTeardownPasses) [[unlikely]]
                 return _give_up_deferred();
-            std::deque<std::function<void()>> dropped;
+            detail::deferred_queue dropped;
             dropped.swap(_deferred);
-            _deferred_taken += dropped.size();
             dropped.clear();
         }
     }
@@ -873,9 +1020,8 @@ private:
     // purpose, and LeakSanitizer says so: a destructor that defers again at every turn is the defect it reports.
     QB_NOINLINE void
     _give_up_deferred() {
-        auto *const given_up = new std::deque<std::function<void()>>;
+        auto *const given_up = new detail::deferred_queue;
         given_up->swap(_deferred);
-        _deferred_taken += given_up->size();
     }
 
     /** @brief Prepend `e` to the registered-events list. O(1), no alloc. */
@@ -1297,7 +1443,7 @@ public:
         // ending under that callback (`exit()`) nothing returns there; when the callback returns, its drain reads
         // this mark, on its own frame, and stops on a line that says so (`_drain_queued`).
         for (DrainFrame *frame = _drain_top; frame != nullptr; frame = frame->outer)
-            frame->listener_gone = true;
+            frame->left = 0, frame->listener_gone = true;
         if (detail::thread_loop_t &state = detail::thread_loop(); state.owner == this) {
             // From here the thread's loop is gone: what this listener owned was destroyed above, while it lived.
             // `owner` stays in the record, to be compared; nothing else of it names this listener any more.
@@ -1618,7 +1764,7 @@ public:
     defer(std::function<void()> fn) {
         if (detail::is_gone_thread_listener(this)) [[unlikely]]
             return; // after the thread's loop no turn will run it: dropped, its captured state released (as clear() does)
-        _deferred.push_back(std::move(fn));
+        _deferred.push(std::move(fn));
         // Under a blocking run, arm the in-loop drain hook (see `_defer_wake`) so the
         // queue is serviced even though `run()` does not return; a non-blocking turn
         // drains at its tail, and a blocking one hands what is queued to the hook on
