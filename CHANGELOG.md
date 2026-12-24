@@ -1954,8 +1954,8 @@ policy.
   `ev_backend()` answering `EVBACKEND_EPOLL` from there on. Where the filter refuses those calls too, the loop ends
   as it did in 3.3.0. After the fall-back from `epoll_pwait2` a blocking wait is asked for in whole milliseconds
   rounded up, as on a kernel without the call: a timer under a millisecond away fires up to a millisecond late, never
-  early. An errno the call does have is still the error it was. A pass that is not refused costs no instruction
-  more. With `QB_EV_USE_LINUXAIO=ON` or `QB_EV_USE_TIMERFD=ON` the linux aio backend and the realtime timerfd follow
+  early. An errno the call does have is still the error it was. A non-blocking pass that is not refused costs no
+  instruction more; a blocking pass costs 5 more on epoll with g++ 14 (4 with clang 19). With `QB_EV_USE_LINUXAIO=ON` or `QB_EV_USE_TIMERFD=ON` the linux aio backend and the realtime timerfd follow
   the same rule. Cases: `tests/io/system/async/refused-syscall.cpp` puts a real filter on a process of its own once
   its listener has served, for `epoll_pwait2` and for `io_uring_enter`; the loop's cases are in qev's suite.
 
