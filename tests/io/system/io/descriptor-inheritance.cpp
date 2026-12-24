@@ -8,7 +8,8 @@
  * On POSIX this binary is launched again and says what it was given. The parent first moves its descriptors to numbers
  * the child has no reason to use by itself (from `kFirst` on), and the child, before `main()`, writes the numbers open
  * from there on into a pipe, then ends. The pipe has such a number too and is given on purpose: a child that does not
- * name it has not looked. On Windows the mark a handle carries is read: CreateProcess() gives a child the marked ones.
+ * name it has not looked. What this process was itself given by the one that launched it, the child has too: it is left
+ * out. On Windows the mark a handle carries is read: CreateProcess() gives a child the marked ones.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -133,6 +134,15 @@ open_from_first() {
     ::_exit(written == static_cast<ssize_t>(answer.size()) ? 0 : 1);
 }();
 
+/// What the program that launched this one gave it: no descriptor of qb's. Read before `main()` as well, not by each case:
+/// what qb had left open in an earlier one would be taken for it.
+std::vector<int> const from_the_launcher = open_from_first();
+
+[[nodiscard]] bool
+is_from_the_launcher(int const number) {
+    return std::find(from_the_launcher.begin(), from_the_launcher.end(), number) != from_the_launcher.end();
+}
+
 [[nodiscard]] ::socket_type
 descriptor_of(qb::io::sys::file const &file) {
     return file.native_handle();
@@ -173,7 +183,7 @@ private:
     std::vector<int> _taken;
 };
 
-/// Those of `here` that a child is given, and by its number any other from `kFirst` on.
+/// Those of `here` that a child is given, and by its number any other from `kFirst` on but the launcher's.
 [[nodiscard]] names
 given_to_a_child(std::vector<opened> const &here) {
     int answer[2];
@@ -216,7 +226,10 @@ given_to_a_child(std::vector<opened> const &here) {
             continue;
         }
         auto const known = std::find_if(here.begin(), here.end(), [number](opened const &one) { return one.descriptor == number; });
-        given.push_back(known != here.end() ? known->what : "the descriptor " + std::to_string(number));
+        if (known != here.end())
+            given.push_back(known->what);
+        else if (!is_from_the_launcher(number))
+            given.push_back("the descriptor " + std::to_string(number));
     }
     EXPECT_TRUE(looked) << "the child does not name the pipe it was given: \"" << text << '"';
     return given;
@@ -408,7 +421,8 @@ TEST_F(DescriptorInheritance, TheDescriptorsOfALoopStayInThisProcess) {
         ev_periodic_start(loop, &date);
         ev_run(loop, EVRUN_NOWAIT);
 
-        EXPECT_FALSE(open_from_first().empty()) << "the loop opened none: nothing was looked at";
+        auto const open = open_from_first();
+        EXPECT_FALSE(std::all_of(open.begin(), open.end(), is_from_the_launcher)) << "the loop opened none: nothing was looked at";
         EXPECT_EQ(given_to_a_child({}), names{});
 
         ev_periodic_stop(loop, &date);
