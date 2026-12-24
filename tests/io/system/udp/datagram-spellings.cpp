@@ -943,6 +943,19 @@ TEST_F(UdpDatagramOperands, AnOperandWrittenByATemplateOverAnyStreamIsInTheDatag
     EXPECT_EQ(sent(), (wire{"<y4>"}));
 }
 
+// The same operand FIRST on the object, its operator written as ONE returned chain (`return stream << a << b;`): the
+// program's template is chosen over the object's own `<<`, with the OBJECT for its stream, and its chain is one
+// publish expression of the object -- one datagram, as 3.3.0 sent. What the chain returns, the datagram being built,
+// converts to the object the operator must return: without that the operator did not compile for a datagram object.
+TEST_F(UdpDatagramOperands, AnOperandWrittenAsOneReturnedChainFirstOnTheObjectIsOneDatagram) {
+    const operands::One chain{4};
+    *writer << chain;
+    EXPECT_EQ(sent(), (wire{"y4"}));
+    WritesOperands &object = *writer << "ab" << 'c'; // 3.3.0's `<<` returned the object: bound as one, it is
+    EXPECT_EQ(&object, &*writer);
+    EXPECT_EQ(sent(), (wire{"abc"}));
+}
+
 // The same operand FIRST on the object, its operator written as STATEMENTS on its stream: the program's template is
 // chosen over the object's own `<<` (an exact match of the object against a conversion to its base), with the OBJECT
 // for its stream, and what it writes there are statements of the object. The octets arrive whole and in order. Their

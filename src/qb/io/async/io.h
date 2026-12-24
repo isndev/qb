@@ -1134,6 +1134,15 @@ public:
     type &operator=(type const &) = delete;
     type &operator=(type &&)      = delete;
 
+    /// The object, where what a `<<` on it returned is used as one: 3.3.0's `operator<<` returned the object. An
+    /// operator of the program's own for any stream that is given the object -- its operand came first, `object << x`
+    /// -- and returns its chain, `return stream << x.a << x.b;`, compiles as it did, and its chain is one datagram,
+    /// which ends with that statement as any other does.
+    [[nodiscard]]
+    operator Object &() const noexcept {
+        return static_cast<Object &>(_object);
+    }
+
     ~type() {
         if (unlikely(exceptions_in_flight() > _unwinding)) {
             unwound();
