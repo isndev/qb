@@ -1787,7 +1787,9 @@ policy.
   `qb::io::async`, so a `part` or an `io_base` of the program's own -- a function, a variable, a type -- stays the one
   named under `using namespace qb;` and `using namespace qb::io::async;`, and the one called on its actor or on its
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
-  were. A timer uses the unique io base of the complete class. If both `input<>` and `output<>` are present
+  were. So is a class on two io bases, such as a `use<T>::file` it tails beside an `output<T>` it writes through: only
+  the class knows which of its transports serves which base, and it says so by the names it brings into its scope.
+  A timer uses the unique io base of the complete class. If both `input<>` and `output<>` are present
   with no unique choice, the timer runs without selecting either for disconnection. In 3.3.0
   `AProtocol` also names that type as a friend. `AProtocol` needs no friendship for dispatch through
   `IProtocol`, so a component can name its message type even while the component is incomplete.

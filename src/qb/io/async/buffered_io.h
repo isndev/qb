@@ -29,7 +29,7 @@ namespace qb::io::async {
 namespace detail {
 /// An istream alone leaves the write queue to the component.
 template <typename IO>
-using write_part_t = qb::detail::part_t<IO, quic::client, quic::detail::session_base, qb::io::stream>;
+using write_part_t = typename asked_part<IO, quic::client, quic::detail::session_base, qb::io::stream>::type;
 } // namespace detail
 
 namespace quic {

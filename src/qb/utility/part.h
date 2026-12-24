@@ -15,9 +15,11 @@
  *
  * What the language can tell, it tells: a class that has TWO of the bases asked for (`input<>` and `output<>` where
  * its io base is asked), or has the one as a base that is not public, is refused with a message -- which of the two
- * answers, or how to reach it, is not qb's to guess. Two specializations of ONE template is the case it cannot tell
- * from none -- the deduction fails for both: the class is then asked itself, where a name the two declare is
- * ambiguous, an error of the compiler's at its use -- unless the class declares that name itself, which then answers.
+ * answers, or how to reach it, is not qb's to guess. What the async loop and the framers ask of a class on two io
+ * bases, they ask of the class itself (`async::detail::asked_part`). Two specializations of ONE template is the case
+ * it cannot tell from none -- the deduction fails for both: the class is then asked itself, where a name the two
+ * declare is ambiguous, an error of the compiler's at its use -- unless the class declares that name itself, which
+ * then answers.
  *
  * The helpers live in `qb::detail` and `qb::io::async::detail` so a using-directive for either enclosing
  * namespace leaves the program's names alone. `part`, `class_part` and `io_base` are function objects.
@@ -188,12 +190,39 @@ inline constexpr class_part_fn<Base> class_part{};
 
 namespace qb::io::async::detail {
 
+/// Whether a class is built on two of qb's async io bases or more, public or not: a file it tails and an `output<>` it
+/// writes through, an `input<>` and an `output<>` over one socket. Asked where the class is complete, as `has_part` is.
+template <typename T>
+concept on_two_io_bases =
+    (int{qb::detail::has_part<T, file_watcher>} + int{qb::detail::has_part<T, directory_watcher>} + int{qb::detail::has_part<T, input>}
+     + int{qb::detail::has_part<T, output>} + int{qb::detail::has_part<T, io>} + int{qb::detail::has_part<T, buffered_io>})
+    > 1;
+
+/// What the async loop and the framers ask of one of these bases of a class: the base -- the class itself when it is on
+/// two io bases. Each of the two asks the same names there, and only the class knows which transport answers which: a
+/// base of one of them, `file<>`, answered for the socket the other writes to, or was out of its reach.
+template <typename T, template <typename...> class... Bases>
+struct asked_part : std::type_identity<qb::detail::part_t<T, Bases...>> {};
+template <typename T, template <typename...> class... Bases>
+requires on_two_io_bases<T>
+struct asked_part<T, Bases...> : std::type_identity<T> {};
+
+/// An object as its `asked_part`: an object, called, as `qb::detail::part_fn` is.
+template <template <typename...> class... Bases>
+struct asked_part_fn {
+    template <typename T>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr typename asked_part<T, Bases...>::type &
+    operator()(T &object) const noexcept {
+        return static_cast<typename asked_part<T, Bases...>::type &>(object);
+    }
+};
+
 /// The component that supplies the transport. A program may use its names for its own members.
 /// A class built directly on input, output or io supplies the component contract itself.
 template <typename T>
-using component_t = qb::detail::part_t<T, tcp::client, tcp::acceptor, udp::client, udp::server, file>;
+using component_t = typename asked_part<T, tcp::client, tcp::acceptor, udp::client, udp::server, file>::type;
 
-inline constexpr auto component_of = qb::detail::part<tcp::client, tcp::acceptor, udp::client, udp::server, file>;
+inline constexpr asked_part_fn<tcp::client, tcp::acceptor, udp::client, udp::server, file> component_of{};
 
 /// Whether a class is built on one of qb's async io bases. Like `qb::detail::has_part`, this variable template
 /// keeps the result of its first instantiation. Completing the class after an early query cannot change it.
@@ -210,9 +239,9 @@ using found_io_base_t = qb::detail::found_part<T, file_watcher, directory_watche
 template <typename T>
 using io_base_t = qb::detail::part_t<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
 
-/// An object as its async io base: what `stop()`, `disconnect(int)`, `max_message_size()` are asked through, each
-/// the base's own whatever the class declares under that name.
-inline constexpr auto io_base = qb::detail::part<file_watcher, directory_watcher, input, output, io, buffered_io>;
+/// An object as its async io base: what `max_message_size()` is asked through, the base's own whatever the class
+/// declares under that name.
+inline constexpr asked_part_fn<file_watcher, directory_watcher, input, output, io, buffered_io> io_base{};
 
 template <typename T>
 struct session_io_base {

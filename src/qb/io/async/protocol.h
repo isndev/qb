@@ -50,7 +50,7 @@ namespace detail {
 /// The stream that owns the input. TCP clients and files expose their transport's input through
 /// a public using-declaration. A component with none of these bases supplies its own buffer.
 template <typename IO>
-using stream_part_t = qb::detail::part_t<IO, quic::client, quic::detail::session_base, tcp::client, file, qb::io::istream>;
+using stream_part_t = typename asked_part<IO, quic::client, quic::detail::session_base, tcp::client, file, qb::io::istream>::type;
 } // namespace detail
 
 /**

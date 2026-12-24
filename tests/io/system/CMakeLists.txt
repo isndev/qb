@@ -26,6 +26,8 @@
 # Portable: the probes drive the async bases over qb::io::tcp loopback sockets (ephemeral port),
 # not raw POSIX pipe()/socketpair() — so it builds and runs on Windows too (was WINDOWS_EXCLUDE).
 qb_add_test(MODULE qb-io TIER system NAME async-bases-framing SOURCES async-bases/async-bases-framing.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+# two-io-bases (Huly QB-1284): one object on two io bases -- a file it tails or watches and a socket, an input<> and an output<>.
+qb_add_test(MODULE qb-io TIER system NAME two-io-bases        SOURCES async/two-io-bases.cpp              DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # --- async (timers / callbacks / event loop / kernel events / connect timeout) ---
 qb_add_test(MODULE qb-io TIER system NAME timer-timeout          SOURCES async/timer-timeout.cpp          DEPENDS ${PROJECT_NAME})

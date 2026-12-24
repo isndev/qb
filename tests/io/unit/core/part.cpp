@@ -64,6 +64,19 @@ struct on_none {
 struct on_two
     : async::input<on_two>
     , async::output<on_two> {};
+/// A file it tails and an output it writes through: `file<>` is one of the components that supply a transport.
+struct on_file_and_output
+    : async::file<on_file_and_output>
+    , async::output<on_file_and_output> {};
+struct on_hidden_file_and_output
+    : private async::file<on_hidden_file_and_output>
+    , async::output<on_hidden_file_and_output> {};
+struct on_buffered_io_and_input
+    : async::buffered_io<on_buffered_io_and_input>
+    , async::input<on_buffered_io_and_input>
+    , qb::io::stream<qb::io::tcp::socket> {};
+struct on_file : async::file<on_file> {};
+struct on_udp_server : async::udp::server<on_udp_server> {};
 struct first_half {};
 struct second_half {};
 struct on_twice
@@ -124,6 +137,22 @@ static_assert(!bases::has_io_base<int> && !bases::has_io_base<std::string> && !b
 static_assert(!bases::has_io_base<declared_only>, "an incomplete class has no base to read: for a constraint, none");
 // Two of the six: an io object all the same -- `io_base_t` refuses it (build-contracts/part/two-bases.cpp).
 static_assert(bases::has_io_base<on_two>);
+// What the loop asks of a component it asks of that base on one io base, and of the class itself on two.
+static_assert(!bases::on_two_io_bases<on_file> && std::is_same_v<bases::component_t<on_file>, async::file<on_file>>);
+static_assert(!bases::on_two_io_bases<on_tcp_client> && std::is_same_v<bases::component_t<on_tcp_client>, tcp_client_of>);
+static_assert(!bases::on_two_io_bases<on_udp_server> && std::is_same_v<bases::component_t<on_udp_server>, async::udp::server<on_udp_server>>);
+static_assert(std::is_same_v<bases::component_t<const on_file>, const async::file<on_file>>);
+static_assert(!bases::on_two_io_bases<on_input> && std::is_same_v<bases::component_t<on_input>, on_input>, "no component: its own contract");
+static_assert(!bases::on_two_io_bases<on_none> && std::is_same_v<bases::component_t<on_none>, on_none>);
+static_assert(std::is_same_v<bases::stream_part_t<on_file>, async::file<on_file>>
+              && std::is_same_v<bases::stream_part_t<on_tcp_client>, tcp_client_of>);
+static_assert(bases::on_two_io_bases<on_two> && std::is_same_v<bases::component_t<on_two>, on_two>);
+static_assert(bases::on_two_io_bases<on_file_and_output> && std::is_same_v<bases::component_t<on_file_and_output>, on_file_and_output>);
+static_assert(std::is_same_v<bases::stream_part_t<on_file_and_output>, on_file_and_output>);
+static_assert(std::is_same_v<bases::write_part_t<on_buffered_io_and_input>, on_buffered_io_and_input>);
+static_assert(std::is_same_v<bases::component_t<const on_file_and_output>, const on_file_and_output>);
+static_assert(std::is_same_v<bases::component_t<on_hidden_file_and_output>, on_hidden_file_and_output>, "two, one of them hidden");
+static_assert(std::is_same_v<decltype(bases::io_base(std::declval<on_two &>())), on_two &>);
 static_assert(!bases::timeout_of_io_object<on_two>, "a timer on two io bases has no unique one to disconnect");
 // Two specializations of ONE template: the deduction fails as it does for a class with none, and the language gives
 // nothing else to tell them apart. Held here as what it is: the class is asked itself, where each name the two bases

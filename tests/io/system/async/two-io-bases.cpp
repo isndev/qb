@@ -1,0 +1,422 @@
+/**
+ * @file qb/tests/io/system/async/two-io-bases.cpp
+ * @brief One object on two of qb's async io bases: each base asks the class, which says what serves which (Huly QB-1284).
+ *
+ * A class may tail a file (`use<T>::file`) and write what it reads through an `output<T>` of its own, be told that a file
+ * changed and read a socket through an `input<T>`, or put an `input<T>` and an `output<T>` over one socket. The two bases
+ * ask the same names -- `transport()`, `in()`, `read()`, `write()` --, and only the class knows which of its parts answers
+ * each: it brings one of them into its scope. The async loop asks a class on ONE io base through the component that
+ * supplies its transport; asked so here, the file answered for the socket the output writes to, and the class did not
+ * compile. The framers read the same rule: the octets of a message are where the class says its input is.
+ *
+ * @author qb - C++ Actor Framework
+ * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * @ingroup Tests
+ */
+
+#include <fcntl.h>
+
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+#include <gtest/gtest.h>
+
+#include <qb/io/async.h>
+#include <qb/io/protocol/netstring.h>
+#include <qb/io/protocol/text.h>
+#include <qb/io/tcp/listener.h>
+#include <qb/io/tcp/socket.h>
+#include <qb/io/transport/udp.h>
+
+#include "../../shared/coroutine_test_support.h"
+
+using namespace std::chrono_literals;
+namespace async = qb::io::async;
+using qb::io::test::pump_until;
+
+namespace two_io_bases_test {
+
+/// A file of this case, removed with it.
+class ScratchFile {
+    std::filesystem::path _path;
+
+public:
+    explicit ScratchFile(std::string_view first)
+        : _path(std::filesystem::temp_directory_path()
+                / ("qb-two-io-bases-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        std::ofstream(_path, std::ios::binary) << first;
+    }
+    ~ScratchFile() {
+        std::error_code ignored;
+        std::filesystem::remove(_path, ignored);
+    }
+    ScratchFile(ScratchFile const &)            = delete;
+    ScratchFile &operator=(ScratchFile const &) = delete;
+
+    [[nodiscard]] std::string
+    path() const {
+        return _path.string();
+    }
+    void
+    append(std::string_view text) const {
+        std::ofstream(_path, std::ios::binary | std::ios::app) << text;
+    }
+};
+
+/// A datagram socket of the case, and all it was sent.
+class Peer {
+    qb::io::transport::udp _udp;
+
+public:
+    std::string received;
+
+    Peer() {
+        EXPECT_TRUE(_udp.transport().init());
+        EXPECT_EQ(_udp.transport().bind_v4(0, "127.0.0.1"), 0);
+    }
+    [[nodiscard]] qb::io::endpoint
+    at() {
+        return qb::io::endpoint().as_in("127.0.0.1", _udp.transport().local_endpoint().port());
+    }
+    void
+    drain() {
+        while (qb::io::socket::handle_read_ready(_udp.transport().native_handle(), 0ms) > 0) {
+            if (_udp.read() > 0)
+                received.append(_udp.in().begin(), _udp.pendingRead());
+            _udp.in().reset();
+        }
+    }
+    void
+    send(std::string_view text, qb::io::endpoint const &to) {
+        EXPECT_EQ(_udp.transport().write(text.data(), text.size(), to), static_cast<int>(text.size()));
+    }
+};
+
+/// Tails a file, and sends each of its lines as a datagram. What it reads is the file's, what it writes is the socket's.
+class Shipper final
+    : public qb::io::use<Shipper>::file
+    , public async::output<Shipper>
+    , public async::with_timeout<Shipper>
+    , public qb::io::transport::udp {
+    using log_t = qb::io::use<Shipper>::file;
+    using net_t = qb::io::transport::udp;
+
+public:
+    using Protocol = qb::protocol::text::command<Shipper>;
+    using wire_t   = async::output<Shipper>;
+    using log_t::in;
+    using net_t::close;
+    using net_t::max_write_buffer_size;
+    using net_t::out;
+    using net_t::pendingWrite;
+    using net_t::transport;
+    using net_t::write;
+    static constexpr bool has_server = false;
+
+    int lines = 0;
+    int fires = 0;
+
+    Shipper()
+        : async::with_timeout<Shipper>(10ms) {}
+    ~Shipper() {
+        this->wire_t::_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
+
+    int
+    read() {
+        constexpr std::size_t chunk = 4096;
+        char *const           into  = log_t::in().allocate_back(chunk);
+        const int             got   = log_t::transport().read(into, chunk);
+        log_t::in().free_back(got > 0 ? chunk - static_cast<std::size_t>(got) : chunk);
+        return got;
+    }
+    void
+    flush(std::size_t size) {
+        log_t::in().free_front(size);
+    }
+    void
+    eof() {
+        if (log_t::in().empty())
+            log_t::in().reset();
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const {
+        return const_cast<Shipper &>(*this).log_t::in().size();
+    }
+
+    void
+    ship(std::string const &path, qb::io::endpoint const &to) {
+        ASSERT_TRUE(net_t::transport().init());
+        wire_t::start();
+        net_t::setDestination(to);
+        ASSERT_GE(log_t::transport().open(path, O_RDONLY), 0);
+        log_t::start(path, 10ms);
+    }
+    void
+    on(Protocol::message &&line) {
+        ++lines;
+        static_cast<wire_t &>(*this) << line.text;
+    }
+    void
+    on(async::event::timer &) {
+        ++fires;
+    }
+};
+
+/// Told that a file changed, whose octets it does not want, and fed lines by datagrams.
+class Watching
+    : public qb::io::use<Watching>::file
+    , public async::input<Watching>
+    , public qb::io::transport::udp {
+    using file_t = qb::io::use<Watching>::file;
+    using net_t  = qb::io::transport::udp;
+
+public:
+    using Protocol = qb::protocol::text::command<Watching>;
+    using wire_t   = async::input<Watching>;
+    using net_t::eof;
+    using net_t::flush;
+    using net_t::in;
+    using net_t::pendingRead;
+    using net_t::read;
+    using net_t::transport;
+    static constexpr bool do_read                   = false;
+    static constexpr bool has_server                = false;
+    static constexpr bool has_reset_on_pending_read = net_t::has_reset_on_pending_read;
+
+    std::string received;
+    int         changes = 0;
+
+    ~Watching() {
+        this->wire_t::_async_event.stop();
+    }
+    void
+    close() {} // a file that goes away ends nothing here
+
+    [[nodiscard]] qb::io::endpoint
+    watch(std::string const &path) {
+        EXPECT_EQ(net_t::transport().bind_v4(0, "127.0.0.1"), 0);
+        EXPECT_NE(wire_t::template switch_protocol<Protocol>(*this), nullptr);
+        wire_t::start();
+        file_t::start(path, 10ms);
+        return qb::io::endpoint().as_in("127.0.0.1", net_t::transport().local_endpoint().port());
+    }
+    void
+    on(Protocol::message &&line) {
+        received += line.text;
+    }
+    void
+    on(async::event::file const &) {
+        ++changes;
+    }
+    void
+    on(async::event::disconnected &&) {}
+};
+
+/// Reads and writes one TCP socket through a base each, framed by `Framer`.
+template <template <typename> class Framer>
+class Duplex
+    : public async::input<Duplex<Framer>>
+    , public async::output<Duplex<Framer>> {
+    qb::io::tcp::socket       _transport;
+    qb::allocator::pipe<char> _in, _out;
+
+public:
+    using Protocol                   = Framer<Duplex>;
+    using in_t                       = async::input<Duplex>;
+    using out_t                      = async::output<Duplex>;
+    static constexpr bool has_server = false;
+
+    std::string received;
+    int         ended = 0;
+
+    ~Duplex() {
+        this->in_t::_async_event.stop();
+        this->out_t::_async_event.stop();
+    }
+    [[nodiscard]] qb::io::tcp::socket &
+    transport() noexcept {
+        return _transport;
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    in() noexcept {
+        return _in;
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] std::size_t
+    max_write_buffer_size() const noexcept {
+        return static_cast<std::size_t>(-1);
+    }
+    int
+    read() noexcept {
+        constexpr std::size_t chunk = 4096;
+        char *const           into  = _in.allocate_back(chunk);
+        const int             got   = _transport.read(into, chunk);
+        _in.free_back(got > 0 ? chunk - static_cast<std::size_t>(got) : chunk);
+        return got;
+    }
+    int
+    write() noexcept {
+        if (_out.empty())
+            return 0;
+        const int sent = _transport.write(_out.begin(), _out.size());
+        if (sent > 0)
+            _out.free_front(static_cast<std::size_t>(sent));
+        return sent;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _in.free_front(size);
+    }
+    void
+    eof() noexcept {
+        if (_in.empty())
+            _in.reset();
+    }
+
+    void
+    serve() {
+        ASSERT_NE(in_t::template switch_protocol<Protocol>(*this), nullptr);
+        in_t::start();
+        out_t::start();
+    }
+    void
+    on(typename Protocol::message &&message) {
+        received += message.text;
+        static_cast<out_t &>(*this) << message.text << '\n';
+    }
+    void
+    on(async::event::disconnected &&) {
+        ++ended;
+    }
+};
+
+template <typename IO>
+using Lines = qb::protocol::text::command<IO>;
+template <typename IO>
+using Netstrings = qb::protocol::netstring<IO>;
+
+/// `object`, accepted from the peer returned.
+template <typename Object>
+[[nodiscard]] qb::io::tcp::socket
+connected_to(Object &object) {
+    qb::io::tcp::listener listener;
+    qb::io::tcp::socket   peer;
+    EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    EXPECT_EQ(peer.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    EXPECT_EQ(listener.accept(object.transport()), qb::io::SocketStatus::Done);
+    peer.set_nonblocking(true);
+    return peer;
+}
+
+/// The loop run until `peer` has read `size` octets, or five seconds.
+[[nodiscard]] inline std::string
+read_from(qb::io::tcp::socket &peer, std::size_t size) {
+    std::string text;
+    static_cast<void>(pump_until(
+        [&] {
+            char      octets[64];
+            const int got = peer.read(octets, sizeof octets);
+            if (got > 0)
+                text.append(octets, static_cast<std::size_t>(got));
+            return text.size() >= size;
+        },
+        5s));
+    return text;
+}
+
+class TwoIoBases : public ::testing::Test {
+protected:
+    void
+    SetUp() override {
+        async::init();
+    }
+    void
+    TearDown() override {
+        async::listener::current.clear();
+    }
+};
+
+} // namespace two_io_bases_test
+
+using namespace two_io_bases_test;
+
+TEST_F(TwoIoBases, AFileIsTailedAndShippedByOneObject) {
+    const ScratchFile log("one\n");
+    Peer              peer;
+    Shipper           shipper;
+    ASSERT_NO_FATAL_FAILURE(shipper.ship(log.path(), peer.at()));
+    log.append("two\nthree\n");
+    EXPECT_TRUE(pump_until(
+        [&] {
+            peer.drain();
+            return peer.received.size() >= 11u && shipper.fires != 0;
+        },
+        5s));
+    EXPECT_EQ(shipper.lines, 3);
+    EXPECT_EQ(peer.received, "onetwothree");
+    EXPECT_EQ(shipper.fires, 1) << "its timer is its own";
+}
+
+TEST_F(TwoIoBases, AFileIsWatchedAndASocketReadByOneObject) {
+    const ScratchFile config("one\n");
+    Peer              peer;
+    Watching          object;
+    const auto        at = object.watch(config.path());
+    peer.send("ab\n", at);
+    EXPECT_TRUE(pump_until([&] { return object.received.size() >= 2u; }, 5s));
+    config.append("two\n");
+    EXPECT_TRUE(pump_until([&] { return object.changes != 0; }, 5s));
+    peer.send("cd\n", at);
+    EXPECT_TRUE(pump_until([&] { return object.received.size() >= 4u; }, 5s));
+    EXPECT_EQ(object.received, "abcd") << "the file answered for the socket";
+}
+
+TEST_F(TwoIoBases, OneSocketIsReadAndWrittenThroughABaseEach) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    ASSERT_EQ(peer.write("ab\ncd\n", 6), 6);
+    EXPECT_EQ(read_from(peer, 6), "ab\ncd\n");
+    EXPECT_EQ(object.received, "abcd");
+}
+
+// The framer refuses a frame past the object's cap at its header: the cap is asked of the class, which has one input<>.
+TEST_F(TwoIoBases, AFramerReadsTheCapOfAnObjectOnTwoBases) {
+    Duplex<Netstrings> object;
+    auto               peer = connected_to(object);
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    object.set_max_message_size(16u);
+    ASSERT_EQ(peer.write("2:ab,", 5), 5);
+    EXPECT_EQ(read_from(peer, 3), "ab\n");
+    ASSERT_EQ(peer.write("99:", 3), 3); // no octet of its payload yet
+    EXPECT_TRUE(pump_until([&] { return object.ended != 0; }, 5s)) << "the header of a frame past the cap was waited behind";
+    EXPECT_EQ(object.received, "ab");
+}
