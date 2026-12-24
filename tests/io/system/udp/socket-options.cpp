@@ -197,7 +197,11 @@ TEST(UDPSocket, AnInitThatFailsTellsWhy) {
 TEST(UDPSocket, BindRejectsFamilyMismatchForAlreadyOpenSocket) {
     qb::io::udp::socket socket;
     ASSERT_TRUE(socket.init(AF_INET));
+    qb::io::socket::set_last_errno(0);
     EXPECT_EQ(socket.bind_v6(0, "::1"), -1);
+#if !defined(_WIN32) // whose system refuses it itself: a socket not yet bound tells no family there
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT);
+#endif
 }
 
 TEST(UDPSocket, TryReadAndTimeoutRestoreBlockingMode) {

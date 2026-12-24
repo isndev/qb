@@ -30,7 +30,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 
@@ -580,6 +582,64 @@ TEST(EndpointAddress, UnixDomainPathRoundTrips) {
     EXPECT_EQ(e.af(), AF_UNIX);
     EXPECT_TRUE(static_cast<bool>(e)) << "an AF_UNIX endpoint is valid";
     EXPECT_EQ(e.to_string(), "/tmp/qb-endpoint-address.sock") << "the AF_UNIX to_string() arm returns the raw sun_path";
+}
+
+/**
+ * @test `as_un(path)` holds a path whole or names no address: never the prefix that fits (Huly QB-1284).
+ * @brief The path and its NUL fit `sun_path`, or the endpoint is false, of length 0, and keeps no octet of the path nor of
+ *        the address it held before. An empty name leaves an EMPTY endpoint, which is another thing: a send takes that
+ *        one for the connected peer.
+ */
+TEST(EndpointAddress, AUnixPathIsHeldWholeOrNotAtAll) {
+    constexpr std::size_t longest = sizeof(sockaddr_un::sun_path) - 1;
+    for (const std::size_t octets : {std::size_t{1}, longest - 1, longest}) {
+        SCOPED_TRACE(octets);
+        const std::string path(octets, 'p');
+        const endpoint    e = endpoint("192.0.2.1", 80).as_un(path.c_str());
+        EXPECT_TRUE(static_cast<bool>(e));
+        EXPECT_FALSE(e.path_too_long());
+        EXPECT_EQ(e.to_string(), path);
+        EXPECT_EQ(static_cast<std::size_t>(e.len()), offsetof(sockaddr_un, sun_path) + octets + 1) << "the path and its NUL";
+    }
+    for (const std::size_t octets : {longest + 1, longest + 2, std::size_t{5000}}) {
+        SCOPED_TRACE(octets);
+        const std::string path(octets, 'p');
+        const endpoint    e = endpoint().as_un("/tmp/qb-endpoint-before.sock").as_un(path.c_str());
+        EXPECT_FALSE(static_cast<bool>(e)) << "named " << e.to_string();
+        EXPECT_TRUE(e.path_too_long());
+        EXPECT_EQ(e.len(), 0);
+        EXPECT_EQ(e.to_string(), "");
+        EXPECT_EQ(std::string(e.un_.sun_path, sizeof(e.un_.sun_path)), std::string(sizeof(e.un_.sun_path), '\0'));
+        const endpoint copy(e);
+        EXPECT_TRUE(copy.path_too_long()) << "a copy is refused as the endpoint it was made of";
+    }
+    for (const char *const no_path : {"", "\0an-abstract-name"}) {
+        const endpoint e = endpoint().as_un("/tmp/qb-endpoint-before.sock").as_un(no_path);
+        EXPECT_FALSE(static_cast<bool>(e));
+        EXPECT_FALSE(e.path_too_long()) << "an empty endpoint, not a refused one";
+        EXPECT_EQ(e.af(), AF_UNSPEC);
+        EXPECT_EQ(e.len(), 0);
+    }
+}
+
+/**
+ * @test A `sockaddr_un` whose path fills `sun_path`, no NUL in it, is held whole (Huly QB-1284).
+ * @brief Such an address is what the system reports of a socket bound to it, and an endpoint holds it. Read as a string the
+ *        path went on past the structure -- its own allocation here, so that a sanitizer sees it -- and was then cut.
+ */
+TEST(EndpointAddress, ASockaddrWhosePathFillsSunPathIsHeldWhole) {
+    const auto full  = std::make_unique<sockaddr_un>();
+    full->sun_family = AF_UNIX;
+    std::memset(full->sun_path, 'p', sizeof(full->sun_path));
+    endpoint e(reinterpret_cast<const sockaddr *>(full.get()));
+    for (const bool from_itself : {false, true}) {
+        SCOPED_TRACE(from_itself ? "read again from its own storage" : "read from the sockaddr");
+        if (from_itself)
+            e.as_is(&e.sa_);
+        EXPECT_TRUE(static_cast<bool>(e));
+        EXPECT_EQ(static_cast<std::size_t>(e.len()), sizeof(sockaddr_un));
+        EXPECT_EQ(e.to_string(), std::string(sizeof(full->sun_path), 'p'));
+    }
 }
 #endif
 

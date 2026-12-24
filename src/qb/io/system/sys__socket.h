@@ -105,6 +105,14 @@ IN6_IS_ADDR_GLOBAL(const in6_addr *a) {
 #endif
 
 namespace qb::io {
+/// The error of every call given a Unix path that does not fit `sun_path` (`endpoint::as_un()`): ENAMETOOLONG, and on
+/// Windows the Winsock value that says the same where a socket's error is read, WSAENAMETOOLONG (Huly QB-1284).
+#ifdef _WIN32
+inline constexpr int socket_error_name_too_long = WSAENAMETOOLONG;
+#else
+inline constexpr int socket_error_name_too_long = ENAMETOOLONG;
+#endif
+
 QB__NS_INLINE
 namespace inet {
 
@@ -398,7 +406,19 @@ public:
      */
     explicit
     operator bool() const {
-        return this->af() != AF_UNSPEC;
+        return this->af() != AF_UNSPEC && !this->path_too_long();
+    }
+    /**
+     * @brief Whether the path given to `as_un()` does not fit: the endpoint names no address, and every call it is
+     *        given to refuses it with `socket_error_name_too_long`, the system not asked (since 3.4)
+     */
+    bool
+    path_too_long() const noexcept {
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+        return this->len() == 0 && this->af() == AF_UNIX;
+#else
+        return false;
+#endif
     }
 
     endpoint &
@@ -429,8 +449,14 @@ public:
             case AF_INET6:
                 return this->as_is_raw(addr, sizeof(sockaddr_in6));
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-            case AF_UNIX:
-                return this->as_un(reinterpret_cast<const sockaddr_un *>(addr)->sun_path);
+            case AF_UNIX: {
+                // A path that fills sun_path has no NUL there: an endpoint holds such an address whole, as recvfrom() and
+                // local_endpoint() report it on Linux. Read as a string, it went on past the sockaddr (Huly QB-1284).
+                const auto &path = reinterpret_cast<const sockaddr_un *>(addr)->sun_path;
+                if (::memchr(path, 0, sizeof(path)) == nullptr)
+                    return this->as_is_raw(addr, sizeof(sockaddr_un));
+                return this->as_un(path);
+            }
 #endif
         }
         this->zeroset();
@@ -488,23 +514,30 @@ public:
     }
 
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    /**
+     * @brief Names the Unix socket at a path
+     *
+     * The path and its NUL have to fit `sun_path`: 107 octets at most on Linux and Windows, 103 on macOS and the BSDs.
+     * A longer one names no address (since 3.4): `path_too_long()`. It was cut to what fits, which is the path of
+     * another socket, bound, connected to and written to with success (Huly QB-1284). An empty name leaves the endpoint
+     * empty, and so does a Linux abstract one, whose first octet is a NUL: `as_is_raw()` takes its address.
+     */
     endpoint &
     as_un(const char *name) {
         // zeroset() like every other as_*() mutator: udp::identity's hasher
         // hashes the first len() bytes and relies on no stale bytes from a
         // previously stored (longer) address remaining in the union. The path
-        // is formatted into a local first: `name` may be this endpoint's own
+        // is copied into a local first: `name` may be this endpoint's own
         // sun_path, which zeroset() would erase before it is read (Huly QB-322).
-        char path[sizeof(un_.sun_path)];
-        int  n = snprintf(path, sizeof(path), "%s", name);
+        char         path[sizeof(un_.sun_path)];
+        const size_t n = ::strnlen(name, sizeof(path)); // sizeof(path): no room is left for its NUL
+        ::memcpy(path, name, n);
         this->zeroset();
         if (n > 0) {
-            // snprintf returns the WOULD-BE length: clamp to what actually fit
-            // so len() never points past the truncated, null-terminated path.
-            if (static_cast<size_t>(n) > sizeof(un_.sun_path) - 1)
-                n = static_cast<int>(sizeof(un_.sun_path) - 1);
-            ::memcpy(un_.sun_path, path, static_cast<size_t>(n));
             un_.sun_family = AF_UNIX;
+            if (n == sizeof(path))
+                return *this; // path_too_long(): a Unix address of length 0, which no system call reports
+            ::memcpy(un_.sun_path, path, n);
             this->len(offsetof(struct sockaddr_un, sun_path) + n + 1);
         } else {
             un_.sun_family = AF_UNSPEC;
@@ -1179,6 +1212,7 @@ public:
      *         Otherwise, a value of SOCKET_ERROR is returned.
      * @details An empty `to` (`len() == 0`) names no address: the datagram goes to a connected socket's peer, and an
      *          unconnected socket refuses it (EDESTADDRREQ or ENOTCONN; on Windows WSAENOTCONN, WSAEDESTADDRREQ or WSAEFAULT).
+     *          One whose path was too long (`endpoint::path_too_long()`) is not empty: refused, never sent to the peer.
      */
     QB__DECL int sendto(const void *buf, int len, const endpoint &to, int flags = MSG_NOSIGNAL) const;
 

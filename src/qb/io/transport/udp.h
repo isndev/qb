@@ -695,6 +695,7 @@ private:
             case WSAECONNRESET:
             case WSAENETRESET:
             case WSAENOTCONN:
+            case WSAENAMETOOLONG: // a Unix path that does not fit sun_path (`endpoint::as_un()`)
                 return true;
             default:
                 return false;

@@ -166,6 +166,13 @@ held_address_length(const endpoint &ep, socklen_t reported) noexcept {
     return kAddressNotHeld;
 }
 
+// The answer of a call given an endpoint whose Unix path does not fit (`endpoint::path_too_long()`).
+[[nodiscard]] int
+refuse_long_path() noexcept {
+    socket::set_last_errno(socket_error_name_too_long);
+    return -1;
+}
+
 } // namespace
 
 int
@@ -733,6 +740,8 @@ socket::bind(const char *addr, unsigned short port) const {
 }
 int
 socket::bind(const endpoint &ep) const {
+    if (ep.path_too_long()) [[unlikely]]
+        return refuse_long_path();
     return ::bind(this->fd, &ep.sa_, ep.len());
 }
 int
@@ -795,6 +804,8 @@ socket::connect(socket_type s, const char *addr, u_short port) {
 }
 int
 socket::connect(socket_type s, const endpoint &ep) {
+    if (ep.path_too_long()) [[unlikely]]
+        return refuse_long_path();
     return ::connect(s, &ep.sa_, ep.len());
 }
 
@@ -1015,8 +1026,13 @@ int
 socket::sendto(const void *buf, int len, const endpoint &to, int flags) const {
     // An empty `to` names no address -- a connected socket's peer, if any. Passed as the address it is not, it was refused
     // on a connected socket too (Huly QB-1284): EINVAL on Linux and on macOS, measured (XNU's getsockaddr refuses an
-    // address length under 2).
-    const auto *const address = to.len() ? &to.sa_ : nullptr;
+    // address length under 2). A path that did not fit is no such `to`: the peer is another socket than the one asked for.
+    const sockaddr *address = &to.sa_;
+    if (!to.len()) [[unlikely]] {
+        if (to.path_too_long())
+            return refuse_long_path();
+        address = nullptr;
+    }
     return static_cast<int>(::sendto(this->fd, (const char *) buf, len, flags, address, to.len()));
 }
 
