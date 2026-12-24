@@ -24,6 +24,8 @@
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch directory> -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
+qb_bounded_contract(50)
 
 if(NOT QB_CMAKE_MODULE_DIR OR NOT EXISTS "${QB_CMAKE_MODULE_DIR}/qbConfig.cmake.in" OR NOT WORK_DIR)
     message(FATAL_ERROR "installed-quic-openssl: QB_CMAKE_MODULE_DIR (qb/cmake) and WORK_DIR are required")

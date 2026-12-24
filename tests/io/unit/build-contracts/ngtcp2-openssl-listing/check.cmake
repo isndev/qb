@@ -23,6 +23,8 @@
 #         [-DCMAKE_READELF=<tool>] [-DCMAKE_OBJDUMP=<tool>] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24) # script mode sets no policy otherwise: CMP0054 and the others as qb configures
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
+qb_bounded_contract(50)
 
 # The target's platform, not the host's: script mode defines APPLE and WIN32 for the host it runs on, and a -D of the
 # same name does not override them (a cross build reads its target's kind of library; the tools found are the host's).

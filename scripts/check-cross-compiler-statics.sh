@@ -62,6 +62,12 @@
 #          check that cannot run must never report success.
 set -euo pipefail
 
+# The run ends within a bound, and what it starts with it: exit 3 and DID NOT END then (scripts/bounded.py). Not under a
+# Windows shell, whose processes are in no group Python can end.
+if [[ -z "${QB_GUARD_UNDER_A_BOUND:-}" && "${OSTYPE:-}" != msys* && "${OSTYPE:-}" != cygwin* ]]; then
+    exec python3 "$(dirname "${BASH_SOURCE[0]}")/bounded.py" 3600 "${BASH}" "${BASH_SOURCE[0]}" "$@"
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STD="c++20"
 KEEP=0

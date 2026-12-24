@@ -942,4 +942,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # not there under -I, as the self-test runs it
+    from bounded import bounded
+    sys.exit(bounded(main, 300))

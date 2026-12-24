@@ -2049,4 +2049,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from bounded import bounded
+    sys.exit(bounded(main, 1800))

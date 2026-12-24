@@ -14,6 +14,8 @@
 #   cmake -DPROBE=<any qb-io executable> -DWORK_DIR=<scratch dir> -P <this file>
 # The probe is started fresh in a prepared working directory per case, with --gtest_list_tests so it does nothing else.
 #
+include("${CMAKE_CURRENT_LIST_DIR}/../../../shared/bounded.cmake")
+qb_bounded_contract(50)
 if(NOT PROBE OR NOT WORK_DIR)
     message(FATAL_ERROR "logger-startup-diagnostic: PROBE and WORK_DIR are required")
 endif()

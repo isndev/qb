@@ -14,6 +14,12 @@
 # Usage: check-installed-headers-selftest.sh --prefix DIR [--work DIR] [--cxx COMPILER]
 set -euo pipefail
 
+# The run ends within a bound, and what it starts with it: exit 3 and DID NOT END then (scripts/bounded.py). Not under a
+# Windows shell, whose processes are in no group Python can end.
+if [[ -z "${QB_GUARD_UNDER_A_BOUND:-}" && "${OSTYPE:-}" != msys* && "${OSTYPE:-}" != cygwin* ]]; then
+    exec python3 "$(dirname "${BASH_SOURCE[0]}")/bounded.py" 7200 "${BASH}" "${BASH_SOURCE[0]}" "$@"
+fi
+
 PREFIX=""; WORK=""; CXX_COMPILER=""
 while [ $# -gt 0 ]; do
   case "$1" in

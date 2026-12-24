@@ -10,8 +10,10 @@
 # another, no longer reads as the refusal it holds (Huly QB-1248: twice an error printed beside the
 # message, each a defect of the refusal's own).
 #
-#   cmake -DBUILD_DIR=<build tree> -DTARGET=<refused target> [-DCONFIG=<config>] -DMESSAGE=<regex>
+#   cmake -DBUILD_DIR=<build tree> -DTARGET=<refused target> [-DCONFIG=<config>] -DMESSAGE=<regex> [-DLIMIT=280]
 #         -P check_build_contract.cmake
+#
+# A build that is not over after LIMIT seconds is stopped, and what it started with it: DID NOT END, no refusal.
 #
 # Registered by qb_add_build_contract() (qbBuildContract.cmake). The nested build runs in ctest's environment with one
 # variable set, LANGUAGE=C: gettext's message language, which outranks LC_ALL, LC_MESSAGES and LANG for that alone and
@@ -52,10 +54,16 @@ set(_bc_config)
 if(DEFINED CONFIG AND NOT "${CONFIG}" STREQUAL "")
     set(_bc_config --config "${CONFIG}")
 endif()
+if(NOT LIMIT)
+    set(LIMIT 280) # under the entries' CTest TIMEOUT (qbBuildContract.cmake)
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env LANGUAGE=C --
                         "${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target "${TARGET}" ${_bc_config}
-                RESULT_VARIABLE _bc_rc OUTPUT_VARIABLE _bc_out ERROR_VARIABLE _bc_out)
+                TIMEOUT ${LIMIT} RESULT_VARIABLE _bc_rc OUTPUT_VARIABLE _bc_out ERROR_VARIABLE _bc_out)
 message("${_bc_out}")
+if(_bc_rc MATCHES "timeout")
+    message(FATAL_ERROR "check_build_contract: ${TARGET} DID NOT END -- its build was stopped after ${LIMIT} s")
+endif()
 if(_bc_rc EQUAL 0)
     message(FATAL_ERROR "check_build_contract: ${TARGET} BUILT -- the refusal it holds is gone")
 endif()

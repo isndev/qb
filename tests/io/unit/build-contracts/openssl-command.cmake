@@ -24,6 +24,8 @@
 #         "<none>"> -DDEFAULT=<the default search's result>
 #         -DPATH_ONLY=<PATH's> -DCROSSCOMPILING=<bool> -DPROBE_DIR=<a scratch directory> -P <this file>
 #
+include("${CMAKE_CURRENT_LIST_DIR}/../../../shared/bounded.cmake")
+qb_bounded_contract(220)
 if(POLICY CMP0152)
     cmake_policy(SET CMP0152 NEW) # file(REAL_PATH) resolves a link before a "..", as the file system does
 endif()

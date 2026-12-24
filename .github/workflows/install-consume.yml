@@ -567,6 +567,7 @@ jobs:
             || { echo "::error::the installed qb records no QUIC"; cat "$GITHUB_WORKSPACE/_prefix_quic/share/qb/abi-fingerprint.txt"; exit 1; }
 
       - name: The OpenSSL majors compared on ELF, in both senses
+        timeout-minutes: 60
         run: |
           bash scripts/check-installed-quic-openssl.sh --prefix "$GITHUB_WORKSPACE/_prefix_quic" \
             --work "$RUNNER_TEMP/quic-consumer"

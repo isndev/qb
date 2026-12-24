@@ -17,6 +17,8 @@
 #   cmake -DUUID_SOURCE_DIR=<qb>/src/qb/vendor/uuid -DWORK_DIR=<scratch> -DGENERATOR=<generator>
 #         [-DPLATFORM=<-A>] [-DTOOLSET=<-T>] [-DMAKE_PROGRAM=<path>] [-DCXX_COMPILER=<path>] -P <this file>
 #
+include("${CMAKE_CURRENT_LIST_DIR}/../../../shared/bounded.cmake")
+qb_bounded_contract(110)
 foreach(_required UUID_SOURCE_DIR WORK_DIR GENERATOR)
     if(NOT ${_required})
         message(FATAL_ERROR "stduuid-standalone: ${_required} is required")
