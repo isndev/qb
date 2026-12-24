@@ -643,6 +643,10 @@ policy.
   of those; one that does not pays 38 instructions a replacement (g++ 14 and clang 22, arm64). Benchmark:
   `qb-core-bench-dedup-map`, one aggregate that says it and one that does not.
 
+- **`qb::allocator::base_pipe<T>::take_back(size, place)`: a growth the system refuses is an answer (Huly QB-1284).**
+  `allocate_back(size)` for a caller that cannot throw: `true` and the place, or `false`, `place` null and the pipe as it
+  was. It asks for no memory, and costs what `allocate_back()` does, where the pipe has the room.
+
 ### Changed
 
 - **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
@@ -4732,6 +4736,22 @@ policy.
   `qb-core-test-system-actor-close-after-peer` and `qb-core-test-system-actor-udp-datagrams` did, whose actors are
   clients; with no sanitizer the cases hold that the protocol keeps the complete object's address and is attached
   before the derived constructor's body.
+
+- **A buffer the system refuses to grow ends its connection, not the process (Huly QB-1284).** A stream transport's
+  `read()`, over TCP, an AF_UNIX stream or TLS, its `publish(data, size)` and `sys::file_to_pipe::read()` are `noexcept`
+  and grow a pipe: with the memory refused, `std::bad_alloc` met the `noexcept` and `std::terminate()` ended every
+  connection of the process, in 3.3.0 too. The read now answers `-1`, the last error `ENOMEM` (`WSAENOBUFS` on
+  Windows), nothing taken off the connection: an `io<>` or an `input<>` ends with that error in
+  `event::disconnected::error_code`, and one that grows in the same pass of the loop is served. `publish(data, size)`
+  answers `nullptr` with the same last error, the queue as it was, as it does at the write cap. A file's read answers
+  `-1`, `errno` `ENOMEM`, and closes the file. `publish(args...)` and `*this << x` throw, as before.
+  `pipe<char>::put(data, size)` and `write(data, size)`, and an event's `push`, still end the process. Witnessed in
+  `qb-io-test-system-refused-growth`.
+
+- **A pipe whose growth was refused asks for no more memory the next time (Huly QB-1284).** It doubled the size of its
+  next growth before it asked for the memory: after six refusals, 20 000 octets took 2 MiB where 32 KiB hold them. A size
+  no memory holds -- `reserve(static_cast<std::size_t>(-1) / 2)` -- left it unable to grow again: every later growth threw.
+  Witnessed in `qb-io-test-system-refused-growth` (`RefusedPipeGrowth`).
 
 ### Documentation
 
