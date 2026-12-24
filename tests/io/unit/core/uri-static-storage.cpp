@@ -130,8 +130,8 @@ TEST(UriStaticStorage, ASchemeHasItsPortInAnyCaseAndNoOtherSchemeHasIt) {
         {"prometheus-pushgateway", "9091"},
         {"prometheus-alertmanager", "9093"},
         {"z39.50", "210"},
-        {"swarm", "2377"}, // two lines of the table: the first is read
-        {"ss", ""},        // the search for this one, and for the next, meets a longer scheme that begins with it
+        {"swarm", "2377"},
+        {"ss", ""}, // the search for this one, and for the next, meets a longer scheme that begins with it
         {"zmq-s", ""},
     };
     const auto port_of = [](std::string const &scheme) {
