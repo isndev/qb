@@ -11,7 +11,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -2594,13 +2593,13 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// session let go while its members live, nothing taken in after. They die after its own body, `_sessions` -- the
     /// first declared -- last: a session the table let go there ran its destructor, the program's code, after the
     /// sessions taken out, the ended streams and the index had died, and one that took a sibling out or registered a session read
-    /// them freed. The table lets them go itself, in 3.3.0's order: each entry leaves it before its session is released,
-    /// each slot's head is read again after, and a destructor may take out any other. It must not change its number of
-    /// slots: an admission is refused from here on -- `registerSession()` and `register_stream_session()`, the facades'
-    /// `open_stream_session()` and the data for a new stream answer nullptr for a key not registered, nothing
-    /// constructed --, and what a destructor puts in through the mutable `sessions()` finds a table that does not grow.
-    /// One put in behind the walk goes with a second one. A session taken out is not kept (`remember_taken_out()` is not
-    /// reached), and nothing is allocated here.
+    /// them freed. The table leaves the registry whole, then lets them go, in 3.3.0's order: a destructor finds a
+    /// registry with no session, and nothing it does to `sessions()` -- one put in, a clear, another table in its place --
+    /// reaches the table whose slots are walked. An admission is refused from here on -- `registerSession()` and
+    /// `register_stream_session()`, the facades' `open_stream_session()` and the data for a new stream answer nullptr for
+    /// a key not registered, nothing constructed --, and what a destructor puts in through the mutable `sessions()` goes
+    /// the same way, once more. A session taken out is not kept (`remember_taken_out()` is not reached), and nothing is
+    /// allocated here.
     /// A session is released with no frame of the endpoint, which a frame cannot protect here. Where the registry takes
     /// frames, its endpoint is its derived class (or a base of it), so a base subobject of the object being destroyed:
     /// its destruction has begun, and only that destruction ends the endpoint. A session's destructor that destroyed it
@@ -2615,14 +2614,11 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         for (auto *caller = self.qb_registry_._disposing; caller; caller = caller->previous)
             caller->registry = nullptr;
         self.qb_registry_._ending = true;
-        if (self._sessions.empty())
-            return;
-        if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
-            end_those_owned_elsewhere(self);
-        self._sessions.max_load_factor(std::numeric_limits<float>::max());
-        self._sessions.clear();
-        if (!self._sessions.empty()) [[unlikely]]
-            self._sessions.clear();
+        for (int walk = 0; walk < 2 && !self._sessions.empty(); ++walk) {
+            if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
+                end_those_owned_elsewhere(self);
+            static_cast<void>(session_map_t{std::move(self._sessions)});
+        }
     }
 
     // What a disposal left at a hand-over (Huly QB-1283).
@@ -2795,14 +2791,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         return at == self._sessions.end() ? nullptr : at->second;
     }
 
-    /// The program is given an owner, or the table. Once the registry ends, every session it still holds ends with it
-    /// there: one a destructor keeps then is one the program keeps past that end.
+    /// The program is given an owner, or the table.
     static void
     hands_out(io_handler const &self) noexcept {
         self.qb_registry_._handed_out = true;
-        if (self.qb_registry_._ending) [[unlikely]]
-            for (auto const &[key, session] : self._sessions)
-                ends_with_the_registry(*session);
     }
     /// A class whose objects give owners of themselves (`std::enable_shared_from_this`).
     [[nodiscard]] static constexpr bool
@@ -2848,7 +2840,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         }
     }
 
-    /// The registry's end, before the first release: the sessions someone else owns (`ends_with_the_registry()`).
+    /// The registry's end, before its table lets them go: the sessions someone else owns (`ends_with_the_registry()`).
     QB_NOINLINE QB_COLD static void
     end_those_owned_elsewhere(io_handler &self) noexcept {
         for (auto const &[key, session] : self._sessions)

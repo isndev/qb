@@ -12983,6 +12983,33 @@ TEST(QuicRegistryEnd, ARegistryBeingDestroyedListsNoKeyItTakesIn) {
     EXPECT_EQ(seen.order.size(), 12u);
 }
 
+/**
+ * @test A session's destructor puts another table in place of the one its registry lets go
+ * @brief Huly QB-1284: the registry's end walked the slots of the table `sessions()` names; a destructor that swapped it
+ *        out, or assigned it, freed those slots under the walk (AddressSanitizer: heap-use-after-free). The table leaves
+ *        the registry first: the destructor finds it empty, and every session is destroyed once.
+ */
+TEST(QuicRegistryEnd, ADestructorPutsAnotherTableInPlaceOfItsRegistrysWhileItEnds) {
+    using quic_adapter_end_test::seen;
+    for (const bool swapped : {true, false}) {
+        SCOPED_TRACE(swapped ? "swapped" : "assigned");
+        auto        registry = quic_adapter_end_test::filled();
+        std::size_t found    = 12;
+        seen.armed           = [&] {
+            found = seen.registry->session_count();
+            quic_adapter_end_test::Registry::session_map_t other;
+            if (swapped)
+                other.swap(seen.registry->sessions());
+            else
+                seen.registry->sessions() = std::move(other);
+        };
+        registry.reset();
+        EXPECT_FALSE(seen.armed) << "no session was destroyed";
+        EXPECT_EQ(found, 0u) << "a destructor found the table being walked";
+        EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
+    }
+}
+
 /// The control: a registry that lets its sessions go in its own destructor's body first, as the close tests' do.
 TEST(QuicRegistryEnd, ARegistryClearedBeforeItsDestructionReadsItWholeToo) {
     auto registry                     = quic_adapter_end_test::filled();
@@ -15847,7 +15874,7 @@ a_class_that_lets_its_sessions_go_itself_is_told() {
 }
 
 /// A facade destroyed with two sessions registered: the first one destroyed calls, on its server, every member the
-/// facades give for a stream session -- for the sibling the registry still holds and for itself --, from its destructor
+/// facades give for a stream session -- for the sibling the registry held and for itself --, from its destructor
 /// or from its on(disconnected) under a dispose() its destructor makes. Each is a member of an object that still
 /// lives; what they answer and ask of the backend is what they did when the registry ended in its own destructor.
 template <typename F>
@@ -16077,17 +16104,17 @@ TEST(QuicAdapterFacadeEnd, ADisposalAtTheFacadesEndIsNotToldToAClassWhoseOwnForm
  *        `finish_stream_session()`, `open_bidirectional_stream_session()`, `open_unidirectional_stream_session()`, in
  *        each of their forms -- is a member of that class, not of the facade above it, whose destructor has run: no
  *        report of a member call on an object of another type, and the answers and the calls of the backend they made
- *        when the registry ended in its own destructor.
+ *        when the registry ended in its own destructor -- but for a sibling, which has left the registry with it.
  */
 TEST(QuicAdapterFacadeEnd, TheSessionMembersASessionCallsAtTheFacadesEndAreThoseOfAnObjectThatLives) {
     namespace t = quic_adapter_last_owner_test;
-    // From its destructor: the sibling is found, flushed and finished once, the dying session is not found, its own
-    // forms that take it finish its stream once, each stream opened is refused its session and reset; then the
-    // endpoint's own close. From its on(disconnected) the dying session is disposed of: nothing is handed over for it.
-    t::the_session_members_at_its_end<t::Server>(false, "yyyyyyynyyynynn", "oRoRFFX");
-    t::the_session_members_at_its_end<t::Client>(false, "yyyyyyynyyynynn", "oRoRFFX");
-    t::the_session_members_at_its_end<t::Server>(true, "yyyyyynnyynnynn", "oRoRFX");
-    t::the_session_members_at_its_end<t::Client>(true, "yyyyyynnyynnynn", "oRoRFX");
+    // From its destructor: neither session is found by its ids; the forms that take one flush it, and finish its stream
+    // once; each stream opened is refused its session and reset; then the endpoint's own close. From its
+    // on(disconnected) the dying session is disposed of: nothing is handed over for it.
+    t::the_session_members_at_its_end<t::Server>(false, "nynynnynyyynynn", "oRoRFFX");
+    t::the_session_members_at_its_end<t::Client>(false, "nynynnynyyynynn", "oRoRFFX");
+    t::the_session_members_at_its_end<t::Server>(true, "nynynnnnyynnynn", "oRoRFX");
+    t::the_session_members_at_its_end<t::Client>(true, "nynynnnnyynnynn", "oRoRFX");
 }
 
 /**
@@ -16901,47 +16928,31 @@ TEST(QuicAdapterFacadeEnd, TheTimerOfASessionItsProgramOwnsStopsWithItsFacade) {
 }
 
 /**
- * @test A session a destructor takes out, or takes an owner of, while its facade is destroyed ends without a word too
- * @brief Huly QB-1284: the registry that ends keeps nothing of a session taken out; one its program owns read the
- *        facade once it was gone. An owner taken there was not counted among those the end had looked for.
+ * @test A session a destructor puts back while its facade is destroyed ends without a word too
+ * @brief Huly QB-1284: a destructor at the facade's end finds none of the sessions the registry held; one its program had
+ *        taken out, and owns, may be put in through `sessions()` there. It ends with the facade as those held to its end.
  */
-TEST(QuicAdapterFacadeEnd, ASessionTakenOutOrKeptWhileItsFacadeIsDestroyedEndsWithoutAWord) {
-    namespace t   = quic_adapter_outlive_test;
-    using Session = t::Session<qb::io::async::quic::server>;
-    for (const bool owned_before : {true, false}) {
-        SCOPED_TRACE(owned_before ? "owned before" : "kept there");
-        t::told                               counts;
-        std::vector<std::shared_ptr<Session>> owned;
-        t::Rig<qb::io::async::quic::server>   rig;
-        int                                   reached = 0;
-        for (std::uint64_t id = 0; id < 64; id += 4) {
-            auto *const made = rig.host->register_stream_session(t::peer, id);
-            ASSERT_NE(made, nullptr);
-            made->counts = &counts;
-        }
-        if (owned_before)
-            for (std::uint64_t id = 4; id < 64; id += 4)
-                owned.push_back(rig.host->session_handle(t::peer, id));
-        auto *const host                         = rig.host.get();
-        host->stream_session(t::peer, 0)->at_end = [&owned, &reached, host, owned_before] {
-            for (std::uint64_t id = 4; id < 64; id += 4) {
-                if (!host->stream_session(t::peer, id))
-                    continue; // let go before this one
-                ++reached;
-                if (owned_before)
-                    host->unregisterSession(t::peer, id);
-                else
-                    owned.push_back(host->session_handle(t::peer, id));
-            }
-        };
-        rig.host.reset();
-        EXPECT_GT(reached, 0) << "no session was left to it: the case shows nothing";
-        for (auto const &session : owned) {
-            EXPECT_FALSE(session->is_connected());
-            session->dispose();
-        }
-        EXPECT_EQ(counts.disconnected, 0);
+TEST(QuicAdapterFacadeEnd, ASessionADestructorPutsBackWhileItsFacadeIsDestroyedEndsWithoutAWord) {
+    namespace t = quic_adapter_outlive_test;
+    t::told                             counts;
+    t::Rig<qb::io::async::quic::server> rig;
+    static_cast<void>(rig.session(0, counts));
+    const auto owned = rig.session(4, counts), sibling = rig.session(8, counts);
+    rig.host->unregisterSession(t::peer, 4);
+    ASSERT_TRUE(owned->is_connected());
+    auto *const host                         = rig.host.get();
+    bool        found                        = true;
+    host->stream_session(t::peer, 0)->at_end = [&owned, &found, host] {
+        found = host->stream_session(t::peer, 8) != nullptr;
+        host->sessions().emplace(qb::io::async::quic::stream_key{t::peer, 4}, owned);
+    };
+    rig.host.reset();
+    EXPECT_FALSE(found) << "a destructor found a session of a registry that ends";
+    for (auto const &session : {owned, sibling}) {
+        EXPECT_FALSE(session->is_connected());
+        session->dispose();
     }
+    EXPECT_EQ(counts.disconnected, 0);
 }
 
 namespace quic_adapter_outlive_test {
