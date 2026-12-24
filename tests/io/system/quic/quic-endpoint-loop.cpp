@@ -9,20 +9,20 @@
 
 /**
  * @file system/quic/quic-endpoint-loop.cpp
- * @brief `qb::io::async::quic::endpoint` event-loop body â€” the live UDP/timer/watcher paths.
+ * @brief `qb::io::async::quic::endpoint` event-loop body — the live UDP/timer/watcher paths.
  *
  * `unit/quic/quic-adapter.cpp` already proves every facade-to-backend *delegation* and event
  * *dispatch* branch with the in-memory `FakeQuicBackend` (no socket, no loop). `system/quic/
- * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers â€” and
- * what this file targets â€” are the `endpoint`'s own *event-loop body* branches that only execute when
+ * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers — and
+ * what this file targets — are the `endpoint`'s own *event-loop body* branches that only execute when
  * a REAL libngtcp2 backend produces real packets/timeouts AND the framework's libev watchers actually
  * fire (`endpoint.h:714-749,838-885,2146-2197`):
  *
- *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` â€” the
+ *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` — the
  *     budget-limited datagram drain (the live handshake leaves the budget unlimited, so the
  *     `budget-- > 0` ceiling and the mid-loop `ret == 0` break are never reached there);
  *   - `flush_udp_packets` over the REAL bound socket throttled by `settings.udp_tx_batch_size`
- *     (multi-poll flush against a live peer â€” the unit test only throttles the mock);
+ *     (multi-poll flush against a live peer — the unit test only throttles the mock);
  *   - `drain_packets_under` arming EV_WRITE when the backend `wants_write()` and reverting to
  *     EV_READ once the pending queue empties;
  *   - `arm_timer` computing a real future deadline from `backend::next_timeout()` and `on(timer&)`
@@ -110,7 +110,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
 } // namespace
 
 // =============================================================================
-// RX BATCH BUDGET â€” the budget-bounded EV_READ datagram drain in on(event::io)
+// RX BATCH BUDGET — the budget-bounded EV_READ datagram drain in on(event::io)
 // =============================================================================
 
 /**
@@ -118,7 +118,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
  * @brief `on(event::io)` reads at most `settings.udp_rx_batch_size` datagrams per EV_READ wakeup
  *        (endpoint.h:2146-2195). With the budget pinned to 1 on the server, a client payload that the
  *        backend fragments across multiple QUIC packets cannot all be consumed in a single readable
- *        wakeup â€” the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
+ *        wakeup — the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
  *        EV_READ so the remainder is drained on subsequent wakeups. Driving a payload to the server
  *        with rx_batch==1 therefore EXERCISES the budget ceiling (the live handshake leaves the budget
  *        unlimited, so that branch is otherwise never taken) while still delivering the whole message.
@@ -155,7 +155,7 @@ TEST(QuicEndpointLoop, RxBatchBudgetDeliversMultiPacketPayloadAcrossPolls) {
 }
 
 // =============================================================================
-// TX BATCH BUDGET â€” flush_udp_packets over the live socket, throttled per poll
+// TX BATCH BUDGET — flush_udp_packets over the live socket, throttled per poll
 // =============================================================================
 
 /**
@@ -217,7 +217,7 @@ TEST(QuicEndpointLoop, TxBatchBudgetFlushesLargePayloadAcrossPolls) {
 }
 
 // =============================================================================
-// TIMER PATH â€” arm_timer / on(timer&) drive an idle-timeout teardown
+// TIMER PATH — arm_timer / on(timer&) drive an idle-timeout teardown
 // =============================================================================
 
 /**
@@ -285,7 +285,7 @@ TEST(QuicEndpointLoop, IdleTimeoutClosesConnectionViaTimerPath) {
 }
 
 // =============================================================================
-// DESTRUCTOR TEARDOWN â€” close_as_it_is_destroyed() + unregister_watchers() on a live, connected endpoint
+// DESTRUCTOR TEARDOWN — close_as_it_is_destroyed() + unregister_watchers() on a live, connected endpoint
 // =============================================================================
 
 TEST(QuicEndpointLoop, ReconnectAfterCloseRearmsIoWatcherOnNewSocket) {
@@ -1049,41 +1049,35 @@ TEST(QuicStreamLimit, NothingOfAConnectionIsToldAfterItsClose) {
     qb::io::async::listener::current.clear();
 }
 
-namespace {
+namespace quic_endpoint_loop_pacing_test {
 
-/// Brings up a server on an ephemeral port and starts a client to it; the caller's loop does the rest.
-template <typename Server, typename Client>
-bool
-start_loopback(Server &server, Client &client) {
-    qb::io::quic::tls_config tls;
-    tls.server_name = "localhost";
-    tls.verify_peer = false;
-    return server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"})
-           && client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"});
+/// Whether the library's pacer keeps back something `backend` has to send, after a drain of its packets: its next deadline is
+/// then a pacing instant, a fraction of the round trip away. A loss timer, what is left once all went, is more than one.
+inline bool
+holds_back(qb::io::quic::backend &backend) {
+    return backend.next_timeout() <= std::chrono::steady_clock::now() + std::chrono::microseconds(backend.current_stats().smoothed_rtt_us);
 }
 
-/// How many pairs a case whose client leaves from its own `connected` makes, until one whose server was told `connected`
-/// too. ngtcp2's pacer may hold the client's last handshake flight (`event::connected`'s doc) and never holds its close:
-/// that server, its handshake unfinished, is told the close alone. The hold is a share of the round trip the client
-/// measured: a loaded host stretches it (a macOS runner, once). A flight no drain writes at all fails every pair.
-constexpr int pairs_at_most = 20;
-
-/// The code, in the transport's space, of an application's close its peer reads before its handshake is confirmed
-/// (RFC 9000 section 10.2.3).
-constexpr std::uint64_t application_error = 0x0c;
-
-} // namespace
+} // namespace quic_endpoint_loop_pacing_test
 
 namespace quic_endpoint_loop_limit_test {
 
-/// A client that ends its connection from its own `connected`: its close follows its last handshake flight at once.
+/// A client that ends its connection from its own `connected`: its close follows its last handshake flight at once. When the
+/// library's pacer holds that flight back, as on a loaded host, the close would end the handshake before it: the client
+/// then stays, `held`, unless it `leaves_held`.
 class LeavingClient : public LimitEndpoint {
+public:
+    bool held        = false;
+    bool leaves_held = false;
+
 protected:
     using LimitEndpoint::dispatch;
     void
     dispatch(qb::io::async::quic::event::connected const &ev) override {
         LimitEndpoint::dispatch(ev);
-        close();
+        held = quic_endpoint_loop_pacing_test::holds_back(*backend());
+        if (!held || leaves_held)
+            close();
     }
 };
 
@@ -1116,17 +1110,6 @@ protected:
     }
 };
 
-/// What a server is told of a peer that ended its connection before this side's handshake did: that close alone, once, the
-/// application's code replaced by the transport's.
-inline void
-expect_the_close_alone(ReadingServer const &server) {
-    EXPECT_EQ(spelled(server.told), "nothing");
-    ASSERT_EQ(server.closed.size(), 1u);
-    EXPECT_NE(server.closed[0].connection_id, 0u);
-    EXPECT_EQ(server.closed[0].error_code, application_error);
-    EXPECT_EQ(server.closed[0].code_space, qb::io::quic::close_code_space::peer_transport);
-}
-
 } // namespace quic_endpoint_loop_limit_test
 
 /**
@@ -1136,8 +1119,7 @@ expect_the_close_alone(ReadingServer const &server) {
  * @brief The shape is the server's: its `connected` and the peer's close told in ONE drain. Two loopback datagrams
  *        written back to back are not always both readable at the server's read (macOS: 1 attempt in 1500 measured):
  *        an attempt whose close came in a later drain read a live connection at its `connected`, 1 and more -- held as
- *        such -- and the next attempt is made, up to 20; one attempt in the shape is required, and holds 0 / 0. An
- *        attempt whose peer's last handshake flight was held reads no `connected`: the close alone (`pairs_at_most`).
+ *        such -- and the next attempt is made, up to 20; one attempt in the shape is required, and holds 0 / 0.
  */
 TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected) {
     namespace t = quic_endpoint_loop_limit_test;
@@ -1146,22 +1128,25 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
     const auto spelled = [](std::optional<std::uint64_t> const &value) {
         return value ? std::to_string(*value) : std::string("none");
     };
-    int in_shape = 0, apart = 0, alone = 0;
-    for (int attempt = 0; attempt < pairs_at_most && in_shape == 0; ++attempt) {
+    int in_shape = 0, apart = 0, held = 0;
+    for (int attempt = 0; attempt < 20 && in_shape == 0;) {
         t::ReadingServer server;
         t::LeavingClient client;
-        ASSERT_TRUE(start_loopback(server, client));
-        ASSERT_TRUE(pump_until([&] { return server.drain_of_peers_close.has_value(); }, std::chrono::seconds(5)))
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config client_tls;
+        client_tls.server_name = "localhost";
+        client_tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+        ASSERT_TRUE(pump_until([&] { return client.held || server.drain_of_peers_close.has_value(); }, std::chrono::seconds(5)))
             << "the server was told no close of its peer";
-        if (server.at_connected.empty()) {
-            ++alone;
-            std::cout << "[  LIMIT   ] attempt " << attempt << ": the server was told the peer's close alone\n";
-            t::expect_the_close_alone(server);
+        if (client.held) { // no attempt: the client did not leave
+            ASSERT_LT(++held, 200) << "the library held the client's flight at every connected";
+            client.close();
             server.close();
             static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
             continue;
         }
-        ASSERT_EQ(server.at_connected.size(), 1u) << "one peer, told connected more than once: " << t::spelled(server.told);
+        ASSERT_EQ(server.at_connected.size(), 1u) << "the server was told no connected: " << t::spelled(server.told);
         const auto [bidirectional, unidirectional] = server.at_connected[0];
         const bool one_drain                       = *server.drain_of_peers_close == server.drain_of_connected;
         std::cout << "[  LIMIT   ] attempt " << attempt << ": the server's credit at its connected " << spelled(bidirectional) << " / "
@@ -1177,9 +1162,10 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
         }
         server.close();
         static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20))); // what the close leaves, read
+        ++attempt;
     }
     std::cout << "[  LIMIT   ] attempts in the case's shape: " << in_shape << ", with the close in a later drain: " << apart
-              << ", with the close alone: " << alone << '\n';
+              << ", given up with the client's flight held: " << held << '\n';
     ASSERT_EQ(in_shape, 1) << "no attempt read the peer's close in the batch of its connected: the case's shape never held";
     qb::io::async::listener::current.clear();
 }
@@ -1192,7 +1178,8 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
  *        before each pass until the client measured one -- 50 ms a pass at first --, then runs at once; the client reads
  *        one datagram a pass, so it acknowledges the first of its server's flight before it reads the last, which
  *        completes its handshake within the hold. A host too slow for that gets a longer round trip, hence a longer
- *        hold, up to four attempts; one in the shape is required.
+ *        hold, up to four attempts; one in the shape is required. What the client reads of its pacer in its `connected`,
+ *        which the cases around go by, is each time what its server is told.
  */
 TEST(QuicStreamLimit, AServerIsToldTheCloseAloneOfAClientThatLeavesWhileItsLastFlightIsHeld) {
     namespace t = quic_endpoint_loop_limit_test;
@@ -1205,7 +1192,12 @@ TEST(QuicStreamLimit, AServerIsToldTheCloseAloneOfAClientThatLeavesWhileItsLastF
         qb::io::quic::settings settings;
         settings.udp_rx_batch_size = 1;
         client.set_settings(settings);
-        ASSERT_TRUE(start_loopback(server, client));
+        client.leaves_held = true;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config client_tls;
+        client_tls.server_name = "localhost";
+        client_tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
         const auto assumed = client.smoothed_rtt(); // the library's, before the client measured any
         ASSERT_TRUE(assumed.has_value());
         for (int pass = 0; pass < 50 && client.smoothed_rtt() == assumed; ++pass) {
@@ -1215,17 +1207,19 @@ TEST(QuicStreamLimit, AServerIsToldTheCloseAloneOfAClientThatLeavesWhileItsLastF
         const auto measured = client.smoothed_rtt();
         ASSERT_NE(measured, assumed) << "the client measured no round trip";
         ASSERT_TRUE(client.told.empty()) << "the datagram that gave the round trip completed the handshake: " << t::spelled(client.told);
-        ASSERT_TRUE(pump_until([&] { return server.drain_of_peers_close.has_value(); }, std::chrono::seconds(5)))
-            << "the server was told no close of its peer";
+        ASSERT_TRUE(pump_until([&] { return server.drain_of_peers_close.has_value(); }, kHang)) << "the server was told no close of its peer";
         EXPECT_EQ(t::spelled(client.told), "connected 0");
         std::cout << "[  LIMIT   ] a round trip of " << measured->count() / 1000000 << " ms: the server was told " << t::spelled(server.told)
                   << ", then the close, code " << server.closed[0].error_code << '\n';
+        EXPECT_EQ(client.held, server.at_connected.empty()) << "what the client read of its pacer is not what its server was told";
         if (server.at_connected.empty()) {
             ++alone;
-            t::expect_the_close_alone(server);
+            ASSERT_EQ(server.closed.size(), 1u);
+            EXPECT_NE(server.closed[0].connection_id, 0u);
+            EXPECT_EQ(server.closed[0].error_code, 0x0cu) << "APPLICATION_ERROR, in place of the application's code";
+            EXPECT_EQ(server.closed[0].code_space, qb::io::quic::close_code_space::peer_transport);
         }
         server.close();
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
     }
     EXPECT_EQ(alone, 1) << "no attempt had its client's last flight held";
     qb::io::async::listener::current.clear();
@@ -1352,12 +1346,13 @@ namespace quic_endpoint_loop_connected_test {
 
 /// What an endpoint of either role is told, and whether its backend still owed packets when it was told `connected`;
 /// from its first `connected` it closes the connection through the backend itself (`backend()`), never through the
-/// endpoint, with `code`, when `leaves` is set.
+/// endpoint, with `code`, when `leaves` is set and the library's pacer holds nothing back.
 class Telling : public qb::io::async::quic::endpoint {
 public:
     bool                            leaves = false;
     std::uint64_t                   code   = 0;
     bool                            owed   = false; ///< the backend wanted to write in the first `connected` handler
+    bool                            held   = false; ///< the library's pacer kept a packet for a later pass there
     std::vector<std::string>        told;
     qb::io::quic::disconnect_reason reason      = qb::io::quic::disconnect_reason::none;
     std::uint64_t                   closed_with = ~std::uint64_t{0};
@@ -1369,7 +1364,8 @@ protected:
         if (told.size() > 1)
             return;
         owed = backend() && backend()->wants_write();
-        if (!leaves)
+        held = quic_endpoint_loop_pacing_test::holds_back(*backend());
+        if (!leaves || held)
             return;
         if (ev.connection_id == 0)
             backend()->close(code, "bye");
@@ -1398,55 +1394,66 @@ spelled(std::vector<std::string> const &told) {
 
 /**
  * @test The `connected` a read completes is told after that read's packet drain, in both roles: what the library gives
- *       of the read's packets is written before the handler runs -- on this loopback path, the handshake's last flight
+ *       of the read's packets is written before the handler runs -- the handshake's last flight, unless its pacer holds it
  * @brief Huly QB-1284: a read tells its events before it writes its packets. The read that completes a handshake told
  *        `connected` with nothing of it drained -- the client's Finished, the server's HANDSHAKE_DONE in the backend
  *        --, and a close made there through the backend itself (`backend()->close()`) ended the connection before the
  *        library wrote them: the client's server, its handshake never complete, was told a transport close, its
  *        application's code replaced by APPLICATION_ERROR, never `connected`. 3.3.0 drained the read's packets first.
  *        The drain writes what the library gives: its pacer may hold the flight for a later pass on a path of several
- *        milliseconds (3.3.0 too), where no drain makes it leave sooner. On this loopback path it gives it at once.
+ *        milliseconds (3.3.0 too), where no drain makes it leave sooner. A loaded host makes such a path of this loopback:
+ *        a connection whose flight is held when `connected` is told is given up, and another one made.
  *        Row "client": the client closes through its backend from its `connected` (code 7); its server must be told
  *        `connected`, then the close, with that code. Row "server": the server does from its own (code 9). In both,
- *        the backend wants to write nothing when `connected` is told: the drain ran. A pair of the first row whose
- *        flight the pacer held all the same is made again (`pairs_at_most`).
+ *        the backend wants to write nothing when `connected` is told: the drain ran.
  */
 TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldAfterThatReadsPacketDrain) {
     namespace t = quic_endpoint_loop_connected_test;
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
     qb::io::async::init();
-    for (const bool the_client_leaves : {true, false}) {
+    int given_up = 0; // in the row: the leaver's flight was held
+    for (int row = 0; row < 2;) {
+        const bool the_client_leaves = row == 0;
         SCOPED_TRACE(the_client_leaves ? "client" : "server");
-        for (int pair = 1;; ++pair) {
-            t::Telling server;
-            t::Telling client;
-            (the_client_leaves ? client : server).leaves = true;
-            (the_client_leaves ? client : server).code   = the_client_leaves ? 7 : 9;
-            ASSERT_TRUE(start_loopback(server, client));
-            auto &peer = the_client_leaves ? server : client; // told the close the other made
-            ASSERT_TRUE(pump_until([&] { return peer.reason != qb::io::quic::disconnect_reason::none; }, std::chrono::seconds(5)))
-                << "the peer was told no close: " << t::spelled(peer.told);
-            std::cout << "[CONNECTED ] " << (the_client_leaves ? "client" : "server") << " closes from its connected: owed there "
-                      << (the_client_leaves ? client : server).owed << "; its peer was told " << t::spelled(peer.told) << ", reason "
-                      << static_cast<int>(peer.reason) << ", code " << peer.closed_with << '\n';
+        t::Telling server;
+        t::Telling client;
+        auto      &leaver = the_client_leaves ? client : server;
+        leaver.leaves     = true;
+        leaver.code       = the_client_leaves ? 7 : 9;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, tls, {"h3"}));
+        auto &peer = the_client_leaves ? server : client; // told the close the other made
+        ASSERT_TRUE(pump_until([&] { return leaver.held || peer.reason != qb::io::quic::disconnect_reason::none; }, std::chrono::seconds(5)))
+            << "the peer was told no close: " << t::spelled(peer.told);
+        const auto the_drain_ran = [&] {
             EXPECT_FALSE(client.owed) << "the client's backend still wanted to write when it was told connected: no drain ran";
             EXPECT_FALSE(server.owed) << "the server's backend still wanted to write when it was told connected: no drain ran";
-            ASSERT_FALSE(peer.told.empty());
-            const bool held = the_client_leaves && !client.owed && peer.told.front()[0] == '-' && pair < pairs_at_most;
-            if (held) {
-                EXPECT_EQ(peer.closed_with, application_error);
-            } else {
-                EXPECT_EQ(peer.told.front()[0], '+')
-                    << "the peer was told the close of a connection it was not told connected: the flight the library gave stayed unwritten";
-                EXPECT_EQ(peer.reason, qb::io::quic::disconnect_reason::application_close);
-                EXPECT_EQ(peer.closed_with, the_client_leaves ? 7u : 9u) << "the application's code did not reach the peer";
-            }
+        };
+        if (leaver.held) {
+            the_drain_ran();
+            ASSERT_LT(++given_up, 200) << "the library held the flight at every connected";
             client.close();
             server.close();
             static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
-            if (!held)
-                break;
+            continue;
         }
+        std::cout << "[CONNECTED ] " << (the_client_leaves ? "client" : "server") << " closes from its connected: owed there "
+                  << (the_client_leaves ? client : server).owed << "; its peer was told " << t::spelled(peer.told) << ", reason "
+                  << static_cast<int>(peer.reason) << ", code " << peer.closed_with << "; given up before it " << given_up << '\n';
+        the_drain_ran();
+        ASSERT_FALSE(peer.told.empty());
+        EXPECT_EQ(peer.told.front()[0], '+')
+            << "the peer was told the close of a connection it was not told connected: the flight the library gave stayed unwritten";
+        EXPECT_EQ(peer.reason, qb::io::quic::disconnect_reason::application_close);
+        EXPECT_EQ(peer.closed_with, the_client_leaves ? 7u : 9u) << "the application's code did not reach the peer";
+        client.close();
+        server.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
+        ++row;
+        given_up = 0;
     }
     qb::io::async::listener::current.clear();
 }
@@ -1608,13 +1615,20 @@ TEST(QuicEndpointLoop, TheRedialFromTheCloseAReadToldIsToldAtALaterPass) {
 namespace quic_endpoint_loop_limit_test {
 
 /// A client that, from its own `connected`, opens a stream, writes a byte on it and ends its connection: its data and its
-/// close follow its last handshake flight at once.
+/// close follow its last handshake flight at once. When the library's pacer holds that flight back, as on a loaded host, the
+/// close would end the handshake before it: the client then stays, `held`.
 class WritingLeavingClient : public LimitEndpoint {
+public:
+    bool held = false;
+
 protected:
     using LimitEndpoint::dispatch;
     void
     dispatch(qb::io::async::quic::event::connected const &ev) override {
         LimitEndpoint::dispatch(ev);
+        held = quic_endpoint_loop_pacing_test::holds_back(*backend());
+        if (held)
+            return;
         const auto stream = open_bidirectional_stream();
         send_stream_data(stream.id(), std::string_view{"x"}, true);
         close();
@@ -1703,69 +1717,70 @@ public:
  *       connection, until the drain after that close; the open is inert, and nothing it touches is freed (run under
  *       ASan + UBSan too). From its own `connection_closed`, its close told, an open throws "unknown connection" -- and
  *       a server facade that opens a session there keeps none after the close (it kept one nothing cleared) (Huly
- *       QB-1284). A pair whose client's last handshake flight was held tells no `connected`: made again
- *       (`pairs_at_most`).
+ *       QB-1284).
  */
 TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenUntilItsCloseIsTold) {
     namespace t = quic_endpoint_loop_limit_test;
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs";
     qb::io::async::init();
-    for (int pair = 1;; ++pair) {
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    // A server and its client, until the server was told the close -- or, false, until the client's flight was held back.
+    const auto told_the_close = [&](auto &server, t::WritingLeavingClient &client, auto const &closed) {
+        EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}, client_tls, {"h3"}));
+        EXPECT_TRUE(pump_until([&] { return client.held || closed(); }, std::chrono::seconds(5)))
+            << "the server was told no close: " << t::spelled(server.opened);
+        const bool left = !client.held;
+        if (!left)
+            client.close();
+        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
+        return left;
+    };
+    for (int given_up = 0;; ++given_up) {
+        ASSERT_LT(given_up, 200) << "the library held the client's flight at every connected";
         t::OpeningServer        server;
         t::WritingLeavingClient client;
-        ASSERT_TRUE(start_loopback(server, client));
-        ASSERT_TRUE(pump_until(
-            [&] {
+        if (!told_the_close(server, client, [&] {
                 return std::any_of(server.opened.begin(), server.opened.end(),
                                    [](auto const &o) { return o.rfind("connection_closed", 0) == 0; });
-            },
-            std::chrono::seconds(5)))
-            << "the server was told no close: " << t::spelled(server.opened);
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
-        std::cout << "[  LIMIT   ] the opens of a connection closed at once: " << t::spelled(server.opened) << '\n';
+            }))
+            continue;
+        std::cout << "[  LIMIT   ] the opens of a connection closed at once: " << t::spelled(server.opened) << "; given up before it "
+                  << given_up << '\n';
         for (auto const &one : server.opened) {
             if (one.rfind("connection_closed", 0) == 0)
                 EXPECT_EQ(one, "connection_closed threw: Cannot open a QUIC stream on an unknown connection") << "its close told: " << one;
             else
                 EXPECT_NE(one.find(" taken"), std::string::npos) << "its close not told yet: " << one;
         }
-        const bool held = server.told.empty() && pair < pairs_at_most;
-        if (!held) {
-            EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connected taken"), server.opened.end())
-                << t::spelled(server.opened);
-        }
+        EXPECT_NE(std::find(server.opened.begin(), server.opened.end(), "connected taken"), server.opened.end()) << t::spelled(server.opened);
         server.close();
-        qb::io::async::listener::current.clear();
-        if (!held)
-            break;
+        break;
     }
+    qb::io::async::listener::current.clear();
 
     // The same through a server facade: a session opened at `connected` is cleared by the close that follows, and one
     // opened at `connection_closed` is never made -- the open throws --, so the facade holds no session after the close.
-    for (int pair = 1;; ++pair) {
+    for (int given_up = 0;; ++given_up) {
+        ASSERT_LT(given_up, 200) << "the library held the client's flight at every connected";
         t::OpeningFacadeServer  facade;
         t::WritingLeavingClient leaving;
-        ASSERT_TRUE(start_loopback(facade, leaving));
-        ASSERT_TRUE(pump_until([&] { return facade.closed; }, std::chrono::seconds(5)))
-            << "the facade was told no close: " << t::spelled(facade.opened);
-        static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(50)));
+        if (!told_the_close(facade, leaving, [&] { return facade.closed; }))
+            continue;
         std::cout << "[  LIMIT   ] a facade's opens of a connection closed at once: " << t::spelled(facade.opened) << "; sessions after "
-                  << facade.session_count() << '\n';
-        const bool held = facade.opened.size() == 1 && pair < pairs_at_most; // its `connection_closed`'s alone
-        if (!held) {
-            EXPECT_NE(std::find(facade.opened.begin(), facade.opened.end(), "connected taken"), facade.opened.end())
-                << t::spelled(facade.opened);
-        }
+                  << facade.session_count() << "; given up before it " << given_up << '\n';
+        EXPECT_NE(std::find(facade.opened.begin(), facade.opened.end(), "connected taken"), facade.opened.end()) << t::spelled(facade.opened);
         EXPECT_NE(std::find(facade.opened.begin(), facade.opened.end(),
                             "connection_closed threw: Cannot open a QUIC stream on an unknown connection"),
                   facade.opened.end())
             << t::spelled(facade.opened);
         EXPECT_EQ(facade.session_count(), 0u) << "a session is left in the facade after its connection's close";
         facade.close();
-        qb::io::async::listener::current.clear();
-        if (!held)
-            break;
+        break;
     }
+    qb::io::async::listener::current.clear();
 }
 
 // =============================================================================
