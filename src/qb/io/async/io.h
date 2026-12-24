@@ -759,7 +759,7 @@ cut_datagram_under_construction(Component &component) noexcept {
 
 /**
  * @brief The exceptions in flight on this thread: `std::uncaught_exceptions()`, which a publish expression of a
- *        datagram object reads twice (where it begins, where it ends). On Apple's platforms the standard's function
+ *        datagram object reads at its two ends (where it begins, where it ends). On Apple's platforms the standard's function
  *        calls libc++abi's `__cxa_uncaught_exceptions()`, public in its `<cxxabi.h>`: called here it is five
  *        instructions fewer a read (single-stepped, arm64). Everywhere else the standard's own.
  */

@@ -169,14 +169,16 @@ qb::test::global_allocation::admit(std::size_t) noexcept {
 //   3  datagram-loop         what an expression asks of its loop and what it keeps, the debug check of the loop's
 //                            passes, what a handler queued
 #if defined(__linux__)
-/// `udp::socket`'s friend: what the datagram transport asks of its socket, asked by the cases below.
-struct qb::io::udp::socket_test_peer {
+namespace qb::io::udp {
+/// `udp::socket`'s friend: what the datagram transport asks of its socket, asked by the cases below. Defined in the
+/// namespace: a friend declaration alone names no class a qualified definition could find (g++ refuses that spelling).
+struct socket_test_peer {
     static int
-    write_again(qb::io::udp::socket const &socket, const void *data, std::size_t len, qb::io::endpoint const &to,
-                bool &its_destination) noexcept {
-        return socket.write_again(data, len, to, its_destination);
+    write_again(socket const &from, const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) noexcept {
+        return from.write_again(data, len, to, its_destination);
     }
 };
+} // namespace qb::io::udp
 #endif
 
 #ifndef QB_DATAGRAM_CASES
@@ -7738,7 +7740,7 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectWhoseOwnWriteTakesNothingGoesOnReading
 }
 
 // A `write()` that takes nothing FROM ITS FIRST CALL, on an object that is not ending and whose queue no budget
-// left: one statement a request, the output held (a gate, a rate limit of the component's own). The object reads
+// left: one statement a request, the output held (a pause of the component's own, a pace it keeps). The object reads
 // every request that waits, its `write()` is called ONCE a pass as 3.3.0 called it -- the queue's length read before
 // the write tells a call that took nothing from one that sent an empty datagram, with no second call --, and what was
 // held leaves once it writes again. (Red before: two calls a pass; the review's program, on the pace alone: one
