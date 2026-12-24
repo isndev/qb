@@ -645,8 +645,10 @@ struct output_access {
     template <typename T>
     [[nodiscard]] static auto
     seal_completes(T &component) noexcept -> decltype(datagram_transport(component).datagram_begun()) {
-        const bool begun = datagram_transport(component).datagram_begun();
-        datagram_transport(component).seal_datagram();
+        auto &queue = datagram_transport(component);
+        // Usually the last expression sealed it. Only a remembered place needs checking against the queue.
+        const bool begun = queue.datagram_place() != queue.kNoPendingMessage && queue.datagram_begun();
+        queue.seal_datagram();
         return begun;
     }
     template <typename T>
