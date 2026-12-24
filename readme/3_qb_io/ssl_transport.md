@@ -939,7 +939,8 @@ The server-side handshake is driven by the async machinery as each connection is
 you never call `SSL_accept` directly. The same holds for an object you start yourself on qb's TLS socket whose
 handshake is not over, `io<>`, `input<>` or `output<>`, accepted or opened with `n_connect()`, whatever steps you
 made of it before: it ends the handshake before anything is published. An `output<>` hears `eos` for its `start()` at once; when the socket
-has no room for the handshake flight it sends, `eos` comes once that flight has left. For listeners that need mTLS, protocol pinning, or
+has no room for the handshake flight it sends, `eos` comes once that flight has left; the steps the peer's messages
+ask for afterwards tell none. For listeners that need mTLS, protocol pinning, or
 specific cipher policy, configure the context (or the listener's forwarding methods) before
 `listen()`.
 

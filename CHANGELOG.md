@@ -4265,7 +4265,8 @@ policy.
   no room for then is sent at the `start()`. `io<>` and `input<>` send that of a later handshake too, at the `start()` or
   at the `resume_reading()`; `output<>`, which reads nothing, at its next output, as before. A handshake that fails ends
   the object once, with its error. An `output<>` hears `eos` for its `start()` at once, as before; when the
-  socket has no room for its first flight, `eos` comes once that flight has left. `ssl::socket::read_wants_write()` says
+  socket has no room for its first flight, `eos` comes once that flight has left. The steps its peer's messages ask for
+  tell none, made again for want of room or not. `ssl::socket::read_wants_write()` says
   what the objects ask at `start()`: before the end of the first handshake it speaks of the step to make -- true from a
   connect until this side's ClientHello, and after a step the socket refused, whoever made it. A transport whose
   socket holds qb's TLS socket as a member keeps the earlier behaviour. As before, the connector steps the socket type
