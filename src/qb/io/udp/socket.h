@@ -353,7 +353,7 @@ public:
 
 #if !defined(_WIN32)
 
-protected:
+private: // the transport's questions: no member a program's own name can meet
     friend class qb::io::transport::udp;
 
     /// Whether `to` names the peer this socket is connected to (getpeername()): the same address -- an AF_UNIX path
@@ -411,6 +411,7 @@ protected:
      */
     [[nodiscard]] int write_again(const void *data, std::size_t len, qb::io::endpoint const &to, bool &its_destination) const noexcept;
 
+private:
     /**
      * @brief Whether this socket's send buffer has room for one more datagram (Linux only): what it has sent that no
      *        receiver has read yet (`SIOCOUTQ`) is under `SO_SNDBUF` -- the kernel's own test, made before it looks at
@@ -425,7 +426,7 @@ protected:
 
 #if defined(__linux__)
 
-protected:
+private:
     friend class qb::io::transport::udp;
 
     /// Whether `to` names the AF_UNIX peer this socket was adopted connected to (`_peer`), compared in memory -- no
