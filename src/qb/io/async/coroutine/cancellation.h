@@ -310,14 +310,19 @@ private:
         if (s)
             ++s->refs;
     }
+    // Out of line: a copy of a token that is not the last -- a context passed by value, one per `ask` -- is released where
+    // it stands, in a decrement and a test, and its moved-from source in nothing.
+    QB_NOINLINE static void
+    destroy(state *s) noexcept {
+        if (s->_child_links)
+            delete static_cast<child_state *>(s);
+        else
+            delete s;
+    }
     static void
     release(state *s) noexcept {
-        if (s && --s->refs == 0) {
-            if (s->_child_links)
-                delete static_cast<child_state *>(s);
-            else
-                delete s;
-        }
+        if (s && --s->refs == 0) [[unlikely]]
+            destroy(s);
     }
 
     struct state_keep {
@@ -1123,60 +1128,35 @@ make_cancellable(task<T> &&task, cancellation_token token, bool throw_on_cancel 
  * Registers the coroutine handle with the token so that cancel() schedules
  * it immediately instead of polling every 10ms.
  */
+namespace detail {
 /**
- * @brief Awaiter for sleep with immediate wake on cancellation.
+ * @brief A sleep that ends at its time or at its token's cancellation: `await_resume()` says whether the token is cancelled.
  *
- * Uses a shared_ptr<sleep_state> and a static free function (not a lambda) for the
- * timer coroutine, so the coroutine frame captures its arguments by value as function
- * parameters — not via a lambda closure that could dangle when await_suspend returns.
+ * Holds the timer itself, in the awaiting coroutine's frame: no shared state and no second coroutine. A cancel ends
+ * the sleep through `timer_awaiter::wake()`, which stops the timer and queues the frame once.
  */
-struct cancellable_sleep_awaiter {
+struct sleep_or_cancel {
     static constexpr char const *qb_suspension_kind = "sleep"; ///< suspension tracking (coroutine/tracking.h)
-
-    // Plain bool: single-thread cooperative — the on_cancel callback and the
-    // timer_task coroutine run on the same thread and never concurrently.
-    struct sleep_state {
-        bool                    resumed{false};
-        std::coroutine_handle<> handle;
-        // The detached timer_task driving the sleep. On early cancel we tear it
-        // down through this handle so its frame + ev_timer are reclaimed now
-        // instead of lingering parked on the full original duration.
-        std::coroutine_handle<> timer_handle{};
-    };
 
     qb::duration                    duration;
     cancellation_token              token;
+    std::optional<timer_awaiter>    timer;                            ///< armed while suspended
     cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended
-    std::shared_ptr<sleep_state>    state;                            ///< shared with the cancel hook + the detached timer_task
 
-    // The deleted copy below → non-aggregate; provide the ctor cancellable_sleep() uses.
-    cancellable_sleep_awaiter(qb::duration d, cancellation_token t)
+    sleep_or_cancel(qb::duration d, cancellation_token t)
         : duration(d)
         , token(std::move(t)) {}
 
-    // Neither copyable nor movable (Huly QB-1000): see cancellation_awaiter; its destructor also resolves the shared
-    // state and reclaims the sleep's timer.
-    cancellable_sleep_awaiter(const cancellable_sleep_awaiter &)            = delete;
-    cancellable_sleep_awaiter(cancellable_sleep_awaiter &&)                 = delete;
-    cancellable_sleep_awaiter &operator=(const cancellable_sleep_awaiter &) = delete;
-    cancellable_sleep_awaiter &operator=(cancellable_sleep_awaiter &&)      = delete;
+    // Neither copyable nor movable (Huly QB-1000): the hook and the timer name this awaiter by its address.
+    sleep_or_cancel(const sleep_or_cancel &)            = delete;
+    sleep_or_cancel(sleep_or_cancel &&)                 = delete;
+    sleep_or_cancel &operator=(const sleep_or_cancel &) = delete;
+    sleep_or_cancel &operator=(sleep_or_cancel &&)      = delete;
 
-    ~cancellable_sleep_awaiter() {
-        // Without this, a `co_await ctx.sleep(...)` loop on the long-lived actor scope token
-        // accumulated one dead registration per iteration (the original unbounded-growth bug).
+    // Destroyed while still parked, the hook leaves the token first; the timer, destroyed next, stops itself and
+    // forgets the frame (~timer_awaiter).
+    ~sleep_or_cancel() {
         _hook.unlink();
-        // Mark the shared state resolved BEFORE reclaiming the timer, so nothing that still
-        // holds the state (the detached timer_task) wakes our freed frame. Mirrors
-        // cancellable_operation::awaiter's `task_done = true`.
-        if (state)
-            state->resumed = true;
-        // Destroyed while still parked (the awaiter unwound mid-sleep — e.g. a when_any/race loser
-        // reclaim, where this branch loses): the detached timer_task still holds `state` and would
-        // later schedule_via_current(state->handle) on our freed frame. Tear it down. Mirrors
-        // with_deadline_timeout_awaiter; cancel_spawned is a no-op once the timer already fired
-        // (timer_task clears timer_handle then, so a reused address is never mistakenly reclaimed).
-        if (state && state->timer_handle)
-            detail::cleanup_cancel_spawned(std::exchange(state->timer_handle, {}));
     }
 
     [[nodiscard]] bool
@@ -1184,54 +1164,55 @@ struct cancellable_sleep_awaiter {
         return token.is_cancelled();
     }
 
+    // awaiter-tracking: delegates to timer_awaiter::await_suspend, which records the suspension
     void
     await_suspend(std::coroutine_handle<> h) {
-        ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        // Member (not a local) so the destructor can reclaim the detached timer on a
-        // destroy-while-parked teardown — the awaiter keeps its own ref to the shared state.
-        state         = std::make_shared<sleep_state>();
-        state->handle = h;
-        // Linked by its address (this awaiter is neither copied nor moved): `cancel()` fires on_token_cancelled,
-        // which wakes the coroutine at once and reclaims the timer.
+        timer.emplace(duration, detail::thread_listener_loop());
+        timer->await_suspend(h);
         (void) token.link(_hook);
-        state->timer_handle = coro_scheduler().spawn_tracked(timer_task(duration, {state, state->timer_handle}));
     }
 
-    void
+    [[nodiscard]] bool
     await_resume() {
-        token.throw_if_cancelled();
+        if (timer)
+            timer->await_resume();
+        return token.is_cancelled();
     }
 
 private:
     static void
     on_token_cancelled(void *self) noexcept {
-        const auto s = static_cast<cancellable_sleep_awaiter *>(self)->state; // a copy: it outlives the awaiter
-        if (!s->resumed) {
-            s->resumed = true;
-            // Reclaim the detached timer_task NOW rather than letting it stay
-            // parked on the (e.g. multi-second) original sleep — otherwise its
-            // frame leaks until the timer fires, or for the rest of the thread's
-            // life on a core whose listener is never torn down (Main::start(false)).
-            if (s->timer_handle)
-                detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
-            schedule_via_current(s->handle);
-        }
+        static_cast<sleep_or_cancel *>(self)->timer->wake();
     }
+};
 
-    // Static function: d and s are VALUE parameters stored in the coroutine frame.
-    // Never use a lambda here — the compiler may store a pointer to the local lambda
-    // object rather than a copy, causing a dangling reference after await_suspend returns.
-    static task<void>
-    timer_task(qb::duration d, detail::spawned_state<sleep_state> s) {
-        co_await sleep(d);
-        // The timer has fired: its frame self-reclaims at final_suspend, so clear the tracked
-        // handle. A stale handle here would let a later dtor/cancel cancel_spawned() an unrelated
-        // frame that reused the address (mirrors deadline_timer_task).
-        s->timer_handle = {};
-        if (!s->resumed) {
-            s->resumed = true;
-            schedule_via_current(s->handle);
-        }
+/// Awaited last in a `task<void>`: the task ends with `cancelled_error`, as by a throw there, and nothing is unwound.
+struct end_cancelled {
+    [[nodiscard]] static bool
+    await_ready() noexcept {
+        return false;
+    }
+    // awaiter-tracking: never suspends
+    [[nodiscard]] static bool
+    await_suspend(std::coroutine_handle<task<void>::promise_type> self) {
+        self.promise().exception_ = std::make_exception_ptr(cancelled_error());
+        return false;
+    }
+    static void
+    await_resume() noexcept {}
+};
+} // namespace detail
+
+/**
+ * @brief Awaiter for sleep with immediate wake on cancellation: `await_resume()` throws `cancelled_error` then.
+ */
+struct cancellable_sleep_awaiter : detail::sleep_or_cancel {
+    using detail::sleep_or_cancel::sleep_or_cancel;
+
+    void
+    await_resume() {
+        if (detail::sleep_or_cancel::await_resume())
+            throw cancelled_error();
     }
 };
 
@@ -1244,7 +1225,8 @@ private:
  */
 inline task<void>
 cancellable_sleep(qb::duration duration, cancellation_token token) {
-    co_await cancellable_sleep_awaiter{duration, std::move(token)};
+    if (co_await detail::sleep_or_cancel{duration, std::move(token)})
+        co_await detail::end_cancelled{}; // the one throw is where this task is awaited
 }
 
 namespace detail {
