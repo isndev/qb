@@ -2288,11 +2288,16 @@ class Hooked : public Facade<Hooked<Facade>, qb::io::test::DummyQuicStreamSessio
 public:
     std::function<void(qb::io::test::DummyQuicStreamSession &)> hook;
     std::vector<std::uint64_t>                                  opened; ///< the streams its hook ran for
-    std::uint64_t                                               peer = 0;
+    std::uint64_t                                               peer   = 0;
+    bool                                                        closed = false;
 
     void
     on(qb::io::async::quic::event::connected const &ev) {
         peer = ev.connection_id;
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &) {
+        closed = true;
     }
     void
     on(qb::io::test::DummyQuicStreamSession &session) {
@@ -2340,6 +2345,36 @@ TEST(QuicEndpointLoop, AStreamItsCreationHookResetLeavesNoMarkOnceItClosed) {
         EXPECT_EQ(server.open_unidirectional_stream_session(server.peer), nullptr);
         ASSERT_EQ(server.opened.size(), 1u);
         EXPECT_FALSE(server.is_ended_stream(server.peer, server.opened[0])) << "the connection ended and the mark stayed";
+        client.close();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A connection a creation hook closed on a stream's first data leaves no mark of that stream, natively
+ * @brief Huly QB-1284: the stream is refused and marked under the dispatch of its data, and the connection's close, told
+ *        once that dispatch returned, takes the mark away.
+ */
+TEST(QuicEndpointLoop, AStreamWhoseCreationHookClosedItsConnectionOnItsFirstDataLeavesNoMark) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_endpoint_loop_mark_test;
+    qb::io::async::init();
+    {
+        t::Hooked<qb::io::async::quic::server>    server;
+        t::Hooked<qb::io::async::quic::connector> client;
+        establish_loopback(server, client);
+        const auto peer = server.peer;
+        server.hook     = [&server, peer](qb::io::test::DummyQuicStreamSession &) {
+            if (server.opened.size() == 2) // the first one runs as the stream starts, whose refusal marks nothing
+                server.close_connection(peer);
+            throw std::runtime_error("the creation hook");
+        };
+        const auto stream = client.open_unidirectional_stream();
+        client.send_stream_data(0, stream.id(), "data", false);
+        EXPECT_TRUE(pump_until([&] { return server.closed; }, std::chrono::seconds(10))) << "the connection's close was not told";
+        EXPECT_EQ(server.opened, (std::vector<std::uint64_t>{stream.id(), stream.id()}));
+        EXPECT_FALSE(server.is_ended_stream(peer, stream.id())) << "the connection ended and the mark stayed";
         client.close();
         server.close();
     }

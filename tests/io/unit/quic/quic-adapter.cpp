@@ -16113,9 +16113,16 @@ enum class act {
     throws,
     unregisters,
     closes_the_connection,
+    closes_the_connection_then_throws,
+    closes_the_server,
+    clears_its_connection,
+    clears_every_session,
     stops_then_throws,
     resets_another_then_throws
 };
+/// Where a stream's session is made: the application opens the stream, a facade of one's own feeds its first data outside
+/// any dispatch, a drain of the endpoint's events dispatches them.
+enum class door { opened, fed, dispatched };
 constexpr std::uint64_t peer = 42;
 
 /// A server of sessions of one type. It also feeds a stream itself, outside any dispatch, as a facade of one's own may.
@@ -16156,6 +16163,19 @@ struct Rig {
         server.reset_stream(peer, stream_id, 5);
         raw->reset_reports_close = !told_once;
     }
+    /// The stream 0 of the peer through one door. Its session, when an open made one.
+    Session *
+    enter(door by) {
+        if (by == door::opened)
+            return server.open_bidirectional_stream_session(peer); // the fake opens stream 0
+        if (by == door::fed)
+            static_cast<void>(server.admit({peer, 0, std::string_view{"data"}, false}));
+        else {
+            quic_adapter_test::queue_stream_data(*raw, peer, 0, "data");
+            server.poll();
+        }
+        return nullptr;
+    }
     void
     run(act what, std::uint64_t stream_id) {
         if (what == act::resets || what == act::resets_then_throws)
@@ -16167,36 +16187,39 @@ struct Rig {
             server.reset_stream(peer, stream_id + 40, 5);
             raw->reset_reports_close = false;
         }
-        if (what == act::resets_then_throws || what == act::throws || what == act::stops_then_throws || what == act::resets_another_then_throws)
-            throw std::runtime_error("the creation hook");
-        if (what == act::unregisters)
-            server.unregisterSession(peer, stream_id);
-        if (what == act::closes_the_connection) {
+        if (what == act::closes_the_connection || what == act::closes_the_connection_then_throws) {
             server.close_connection(peer);
             raw->reset_reports_close = false; // nothing more is told of a connection that is gone, as natively
         }
+        if (what == act::resets_then_throws || what == act::throws || what == act::stops_then_throws || what == act::resets_another_then_throws
+            || what == act::closes_the_connection_then_throws)
+            throw std::runtime_error("the creation hook");
+        if (what == act::unregisters)
+            server.unregisterSession(peer, stream_id);
+        if (what == act::closes_the_server)
+            server.close();
+        if (what == act::clears_its_connection)
+            server.clearSessions(peer);
+        if (what == act::clears_every_session)
+            server.clearSessions();
     }
 };
 
-/// Each act of a hook on the stream it runs for, opened or fed: refused but by the first, and no mark left.
+/// Each act of a hook on the stream it runs for, through one door: refused but by the first, and no mark left.
 template <typename Session>
 void
-no_mark_outlives_a_refused_stream(bool fed) {
+no_mark_outlives_a_refused_stream(door by) {
     for (const bool told_once : {false, true}) {
         for (const auto what :
-             {act::nothing, act::resets, act::resets_then_throws, act::throws, act::unregisters, act::closes_the_connection}) {
-            if (fed && what == act::closes_the_connection)
-                continue; // its data is the connection's own, dispatched: the close is told after it
-            SCOPED_TRACE((fed ? "fed, act " : "opened, act ") + std::to_string(static_cast<int>(what))
+             {act::nothing, act::resets, act::resets_then_throws, act::throws, act::unregisters, act::closes_the_connection,
+              act::closes_the_connection_then_throws, act::closes_the_server}) {
+            SCOPED_TRACE("door " + std::to_string(static_cast<int>(by)) + ", act " + std::to_string(static_cast<int>(what))
                          + (told_once ? ", told once" : ", told at each reset"));
             Rig<Session> rig{told_once};
             rig.server.hook = [&rig, what](Session &session) {
                 rig.run(what, session.id());
             };
-            if (fed)
-                static_cast<void>(rig.server.admit({peer, 0, std::string_view{"data"}, false}));
-            else
-                static_cast<void>(rig.server.open_bidirectional_stream_session(peer)); // the fake opens stream 0
+            static_cast<void>(rig.enter(by));
             EXPECT_EQ(rig.server.session_count(), what == act::nothing ? 1u : 0u);
             EXPECT_FALSE(rig.server.is_ended_stream(peer, 0)) << "the stream closed and its mark stayed";
         }
@@ -16230,24 +16253,26 @@ no_mark_outlives_a_stream_reset_under_two_hooks() {
 }
 
 /// A refused stream whose close is still to come -- a backend that tells none at the reset -- is remembered as ended:
-/// nothing more of it admits a session. The close of one half told under the hook, or of another stream, is not its close.
+/// nothing more of it admits a session. The close of one half told under the hook, or of another stream, is not its close,
+/// nor is its connection's sessions being cleared by the program.
 template <typename Session>
 void
 a_refused_stream_still_open_is_marked() {
-    for (const bool fed : {false, true}) {
-        for (const auto what : {act::throws, act::unregisters, act::stops_then_throws, act::resets_another_then_throws}) {
-            SCOPED_TRACE((fed ? "fed, act " : "opened, act ") + std::to_string(static_cast<int>(what)));
+    for (const auto by : {door::opened, door::fed, door::dispatched}) {
+        for (const auto what :
+             {act::throws, act::unregisters, act::stops_then_throws, act::resets_another_then_throws, act::clears_its_connection,
+              act::clears_every_session}) {
+            SCOPED_TRACE("door " + std::to_string(static_cast<int>(by)) + ", act " + std::to_string(static_cast<int>(what)));
             Rig<Session> rig{false};
             rig.raw->reset_reports_close = false;
             rig.server.hook              = [&rig, what](Session &session) {
                 rig.run(what, session.id());
             };
-            if (fed)
-                static_cast<void>(rig.server.admit({peer, 0, std::string_view{"data"}, false}));
-            else
-                static_cast<void>(rig.server.open_bidirectional_stream_session(peer));
+            static_cast<void>(rig.enter(by));
             EXPECT_EQ(rig.raw->reset_stream_id, 0u);
-            EXPECT_TRUE(rig.server.is_ended_stream(peer, 0)) << "a stream not closed yet was not remembered as ended";
+            // Under a dispatch the close of the peer's half is told once the data's handlers returned: nothing more comes.
+            const bool none_to_come = what == act::stops_then_throws && by == door::dispatched;
+            EXPECT_EQ(rig.server.is_ended_stream(peer, 0), !none_to_come);
         }
     }
 }
@@ -16267,6 +16292,101 @@ a_refusal_after_a_reset_one_is_marked() {
     EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr);
     EXPECT_TRUE(rig.server.is_ended_stream(peer, 3)) << "the refusal took the answer of the one before it";
 }
+
+/// Two refusals, one under the other's hook, each of a stream its hook reset or left open: each stream is marked by its
+/// own refusal alone, when its close is still to come.
+template <typename Session>
+void
+two_nested_refusals_each_answer_for_their_stream() {
+    for (const bool outer_resets : {false, true}) {
+        for (const bool inner_resets : {false, true}) {
+            SCOPED_TRACE(std::string{outer_resets ? "the outer one reset" : "the outer one open"}
+                         + (inner_resets ? ", the inner one reset" : ", the inner one open"));
+            Rig<Session> rig{true};
+            const auto   ends = [&rig](std::uint64_t stream_id, bool resets) {
+                rig.raw->reset_reports_close = resets; // the close of a reset stream, told there; the refusal's reset tells none
+                if (resets)
+                    rig.server.reset_stream(peer, stream_id, 5);
+                rig.raw->reset_reports_close = false;
+                throw std::runtime_error("the creation hook");
+            };
+            rig.server.hook = [&](Session &session) {
+                if (session.id() == 0)
+                    EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr); // stream 3
+                ends(session.id(), session.id() == 0 ? outer_resets : inner_resets);
+            };
+            EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
+            EXPECT_EQ(rig.server.is_ended_stream(peer, 0), !outer_resets);
+            EXPECT_EQ(rig.server.is_ended_stream(peer, 3), !inner_resets);
+        }
+    }
+}
+
+/// The connection of two streams, one opened under the other's creation hook, closed by the inner hook: neither leaves a
+/// mark. A connection the endpoint was never told `connected`, another one's sessions cleared under its stream's hook, is
+/// still there: that stream is marked.
+template <typename Session>
+void
+a_mark_goes_by_its_own_connection() {
+    {
+        Rig<Session> rig{true};
+        rig.server.hook = [&](Session &session) {
+            if (session.id() == 0)
+                EXPECT_EQ(rig.server.open_unidirectional_stream_session(peer), nullptr); // stream 3
+            else
+                rig.run(act::closes_the_connection, session.id());
+        };
+        EXPECT_EQ(rig.server.open_bidirectional_stream_session(peer), nullptr); // stream 0
+        EXPECT_FALSE(rig.server.is_ended_stream(peer, 0)) << "the outer stream's mark stayed past its connection";
+        EXPECT_FALSE(rig.server.is_ended_stream(peer, 3)) << "the inner stream's mark stayed past its connection";
+    }
+    Rig<Session> rig{true};
+    rig.raw->reset_reports_close = false;
+    rig.server.hook              = [&](Session &) {
+        rig.server.clearSessions(peer);
+        throw std::runtime_error("the creation hook");
+    };
+    static_cast<void>(rig.server.admit({9, 0, std::string_view{"data"}, false}));
+    EXPECT_TRUE(rig.server.is_ended_stream(9, 0)) << "a stream not closed yet was not remembered as ended";
+}
+
+/// A server whose stream 0 a session left with four bytes of its input unread: taken out of the registry, held here. The
+/// next session registered for that stream gives them back, and outside a dispatch that credit drains the events the fake
+/// then queues (`credit_step`). A reset tells no close but one the case asks for.
+struct Owing : Rig<qb::io::test::DummyQuicStreamSession> {
+    using session_type = qb::io::test::DummyQuicStreamSession;
+    std::shared_ptr<session_type> held;
+    std::vector<std::uint64_t>    hooks; ///< the streams a creation hook ran for since
+
+    Owing()
+        : Rig{true} {
+        raw->reset_reports_close = false;
+        static_cast<void>(server.admit({peer, 0, std::string_view{"data"}, false}));
+        held = server.session_handle(peer, 0);
+        server.unregisterSession(peer, 0);
+        EXPECT_EQ(server.taken_out_count(), 1u);
+        EXPECT_EQ(raw->extended_bytes, 0u) << "nothing is owed: the case proves nothing";
+    }
+    /// Opens stream 0 again, `hook` run for each session made, `queue` once inside the credit.
+    session_type *
+    open(std::function<void(session_type &)> hook, std::function<void()> queue) {
+        server.hook = [this, hook = std::move(hook)](session_type &session) {
+            hooks.push_back(session.id());
+            hook(session);
+        };
+        raw->credit_step    = std::move(queue);
+        auto *const session = server.open_bidirectional_stream_session(peer);
+        EXPECT_GE(raw->extended_bytes, 4u) << "what the first session held was not given back";
+        EXPECT_FALSE(raw->credit_step) << "no credit was made: the case proves nothing";
+        return session;
+    }
+    void
+    close_told(std::uint64_t stream_id) {
+        raw->reset_reports_close = true;
+        server.reset_stream(peer, stream_id, 5);
+        raw->reset_reports_close = false;
+    }
+};
 } // namespace quic_adapter_mark_test
 
 /**
@@ -16276,18 +16396,23 @@ a_refusal_after_a_reset_one_is_marked() {
  *        mark stayed until the connection ended, and past the connection's own end it stayed for good.
  */
 TEST(QuicAdapterServer, ARefusedStreamItsHookResetLeavesNoMarkWhenItWasOpened) {
-    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<qb::io::test::DummyQuicStreamSession>(false);
-    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<quic_adapter_test::OwnQuicStreamSession>(false);
+    using quic_adapter_mark_test::door;
+    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<qb::io::test::DummyQuicStreamSession>(door::opened);
+    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<quic_adapter_test::OwnQuicStreamSession>(door::opened);
 }
 
 /**
- * @test Data fed outside a dispatch leaves no mark of a stream its creation hook reset
- * @brief Huly QB-1284: the refusal of a stream's data marked it as an open's did, after the only close it is told. Under
- *        a dispatch that close comes after the read and takes the mark away.
+ * @test A stream's first data leaves no mark once the stream closed, whatever its creation hook did
+ * @brief Huly QB-1284: the refusal of a stream's data marked it as an open's did, after the only close it is told -- the
+ *        stream's, or its connection's -- when the data is fed outside a dispatch. Under a dispatch both are told once
+ *        the data's handlers returned, after the mark, and take it away.
  */
 TEST(QuicAdapterServer, ARefusedStreamItsHookResetLeavesNoMarkWhenItWasFed) {
-    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<qb::io::test::DummyQuicStreamSession>(true);
-    quic_adapter_mark_test::no_mark_outlives_a_refused_stream<quic_adapter_test::OwnQuicStreamSession>(true);
+    using quic_adapter_mark_test::door;
+    for (const auto by : {door::fed, door::dispatched}) {
+        quic_adapter_mark_test::no_mark_outlives_a_refused_stream<qb::io::test::DummyQuicStreamSession>(by);
+        quic_adapter_mark_test::no_mark_outlives_a_refused_stream<quic_adapter_test::OwnQuicStreamSession>(by);
+    }
 }
 
 /// @test A stream opened under another's creation hook, and one of the two reset there, leave no mark (Huly QB-1284)
@@ -16302,4 +16427,97 @@ TEST(QuicAdapterServer, ARefusedStreamWhoseCloseIsStillToComeIsMarked) {
     quic_adapter_mark_test::a_refused_stream_still_open_is_marked<quic_adapter_test::OwnQuicStreamSession>();
     quic_adapter_mark_test::a_refusal_after_a_reset_one_is_marked<qb::io::test::DummyQuicStreamSession>();
     quic_adapter_mark_test::a_refusal_after_a_reset_one_is_marked<quic_adapter_test::OwnQuicStreamSession>();
+}
+
+/// @test Two streams refused, one under the other's creation hook, are each marked by their own refusal (Huly QB-1284)
+TEST(QuicAdapterServer, TwoRefusalsOneUnderTheOthersHookEachAnswerForTheirStream) {
+    quic_adapter_mark_test::two_nested_refusals_each_answer_for_their_stream<qb::io::test::DummyQuicStreamSession>();
+    quic_adapter_mark_test::two_nested_refusals_each_answer_for_their_stream<quic_adapter_test::OwnQuicStreamSession>();
+}
+
+/// @test A connection closed or cleared under a creation hook answers for its own streams alone (Huly QB-1284)
+TEST(QuicAdapterServer, AMarkGoesWithItsOwnConnectionsClose) {
+    quic_adapter_mark_test::a_mark_goes_by_its_own_connection<qb::io::test::DummyQuicStreamSession>();
+    quic_adapter_mark_test::a_mark_goes_by_its_own_connection<quic_adapter_test::OwnQuicStreamSession>();
+}
+
+/**
+ * @test A stream refused with its close told leaves no mark when the registration's credit admits another stream
+ * @brief Huly QB-1284: what a session taken out of the stream owed is given back before the open returns, and outside a
+ *        dispatch that credit drains the endpoint's events. The refusal was marked after it, by what the last admission
+ *        had answered: another stream's, whose hook had accepted it.
+ */
+TEST(QuicAdapterServer, ARefusedStreamItsHookResetLeavesNoMarkWhenItsCreditAdmitsAnotherStream) {
+    quic_adapter_mark_test::Owing rig;
+    auto *const                   session = rig.open(
+        [&rig](qb::io::test::DummyQuicStreamSession &made) {
+            if (made.id() == 0)
+                rig.close_told(0);
+        },
+        [&rig] { quic_adapter_test::queue_stream_data(*rig.raw, quic_adapter_mark_test::peer, 4, "data"); });
+    EXPECT_EQ(session, nullptr);
+    EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4}));
+    EXPECT_FALSE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 0)) << "the stream closed and its mark stayed";
+    EXPECT_EQ(rig.server.session_count(), 1u);
+}
+
+/**
+ * @test A refused stream still open is marked before the registration's credit tells anything more of it
+ * @brief Huly QB-1284: another stream refused under that credit, its close told, left the first one unmarked; and what
+ *        the batch still held for the first one admitted a second session in the middle of it.
+ */
+TEST(QuicAdapterServer, ARefusedStreamStillOpenIsMarkedBeforeItsCreditTellsMoreOfIt) {
+    quic_adapter_mark_test::Owing rig;
+    auto *const                   session = rig.open(
+        [&rig](qb::io::test::DummyQuicStreamSession &made) {
+            if (made.id() == 0)
+                rig.server.unregisterSession(quic_adapter_mark_test::peer, 0);
+            else
+                rig.close_told(made.id());
+        },
+        [&rig] {
+            quic_adapter_test::queue_stream_data(*rig.raw, quic_adapter_mark_test::peer, 4, "data");
+            quic_adapter_test::queue_stream_data(*rig.raw, quic_adapter_mark_test::peer, 0, "more");
+        });
+    EXPECT_EQ(session, nullptr);
+    EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4})) << "a second session was admitted in the middle of the stream";
+    EXPECT_TRUE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 0)) << "a stream not closed yet was not remembered as ended";
+    EXPECT_FALSE(rig.server.is_ended_stream(quic_adapter_mark_test::peer, 4));
+    EXPECT_EQ(rig.server.session_count(), 0u);
+}
+
+/**
+ * @test A stream opened whose session the registration's credit loses is marked and reset only while it is its own
+ * @brief Huly QB-1284: the session was admitted, and the drain of the credit owed told its stream's whole close, or its
+ *        connection's: the open marked and reset a stream already closed, and no close came to take that mark away. A
+ *        session a handler took out there leaves its stream refused, as before; one another session replaced there leaves
+ *        the stream that session's.
+ */
+TEST(QuicAdapterServer, AStreamOpenedWhoseSessionItsCreditLosesIsMarkedOnlyWhileItIsItsOwn) {
+    namespace t = quic_adapter_mark_test;
+    enum class loss { its_stream_closed, its_connection_closed, taken_out, replaced };
+    for (const auto how : {loss::its_stream_closed, loss::its_connection_closed, loss::taken_out, loss::replaced}) {
+        SCOPED_TRACE("loss " + std::to_string(static_cast<int>(how)));
+        t::Owing    rig;
+        auto *const session = rig.open(
+            [&rig, how](qb::io::test::DummyQuicStreamSession &made) {
+                if (made.id() != 4)
+                    return;
+                rig.server.unregisterSession(t::peer, 0);
+                if (how == loss::replaced)
+                    EXPECT_NE(rig.server.register_stream_session(t::peer, 0), nullptr);
+            },
+            [&rig, how] {
+                if (how == loss::its_stream_closed)
+                    quic_adapter_test::queue_stream_closed(*rig.raw, t::peer, 0, qb::io::quic::stream_close_reason::finished);
+                else if (how == loss::its_connection_closed)
+                    rig.raw->queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, t::peer, 0, 0, "gone", {}});
+                else
+                    quic_adapter_test::queue_stream_data(*rig.raw, t::peer, 4, "data"); // its hook does it
+            });
+        EXPECT_EQ(session, nullptr);
+        EXPECT_EQ(rig.server.is_ended_stream(t::peer, 0), how == loss::taken_out);
+        EXPECT_EQ(rig.raw->reset_stream_calls, how == loss::taken_out ? 1 : 0);
+        EXPECT_EQ(rig.server.stream_session(t::peer, 0) != nullptr, how == loss::replaced);
+    }
 }
