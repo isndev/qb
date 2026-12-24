@@ -58,43 +58,79 @@
 
 #define Derived static_cast<_Derived &>(*this)
 
+// Where no pointer to the class's member can be made -- a template, an overload set --, it hides one that can.
+#define QB_GIVEN_BY_THE_COMPONENT(name)                                                                   \
+    {                                                                                                     \
+        if constexpr (requires { typename std::type_identity_t<decltype(&T::name)>; })                    \
+            return detail::given_by<decltype(&T::name), detail::component_t<T>>;                          \
+        else                                                                                              \
+            return !requires { typename std::type_identity_t<decltype(&detail::component_t<T>::name)>; }; \
+    }
+
 // What `detail::class_operations` asks of the class on an io base, asked by that base: with its access, which a class may
 // give to it alone. The uses are those 3.3.0 made of each member. For the two bases that a component of qb's is built on.
-#define QB_ASKS_THE_CLASS                                                                                              \
-    friend struct detail::class_operations;                                                                            \
-    template <detail::operation Asked, typename T>                                                                     \
-    [[nodiscard]] static constexpr bool qb_class_answers() noexcept {                                                  \
-        using enum detail::operation;                                                                                  \
-        if constexpr (Asked == shared)                                                                                 \
-            return requires(T &object, std::shared_ptr<void> &held) { held = object.shared(); };                       \
-        else if constexpr (Asked == write)                                                                             \
-            return requires(T &object) {                                                                               \
-                static_cast<bool>(object.write() < 0);                                                                 \
-                static_cast<std::size_t>(object.write());                                                              \
-            };                                                                                                         \
-        else if constexpr (Asked == max_write_buffer_size)                                                             \
-            return requires(T &object) { static_cast<std::size_t>(object.max_write_buffer_size()); };                  \
-        else if constexpr (Asked == read)                                                                              \
-            return requires(T &object) { static_cast<std::size_t>(object.read()); };                                   \
-        else if constexpr (Asked == flush)                                                                             \
-            return requires(T &object) { object.flush(std::size_t{}); };                                               \
-        else if constexpr (Asked == eof)                                                                               \
-            return requires(T &object) { object.eof(); };                                                              \
-        else if constexpr (Asked == reset_input)                                                                       \
-            return requires(T &object) { object.in().reset(); };                                                       \
-        else if constexpr (Asked == close)                                                                             \
-            return requires(T &object) { object.close(); };                                                            \
-        else                                                                                                           \
-            return requires { typename std::bool_constant<static_cast<bool>(T::do_read)>; };                           \
-    }                                                                                                                  \
-    template <detail::operation Asked, typename T>                                                                     \
-    [[nodiscard]] static constexpr bool qb_component_answers() noexcept {                                              \
-        static_assert(Asked == detail::operation::shared);                                                             \
-        return requires { requires std::is_same_v<decltype(&T::shared), decltype(&detail::component_t<T>::shared)>; }; \
-    }                                                                                                                  \
-    template <typename T>                                                                                              \
-    QB_GNU_ALWAYS_INLINE static void qb_reset_input(T &object) noexcept {                                              \
-        detail::asked<detail::operation::reset_input>(object).in().reset();                                            \
+#define QB_ASKS_THE_CLASS                                                                                                                \
+    friend struct detail::class_operations;                                                                                              \
+    template <detail::operation Asked, typename T>                                                                                       \
+    [[nodiscard]] static constexpr bool qb_class_answers() noexcept {                                                                    \
+        using enum detail::operation;                                                                                                    \
+        if constexpr (Asked == shared)                                                                                                   \
+            return requires(T &object, std::shared_ptr<void> &held) { held = object.shared(); };                                         \
+        else if constexpr (Asked == write)                                                                                               \
+            return requires(T &object, std::remove_cvref_t<decltype(object.write())> &answer) {                                          \
+                static_cast<bool>(answer < 0);                                                                                           \
+                static_cast<std::size_t>(answer);                                                                                        \
+            };                                                                                                                           \
+        else if constexpr (Asked == pending_write)                                                                                       \
+            return requires(T &object) { static_cast<std::size_t>(object.pendingWrite()); };                                             \
+        else if constexpr (Asked == out)                                                                                                 \
+            return requires(T &object, char const octet) { object.out() << octet; };                                                     \
+        else if constexpr (Asked == max_write_buffer_size)                                                                               \
+            return requires(T &object) { static_cast<std::size_t>(object.max_write_buffer_size()); };                                    \
+        else if constexpr (Asked == read)                                                                                                \
+            return requires(T &object) { static_cast<std::size_t>(object.read()); };                                                     \
+        else if constexpr (Asked == pending_read)                                                                                        \
+            return requires(T &object) { static_cast<std::size_t>(object.pendingRead()); };                                              \
+        else if constexpr (Asked == flush)                                                                                               \
+            return requires(T &object) { object.flush(std::size_t{}); };                                                                 \
+        else if constexpr (Asked == eof)                                                                                                 \
+            return requires(T &object) { object.eof(); };                                                                                \
+        else if constexpr (Asked == reset_input)                                                                                         \
+            return requires(T &object) { object.in().reset(); };                                                                         \
+        else if constexpr (Asked == close)                                                                                               \
+            return requires(T &object) { object.close(); };                                                                              \
+        else                                                                                                                             \
+            return requires { typename std::bool_constant<static_cast<bool>(T::do_read)>; };                                             \
+    }                                                                                                                                    \
+    template <detail::operation Asked, typename T>                                                                                       \
+    [[nodiscard]] static constexpr bool qb_component_answers() noexcept {                                                                \
+        using enum detail::operation;                                                                                                    \
+        if constexpr (Asked == shared)                                                                                                   \
+            QB_GIVEN_BY_THE_COMPONENT(shared)                                                                                            \
+        else if constexpr (Asked == write)                                                                                               \
+            QB_GIVEN_BY_THE_COMPONENT(write)                                                                                             \
+        else if constexpr (Asked == pending_write)                                                                                       \
+            QB_GIVEN_BY_THE_COMPONENT(pendingWrite)                                                                                      \
+        else if constexpr (Asked == out)                                                                                                 \
+            QB_GIVEN_BY_THE_COMPONENT(out)                                                                                               \
+        else if constexpr (Asked == read)                                                                                                \
+            QB_GIVEN_BY_THE_COMPONENT(read)                                                                                              \
+        else {                                                                                                                           \
+            static_assert(Asked == pending_read);                                                                                        \
+            QB_GIVEN_BY_THE_COMPONENT(pendingRead)                                                                                       \
+        }                                                                                                                                \
+    }                                                                                                                                    \
+    template <typename T>                                                                                                                \
+    QB_GNU_ALWAYS_INLINE static void qb_reset_input(T &object) noexcept {                                                                \
+        detail::asked<detail::operation::reset_input>(object).in().reset();                                                              \
+    }                                                                                                                                    \
+    template <typename T>                                                                                                                \
+    QB_GNU_ALWAYS_INLINE static constexpr void qb_reads_what_it_counts() noexcept {                                                      \
+        constexpr bool own_pending_read_has_its_read =                                                                                   \
+            detail::class_operations::supplied<detail::operation::pending_read, detail::operation::read, T>();                           \
+        static_assert(                                                                                                                   \
+            own_pending_read_has_its_read,                                                                                               \
+            "qb::io: this class's pendingRead() hides the count of the input that read() brings: rename it, or provide read() with it"); \
     }
 
 namespace qb::io::transport {
@@ -114,18 +150,6 @@ namespace detail {
  */
 template <typename T>
 concept resets_input_per_read = requires { requires component_t<T>::has_reset_on_pending_read; };
-
-/// Whether what the protocol leaves of a read is dropped with its partial state: a datagram transport's flag -- or the
-/// class's own, which 3.3.0 read (Huly QB-1284): a `udp::server` that says `has_reset_on_pending_read = false` puts a
-/// message back together from several datagrams. The object stays a datagram one in everything else.
-template <typename T>
-[[nodiscard]] constexpr bool
-drops_incomplete_frames() noexcept {
-    if constexpr (requires { typename std::bool_constant<T::has_reset_on_pending_read>; })
-        return T::has_reset_on_pending_read;
-    else
-        return resets_input_per_read<T>;
-}
 
 /**
  * @brief What `qb_input_holder()` of a component answers when its transport holds input below its descriptor: octets no
@@ -605,10 +629,14 @@ struct output_access {
  *        the code it always did. Spelled over the type, as `asks_write_passes` is.
  */
 template <typename T>
-concept answers_what_it_took = requires(component_t<T> &component, char octet) {
+concept has_datagram_output = requires(component_t<T> &component, char octet) {
     { output_access::appended(component.out(), octet).taken } -> std::convertible_to<bool>;
     { output_access::appended(component.out(), octet).capped } -> std::convertible_to<bool>;
 };
+/// The transport is asked first: a stream object's class is not asked for its `out()` here, where it may have no type yet
+/// (`class_operations::shows_its_out()`). A datagram class's that has none yet is found by the builder.
+template <typename T>
+concept answers_what_it_took = has_datagram_output<T> && !class_operations::shows_its_out<T>();
 
 /// An integral type that is read as a character or a truth value, never as a number: `bool`, `char` and the wide and
 /// Unicode character types. Not `signed char` nor `unsigned char`, which are `int8_t` and `uint8_t`.
@@ -783,6 +811,20 @@ class datagram_builder {
         return component_of(qb::detail::reach<Object>(_object));
     }
 
+    /// Whether the class has an `out()` of its own after all: its type deduced below the handler that publishes, the
+    /// constraint did not see it. The operands go to that queue, as those of `publish()` do, and this builder's datagram
+    /// has none.
+    [[nodiscard]] static constexpr bool
+    to_its_own_queue() noexcept {
+        return class_operations::declared<operation::out, Object>();
+    }
+    template <typename... T>
+    void
+    put_in_its_own_queue(T &&...operands) {
+        Object &object = qb::detail::reach<Object>(_object);
+        static_cast<void>(_object.template qb_publish<std::remove_reference_t<decltype(object.out())>, true>(std::forward<T>(operands)...));
+    }
+
     /// Whether the object has ended or is ending: what the admission refuses, and what is asked nothing.
     [[nodiscard]] bool
     ending() const noexcept {
@@ -928,15 +970,19 @@ class datagram_builder {
     /// the write-buffer cap, the cap's refusal: nothing is begun, and the object ends.
     datagram_builder(begin_t, Base &object)
         : datagram_builder(object) {
-        if (!admits())
-            return;
-        if (unlikely(output_access::begins_past_the_cap(component()))) {
-            refuse(true);
-            return;
+        if constexpr (to_its_own_queue())
+            put_in_its_own_queue();
+        else {
+            if (!admits())
+                return;
+            if (unlikely(output_access::begins_past_the_cap(component()))) {
+                refuse(true);
+                return;
+            }
+            static_cast<void>(component().out());
+            _took   = true;
+            _record = output_access::place(component());
         }
-        static_cast<void>(component().out());
-        _took   = true;
-        _record = output_access::place(component());
     }
 
     template <typename... T>
@@ -1062,7 +1108,9 @@ public:
 #ifndef NDEBUG // abi-lint: allow bad462868931 an assert of this builder's pass: nothing returned or stored, no layout, no definition
         ran_no_pass();
 #endif
-        if (likely(admits())) {
+        if constexpr (to_its_own_queue())
+            put_in_its_own_queue(std::forward<T>(operand));
+        else if (likely(admits())) {
             mind_its_take();
             until_put  whole{*this};
             const auto answer = output_access::appended(output_access::as_it_stands(component()), std::forward<T>(operand));
@@ -1246,6 +1294,19 @@ inline constexpr int datagrams_a_pass = 64;
 template <typename Object>
 struct write_test_peer;
 
+/// What a `write()` answers, as a number: under 0 for an error, the octets written otherwise. A class may answer with a
+/// type of its own, of which 3.3.0 used these two operations; a narrower type, `bool`, is an `int` here, for what a later
+/// write of the same pass answers takes its place.
+template <typename Answer>
+[[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr auto
+octets_written(Answer &&answer) noexcept(std::is_arithmetic_v<std::remove_cvref_t<Answer>> || std::is_enum_v<std::remove_cvref_t<Answer>>
+                                         || (noexcept(static_cast<bool>(answer < 0)) && noexcept(static_cast<std::size_t>(answer)))) {
+    if constexpr (std::is_arithmetic_v<std::remove_cvref_t<Answer>> || std::is_enum_v<std::remove_cvref_t<Answer>>)
+        return +answer;
+    else
+        return static_cast<bool>(answer < 0) ? std::ptrdiff_t{-1} : static_cast<std::ptrdiff_t>(static_cast<std::size_t>(answer));
+}
+
 template <typename Object>
 QB_GNU_ALWAYS_INLINE auto &
 component_for_write(Object &object) noexcept {
@@ -1281,13 +1342,13 @@ template <typename Base, typename Component>
 QB_NOINLINE int
 write_on(Component &component, event::io &watcher, int written, std::size_t &bytes, bool const to_the_end = false,
          bool *const took_nothing = nullptr) noexcept(noexcept(class_operations::write<Base>(component))) {
-    auto queued = component_of(component).pendingWrite();
+    auto queued = detail::asked<operation::pending_write>(component).pendingWrite();
     for (int left = datagrams_a_pass - 1; written >= 0 && queued != 0 && (left > 0 || to_the_end); --left) {
         bytes += static_cast<std::size_t>(written);
         written = static_cast<int>(class_operations::write<Base>(component));
         if (written == qb::io::ErrDatagramDropped)
             written = 0;
-        const auto now = component_of(component).pendingWrite();
+        const auto now = detail::asked<operation::pending_write>(component).pendingWrite();
         if (now >= queued) { // the queue no shorter: a head kept for a refusal, or a `write()` that took nothing
             if (took_nothing)
                 *took_nothing = written >= 0;
@@ -1296,8 +1357,8 @@ write_on(Component &component, event::io &watcher, int written, std::size_t &byt
         queued = now;
     }
     if constexpr (asks_write_passes<Component>) {
-        if (written >= 0 && datagram_transport(component).head_writes_on())
-            ask_write_pass(component, watcher);
+        if (written >= 0 && detail::datagram_transport(component).head_writes_on())
+            detail::ask_write_pass(component, watcher);
     } else
         static_cast<void>(watcher);
     return written;
@@ -1819,7 +1880,7 @@ public:
             detail::asked<detail::operation::eof>(Derived).eof();
             if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
                 try {
-                    const auto pendingRead = detail::component_of(Derived).pendingRead();
+                    const auto pendingRead = detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                     if (pendingRead) {
                         if constexpr (qb::has_on<_Derived, event::pending_read>) {
                             auto evt__pending_read = event::pending_read{pendingRead};
@@ -1862,6 +1923,7 @@ private:
      */
     void
     on(event::file const &event) { // handler-access: the listener's watcher callback, not a gated dispatch
+        qb_reads_what_it_counts<_Derived>();
         int ret = 0;
 
         // forward event to Derived if desired
@@ -1989,6 +2051,15 @@ private:
  */
 template <typename _Derived>
 class input : public base<input<_Derived>, event::io> {
+    /// Whether what the protocol leaves of a read is dropped with its partial state: as `io<>`'s.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    qb_drops_incomplete_frames() noexcept {
+        if constexpr (requires { typename std::bool_constant<static_cast<bool>(T::has_reset_on_pending_read)>; })
+            return static_cast<bool>(T::has_reset_on_pending_read);
+        else
+            return detail::resets_input_per_read<T>;
+    }
     friend std::type_identity<input>
     qb_part_found(qb::detail::part_tag<input>, const volatile void *) {
         return {};
@@ -2345,7 +2416,8 @@ public:
     [[nodiscard]] bool
     has_pending_data() const noexcept {
         return _protocol->ok()
-               && detail::component_of(static_cast<_Derived const &>(*this)).pendingRead() > 0; // sentinel ok()==false ⇒ no data
+               && detail::asked<detail::operation::pending_read>(static_cast<_Derived const &>(*this)).pendingRead()
+                      > 0; // sentinel ok()==false ⇒ no data
     }
 
     /**
@@ -2594,9 +2666,9 @@ private:
                     return false;
                 if constexpr (requires {
                                   detail::component_of(Derived).in();
-                                  detail::component_of(Derived).pendingRead();
+                                  detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                               })
-                    return ret > detail::component_of(Derived).pendingRead();
+                    return ret > detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                 else
                     return false;
             }();
@@ -2694,7 +2766,7 @@ private:
             // What the handler throws is contained here (Huly QB-1283) -- a connection ends (`handler_error`), a
             // datagram object goes on: unwound to the listener, it skipped what the caller does after this -- the
             // input a TLS transport holds fed again -- and the session could wait for a readiness that never comes.
-            const auto pendingRead = detail::component_of(Derived).pendingRead();
+            const auto pendingRead = detail::asked<detail::operation::pending_read>(Derived).pendingRead();
             if (pendingRead) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
                     detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_read)", [this, pendingRead] {
@@ -2714,8 +2786,8 @@ private:
         // A datagram carries whole frames (Huly QB-303). What the protocol left is an incomplete frame of THIS
         // datagram's sender, just reported as `pending_read`; kept, it became the head of the next datagram's
         // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state.
-        if constexpr (detail::drops_incomplete_frames<_Derived>()) {
-            if (detail::component_of(Derived).pendingRead()) {
+        if constexpr (qb_drops_incomplete_frames<_Derived>()) {
+            if (detail::asked<detail::operation::pending_read>(Derived).pendingRead()) {
                 detail::asked<detail::operation::reset_input>(Derived).in().reset();
                 this->_protocol->reset();
             }
@@ -2918,8 +2990,8 @@ private:
     [[nodiscard]] bool
     retains_input() noexcept {
         bool retained = false;
-        if constexpr (requires { detail::component_of(Derived).pendingRead(); })
-            retained = detail::component_of(Derived).pendingRead() != 0;
+        if constexpr (requires { detail::asked<detail::operation::pending_read>(Derived).pendingRead(); })
+            retained = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
         if constexpr (detail::holds_input<decltype(qb_input_holder())>)
             retained = retained || qb_input_holder()->held_input() != 0;
         return retained;
@@ -3134,8 +3206,8 @@ class output : public base<output<_Derived>, event::io> {
     /// As `io<>`'s: one `write()`, with this base's access.
     template <typename T>
     QB_GNU_ALWAYS_INLINE static auto
-    qb_write(T &object) noexcept(noexcept(detail::component_for_write(object).write())) {
-        return +detail::component_for_write(object).write();
+    qb_write(T &object) noexcept(noexcept(detail::octets_written(detail::component_for_write(object).write()))) {
+        return detail::octets_written(detail::component_for_write(object).write());
     }
     friend std::type_identity<output>
     qb_part_found(qb::detail::part_tag<output>, const volatile void *) {
@@ -3314,7 +3386,7 @@ public:
      */
     [[nodiscard]] bool
     has_pending_data() const noexcept {
-        return detail::component_of(static_cast<_Derived const &>(*this)).pendingWrite() > 0;
+        return detail::asked<detail::operation::pending_write>(static_cast<_Derived const &>(*this)).pendingWrite() > 0;
     }
 
     /**
@@ -3443,7 +3515,8 @@ public:
             return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
         const auto max_write =
             static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(Derived).max_write_buffer_size());
-        if (unlikely(max_write != static_cast<std::size_t>(-1) && detail::component_of(Derived).pendingWrite() >= max_write)) {
+        if (unlikely(max_write != static_cast<std::size_t>(-1)
+                     && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() >= max_write)) {
             _system_error = 0;
             disconnect(event::disconnect_reason::buffer_overflow);
             return detail::output_access::as_it_stands(Derived); // refused too
@@ -3452,11 +3525,11 @@ public:
         watch_writability();
         // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
         // returned.
-        auto &queue = detail::component_of(Derived).out();
+        auto &queue = detail::asked<detail::operation::out>(Derived).out();
         if constexpr (sizeof...(_Args)) {
-            const auto before = detail::component_of(Derived).pendingWrite();
+            const auto before = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
             (queue << ... << std::forward<_Args>(args));
-            const auto after = detail::component_of(Derived).pendingWrite();
+            const auto after = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
             if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
                 // Best-effort rollback of the just-appended tail to keep the
                 // write buffer bounded even when callers stream without
@@ -3671,7 +3744,8 @@ private:
             goto error;
 
         if (likely(event._revents & EV_WRITE)) {
-            if ((event._revents & EV_ERROR) && detail::killed_with_nothing_queued(event._revents, detail::component_of(Derived).pendingWrite()))
+            if ((event._revents & EV_ERROR)
+                && detail::killed_with_nothing_queued(event._revents, detail::asked<detail::operation::pending_write>(Derived).pendingWrite()))
                 [[unlikely]]
                 goto dispatched; // the loop's kill, nothing queued: no write, no `eos` for it
             {
@@ -3681,13 +3755,13 @@ private:
                     if (unlikely(ret == qb::io::ErrDatagramDropped))
                         ret = 0;
                     // What is queued behind it: written on, in this pass.
-                    if (unlikely(ret >= 0 && detail::component_of(Derived).pendingWrite() != 0))
+                    if (unlikely(ret >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0))
                         ret = detail::write_on<base_io_t>(Derived, this->_async_event, ret, _bytes_written);
                 }
                 // A TLS write that took nothing is looked at here too, in the same test (Huly QB-1270).
                 if (unlikely(ret < (detail::tls_io<_Derived> ? 1 : 0))) {
                     if constexpr (detail::tls_io<_Derived>) {
-                        if (ret == 0 && detail::component_of(Derived).pendingWrite()
+                        if (ret == 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite()
                             && qb::detail::tls_part(detail::component_of(Derived).transport()).write_wants_read()) {
                             wait_read_for_write();
                             goto dispatched;
@@ -3713,7 +3787,7 @@ private:
                     _bytes_written += static_cast<std::size_t>(ret);
             }
 
-            if (!detail::component_of(Derived).pendingWrite()) {
+            if (!detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
                 this->_async_event.set(EV_NONE);
                 if constexpr (qb::has_on<_Derived, event::eos>) {
                     // A throw ends a connection (`handler_error`), as from every other frame; a datagram object goes on (Huly QB-1283).
@@ -3724,7 +3798,7 @@ private:
                 }
             } else if constexpr (qb::has_on<_Derived, event::pending_write>) {
                 detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_write)", [this] {
-                    auto evt__pending_write = event::pending_write{detail::component_of(Derived).pendingWrite()};
+                    auto evt__pending_write = event::pending_write{detail::asked<detail::operation::pending_write>(Derived).pendingWrite()};
                     Derived.on(std::move(evt__pending_write));
                 });
             }
@@ -3774,7 +3848,7 @@ private:
         this->_async_event.set(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
             detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
-                auto evt__pending_write = event::pending_write{detail::component_of(Derived).pendingWrite()};
+                auto evt__pending_write = event::pending_write{detail::asked<detail::operation::pending_write>(Derived).pendingWrite()};
                 Derived.on(std::move(evt__pending_write));
             });
         }
@@ -3814,7 +3888,7 @@ protected:
         // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060; a kill, its socket
         // refused for good, whoever ended it) and whether all that was queued is written: read before a hook empties it.
         [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || !_reason,
-                                    complete      = detail::component_of(Derived).pendingWrite() == 0;
+                                    complete      = detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0;
         detail::end_cut_stream(detail::component_of(Derived).transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
             detail::run_teardown_hook("on(event::disconnected)", [this] {
@@ -3833,12 +3907,13 @@ protected:
 
         if constexpr (detail::component_t<_Derived>::has_server) {
             this->_async_event.stop(); // first: a session somebody still holds must not be dispatched again (Huly QB-1270)
-            detail::end_cut_stream(detail::component_of(Derived).transport(), complete && detail::component_of(Derived).pendingWrite() == 0);
+            detail::end_cut_stream(detail::component_of(Derived).transport(),
+                                   complete && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0);
             detail::component_of(Derived).server().disconnected(detail::component_of(Derived).id());
         } else {
             this->_async_event.stop();
             detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer,
-                                  complete && detail::component_of(Derived).pendingWrite() == 0,
+                                  complete && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0,
                                   detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, detail::default_linger),
                                   std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
@@ -3873,12 +3948,101 @@ protected:
 template <typename _Derived>
 class io : public base<io<_Derived>, event::io> {
     QB_ASKS_THE_CLASS
-    /// One `write()`, the class's or its component's, with this base's access. A count of a narrower type, `bool`, is a
-    /// number here: what a later write of the same pass answers takes its place.
+    /// Whether what the protocol leaves of a read is dropped with its partial state: a datagram transport's flag -- or the
+    /// class's own, which 3.3.0 read (Huly QB-1284): a `udp::server` that says `has_reset_on_pending_read = false` puts a
+    /// message back together from several datagrams. The object stays a datagram one in everything else.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    qb_drops_incomplete_frames() noexcept {
+        if constexpr (requires { typename std::bool_constant<static_cast<bool>(T::has_reset_on_pending_read)>; })
+            return static_cast<bool>(T::has_reset_on_pending_read);
+        else
+            return detail::resets_input_per_read<T>;
+    }
+    /// What a refused `publish()` returns: the class's own `out()`, or the component's with nothing begun in it.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE auto &
+    qb_output_as_it_stands() {
+        if constexpr (detail::class_operations::declared<detail::operation::out, _Derived>())
+            return Derived.out();
+        else
+            return detail::output_access::as_it_stands(Derived);
+    }
+    /// `publish()`, on the queue whose type it found: the class's `Own` or its component's.
+    template <typename Queue, bool Own, typename... _Args>
+    QB_GNU_ALWAYS_INLINE Queue &
+    qb_publish(_Args &&...args) {
+        constexpr bool out_had_its_type = Own == detail::class_operations::declared<detail::operation::out, _Derived>();
+        static_assert(out_had_its_type, "qb::io: publish() is called above this class's out(), which has no type there: write out() "
+                                        "above that call, or with its return type");
+        if (unlikely(_is_disposed || _reason))
+            return qb_output_as_it_stands(); // refused: nothing is begun for it
+        // The class's own cap where it names one, as in 3.3.0; the transport's, where a `tcp::client`'s has one.
+        const auto max_write =
+            static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(Derived).max_write_buffer_size());
+        if (unlikely(max_write != static_cast<std::size_t>(-1)
+                     && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() >= max_write)) {
+            _system_error = 0;
+            disconnect(event::disconnect_reason::buffer_overflow);
+            return qb_output_as_it_stands(); // refused too
+        }
+
+        watch_writability();
+        // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
+        // it returns, and that is what is returned.
+        auto &queue = detail::asked<detail::operation::out>(Derived).out();
+        if constexpr (sizeof...(_Args)) {
+            const auto before = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
+            (queue << ... << std::forward<_Args>(args));
+            const auto after = detail::asked<detail::operation::pending_write>(Derived).pendingWrite();
+            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
+                const auto added    = after - before;
+                const auto overflow = after - max_write;
+                if constexpr (requires { queue.free_back(std::size_t{}); }) {
+                    if (overflow <= added)
+                        queue.free_back(overflow);
+                }
+                _system_error = 0;
+                disconnect(event::disconnect_reason::buffer_overflow);
+            }
+        }
+        return queue;
+    }
+    /// What a class may not name alone (Huly QB-1284): 3.3.0 withheld output, or left input unread, on its word.
+    template <typename T>
+    QB_GNU_ALWAYS_INLINE static constexpr void
+    qb_writes_what_it_counts() noexcept {
+        constexpr bool own_pending_write_has_its_write =
+            detail::class_operations::supplied<detail::operation::pending_write, detail::operation::write, T>();
+        static_assert(own_pending_write_has_its_write, "qb::io: this class's pendingWrite() hides the count of the output that write() "
+                                                       "sends: rename it, or provide write() with it");
+        constexpr bool own_out_has_its_write = detail::class_operations::supplied<detail::operation::out, detail::operation::write, T>();
+        static_assert(own_out_has_its_write, "qb::io: this class's out() takes what publish() appends, and qb's write() does not send it: "
+                                             "rename it, or provide write() with it");
+    }
+    /// `class_operations::shows_its_out()`, asked with this base's access.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    qb_shows_its_out() noexcept {
+        if constexpr (
+            requires { typename std::type_identity_t<decltype(&T::out)>; } || requires(T &object, char const octet) { object.out() << octet; })
+            return detail::class_operations::declared<detail::operation::out, T>();
+        else
+            return false;
+    }
+    /// Whether nothing is left to send, in the class's queue nor in its component's: only then does a stream end whole.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
+    qb_all_is_written() noexcept {
+        if constexpr (detail::class_operations::declared<detail::operation::pending_write, _Derived>()) {
+            if (static_cast<std::size_t>(Derived.pendingWrite()) != 0)
+                return false;
+        }
+        return detail::component_of(Derived).pendingWrite() == 0;
+    }
+    /// One `write()`, the class's or its component's, with this base's access: its answer as a number.
     template <typename T>
     QB_GNU_ALWAYS_INLINE static auto
-    qb_write(T &object) noexcept(noexcept(detail::component_for_write(object).write())) {
-        return +detail::component_for_write(object).write();
+    qb_write(T &object) noexcept(noexcept(detail::octets_written(detail::component_for_write(object).write()))) {
+        return detail::octets_written(detail::component_for_write(object).write());
     }
     friend std::type_identity<io>
     qb_part_found(qb::detail::part_tag<io>, const volatile void *) {
@@ -3947,7 +4111,7 @@ class io : public base<io<_Derived>, event::io> {
         if (_lingering)
             return true;
         if constexpr (detail::component_t<_Derived>::has_server && !detail::resets_input_per_read<_Derived>
-                      && !detail::drops_incomplete_frames<_Derived>() && detail::has_socket_transport<_Derived>) {
+                      && !qb_drops_incomplete_frames<_Derived>() && detail::has_socket_transport<_Derived>) {
             if (_linger <= qb::duration::zero())
                 return false;
             const auto handle = detail::component_of(Derived).transport().native_handle();
@@ -4079,7 +4243,7 @@ class io : public base<io<_Derived>, event::io> {
     watch_write_for_read() noexcept {
         const int watched = this->_async_event.events & (EV_READ | EV_WRITE);
         if (watched != EV_WRITE) {
-            if ((watched & EV_WRITE) && !detail::component_of(Derived).pendingWrite())
+            if ((watched & EV_WRITE) && !detail::asked<detail::operation::pending_write>(Derived).pendingWrite())
                 _tls_arm = true;
             this->_async_event.set(EV_WRITE);
         }
@@ -4102,7 +4266,8 @@ class io : public base<io<_Derived>, event::io> {
             if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
-        return detail::component_of(Derived).pendingWrite() ? read_interest() | EV_WRITE : read_interest(); // none under a suspension
+        return detail::asked<detail::operation::pending_write>(Derived).pendingWrite() ? read_interest() | EV_WRITE
+                                                                                       : read_interest(); // none under a suspension
     }
 
     /**
@@ -4126,7 +4291,7 @@ class io : public base<io<_Derived>, event::io> {
             this->_async_event.feed_event(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
             detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
-                auto evt__pending_write = event::pending_write{detail::component_of(Derived).pendingWrite()};
+                auto evt__pending_write = event::pending_write{detail::asked<detail::operation::pending_write>(Derived).pendingWrite()};
                 Derived.on(std::move(evt__pending_write));
             });
         }
@@ -4189,8 +4354,8 @@ class io : public base<io<_Derived>, event::io> {
     [[nodiscard]] bool
     retains_input() noexcept {
         bool retained = false;
-        if constexpr (requires { detail::component_of(Derived).pendingRead(); })
-            retained = detail::component_of(Derived).pendingRead() != 0;
+        if constexpr (requires { detail::asked<detail::operation::pending_read>(Derived).pendingRead(); })
+            retained = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
         if constexpr (detail::holds_input<decltype(qb_input_holder())>)
             retained = retained || qb_input_holder()->held_input() != 0;
         return retained;
@@ -4310,7 +4475,7 @@ class io : public base<io<_Derived>, event::io> {
      */
     QB_NOINLINE QB_COLD bool
     tls_took_nothing() noexcept {
-        if (!detail::component_of(Derived).pendingWrite()) {
+        if (!detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
             if ((this->_async_event.events & EV_READ) || _reason || !_protocol->ok())
                 return false;
             // Writability alone is also what a SUSPENDED component watches when it is asked for an empty arm
@@ -4328,7 +4493,7 @@ class io : public base<io<_Derived>, event::io> {
         this->_async_event.set(EV_READ);
         if constexpr (qb::has_on<_Derived, event::pending_write>) {
             detail::run_session_handler(*this, "on(event::pending_write)", [this] { // a throw ends it (Huly QB-1283)
-                auto evt__pending_write = event::pending_write{detail::component_of(Derived).pendingWrite()};
+                auto evt__pending_write = event::pending_write{detail::asked<detail::operation::pending_write>(Derived).pendingWrite()};
                 Derived.on(std::move(evt__pending_write));
             });
         }
@@ -4798,7 +4963,8 @@ public:
     [[nodiscard]] bool
     has_pending_read() const noexcept {
         return _protocol->ok()
-               && detail::component_of(static_cast<_Derived const &>(*this)).pendingRead() > 0; // sentinel ok()==false ⇒ no data
+               && detail::asked<detail::operation::pending_read>(static_cast<_Derived const &>(*this)).pendingRead()
+                      > 0; // sentinel ok()==false ⇒ no data
     }
 
     /**
@@ -4824,7 +4990,7 @@ public:
      */
     [[nodiscard]] bool
     has_pending_write() const noexcept {
-        return detail::component_of(static_cast<_Derived const &>(*this)).pendingWrite() > 0;
+        return detail::asked<detail::operation::pending_write>(static_cast<_Derived const &>(*this)).pendingWrite() > 0;
     }
 
     /**
@@ -5122,37 +5288,20 @@ public:
     template <typename... _Args>
     inline auto &
     publish(_Args &&...args) {
-        if (unlikely(_is_disposed || _reason))
-            return detail::output_access::as_it_stands(Derived); // refused: nothing is begun for it
-        // The class's own cap where it names one, as in 3.3.0; the transport's, where a `tcp::client`'s has one.
-        const auto max_write =
-            static_cast<std::size_t>(detail::asked<detail::operation::max_write_buffer_size>(Derived).max_write_buffer_size());
-        if (unlikely(max_write != static_cast<std::size_t>(-1) && detail::component_of(Derived).pendingWrite() >= max_write)) {
-            _system_error = 0;
-            disconnect(event::disconnect_reason::buffer_overflow);
-            return detail::output_access::as_it_stands(Derived); // refused too
-        }
-
-        watch_writability();
-        // The one `out()` of this publish, as `output<>::publish()` names it: the operands are appended to what
-        // it returns, and that is what is returned.
-        auto &queue = detail::component_of(Derived).out();
-        if constexpr (sizeof...(_Args)) {
-            const auto before = detail::component_of(Derived).pendingWrite();
-            (queue << ... << std::forward<_Args>(args));
-            const auto after = detail::component_of(Derived).pendingWrite();
-            if (unlikely(max_write != static_cast<std::size_t>(-1) && after > max_write)) {
-                const auto added    = after - before;
-                const auto overflow = after - max_write;
-                if constexpr (requires { queue.free_back(std::size_t{}); }) {
-                    if (overflow <= added)
-                        queue.free_back(overflow);
-                }
-                _system_error = 0;
-                disconnect(event::disconnect_reason::buffer_overflow);
-            }
-        }
-        return queue;
+        // Compiled where a handler of the class calls it: above a function that the class declares below that handler, and
+        // that has no type yet. out()'s is needed here, as in 3.3.0; the rest is asked in qb_publish().
+        constexpr bool own = [] {
+            if constexpr (
+                requires { typename std::type_identity_t<decltype(&_Derived::out)>; }
+                || requires(_Derived &object, char const octet) { object.out() << octet; })
+                return detail::class_operations::declared<detail::operation::out, _Derived>();
+            else
+                return false;
+        }();
+        if constexpr (own)
+            return qb_publish<std::remove_reference_t<decltype(Derived.out())>, true>(std::forward<_Args>(args)...);
+        else
+            return qb_publish<std::remove_reference_t<decltype(detail::component_of(Derived).out())>, false>(std::forward<_Args>(args)...);
     }
 
     /**
@@ -5331,9 +5480,9 @@ private:
                     return false;
                 if constexpr (requires {
                                   detail::component_of(Derived).in();
-                                  detail::component_of(Derived).pendingRead();
+                                  detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                               })
-                    return ret > detail::component_of(Derived).pendingRead();
+                    return ret > detail::asked<detail::operation::pending_read>(Derived).pendingRead();
                 else
                     return false;
             };
@@ -5394,7 +5543,7 @@ private:
                 if (_reason) {
                     if (likely(old_should_flush))
                         detail::asked<detail::operation::flush>(Derived).flush(ret);
-                    if (detail::component_of(Derived).pendingWrite()) {
+                    if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
                         this->ready_to_write();
                         _on_message = false;
                         return true;
@@ -5417,7 +5566,7 @@ private:
             if (unlikely(!this->_protocol->ok())) {
                 if (likely(old_should_flush))
                     detail::asked<detail::operation::flush>(Derived).flush(ret);
-                if (detail::component_of(Derived).pendingWrite()) {
+                if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
                     this->ready_to_write();
                     _on_message = false;
                     return true;
@@ -5437,7 +5586,7 @@ private:
         // event that a silent peer never sends (Huly QB-293). The verdict is the in-loop one: output
         // already published for earlier messages is delivered first, as for close_after_deliver().
         if (unlikely(!this->_protocol->ok())) {
-            if (detail::component_of(Derived).pendingWrite()) {
+            if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
                 this->ready_to_write();
                 return true;
             }
@@ -5458,7 +5607,7 @@ private:
             // What the handler throws is contained here (Huly QB-1283) -- a connection ends (`handler_error`), a
             // datagram object goes on: unwound to the listener, it skipped what the caller does after this -- the
             // input a TLS transport holds fed again -- and the session could wait for a readiness that never comes.
-            const auto pendingRead = detail::component_of(Derived).pendingRead();
+            const auto pendingRead = detail::asked<detail::operation::pending_read>(Derived).pendingRead();
             if (pendingRead) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
                     detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_read)", [this, pendingRead] {
@@ -5479,8 +5628,8 @@ private:
         // datagram's sender, just reported as `pending_read`; kept, it became the head of the next datagram's
         // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state -- or, for
         // an object its handlers may destroy (`destructible_in_handlers`), by on(event::io) once it has read its mark.
-        if constexpr (detail::drops_incomplete_frames<_Derived>() && !detail::destructible_object<_Derived>) {
-            if (detail::component_of(Derived).pendingRead()) {
+        if constexpr (qb_drops_incomplete_frames<_Derived>() && !detail::destructible_object<_Derived>) {
+            if (detail::asked<detail::operation::pending_read>(Derived).pendingRead()) {
                 detail::asked<detail::operation::reset_input>(Derived).in().reset();
                 this->_protocol->reset();
             }
@@ -5589,7 +5738,7 @@ private:
         bool took_nothing = false;
         written           = detail::write_on<base_io_t>(Derived, this->_async_event, written, _bytes_written,
                                                         _reason != 0 || !this->_async_event.is_active(), &took_nothing);
-        if (written >= 0 && detail::component_of(Derived).pendingWrite() != 0) {
+        if (written >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0) {
             if (!took_nothing)
                 write_before_the_next_read();
             else if (is_connected()) {
@@ -5622,7 +5771,7 @@ private:
                 raw_ret = 0;
             // What is queued behind it is written on, in this pass; the whole queue when the object is ENDING -- a
             // handler that answers in several statements, then calls `disconnect()` or `stop()`: no pass follows.
-            if (unlikely(raw_ret >= 0 && detail::component_of(Derived).pendingWrite() != 0))
+            if (unlikely(raw_ret >= 0 && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() != 0))
                 raw_ret = write_on_in_this_pass(raw_ret);
         }
         if constexpr (detail::tls_io<_Derived>) {
@@ -5660,7 +5809,7 @@ private:
 
         _bytes_written += ret;
 
-        if (!detail::component_of(Derived).pendingWrite()) {
+        if (!detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
             // An empty arm made before or while a TLS read waited to write (Huly QB-1270): drained() answers it.
             if constexpr (detail::tls_io<_Derived>)
                 _tls_arm = false;
@@ -5704,7 +5853,7 @@ private:
             if constexpr (qb::has_on<_Derived, event::pending_write>) {
                 // A throw ends a connection, a datagram object goes on (Huly QB-1283).
                 detail::run_session_handler<detail::after_throw_of<_Derived>>(*this, "on(event::pending_write)", [this] {
-                    auto evt__pending_write = event::pending_write{detail::component_of(Derived).pendingWrite()};
+                    auto evt__pending_write = event::pending_write{detail::asked<detail::operation::pending_write>(Derived).pendingWrite()};
                     Derived.on(std::move(evt__pending_write));
                 });
             }
@@ -5727,6 +5876,8 @@ private:
      */
     QB_GNU_ALWAYS_INLINE void
     on(event::io const &event) {
+        qb_reads_what_it_counts<_Derived>();
+        qb_writes_what_it_counts<_Derived>();
         // Keep a strong reference to prevent UAF when process_messages() triggers
         // extractSession() (e.g. WebSocket upgrade), which can destroy *this before
         // onMessage() / eof() / handle_post_read() finish executing.
@@ -5863,8 +6014,9 @@ private:
                     if (frame.destroyed()) [[unlikely]] // by the handler handle_post_read() ran
                         return;
                 }
-                if constexpr (detail::drops_incomplete_frames<_Derived>()) {
-                    if (detail::component_of(Derived).pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
+                if constexpr (qb_drops_incomplete_frames<_Derived>()) {
+                    if (detail::asked<detail::operation::pending_read>(Derived)
+                            .pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
                         detail::asked<detail::operation::reset_input>(Derived).in().reset();
                         this->_protocol->reset();
                     }
@@ -5896,11 +6048,12 @@ private:
         // simply leaves bytes in the buffer and the watcher's EV_WRITE registration takes over for the next round --
         // which handle_write() makes itself when the socket took PART of them and nothing had asked: a handler's raw
         // `out()` build had no such registration, and its tail waited for the next read (Huly QB-1284).
-        if ((event._revents & EV_WRITE) || (ok && detail::component_of(Derived).pendingWrite() > 0)) {
+        if ((event._revents & EV_WRITE) || (ok && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() > 0)) {
             // The loop's kill carries a writability: with nothing queued it writes nothing and tells no `eos` for it -- the
             // kill's own exit. A write call with an empty queue outside a kill tells `eos`, as 3.3.0.
             if (event._revents & EV_ERROR) [[unlikely]] {
-                if (detail::killed_with_nothing_queued(event._revents, detail::component_of(Derived).pendingWrite())) // out of line
+                if (detail::killed_with_nothing_queued(event._revents,
+                                                       detail::asked<detail::operation::pending_write>(Derived).pendingWrite())) // out of line
                     goto killed;
             }
         write_ready:
@@ -5909,7 +6062,7 @@ private:
                 // Output queued during a TLS handshake after the first: the read drives it, the output waits for its end
                 // (Huly QB-1270) -- not during a close_after_deliver() drain, whose read pass is off (ok() false). The
                 // queue tested first, the protocol's ok() last: a handshake is rarely under way.
-                if (detail::component_of(Derived).pendingWrite()
+                if (detail::asked<detail::operation::pending_write>(Derived).pendingWrite()
                     && qb::detail::tls_part(detail::component_of(Derived).transport()).rehandshaking() && _protocol->ok()) {
                     tls_read_drives(ok);
                     if constexpr (detail::destructible_object<_Derived> && qb::has_on<_Derived, event::pending_write>) {
@@ -5967,7 +6120,8 @@ private:
         // -- the protocol will read nothing more, and a level-triggered backend would report the same
         // unread bytes on every pass -- and let EV_WRITE finish the delivery and dispose. It used to
         // fall to `error:` and dispose at once, dropping the undelivered output (Huly QB-294).
-        if (!_reason && !(event._revents & EV_ERROR) && !_protocol->ok() && detail::component_of(Derived).pendingWrite()) {
+        if (!_reason && !(event._revents & EV_ERROR) && !_protocol->ok()
+            && detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
             this->_async_event.set(EV_WRITE);
             return;
         }
@@ -6084,7 +6238,7 @@ protected:
         // at those ends: never kept for a restart that could send nothing (`refused_for_good()`).
         [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
         // A lingering close_after_deliver() was under way (it has had its wait); all that was queued is written (TLS, below).
-        [[maybe_unused]] const bool lingered = _lingering, complete = detail::component_of(Derived).pendingWrite() == 0;
+        [[maybe_unused]] const bool lingered = _lingering, complete = qb_all_is_written();
         end_linger(); // its bound, whatever ended it: the peer, the bound, a disconnect() (Huly QB-1089)
         detail::end_cut_stream(detail::component_of(Derived).transport(), complete); // judged before a hook can close the transport itself
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
@@ -6126,9 +6280,9 @@ protected:
             // already waited for its peer (a lingering close_after_deliver(), whatever ended it), not one with output still queued
             // (dropped with the session, as before: a peer that does not read cannot hold anything), nor an "at once" (close_bound).
             detail::end_cut_stream(detail::component_of(Derived).transport(),
-                                   complete && detail::component_of(Derived).pendingWrite() == 0); // TLS's last word
+                                   complete && qb_all_is_written()); // TLS's last word
             if constexpr (detail::has_socket_transport<_Derived> && !detail::resets_input_per_read<_Derived>) {
-                if (!ended_by_peer && !lingered && detail::component_of(Derived).pendingWrite() == 0) {
+                if (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0) {
                     const qb::duration bound = detail::close_bound(false, _reason, _linger);
                     if (bound > qb::duration::zero())
                         detail::end_transport(detail::component_of(Derived).transport(), false, complete, bound,
@@ -6144,9 +6298,9 @@ protected:
             // ...then end the transport the connection ended with: nothing else would until the object
             // connects again or dies, and the peer would never see EOF (Huly QB-1060). A connection this object
             // ended leaves it for the loop, which closes it after the peer within linger() (Huly QB-1270).
-            detail::end_transport(
-                detail::component_of(Derived).transport(), ended_by_peer, complete && detail::component_of(Derived).pendingWrite() == 0,
-                detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, _linger), std::exchange(_nonblocking, false));
+            detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer, complete && qb_all_is_written(),
+                                  detail::close_bound(detail::resets_input_per_read<_Derived>, _reason, _linger),
+                                  std::exchange(_nonblocking, false));
             if constexpr (qb::has_on<_Derived, event::dispose>) {
                 if constexpr (detail::destructible_object<_Derived>)
                     detail::run_teardown_hook("on(event::dispose)", frame, [this] {
@@ -6218,7 +6372,7 @@ protected:
     void
     reset_for_reconnect() {
         detail::asked<detail::operation::reset_input>(Derived).in().reset();
-        detail::component_of(Derived).out().reset();
+        detail::asked<detail::operation::out>(Derived).out().reset();
         if constexpr (detail::destructible_object<_Derived>) {
             // An object a protocol's destructor may destroy (`destructible_in_handlers`): read again only past its mark.
             const detail::handler_destructible::frame scope{Derived};
@@ -6326,5 +6480,6 @@ io<_Derived>::feed_held_input(std::size_t const taken) noexcept {
 } // namespace qb::io::async
 
 #undef QB_ASKS_THE_CLASS
+#undef QB_GIVEN_BY_THE_COMPONENT
 #undef Derived
 #endif // QB_IO_ASYNC_IO_H

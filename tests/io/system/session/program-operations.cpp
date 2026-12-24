@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -455,9 +456,12 @@ TEST_F(ProgramOperations, ASessionsOwnWriteCapEndsIt) {
 
 /// A server whose peer sends one line in several datagrams.
 class ReassemblingServer : public use<ReassemblingServer>::udp::server {
+    // For its io base alone, which reads it.
+    friend class async::io<ReassemblingServer>;
+    static constexpr bool has_reset_on_pending_read = false;
+
 public:
-    using Protocol                                     = qb::protocol::text::command<ReassemblingServer>;
-    static constexpr bool    has_reset_on_pending_read = false;
+    using Protocol = qb::protocol::text::command<ReassemblingServer>;
     std::vector<std::string> lines;
     void
     on(Protocol::message &&message) {
@@ -583,6 +587,258 @@ TEST_F(ProgramOperations, AReaderThatReadsItsFileItselfIsOnlyTold) {
     EXPECT_EQ(reader.lines, 0) << "qb read the file of a class that says it does not want it read";
     char first[4] = {};
     EXPECT_EQ(reader.transport().read(first, 4), 4) << "nothing of the file is taken";
+}
+
+// =============================================================================
+// pendingWrite() and out() with write(), pendingRead() and in() with read(): a queue, or an input, of the class's own
+// =============================================================================
+
+/// What goes out of an outbox: a message at a time, each a write of its own.
+class Outbox {
+    std::deque<std::string> _messages;
+
+public:
+    void
+    push(std::string message) {
+        _messages.push_back(std::move(message));
+    }
+    [[nodiscard]] std::size_t
+    size() const noexcept {
+        std::size_t all = 0;
+        for (auto const &message : _messages)
+            all += message.size();
+        return all;
+    }
+    template <typename Send>
+    int
+    send(Send const &send) noexcept {
+        if (_messages.empty())
+            return 0;
+        const int sent = send(_messages.front());
+        if (sent > 0) {
+            _messages.front().erase(0, static_cast<std::size_t>(sent));
+            if (_messages.front().empty())
+                _messages.pop_front();
+        }
+        return sent;
+    }
+};
+
+class OutboxTcpServer;
+
+class OutboxSession : public use<OutboxSession>::tcp::client<OutboxTcpServer> {
+    Outbox _outbox;
+
+public:
+    using Protocol = qb::protocol::text::command<OutboxSession>;
+    using client::client;
+    void
+    on(Protocol::message &&message) {
+        _outbox.push(std::string(message.text) + '\n');
+        _outbox.push("done\n");
+        ready_to_write();
+    }
+    int
+    write() noexcept {
+        return _outbox.send([this](std::string const &message) { return transport().write(message.data(), message.size()); });
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _outbox.size();
+    }
+};
+
+class OutboxTcpServer : public use<OutboxTcpServer>::tcp::server<OutboxSession> {
+public:
+    void
+    on(IOSession &) {}
+};
+
+TEST_F(ProgramOperations, ASessionsOwnOutboxLeavesMessageByMessage) {
+    OutboxTcpServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    tcp::socket peer;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), SocketStatus::Done);
+    ASSERT_EQ(peer.write("one\ntwo\n", 8), 8);
+    EXPECT_EQ(received_by(peer, "one\ndone\ntwo\ndone\n"), "one\ndone\ntwo\ndone\n");
+}
+
+class OutboxServer : public use<OutboxServer>::udp::server {
+    Outbox _outbox;
+
+public:
+    using Protocol = WholeDatagram<OutboxServer>;
+    void
+    on(Protocol::message &&message) {
+        _outbox.push(message.text);
+        _outbox.push("+");
+        ready_to_write();
+    }
+    int
+    write() noexcept {
+        return _outbox.send([this](std::string const &message) { return transport().write(message.data(), message.size(), getSource()); });
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _outbox.size();
+    }
+};
+
+TEST_F(ProgramOperations, AServersOwnOutboxLeavesMessageByMessage) {
+    OutboxServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    Asker asker{server.transport().local_endpoint()};
+    asker.ask("one");
+    asker.ask("two");
+    EXPECT_TRUE(pump_until([&] { return asker.received() == "one+two+"; }, 5s));
+    EXPECT_EQ(asker.answers.size(), 4u);
+}
+
+/// Each octet as this test's encoding has it, and back.
+char
+encoded(char const octet) noexcept {
+    return octet == '\n' ? octet : static_cast<char>(octet ^ 0x20);
+}
+
+class EncodingServer;
+
+/// What a `write()` of the program's answers: 3.3.0 asked it whether it is an error, and how many octets it counts.
+class Written {
+    int _octets;
+
+public:
+    explicit Written(int octets) noexcept
+        : _octets(octets) {}
+    [[nodiscard]] bool
+    operator<(int other) const noexcept {
+        return _octets < other;
+    }
+    explicit
+    operator std::size_t() const noexcept {
+        return static_cast<std::size_t>(_octets);
+    }
+};
+
+/// A session that queues what it publishes in a pipe of its own and encodes it as it leaves; what comes, it decodes into
+/// another, which its protocol frames. Its functions stand below the handler that publishes, and leave their type to be
+/// deduced: where the handler is compiled, none has one yet.
+class EncodingSession : public use<EncodingSession>::tcp::client<EncodingServer> {
+    qb::allocator::pipe<char> _clear_out, _clear_in;
+
+public:
+    using Protocol = qb::protocol::text::command<EncodingSession>;
+    using client::client;
+    void
+    on(Protocol::message &&message) {
+        *this << message.text << Protocol::end;
+    }
+    auto &
+    out() noexcept {
+        return _clear_out;
+    }
+    [[nodiscard]] auto
+    pendingWrite() const noexcept {
+        return _clear_out.size();
+    }
+    auto
+    write() noexcept {
+        std::string wire(_clear_out.begin(), _clear_out.size());
+        for (char &octet : wire)
+            octet = encoded(octet);
+        const int sent = transport().write(wire.data(), wire.size());
+        if (sent > 0)
+            _clear_out.free_front(static_cast<std::size_t>(sent));
+        return Written{sent};
+    }
+    auto &
+    in() noexcept {
+        return _clear_in;
+    }
+    [[nodiscard]] auto
+    pendingRead() const noexcept {
+        return _clear_in.size();
+    }
+    auto
+    read() noexcept {
+        char      wire[256];
+        const int size = transport().read(wire, sizeof wire);
+        for (int i = 0; i < size; ++i)
+            *_clear_in.allocate_back(1) = encoded(wire[i]);
+        return size;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _clear_in.free_front(size);
+    }
+    void
+    eof() noexcept {
+        if (_clear_in.empty())
+            _clear_in.reset();
+    }
+};
+
+class EncodingServer : public use<EncodingServer>::tcp::server<EncodingSession> {
+public:
+    void
+    on(IOSession &) {}
+};
+
+TEST_F(ProgramOperations, ASessionsOwnQueueAndInputCarryWhatItEncodes) {
+    EncodingServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    tcp::socket peer;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), SocketStatus::Done);
+    ASSERT_EQ(peer.write("ONE\nTWO\n", 8), 8);
+    EXPECT_EQ(received_by(peer, "ONE\nTWO\n"), "ONE\nTWO\n");
+    ASSERT_EQ(server.session_count(), 1u);
+    auto &session = *server.sessions().begin()->second;
+    EXPECT_EQ(session.client::out().size(), 0u) << "publish() appended to the queue the class does not send";
+    EXPECT_EQ(session.client::in().size(), 0u);
+}
+
+/// A datagram server that queues what it publishes in a pipe of its own, whose type is deduced below its handler.
+class EncodingDatagramServer : public use<EncodingDatagramServer>::udp::server {
+    qb::allocator::pipe<char> _clear_out;
+
+public:
+    using Protocol = WholeDatagram<EncodingDatagramServer>;
+    void
+    on(Protocol::message &&message) {
+        *this << message.text << '+';
+    }
+    auto &
+    out() noexcept {
+        return _clear_out;
+    }
+    [[nodiscard]] auto
+    pendingWrite() const noexcept {
+        return _clear_out.size();
+    }
+    auto
+    write() noexcept {
+        std::string wire(_clear_out.begin(), _clear_out.size());
+        for (char &octet : wire)
+            octet = encoded(octet);
+        const int sent = wire.empty() ? 0 : transport().write(wire.data(), wire.size(), getSource());
+        if (sent > 0)
+            _clear_out.free_front(static_cast<std::size_t>(sent));
+        return sent;
+    }
+};
+
+TEST_F(ProgramOperations, AServersOwnQueueIsTheOneItPublishesTo) {
+    EncodingDatagramServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    Asker asker{server.transport().local_endpoint()};
+    asker.ask("one");
+    const std::string answer{encoded('o'), encoded('n'), encoded('e'), encoded('+')};
+    EXPECT_TRUE(pump_until([&] { return asker.received() == answer; }, 5s));
+    EXPECT_EQ(asker.answers.size(), 1u);
+    EXPECT_EQ(server.server::pendingWrite(), 0u) << "the handler's operands went to the queue the class does not send";
 }
 
 } // namespace program_operations_test

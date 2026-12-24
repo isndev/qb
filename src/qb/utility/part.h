@@ -448,7 +448,26 @@ template <typename T>
 using session_io_base_t = typename session_io_base<T>::type;
 
 /// An operation of qb's component that a class of the program's may declare for itself, under the same name.
-enum class operation : unsigned char { shared, write, max_write_buffer_size, read, flush, eof, reset_input, close, do_read };
+enum class operation : unsigned char {
+    shared,
+    write,
+    pending_write,
+    out,
+    max_write_buffer_size,
+    read,
+    pending_read,
+    flush,
+    eof,
+    reset_input,
+    close,
+    do_read
+};
+
+/// Whether a member, `&T::write`, is one that the component gives its class: declared by it or by one of its bases.
+template <typename Member, typename Component>
+inline constexpr bool given_by = false;
+template <typename Type, typename Class, typename Component>
+inline constexpr bool given_by<Type Class::*, Component> = std::is_base_of_v<Class, Component>;
 
 /**
  * @brief Of whom qb asks an operation that the class on a component declares too (Huly QB-1284).
@@ -482,6 +501,26 @@ struct class_operations {
             return answered<Asked, T>() && !io_base_t<T>::template qb_component_answers<Asked, T>();
     }
 
+    /// Whether the class declares an `out()` that can be asked for where a constraint is -- `operator<<`'s, in the body of a
+    /// handler. `auto &out()` written below that handler has no type there, and is not seen: asked by `answered()`, the
+    /// answer would stand for the rest of the unit. Who publishes asks again where every function has its type.
+    template <typename T>
+    [[nodiscard]] static constexpr bool
+    shows_its_out() noexcept {
+        if constexpr (std::is_same_v<component_t<T>, T>)
+            return false;
+        else
+            return io_base_t<T>::template qb_shows_its_out<T>();
+    }
+
+    /// Whether a class that declares what the queue holds also declares the operation that empties it, or fills it. A
+    /// count of its own beside qb's `write()` says when qb's queue is empty: 3.3.0 withheld answers on its word.
+    template <operation Asked, operation Consumer, typename T>
+    [[nodiscard]] static constexpr bool
+    supplied() noexcept {
+        return !declared<Asked, T>() || declared<Consumer, T>();
+    }
+
     /// `write()`, and what empties the input, for a function that is no member of the io base: the base makes the call.
     template <typename Base, typename T>
     QB_GNU_ALWAYS_INLINE static auto
@@ -504,7 +543,7 @@ struct asked_fn {
     template <typename T>
     [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr auto &
     operator()(T &object) const noexcept {
-        if constexpr (class_operations::answered<Asked, T>())
+        if constexpr (class_operations::answered<Asked, std::remove_const_t<T>>())
             return object;
         else
             return component_of(object);

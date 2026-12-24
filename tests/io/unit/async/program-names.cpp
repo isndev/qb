@@ -411,8 +411,8 @@ struct by_itself : qb::protocol::base::byte_terminated<input, '\n'> {
 
 class outbox_registry;
 
-/// A TCP session of the program's whose `out()` is its own: the outbox of what it has yet to decide to send, nothing
-/// of the octets its transport has queued.
+/// A TCP session of the program's whose `out()` is its own, with the `write()` that sends it: nothing of the octets its
+/// transport has queued.
 class outbox_session : public async::tcp::client<outbox_session, qb::io::transport::tcp, outbox_registry> {
     qb::allocator::pipe<char> _outbox;
 
@@ -422,9 +422,45 @@ public:
     out() noexcept {
         return _outbox;
     }
+    int
+    write() noexcept {
+        const int sent = transport().write(_outbox.begin(), _outbox.size());
+        if (sent > 0)
+            _outbox.free_front(static_cast<std::size_t>(sent));
+        return sent;
+    }
 };
 
 class outbox_registry : public async::io_handler<outbox_registry, outbox_session> {};
+
+/// A session whose handler calls `publish()` itself: of the class's functions only `out()` has its type there.
+class late_session : public async::tcp::client<late_session, qb::io::transport::tcp> {
+    qb::allocator::pipe<char> _outbox;
+
+public:
+    mutable int counts = 0; ///< how often the class's own count was read
+    auto &
+    out() noexcept {
+        return _outbox;
+    }
+    void
+    say(std::string_view text) {
+        publish(text, '\n');
+    }
+    [[nodiscard]] auto
+    pendingWrite() const noexcept {
+        ++counts;
+        return _outbox.size();
+    }
+    [[nodiscard]] auto
+    max_write_buffer_size() const noexcept {
+        return std::size_t{4};
+    }
+    auto
+    write() noexcept {
+        return 0;
+    }
+};
 
 /// `io_handler::output_queued_()`, what `extractSession()` asks of the session it lets go.
 struct output_queued {
@@ -728,6 +764,23 @@ TEST(ProgramNames, AProtocolFramedByADelimiterMeetsNoNameOfItsSearch) {
 // =============================================================================
 // A TCP session and its output
 // =============================================================================
+
+/**
+ * @test A function of the class's, its type deduced below the handler that publishes, is asked as any other
+ * @brief Huly QB-1284: `publish()` is compiled where the class calls it. Asked there, a count or a cap that has no type
+ *        yet was no answer, and the component's was read for the rest of the program.
+ */
+TEST(ProgramNames, WhatASessionDeclaresBelowItsHandlerIsAskedAllTheSame) {
+    qb::io::async::init();
+    program_names_test::late_session session;
+    session.say("abc");
+    EXPECT_EQ(session.out().size(), 4u);
+    EXPECT_GT(session.counts, 0) << "the count of the transport's queue was read, which this session does not fill";
+    EXPECT_EQ(session.disconnection_reason(), 0) << "the cap itself is allowed";
+    session.say("d");
+    EXPECT_EQ(session.out().size(), 4u) << "refused at the class's cap";
+    EXPECT_EQ(session.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+}
 
 /**
  * @test A session's queued output is read in the queue its TCP client base has, not in an `out()` of its class's own
