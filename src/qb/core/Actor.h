@@ -1884,8 +1884,8 @@ struct request_deadline {
     std::uint64_t     seq            = 0;       ///< the core's count of arms when armed: two deadlines of one `at` fire in it
     request_deadline *prev           = nullptr; ///< the list's previous node, or the tree's left child
     request_deadline *next           = nullptr; ///< the list's next node, or the tree's right child
-    request_deadline *up             = nullptr; ///< the tree's parent; null in the list and at the tree's root
-    std::uint8_t      place          = 0;       ///< `detail::deadline_place`: in the list, or a red or a black tree node
+    request_deadline *up             = nullptr; ///< the tree's parent, null at its root; written and read in the tree alone
+    std::uint8_t      place          = 0;       ///< `detail::deadline_place`: in the list (or armed nowhere), or a red or a black tree node
     void (*fire)(void *ctx) noexcept = nullptr; ///< non-null while armed
     void *ctx                        = nullptr;
     [[nodiscard]] bool
@@ -1899,17 +1899,18 @@ struct request_deadline {
  * @details A member rather than a thread_local so that the pass's gate (`armed()`, read on EVERY pass of every core) is a
  *          load off the core object the pass already has in hand: measured, an out-of-line call cost ~0.5 ns a pass on
  *          g++ and an inline thread_local read ~1 ns on MSVC (its TLS access is four dependent loads), where a member
- *          load is nothing. The order is `detail::deadline_order`'s; the clocks and the reference pair are in Actor.cpp.
+ *          load is nothing. The order is `detail::deadline_order`'s; the clocks are in Actor.cpp.
  */
 struct deadline_list {
-    request_deadline *first          = nullptr; ///< the earliest deadline armed: the list's head or the tree's leftmost
-    request_deadline *head           = nullptr; ///< the list, in order: deadlines armed with at most 4 of its own after them
-    request_deadline *tail           = nullptr;
-    request_deadline *root           = nullptr; ///< the tree: every other deadline
-    std::uint64_t     seq            = 0;       ///< arms so far: the next arm's `request_deadline::seq`
-    std::uint64_t     ref_precise_ns = 0;       ///< the last precise reading ...
-    std::uint64_t     ref_coarse_ns  = 0;       ///< ... and the coarse reading taken beside it
-    bool              have_ref       = false;   ///< whether the pair above exists yet
+    request_deadline *first = nullptr; ///< the earliest deadline armed: the list's head or the tree's leftmost
+    request_deadline *head  = nullptr; ///< the list, in order: deadlines armed with at most 4 of its own after them
+    request_deadline *tail  = nullptr;
+    request_deadline *root  = nullptr; ///< the tree: every other deadline
+    std::uint64_t     seq   = 0;       ///< arms so far: the next arm's `request_deadline::seq`
+    /// The most the precise clock can be ahead of a coarse reading: the last precise reading, less the coarse one taken
+    /// beside it (modulo 2^64: the two clocks need not share an origin), plus a tick. Before the first: too far ahead to
+    /// rule anything out.
+    std::uint64_t lead_ns = std::uint64_t{1} << 63;
     [[nodiscard]] bool
     armed() const noexcept {
         return first != nullptr;

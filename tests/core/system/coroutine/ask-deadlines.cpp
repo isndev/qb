@@ -1440,8 +1440,8 @@ TEST(DeadlineAfterItsCore, TheEndOfACoreUnlinksEveryDeadlineAndFiresNone) {
     main.join();
     int linked = 0;
     for (auto const &node : nodes)
-        linked += node.armed() || node.prev != nullptr || node.next != nullptr || node.up != nullptr ? 1 : 0;
-    EXPECT_EQ(linked, 0) << "deadlines still linked to one another once their core is gone";
+        linked += node.armed() ? 1 : 0;
+    EXPECT_EQ(linked, 0) << "deadlines still armed once their core is gone: the end of each would write to the others";
     EXPECT_EQ(fired, 0);
 }
 

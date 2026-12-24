@@ -23,6 +23,7 @@
 
 #include <memory>
 #include <cstdint>
+#include <qb/utility/branch_hints.h>
 
 namespace qb::detail {
 
@@ -30,7 +31,7 @@ namespace qb::detail {
  * @brief Where a core holds a request deadline (`request_deadline::place`, Huly QB-1284).
  * @details In the LIST when it was armed with at most `deadline_order::step_back` of the list's deadlines after it --
  *          the case of a core whose requests share one timeout --, else in the TREE, a red-black tree, as a red or a
- *          black node.
+ *          black node. An unlinked node says `list`, so an arm into the list writes no place.
  */
 struct deadline_place {
     static constexpr std::uint8_t list  = 0;
@@ -75,69 +76,48 @@ struct deadline_order {
     static void
     insert(List &l, Node &d) noexcept {
         d.seq            = ++l.seq;
-        d.up             = nullptr;
         Node *const tail = l.tail;
-        if (tail == nullptr || !(d.at < tail->at)) { // in order: after the tail -- the first test decides
-            d.place = deadline_place::list;
-            d.prev  = tail;
-            d.next  = nullptr;
-            if (tail != nullptr)
-                tail->next = std::addressof(d);
-            else
-                l.head = std::addressof(d);
-            l.tail = std::addressof(d);
-            if (tail != nullptr)
-                return; // the head, no later than the tail, stays before it, and so does the earliest
-        } else {
-            // Earlier than the tail: back over at most `step_back` of the list's deadlines, else the tree.
-            Node *after  = tail->prev; // the last one `d` does not precede, once found
-            bool  listed = true;
-            for (unsigned steps = 1; after != nullptr && d.at < after->at; ++steps, after = after->prev) {
-                if (steps == step_back) {
-                    tree_insert(l, d);
-                    listed = false;
-                    break;
-                }
+        if (tail != nullptr) {
+            if (d.at < tail->at) {
+                insert_before_tail(l, d, tail);
+                return;
             }
-            if (listed) { // between `after` (or the head) and the node after it
-                Node *const next = after != nullptr ? after->next : l.head;
-                d.place          = deadline_place::list;
-                d.prev           = after;
-                d.next           = next;
-                if (after != nullptr)
-                    after->next = std::addressof(d);
-                else
-                    l.head = std::addressof(d);
-                next->prev = std::addressof(d); // `d` precedes the tail: a next there is
-            }
+            tail->next = std::addressof(d); // in order: after the tail; the head stays before it, and so does the earliest
+            d.prev     = tail;
+            d.next     = nullptr;
+            l.tail     = std::addressof(d);
+            return;
         }
-        Node *const first = l.first;
-        if (first == nullptr || before(d, *first))
-            l.first = std::addressof(d);
-    }
-
-    /// Unlinks `d`, linked in `l`. When it was the earliest, the next earliest takes its place.
-    static void
-    remove(List &l, Node &d) noexcept {
-        if (d.place == deadline_place::list) {
-            Node *const prev = d.prev;
-            Node *const next = d.next;
-            if (prev != nullptr)
-                prev->next = next;
-            else
-                l.head = next;
-            if (next != nullptr)
-                next->prev = prev;
-            else
-                l.tail = prev;
-        } else {
-            tree_erase(l, d);
-        }
-        if (l.first == std::addressof(d))
-            l.first = earliest(l);
         d.prev = nullptr;
         d.next = nullptr;
-        d.up   = nullptr;
+        l.head = std::addressof(d);
+        l.tail = std::addressof(d);
+        lead(l, d);
+    }
+
+    /// Unlinks `d`, linked in `l`. When it was the earliest, the next earliest takes its place. Its links are left as they
+    /// were: nothing reads them until an arm writes them again.
+    static void
+    remove(List &l, Node &d) noexcept {
+        if (d.place != deadline_place::list) {
+            remove_from_tree(l, d);
+            return;
+        }
+        Node *const prev = d.prev;
+        Node *const next = d.next;
+        if (next != nullptr)
+            next->prev = prev;
+        else
+            l.tail = prev;
+        if (prev != nullptr) {
+            prev->next = next;
+            return; // a node before it in the list fires before it: it was not the earliest
+        }
+        l.head = next;
+        if (l.root == nullptr)
+            l.first = next; // the tree is empty: the head is the earliest
+        else if (l.first == std::addressof(d))
+            l.first = earliest(l);
     }
 
     /// The earliest of the list's head and the tree's leftmost node: the head alone when the tree is empty.
@@ -153,6 +133,47 @@ struct deadline_order {
     }
 
 private:
+    // `d` is the earliest when it fires before `first`, or when nothing else is armed.
+    static void
+    lead(List &l, Node &d) noexcept {
+        Node *const first = l.first;
+        if (first == nullptr || before(d, *first))
+            l.first = std::addressof(d);
+    }
+
+    // These two stay out of line, each the last thing its caller does: a request armed in order, and its removal by the
+    // reply, then save no register and set up no frame for them.
+
+    // `d` is earlier than the tail: back over at most `step_back` of the list's deadlines, else into the tree.
+    QB_NOINLINE static void
+    insert_before_tail(List &l, Node &d, Node *const tail) noexcept {
+        Node *after = tail->prev; // the last one `d` does not precede, once found
+        for (unsigned steps = 1; after != nullptr && d.at < after->at; ++steps, after = after->prev) {
+            if (steps == step_back) {
+                tree_insert(l, d);
+                lead(l, d);
+                return;
+            }
+        }
+        Node *const next = after != nullptr ? after->next : l.head; // between `after` (or the head) and the node after it
+        d.prev           = after;
+        d.next           = next;
+        if (after != nullptr)
+            after->next = std::addressof(d);
+        else
+            l.head = std::addressof(d);
+        next->prev = std::addressof(d); // `d` precedes the tail: a next there is
+        lead(l, d);
+    }
+
+    QB_NOINLINE static void
+    remove_from_tree(List &l, Node &d) noexcept {
+        tree_erase(l, d);
+        d.place = deadline_place::list;
+        if (l.first == std::addressof(d))
+            l.first = earliest(l);
+    }
+
     [[nodiscard]] static bool
     red(Node const *n) noexcept {
         return n != nullptr && n->place == deadline_place::red;
