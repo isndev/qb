@@ -7525,6 +7525,51 @@ TEST(QuicFirstAnswer, ATokenAfterTheCloseOfItsFirstAttemptWasTold) {
 }
 
 /**
+ * @test A copy of a first flight's first datagram makes no second connection once the token came between a told close and its drain
+ * @brief The last datagram of a first flight comes first: a Retry answers it. The first one, late, makes a connection, seen from the
+ *        client's port or from another; the server closes it, its close told and listed. The token's flight comes before the drain that
+ *        lets it go: its connection has the first flight's connection id from there. After that drain a copy of the first datagram makes
+ *        none, from either port.
+ */
+TEST(QuicFirstAnswer, ALateCopyMakesNoConnectionOnceATokenFollowedAToldClose) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    const auto seen_from = [](qb::io::quic::packet datagram, std::uint16_t port) {
+        datagram.local = qb::io::endpoint{"127.0.0.1", port};
+        return datagram;
+    };
+    constexpr std::uint16_t own = 54321, another = 54399;
+    for (const auto first_from : {own, another}) {
+        SCOPED_TRACE("the first datagram seen from port " + std::to_string(first_from));
+        t::counted_server s(false);
+        t::peer           p(own, t::names_for_two_datagrams());
+        const auto        flight = t::flight_to_accept(s, p, false);
+        ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: the case proves nothing";
+        s.hand_unread(flight.back(), flight.back().payload);
+        const auto retry = s.server->drain_packets();
+        ASSERT_EQ(retry.size(), 1u);
+        s.hand(seen_from(flight.front(), first_from));
+        s.server->close_connection(1, 0, "not now");
+        const auto closes = [&] {
+            const auto told = s.server->drain_events();
+            return std::count_if(told.begin(), told.end(), [](auto const &event) { return event.type == t::kind::connection_closed; });
+        };
+        ASSERT_EQ(closes(), 1) << "no close is listed: the case proves nothing";
+        p.take(retry.front());
+        auto again = t::unanswered(*p.client, t::kPaced);
+        ASSERT_FALSE(again.empty() || t::token_in(again.front().payload).empty()) << "the client did not take the Retry";
+        for (auto const &datagram : again)
+            s.hand(datagram);
+        ASSERT_EQ(s.server->current_stats().active_connections, 1u);
+        EXPECT_EQ(closes(), 0); // the drain that lets the first one go
+        for (const auto copy_from : {own, another}) {
+            s.hand(seen_from(flight.front(), copy_from));
+            EXPECT_EQ(s.server->current_stats().active_connections, 1u) << "a second connection, by the copy from port " << copy_from;
+        }
+    }
+}
+
+/**
  * @test A client that is connected does not lose its connection to the token of a Retry its first flight met
  * @brief The last datagram of its first flight comes first and a Retry answers it, which it never gets: it connects by the first flight. An
  *        Initial with that Retry's token then comes from its address: the token checks, and names that connection's first id. The connection

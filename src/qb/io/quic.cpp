@@ -1330,20 +1330,27 @@ private:
     }
 
     /// A child's: its client came back from the Retry that a listener without Retry answered its first flight with. The first flight's
-    /// connection id routes to it too, as long as it lives: a datagram of that flight, later still, would be one more connection's.
+    /// connection id routes to it too, as long as it lives: a datagram of that flight, later still, would be one more connection's. Not
+    /// where a connection of another address, alive, had that id first.
     bool
     keeps_its_first_key() const noexcept {
         return _has_retry_context && !_config.enable_stateless_retry;
     }
 
     /// The client of a Retry's token, checked, comes from `from` and began at `original`. The connection its first datagram, late, made there
-    /// goes, untold: nobody was told of it, its client is gone, and its handshake's timeout would tell its close.
+    /// goes, untold: nobody was told of it, its client is gone, and its handshake's timeout would tell its close. One whose close was told
+    /// goes at the next drain and reads nothing until then, whatever its address: its key is given up here, for the connection made next.
     void
     let_the_first_attempt_go(ngtcp2_cid const &original, qb::io::endpoint const &from) {
         const auto key = _server_cid_index.find(cid_key(original));
         const auto at  = key == _server_cid_index.end() ? _server_connections.end() : _server_connections.find(key->second);
-        if (at == _server_connections.end() || at->second->_close_listed || !std::operator==(at->second->_remote, from)
-            || ngtcp2_conn_get_handshake_completed(at->second->_conn))
+        if (at == _server_connections.end())
+            return;
+        if (at->second->_close_listed) {
+            _server_cid_index.erase(key);
+            return;
+        }
+        if (!std::operator==(at->second->_remote, from) || ngtcp2_conn_get_handshake_completed(at->second->_conn))
             return;
         forget_expiry(*at->second);
         at->second->_close_listed = true;
