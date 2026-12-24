@@ -236,4 +236,4 @@ jobs:
         run: |
           python3 scripts/ci-gtest-skips.py --single-row "$RUNNER_TEMP/quic-static-cases" \
             --row quic-static-vcpkg --junit "$RUNNER_TEMP/quic-cases.xml" \
-            --list .github/ci/gtest-skips/quic-static-vcpkg.txt
+            --list .github/ci/gtest-skips-quic-static-vcpkg/quic-static-vcpkg.txt
