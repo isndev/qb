@@ -12878,6 +12878,10 @@ struct Session : public qb::io::async::quic::client<Session, Registry> {
 
 /// A registry with no destructor of its own -- as qb's facades: its sessions are let go by the registry's.
 struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
+#if !defined(_MSC_VER) // another layout of the tables' empty bases
+/// A server carries its registry: a flag that stood alone took a word of each.
+static_assert(sizeof(void *) != 8 || sizeof(Registry) <= 200, "a QUIC registry takes 200 bytes");
+#endif
 
 /// A registry holding 12 sessions on three connections, the record reset.
 inline std::unique_ptr<Registry>
