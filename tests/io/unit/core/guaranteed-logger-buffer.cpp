@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -34,6 +35,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -98,6 +101,9 @@ struct hooks_disarmed_at_exit {
     }
 };
 
+// How many records a writer thread has written, or dropped, since the program began (the `writer_wrote` hook).
+std::atomic<std::uint64_t> records_handled{0};
+
 // The exit test's hold (Huly QB-1207): armed, the writer waits after its first write until a logger begins to stop.
 // Atomics only, so trivially destructible: defined after nanolog.cpp's statics, they are destroyed before StopAtExit
 // runs, which still releases through them.
@@ -148,6 +154,8 @@ hook(int phase, unsigned int index) {
         && fork_test_parent.load(std::memory_order_relaxed) != static_cast<long>(::getpid()))
         std::_Exit(4);
 #endif
+    if (phase == writer_wrote)
+        records_handled.fetch_add(1, std::memory_order_release);
     if (phase == stopping || phase == writer_wrote) {
         if (!hold_writer.load(std::memory_order_acquire))
             return;
@@ -772,8 +780,8 @@ TEST(GuaranteedLoggerReplacement, LogFileOpenedOnAnotherThreadRacesNoInitialize)
 }
 
 /**
- * @test A roll of the log file that cannot allocate its next stream writes on into the current file, and rolls at the
- *       next line (Huly QB-1283).
+ * @test A roll of the log file that cannot allocate its next stream writes on into the current file, and rolls a little
+ *       further (Huly QB-1283).
  * @brief The roll closed the current file, then allocated the next stream: std::bad_alloc out of the writer thread
  *        ended the program -- its entry is noexcept. The next stream is allocated first now, and the current file kept
  *        when it cannot be: every line is written once, and the roll happens.
@@ -868,6 +876,82 @@ TEST(GuaranteedLoggerReplacement, TheLoggerStoppedLongestAgoIsTakenBackFirst) {
     EXPECT_NE(read_file(dir.path() / "f.1.log").find("held inside Q"), std::string::npos)
         << "the oldest logger was taken back instead of the one stopped longest ago";
 }
+
+// =============================================================================
+// A LOG FILE THAT CANNOT BE OPENED (Huly QB-1284)
+// =============================================================================
+// A roll opened its next file and never asked whether it was open, then closed the current one: at the descriptor limit
+// the log was lost for good.
+
+#if !defined(_WIN32)
+namespace {
+// A limit of the process lowered to `soft`, put back when it goes.
+class Limit {
+public:
+    Limit(int const which, rlim_t const soft)
+        : _which(which) {
+        ::getrlimit(which, &_before);
+        rlimit lowered   = _before;
+        lowered.rlim_cur = soft;
+        EXPECT_EQ(::setrlimit(which, &lowered), 0) << std::generic_category().message(errno);
+    }
+    Limit(Limit const &)            = delete;
+    Limit &operator=(Limit const &) = delete;
+    ~Limit() {
+        ::setrlimit(_which, &_before);
+    }
+
+private:
+    int    _which;
+    rlimit _before{};
+};
+
+// Waits until the writer has handled `count` records more than `before`.
+void
+await_records(std::uint64_t const before, std::uint64_t const count) {
+    for (int i = 0; i < 60000 && records_handled.load(std::memory_order_acquire) < before + count; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_GE(records_handled.load(), before + count) << "the writer never came to the lines";
+}
+} // namespace
+
+/**
+ * @test The system's own refusals, not the case's: a roll in a process with no descriptor left loses no line, and is made
+ *       once descriptors are given back.
+ */
+TEST(GuaranteedLoggerFile, ARollAtTheProcesssDescriptorLimitLosesNoLine) {
+    LogDir const dir;
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "log", 1);
+    std::string const padding(1000, 'x');
+    std::uint64_t     n    = 0;
+    auto const        logs = [&](std::uint64_t const count) {
+        std::uint64_t const before = records_handled.load();
+        for (std::uint64_t const end = n + count; n < end; ++n)
+            NANO_LOG(nanolog::LogLevel::INFO) << padding << "] line " << n;
+        await_records(before, count);
+    };
+    {
+        int const lowest = ::open("/dev/null", O_RDONLY);
+        ASSERT_GE(lowest, 0);
+        ::close(lowest);
+        Limit const      full(RLIMIT_NOFILE, static_cast<rlim_t>(lowest) + 8);
+        std::vector<int> taken;
+        for (int file; (file = ::open("/dev/null", O_RDONLY)) >= 0;)
+            taken.push_back(file);
+        logs(1200);
+        for (int const file : taken)
+            ::close(file);
+    }
+    logs(200);
+    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "flush", 1);
+    auto const seen = lines_written(dir.path(), n);
+    for (std::uint64_t i = 0; i < n; ++i)
+        ASSERT_EQ(seen[i], 1) << "line " << i << " was written " << seen[i] << " times";
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "log.2.log")) << "the roll was never made";
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "log.3.log"));
+}
+
+#endif
 
 // `line <n>` for each n < count, through NANO_LOG -- out of EXPECT_EXIT, whose statement would leave the
 // comparison NANO_LOG expands to unused (-Wunused-comparison).
