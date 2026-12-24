@@ -83,6 +83,10 @@
 #include <pthread.h>
 #include <unistd.h>
 #endif
+#ifndef _MSC_VER
+#include <cxxabi.h>
+#include <unwind.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -518,20 +522,6 @@ TEST(NanoLogRecord, AScalarTheRecordCannotHoldCutsTheLineToo) {
 }
 
 namespace nanolog_record_test {
-// A type whose operator<< waits, once it said it is there, where pthread_cancel() ends a thread.
-struct Endless {
-    std::atomic<bool> &entered;
-    friend std::ostream &
-    operator<<(std::ostream &os, Endless const &endless) {
-        endless.entered.store(true, std::memory_order_release);
-#ifndef _WIN32
-        for (;;)
-            ::pause();
-#endif
-        return os;
-    }
-};
-
 // A type the program encodes itself, as nanolog encodes its own: by a specialization, which has the template's noexcept,
 // none, or does not compile.
 struct Money {
@@ -573,39 +563,201 @@ TEST(NanoLogRecord, AProgramEncodesATypeOfItsOwn) {
     EXPECT_EQ(nanolog_record_test::payload_of(line), "total 5 cents");
 }
 
-#ifndef _WIN32
-/**
- * @test A thread cancelled inside a field's operator<< ends there, its objects destroyed where the C library unwinds its
- *       stack to end it -- glibc (Huly QB-1284): the statement's catch of everything kept that unwinding, and its
- *       noexcept stopped it, either of which ended the process.
- */
-TEST(NanoLogRecord, AThreadIsCancelledInsideAField) {
-    struct Thread {
-        std::atomic<bool> entered{false}, unwound{false};
-        static void *
-        run(void *argument) {
-            struct Unwound {
-                std::atomic<bool> &flag;
-                ~Unwound() {
-                    flag.store(true);
-                }
-            } const at_its_end{static_cast<Thread *>(argument)->unwound};
-            auto line = nanolog_record_test::record();
-            line << "slow " << nanolog_record_test::Endless{static_cast<Thread *>(argument)->entered} << " never";
-            return nullptr;
+namespace nanolog_record_test {
+// A field whose operator<< prints the exception its thread is handling, as a program that logs its errors through one
+// function does.
+struct WhatIsHandled {
+    friend std::ostream &
+    operator<<(std::ostream &os, WhatIsHandled const &) {
+        try {
+            throw;
+        } catch (std::exception const &e) {
+            os << e.what();
         }
-    } state;
-    pthread_t thread;
-    ASSERT_EQ(::pthread_create(&thread, nullptr, &Thread::run, &state), 0);
-    while (!state.entered.load(std::memory_order_acquire))
-        std::this_thread::yield();
-    ASSERT_EQ(::pthread_cancel(thread), 0);
-    void *result = nullptr;
-    ASSERT_EQ(::pthread_join(thread, &result), 0);
-    EXPECT_EQ(result, PTHREAD_CANCELED);
-#ifdef __GLIBC__
-    EXPECT_TRUE(state.unwound.load()) << "the thread's objects were not destroyed";
+        return os;
+    }
+};
+
+// A field whose operator<< throws what is no std::exception.
+struct ThrowsANumber {
+    friend std::ostream &
+    operator<<([[maybe_unused]] std::ostream &os, ThrowsANumber const &) {
+        throw 42;
+    }
+};
+} // namespace nanolog_record_test
+
+/**
+ * @test A statement in a catch block is the statement it is anywhere else (Huly QB-1284): a field that throws, whatever it
+ *       throws, cuts the line and leaves nothing of it; the thread still handles what it handled, and its fields see it.
+ */
+TEST(NanoLogRecord, AStatementInACatchBlockKeepsItsFieldsExceptionsAndTheOneHandled) {
+    using nanolog_record_test::payload_of;
+    nanolog_record_test::Throws const throws, exhausted{true};
+    int                               rethrown = 0;
+    try {
+        throw std::logic_error("outer");
+    } catch (std::logic_error const &) {
+        try {
+            throw std::range_error("inner");
+        } catch (std::range_error const &) {
+            auto seen = nanolog_record_test::record(), cut = nanolog_record_test::record(), number = nanolog_record_test::record(),
+                 short_of_memory = nanolog_record_test::record();
+            seen << "handling " << nanolog_record_test::WhatIsHandled{} << '.';
+            cut << "kept " << throws << " after";
+            number << "kept " << nanolog_record_test::ThrowsANumber{} << " after";
+            short_of_memory << "kept " << exhausted << " after";
+            EXPECT_EQ(payload_of(seen), "handling inner.");
+            EXPECT_EQ(payload_of(cut), "kept  [cut: a field could not be formatted]");
+            EXPECT_EQ(payload_of(number), "kept  [cut: a field could not be formatted]");
+            EXPECT_EQ(payload_of(short_of_memory), "kept  [cut: memory exhausted]");
+            try {
+                throw;
+            } catch (std::range_error const &again) {
+                rethrown += std::string_view(again.what()) == "inner";
+            }
+        }
+        try {
+            throw;
+        } catch (std::logic_error const &again) {
+            rethrown += std::string_view(again.what()) == "outer";
+        }
+    }
+    EXPECT_EQ(rethrown, 2) << "the statements did not leave the handled exceptions as they were";
+    EXPECT_EQ(std::current_exception(), nullptr);
+}
+
+#ifndef _WIN32
+namespace nanolog_record_test {
+// How a thread ends inside a field's operator<<: cancelled while it waits there; by its own pthread_exit(); or by an
+// unwinding of its stack made here, which is how glibc ends it in the first two ways and no other C library does.
+enum class End { cancelled, exits, unwound };
+
+// Where the statement of that field runs.
+enum class Place { plain, handler, nested_handlers };
+
+// Counts the exceptions of a thread that live.
+struct Counted : std::runtime_error {
+    explicit Counted(std::atomic<int> &count)
+        : std::runtime_error("handled")
+        , alive(count) {
+        ++alive;
+    }
+    Counted(Counted const &other)
+        : std::runtime_error(other)
+        , alive(other.alive) {
+        ++alive;
+    }
+    ~Counted() override {
+        --alive;
+    }
+    std::atomic<int> &alive;
+};
+
+struct EndingThread {
+    Place const       place;
+    End const         end;
+    std::atomic<bool> entered{false};  // the field's operator<< runs
+    std::atomic<bool> returned{false}; // the statement came back
+    std::atomic<int>  exceptions{0};
+    std::string       last_words{}; // logged by an object of the thread its unwinding destroys
+
+    struct Field {
+        EndingThread &thread;
+
+        friend std::ostream &
+        operator<<(std::ostream &os, Field const &field) {
+            field.thread.entered.store(true, std::memory_order_release);
+            if (field.thread.end == End::exits)
+                ::pthread_exit(PTHREAD_CANCELED);
+            if (field.thread.end == End::unwound) {
+                static thread_local _Unwind_Exception unwinding;
+                std::memset(&unwinding, 0, sizeof unwinding);
+                ::_Unwind_ForcedUnwind(&unwinding, &Field::go_on, nullptr);
+            }
+            for (;;)
+                ::pause();
+            return os;
+        }
+
+        // Asked at each frame of the stack: to its end.
+        static _Unwind_Reason_Code
+        go_on(int, _Unwind_Action const actions, _Unwind_Exception_Class, _Unwind_Exception *, _Unwind_Context *, void *) {
+            if ((actions & _UA_END_OF_STACK) != 0)
+                ::pthread_exit(PTHREAD_CANCELED);
+            return _URC_NO_REASON;
+        }
+    };
+
+    void
+    log() {
+        auto line = record();
+        line << "slow " << Field{*this} << " never";
+        returned.store(true);
+    }
+
+    static void *
+    run(void *const argument) {
+        auto &thread = *static_cast<EndingThread *>(argument);
+        struct Logs {
+            std::string &text;
+            ~Logs() {
+                auto line = record();
+                line << "the thread " << 'e' << "nds" << ThrowsANumber{};
+                text = payload_of(line);
+            }
+        } const logs{thread.last_words};
+        try {
+            if (thread.place == Place::plain)
+                thread.log();
+            else
+                throw Counted(thread.exceptions);
+        } catch (Counted const &) {
+            try {
+                if (thread.place == Place::handler)
+                    thread.log();
+                else
+                    throw Counted(thread.exceptions);
+            } catch (Counted const &) {
+                thread.log();
+            }
+        }
+        return nullptr;
+    }
+};
+} // namespace nanolog_record_test
+
+/**
+ * @test A thread ended inside a field's operator<< ends there and its process goes on, wherever the statement runs: in no
+ *       handler, in a catch block, in a catch block inside another (Huly QB-1284). Where its stack is unwound to end it, its
+ *       objects are destroyed -- one of them logs --, and so are the exceptions it was handling, once each.
+ * @brief The statement's catch of everything is entered by that unwinding: it kept it, which ended the process; and a
+ *        C++ runtime ends the process at that very entry when the thread is handling an exception.
+ */
+TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
+    using namespace nanolog_record_test;
+    for (Place const place : {Place::plain, Place::handler, Place::nested_handlers})
+        for (End const end : {End::cancelled, End::exits, End::unwound}) {
+            SCOPED_TRACE("place " + std::to_string(static_cast<int>(place)) + ", end " + std::to_string(static_cast<int>(end)));
+            EndingThread state{place, end};
+            pthread_t    thread;
+            ASSERT_EQ(::pthread_create(&thread, nullptr, &EndingThread::run, &state), 0);
+            while (!state.entered.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            if (end == End::cancelled) {
+                ASSERT_EQ(::pthread_cancel(thread), 0);
+            }
+            void *result = nullptr;
+            ASSERT_EQ(::pthread_join(thread, &result), 0);
+            EXPECT_EQ(result, PTHREAD_CANCELED);
+            EXPECT_FALSE(state.returned.load()) << "the statement kept the thread's end";
+#ifndef __GLIBC__
+            if (end != End::unwound)
+                continue; // ended with its stack as it was
 #endif
+            EXPECT_EQ(state.last_words, "the thread ends [cut: a field could not be formatted]");
+            EXPECT_EQ(state.exceptions.load(), 0) << "an exception the thread was handling was not destroyed";
+        }
 }
 #endif
 

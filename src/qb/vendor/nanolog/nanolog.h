@@ -55,7 +55,7 @@ inline constexpr LogLevel log_level_debug = LogLevel::DEBUG;
 // one again (see GuaranteedLogger). Only the evaluation of a field's own expression -- the caller's code -- can still
 // throw out of a statement. qb fork (Huly QB-1284): what ends a thread is no exception: where the C library unwinds a
 // cancelled thread's stack -- glibc's pthread_cancel(), pthread_exit() --, that unwinding goes through a statement whose
-// field's operator<< it caught, and the line is not logged.
+// field's operator<< it caught, in a catch block too, and the line is not logged.
 class NanoLogLine {
 public:
     NanoLogLine(LogLevel level, char const *file, char const *function, uint32_t line) noexcept;
@@ -78,19 +78,24 @@ public:
     operator<<(T const &data) {
         if (m_cut != cut_none)
             return *this; // cut: its operator<< is not run for a field that would not be recorded
+        Handled handled;
         try {
+            Handled::Leaving   leaving{handled};
             std::ostringstream os;
             os << data;
-            if (!os) { // the stream's own verdict: an exception its inserter caught, or a value it could not insert
+            if (os)
+                *this << os.str();
+            else // the stream's own verdict: an exception its inserter caught, or a value it could not insert
                 cut(cut_format);
-                return *this;
-            }
-            *this << os.str();
+            leaving.unwound = false;
         } catch (std::bad_alloc const &) {
             cut(cut_memory);
         } catch (...) {
-            if (std::current_exception() == nullptr)
-                throw; // no C++ exception: the thread is being ended, and a catch that kept that would end the process
+            if (std::current_exception() == nullptr) {
+                // no C++ exception: the thread is being ended, and a catch that kept that would end the process
+                Handled::resume();
+                throw;
+            }
             cut(cut_format);
         }
         return *this;
@@ -148,6 +153,35 @@ private:
     void encode_scalar(void const *value, size_t size, Tag tag) noexcept;
     void encode_c_string(char const *arg, size_t length) noexcept;
     void stringify(std::ostream &os, char *start, char const *const end);
+
+    // qb fork (Huly QB-1284): the exceptions the thread is handling where the statement runs -- in a catch block --, out of
+    // the C++ runtime's sight from the moment an unwinding leaves the field until it leaves the statement. The unwinding
+    // that ends a thread enters the statement's catch of everything as it enters any, and every runtime that has one ends
+    // the process at that entry when the thread is handling an exception already. The field itself still sees them.
+    struct Handled {
+        void *exceptions = nullptr; // the runtime's stack of them, once set aside
+
+        ~Handled() {
+            if (exceptions != nullptr)
+                put_back(exceptions);
+        }
+
+        // In the try block, before all it holds: destroyed last there, just before a handler is entered.
+        struct Leaving {
+            Handled &handled;
+            bool     unwound = true;
+
+            ~Leaving() {
+                if (unwound)
+                    handled.exceptions = set_aside();
+            }
+        };
+
+        // In nanolog.cpp. resume() goes on with the unwinding the catch got, where `throw;` does not; it returns elsewhere.
+        static void *set_aside() noexcept;
+        static void  put_back(void *exceptions) noexcept;
+        static void  resume();
+    };
 
     // qb fork (Huly QB-1283): why the record was cut, which stringify() writes at its end. A cut record takes no field:
     // its capacity becomes what it holds, so every inline path below goes out of line, where the cut is read.
