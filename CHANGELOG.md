@@ -2405,7 +2405,10 @@ policy.
     retires the mark a handler's raw build left, in one write, and `close_after_deliver()` ends over it. A publish
     expression leaves none. **For an application:** after a refused raw build `pendingWrite()` is not 0 until the next
     `write()`, which answers `-3` for it -- a caller that takes every negative answer for the socket's failure reads
-    that one first, as for a datagram the system refuses.
+    that one first, as for a datagram the system refuses. And the pass that retires a mark and leaves the queue empty
+    hands `on(event::eos)`, as the pass that drops a datagram the system refused does: a handler whose only output is
+    a refused raw build is handed an `eos` where 3.3.0, which had queued nothing, handed none. `eos` says the queue
+    is empty; `dropped_writes()` says whether everything left.
   - On an async object (`async::output<>` / `async::io<>` over `transport::udp`: `udp::server`, `udp::client`) a
     datagram is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
     `publish() << a << b;` -- or one builder held by name during its scope (`auto &&d = publish(); d << a; d << b;`):
