@@ -80,7 +80,9 @@
 #include <io.h>
 #include <share.h>
 #else
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifndef _MSC_VER
@@ -758,6 +760,123 @@ TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
             EXPECT_EQ(state.last_words, "the thread ends [cut: a field could not be formatted]");
             EXPECT_EQ(state.exceptions.load(), 0) << "an exception the thread was handling was not destroyed";
         }
+}
+namespace nanolog_record_test {
+// The working directory of a case that opens the default log, whose name is relative; and no logger once it ends.
+class InDirectory {
+public:
+    explicit InDirectory(std::filesystem::path const &directory)
+        : _before(std::filesystem::current_path()) {
+        std::filesystem::current_path(directory);
+    }
+    ~InDirectory() {
+        if (nanolog::NanoLogger *const logger = nanolog::atomic_nanologger.exchange(nullptr))
+            logger->stop();
+        std::filesystem::current_path(_before);
+    }
+
+private:
+    std::filesystem::path const _before;
+};
+
+// Reads `file`, a pipe opened not to wait, until it gave `end`.
+std::string
+read_until(int const file, std::string_view const end) {
+    std::string text;
+    while (text.find(end) == std::string::npos) {
+        char some[512];
+        if (auto const size = ::read(file, some, sizeof some); size > 0)
+            text.append(some, static_cast<std::size_t>(size));
+        else
+            std::this_thread::yield();
+    }
+    return text;
+}
+
+// Two threads: each says it is about to open a log on a pipe, opens it, says it came back, and waits where it can be ended.
+struct Opening {
+    std::atomic<bool> about{false}, back{false};
+};
+
+void *
+logs_the_first_line(void *const argument) {
+    auto &opening = *static_cast<Opening *>(argument);
+    opening.about.store(true);
+    NANO_LOG(nanolog::LogLevel::CRIT) << "the first line";
+    opening.back.store(true);
+    for (;;)
+        ::pause();
+}
+
+void *
+initializes(void *const argument) {
+    auto &opening = *static_cast<Opening *>(argument);
+    opening.about.store(true);
+    nanolog::initialize(nanolog::GuaranteedLogger(), "named", 1);
+    opening.back.store(true);
+    for (;;)
+        ::pause();
+}
+
+// Runs `opens` on a thread cancelled before the open of `name` -- a pipe nobody reads yet -- can return, then reads that
+// pipe: its descriptor, or -1.
+int
+cancel_inside_the_open(char const *const name, void *(*const opens)(void *), Opening &opening) {
+    if (::mkfifo(name, 0600) != 0)
+        return -1;
+    pthread_t thread;
+    if (::pthread_create(&thread, nullptr, opens, &opening) != 0)
+        return -1;
+    while (!opening.about.load())
+        std::this_thread::yield();
+    if (::pthread_cancel(thread) != 0)
+        return -1;
+    int const file   = ::open(name, O_RDONLY | O_NONBLOCK);
+    void     *result = nullptr;
+    EXPECT_EQ(::pthread_join(thread, &result), 0);
+    EXPECT_EQ(result, PTHREAD_CANCELED);
+    return file;
+}
+} // namespace nanolog_record_test
+
+/**
+ * @test The first line of a process opens the default log. A thread cancelled inside that open finishes it, then ends: on
+ *       glibc at its next cancellation point, its line logged; before its line where a C library unwinds no stack. The
+ *       process goes on, and logs (Huly QB-1284).
+ * @brief The cancellation took effect in the open, under the statement's noexcept: it ended the process on glibc; on macOS
+ *        the thread ended with nanolog's lock held, and the next line waited for it for ever.
+ */
+TEST(NanoLogDefaultLog, AThreadCancelledInsideItsOpenEndsAndTheProcessLogsOn) {
+    nanolog_record_test::ScratchDir const  dir;
+    nanolog_record_test::InDirectory const in(dir.path());
+    ASSERT_EQ(nanolog::atomic_nanologger.load(), nullptr) << "a logger is published already";
+    nanolog_record_test::Opening opening;
+    int const file = nanolog_record_test::cancel_inside_the_open("qb.1.log", &nanolog_record_test::logs_the_first_line, opening);
+    ASSERT_GE(file, 0);
+    NANO_LOG(nanolog::LogLevel::CRIT) << "a second line";
+    std::string const text = nanolog_record_test::read_until(file, "a second line\n");
+#ifdef __GLIBC__
+    EXPECT_TRUE(opening.back.load()) << "the thread ended inside its statement";
+    EXPECT_NE(text.find("the first line\n"), std::string::npos) << text;
+#endif
+    nanolog::initialize(nanolog::GuaranteedLogger(), "another", 1); // the pipe is written no more
+    ::close(file);
+}
+
+/**
+ * @test A thread cancelled inside initialize(), in the open of its log, ends, and leaves the next initialize() and the next
+ *       line free to go on (Huly QB-1284).
+ * @brief Where a C library ends a thread without unwinding its stack, it ended with nanolog's lock held.
+ */
+TEST(NanoLogDefaultLog, AThreadCancelledInsideInitializeHoldsNoOneBack) {
+    nanolog_record_test::ScratchDir const  dir;
+    nanolog_record_test::InDirectory const in(dir.path());
+    nanolog_record_test::Opening           opening;
+    int const file = nanolog_record_test::cancel_inside_the_open("named.1.log", &nanolog_record_test::initializes, opening);
+    ASSERT_GE(file, 0);
+    nanolog::initialize(nanolog::GuaranteedLogger(), "another", 1);
+    EXPECT_TRUE(nanolog::log_file_opened());
+    ::close(file);
 }
 #endif
 
