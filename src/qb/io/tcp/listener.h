@@ -159,6 +159,18 @@ public:
      *          descriptor (the class's text); macOS refuses it (ENOTCONN, measured), and it accepts on.
      */
     int disconnect() const noexcept;
+
+    /** @brief A listener with no socket: `listen()` opens it. */
+    listener() = default;
+
+    /** @brief Takes the socket of `other`, which is left with none. */
+    listener(listener &&other) = default;
+
+    /** @brief Exchanges the sockets of the two, as `qb::io::socket`'s does. */
+    listener &operator=(listener &&other) noexcept;
+
+private:
+    bool _is_unix = false; ///< What listen() opened: a connection of a Unix socket is asked for no option of TCP.
 };
 
 } // namespace qb::io::tcp

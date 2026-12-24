@@ -57,6 +57,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -64,6 +65,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -506,6 +508,148 @@ TEST(TCPSocket, AUnixSocketIsAskedForNoOptionOfAPort) {
     EXPECT_EQ(server.get_optval<int>(SOL_SOCKET, SO_REUSEADDR), 0) << "asked of a socket that has no port";
     EXPECT_EQ(client.connect_un(at.path), 0) << "error " << qb::io::socket::get_last_errno();
 }
+
+/**
+ * @test An accepted TCP connection is asked for TCP_NODELAY, a Unix one for nothing: it refused, and its refusal stayed in the
+ *       thread's error behind an accept that succeeded (Huly QB-1284)
+ * @brief The listener's own option is taken off first: the system hands it down, and an accept that asked for nothing would pass
+ *        for one that did.
+ */
+TEST(TCPSocket, AnAcceptAsksTcpAloneForTheOptionOfTcp) {
+    const qb::io::test::unix_socket_path at("tcp-accept-option");
+    auto const                           accepts = [&](char const *what, qb::io::tcp::listener const &listener, bool const is_unix) {
+        SCOPED_TRACE(what);
+        if (!is_unix) {
+            ASSERT_EQ(listener.set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 0), 0);
+        }
+        qb::io::tcp::socket client, accepted;
+        ASSERT_EQ(is_unix ? client.connect_un(at.path) : client.connect_v4("127.0.0.1", listener.local_endpoint().port()), 0);
+        qb::io::socket::set_last_errno(0);
+        ASSERT_EQ(listener.accept(accepted), 0);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), 0) << "an option was refused behind the accept";
+        if (!is_unix) {
+            EXPECT_NE(accepted.get_optval<int>(IPPROTO_TCP, TCP_NODELAY), 0) << "accepted without it";
+        }
+    };
+    qb::io::tcp::listener first, second;
+    ASSERT_EQ(first.listen_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(second.listen_un(at.path), 0);
+    accepts("TCP", first, false);
+    accepts("Unix", second, true);
+    first = std::move(second);
+    accepts("Unix, assigned to one that listens on TCP", first, true);
+    accepts("TCP, the one it was exchanged for", second, false);
+    qb::io::tcp::listener third(std::move(first));
+    accepts("Unix, moved", third, true);
+    ASSERT_EQ(third.listen_v4(0, "127.0.0.1"), 0);
+    accepts("TCP, by one that listened on a Unix path", third, false);
+}
+
+#if defined(SO_NOSIGPIPE) && !defined(__linux__) && !defined(_WIN32)
+/**
+ * @test macOS and the BSDs: a write to a peer that closed raises no SIGPIPE, the write naming no flag, on a socket accepted by each
+ *       of qb's accepts, connected by qb, or given to it (Huly QB-1284)
+ * @brief Each has the guard of its own. The listener's is taken off first: the system hands it down, and an accept that asked for
+ *        nothing would pass for one that did.
+ */
+TEST(TCPSocket, NoSocketOfQbRaisesSigpipe) {
+    static volatile std::sig_atomic_t raised = 0;
+    struct counted {
+        struct sigaction before = {};
+        counted() {
+            struct sigaction counting = {};
+            counting.sa_handler       = [](int) {
+                raised = raised + 1;
+            };
+            ::sigaction(SIGPIPE, &counting, &before);
+        }
+        ~counted() {
+            ::sigaction(SIGPIPE, &before, nullptr);
+        }
+    } const while_it_lives;
+
+    // `ours` writes until the system says the peer is gone, then is closed.
+    auto const write_to_the_end = [](int const ours) {
+        int error = 0;
+        for (int attempt = 0; attempt < 500 && error != EPIPE; ++attempt) {
+            error = ::send(ours, "x", 1, 0) == -1 ? errno : 0;
+            if (error != EPIPE)
+                std::this_thread::sleep_for(10ms);
+        }
+        EXPECT_EQ(error, EPIPE);
+        ::close(ours);
+    };
+    {
+        int bare[2];
+        ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, bare), 0);
+        ::close(bare[1]);
+        write_to_the_end(bare[0]);
+        ASSERT_EQ(raised, 1) << "a socket without the guard raised none: nothing below would be seen";
+    }
+    for (bool const is_unix : {false, true}) {
+        const qb::io::test::unix_socket_path path("tcp-sigpipe"), base_path("tcp-sigpipe-base");
+        qb::io::tcp::listener                listener;
+        qb::io::socket                       base;
+        ASSERT_EQ(is_unix ? listener.listen_un(path.path) : listener.listen_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(base.pserve(is_unix ? qb::io::endpoint().as_un(base_path.path.c_str()) : qb::io::endpoint("127.0.0.1", 0)), 0);
+        ASSERT_EQ(listener.set_optval<int>(SOL_SOCKET, SO_NOSIGPIPE, 0), 0);
+        ASSERT_EQ(base.set_optval<int>(SOL_SOCKET, SO_NOSIGPIPE, 0), 0);
+        auto const at = [&](auto const &listening, qb::io::test::unix_socket_path const &file) {
+            return is_unix ? qb::io::endpoint().as_un(file.path.c_str()) : qb::io::endpoint("127.0.0.1", listening.local_endpoint().port());
+        };
+        // `make` opens the connection: `ours` by the way named, `peer` its other end.
+        auto const check = [&](char const *way, auto const &make) {
+            SCOPED_TRACE(std::string(is_unix ? "Unix, " : "TCP, ") + way);
+            int                 ours = -1;
+            qb::io::tcp::socket peer;
+            make(ours, peer);
+            ASSERT_NE(ours, -1);
+            int       guard = 0;
+            socklen_t size  = sizeof(guard);
+            EXPECT_EQ(::getsockopt(ours, SOL_SOCKET, SO_NOSIGPIPE, &guard, &size), 0);
+            EXPECT_NE(guard, 0) << "no guard of its own";
+            raised = 0;
+            peer.close();
+            write_to_the_end(ours);
+            EXPECT_EQ(raised, 0) << "a write raised SIGPIPE";
+        };
+        check("accepted by tcp::listener::accept(socket &)", [&](int &ours, qb::io::tcp::socket &peer) {
+            qb::io::tcp::socket accepted;
+            ASSERT_EQ(peer.connect(at(listener, path)), 0);
+            ASSERT_EQ(listener.accept(accepted), 0);
+            ours = accepted.release_handle();
+        });
+        check("accepted by tcp::listener::accept()", [&](int &ours, qb::io::tcp::socket &peer) {
+            ASSERT_EQ(peer.connect(at(listener, path)), 0);
+            ours = listener.accept().release_handle();
+        });
+        check("accepted by socket::accept()", [&](int &ours, qb::io::tcp::socket &peer) {
+            ASSERT_EQ(peer.connect(at(base, base_path)), 0);
+            ours = base.accept().release_handle();
+        });
+        check("accepted by socket::accept_n()", [&](int &ours, qb::io::tcp::socket &peer) {
+            ASSERT_EQ(peer.connect(at(base, base_path)), 0);
+            ASSERT_EQ(base.accept_n(ours), 0);
+        });
+        check("connected", [&](int &ours, qb::io::tcp::socket &peer) {
+            qb::io::tcp::socket client;
+            ASSERT_EQ(client.connect(at(listener, path)), 0);
+            ASSERT_EQ(listener.accept(peer), 0);
+            ours = client.release_handle();
+        });
+        for (bool const assigned : {false, true})
+            check(assigned ? "assigned" : "given to the constructor", [&](int &ours, qb::io::tcp::socket &peer) {
+                int const      raw = ::socket(is_unix ? AF_UNIX : AF_INET, SOCK_STREAM, 0);
+                qb::io::socket client(assigned ? -1 : raw);
+                if (assigned)
+                    client = raw;
+                ASSERT_EQ(client.connect(at(listener, path)), 0);
+                ASSERT_EQ(listener.accept(peer), 0);
+                ours = client.release_handle();
+            });
+    }
+}
+#endif
 
 /**
  * @test A Unix server that closes leaves its file, as the system does: the next bind to the path finds it in use, a connect

@@ -682,9 +682,9 @@ socket::socket(socket_type h)
     : fd(h) {
     // Adopting a descriptor this class did not create with open(): it still has to
     // carry the SIGPIPE guard, or a write to a peer that closed kills the process on
-    // BSD/macOS. This is the path socket::accept() and tcp::listener::accept() take
-    // (accept_n() guards its own descriptor); before this, only open()ed and
-    // accept_n()ed sockets were protected and the plain accept() ones were not.
+    // BSD/macOS. This is the path socket::accept() takes, and tcp::listener::accept()
+    // by it (accept_n() guards its own descriptor, which accept_into() hands over as
+    // it is); before this, the plain accept() ones were not protected.
     suppress_sigpipe(this->fd);
 }
 socket::socket(socket &&right)
