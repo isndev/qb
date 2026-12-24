@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cerrno>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -913,6 +914,145 @@ TEST(SslBeginsHandshake, ASocketWhoseDescriptorWasGivenAwayRefusesItsRead) {
         EXPECT_EQ(answer.error, qb::io::socket_error_not_a_socket);
     }
     EXPECT_FALSE(pair.client.handshake_complete());
+}
+
+// What an earlier call of the program left in OpenSSL's queue, which every session of the thread shares, is no part of
+// what a read or a write answers: SSL_get_error() reads that queue, so each call starts with an empty one. Each case
+// makes the same calls with nothing left there, with an entry before each, and with a slot taken and given no code,
+// behind which ERR_peek_error() sees nothing: the answers are the same.
+namespace ssl_context_handshake_test {
+enum class left { nothing, an_entry, a_slot_with_no_code };
+constexpr left        kLeft[]     = {left::nothing, left::an_entry, left::a_slot_with_no_code};
+constexpr const char *kLeftName[] = {"an empty queue", "an entry", "a slot with no code"};
+
+/// The queue as the program leaves it before a call.
+inline void
+leave(const left what) {
+    ERR_clear_error();
+    if (what == left::an_entry)
+        ERR_raise(ERR_LIB_USER, 1);
+    else if (what == left::a_slot_with_no_code)
+        ERR_new();
+}
+
+/// Whether OpenSSL's queue is empty: a mark is refused on an empty one alone. Empties it.
+inline bool
+queue_was_empty() {
+    const bool empty = ERR_set_mark() == 0;
+    ERR_clear_error();
+    return empty;
+}
+
+/// Whether the queue holds nothing of the program's: a call that failed leaves OpenSSL's own entries there. Empties it.
+inline bool
+none_of_the_programs() {
+    bool none = true;
+    while (const auto entry = ERR_get_error())
+        none = none && ERR_GET_LIB(entry) != ERR_LIB_USER;
+    return none;
+}
+
+/// A connection whose handshake is over, both sides non-blocking.
+inline ::testing::AssertionResult
+connect_a_pair(qb::io::tcp::ssl::listener &listener, qb::io::test::tls_pair &pair) {
+    if (listener.listen_v4(0, "127.0.0.1") != 0)
+        return ::testing::AssertionFailure() << "no port to listen on";
+    pair.client.set_insecure();
+    if (auto opened = qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair); !opened)
+        return opened;
+    if (auto completed = qb::io::test::complete_tls_handshake(pair); !completed)
+        return completed;
+    return qb::io::test::tls_round_trip(pair, "ping", "pong");
+}
+} // namespace ssl_context_handshake_test
+
+TEST(SslErrorQueue, AnEntryLeftBeforeAReadChangesNoneOfItsAnswers) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    std::error_code told[std::size(kLeft)];
+    for (const auto what : kLeft) {
+        const auto k = static_cast<std::size_t>(what);
+        SCOPED_TRACE(kLeftName[k]);
+        qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+        qb::io::test::tls_pair     pair;
+        ASSERT_TRUE(connect_a_pair(listener, pair));
+        char       octets[64];
+        const auto arrived = [&] {
+            return qb::io::socket::handle_read_ready(pair.client.native_handle(), qb::duration{5s}) > 0;
+        };
+
+        leave(what);
+        EXPECT_EQ(pair.client.read(octets, sizeof octets), 0) << "nothing to read yet";
+        EXPECT_TRUE(queue_was_empty());
+        EXPECT_FALSE(pair.client.tls_failure());
+
+        ASSERT_EQ(pair.server.write("data", 4), 4);
+        ASSERT_TRUE(arrived());
+        leave(what);
+        EXPECT_EQ(pair.client.read(octets, sizeof octets), 4);
+        EXPECT_TRUE(queue_was_empty());
+
+        const std::string no_record(64, '\x7f'); // no TLS record starts so
+        ASSERT_EQ(qb::io::socket::send(pair.server.native_handle(), no_record.data(), static_cast<int>(no_record.size())), 64);
+        ASSERT_TRUE(arrived());
+        leave(what);
+        EXPECT_EQ(pair.client.read(octets, sizeof octets), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::ssl::failure_marker);
+        told[k] = pair.client.tls_failure();
+        EXPECT_EQ(&told[k].category(), &qb::io::ssl::openssl_category()) << pair.client.tls_failure_message();
+        EXPECT_TRUE(none_of_the_programs());
+    }
+    EXPECT_EQ(told[1], told[0]) << "the record's own error was not the one told";
+    EXPECT_EQ(told[2], told[0]) << "the record's own error was not the one told";
+}
+
+TEST(SslErrorQueue, AnEntryLeftBeforeAWriteChangesNoneOfItsAnswers) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    std::error_code told[std::size(kLeft)];
+    for (const auto what : kLeft) {
+        const auto k = static_cast<std::size_t>(what);
+        SCOPED_TRACE(kLeftName[k]);
+        qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+        qb::io::test::tls_pair     pair;
+        ASSERT_TRUE(connect_a_pair(listener, pair));
+        const std::string record(16384, 'r');
+        std::string       taken(65536, '\0');
+        const auto        fill = [&] { // until the socket has no room; its peer reads nothing
+            for (int n = 0; n != 16384; ++n) {
+                leave(what);
+                const int wrote = pair.client.write(record.data(), record.size());
+                EXPECT_TRUE(queue_was_empty());
+                if (wrote <= 0)
+                    return wrote;
+            }
+            return 1;
+        };
+
+        ASSERT_EQ(fill(), 0) << "no room: the write is made again later";
+        EXPECT_FALSE(pair.client.write_wants_read());
+        EXPECT_FALSE(pair.client.tls_failure());
+
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        int        wrote    = 0;
+        while (wrote == 0 && std::chrono::steady_clock::now() < deadline) {
+            static_cast<void>(pair.server.read(taken.data(), taken.size()));
+            leave(what);
+            wrote = pair.client.write(record.data(), record.size());
+            EXPECT_TRUE(queue_was_empty());
+        }
+        ASSERT_EQ(wrote, 16384);
+
+        ASSERT_EQ(fill(), 0);
+        leave(what);
+        EXPECT_EQ(pair.client.write(record.data(), 1), -1) << "a record begun is made again whole: OpenSSL refuses another";
+        EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::ssl::failure_marker);
+        told[k] = pair.client.tls_failure();
+        EXPECT_EQ(&told[k].category(), &qb::io::ssl::openssl_category()) << pair.client.tls_failure_message();
+        EXPECT_TRUE(none_of_the_programs());
+    }
+    EXPECT_EQ(told[1], told[0]) << "the write's own error was not the one told";
+    EXPECT_EQ(told[2], told[0]) << "the write's own error was not the one told";
 }
 
 // No in-file main(): links the framework's shared gtest-main.
