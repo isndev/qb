@@ -105,7 +105,7 @@ crypto::base64::decode(const std::string &base64) noexcept {
 // times, in place. A context keeps its digest: begun again with none named, it fetches nothing and allocates nothing,
 // where the one-shot SHA1(), SHA256() or SHA512() 3.3.0 called for each iteration fetched the digest and allocated a
 // context every time. So OpenSSL can refuse the first digest, never an iteration in the middle, and an iteration of
-// SHA-256 runs some 2 700 instructions where it ran 4 900 (callgrind, OpenSSL 3.5.7). False when OpenSSL refuses one
+// SHA-256 runs some 2 700 instructions where it ran 4 900 (counted, OpenSSL 3.5.7). False when OpenSSL refuses one
 // all the same.
 static bool
 rehash(EVP_MD_CTX *context, std::string &hash, std::size_t rounds) noexcept {
@@ -187,7 +187,7 @@ digested(const unsigned char *done, std::string &hash) noexcept {
 DISABLE_WARNING_PUSH
 DISABLE_WARNING_DEPRECATED
 // MD5()'s one-shot is OpenSSL's own MD5 on a context of the stack: it fetches nothing and allocates nothing, so each
-// iteration keeps it -- 964 instructions an iteration, 1251 on a provider's context (callgrind, OpenSSL 3.5.7). It has
+// iteration keeps it -- 964 instructions an iteration, 1251 on a provider's context (counted, OpenSSL 3.5.7). It has
 // nothing to be refused: its only way out with no digest is MD5_Init(), which answers 1 (OpenSSL 3.5, 4.0). Its
 // answer is read all the same, once, the last iteration's: null, the hash is emptied like the others'.
 /// Returns md5 hash value from input string.

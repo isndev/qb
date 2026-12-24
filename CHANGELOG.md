@@ -2305,8 +2305,8 @@ policy.
   reads the queue in `SSL_get_error()`, so a TLS session the program drives itself on that thread read a failure for a
   read that only had to wait. `ssl::attach_socket()` no longer asks a session with no BIO, and what OpenSSL queues
   for an accepted session goes with it: the queue is as the thread had it -- the program's entries and marks where
-  they were -- after a connection accepted and after one refused. (An earlier state of this release emptied the queue
-  at each accept.)
+  they were -- after a connection accepted and after one refused, but what OpenSSL drops itself past the 15 entries
+  its queue keeps: over a full queue an entry OpenSSL queues, even one that is taken back, costs the oldest.
   `SSL_set_accept_state()` and `SSL_set_connect_state()` return nothing: with one of their allocations refused, OpenSSL
   queues an error and leaves a session without its record method, and the session's next use -- the attach, a handshake
   step -- read a null pointer inside libssl (3.5 and 4.x): the accepting call, or the client's first step, killed the
@@ -2321,15 +2321,18 @@ policy.
   stay above them for the program to read back. The queue is emptied at the connection's first handshake step, as at
   each step, read and write, in 3.3.0 as now. A socket that makes its own verifying context loses the queue at its
   set-up, in 3.3.0 as now: OpenSSL's loader of the system's authorities empties it itself; a program that keeps
-  entries of its own there gives the socket a `Context`. (An earlier state of this release emptied the queue at every
-  set-up.) The raw helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
+  entries of its own there gives the socket a `Context`. A set-up is made a second time only where a second session
+  loses nothing -- no session yet, and no setting that is applied once waiting (resumption forbidden, a session to
+  resume, OCSP asked for) --; every other one is judged under the mark, where nothing is done twice.
+  The raw helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
   `configure_client_certificate()`, ...) are unchanged: their reason is in the queue, for the caller to read.
-  Counted (callgrind, x86-64, g++ 14.2, OpenSSL 3.5.7), on an empty queue: an accept runs 40 354 instructions where
-  3.3.0 ran 40 789 -- it no longer pays for the entry 3.3.0 raised and left --, a client's set-up 39 495 where it ran
-  39 093, two calls that find nothing.
+  Counted (x86-64, g++ 14.2, OpenSSL 3.5.7), on an empty queue: an accept runs 40 354 instructions where 3.3.0 ran
+  40 789 -- it no longer pays for the entry 3.3.0 raised and left --, a client's set-up 39 495 where it ran 39 093:
+  the 402 are the correction itself, two questions to the queue -- is it empty, what did the state say.
   Witnessed in `qb-io-test-system-tls-accept-queue` (`AnAcceptedConnectionLeavesTheQueueAsItFoundIt`,
   `AnAttachLeavesNothingInTheQueue`, `ARefusedSessionLeavesTheQueueAsItFoundIt`, `NoTlsCallThatSucceedsLeavesAnEntry`,
-  `AnOldEntryOfTheProgramFailsNoSoundSession`, `AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOne`;
+  `AnOldEntryOfTheProgramFailsNoSoundSession`, `AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOne`,
+  `ASetUpServedCarriesWhatTheProgramSetOnItsSession`;
   `AnAcceptLivesThroughEveryAllocationOpenSslIsRefused` and `AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused`,
   where each allocation OpenSSL makes is refused in turn, alone and with every one after it, over an empty queue and
   over the program's entries) and in `qb-io-test-system-tls-client-setup-queue`, whose cases run on 3.3.0 too
@@ -4557,12 +4560,14 @@ policy.
   3.3.0 a refused call named the queue's oldest entry and took that ONE entry off; what else it had queued stayed on the
   thread, and the members that name no reason left everything: a signature that does not verify left up to three entries
   ("invalid padding", "padding check failed", "RSA lib"), a 512-bit key asked for a SHA-512 signature one ("RSA lib"),
-  `pbkdf2()` and `derive_key()` given a count of 0 one ("invalid iteration count"), a digest no provider serves one
-  ("initialization error"). OpenSSL 3 reads that queue in `SSL_get_error()`: on such a thread a TLS session of the
+  `pbkdf2()` and `derive_key()` given a count of 0 one ("invalid iteration count"), a digest no provider serves two
+  for `evp()` and the stream forms and one for each iteration of a string form ("unsupported", "initialization
+  error"). OpenSSL 3 reads that queue in `SSL_get_error()`: on such a thread a TLS session of the
   program that only had to wait for its peer read `SSL_ERROR_SSL`, and was closed. Now:
-  - A call that succeeds makes no call into the queue, and OpenSSL queues nothing for a call it serves: the queue is
-    as the call found it -- what the program or a failed TLS call left there, in order, under its marks. A census case
-    holds it for every call. It runs what it ran in 3.3.0: counted (callgrind, x86-64, OpenSSL 3.5.7, g++ 14.2 and
+  - A call that succeeds makes no call into the queue, and OpenSSL queues nothing for a call it serves with every
+    allocation granted: the queue is as the call found it -- what the program or a failed TLS call left there, in
+    order, under its marks; over a full queue, an entry OpenSSL queues and takes back inside the call costs the oldest.
+    A census case holds it for every call. It runs what it ran in 3.3.0: counted (x86-64, OpenSSL 3.5.7, g++ 14.2 and
     clang 19.1), a 64-octet AES-256-CBC or ChaCha20-Poly1305 decryption runs the instructions of 3.3.0 one for one
     (5 406 and 7 770 with g++). `md5()`, `sha1()`, `sha256()` and `sha512()` of a string, which ignored OpenSSL's
     answer, read it: four instructions a call. With more than one iteration the three SHA digests, of a string or a
