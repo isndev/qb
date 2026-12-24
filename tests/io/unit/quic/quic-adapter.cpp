@@ -13059,7 +13059,17 @@ struct Session : public qb::io::async::quic::client<Session, Registry> {
 };
 
 /// A registry with no destructor of its own -- as qb's facades: its sessions are let go by the registry's.
-struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {};
+struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
+    /// Data for a stream, fed as a facade of one's own feeds it: a stream the cap refuses is remembered as ended.
+    void
+    feed(std::uint64_t connection_id, std::uint64_t stream_id) {
+        qb::io::async::quic::event::stream_data data;
+        data.connection_id = connection_id;
+        data.id            = stream_id;
+        data.payload       = "data";
+        static_cast<void>(feed_stream_data(data));
+    }
+};
 #if !defined(_MSC_VER) // another layout of the tables' empty bases
 /// A server carries its registry: a flag that stood alone took a word of each.
 static_assert(sizeof(void *) != 8 || sizeof(Registry) <= 200, "a QUIC registry takes 200 bytes");
@@ -13163,6 +13173,73 @@ TEST(QuicRegistryEnd, ARegistryBeingDestroyedListsNoKeyItTakesIn) {
     ASSERT_TRUE(taken_in) << "no key was taken in: the case proves nothing";
     EXPECT_EQ(listed, 0u) << "a registry being destroyed listed a key";
     EXPECT_EQ(seen.order.size(), 12u);
+}
+
+/**
+ * @test A registry being destroyed lets go the sessions a destructor puts in through sessions()
+ * @brief Huly QB-1284: more sessions than the table has slots, put in by the first destructor the registry's end runs: a
+ *        table that grows then moves its slots, and it is not the one whose walk lets the sessions go (AddressSanitizer:
+ *        heap-use-after-free, were it the same). Every session is destroyed once.
+ */
+TEST(QuicRegistryEnd, ARegistryBeingDestroyedLetsGoWhatADestructorPutsIn) {
+    using quic_adapter_end_test::seen;
+    using quic_adapter_end_test::Session;
+    auto                                  registry = quic_adapter_end_test::filled();
+    const auto                            slots    = registry->sessions().bucket_count();
+    const std::uint64_t                   more     = 4 * slots;
+    std::vector<std::shared_ptr<Session>> made; // before the registry's class is destroyed: a session names it
+    for (std::uint64_t s = 0; s < more; ++s)
+        made.push_back(std::make_shared<Session>(*registry, 4 * s));
+    std::size_t slots_after = 0;
+    seen.armed              = [&] {
+        for (auto &session : made) {
+            const std::uint64_t stream_id = session->id();
+            seen.registry->sessions().emplace(qb::io::async::quic::stream_key{9, stream_id}, std::move(session));
+        }
+        slots_after = seen.registry->sessions().bucket_count();
+    };
+    registry.reset();
+    EXPECT_GT(slots_after, slots) << "the table did not grow: the case proves nothing";
+    EXPECT_EQ(seen.order.size(), 12u + more) << "a session destroyed twice, or not at all";
+}
+
+/**
+ * @test The sessions the last destructor of a registry's end puts in go while the registry lives too
+ * @brief Huly QB-1284: the last session let go puts others in through sessions(), behind the walk of the slots for some,
+ *        and the destructor of one of them asks whether a stream ended: the registry reads its ended streams, which die
+ *        after the body of its destructor (AddressSanitizer: heap-use-after-free, were they let go with the table).
+ */
+TEST(QuicRegistryEnd, TheSessionsPutInByTheLastDestructorGoWhileTheRegistryLives) {
+    using quic_adapter_end_test::seen;
+    using quic_adapter_end_test::Session;
+    auto registry = quic_adapter_end_test::filled();
+    registry->set_max_sessions(1); // a stream refused at its first data: remembered as ended
+    registry->feed(1, 400);
+    ASSERT_TRUE(registry->__is_ended_stream__(1, 400));
+    std::vector<std::shared_ptr<Session>> made;
+    for (std::uint64_t s = 0; s < 64; ++s)
+        made.push_back(std::make_shared<Session>(*registry, 4 * s));
+    std::size_t           ended = 0;
+    std::function<void()> read  = [&] {
+        ended += seen.registry->__is_ended_stream__(1, 400);
+        seen.armed = read;
+    };
+    std::function<void()> last = [&] {
+        if (seen.order.size() < 12u) {
+            seen.armed = last;
+            return;
+        }
+        for (auto &session : made) {
+            const std::uint64_t stream_id = session->id();
+            seen.registry->sessions().emplace(qb::io::async::quic::stream_key{9, stream_id}, std::move(session));
+        }
+        seen.armed = read;
+    };
+    seen.armed = last;
+    registry.reset();
+    seen.armed = nullptr;
+    EXPECT_EQ(seen.order.size(), 12u + 64u) << "a session destroyed twice, or not at all";
+    EXPECT_EQ(ended, 64u) << "a session let go after the registry's ended streams";
 }
 
 /**
