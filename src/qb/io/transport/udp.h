@@ -841,9 +841,15 @@ private:
     /// `dropped_writes()`: one datagram of this socket was dropped, the earlier one.
     ///
     /// One more send and no other, so nothing spins for a peer gone for good: each send there is answered by the
-    /// report of the one before, and sent once more -- two system calls a datagram, one count each. Refused again for
-    /// itself (its own size, a destination no route reaches: the same errno, twice), the head is dropped, as before,
-    /// and counted once; refused for the socket -- its buffer full --, it is kept as any head is, the report counted.
+    /// report of the one before, and sent once more -- two sends a datagram and the getpeername() that tells a
+    /// connected IP socket (on macOS a NAMED destination pays its EISCONN retry at both: five calls), one count each.
+    /// Refused again for itself (its own size, a destination no route reaches: the same errno, twice), the head is
+    /// dropped, as before, and counted once; refused for itself by ANOTHER errno, the first refusal was a report
+    /// indeed and the head is a second datagram dropped, counted too (macOS answers a pending report before it looks
+    /// at what is sent: a peer gone, then a head past `net.inet.udp.maxdgram`, are ECONNREFUSED then EMSGSIZE -- one
+    /// count for the two before); refused for the socket -- its buffer full --, it is kept as any head is, the report
+    /// counted. Two reports in a row with one errno -- a second one arriving between the two sends -- cannot be told
+    /// from the head's own refusal asked twice: counted once, the head dropped.
     /// A socket that is not connected gets no report: what it answers is the head's own, dropped as before, and the
     /// question costs it one getpeername(). Nor an AF_UNIX one, whose ECONNREFUSED is its peer gone, now.
     QB_NOINLINE QB_COLD int
@@ -861,6 +867,11 @@ private:
             return again;
         }
         if (!reports || a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno())) {
+            // Refused for itself by ANOTHER errno than the first refusal's: that one was an earlier datagram's report
+            // indeed, and the head is a second datagram dropped -- two counts. The same errno twice is one refusal of
+            // the head asked twice: one count, as before.
+            if (reports && qb::io::socket::get_last_errno() != refused)
+                ++_dropped_writes;
             retire_head(storage);
             return ErrDatagramDropped;
         }

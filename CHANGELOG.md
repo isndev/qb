@@ -2278,7 +2278,10 @@ policy.
     it leaves when the peer is back, is dropped when that send is refused for it too, and a peer gone for good costs
     one `write()` a datagram, never a retry (in 3.3.0 the bare transport kept that datagram for its caller's next
     `write()`; a socket that is not connected pays one `getpeername()` at such a refusal; Windows reports at a read,
-    unchanged).
+    unchanged). A datagram that send refuses for itself by ANOTHER error than the report's is a second datagram
+    dropped, and counted as one: macOS answers a pending report before it looks at what is sent, so a peer gone, then
+    a datagram past the send buffer, are `ECONNREFUSED` then `EMSGSIZE` -- two datagrams, two counts. The same error
+    twice is one refusal of the datagram, asked twice: one count.
     `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way; `dropped_writes()`
     counts a late report and a raw build the transport refused too (below). A write pass of
     an async object writes what is queued, 64 datagrams at most, whatever their destinations (see "The pace of a
