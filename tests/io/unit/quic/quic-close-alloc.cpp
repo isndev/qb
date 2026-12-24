@@ -474,6 +474,71 @@ TEST(QuicCloseAlloc, ABatchKeptAfterARefusedListingIsToldWithItsTextsWhole) {
     EXPECT_EQ(static_cast<void const *>(ep.first('-', 7)->at), static_cast<void const *>(reason_made));
 }
 
+namespace quic_close_named_test {
+
+/// Whether the endpoint names a batch being told: its pointer to the row of the function that tells it (`_telling`). The
+/// member points to a private type of the endpoint: it is read through a door of its own, which never spells that type.
+[[nodiscard]] bool names_a_batch(qb::io::async::quic::endpoint const &ep) noexcept;
+
+template <auto Member>
+struct door {
+    [[nodiscard]] friend bool
+    names_a_batch(qb::io::async::quic::endpoint const &ep) noexcept {
+        return ep.*Member != nullptr;
+    }
+};
+
+/// A server that counts, under its handler of `connected`, the times a batch is named.
+struct Server : quic_close_kept_test::Server {
+    using quic_close_kept_test::Server::Server;
+    int named_under_a_handler = 0;
+    void
+    dispatch(qb::io::async::quic::event::connected const &event) override {
+        if (names_a_batch(*this))
+            ++named_under_a_handler;
+        quic_close_kept_test::Server::dispatch(event);
+    }
+};
+
+} // namespace quic_close_named_test
+
+template struct quic_close_named_test::door<&qb::io::async::quic::endpoint::_telling>;
+
+/**
+ * @test The endpoint names no batch once the drain that told it returned or threw
+ * @brief Huly QB-1284: the batch being told is named by a row in the frame of the function that tells it, and by one
+ *        pointer of the endpoint to that row -- set while the batch's handlers run, and no longer. A listing that fails
+ *        outside a close keeps the batch and lets what was thrown leave that function: the pointer is cleared on that way
+ *        out too. Left set, it named the row of a frame that was gone, and the next close, failed transport or replaced
+ *        backend wrote through it. Read through a door on the pointer: no batch before any drain; none after a drain
+ *        whose listing failed and threw; the batch under the handler the retry runs; none after that drain.
+ */
+TEST(QuicCloseAlloc, TheEndpointNamesNoBatchOnceTheDrainThatToldItReturnedOrThrew) {
+    namespace t = quic_close_named_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto     *raw = new qb::io::test::FakeQuicBackend;
+    t::Server server{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.connected.reserve(2);
+    EXPECT_FALSE(t::names_a_batch(server)) << "before any drain";
+
+    raw->queued_events.push_back({quic_close_kept_test::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    raw->stats.active_connections           = 1;
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true; // the listing is refused: the batch is kept, the call throws
+    EXPECT_THROW(server.poll(), std::bad_alloc);
+    quic_close_alloc_test::injection::every = false;
+    ASSERT_TRUE(quic_close_alloc_test::injection::fired) << "the listing of the first peer made no allocation";
+    ASSERT_TRUE(server.connected.empty()) << "the peer was told: its listing was not refused, the case proves nothing";
+    EXPECT_FALSE(t::names_a_batch(server)) << "the batch kept after a listing that failed is still named, by the row of a frame that is gone";
+
+    server.poll(); // the kept batch is told
+    EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{7}));
+    EXPECT_EQ(server.named_under_a_handler, 1) << "under its handler the batch being told is not named";
+    EXPECT_FALSE(t::names_a_batch(server)) << "after the drain that told the kept batch";
+}
+
 /**
  * @test A failed transport's own close is told once whatever its allocations do
  * @brief A transport that fails keeps its close to tell, and tells it at once where that cannot be allocated. The words
