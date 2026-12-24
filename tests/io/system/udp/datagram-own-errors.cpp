@@ -300,7 +300,8 @@ burst_word(int i) {
 /// before it publishes anything. To "lookup" and "lookup-unsaved" it answers "answer:42" after an await (`look_up()`).
 /// What asks NOTHING of the loop, more than one datagram a handler: to "notify", `publish_to()` twice --
 /// "ack" to its sender and "note" to `notice_to`, another peer --; to "raw-then", a raw `out()` build, "raw", then
-/// `publish("two", 3)`, which seals it.
+/// `publish("two", 3)`, which seals it; to "raw-too-long", a raw build of "HDR:" and a text past `MaxDatagramSize`,
+/// which is cut, and nothing else; to "raw-too-long-bye" the same build, then `close_after_deliver()`.
 /// It counts the writes the async layer makes (a pass that spins on its queue counts one a pass), the `event::eos` it
 /// is handed and the answers published after an await.
 class Server : public qb::io::async::udp::server<Server> {
@@ -354,6 +355,10 @@ public:
         } else if (asked == "raw-then") {
             this->out() << std::string_view("raw"); // a raw build, left open
             static_cast<void>(qb::io::transport::udp::publish("two", 3));
+        } else if (asked == "raw-too-long" || asked == "raw-too-long-bye") {
+            this->out() << std::string_view("HDR:") << std::string(qb::io::udp::socket::MaxDatagramSize, 'r');
+            if (asked == "raw-too-long-bye")
+                this->close_after_deliver();
         } else if (asked == "burst") {
             for (int i = 0; i < kBurst; ++i)
                 static_cast<void>(qb::io::transport::udp::publish(burst_word(i).data(), 3));
@@ -2371,8 +2376,10 @@ what_a_seal_not_its_own_completed_leaves(Object &object, qb::io::transport::udp 
 /// something that is not a refusal of its own: (a) a raw `out()` append the transport refuses in its scope -- it went
 /// INTO the builder's datagram, and its guard cut it whole, "a" with it; (b) a `write()` in its scope -- the
 /// application's own, which sends "b". An end that asked for what the builder took all the same made a write pass over
-/// nothing, and an `event::eos` for output that never left (a) or that the application's `write()` had sent (b) -- red
-/// there. A mutant holds it: an end that asks for an empty queue. `object` is started, its destination `peer`;
+/// nothing, and an `event::eos` for output the application's `write()` had sent (b) -- red there. A mutant holds it:
+/// an end that asks for an empty queue. In (a) the queue is NOT empty since a raw build that is cut leaves its mark:
+/// the end asks for it, and the pass that comes retires it and counts the build -- one drop, nothing sent, and the
+/// drain's `event::eos`, as after a datagram the system refuses. `object` is started, its destination `peer`;
 /// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -2383,13 +2390,18 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     {
         auto &&datagram = static_cast<Base &>(object).publish();
         datagram << std::string_view("a");
-        object.out() << too_long; // refused: its guard cuts the datagram it went into, "a" with it
+        object.out() << too_long; // refused: its guard cuts the datagram it went into, "a" with it, and leaves its mark
     }
-    EXPECT_EQ(object.pendingWrite(), 0u) << "the raw append refused left something of the builder's datagram queued";
-    EXPECT_FALSE(object.is_writing()) << "the end of a builder whose datagram a raw append cut asked writability of an empty queue";
+    EXPECT_EQ(object.pendingWrite(), queued_size_of(0)) << "the raw append refused left more than its mark of the builder's datagram";
+    EXPECT_EQ(object.dropped_writes(), 0u) << "the build that was cut is counted when its mark is retired";
+    EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms))
+        << "nothing retired the mark of a raw build cut in a builder's scope";
+    EXPECT_EQ(object.dropped_writes(), 1u);
     pump_for(100ms);
-    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for output that never left";
+    EXPECT_FALSE(object.is_writing()) << "writability is still watched once the mark is retired";
+    EXPECT_EQ(object.eos_events, eos + 1u) << "the pass that retired the mark drained the queue: one eos";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of a datagram a raw append cut left";
+    const std::size_t eos_of_the_mark = object.eos_events;
     {
         auto &&datagram = static_cast<Base &>(object).publish();
         datagram << std::string_view("b");
@@ -2398,7 +2410,7 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_EQ(object.pendingWrite(), 0u);
     EXPECT_FALSE(object.is_writing()) << "the end of a builder whose datagram a write() sent asked writability of an empty queue";
     pump_for(100ms);
-    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for output the application's own write() had sent";
+    EXPECT_EQ(object.eos_events, eos_of_the_mark) << "an eos was handed for output the application's own write() had sent";
     EXPECT_EQ(datagram_within(peer, 1000ms), "b") << "what the application's write() sent";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     // (c): the same at an end BY UNWINDING -- the scope of (b), and then a throw. The builder keeps what the
@@ -2414,7 +2426,7 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_EQ(object.pendingWrite(), 0u);
     EXPECT_FALSE(object.is_writing()) << "the end by unwinding of a builder whose datagram a write() sent asked writability of an empty queue";
     pump_for(100ms);
-    EXPECT_EQ(object.eos_events, eos) << "an eos was handed for output a write() had sent before its builder unwound";
+    EXPECT_EQ(object.eos_events, eos_of_the_mark) << "an eos was handed for output a write() had sent before its builder unwound";
     EXPECT_EQ(datagram_within(peer, 1000ms), "c") << "what the application's write() sent";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     EXPECT_EQ(object.disconnected_events, 0u);
@@ -2853,7 +2865,8 @@ a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb:
     writer << std::string_view("c") << TouchesFromItsPut{&other, nullptr, loopback_of(elsewhere), put_touch::another_destination};
     writer << std::string_view("d") << TouchesFromItsPut{&writer, nullptr, loopback_of(peer), put_touch::nothing_of_it};
     writer << std::string_view("e") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::refused_append};
-    EXPECT_EQ(other.pendingWrite(), 0u) << "the append the other transport refused inside the put left something of its datagram";
+    EXPECT_EQ(other.pendingWrite(), queued_size_of(0))
+        << "the append the other transport refused inside the put left something of its datagram: more than the mark of its cut build";
     EXPECT_EQ(writer.pendingWrite(), 5u * queued_size_of(2)) << "an expression whose put touched another transport is not one datagram";
     drains_to(writer, peer, {"y", "ax", "bx", "cx", "dx", "ex"}, "expressions whose puts touched another transport, or nothing of their own");
     EXPECT_EQ(writer.dropped_writes(), 0u);
@@ -7800,6 +7813,10 @@ TEST(UdpDatagramOwnErrors, AServersAnswerAfterAnAwaitGoesToTheSourceItSavedBefor
 // same destination set again seals nothing -- until a seal: `write()`, `close()` (a mutant holds each of these).
 // The datagrams queued before it are left as they were. And `out()` begins no record past the write-buffer cap
 // (a mutant holds it).
+// What the cut LEAVES changed with the rule that one refused message costs that message alone (below): a mark, one a
+// build however many of its operands are refused after the cut -- a record of no payload, which `pendingWrite()`
+// counts --, where this case pinned an empty queue; the `write()` that seals the cut retires the mark, counts the
+// build and answers `ErrDatagramDropped`, where it pinned 0 and no count. Nothing of the build leaves, as before.
 TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
     qb::io::transport::udp receiver;
     ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
@@ -7813,22 +7830,26 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         t.setDestination(to);
         if (begun)
             t.out() << std::string_view("ab");
+        const std::size_t mark = queued_size_of(0);
         EXPECT_THROW(t.out() << no_utf8, qb::json::exception) << "the json put did not throw: the case proves nothing";
-        EXPECT_EQ(t.pendingWrite(), 0u) << "the put that threw left octets queued";
+        EXPECT_EQ(t.pendingWrite(), mark) << "the put that threw left octets queued, or no mark of its cut";
         static_cast<void>(t.out());
-        EXPECT_EQ(t.pendingWrite(), 0u) << "out() began a record for the datagram that was cut";
+        EXPECT_EQ(t.pendingWrite(), mark) << "out() began a record for the datagram that was cut";
         t.out() << std::string_view("tail");
-        EXPECT_EQ(t.pendingWrite(), 0u) << "an append to the datagram that was cut began a datagram of its own";
+        EXPECT_EQ(t.pendingWrite(), mark) << "an append to the datagram that was cut began a datagram of its own, or left a second mark";
         t.setDestination(to);
         t.out() << std::string_view("tail");
-        EXPECT_EQ(t.pendingWrite(), 0u) << "the same destination set again sealed the datagram that was cut";
-        EXPECT_EQ(t.write(), 0) << "the queue is empty";
+        EXPECT_EQ(t.pendingWrite(), mark) << "the same destination set again sealed the datagram that was cut";
+        EXPECT_EQ(t.dropped_writes(), 0u) << "the build was counted before the write() that retires its mark";
+        EXPECT_EQ(t.write(), qb::io::ErrDatagramDropped) << "the write() that met the mark did not say that a build was dropped";
+        EXPECT_EQ(t.pendingWrite(), 0u) << "the mark was not retired";
+        EXPECT_EQ(t.dropped_writes(), 1u);
         t.out() << std::string_view("ok"); // write() sealed the cut
         EXPECT_EQ(t.pendingWrite(), queued_size_of(2)) << "what follows the write() that sealed the cut was refused";
         EXPECT_EQ(t.write(), 2);
         EXPECT_EQ(datagram_within(receiver, 1000ms), "ok");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "something of the datagram that was cut left";
-        EXPECT_EQ(t.dropped_writes(), 0u);
+        EXPECT_EQ(t.dropped_writes(), 1u);
     }
     {
         SCOPED_TRACE("a datagram queued before the one cut, then a close");
@@ -7836,13 +7857,14 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         ASSERT_TRUE(t.transport().init(AF_INET));
         t.setDestination(to);
         ASSERT_NE(t.publish_to(to, "first", 5), nullptr);
+        const std::size_t mark = queued_size_of(0);
         t.out() << std::string_view("ab") << std::string(qb::io::udp::socket::MaxDatagramSize, 'x');
-        EXPECT_EQ(t.pendingWrite(), queued_size_of(5)) << "the cut took more than its datagram, or left something of it";
+        EXPECT_EQ(t.pendingWrite(), queued_size_of(5) + mark) << "the cut took more than its datagram, or left something of it but its mark";
         EXPECT_EQ(t.write(), 5);
         EXPECT_EQ(datagram_within(receiver, 1000ms), "first");
         t.out() << std::string_view("cd") << std::string(qb::io::udp::socket::MaxDatagramSize, 'x');
-        ASSERT_EQ(t.pendingWrite(), 0u);
-        t.close(); // a seal
+        ASSERT_EQ(t.pendingWrite(), 2 * mark) << "two builds were cut, one before the write() that sealed it and one after: a mark each";
+        t.close(); // a seal, and the queue emptied: the marks go with it, uncounted as what a close() empties is
         ASSERT_TRUE(t.transport().init(AF_INET));
         t.out() << std::string_view("ef");
         EXPECT_EQ(t.pendingWrite(), queued_size_of(2)) << "what follows the close() of a transport whose datagram was cut was refused";
@@ -7865,6 +7887,213 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         EXPECT_EQ(datagram_within(receiver, 1000ms), "12345678");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>");
     }
+}
+
+// One refused message costs that message alone, with 3.3.0's idiom on the bare transport: `t.out() << m; while
+// (t.pendingWrite()) t.write();`, with and without a `setDestination()` to the same peer before each message. "one",
+// a message nothing can take, "three", "four", "five": four are sent. The message is refused for its SIZE (70 000
+// octets, past `MaxDatagramSize`) or for the write-buffer CAP on an empty queue. Red before, the four shapes: "one"
+// alone arrived -- the build cut on an empty queue left nothing, the loop never called `write()`, the cut was never
+// sealed, and "three", "four" and "five" were appended to it and refused. The mark the cut leaves is what the loop
+// meets: one `write()` retires it, counts the build and answers `ErrDatagramDropped` -- five calls for five messages.
+TEST(UdpDatagramOwnErrors, OneMessageARawTransportRefusesCostsThatMessageAlone) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    const qb::io::endpoint to = loopback_of(receiver);
+    for (const bool for_the_cap : {false, true}) {
+        for (const bool named_again : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << (for_the_cap ? "refused for the write-buffer cap" : "refused for its size")
+                                              << (named_again ? ", the same destination set before each message" : ""));
+            qb::io::transport::udp t;
+            ASSERT_TRUE(t.transport().init(AF_INET));
+            t.setDestination(to);
+            if (for_the_cap)
+                t.set_max_write_buffer_size(queued_size_of(64)); // "three" fits, 2000 octets do not
+            const std::string              refused(for_the_cap ? 2000u : 70000u, 'x');
+            const std::vector<std::string> messages = {"one", refused, "three", "four", "five"};
+            int                            calls = 0, dropped = 0;
+            for (auto const &message : messages) {
+                if (named_again)
+                    t.setDestination(to);
+                t.out() << message;
+                while (t.pendingWrite()) {
+                    ASSERT_LT(++calls, 32) << "the idiom's loop does not end";
+                    if (t.write() == qb::io::ErrDatagramDropped)
+                        ++dropped;
+                }
+            }
+            for (char const *sent : {"one", "three", "four", "five"})
+                EXPECT_EQ(datagram_within(receiver, 1000ms), sent);
+            EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "something of the refused message left";
+            EXPECT_EQ(calls, 5) << "one write() a message: the refused one's retires its mark";
+            EXPECT_EQ(dropped, 1) << "the write() that met the refused message did not say so";
+            EXPECT_EQ(t.dropped_writes(), 1u) << "the refused message is not counted";
+        }
+    }
+}
+
+// Nothing of a refused raw build ever leaves, whatever its shape -- one expression `out() << a << BIG << c`, a proxy
+// held by name over several statements, several `out()` statements --, closed by one `write()`: no datagram, that
+// `write()` answers `ErrDatagramDropped`, and `dropped_writes()` says one, however many operands were refused after the
+// cut (one mark a build). Then the next build leaves. With a datagram queued before the build: it leaves, alone. Red
+// before by the count and the answer (0 and 0: nothing told the caller a build was dropped); what leaves is held by a
+// mutant (a seal by `out()`: "c" left alone).
+TEST(UdpDatagramOwnErrors, NothingOfARawBuildThatWasRefusedEverLeaves) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    const qb::io::endpoint to = loopback_of(receiver);
+    const std::string      big(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
+    for (const int shape : {0, 1, 2}) {
+        for (const bool one_before : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << (shape == 0   ? "one expression"
+                                                  : shape == 1 ? "a proxy held by name"
+                                                               : "several out() statements")
+                                              << (one_before ? ", a datagram queued before it" : ""));
+            qb::io::transport::udp t;
+            ASSERT_TRUE(t.transport().init(AF_INET));
+            t.setDestination(to);
+            if (one_before) {
+                ASSERT_NE(t.publish_to(to, "first", 5), nullptr);
+            }
+            if (shape == 0) {
+                t.out() << std::string_view("a") << big << std::string_view("c");
+            } else if (shape == 1) {
+                auto &build = t.out();
+                build << std::string_view("a");
+                build << big;
+                build << std::string_view("c");
+                build << big;
+            } else {
+                t.out() << std::string_view("a");
+                t.out() << big;
+                t.out() << std::string_view("c");
+            }
+            EXPECT_EQ(t.pendingWrite(), (one_before ? queued_size_of(5) : 0u) + queued_size_of(0))
+                << "the build left more than one mark, or none";
+            if (one_before) {
+                EXPECT_EQ(t.write(), 5);
+                EXPECT_EQ(datagram_within(receiver, 1000ms), "first");
+            }
+            EXPECT_EQ(t.write(), qb::io::ErrDatagramDropped) << "the write() that closes a refused build did not say that it was dropped";
+            EXPECT_EQ(t.pendingWrite(), 0u);
+            EXPECT_EQ(t.dropped_writes(), 1u);
+            EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "something of the refused build left";
+            t.out() << std::string_view("next");
+            EXPECT_EQ(t.write(), 4) << "the build after the write() that closed the refused one was refused";
+            EXPECT_EQ(datagram_within(receiver, 1000ms), "next");
+            EXPECT_EQ(t.dropped_writes(), 1u);
+        }
+    }
+}
+
+// The marks are bounded as the datagrams are, and what is counted is exact. An EMPTY queue always takes the mark of
+// a build that is cut, whatever the write-buffer cap -- nothing else there calls `write()`; a queue that holds
+// something takes one under the cap only, and a build that finds no room is counted at its cut. And an EMPTY
+// datagram -- `out()` alone -- is a legal send, never a cut one: sent, with no octets, and not counted.
+TEST(UdpDatagramOwnErrors, TheMarksOfCutBuildsAreBoundedByTheWriteCapAndAnEmptyDatagramIsNone) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    const qb::io::endpoint to = loopback_of(receiver);
+    const std::string      big(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
+    const std::size_t      mark = queued_size_of(0);
+    {
+        SCOPED_TRACE("a cap one mark fits under, and no second");
+        qb::io::transport::udp t;
+        ASSERT_TRUE(t.transport().init(AF_INET));
+        const qb::io::endpoint other = qb::io::endpoint().as_in("127.0.0.1", 9);
+        t.set_max_write_buffer_size(mark + mark / 2);
+        std::size_t builds = 0;
+        for (int i = 0; i < 8; ++i) { // another destination seals: each statement is a build of its own, and is cut
+            t.setDestination(i % 2 ? other : to);
+            t.out() << big;
+            ++builds;
+            EXPECT_EQ(t.pendingWrite(), mark) << "the marks passed the write-buffer cap";
+        }
+        EXPECT_EQ(t.dropped_writes(), builds - 1) << "a build that found no room for its mark is counted at its cut";
+        EXPECT_EQ(t.write(), qb::io::ErrDatagramDropped);
+        EXPECT_EQ(t.dropped_writes(), builds);
+        EXPECT_EQ(t.pendingWrite(), 0u);
+    }
+    {
+        SCOPED_TRACE("a cap under one record: an empty queue takes its mark all the same");
+        qb::io::transport::udp t;
+        ASSERT_TRUE(t.transport().init(AF_INET));
+        t.setDestination(to);
+        t.set_max_write_buffer_size(8);
+        t.out() << std::string_view("0123456789abcdef");
+        EXPECT_EQ(t.pendingWrite(), mark);
+        EXPECT_EQ(t.write(), qb::io::ErrDatagramDropped);
+        EXPECT_EQ(t.dropped_writes(), 1u);
+    }
+    {
+        SCOPED_TRACE("an empty datagram");
+        qb::io::transport::udp t;
+        ASSERT_TRUE(t.transport().init(AF_INET));
+        t.setDestination(to);
+        static_cast<void>(t.out());
+        EXPECT_EQ(t.pendingWrite(), mark) << "out() alone queues a datagram of no octets";
+        EXPECT_EQ(t.write(), 0) << "an empty datagram is sent, not dropped";
+        EXPECT_EQ(t.pendingWrite(), 0u);
+        EXPECT_EQ(t.dropped_writes(), 0u) << "an empty datagram was taken for the mark of a cut build";
+        EXPECT_EQ(datagram_within(receiver, 1000ms), "") << "the empty datagram did not arrive";
+    }
+}
+
+// An async object does not spin on a queue that holds only the mark of a raw build its handler had cut: the write
+// half of that dispatch retires it -- one write, counted --, nothing is watched for it afterwards, the object goes on
+// and answers its next request. And `close_after_deliver()` still ends over a mark: called by the handler that cut
+// the build, the write half of its dispatch retires the mark and the object ends there; called outside a handler,
+// with `ready_to_write()` -- what a raw build needs there, cut or not --, the pass that comes does. Red before by the
+// counts (nothing told that a build was dropped); the spin and the ends are held by a mutant (a `write()` that does
+// not retire the mark).
+TEST(UdpDatagramOwnErrors, ADatagramObjectRetiresTheMarkOfARawBuildItsHandlerCutAndDoesNotSpin) {
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    qb::io::transport::udp    peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    Server server;
+    ASSERT_TRUE(server.transport().init());
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    server.start();
+    const qb::io::endpoint at = loopback_of(server);
+
+    ASSERT_EQ(peer.transport().write("raw-too-long", 12, at), 12);
+    ASSERT_TRUE(pump_until([&] { return server.received.size() == 1u; }));
+    EXPECT_EQ(server.writes, 1u) << "the write half of the dispatch did not retire the mark in one write";
+    EXPECT_EQ(server.pendingWrite(), 0u);
+    EXPECT_EQ(server.dropped_writes(), 1u);
+    for (int turn = 0; turn < 32; ++turn)
+        qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_EQ(server.writes, 1u) << "the object writes on over a queue that held only a mark";
+    EXPECT_FALSE(server.is_writing()) << "writability is watched with nothing queued";
+    EXPECT_EQ(server.disconnected_events, 0u) << "a raw build that was cut ended the object";
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the build that was cut left";
+
+    ASSERT_EQ(peer.transport().write("answer", 6, at), 6);
+    ASSERT_TRUE(pump_until([&] { return server.received.size() == 2u; }));
+    EXPECT_EQ(datagram_within(peer, 1000ms), "answer") << "the request after a build that was cut was not answered";
+
+    server.out() << std::string_view("HDR:") << std::string(qb::io::udp::socket::MaxDatagramSize, 'r'); // outside a handler
+    EXPECT_EQ(server.pendingWrite(), queued_size_of(0));
+    server.close_after_deliver();
+    server.ready_to_write();
+    EXPECT_TRUE(pump_until([&] { return server.disconnected_events == 1u; }, 2000ms))
+        << "close_after_deliver() never ended over a queue that held only a mark";
+    EXPECT_EQ(server.pendingWrite(), 0u);
+    EXPECT_EQ(server.dropped_writes(), 2u);
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
+
+    Server closing;
+    ASSERT_TRUE(closing.transport().init());
+    ASSERT_EQ(closing.transport().bind_v4(0, "127.0.0.1"), 0);
+    closing.start();
+    ASSERT_EQ(peer.transport().write("raw-too-long-bye", 16, loopback_of(closing)), 16);
+    EXPECT_TRUE(pump_until([&] { return closing.disconnected_events == 1u; }, 2000ms))
+        << "close_after_deliver() in the handler that cut its build never ended";
+    EXPECT_EQ(closing.writes, 1u) << "the dispatch's write half retires the mark in one write";
+    EXPECT_EQ(closing.pendingWrite(), 0u);
+    EXPECT_EQ(closing.dropped_writes(), 1u);
+    EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
 
 // A read that delivers a datagram seals the datagram under construction: the answer to it begins one of its own, even

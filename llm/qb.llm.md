@@ -495,6 +495,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   operands after a refusal or a throw in it refused; the datagrams before it leave (the cap also ends the object,
   `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took and is still queued,
   never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
+  A RAW `out()` build the transport refuses leaves its mark in the queue -- `pendingWrite()` counts it, the next
+  `write()` retires it, counts it (`dropped_writes()`) and answers `ErrDatagramDropped`, nothing of it is sent --, so
+  `t.out() << m; while (t.pendingWrite()) t.write();` on the bare transport loses the refused message alone.
   `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
   what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, 64 a pass at most,
   what is left written before the object reads again, and the whole queue when the handler ended its object --, and

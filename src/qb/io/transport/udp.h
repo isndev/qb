@@ -68,6 +68,15 @@ namespace qb::io::transport {
  * before it are left as they were. Through this transport alone (`out() << x`, no async object) the caller's `write()`
  * is the boundary; on an async object a raw `out()` build is sealed by its next publish expression.
  *
+ * A RAW build that is cut leaves its MARK in the queue: a record with no payload, one a build, which `pendingWrite()`
+ * counts and nothing ever sends. The `write()` that meets it retires it, counts the build (`dropped_writes()`) and
+ * answers `ErrDatagramDropped`. So a caller that writes while something is pending -- `t.out() << m;
+ * while (t.pendingWrite()) t.write();`, 3.3's idiom -- reaches the `write()` that seals, and one refused message costs
+ * that message alone: with nothing queued for it that loop never wrote, the cut was never sealed, and every later
+ * message was refused for the first. An empty queue takes its mark whatever its write-buffer cap; a queue that holds
+ * datagrams takes it under the cap only, and past it the build is counted at once. A publish expression of an async
+ * object leaves none: what it refuses queues nothing and counts nothing.
+ *
  * An operand's PUT -- what writes it into the queue: the pipe's `put`, or a `qb::allocator::pipe<char>::put<T>` of an
  * application's own -- appends to the pipe it is given, and must not touch the transport it is put into, nor the async
  * object over it: no publish to it, no raw `out()` append, no `publish_to()`, no other destination, no `write()`, no
@@ -213,12 +222,16 @@ public:
         /// a throw (the operand's own `<<`, an allocation of the queue) unwinds through it (Huly QB-1284:
         /// an operand that threw part-way left a record whose sizes no longer described the queue -- an EMPTY
         /// datagram sent, then octets no record described, the object spinning or sending from past the queue).
+        /// A RAW build -- `out() << x`, this proxy's own `operator<<` -- leaves a mark where it is cut
+        /// (`cut_datagram()`); the async layer's builder, which answers for its expression itself, leaves none. Which
+        /// of the two is the guard's TYPE: nothing of it is stored or tested where an operand is taken.
+        template <bool Raw>
         struct cut_unless_taken {
             udp &transport;
             bool taken = false;
             ~cut_unless_taken() {
                 if (!taken)
-                    transport.cut_datagram();
+                    transport.cut_datagram(Raw);
             }
         };
 
@@ -232,6 +245,8 @@ public:
          *         the same, and the exception is rethrown as it came, the system error untouched. The datagrams
          *         queued before it are left as they were; a refused or thrown FIRST append leaves no record at all,
          *         never an empty datagram to send (Huly QB-304).
+         * @tparam Raw The append is a raw build's (`operator<<`): the cut leaves its mark in the queue
+         *         (`cut_datagram()`). Not the async builder's, whose expression answers for itself.
          * @pre The operand's put does not touch this transport's datagram (the class's doc): it runs between the
          *      release of the record's padding and the writing of its sizes. A put that publishes to the same object,
          *      changes its destination or calls its `write()` seals or retires the record there, and the sizes below
@@ -241,12 +256,12 @@ public:
          *      cuts (`a_put_runs()`) --, and once more after the put for what no member of this
          *      class sees: a queue emptied under the record through the base type. A release build compiles no check.
          */
-        template <typename T>
+        template <typename T, bool Raw = false>
         [[nodiscard]] appended
         append(T &&data) {
             assert(!proxy.a_put_runs() && "an operand's put touched the transport it is put into: a raw append through its out()");
-            auto            &out_buffer = static_cast<udp::base_t &>(proxy).out();
-            cut_unless_taken whole{proxy}; // a refusal, either one, and a throw cut the whole datagram
+            auto                 &out_buffer = static_cast<udp::base_t &>(proxy).out();
+            cut_unless_taken<Raw> whole{proxy}; // a refusal, either one, and a throw cut the whole datagram
             // Ensure a pushed_message header exists and _last_pushed_offset is
             // valid before dereferencing it below. Without this, using a saved
             // ProxyOut reference after setDestination() (which resets the offset
@@ -334,11 +349,18 @@ public:
          *          throw is rethrown once the datagram is removed. Whatever refused it, nothing else follows from it
          *          here: an async object's own `publish(x)` / `object << x` is what ends the object for the
          *          write-buffer cap.
+         *
+         *          The build that is cut stays the queue's business until a `write()` meets it: it leaves a MARK
+         *          where it was cut -- a record with no payload, which `pendingWrite()` counts and nothing sends --,
+         *          so that `out() << m; while (pendingWrite()) write();` still calls `write()`, which retires the
+         *          mark, counts the build in `dropped_writes()` and answers `ErrDatagramDropped`: one refused message
+         *          costs that message alone (Huly QB-1284: with nothing queued that loop never called `write()`, the
+         *          cut was never sealed, and every later message was refused).
          */
         template <typename T>
         auto &
         operator<<(T &&data) {
-            static_cast<void>(append(std::forward<T>(data)));
+            static_cast<void>(append<T, true>(std::forward<T>(data)));
             return *this;
         }
 
@@ -445,6 +467,11 @@ private:
     /// tested only where a datagram is begun -- an append that continues one tests nothing more.
     static constexpr std::size_t kRefusedDatagram = kNoPendingMessage - 1u;
 
+    /// The `size` of a record that is no datagram: the MARK a raw build leaves in the queue where it was cut
+    /// (`cut_datagram()`). No datagram has that size -- `write()` refuses any past `MaxDatagramSize` --, and an
+    /// EMPTY one, which `out()` alone queues and `write()` sends, has 0.
+    static constexpr std::size_t kCutDatagram = (std::numeric_limits<std::size_t>::max)();
+
     std::size_t _last_pushed_offset = kNoPendingMessage;
 
     /// One link of the chain of the transports whose operand PUT is running on this thread (Huly QB-1284):
@@ -518,15 +545,43 @@ private:
     /// are made outside any put into this transport: the append's own guard once the put's link is gone (a refusal, a
     /// put that threw), the builder's end by unwinding, the raw build a handler left when it threw, and a cut made
     /// inside a put for an append to ANOTHER transport.
+    ///
+    /// A RAW build (`leaves_a_mark`: the proxy's own `operator<<`) leaves a MARK where it is cut, once, however many
+    /// of its operands are refused after that: a record of no payload whose size reads `kCutDatagram`. The mark is
+    /// what keeps the cut the queue's business -- `pendingWrite()` counts it, so the caller that writes while
+    /// something is pending calls `write()`, which retires it, counts the build (`dropped_writes()`) and answers
+    /// `ErrDatagramDropped`; it sends nothing, and the seal that `write()` is ends the refusals (Huly QB-1284: a
+    /// build cut on an empty queue left nothing, `while (pendingWrite()) write();` never ran, and every later message
+    /// was appended to the cut one and refused, for ever). An empty queue always takes its mark, whatever the
+    /// write-buffer cap -- that is the queue with nothing else to call `write()` for --; a queue that holds something
+    /// takes it under the cap only, and the build that finds no room, or no memory, is counted here instead: the marks
+    /// are bounded as the datagrams are. The async layer's cuts leave none: its builder answers for its own
+    /// expression, which queues nothing and counts nothing when it is refused.
     QB_NOINLINE QB_COLD void
-    cut_datagram() noexcept {
+    cut_datagram(bool const leaves_a_mark = false) noexcept {
         assert(!a_put_runs() && "an operand's put touched the transport it is put into: a cut by its async object");
+        const bool cut_before = _last_pushed_offset == kRefusedDatagram; // its mark is queued, or it is the builder's
         if (datagram_begun()) {
             _out_buffer.free_back(_out_buffer.size() - _last_pushed_offset);
             if (!_out_buffer.size())
                 _out_buffer.reset();
         }
         _last_pushed_offset = kRefusedDatagram;
+        if (!leaves_a_mark || cut_before)
+            return;
+        const auto queued    = _out_buffer.size();
+        const auto max_write = this->max_write_buffer_size();
+        if (!queued || max_write == static_cast<std::size_t>(-1) || queued + message_storage_size(0) <= max_write) {
+            try {
+                auto &mark        = _out_buffer.allocate_size<pushed_message>(message_padding_size(0));
+                mark.ident        = _remote_dest;
+                mark.size         = kCutDatagram;
+                mark.storage_size = message_storage_size(0);
+                return;
+            } catch (...) { // no memory for a mark: counted below
+            }
+        }
+        ++_dropped_writes;
     }
 
     /// Seals the datagram under construction: it stays queued, complete, and the next append begins another; a cut
@@ -941,6 +996,10 @@ public:
      * @details An `event::eos` says the queue is empty: each datagram sent, or dropped and counted here. A count that
      *          rises with every send is a socket-wide refusal (a firewall, a network down) the object does not end for
      *          (Huly QB-1284). Read it on the thread that drives the transport.
+     *
+     *          A RAW build the transport refused (`out() << x` past `MaxDatagramSize` or the write-buffer cap) is
+     *          counted here too, once: when `write()` retires its mark, or at the refusal when the queue had no room
+     *          for a mark.
      */
     [[nodiscard]] std::size_t
     dropped_writes() const noexcept {
@@ -1129,8 +1188,9 @@ public:
      * @brief Write the next complete datagram from the output buffer to its destination.
      * @return Number of bytes successfully written on success.
      *         Returns 0 if the output buffer is empty.
-     *         Returns `ErrDatagramDropped` when the system refused that datagram for itself (below): it is retired, and
-     *         the next one is written by the next call.
+     *         Returns `ErrDatagramDropped` when the system refused that datagram for itself (below), or when the head
+     *         is the mark of a raw build that was cut (the class's doc): it is retired, and the next one is written by
+     *         the next call.
      *         Returns another negative value on error (e.g., from `socket::sendto`), the datagram kept.
      * @details UDP is a datagram protocol: `sendto(2)` either transmits the whole
      *          datagram or fails. There is no such thing as a partial send, so this
@@ -1207,7 +1267,13 @@ public:
 
         if (msg.size > io::udp::socket::MaxDatagramSize) {
             qb::io::socket::set_last_errno(EMSGSIZE);
-            return -1;
+            if (msg.size != kCutDatagram)
+                return -1;
+            // The mark of a raw build that was cut (`cut_datagram()`): nothing of it is sent. Retired and counted
+            // here, where the caller reads it -- the seal above is what lets the next build begin.
+            retire_head(msg.storage_size);
+            ++_dropped_writes;
+            return ErrDatagramDropped;
         }
 
 #if defined(__linux__)
