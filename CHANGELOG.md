@@ -651,27 +651,49 @@ policy.
 
 ### Changed
 
-- **Each entry leaves the table just before its value dies (Huly QB-1284).** While `clear()`, the destructor or an
-  assignment of `qb::unordered_map` or `qb::unordered_set` destroys the values, an entry is out of the table --
-  unlinked, counted out -- before its value's destructor runs, and the table holds the others: that destructor may
-  search and walk the table, read its size, erase another entry by its key or by a position it holds, insert, reserve,
-  `clear()` again, swap, move or assign the table -- and end it, during `clear()` only. A range erase takes its whole
-  range out before the first of its values dies, and their destructors may do the same there, short of ending the
-  table. In `clear()`, an insertion, a reserve or a rehash parts the table from the entries still to die, which die in
-  `clear()`: `find()` no longer sees them, and a position held to one of them is no longer valid, as after any rehash.
-  What is inserted during the destructor or an assignment dies there too: a value whose destructor always puts its own
-  key back never lets them finish. 3.3.0 destroyed each value in an entry still linked and counted, and freed under
-  its walk what an insertion, a second `clear()` or the table's end let go. The cost, in instructions counted on
-  x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have a destructor, and buys a
-  `size()`, a `find()` and an `erase()` that are right inside every such destructor: with g++ about half an
-  instruction an entry in `clear()` and in the destruction of 1 000 entries (the count is kept an entry at a time),
-  with clang none; 3 to 5 for a `clear()` of one entry and up to 7 for the destruction of a table of one, 3 to 16 for
-  a move assignment onto a table of one, 2 or 3 on a move construction and on a swap (a value's destructor can move or
-  swap the table from inside its own `clear()`). A table filled and dropped in one function costs less than in 3.3.0
-  at every count from 1 to 1 000: 56 to 201 fewer for one entry. So does `erase(begin(), end())` of 1 000 entries, by
-  4 to 9 %; the erase of a range of one costs up to 11 more. An insertion that grows the table searches for its key
-  once, where 3.3.0 did twice, and `try_emplace()` hashes it once: a hash or a comparison that counts its calls sees
-  fewer. A `clear()` of an emptied table returns at once.
+- **A value's destructor may reach its flat table (Huly QB-1284).** `clear()`, the destructor and an assignment of
+  `qb::unordered_flat_map` or `qb::unordered_flat_set`, and `erase(begin(), end())`, take every value out of the table
+  at once, before the first of them dies: their destructors find the table empty and whole, and may search and walk
+  it, insert -- what is inserted during `clear()` stays, during the destructor or an assignment it dies in a further
+  turn --, reserve, `clear()` again, swap, move or assign it, not end it. The values die in 3.3.0's order and the
+  slots are kept. `erase()` moves the value out of its slot and lets it die last: its destructor finds the table
+  without it and with the others, and may change it, the position returned being valid only when it did not. The erase
+  of a part of the table lets its values go one by one in the same way, and their destructors must not change the
+  table there: the range is slots. A value whose move or whose destructor may throw dies in its slot in an erase, and
+  must not reach the table there. In 3.3.0 such a destructor found its own value half destroyed in a slot still
+  counted, and an insertion, a second `clear()`, a swap or a reserve freed or moved the slots under the walk. A
+  destructor that throws leaves the table whole, with the values `clear()` had not reached. The cost, against 3.3.0
+  and for values whose destructor may run code of the program's: 26 to 41 instructions for a `clear()` or an
+  assignment onto several values, whatever their number; at most one a value in `erase()`; about 31 a value in the
+  erase of a part of the table, where the values behind are moved back once for each that leaves. A table of one costs
+  16 to 43 fewer, and the end of a table of 1 000 about one a value fewer.
+
+- **A value leaves its hash table just before it dies (Huly QB-1284).** Whenever a value's destructor runs, `size()`
+  is what a walk of the table visits and what `find()` finds, and the value that dies is not among them. While
+  `clear()`, the destructor or an assignment of `qb::unordered_map` or `qb::unordered_set` destroys the values, the
+  table still holds the entries not reached; `qb::unordered_flat_map` and `qb::unordered_flat_set`, below, hold none.
+  In the node tables an entry is unlinked and counted out before its value's destructor runs, and the table holds the
+  others: that destructor may search and walk the table, read its size, erase another entry by its key or by a
+  position it holds, insert, reserve, `clear()` again, swap, move or assign the table -- and end it, during `clear()`
+  only. A range erase takes its whole range out before the first of its values dies, and their destructors may do the
+  same there, short of ending the table. In `clear()`, an insertion, a reserve or a rehash parts the table from the
+  entries still to die, which die in `clear()`: `find()` no longer sees them, and a position held to one of them is no
+  longer valid, as after any rehash. What is inserted during the destructor or an assignment dies there too: a value
+  whose destructor always puts its own key back never lets them finish. 3.3.0 destroyed each value in an entry still
+  linked and counted, and freed under its walk what an insertion, a second `clear()` or the table's end let go. The
+  cost, in instructions counted on x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have
+  a destructor that may run code of the program's, and buys a `size()`, a `find()` and an `erase()` that are right
+  inside every such destructor: with g++ about half an instruction an entry in `clear()` and in the destruction of
+  1 000 entries (the count is kept an entry at a time), with clang none; 3 to 5 for a `clear()` of one entry and up to
+  7 for the destruction of a table of one, 3 to 16 for a move assignment onto a table of one, 2 or 3 on a move
+  construction and on a swap (a value's destructor can move or swap the table from inside its own `clear()`). A table
+  filled and dropped in one function costs less than in 3.3.0 at every count from 1 to 1 000: 56 to 201 fewer for one
+  entry. So does `erase(begin(), end())` of 1 000 such entries, by 7 to 9 %; the erase of a range of one costs 5 to 9
+  more. A number, a `std::string` with its own allocator and a pair of such run nobody's code when they die: their
+  tables pay none of this; what is left there is g++ 14's choice of registers, 2 to 4 % on the erase of 1 000 of them
+  one by one and 1 to 3 % on a rehash. An insertion that grows the table searches for its key once, where 3.3.0 did
+  twice, and `try_emplace()` hashes it once: a hash or a comparison that counts its calls sees fewer. A `clear()` of
+  an emptied table returns at once.
 
 - **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
   empty (Huly QB-1284).** A refusal for which OpenSSL queued nothing leaves the queue as it was; one for which it
@@ -2218,7 +2240,7 @@ policy.
   registry. `~io_handler()` lets its sessions go first, while all of
   the registry lives, and registers nothing from then on: `registerSession()` refuses there as past the cap, `nullptr`
   and the transport closed -- a session a destructor registered would outlive that walk of the table, which must not
-  grow under it, and die after what it reaches. `qb::unordered_flat_map` is not changed: a value's destructor must not reach it. Witnessed in
+  grow under it, and die after what it reaches. Witnessed in
   `qb-io-test-unit-session-registry` (each way a destructor reaches its server, and a successor registered under its
   own id) and `qb-core-test-unit-unordered-map-contract` (`AnEraseTakesTheEntryOutBeforeItDestroysTheValue` and two
   more).
