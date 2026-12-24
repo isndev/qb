@@ -1882,6 +1882,24 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **Under a seccomp filter that refuses `epoll_pwait2`, a program no longer ends at its first wait (Huly QB-1284).**
+  The event loop asks the kernel for `epoll_pwait2` once, as it comes up, and took every answer but `ENOSYS` for "the
+  call is there". A seccomp filter written before the call existed (Linux 5.11) -- a container runtime's default
+  profile, a service's `SystemCallFilter=` -- answers it with the errno the filter was written with, `EPERM` in most:
+  the loop believed it had the call, its first blocking wait failed, and a wait that fails ends the process
+  (`(libev) epoll_wait: Operation not permitted`, then `abort()`). Any program that waits was concerned -- a parked
+  core, `qb::io::async::run()` -- since 3.2.0, on Linux with glibc 2.35 or later. The call now serves only if it WORKED
+  when the loop asked; refused, whatever the errno, the loop waits through `epoll_wait`, in whole milliseconds, as on a
+  kernel without the call. A call that worked there and fails at a later wait is the error it was: a filter put on a
+  process after its loops came up is not covered.
+  The same rule now holds wherever the loop counted on a call it had not seen work: io_uring's `io_uring_enter` and
+  the `timerfd_settime` of its timerfd are asked once as the backend comes up, so `QB_EV_BACKEND=iouring` under a
+  filter that lets `io_uring_setup` through and refuses those gives the listener its default backend, with the line it
+  prints for an unavailable backend, where the first pass ended the process; and with `QB_EV_USE_TIMERFD=ON` or
+  `QB_EV_USE_LINUXAIO=ON`, the realtime timerfd's arming and linux aio's `io_submit` and `io_getevents` likewise.
+  Cases: `qb-io-test-system-refused-syscall` (new, Linux only: a seccomp filter on a process of its own per case,
+  `EPERM`, `ENOSYS` and `EACCES`); the loop's own cases are in qev's suite.
+
 - **A QUIC client's timeouts are counted from its start, not from the making of its backend (Huly QB-1284).** ngtcp2 was
   given the time the backend was made as the connection's first. A client started more than its `handshake_timeout`
   after that, 10 s by default, was told closed at its first timer, before a packet came back. Two roads led there in

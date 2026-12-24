@@ -71,6 +71,9 @@
 #ifndef IORING_ENTER_GETEVENTS
 #define IORING_ENTER_GETEVENTS (1U << 0)
 #endif
+#ifndef IORING_FEAT_NODROP
+#define IORING_FEAT_NODROP (1U << 1)
+#endif
 
 /* NOTE: multishot POLL_ADD (IORING_POLL_ADD_MULTI, kernel 5.13+) was evaluated as
  * an optimisation to drop the one-shot re-arm SQE per event. It is intentionally
@@ -615,6 +618,16 @@ iouring_init(EV_P_ int flags) {
     if (iouring_fd < 0)
         return 0;
 
+    /* The kernel's own word on what the ring does: ev_supported_backends() reads the kernel's version, and a loop asked
+     * for io_uring by name is not asked there. Without IORING_FEAT_NODROP (Linux < 5.5) a completion that finds the CQ
+     * ring full is dropped, its one-shot poll gone with it, and that watcher is never told again: iouring_poll's
+     * overflow flush counts on the kernel keeping it. Such a ring is no backend. */
+    if (ecb_expect_false(!(p.features & IORING_FEAT_NODROP))) {
+        close(iouring_fd);
+        iouring_fd = -1;
+        return 0;
+    }
+
     if (ecb_expect_false(iouring_validate_ring_layout(&p, &iouring_sq_ring_size, &iouring_cq_ring_size, &iouring_sqes_size) < 0)) {
         close(iouring_fd);
         iouring_fd = -1;
@@ -662,6 +675,21 @@ iouring_init(EV_P_ int flags) {
        time, and only then (iouring_tfd_on_loop_clock(): built without a monotonic clock, or refused one at run time,
        the loop reads the wall clock, and poll(2)'s timeout is the wake -- qb Huly QB-1283) */
     iouring_tfd = timerfd_create(EV_MONOTONIC_CLOCK, TFD_NONBLOCK | TFD_CLOEXEC);
+    /* The backend's own two calls beside the ring's setup and the timerfd's creation are asked once here, as
+     * epoll_init asks for epoll_pwait2, and the backend serves only if both WORKED: io_uring_enter with nothing to
+     * submit and nothing to wait for, and timerfd_settime, the timerfd disarmed. Refused, whatever the errno -- a
+     * seccomp filter that lets io_uring_setup and timerfd_create through and not these --, the backend is not
+     * available and the loop takes the next one it was asked for: a pass that meets the refusal is fatal (ev_syserr).
+     * A call that worked here and fails later is that error still. */
+    if (iouring_tfd >= 0) {
+        struct itimerspec its;
+
+        memset(&its, 0, sizeof(its));
+        if (sys_io_uring_enter(iouring_fd, 0, 0, 0, 0, 0) < 0 || timerfd_settime(iouring_tfd, 0, &its, 0) < 0) {
+            close(iouring_tfd);
+            iouring_tfd = -1;
+        }
+    }
     if (iouring_tfd < 0) {
         munmap(iouring_sq_ring, iouring_sq_ring_size);
         munmap(iouring_cq_ring, iouring_cq_ring_size);
