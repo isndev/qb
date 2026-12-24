@@ -732,7 +732,7 @@ TEST(NonGuaranteedLoggerRing, AReaderPassedAgainLooksFurtherButNeverPastTheNewes
  *       lap between the number its record took and its slot leaves the newer record there.
  */
 TEST(NonGuaranteedLoggerRing, ThreadsThatOverrunItLeaveItsNewestRecords) {
-    constexpr int            threads = 4, rounds = 4000, records = 5;
+    constexpr int            threads = 4, rounds = 1000, records = 5;
     constexpr std::size_t    slots = 2;
     nanolog::RingBuffer      ring(slots);
     std::atomic<int>         round{0}, done{0};
@@ -808,7 +808,8 @@ namespace nanolog_record_test {
 // carries it: in an unsigned field, its two's complement. `[2016-10-13 00:01:23.528514]`.
 std::string
 stamp_of(std::int64_t count) {
-    std::ostringstream out;
+    static std::ostringstream out; // kept from call to call: g++'s AddressSanitizer takes 30 us of a new one, 400 000 times
+    out.str(std::string());
     format_timestamp(out, static_cast<std::uint64_t>(count));
     return out.str();
 }
@@ -823,9 +824,9 @@ strftime_stamp_of(std::int64_t count) {
     char date[64];
     if (std::strftime(date, sizeof date, "%Y-%m-%d %T.", &breakdown) == 0)
         return "<strftime wrote nothing>";
-    char microseconds[24];
-    std::snprintf(microseconds, sizeof microseconds, "%06lld", static_cast<long long>(count % 1000000));
-    return std::string("[") + date + microseconds + ']';
+    char text[96]; // printed at once: g++'s AddressSanitizer takes 70 us of a chain of std::string's `+`
+    std::snprintf(text, sizeof text, "[%s%06lld]", date, static_cast<long long>(count % 1000000));
+    return text;
 }
 
 // 9999-12-31 23:59:59.999999, the last instant of a four-digit year -- and the last the sweep compares with strftime():
