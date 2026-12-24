@@ -272,65 +272,73 @@ epoll_wait_once(EV_P_ ev_tstamp timeout, int *told) {
         }
     }
 
-    for (i = 0; i < eventcnt; ++i) {
-        struct epoll_event *ev = epoll_events + i;
+    /* qev (qb Huly QB-1284): a pointer walks the events, the array's address read once -- nothing in the walk moves
+     * the array, which grows only below. Indexed from the loop's own member, clang 19 read that member again and scaled
+     * the index at every event: one instruction an event and four a pass more than v5.2.0's walk cost it, eight
+     * descriptors ready. The walk is entered only when the wait gave events: unguarded, g++ 14 paid seven instructions
+     * on a pass with none. */
+    if (eventcnt > 0) {
+        struct epoll_event       *ev  = epoll_events;
+        struct epoll_event *const end = ev + eventcnt;
 
-        int fd = (uint32_t) ev->data.u64; /* mask out the lower 32 bits */
+        do {
+            int fd = (uint32_t) ev->data.u64; /* mask out the lower 32 bits */
 #if EV_VERIFY >= 2
-        EV_ASSERT_MSG(fd >= 0 && fd < anfdmax, "libev: epoll event fd out of range");
+            EV_ASSERT_MSG(fd >= 0 && fd < anfdmax, "libev: epoll event fd out of range");
 #endif
-        /* the kernel only ever returns fds we registered, which stay < anfdmax
-         * (anfds is never shrunk), so this never trips in correct operation; the
-         * guard hardens the unconditional anfds[fd] indexing below against a
-         * corrupted/foreign event, mirroring the kqueue backend. Such an event
-         * ends the pass, as it always did: nothing here can take it out of the set. */
-        if (ecb_expect_false(fd < 0 || fd >= anfdmax)) {
-            fed = EV_READ | EV_WRITE;
-            continue;
-        }
-
-        int want = anfds[fd].events;
-        int got  = (ev->events & (EPOLLOUT | EPOLLERR | EPOLLHUP) ? EV_WRITE : 0)
-                   | (ev->events & (EPOLLIN | EPOLLERR | EPOLLHUP | EPOLLRDHUP) ? EV_READ : 0);
-
-        /*
-         * check for spurious notification.
-         * this only finds spurious notifications on egen updates
-         * other spurious notifications will be found by epoll_ctl, below
-         * we assume that fd is always in range, as we never shrink the anfds array
-         */
-        if (ecb_expect_false((uint32_t) anfds[fd].egen != (uint32_t) (ev->data.u64 >> 32))) {
-            /* recreate kernel state */
-            postfork |= 2;
-            continue;
-        }
-
-        if (ecb_expect_false(got & ~want)) {
-            anfds[fd].emask = want;
-
-            /*
-             * we received an event but are not interested in it, try mod or del
-             * this often happens because we optimistically do not unregister fds
-             * when we are no longer interested in them, but also when we get spurious
-             * notifications for fds from another process. this is partially handled
-             * above with the gencounter check (== our fd is not the event fd), and
-             * partially here, when epoll_ctl returns an error (== a child has the fd
-             * but we closed it).
-             * note: for events such as POLLHUP, where we can't know whether it refers
-             * to EV_READ or EV_WRITE, we might issue redundant EPOLL_CTL_MOD calls.
-             */
-            ev->events = (want & EV_READ ? EPOLLIN | EPOLLRDHUP : 0) | (want & EV_WRITE ? EPOLLOUT : 0);
-
-            /* pre-2.6.9 kernels require a non-null pointer with EPOLL_CTL_DEL, */
-            /* which is fortunately easy to do for us. */
-            if (epoll_ctl(EV_EPOLL_API_HND, want ? EPOLL_CTL_MOD : EPOLL_CTL_DEL, EV_FD_TO_SOCK(fd), ev)) {
-                postfork |= 2; /* an error occurred, recreate kernel state */
+            /* the kernel only ever returns fds we registered, which stay < anfdmax
+             * (anfds is never shrunk), so this never trips in correct operation; the
+             * guard hardens the unconditional anfds[fd] indexing below against a
+             * corrupted/foreign event, mirroring the kqueue backend. Such an event
+             * ends the pass, as it always did: nothing here can take it out of the set. */
+            if (ecb_expect_false(fd < 0 || fd >= anfdmax)) {
+                fed = EV_READ | EV_WRITE;
                 continue;
             }
-        }
 
-        fed |= got & want;
-        fd_event(EV_A_ fd, got);
+            int want = anfds[fd].events;
+            int got  = (ev->events & (EPOLLOUT | EPOLLERR | EPOLLHUP) ? EV_WRITE : 0)
+                       | (ev->events & (EPOLLIN | EPOLLERR | EPOLLHUP | EPOLLRDHUP) ? EV_READ : 0);
+
+            /*
+             * check for spurious notification.
+             * this only finds spurious notifications on egen updates
+             * other spurious notifications will be found by epoll_ctl, below
+             * we assume that fd is always in range, as we never shrink the anfds array
+             */
+            if (ecb_expect_false((uint32_t) anfds[fd].egen != (uint32_t) (ev->data.u64 >> 32))) {
+                /* recreate kernel state */
+                postfork |= 2;
+                continue;
+            }
+
+            if (ecb_expect_false(got & ~want)) {
+                anfds[fd].emask = want;
+
+                /*
+                 * we received an event but are not interested in it, try mod or del
+                 * this often happens because we optimistically do not unregister fds
+                 * when we are no longer interested in them, but also when we get spurious
+                 * notifications for fds from another process. this is partially handled
+                 * above with the gencounter check (== our fd is not the event fd), and
+                 * partially here, when epoll_ctl returns an error (== a child has the fd
+                 * but we closed it).
+                 * note: for events such as POLLHUP, where we can't know whether it refers
+                 * to EV_READ or EV_WRITE, we might issue redundant EPOLL_CTL_MOD calls.
+                 */
+                ev->events = (want & EV_READ ? EPOLLIN | EPOLLRDHUP : 0) | (want & EV_WRITE ? EPOLLOUT : 0);
+
+                /* pre-2.6.9 kernels require a non-null pointer with EPOLL_CTL_DEL, */
+                /* which is fortunately easy to do for us. */
+                if (epoll_ctl(EV_EPOLL_API_HND, want ? EPOLL_CTL_MOD : EPOLL_CTL_DEL, EV_FD_TO_SOCK(fd), ev)) {
+                    postfork |= 2; /* an error occurred, recreate kernel state */
+                    continue;
+                }
+            }
+
+            fed |= got & want;
+            fd_event(EV_A_ fd, got);
+        } while (++ev < end);
     }
 
     /* if the receive array was full, increase its size */
