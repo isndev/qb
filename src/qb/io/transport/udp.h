@@ -281,8 +281,8 @@ public:
                 }
                 place                     = out_buffer.size();
                 owner._last_pushed_offset = place;
-                out_buffer.template allocate_size<pushed_message>(message_padding_size(0), owner._remote_dest,
-                                                                 std::size_t{0}, message_storage_size(0));
+                out_buffer.template allocate_size<pushed_message>(message_padding_size(0), owner._remote_dest, std::size_t{0},
+                                                                  message_storage_size(0));
             } else {
                 auto const *p = reinterpret_cast<pushed_message const *>(out_buffer.begin() + place);
                 out_buffer.free_back(p->storage_size - sizeof(pushed_message) - p->size);

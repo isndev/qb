@@ -63,7 +63,7 @@
 // no argument is compared with the component's. `std::bool_constant`: no pointer to a virtual function is compared in a
 // constant expression, and a class that declares one has a member of its own.
 #define QB_IS_THE_COMPONENTS(name, qualifiers)                                                                                            \
-    requires(T & object) {                                                                                                                \
+    requires(T &object) {                                                                                                                 \
         requires std::bool_constant<(static_cast<decltype(object.name()) (T::*)() qualifiers>(&T::name)                                   \
                                      == static_cast<decltype(object.name()) (T::*)() qualifiers>(&detail::component_t<T>::name))>::value; \
     }
