@@ -105,7 +105,9 @@ of the five (128, 2, 21, 56, 22) beside 2365 of the eight; the cleaned tree read
 
 SCOPE
 -----
-Every file git tracks in the repository (`git ls-files`; with `--rev`, the tree of that revision), read as bytes:
+Every file git tracks in the repository (`git ls-files`; with `--rev`, the tree of that revision), read as bytes. The
+variables git exports to a hook (`GIT_DIR`, `GIT_INDEX_FILE`) are not followed: the repository read is the one of the
+directory asked for.
 
   * a binary file is skipped -- a NUL byte in its first 8000 bytes, git's own test; counted and said;
   * a symbolic link and a submodule are not files of this repository's text, and are skipped;
@@ -271,8 +273,12 @@ def liveness() -> list[str]:
     return wrong
 
 
+# A hook's git exports the repository it works on, and every git below would read that one, whatever the directory.
+GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(top: str, *args: str) -> bytes:
-    r = subprocess.run(["git", "-C", top, *args], capture_output=True)
+    r = subprocess.run(["git", "-C", top, *args], capture_output=True, env=GIT_ENV)
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode('utf-8', 'replace').strip()}")
     return r.stdout
@@ -298,7 +304,8 @@ def listing(top: str, rev: str | None) -> list[tuple[str, str, str]]:
 
 def blobs(top: str, oids: list[str]) -> list[bytes]:
     """The contents of the objects, in order, through one `git cat-file --batch`."""
-    p = subprocess.Popen(["git", "-C", top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    p = subprocess.Popen(["git", "-C", top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         env=GIT_ENV)
     data, _ = p.communicate("".join(o + "\n" for o in oids).encode())
     if p.returncode != 0:
         raise RuntimeError("git cat-file --batch failed")

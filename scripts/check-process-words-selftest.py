@@ -13,6 +13,8 @@ process, `--root`), and requires its verdict:
     word, and the innocent uses the corpus holds -- planted alone and NOT caught;
   * the vacuous runs refused (exit 2): an empty repository, a tree under its floor, a binary file alone, a floor of
     zero, a directory git does not know;
+  * a run from a hook, where git exports GIT_DIR: the guard reads the directory asked for, and this control leaves the
+    caller's repository as it was;
   * a CRLF file read exactly as its LF twin, a binary file skipped, a path printed with `/` on every platform, a
     revision's tree read with nothing checked out;
   * a NUL in a file's first 8000 bytes making it binary and one past them leaving it a text whose plant is read; a
@@ -185,7 +187,9 @@ class Runner:
         self.work = work
         self.hooks = os.path.join(work, "no-hooks")
         os.makedirs(self.hooks)
-        self.env = dict(os.environ, GIT_CEILING_DIRECTORIES=work, PYTHONIOENCODING="utf-8")
+        # Without the variables git exports to a hook: GIT_DIR sent every plant below into the caller's repository.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CEILING_DIRECTORIES=work, PYTHONIOENCODING="utf-8")
         self.n = 0
         self.caught = self.confirmed = 0
         self.missed: list[str] = []
@@ -345,6 +349,34 @@ def main() -> int:
         r.verdict(rc_wt == 0 and rc_rev == 1 and hit_lines(out_rev) == ["t.md:2: " + FIRST["machine"][2]], "CAUGHT",
                   "--rev reads the committed plant the working tree no longer holds",
                   f"working tree exit {rc_wt}, --rev exit {rc_rev} {hit_lines(out_rev)}")
+
+        print("from a hook, where git exports the repository it works on:")
+        caller = r.repo({"caller.txt": b"clean\n"})
+        asked = r.repo({"t.md": (FIRST["pilot"][1] + "\n").encode()})
+        index = os.path.join(caller, ".git", "index")
+        with open(index, "rb") as fh:
+            before = fh.read()
+        hook = {"GIT_DIR": os.path.join(caller, ".git"), "GIT_INDEX_FILE": index}
+        res = subprocess.run([sys.executable, guard, "--root", asked], capture_output=True, env=dict(r.env, **hook))
+        out = (res.stdout + res.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
+        r.verdict(res.returncode == 1 and hit_lines(out) == ["t.md:1: " + FIRST["pilot"][2]], "CAUGHT",
+                  "the guard reads the directory asked for, not the repository exported",
+                  f"exit {res.returncode}, {out.strip()[-200:]!r}")
+        saved = dict(os.environ)
+        os.environ.update(hook)
+        try:
+            inner = Runner(guard, os.path.join(work, "inner"))
+            wrong = ""
+            inner.repo({"notes/plant.cpp": b"a plant\n"})
+        except (RuntimeError, subprocess.CalledProcessError) as e:
+            wrong = str(e)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        with open(index, "rb") as fh:
+            same = fh.read() == before
+        r.verdict(same and not wrong, "CONFIRMED", "this control's plants leave the exported repository as it was",
+                  f"its index {'unchanged' if same else 'CHANGED'}, {wrong or 'no error'}")
 
         print("a NUL makes a file binary in its first 8000 bytes, and no further:")
         head = ("x\n" + FIRST["round-number"][1] + "\n").encode()
