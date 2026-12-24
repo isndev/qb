@@ -2326,6 +2326,19 @@ private:
         call.finish();
     }
 
+    /// The first flush of a start whose backend started: the start stands whatever that flush throws -- an allocation
+    /// refused --, which is logged: a packet drain that failed like any other, made again at the next writable event or by
+    /// the timer its guard armed (`a_packet_drain_failed()`). Let go on from here, it told the program that nothing had
+    /// started, and a native backend the program attached refused the start made again (Huly QB-1284).
+    void
+    flush_the_start() {
+        try {
+            drain_backend_packets();
+        } catch (...) {
+            qb::io::async::detail::log_handler_exception("a QUIC endpoint's first packet drain", "the start stands: the loop makes it again");
+        }
+    }
+
     /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound; what the
     /// backend's start throws goes on, nothing left bound.
     bool
@@ -2359,7 +2372,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         begin_a_generation();
-        drain_backend_packets();
+        flush_the_start();
         return true;
     }
 
@@ -2403,7 +2416,7 @@ private:
         register_io_watcher();
         register_timer_watcher();
         begin_a_generation();
-        drain_backend_packets(); // its first flush may fail the transport: that close's handler is held (Huly QB-1283)
+        flush_the_start(); // it may fail the transport: that close's handler is held (Huly QB-1283)
         return true;
     }
 

@@ -3547,7 +3547,9 @@ policy.
   start its own validation refused (an ALPN list, the server's TLS files) opened nothing and does not count: the
   backend can be started again, and a refused server start leaves no server state behind (a client start on that
   backend read as a server). `connect()` and `listen()` close the socket they bound when the backend's start throws,
-  so the next attempt binds again, and an endpoint's own backend is made afresh then. Witnessed in
+  so the next attempt binds again, and an endpoint's own backend is made afresh then. A start whose backend started
+  stands: when memory runs out in its first flush, `connect()` and `listen()` answer true and the loop makes that flush
+  again, where they threw (Huly QB-1284). Witnessed in
   `qb-io-test-system-quic-handshake` (`QuicHandshakeLoopback.ANativeBackendTheCallerAttachedRefusesASecondStart`,
   `AnEndpointsOwnNativeBackendWhoseStartThrewIsReplacedAtTheNextConnect`,
   `ANativeBackendWhoseServerStartItsValidationRefusedConnectsAsAClient` and
