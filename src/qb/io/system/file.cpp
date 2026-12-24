@@ -174,9 +174,9 @@ file::open(std::filesystem::path const &fname, int const flags, int const mode) 
         _handle = FD_INVALID;
         errno   = file_open_errno_from_win32(::GetLastError());
     } else {
-        // Preserve the descriptor's text/binary/append/read-only semantics; with
-        // neither _O_TEXT nor _O_BINARY, _open_osfhandle() falls back to _fmode,
-        // matching the previous _open() behaviour.
+        // The descriptor keeps _O_APPEND and _O_TEXT; read-only is the handle's own access.
+        // Without _O_TEXT it is binary, _O_BINARY given or not: _open_osfhandle() never
+        // reads _fmode, which _open() does.
         int osf = 0;
         if ((flags & (_O_RDONLY | _O_WRONLY | _O_RDWR)) == _O_RDONLY)
             osf |= _O_RDONLY;
@@ -303,8 +303,15 @@ file_to_pipe::open(std::filesystem::path const &path) noexcept {
 
     // Use fstat on the open file descriptor to get accurate file information
     // This eliminates the TOCTOU window between stat() and open()
+#ifdef _WIN32
+    // The size in 64 bits: fstat() has 32 there, and refuses a file of 2 GiB or more with EOVERFLOW (Huly QB-1284).
+    struct ::_stat64 st;
+    const int        told = ::_fstat64(_handle.native_handle(), &st);
+#else
     struct stat st;
-    if (fstat(_handle.native_handle(), &st) != 0) {
+    const int   told = fstat(_handle.native_handle(), &st);
+#endif
+    if (told != 0) {
         _handle.close();
         return false;
     }
@@ -316,7 +323,7 @@ file_to_pipe::open(std::filesystem::path const &path) noexcept {
     }
 
     _read_bytes    = 0;
-    _expected_size = st.st_size;
+    _expected_size = static_cast<std::size_t>(st.st_size);
     return true;
 }
 

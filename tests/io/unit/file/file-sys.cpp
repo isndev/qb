@@ -380,3 +380,25 @@ TEST_F(FileSysTest, WriterThenReaderPrefixMatches) {
     ASSERT_LE(read_prefix.size(), written.size());
     EXPECT_EQ(read_prefix, written.substr(0, read_prefix.size()));
 }
+
+#ifdef _WIN32
+/**
+ * @test Without _O_TEXT a file is binary, whatever the C runtime's default mode (_fmode) says
+ */
+TEST_F(FileSysTest, AFileIsBinaryUnlessTextIsAsked) {
+    const std::filesystem::path path   = test_dir / "mode.txt";
+    int                         before = 0;
+    ASSERT_EQ(::_get_fmode(&before), 0);
+    for (int const by_default : {_O_TEXT, _O_BINARY}) {
+        ASSERT_EQ(::_set_fmode(by_default), 0);
+        for (int const asked : {0, _O_BINARY, _O_TEXT}) {
+            qb::io::sys::file writer;
+            ASSERT_GE(writer.open(path, O_WRONLY | O_CREAT | O_TRUNC | asked, 0644), 0);
+            EXPECT_EQ(writer.write("a\n", 2), 2);
+            writer.close();
+            EXPECT_EQ(std::filesystem::file_size(path), asked == _O_TEXT ? 3u : 2u);
+        }
+    }
+    ASSERT_EQ(::_set_fmode(before), 0);
+}
+#endif
