@@ -1205,8 +1205,9 @@ public:
     /// OpenSSL from 4.1 queues one entry for an AEAD tag that does not verify, "Provider routines::bad decrypt" (read
     /// on 4.1.1; 3.5.7, 3.5.10, 3.6.3 and 4.0.3 queue none). The queue's NEWEST entry is taken away when it is that
     /// one -- that library, that reason -- and only then: a provider that queues nothing, or a library older than the
-    /// headers, costs the program no entry of its own, but one that says the very same and is the queue's newest:
-    /// nothing tells it from OpenSSL's. Called by the tag's site in every build against OpenSSL 4 --
+    /// headers, costs the program no entry of its own, but one that says the very same, is the queue's newest and
+    /// carries no mark: nothing tells it from OpenSSL's. An entry that carries a mark was there before the call, and
+    /// stays, with its mark. Called by the tag's site in every build against OpenSSL 4 --
     /// one built against 4.0 runs on a 4.1 library --, never in a build against 3; compiled wherever OpenSSL can take
     /// one entry off the queue (ERR_pop(), 3.3), so that its case runs there.
     void refused_tag() const noexcept;

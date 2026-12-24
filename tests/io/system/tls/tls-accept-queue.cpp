@@ -909,8 +909,16 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
         // How many allocations SSL_CTX_new() makes, with every one granted.
         const long of_the_call = allocations_of_ssl_ctx_new(server);
         ASSERT_GT(of_the_call, 0);
-        long places = 0, refused = 0;
+        long places = 0, refused = 0, with_a_reason = 0;
         for (long n = 0; n < of_the_call; ++n) {
+            // What OpenSSL says of this refusal: the same allocation refused to SSL_CTX_new() itself, over an empty queue.
+            ERR_clear_error();
+            refuse_after               = n;
+            SSL_CTX *const raw         = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+            refuse_after               = -1;
+            const unsigned long told   = raw == nullptr ? ERR_peek_last_error() : 0;
+            const char *const   reason = told != 0 ? ERR_reason_error_string(told) : nullptr;
+            SSL_CTX_free(raw);
             ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
             one_was_refused       = false;
             refuse_after          = n;
@@ -924,13 +932,17 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
             }
             ++refused;
             EXPECT_FALSE(context.ok());
-            EXPECT_NE(context.error().find("SSL_CTX_new failed"), std::string::npos)
-                << "allocation " << n << ": error() says \"" << context.error() << '"';
+            // error() names the call, then OpenSSL's reason for this very refusal where it gave one.
+            EXPECT_EQ(context.error(), std::string("SSL_CTX_new failed") + (reason != nullptr ? std::string(": ") + reason : std::string()))
+                << "allocation " << n;
+            with_a_reason += reason != nullptr ? 1 : 0;
             expect_the_programs_entries("a context OpenSSL refused to make");
         }
         std::cout << "[  ALLOC   ] " << (server ? "Context::server()" : "Context::client()") << ": the " << places
                   << " allocations of SSL_CTX_new() refused in turn, " << refused << " of them an empty context that says why\n";
         EXPECT_GT(refused, 0) << "no refused allocation refused SSL_CTX_new(): the case proves nothing";
+        EXPECT_GT(with_a_reason, 0) << "OpenSSL gave a reason for no refusal: the reason in error() is held by nothing";
+        std::cout << "[  ALLOC   ] " << with_a_reason << " of those " << refused << " with OpenSSL's reason in error()\n";
     }
 }
 

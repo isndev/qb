@@ -75,12 +75,14 @@
 #include <openssl/pem.h>
 #include <openssl/proverr.h>
 #include <openssl/provider.h>
+#include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/rsaerr.h>
 #include <openssl/sslerr.h>
 
 #include <qb/io/crypto.h>
 #include <qb/io/crypto_jwt.h>
+#include <qb/utility/build_macros.h>
 
 namespace {
 
@@ -615,6 +617,17 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagsOwnEntryIsTakenAwayAndNoOther) {
     EXPECT_EQ(ERR_peek_last_error(), the_applications_entry) << "the tag's entry was not taken away";
     EXPECT_EQ(ERR_pop_to_mark(), 1) << "the program's mark is gone";
     EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{the_applications_entry});
+    // An entry that says the same and carries the program's mark was there before the call: it stays, with its mark.
+    // ERR_count_to_mark() tells it -- every entry of the queue when there is no mark, none above a mark on the newest.
+    ERR_raise(ERR_LIB_USER, 41);
+    ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
+    EXPECT_EQ(ERR_count_to_mark(), 2) << "with no mark at all the count is not the whole queue";
+    ASSERT_EQ(ERR_set_mark(), 1);
+    EXPECT_EQ(ERR_count_to_mark(), 0);
+    errors.refused_tag();
+    EXPECT_EQ(ERR_pop_to_mark(), 1) << "the program's mark went with its entry";
+    EXPECT_EQ(take_the_queue(), (std::vector<unsigned long>{the_applications_entry, tags}))
+        << "an entry that carries the program's mark was taken";
     // Nothing queued for the tag: the newest entry is the program's.
     ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
     ERR_raise(ERR_LIB_USER, 41);
@@ -672,6 +685,17 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagLooksAtTheNewestEntryInABuildAgainstOpe
         SCOPED_TRACE(algorithm == qb::crypto::SymmetricAlgorithm::AES_256_GCM ? "AES-256-GCM" : "ChaCha20-Poly1305");
         std::vector<unsigned char> forged = qb::crypto::encrypt(data, key, nonce, algorithm);
         forged.back() ^= 0x01;
+        // The program's mark on its identical entry: an entry that carries a mark was there before the call, and stays
+        // with its mark, in every build and on every library -- the program's own ERR_pop_to_mark() finds it.
+        ERR_clear_error();
+        ERR_raise(ERR_LIB_USER, 41);
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
+        ASSERT_EQ(ERR_set_mark(), 1);
+        EXPECT_TRUE(qb::crypto::decrypt(forged, key, nonce, algorithm).empty());
+        EXPECT_EQ(ERR_pop_to_mark(), 1) << "the refused tag took the program's mark";
+        EXPECT_EQ(take_the_queue(), (std::vector<unsigned long>{the_applications_entry, tags}))
+            << "the refused tag took an entry that carried the program's mark, or left OpenSSL's";
+        // The same two entries with no mark.
         ERR_clear_error();
         ERR_raise(ERR_LIB_USER, 41);
         ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
@@ -687,6 +711,40 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagLooksAtTheNewestEntryInABuildAgainstOpe
             << "the refused tag left OpenSSL's entry, or took one of the program's";
     }
 }
+
+// generate_secure_random_string() draws its octets through secure_random_fill(), and OpenSSL's generator may refuse a draw.
+// No allocation is involved, so no sweep of refused allocations reaches it: a generator that refuses, and says why in
+// the queue, is installed for one call. The call throws, and the queue is empty -- the generator's entry and the
+// program's gone, as for every refusal that has a reason. Then the generator serves again.
+DISABLE_WARNING_PUSH
+DISABLE_WARNING_DEPRECATED
+int
+a_draw_refused(unsigned char *, int) {
+    ERR_raise(ERR_LIB_RAND, RAND_R_ERROR_RETRIEVING_ENTROPY);
+    return 0;
+}
+
+TEST(CryptoOpensslErrorQueue, ARefusedRandomDrawLeavesTheQueueEmpty) {
+    const RAND_METHOD        refusing = {nullptr, a_draw_refused, nullptr, nullptr, a_draw_refused, nullptr};
+    const RAND_METHOD *const before   = RAND_get_rand_method();
+    ASSERT_EQ(RAND_set_rand_method(&refusing), 1);
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 41);
+    std::string said;
+    try {
+        static_cast<void>(qb::crypto::generate_secure_random_string(16, "0123456789abcdef"));
+    } catch (std::runtime_error const &refused) {
+        said = refused.what();
+    }
+    const std::vector<unsigned long> left = take_the_queue();
+    ASSERT_EQ(RAND_set_rand_method(before), 1);
+    EXPECT_EQ(said, "Failed to generate secure random bytes");
+    EXPECT_TRUE(left.empty()) << "the refused draw left " << left.size() << " entries, the first "
+                              << openssl_text(left.empty() ? 0 : left.front());
+    EXPECT_EQ(qb::crypto::generate_secure_random_string(16, "0123456789abcdef").size(), 16u);
+    EXPECT_EQ(ERR_peek_error(), 0ul);
+}
+DISABLE_WARNING_POP
 
 // A key operation of qb::crypto (crypto_asymmetric.cpp: PEM conversion, key pairs, Ed25519, X25519, RSA and EC
 // signatures) is paid for each message as a cipher is: one that OpenSSL refuses names the queue's first entry -- from
