@@ -9941,6 +9941,184 @@ a_streak_of(qb::io::async::quic::endpoint &ep, FakeQuicBackend const &raw, std::
 
 } // namespace quic_adapter_timer_test
 
+namespace quic_adapter_deadline_test {
+using clock = std::chrono::steady_clock;
+
+/// An endpoint over the fake whose handler of a stream's data runs a step of the case's own.
+struct Endpoint : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    std::function<void()> under_data;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        if (under_data)
+            under_data();
+    }
+};
+
+/// One drain of the endpoint, and the clock before and after it.
+struct drained {
+    clock::time_point before, after;
+};
+inline drained
+poll(qb::io::async::quic::endpoint &ep) {
+    drained at;
+    at.before = clock::now();
+    ep.poll();
+    at.after = clock::now();
+    return at;
+}
+} // namespace quic_adapter_deadline_test
+
+/**
+ * @test A deadline that does not move stays armed where it is, and is served again once its timer fired
+ * @brief Each drain ends by arming the timer at the backend's deadline. Drains that find the deadline where it was leave
+ *        the timer set for that same instant, whether they arm it again or not: read from the timer, after a loop turn
+ *        gave the loop its time. Once the timer fired, the deadline still where it was -- due -- is armed again at once
+ *        and its pass comes again: a drain that kept "armed at that deadline" past the timer's own firing would leave a
+ *        due deadline unserved for good.
+ */
+TEST(QuicAdapterConnector, ADeadlineThatDoesNotMoveStaysArmedAndIsServedAgainOnceItsTimerFired) {
+    namespace t = quic_adapter_timer_test;
+    namespace d = quic_adapter_deadline_test;
+    using clock = d::clock;
+    using namespace std::chrono_literals;
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint ep{make_fake(raw)};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    const auto turned = clock::now();
+    qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // the loop's time, from which its timers count
+    const auto deadline  = clock::now() + 60ms;
+    raw->next_timeout_at = deadline;
+    const auto first     = d::poll(ep);
+    ASSERT_TRUE(t::armed_at(ep, first.before, first.after, deadline));
+    const auto stale = first.after - turned; // how old the loop's time could be when the timer was first started
+
+    for (int again = 0; again < 3; ++again) {
+        std::this_thread::sleep_for(2ms);
+        static_cast<void>(d::poll(ep));
+        const auto before = clock::now();
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // the loop's time moves: the timer's remaining time is read from it
+        const auto after = clock::now();
+        const auto left  = t::armed_delay(ep);
+        ASSERT_TRUE(left.has_value()) << "a drain that found the deadline where it was left the timer stopped";
+        // armed for `deadline`: now + what is left, give or take the loop turn and the first start's stale loop time
+        EXPECT_LE(before + *left, deadline + 2us) << "drain " << again << ": the timer is set later than the deadline";
+        EXPECT_GE(after + *left + stale + 2ms, deadline) << "drain " << again << ": the timer is set earlier than the deadline";
+        EXPECT_EQ(raw->timeout_calls, 0) << "the timer's pass came before its deadline";
+    }
+
+    const auto pass = t::until_a_pass(*raw);
+    ASSERT_TRUE(pass.has_value()) << "the timer's pass never came";
+    EXPECT_GE(pass->after + stale + 2ms, deadline) << "the timer's pass came before its deadline";
+    // the deadline is where it was, due now: armed again at once, and served again
+    const auto due = t::armed_delay(ep);
+    ASSERT_TRUE(due.has_value()) << "a due deadline was left unarmed after its timer fired";
+    EXPECT_LE(*due, clock::duration{2us});
+    EXPECT_TRUE(t::until_a_pass(*raw).has_value()) << "a due deadline was served once and never again";
+}
+
+/**
+ * @test A deadline that moves is armed where it moved to
+ * @brief Later, earlier, gone, back: after each drain the timer is set for the deadline the backend has then, and
+ *        stopped while it has none.
+ */
+TEST(QuicAdapterConnector, ADeadlineThatMovesIsArmedWhereItMovedTo) {
+    namespace t = quic_adapter_timer_test;
+    namespace d = quic_adapter_deadline_test;
+    using clock = d::clock;
+    using namespace std::chrono_literals;
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint ep{make_fake(raw)};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+
+    const auto base = clock::now();
+    for (const std::chrono::microseconds ahead : {500000us, 2000000us, 100000us, 100001us, 700000us}) {
+        raw->next_timeout_at = base + ahead;
+        const auto at        = d::poll(ep);
+        EXPECT_TRUE(t::armed_at(ep, at.before, at.after, base + ahead)) << "a deadline moved to " << ahead.count() << " us ahead";
+    }
+    raw->next_timeout_at = clock::time_point::max();
+    static_cast<void>(d::poll(ep));
+    EXPECT_FALSE(t::armed_delay(ep).has_value()) << "the timer stays armed for a deadline the backend no longer has";
+    raw->next_timeout_at = base + 700ms; // the one it had before it had none
+    const auto back      = d::poll(ep);
+    EXPECT_TRUE(t::armed_at(ep, back.before, back.after, base + 700ms)) << "a deadline that came back was not armed";
+    EXPECT_EQ(raw->timeout_calls, 0);
+}
+
+/**
+ * @test A deadline a handler brings closer is armed before the call returns
+ * @brief The first drain of a call finds the deadline where the timer was armed; a handler of what the call then tells
+ *        makes the backend's deadline earlier -- by a send of its own, or by what it has the backend do --; the drain
+ *        that follows the handler arms the timer at the earlier deadline: a call that armed once, at its first drain,
+ *        left a loss timer to fire late.
+ */
+TEST(QuicAdapterConnector, ADeadlineAHandlerBringsCloserIsArmedBeforeTheCallReturns) {
+    namespace t = quic_adapter_timer_test;
+    namespace d = quic_adapter_deadline_test;
+    using clock = d::clock;
+    using namespace std::chrono_literals;
+    for (const bool sends : {false, true}) {
+        SCOPED_TRACE(sends ? "the handler sends" : "the handler sends nothing");
+        FakeQuicBackend *raw = nullptr;
+        d::Endpoint      ep{make_fake(raw)};
+        ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        const auto far       = clock::now() + 5s;
+        raw->next_timeout_at = far;
+        const auto first     = d::poll(ep);
+        ASSERT_TRUE(t::armed_at(ep, first.before, first.after, far));
+
+        clock::time_point near;
+        ep.under_data = [&] {
+            near                 = clock::now() + 40ms;
+            raw->next_timeout_at = near; // what a send does to a transport's deadline: a loss timer
+            if (sends)
+                ep.send_stream_data(0, std::string_view{"x"});
+        };
+        raw->queued_events.push_back(quic_adapter_held_test::data_event(0, 0, 'a'));
+        const auto at = d::poll(ep);
+        EXPECT_TRUE(t::armed_at(ep, at.before, at.after, near)) << "the timer is still set for the deadline the call began with";
+    }
+}
+
+/**
+ * @test Once a streak of failed event drains ended, a drain arms the backend's deadline again
+ * @brief A failed event drain arms the timer no later than its backoff, sooner than the backend's deadline. The call
+ *        that ends the streak drains its packets before its events, so it may still arm by the streak's rule; the drain
+ *        after it sets the timer for the backend's deadline -- the one it was armed for before the failure --, not the
+ *        backoff a streak that is over left.
+ */
+TEST(QuicAdapterConnector, OnceAStreakOfFailedEventDrainsEndedADrainArmsTheBackendsDeadlineAgain) {
+    namespace t = quic_adapter_timer_test;
+    namespace d = quic_adapter_deadline_test;
+    using clock = d::clock;
+    using namespace std::chrono_literals;
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint ep{make_fake(raw)};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    const auto deadline  = clock::now() + 3s;
+    raw->next_timeout_at = deadline;
+    const auto first     = d::poll(ep);
+    ASSERT_TRUE(t::armed_at(ep, first.before, first.after, deadline));
+
+    raw->throw_on_next_event_drain = true;
+    EXPECT_THROW(ep.poll(), std::runtime_error);
+    const auto capped = t::armed_delay(ep);
+    ASSERT_TRUE(capped.has_value());
+    EXPECT_LE(*capped, clock::duration{1ms}) << "the events a failed drain gave back wait past its backoff";
+
+    static_cast<void>(d::poll(ep)); // the streak ends in this call's event drain, after its packet drain armed
+    const auto at = d::poll(ep);
+    EXPECT_TRUE(t::armed_at(ep, at.before, at.after, deadline)) << "the timer was left at the backoff of a streak that is over";
+    EXPECT_EQ(raw->timeout_calls, 0);
+}
+
 /**
  * @test A timer pass that fails is tried again no sooner than a backoff
  * @brief Huly QB-1283: a timer pass whose failure lasts -- an allocation building a close's event -- left the backend's
