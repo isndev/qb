@@ -1096,4 +1096,49 @@ TEST(SslErrorQueue, AnEntryLeftBeforeAWriteChangesNoneOfItsAnswers) {
     EXPECT_EQ(told[2], told[0]) << "the write's own error was not the one told";
 }
 
+// Nor does any call of a connection that is served leave one there: the client's connect, either accept(), whose session
+// waits for its peer, and the first step of each side, a write() and a read() that begin the handshake and give OpenSSL
+// the client's descriptor.
+TEST(SslErrorQueue, AServedAcceptAndTheFirstStepOfEachSideLeaveTheQueueEmpty) {
+    using namespace ssl_context_handshake_test;
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    const qb::io::endpoint endpoint{"127.0.0.1", listener.local_endpoint().port()};
+    for (const bool returned : {false, true}) {
+        SCOPED_TRACE(returned ? "accept()" : "accept(socket &)");
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure();
+        ERR_clear_error();
+        const int ret = pair.client.n_connect(endpoint, "localhost");
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+        EXPECT_TRUE(queue_was_empty()) << "after n_connect()";
+        EXPECT_TRUE(pair.client.read_wants_write()) << "the client's side begins";
+        EXPECT_TRUE(queue_was_empty()) << "after read_wants_write()";
+
+        ASSERT_TRUE(qb::io::test::wait_acceptable_within(listener.native_handle()));
+        if (returned)
+            pair.server = listener.accept();
+        else
+            ASSERT_EQ(listener.accept(pair.server), 0);
+        ASSERT_TRUE(pair.server.is_open());
+        EXPECT_TRUE(queue_was_empty()) << "after the accept";
+        EXPECT_FALSE(pair.server.read_wants_write()) << "an accepted session waits for its peer";
+        ASSERT_EQ(pair.server.set_nonblocking(true), 0);
+
+        const auto wrote = make(first_call::write, pair.client);
+        EXPECT_TRUE(goes_on(wrote)) << wrote.value << ", error " << wrote.error;
+        EXPECT_TRUE(queue_was_empty()) << "after the client's first write()";
+        const auto read = make(first_call::read, pair.server);
+        EXPECT_TRUE(goes_on(read)) << read.value << ", error " << read.error;
+        EXPECT_TRUE(queue_was_empty()) << "after the server's first read()";
+
+        ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+        EXPECT_TRUE(queue_was_empty()) << "after the handshake";
+        EXPECT_TRUE(qb::io::test::tls_round_trip(pair, "ping", "pong"));
+        EXPECT_TRUE(queue_was_empty()) << "after a message each way";
+        static_cast<void>(pair.client.disconnect());
+    }
+}
+
 // No in-file main(): links the framework's shared gtest-main.
