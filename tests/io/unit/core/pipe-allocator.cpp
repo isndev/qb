@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <limits>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -378,6 +379,32 @@ TEST(PipeAllocatorSelfAlias, RawPointerAndRangeAppendsOfItselfCopyTheBytes) {
         auto p = pipe_set_for_reorder(live);
         p.put(static_cast<char const *>(p.begin() + 4), static_cast<char const *>(p.begin() + 4 + n)); // put(first, last)
         EXPECT_EQ(p.view(), live + live.substr(4, n)) << "put(first, last)";
+    }
+}
+
+// A contiguous range given by iterators of class type -- `std::span`'s with every library, `std::string_view`'s with MSVC's
+// -- is the same range as its two pointers: the growth frees what it names just as well.
+TEST(PipeAllocatorSelfAlias, AContiguousRangeOfItselfByItsIteratorsCopiesTheElements) {
+    using namespace pipe_allocator_test;
+    {
+        qb::allocator::pipe<char> p;
+        const auto                full = pattern(p.capacity());
+        p.put(full.data(), full.size());
+        const std::span<char const> own(p.begin(), p.size());
+        p.put(own.begin(), own.end());
+        ASSERT_GT(p.capacity(), full.size()) << "the append must have grown the buffer";
+        EXPECT_EQ(p.view(), full + full) << "the range was read from the freed allocation";
+    }
+    {
+        qb::allocator::pipe<int> p;
+        const auto               cap = p.capacity();
+        for (std::size_t i = 0; i < cap; ++i)
+            p.allocate_back(1)[0] = static_cast<int>(i);
+        const std::span<int const> own(p.begin(), cap);
+        p.put(own.begin(), own.end());
+        ASSERT_GT(p.capacity(), cap) << "the append must have grown the buffer";
+        for (std::size_t i = 0; i < cap; ++i)
+            ASSERT_EQ(p.begin()[cap + i], static_cast<int>(i)) << "the range was read from the freed allocation, element " << i;
     }
 }
 

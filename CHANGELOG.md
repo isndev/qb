@@ -4930,6 +4930,15 @@ policy.
   last, and nothing was wrong. The callback is now swapped in: the one replaced leaves in the argument and ends with
   it, once the policy is no longer used. Witnessed in `qb-io-test-unit-reconnect-contract`.
 
+- **`pipe::put(begin, end)` with iterators over the pipe's own elements no longer reads the block the pipe left
+  (Huly QB-1284).** Of the two forms of `put(It, It)` -- `pipe<T>`'s and `pipe<char>`'s --, each read a range of the
+  pipe itself where it is after the growth for a range of POINTERS only: a `std::span`'s iterators, with every
+  library, and a `std::string_view`'s with MSVC are classes, took the element loop, and that loop read the range
+  where it was before the pipe grew (AddressSanitizer: heap-use-after-free; in 3.3.0 as well). A contiguous range of
+  class iterators is now put as its two pointers. A `std::vector`'s and a `std::string`'s iterators cost what they
+  did: the same growths and the same element assignments as in 3.3.0. Witnessed in
+  `qb-io-test-unit-pipe-allocator`.
+
 ### Documentation
 
 - **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
