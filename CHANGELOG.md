@@ -1867,6 +1867,17 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **A QUIC client's timeouts are counted from its start, not from the making of its backend (Huly QB-1284).** ngtcp2 was
+  given the time the backend was made as the connection's first. A client started more than its `handshake_timeout`
+  after that, 10 s by default, was told closed at its first timer, before a packet came back. Two roads led there in
+  3.3.0: a `connect()` after one that had returned false, the endpoint keeping the backend the first had made, and a
+  backend made early and given by `set_backend()`. Run on both, 11 s apart: closed at once in 3.3.0, connected now.
+  `backend::on_timeout(now)` takes a `now` sampled before the client's start: it is held at the last time the library was
+  given. In 3.3.0 one before the start aborted in a libngtcp2 built with its assertions, and one before the making of the
+  backend told an idle timeout.
+  Witnessed in `qb-io-test-system-quic-handshake` (`QuicHandshakeNativeBackend.AClientsHandshakeTimeoutIsCountedFromItsStart`,
+  `.AClientsTimerServedWithATimeBeforeItsStartClosesNothing`).
+
 - **A QUIC client whose first datagram is lost or late connects without waiting for its probe, and a server tells nothing of a
   connection ngtcp2 asks it to drop (Huly QB-1284).** A client that offers a post-quantum key share, as OpenSSL does by
   default, sends its first flight in two datagrams. When the second came first, or alone, from an address nothing proved,
