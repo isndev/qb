@@ -435,20 +435,23 @@ struct session_registry {
     }
 
     /// The key that the end of a session whose class names its id() is told by (Huly QB-1284): `ident`, the id it gives,
-    /// where the table holds the session there -- or its part's id, the key it was registered under
-    /// (`registry_key::keep()`). An id alone does not tell: another session may have it since.
+    /// where the table holds the session there -- or the key it was registered under (`registry_key::kept()`). An id alone
+    /// does not tell: another session may have it since.
     [[nodiscard]] uuid
     key_at_its_end_(uuid const &ident, linked_t const &part) {
         if (const auto at = _sessions.find(ident); at != _sessions.end() && owns_(at->second, part))
             return ident;
-        if (const auto at = _sessions.find(part.id()); at != _sessions.end() && owns_(at->second, part))
-            return part.id();
+        if constexpr (listing_) {
+            uuid const &key = detail::registry_key::kept(part);
+            if (const auto at = _sessions.find(key); at != _sessions.end() && owns_(at->second, part))
+                return key;
+        }
         return key_elsewhere_(ident, part);
     }
     /// The same, of a session under neither: the program moved it in sessions(), or took it out. One it moved is looked
     /// for, once. One that is not there takes nobody out: its server is told its id(), as in 3.3.0, unless another
-    /// session is registered under that id; then its part's id -- the one its constructor drew, or the key it was
-    /// registered under --, and where that is another's too, an id that is nobody's.
+    /// session is registered under that id; then the key it was registered under, and where that is another's too, an id
+    /// that is nobody's.
     [[nodiscard]] QB_NOINLINE QB_COLD uuid
     key_elsewhere_(uuid const &ident, linked_t const &part) {
         for (auto const &[key, owner] : _sessions)
@@ -456,7 +459,11 @@ struct session_registry {
                 return key;
         if (!_sessions.contains(ident))
             return ident;
-        return _sessions.contains(part.id()) ? generate_random_uuid() : part.id();
+        if constexpr (listing_) {
+            if (uuid const &registered = detail::registry_key::kept(part); !_sessions.contains(registered))
+                return registered;
+        }
+        return generate_random_uuid();
     }
 
     std::pair<typename session_map_t::iterator, bool>
@@ -632,7 +639,8 @@ struct session_registry {
         if constexpr (listing_) {
             if (!registry._sessions.empty()) {
                 registry._ending = true;
-                detail::let_sessions_go(registry._sessions, [&registry](owner_t const &owner) noexcept { registry.list_held_(owner); });
+                detail::let_sessions_go(registry._sessions,
+                                        [&registry](owner_t const &owner) noexcept { registry.template list_held_<_Derived>(owner); });
                 if (registry._registered || !registry._sessions.empty()) [[unlikely]]
                     end_registered_(handler);
             } else if (registry._registered) [[unlikely]]
@@ -658,12 +666,16 @@ struct session_registry {
 
     /// A session the table lets go at the end that somebody else holds, and that is on no list -- one the program made
     /// and put in the table --: listed, to be told with the others (`end_registered_()`). One on a list is told by the
-    /// registry whose list it is.
+    /// registry whose list it is. On a list it has a key, where its class names its id() (`registry_key`).
+    template <typename _Derived>
     void
     list_held_(owner_t const &owner) noexcept {
         auto &part = qb::detail::part<tcp::client>(*owner);
-        if (!detail::registry_link_access::listed(part) && owner.use_count() > 1) [[unlikely]]
+        if (!detail::registry_link_access::listed(part) && owner.use_count() > 1) [[unlikely]] {
+            if constexpr (io_handler<_Derived, _Session>::template __names_its_id__<_Session>())
+                detail::registry_key::keep(part, part.id());
             detail::registry_link_access::link(part, _registered);
+        }
     }
 
     /// The sessions on this registry's list once its table let go of its own: somebody else owns each -- taken out of the
@@ -681,7 +693,8 @@ struct session_registry {
             while (linked_t *const part = detail::registry_link_access::take_first(registry._registered))
                 end_held_(static_cast<_Session &>(*part), server_of_(handler));
             if (!registry._sessions.empty())
-                detail::let_sessions_go(registry._sessions, [&registry](owner_t const &owner) noexcept { registry.list_held_(owner); });
+                detail::let_sessions_go(registry._sessions,
+                                        [&registry](owner_t const &owner) noexcept { registry.template list_held_<_Derived>(owner); });
         } while (registry._registered || !registry._sessions.empty());
     }
 };
@@ -956,9 +969,9 @@ public:
         }
         auto &registered = *session;
         auto &client     = qb::detail::part<tcp::client>(registered);
-        // Its class may name its id() itself: the key is kept, for whoever has the session once that id() gives another.
+        // Its class may name its id() itself: its place keeps the key, for whoever has the session once that id() gives another.
         if constexpr (__names_its_id__<_Session>())
-            detail::registry_key::keep(registered, client, it->first);
+            detail::registry_key::keep(client, it->first);
         if constexpr (detail::session_registry<_Session>::listing_)
             detail::registry_link_access::link(client, __registry__._registered);
         client.transport() = std::move(new_io);

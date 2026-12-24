@@ -61,8 +61,10 @@ class AccountOf : public qb::io::use<AccountOf<Server>>::tcp::template client<Se
 public:
     using Protocol = qb::protocol::text::command<AccountOf>;
     using part::part;
-    static inline int ended  = 0; ///< how many have died
+    static inline int ended  = 0;          ///< how many have died
+    const qb::uuid    drawn  = part::id(); ///< the id qb gave it, as its constructor sees it
     qb::uuid          serves = qb::generate_random_uuid();
+    const qb::uuid    key    = serves; ///< the id it is registered under
     int               starts = 0;
     int               stops  = 0;
 
@@ -87,9 +89,9 @@ public:
     id() const noexcept {
         return serves;
     }
-    /// The id of the part qb gives it: from its registration on, the key it is registered under.
+    /// The id of the part qb gives it.
     [[nodiscard]] qb::uuid
-    key() const noexcept {
+    given() const noexcept {
         return part::id();
     }
 };
@@ -159,7 +161,6 @@ TEST_F(ProgramRegistry, ASessionIsRegisteredUnderTheIdItsClassNames) {
     const auto ident = one.session->id();
     EXPECT_EQ(server.session(ident).get(), one.session);
     EXPECT_EQ(server.sessions().count(ident), 1u);
-    EXPECT_EQ(one.session->key(), ident) << "its part keeps the key it is registered under";
     EXPECT_EQ(one.session->shared().get(), one.session);
     EXPECT_EQ(one.session->starts, 1) << "a registration starts the session by its class's start()";
     one.peer.disconnect();
@@ -181,7 +182,7 @@ TEST_F(ProgramRegistry, UnregisteringEndsASessionByItsClasssDisconnect) {
 TEST_F(ProgramRegistry, ADispatchHoldsASessionThatNamesItsId) {
     int alive  = 0;
     server.run = [&](Account &session, std::string const &line) {
-        const auto key = session.key();
+        const auto key = session.key;
         if (line.starts_with("renamed"))
             session.serves = account(1);
         else if (line.ends_with("erased"))
@@ -247,7 +248,7 @@ TEST_F(ProgramRegistry, ASessionTheProgramMovedLeavesItsServerAtItsEnd) {
 /// An id tells no session from another: the address does.
 TEST_F(ProgramRegistry, SessionsThatExchangeTheirIdsAreEachItself) {
     connection one{server}, two{server};
-    const auto first = one.session->key(), second = two.session->key();
+    const auto first = one.session->key, second = two.session->key;
     std::swap(one.session->serves, two.session->serves);
     EXPECT_EQ(one.session->shared().get(), one.session);
     EXPECT_EQ(two.session->shared().get(), two.session);
@@ -271,6 +272,7 @@ TEST_F(ProgramRegistry, TheEndOfASessionThatLeftTakesNoSuccessorOut) {
     server.sessions().erase(two.session->id());
     successor->serves = key;
     server.sessions().emplace(key, successor);
+    EXPECT_EQ(held->shared(), nullptr) << "a session that has left was given its successor for itself";
     ASSERT_TRUE(told());
     EXPECT_NE(server.told.front(), key);
     EXPECT_EQ(server.session(key), successor) << "the end of a session that had left took its successor out";
@@ -300,8 +302,13 @@ class TaggedSession : public qb::io::use<TaggedSession>::tcp::client<TaggedServe
 public:
     using Protocol = qb::protocol::text::command<TaggedSession>;
     using client::client;
+    const qb::uuid drawn = client::id();
     void
     on(Protocol::message &&) {}
+    [[nodiscard]] qb::uuid
+    given() const noexcept {
+        return client::id();
+    }
     [[nodiscard]] qb::uuid
     id() const noexcept {
         std::array<std::uint8_t, 16> octets{};
@@ -325,6 +332,56 @@ TEST_F(ProgramRegistry, AnIdMadeOfTheOneQbGivesIsStillTheKey) {
     EXPECT_EQ(one.session->shared().get(), one.session);
     one.peer.disconnect();
     EXPECT_TRUE(pump_until([&] { return server_of_tags.session_count() == 0u; }, 5s));
+}
+
+/// qb's own id, under the class's, is the one drawn as the session was made: before its registration, after it, and once the
+/// class gives another.
+TEST_F(ProgramRegistry, TheIdQbDrewStaysTheSessionsOwn) {
+    server.run = [](Account &session, std::string const &) {
+        session.serves = account(1);
+    };
+    connection one{server};
+    ASSERT_NE(one.session, nullptr);
+    EXPECT_EQ(one.session->given(), one.session->drawn);
+    EXPECT_NE(one.session->given(), one.session->key);
+    one.say("rename");
+    ASSERT_TRUE(pump_until([&] { return one.session->id() == account(1); }, 5s));
+    EXPECT_EQ(one.session->given(), one.session->drawn);
+    EXPECT_EQ(one.session->shared().get(), one.session) << "a session that gives another id is not found";
+
+    TaggedServer                server_of_tags;
+    connection_of<TaggedServer> tagged{server_of_tags};
+    ASSERT_NE(tagged.session, nullptr);
+    EXPECT_EQ(tagged.session->given(), tagged.session->drawn);
+    EXPECT_NE(tagged.session->given(), tagged.session->id());
+}
+
+class LoneServer;
+
+/// A session on the standalone client, which knows no server: it is registered, and leaves by its program alone.
+class LoneSession : public qb::io::use<LoneSession>::tcp::client<> {
+public:
+    using Protocol = qb::protocol::text::command<LoneSession>;
+    explicit LoneSession(LoneServer &) {}
+    const qb::uuid account = qb::generate_random_uuid();
+    void
+    on(Protocol::message &&) {}
+    [[nodiscard]] qb::uuid const &
+    id() const noexcept {
+        return account;
+    }
+};
+class LoneServer : public qb::io::use<LoneServer>::tcp::server<LoneSession> {
+public:
+    void
+    on(IOSession &) {}
+};
+
+TEST_F(ProgramRegistry, ASessionOnAStandaloneClientIsRegisteredUnderTheIdItNames) {
+    LoneServer                lone;
+    connection_of<LoneServer> one{lone};
+    ASSERT_NE(one.session, nullptr);
+    EXPECT_EQ(lone.session(one.session->account).get(), one.session);
 }
 
 /// A server that keeps its sessions elsewhere than in the registry's table, and answers `session(id)` from there.

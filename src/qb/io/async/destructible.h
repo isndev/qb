@@ -567,12 +567,12 @@ struct registry_link_access;
 /// of its `tcp::client<>` part: the session that follows it, and where it is named -- the registry's head, or the
 /// `next` of the session before it. Written by the registration, and by the registry's end for a session the program
 /// put in its table and somebody else holds; the session leaves the list as it dies, here, and the registry's end
-/// takes every session still on it off, telling it (`detail::server_end_access`). A copy of a session is on no list:
-/// it is a session of its own.
+/// takes every session still on it off, telling it (`detail::server_end_access`). A copy of a session is on no list,
+/// and has no key: it is a session of its own.
 template <typename Part>
 class registry_link {
 public:
-    registry_link() noexcept = default;
+    registry_link() noexcept {}
     registry_link(registry_link const &) noexcept {}
     registry_link &
     operator=(registry_link const &) noexcept {
@@ -582,8 +582,12 @@ public:
 
 private:
     friend struct registry_link_access;
+    friend struct registry_key;
     Part  *_next;            ///< read only while it is on a list
     Part **_named = nullptr; ///< where it is named; null: on no list
+    union {
+        uuid _key; ///< read as `_next`, and written, only for a class that names its id() (`registry_key`)
+    };
 };
 
 /// How qb reaches a session's place (`registry_link`): `tcp::client<>` befriends this struct, and nothing of it is a
@@ -641,20 +645,28 @@ struct registry_link_access {
 };
 
 /// The key of a session whose class names its id() itself (Huly QB-1284), for the code of qb's that has the session: its
-/// registration, its dispatch and its end. As in 3.3.0 the session is registered under that id(). Its `tcp::client<>`
-/// part keeps the key, as its own id: a session whose id() gives another since is still found, without a search. The
-/// class of a session that names none is asked nothing. `tcp::client<>` and `io_handler` befriend this struct.
+/// registration, its dispatch and its end. As in 3.3.0 the session is registered under that id(). Its place in the registry
+/// (`registry_link`) keeps the key, beside the id of its `tcp::client<>` part, which is the one drawn as the session was
+/// made, always: a session whose id() gives another since is still found, without a search. The class of a session that
+/// names none is asked nothing, and no key of it is written. `tcp::client<>` and `io_handler` befriend this struct.
 struct registry_key {
-    /// The part takes the key -- unless the class makes its id() of the part's: it would no longer give that key.
-    template <typename Session, typename Part>
+    /// The place of a session takes its key, before the session is put on the registry's list. The standalone client, which
+    /// knows no server, has none: a session on it is found by its id().
+    template <typename Part>
     static void
-    keep(Session &session, Part &part, uuid const &key) {
-        if (part._uuid == key)
-            return;
-        const uuid drawn = part._uuid;
-        part._uuid       = key;
-        if (static_cast<uuid>(session.id()) != key)
-            part._uuid = drawn;
+    keep(Part &part, uuid const &key) noexcept {
+        if constexpr (requires { registry_link_access::of(part); })
+            std::construct_at(std::addressof(registry_link_access::of(part)._key), key);
+    }
+
+    /// The key a session was registered under, read of its place while it is on a list. One that is on none -- the program
+    /// made it and put it in the table -- has the id of its part. Asked of a part that has a place.
+    template <typename Part>
+    [[nodiscard]] static uuid const &
+    kept(Part const &part) noexcept {
+        if (registry_link_access::listed(part)) [[likely]]
+            return registry_link_access::of(part)._key;
+        return part.id();
     }
 
     /// The owner a dispatch of the session holds: its server's `session(id)`, asked for the session's id(), then for the
@@ -669,7 +681,7 @@ struct registry_key {
             };
             if (Owner held = server.session(static_cast<uuid>(session.id())); holds(held)) [[likely]]
                 return held;
-            if (Owner held = server.session(part.id()); holds(held))
+            if (Owner held = server.session(kept(part)); holds(held))
                 return held;
             return Owner{};
         } else

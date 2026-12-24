@@ -645,7 +645,7 @@ TEST(IoHandler, ATcpSessionKeepsItsSocketWhenItNamesAnotherAndIsRegisteredUnderI
         auto *const session = registry.registerSession(std::move(accepted));
         ASSERT_NE(session, nullptr) << "the session must still be found after the registration hook";
         const auto ident = session->id();
-        EXPECT_EQ(ident, session->client::id()) << "its part keeps the key it is registered under";
+        EXPECT_NE(ident, session->client::id()) << "the id qb gave it, under its own";
         EXPECT_EQ(session->client::transport().native_handle(), handle);
         EXPECT_FALSE(session->transport().is_open());
         ASSERT_EQ(registry.session(ident).get(), session);

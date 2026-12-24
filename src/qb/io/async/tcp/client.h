@@ -139,10 +139,8 @@ public:
     using base_t::publish;                                               /**< Import the publish method from the base class */
 
 protected:
-    /// Its unique identifier: drawn as it is made, and the key it is registered under from its registration on, where its
-    /// class names an id() of its own (`detail::registry_key`).
-    uuid     _uuid;
-    _Server &_server; /**< Reference to the associated server */
+    const uuid _uuid;   /**< Unique identifier for this client */
+    _Server   &_server; /**< Reference to the associated server */
 
 public:
     using IOServer                         = _Server; /**< Type alias for the server type */
