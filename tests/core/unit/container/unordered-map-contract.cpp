@@ -4303,7 +4303,7 @@ struct another_allocator : std::allocator<T> {
 } // namespace unordered_map_flat_test
 
 // The one more move is paid where the value's destructor may run code of the program's and its type moves without
-// throwing; clear() moves a value only when it is the table's last.
+// throwing; clear() moves none.
 TEST(UnorderedMapContract, TheFlatTableMovesAValueOutToDieOnlyWhereItsDestructorMayReachTheTable) {
     using namespace unordered_map_flat_test;
     const auto first = [](auto &table) {
@@ -4337,7 +4337,7 @@ TEST(UnorderedMapContract, TheFlatTableMovesAValueOutToDieOnlyWhereItsDestructor
     EXPECT_EQ((cost_of<rule>(5, all)), (counts{0, 5}));
     EXPECT_EQ((cost_of<throws>(5, all)), (counts{0, 5}));
     EXPECT_EQ((cost_of<moved_quietly>(1, all)), (counts{0, 0}));
-    EXPECT_EQ((cost_of<rule>(1, all)), (counts{1, 1}));
+    EXPECT_EQ((cost_of<rule>(1, all)), (counts{0, 1}));
     EXPECT_EQ((cost_of<throws>(1, all)), (counts{0, 1}));
 }
 
@@ -4459,4 +4459,121 @@ TEST(UnorderedMapContract, ADestructorThatThrowsOutOfTheFlatTableLeavesItWhole) 
                     if (::testing::Test::HasFailure())
                         return;
                 }
+}
+
+// ---------------------------------------------------------------------------
+// A value with a destructor and no move constructor (Huly QB-1284): what moves it copies it
+// ---------------------------------------------------------------------------
+namespace unordered_map_copied_test {
+
+/// The most common shape there is: a destructor that reaches the table, and nothing said of a move. Moved, it is copied,
+/// and the one left behind is a whole value whose destructor runs too.
+struct registered {
+    using table_type = qb::unordered_flat_map<int, registered>;
+    table_type *table;
+    int         key;
+    ~registered() {
+        if (at_death)
+            at_death(*this);
+    }
+    static inline std::function<void(registered const &)> at_death;
+};
+static_assert(std::is_nothrow_move_constructible_v<std::pair<int, registered>>);
+
+inline void
+fill(registered::table_type &table, int entries) {
+    table.reserve(64);
+    for (int k = 0; k < entries; ++k)
+        table.try_emplace(k, registered{&table, k});
+}
+} // namespace unordered_map_copied_test
+
+// clear(), the erase of all, an assignment and the end, of a table that holds one value or two: the first destructor finds
+// it empty, whatever the type's move leaves behind, and what it inserts there is what the second one finds.
+TEST(UnorderedMapContract, AValueThatMovesByACopyFindsTheFlatTableEmpty) {
+    using namespace unordered_map_copied_test;
+    using table_type = registered::table_type;
+    enum way { by_clear, by_range, by_copy_assignment, by_move_assignment, by_its_end };
+    for (const int entries : {1, 2})
+        for (const way how : {by_clear, by_range, by_copy_assignment, by_move_assignment, by_its_end}) {
+            SCOPED_TRACE(::testing::Message() << entries << " entries, way " << how);
+            auto       table = std::make_unique<table_type>();
+            table_type other;
+            fill(*table, entries);
+            const auto slots     = table->bucket_count();
+            int        deaths    = 0;
+            registered::at_death = [&](registered const &v) {
+                if (v.key == 100) // the one inserted below
+                    return;
+                EXPECT_EQ(v.table->size(), static_cast<std::size_t>(deaths));
+                EXPECT_EQ(std::distance(v.table->begin(), v.table->end()), deaths);
+                EXPECT_FALSE(v.table->contains(v.key));
+                if (deaths++ == 0)
+                    v.table->try_emplace(100, registered{nullptr, 100});
+                EXPECT_TRUE(v.table->contains(100));
+            };
+            switch (how) {
+                case by_clear:
+                    table->clear();
+                    break;
+                case by_range:
+                    table->erase(table->begin(), table->end());
+                    break;
+                case by_copy_assignment:
+                    *table = other;
+                    break;
+                case by_move_assignment:
+                    *table = std::move(other);
+                    break;
+                case by_its_end:
+                    delete table.release(); // the pointer is null while the table ends
+                    break;
+            }
+            registered::at_death = nullptr;
+            EXPECT_EQ(deaths, entries);
+            if (how == by_clear || how == by_range) {
+                EXPECT_EQ(table->size(), 1u);
+                EXPECT_TRUE(table->contains(100));
+                EXPECT_LE(table->bucket_count(), slots);
+            } else if (table) {
+                EXPECT_TRUE(table->empty());
+            }
+        }
+}
+
+// erase() destroys the one left in the slot first, the table still holding it, then the one moved out. Neither changes the
+// table; both may search it and walk it: every other entry is found, and every entry walked reads as it was put in.
+TEST(UnorderedMapContract, AValueThatMovesByACopyMaySearchTheFlatTableAsItIsErased) {
+    using namespace unordered_map_copied_test;
+    registered::table_type table;
+    for (int k = 0; k < 200; ++k)
+        table.try_emplace(k, registered{&table, k});
+    std::set<int> held;
+    for (int k = 0; k < 200; ++k)
+        held.insert(k);
+    int deaths           = 0;
+    registered::at_death = [&](registered const &v) {
+        ++deaths;
+        std::set<int> walked;
+        for (auto const &entry : table) {
+            EXPECT_EQ(entry.second.key, entry.first);
+            EXPECT_EQ(entry.second.table, &table);
+            walked.insert(entry.first);
+        }
+        for (int k : held) {
+            EXPECT_TRUE(table.contains(k)) << k << " as " << v.key << " dies";
+            EXPECT_EQ(walked.count(k), 1u) << k << " as " << v.key << " dies";
+        }
+    };
+    for (int k = 0; k < 200; k += 3) {
+        held.erase(k);
+        if (k % 2)
+            table.erase(k);
+        else
+            table.erase(table.find(k));
+        EXPECT_EQ(table.size(), held.size());
+        EXPECT_FALSE(table.contains(k));
+    }
+    EXPECT_GE(deaths, 2 * 67);
+    registered::at_death = nullptr;
 }
