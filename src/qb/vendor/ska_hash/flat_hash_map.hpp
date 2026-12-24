@@ -242,8 +242,8 @@ struct sherwood_v3_entry {
     // `B5cxx11` to the mangled name of that function-local static and gcc does not, so
     // the sentinel does not merge across a clang-built library and a gcc-built
     // consumer. An empty table created on one side and destroyed on the other then
-    // fails the `begin != empty_default_table()` test in deallocate_data(), takes the
-    // free branch, and calls the allocator on static storage.
+    // failed the `begin != empty_default_table()` test deallocate_data() made, took the
+    // free branch, and called the allocator on static storage.
     //
     // The tag clang appends comes from the STATIC'S OWN TYPE, so the cure is to give
     // the static a type that carries no tag. Raw bytes plus placement new does that:
@@ -790,7 +790,9 @@ public:
     // qb local modification (Huly QB-1284): a value whose destructor may run code of the program's (dies_quietly) is moved
     // out of its slot when its type moves without throwing, and dies last: its destructor finds the table whole, without
     // it and with the others. The position returned is valid only if that destructor did not change the table. A value of
-    // a type whose move may throw dies in its slot, as in 3.3.0: its destructor must not reach the table.
+    // a type whose move may throw dies in its slot, as in 3.3.0: its destructor must not reach the table. One whose move
+    // leaves its destructor something to do -- a type with a destructor and no move constructor is copied -- must not
+    // change the table there: the value left in the slot dies first, in the table.
     convertible_to_iterator
     erase(const_iterator to_erase) {
         if constexpr (leaves_its_slot_to_die) {
@@ -862,7 +864,6 @@ public:
     // entries by then keeps the slots they are in.
     // The destructor and the assignments empty the table the same way, in turns: what a destructor inserts dies in the
     // next one -- a value whose destructor always puts its own key back never lets them finish.
-    // The table's one value, of a type that moves without throwing, is moved out and dies last, as in erase().
     // A destructor that throws out of clear() leaves the table whole, with the values it had not reached; a table that
     // took other content meanwhile keeps that, and the values not reached die first.
     // Values that die quietly (dies_quietly) run nobody's code: they die in the table's slots and the count is settled
@@ -1016,7 +1017,7 @@ private:
         rehash(std::max(size_t(4), 2 * bucket_count()));
     }
 
-    // qb local modification (Huly QB-1284): whether a value is moved out of its slot to die (erase(), clear()).
+    // qb local modification (Huly QB-1284): whether erase() moves a value out of its slot to die.
     static constexpr bool leaves_its_slot_to_die =
         !qb::detail::dies_quietly_v<T> && std::is_nothrow_move_constructible_v<T> && std::is_nothrow_destructible_v<T>;
 
@@ -1106,22 +1107,11 @@ private:
     template <bool Ending>
     void
     let_values_go() {
-        if constexpr (leaves_its_slot_to_die) {
-            if (num_elements == 1) { // moved out; the table is empty, with its slots; nothing of it is read after the value
-                EntryPointer it = entries;
-                while (it->is_empty())
-                    ++it;
-                T last(std::move(it->value));
-                it->destroy_value();
-                num_elements = 0;
-                return;
-            }
-        }
         EntryAlloc        memory(static_cast<EntryAlloc &>(*this));
         const slots_taken taken = take_slots();
         if constexpr (Ending) {
             destroy_values<false>(taken.first, taken.end());
-            AllocatorTraits::deallocate(memory, taken.first, taken.slots_minus_one + taken.lookups + 1);
+            deallocate_data(taken.first, taken.slots_minus_one, taken.lookups, memory);
         } else {
             if constexpr (std::is_nothrow_destructible_v<T>)
                 destroy_values<true>(taken.first, taken.end());
@@ -1141,7 +1131,7 @@ private:
     keep_the_better_slots(EntryAlloc &memory, slots_taken const &taken) {
         if constexpr (!AllocatorTraits::is_always_equal::value) {
             if (!(static_cast<EntryAlloc const &>(*this) == memory)) {
-                AllocatorTraits::deallocate(memory, taken.first, taken.slots_minus_one + taken.lookups + 1);
+                deallocate_data(taken.first, taken.slots_minus_one, taken.lookups, memory);
                 return;
             }
         }
@@ -1212,8 +1202,14 @@ private:
 
     void
     deallocate_data(EntryPointer begin, size_t slots_minus_one, int8_t lookups) {
-        if (begin != Entry::empty_default_table()) {
-            AllocatorTraits::deallocate(*this, begin, slots_minus_one + lookups + 1);
+        deallocate_data(begin, slots_minus_one, lookups, *this);
+    }
+    // qb local modification (Huly QB-1284): an empty table's slots are told by their lookups -- no storage has fewer than
+    // min_lookups -- and not by their address, which g++ did not follow: it warned of them freed (-Wfree-nonheap-object).
+    static void
+    deallocate_data(EntryPointer begin, size_t slots_minus_one, int8_t lookups, EntryAlloc &memory) {
+        if (lookups >= detailv3::min_lookups) {
+            AllocatorTraits::deallocate(memory, begin, slots_minus_one + lookups + 1);
         }
     }
 
