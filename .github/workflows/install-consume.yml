@@ -485,6 +485,26 @@ jobs:
           cmake --build b
           ./b/consumer
 
+      # The same install, header by header (Huly QB-1284). Every other sweep runs on an install that has OpenSSL, where a
+      # public header that names a type only a TLS header brings in compiles: <qb/io/async/tcp/acceptor.h> and
+      # <qb/io/async/tcp/server.h> named qb::io::uri that way, and a program on a qb without OpenSSL could include
+      # neither, 3.3.0 included. The seven headers excluded are the TLS ones, and that is checked, not trusted: each is
+      # refused first, by qb's own #error. One that comes to compile here, or to fail otherwise, stops the step.
+      - name: Every public header compiles alone in an install WITHOUT SSL
+        run: |
+          set -euo pipefail
+          excluded=()
+          for h in qb/io/crypto_jwt.h qb/io/tcp/ssl/{context,listener,openssl_required,socket}.h qb/io/transport/{saccept,stcp}.h; do
+            said="$(echo "#include <$h>" | c++ -std=c++20 -I_nossl/include -fsyntax-only -x c++ - 2>&1 || true)"
+            grep -Eq 'error.*qb.* OpenSSL.*QB_WITH_SSL=ON' <<< "$said" \
+              || { echo "::error::<$h> is excluded as a header that says it needs OpenSSL, and does not say so"; echo "$said" | head -20; exit 1; }
+            excluded+=(--exclude "$h needs OpenSSL, and says so with an #error (checked above)")
+          done
+          ./scripts/check-installed-headers.sh \
+            --prefix "$PWD/_nossl" \
+            --tree qb:140 --package qb --link qb::core \
+            --entry-dir scripts/installed-entry-points "${excluded[@]}"
+
       # The file's whole contract is that the `qb-abi` line is READ OUT OF THE INSTALLED ARCHIVE
       # rather than re-derived, so it cannot drift from the artefact. Check exactly that: the
       # installed line must be byte-identical to the string inside the archive.
