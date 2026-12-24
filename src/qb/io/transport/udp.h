@@ -632,9 +632,9 @@ private:
     /// record was begun up to one header past the cap, and what was appended to it refused in silence).
     [[nodiscard]] bool
     begins_past_the_cap() const noexcept {
-        const auto max_write = this->max_write_buffer_size();
-        return !datagram_begun() && _last_pushed_offset != kRefusedDatagram && max_write != static_cast<std::size_t>(-1)
-               && _out_buffer.size() + message_storage_size(0) > max_write;
+        // No cap is the largest size, which no queue passes: one comparison for the two.
+        return !datagram_begun() && _last_pushed_offset != kRefusedDatagram
+               && _out_buffer.size() + message_storage_size(0) > this->max_write_buffer_size() && begins_past_it();
     }
 
     /// The output proxy as it stands: what `out()` returns, less the datagram `out()` begins when none is pending -- an
@@ -1422,6 +1422,21 @@ private:
         return marks;
     }
 
+    /// Whether `more` octets pass the write-buffer cap `max_write` behind what is queued to LEAVE, the marks of cut raw
+    /// builds aside (`marks_before()`). Asked where the whole queue passes it, by the readers of the cap that put no
+    /// operand: `out()` and `publish()` with none (`begins_past_the_cap()`), `publish_to()`, the async layer's admission.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    passes_the_cap(std::size_t const more, std::size_t const max_write) const noexcept {
+        const auto queued = _out_buffer.size();
+        return queued - marks_before(queued) + more > max_write;
+    }
+
+    /// `begins_past_the_cap()` of a queue that passes it with its marks.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    begins_past_it() const noexcept {
+        return passes_the_cap(message_storage_size(0), this->max_write_buffer_size());
+    }
+
     /// The send of the head was refused: whose refusal it is, and what becomes of the head (`write()`'s doc).
     QB_NOINLINE QB_COLD int
     refused_at_its_send(pushed_message const &msg, [[maybe_unused]] char const *begin, int ret) noexcept {
@@ -1495,7 +1510,8 @@ public:
 
         const auto max_write = this->max_write_buffer_size();
         const auto required  = message_storage_size(size);
-        if (max_write != static_cast<std::size_t>(-1) && (required > max_write || _out_buffer.size() > max_write - required)) {
+        if (max_write != static_cast<std::size_t>(-1)
+            && (required > max_write || (_out_buffer.size() > max_write - required && passes_the_cap(required, max_write)))) {
             qb::io::socket::set_last_errno(EMSGSIZE);
             return nullptr;
         }
