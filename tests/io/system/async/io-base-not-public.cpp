@@ -213,6 +213,36 @@ QB_TEST_CONNECTION(ProtectedConnection, io, io, protected async::io<ProtectedCon
 QB_TEST_CONNECTION(PrivateHalves, input, output, private async::input<PrivateHalves>, private async::output<PrivateHalves>);
 QB_TEST_CONNECTION(OnePublicHalf, input, output, public async::input<OnePublicHalf>, protected async::output<OnePublicHalf>);
 
+/// A `tcp::client` its callers do not see: its lines, which the framer reads in that base's buffer.
+#define QB_TEST_CLIENT(NAME, ACCESS)                                                          \
+    class NAME : ACCESS async::tcp::client<NAME, qb::io::transport::tcp> {                    \
+        using net_t = async::tcp::client<NAME, qb::io::transport::tcp>;                       \
+        friend net_t;                                                                         \
+        QB_TEST_BEFRIENDS(async::io<NAME>);                                                   \
+                                                                                              \
+    public:                                                                                   \
+        using Protocol = qb::protocol::text::command<NAME>;                                   \
+        std::string      received;                                                            \
+        std::vector<int> reasons;                                                             \
+                                                                                              \
+        void                                                                                  \
+        call(std::uint16_t port) {                                                            \
+            ASSERT_EQ(transport().connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done); \
+            net_t::start();                                                                   \
+        }                                                                                     \
+        void                                                                                  \
+        on(Protocol::message &&line) {                                                        \
+            received += line.text;                                                            \
+            static_cast<net_t &>(*this) << line.text << Protocol::end;                        \
+        }                                                                                     \
+        void                                                                                  \
+        on(async::event::disconnected &&event) {                                              \
+            reasons.push_back(event.reason);                                                  \
+        }                                                                                     \
+    }
+QB_TEST_CLIENT(PrivateClient, private);
+QB_TEST_CLIENT(ProtectedClient, protected);
+
 /// Runs the loop with nothing of a case left in it.
 class IoBaseNotPublic : public ::testing::Test {
 protected:
@@ -250,6 +280,32 @@ protected:
         peer.send("ab\ncd\n", address_of(object));
         EXPECT_TRUE(pump_until([&] { return object.received.size() >= 4; }, 5s));
         EXPECT_EQ(object.received, "abcd");
+    }
+    template <typename Client>
+    static void
+    calls() {
+        qb::io::tcp::listener listener;
+        qb::io::tcp::socket   peer;
+        Client                object;
+        ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        ASSERT_NO_FATAL_FAILURE(object.call(listener.local_endpoint().port()));
+        ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+        peer.set_nonblocking(true);
+        ASSERT_EQ(peer.write("ab\ncd\n", 6), 6);
+        std::string back;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                char      octets[16];
+                const int got = peer.read(octets, sizeof octets);
+                if (got > 0)
+                    back.append(octets, static_cast<std::size_t>(got));
+                return back.size() >= 6;
+            },
+            5s));
+        EXPECT_EQ(object.received, "abcd");
+        EXPECT_EQ(back, "ab\ncd\n");
+        peer.close();
+        EXPECT_TRUE(pump_until([&] { return !object.reasons.empty(); }, 5s)) << "its peer's end was not told";
     }
     /// Lines echoed; then its timer's handler throws, and it ends on each of its io bases.
     template <typename Connection>
@@ -297,6 +353,11 @@ TEST_F(IoBaseNotPublic, AnOutputWritesAndItsTimerRunsOn) {
 TEST_F(IoBaseNotPublic, AnInputReadsItsLines) {
     listens<PrivateListener>();
     listens<ProtectedListener>();
+}
+
+TEST_F(IoBaseNotPublic, ATcpClientReadsAndWritesItsLines) {
+    calls<PrivateClient>();
+    calls<ProtectedClient>();
 }
 
 TEST_F(IoBaseNotPublic, AConnectionIsReadWrittenAndEndedByWhatItsTimerThrows) {
