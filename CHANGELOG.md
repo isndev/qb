@@ -1900,6 +1900,17 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **A server that ends in its timer handler and then throws is no longer read after its end (Huly QB-1284).** The
+  timer of an object that serves every peer -- an acceptor, a datagram object -- is armed again when its
+  `on(event::timer&)` throws, which reads the object after its handler. 3.3.0 read nothing after that handler, so an
+  object could end in it; one that ended there and then threw was read after its end (a use after free). The `catch`
+  now asks the listener whether the object lives -- its timer's registration leaves the listener with it, whatever its
+  type, derived from `destructible_in_handlers` or not --: ended, nothing of it is read; alive, it goes on and its
+  timer is armed again, as before. A registration recycled at the same address for another object -- the handler ended
+  its server, built another and threw -- is not taken for the ended one's, and one that `listener::clear()` detached
+  in the handler is not armed again. Nothing runs for it on a fire that does not throw. Cases:
+  `tests/io/system/async/timeout-handler.cpp`, under ASan.
+
 - **On io_uring under Linux 5.6 to 5.12, a pass with many descriptors ready no longer ends the process (Huly
   QB-1284).** Those kernels refuse a submission (`EBUSY`) while completions that found the completion queue full wait
   for room in it, and the loop took the refusal for fatal: with `QB_EV_BACKEND=iouring`, about 190 descriptors ready

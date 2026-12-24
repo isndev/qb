@@ -581,6 +581,10 @@ qb_add_test(MODULE qb-io TIER system NAME connector-kill SOURCES tcp/connector-k
 # loop's (through qev's ev_now_set) and the system's (the ev_time() this file compiles) -- are injected, never changed
 # on the system; a step back does not lengthen an idle timeout, a step forward does not shorten it.
 qb_add_test(MODULE qb-io TIER system NAME timeout-clock SOURCES async/timeout-clock.cpp DEPENDS ${PROJECT_NAME})
+# timeout-handler (Huly QB-1284): what with_timeout does around its handler -- an activity whose timeout a fire found
+# elapsed is spent before the handler runs, and the catch that arms a server's timer again reads nothing of a server
+# its handler ended (the listener says whether it lives).
+qb_add_test(MODULE qb-io TIER system NAME timeout-handler SOURCES async/timeout-handler.cpp DEPENDS ${PROJECT_NAME})
 
 # -----------------------------------------------------------------------------
 # Per-backend libev event-loop test matrix (OPT-IN: QB_IO_EV_TEST_BACKENDS), re-pointed to
