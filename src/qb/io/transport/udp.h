@@ -522,7 +522,7 @@ private:
     /// the place outlived the queue, and the next append took what lay there in the emptied buffer for its record
     /// (Huly QB-1284). It never reads false for a datagram that is under construction: its record is
     /// the LAST of the queue -- begun at the queue's end, grown by the proxy alone, and its place forgotten by whatever
-    /// queues behind it (`publish_to()`) or retires a datagram before it (`retire_head()`) --, so it lies whole inside
+    /// queues behind it (`publish_to()`) or retires a datagram before it (`write()`, a seal) --, so it lies whole inside
     /// the queue. `kNoPendingMessage` is past any queue's size: one test covers it. Against the test of the sentinel
     /// it replaces (measured: callgrind, g++ 14 -O3): one instruction more for an `out()` that begins a datagram, six
     /// for `out() << x`, fourteen when that goes on with a datagram begun -- `out()` and the append each test it.
@@ -915,13 +915,15 @@ private:
     }
 
     /// Retires the datagram at the head of the queue, sent or dropped. Only the cursor moves: this never relocates the
-    /// datagrams queued behind it -- see write().
+    /// datagrams queued behind it -- see write(). For `write()` and what it calls alone: the datagram under
+    /// construction is sealed there, on entry, and nothing is said of it again here (3.3.0 sealed once a datagram, at
+    /// this place; a second store here was two instructions more a datagram sent).
     void
     retire_head(std::size_t storage_size) noexcept {
+        assert(_last_pushed_offset == kNoPendingMessage && "a datagram is retired by write() alone, which seals first");
         _out_buffer.free_front(storage_size);
         if (!_out_buffer.size())
             _out_buffer.reset();
-        _last_pushed_offset = kNoPendingMessage;
 #ifndef _WIN32
         _head_tries = 0; // another datagram is the head: its later tries begin at the first wait
 #endif
@@ -1313,16 +1315,8 @@ public:
         auto &msg   = *reinterpret_cast<pushed_message *>(_out_buffer.begin());
         auto *begin = _out_buffer.begin() + sizeof(pushed_message);
 
-        if (msg.size > io::udp::socket::MaxDatagramSize) {
-            qb::io::socket::set_last_errno(EMSGSIZE);
-            if (msg.size != kCutDatagram)
-                return -1;
-            // The mark of a raw build that was cut (`cut_datagram()`): nothing of it is sent. Retired and counted
-            // here, where the caller reads it -- the seal above is what lets the next build begin.
-            retire_head(msg.storage_size);
-            ++_dropped_writes;
-            return ErrDatagramDropped;
-        }
+        if (qb::unlikely(msg.size > io::udp::socket::MaxDatagramSize))
+            return no_datagram_at_the_head(msg);
 
 #if defined(__linux__)
         // A name the AF_UNIX peer took after the adoption, learned here -- the object's, on its thread -- and not in the
@@ -1349,7 +1343,28 @@ public:
             // layer can keep accurate write-throughput statistics.
             return ret;
         }
+        return refused_at_its_send(msg, begin, ret);
+    }
 
+private:
+    /// `write()` found no datagram to send at the head: the mark of a raw build that was cut (`cut_datagram()`), of
+    /// which nothing is sent -- retired and counted here, where the caller reads it; the seal `write()` made is what
+    /// lets the next build begin --, or a record past `MaxDatagramSize`, which no append leaves: refused, kept. Out of
+    /// line, with what a refused send asks (`refused_at_its_send()`): what `write()` keeps inline is a datagram that
+    /// leaves, so that it is inlined where it is called, as it was in 3.3.0 (Huly QB-1284).
+    QB_NOINLINE QB_COLD int
+    no_datagram_at_the_head(pushed_message const &msg) noexcept {
+        qb::io::socket::set_last_errno(EMSGSIZE);
+        if (msg.size != kCutDatagram)
+            return -1;
+        retire_head(msg.storage_size);
+        ++_dropped_writes;
+        return ErrDatagramDropped;
+    }
+
+    /// The send of the head was refused: whose refusal it is, and what becomes of the head (`write()`'s doc).
+    QB_NOINLINE QB_COLD int
+    refused_at_its_send(pushed_message const &msg, [[maybe_unused]] char const *begin, int ret) noexcept {
         if (a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno())) [[unlikely]] {
 #ifndef _WIN32
             // A connected IP socket's report of an EARLIER send refused this one, which nothing refuses: sent again.
@@ -1371,6 +1386,7 @@ public:
         return ret;
     }
 
+public:
     /**
      * @brief Publish (enqueue) data to be sent to the current default destination (`_remote_dest`).
      * @param data Pointer to the data to publish.
