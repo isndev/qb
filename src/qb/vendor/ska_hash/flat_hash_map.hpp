@@ -778,6 +778,12 @@ public:
     // a type whose move may throw dies in its slot, as in 3.3.0: its destructor must not reach the table. One whose move
     // leaves its destructor something to do -- a type with a destructor and no move constructor is copied -- must not
     // change the table there: the value left in the slot dies first, in the table.
+    // (C4714, at /W4: cl does not inline take_out() here for a value whose destructor may throw -- a try block --, and a
+    // program built /WX would stop at it. cl takes the state of the warning where the caller is defined.)
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4714)
+#endif
     convertible_to_iterator
     erase(const_iterator to_erase) {
         if constexpr (leaves_its_slot_to_die) {
@@ -789,6 +795,9 @@ public:
             return {to_erase.current};
         }
     }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
     // qb local modification (Huly QB-1284): a range of the whole table goes as clear() lets it. The values of any other,
     // when their destructor may run code of the program's, leave the table together before the first of them dies: that
