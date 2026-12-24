@@ -36,6 +36,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <locale>
 #include <mutex> // qb fork (Huly QB-1207)
 #include <qb/system/time.h>
+#include <qb/utility/branch_hints.h>
 #include <qb/utility/build_macros.h>
 #include <ostream>
 #include <stdexcept>
@@ -1317,22 +1318,46 @@ struct StopAtExit {
 StopAtExit stop_at_exit;
 } // namespace
 
+namespace {
+// qb fork (Huly QB-1284): the default log, opened by a line that finds no logger; null when it cannot be -- no memory, no
+// thread for its writer --, and the line is dropped: the next one tries again.
+QB_NOINLINE QB_COLD NanoLogger *
+open_default_logger() noexcept {
+    try {
+        initialize_default();
+    } catch (...) {
+    }
+    return atomic_nanologger.load(std::memory_order_acquire);
+}
+} // namespace
+
 bool
 NanoLog::operator==(NanoLogLine &logline) noexcept {
-    atomic_nanologger.load(std::memory_order_acquire)->add(std::move(logline));
+    NanoLogger *logger = atomic_nanologger.load(std::memory_order_acquire);
+    if (logger == nullptr) [[unlikely]] { // qb fork (Huly QB-1284): before any initialize() (see initialize_default())
+        logger = open_default_logger();
+        if (logger == nullptr)
+            return true;
+    }
+    logger->add(std::move(logline));
     return true;
 }
 
 namespace {
+bool default_published = false; // qb fork (Huly QB-1284): the published logger is initialize_default()'s, under the lock
+
 // qb fork (Huly QB-1207): the logger for a queue of `ring_items` (0: guaranteed) -- the stopped one stopped longest ago
 // taken back, or a new one `make` builds -- published, then the one it replaces stopped. A throw before the publication
-// leaves the published logger as it was (the new file, created by then, stays).
+// leaves the published logger as it was (the new file, created by then, stays). qb fork (Huly QB-1284): the default one
+// (`is_default`) replaces none: it is published only when there is no logger yet. True when the published one is it.
 template <typename Make>
-void
+bool
 publish_logger(std::size_t const ring_items, Make const &make, std::filesystem::path const &log_file_path,
-               uint32_t const log_file_roll_size_mb) {
+               uint32_t const log_file_roll_size_mb, bool const is_default = false) {
     std::lock_guard<std::mutex> lock(initialize_mutex());
     NanoLogger *const           replaced = atomic_nanologger.load(std::memory_order_relaxed);
+    if (is_default && replaced != nullptr)
+        return default_published;
     NanoLogger                 *next     = nullptr;
     for (NanoLogger *logger = loggers; logger != nullptr; logger = logger->next)
         if (logger != replaced && logger->ring_items() == ring_items && logger->owned_here() // qb fork (Huly QB-1246)
@@ -1347,11 +1372,13 @@ publish_logger(std::size_t const ring_items, Make const &make, std::filesystem::
     }
     last_open            = next->file_opened() ? 1 : 0;
     last_open_generation = current_fork_generation(); // qb fork (Huly QB-1246)
+    default_published    = is_default;
     atomic_nanologger.store(next, std::memory_order_seq_cst);
     if (replaced != nullptr) {
         replaced->stop();
         replaced->stopped_at = ++replacements;
     }
+    return is_default;
 }
 } // namespace
 
@@ -1368,6 +1395,14 @@ initialize(GuaranteedLogger gl, std::filesystem::path const &log_file_path, uint
     publish_logger(0, [&] { return new NanoLogger(gl, log_file_path, log_file_roll_size_mb); }, log_file_path, log_file_roll_size_mb);
 }
 
+// qb fork (Huly QB-1284)
+bool
+initialize_default() {
+    std::filesystem::path const path = default_log_file_path;
+    return publish_logger(
+        0, [&] { return new NanoLogger(GuaranteedLogger(), path, default_log_file_roll_size_mb); }, path, default_log_file_roll_size_mb, true);
+}
+
 bool
 log_file_opened() {
     // qb fork (Huly QB-1207): this thread's last initialize(), whatever another thread did since -- qb fork (Huly
@@ -1379,7 +1414,13 @@ log_file_opened() {
     return logger && logger->owned_here() && logger->file_opened(); // qb fork (Huly QB-1246): a parent's writes nothing here
 }
 
-std::atomic<unsigned int> loglevel = {0};
+// qb fork (Huly QB-1284): what qb logs until the program sets a level -- INFO in a build with NDEBUG, DEBUG in any other --
+// from the start: a constant, so a global object's constructor reads it, and the one it sets is not set over.
+#ifdef NDEBUG
+std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(LogLevel::INFO)};
+#else
+std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(log_level_debug)};
+#endif
 
 void
 set_log_level(LogLevel level) noexcept {

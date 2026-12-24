@@ -245,12 +245,14 @@ qb::io::async::abandoned_coroutine_frames_total() noexcept {
 // deliberate:
 //
 //   * a log file is created in the process's CURRENT WORKING DIRECTORY. The path is the fixed
-//     relative `"./qb"`, to which nanolog appends `.<n>.log` (`FileWriter::roll_file` in
-//     nanolog.cpp), so the file is `./qb.1.log`. It is opened with `trunc`.
+//     relative `"./qb"`, to which nanolog appends `.<n>.log` (`FileWriter::open_next` in
+//     nanolog.cpp), so the file is `./qb.1.log`. It is emptied when it exists.
 //   * nanolog's writer THREAD is started, from the NanoLogger constructor.
 //
 // Both happen whether or not the program ever logs a line. Calling `qb::io::log::init()` later
 // with your own path does not undo them — this file already exists by the time `main()` begins.
+// A global object whose constructor runs before this one opens the same log at its first line, or its
+// own with `qb::io::log::init()`, which this one then leaves in place (Huly QB-1284).
 //
 // THE SILENT FAILURE, MADE LOUD
 // -----------------------------
@@ -262,15 +264,8 @@ qb::io::async::abandoned_coroutine_frames_total() noexcept {
 struct LogInitializer {
     static LogInitializer initializer;
     LogInitializer() noexcept {
-        constexpr char const *kLogBase = "./qb";
-        const bool            opened   = open_log(kLogBase, 512);
-#ifdef NDEBUG
-        qb::io::log::setLevel(qb::io::log::Level::INFO);
-#else
-        qb::io::log::setLevel(nanolog::log_level_debug); // not Level::DEBUG: a DEBUG macro rewrites it (Huly QB-1284)
-#endif
-        if (!opened)
-            warn_log_not_opened(std::string{kLogBase} + ".1.log", "its log file",
+        if (nanolog::initialize_default() && !nanolog::log_file_opened())
+            warn_log_not_opened(std::string{nanolog::default_log_file_path} + ".1.log", "its log file",
                                 " qb opens this file during static initialisation, before main(), so run from a writable "
                                 "directory or build with QB_WITH_LOGGING=OFF.");
     }

@@ -2347,6 +2347,13 @@ policy.
   writes on a descriptor of its own instead of a `std::ofstream`. Witnessed in
   `qb-io-test-unit-guaranteed-logger-buffer`.
 
+- **A global object may log from its constructor (Huly QB-1284).** qb-io opens its default log, `./qb.1.log`, from a static
+  object of its own, and with a static qb-io the program's objects are constructed first: a line logged there went
+  through a null pointer, and the program ended before `main()`. That line opens the default log now, and is written.
+  `qb::io::log::init()` and `qb::io::log::setLevel()` called from such a constructor hold, where the default log and
+  the default level replaced them once qb-io's object was constructed. Witnessed in `qb-io-test-unit-logger-before-main`
+  and `qb-io-test-unit-logger-before-main-own`.
+
 - **The logger prints a line's timestamp itself, without `strftime()` (Huly QB-1283).** nanolog's writer thread
   formatted the UTC breakdown of each line's time with `strftime("%Y-%m-%d %T.")`, and `strftime()` is the C library's
   door to the time zone: on macOS the writer thread's first call opened `/etc/localtime` and

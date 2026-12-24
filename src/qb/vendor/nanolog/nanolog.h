@@ -315,7 +315,8 @@ struct NonGuaranteedLogger {
 struct GuaranteedLogger {};
 
 /*
- * Ensure initialize() is called prior to any log statements.
+ * Ensure initialize() is called prior to any log statements -- qb fork (Huly QB-1284): or the first one opens the default
+ * log (see initialize_default()).
  * log_directory - where to create the logs. For example - "/tmp/"
  * log_file_name - root of the file name. For example - "nanolog"
  * This will create log files of the form -
@@ -346,6 +347,19 @@ struct GuaranteedLogger {};
  */
 void initialize(GuaranteedLogger gl, std::filesystem::path const &log_file_path, uint32_t log_file_roll_size_mb);
 void initialize(NonGuaranteedLogger ngl, std::filesystem::path const &log_file_path, uint32_t log_file_roll_size_mb);
+
+/*
+ * qb fork (Huly QB-1284): the default log -- a GuaranteedLogger on default_log_file_path, `./qb.1.log` its first file --,
+ * opened unless there is a logger already. qb-io calls it during static initialisation; so does a line logged before
+ * that, or before the program's own initialize(): the constructor of a global object may run first -- their order from one
+ * translation unit to another is the linker's -- and its line went through a null pointer. The line is kept, not dropped:
+ * whether it is logged does not hang on the order of a link line, and the file is one the process opens anyway. A logger
+ * such a constructor initialize()d itself stays: the default one does not replace it, and is not opened. True when the
+ * published logger is the default one. Throws as initialize() does.
+ */
+inline constexpr char     default_log_file_path[]       = "./qb";
+inline constexpr uint32_t default_log_file_roll_size_mb = 512;
+bool                      initialize_default();
 
 /*
  * qb fork (Huly QB-327): whether the log file of the last initialize() -- its first roll, <log_file_path>.1.log, which
