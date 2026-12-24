@@ -911,6 +911,26 @@ public:
         ready_queue_.push_back({handle, false});
     }
 
+    /// The place of the last entry of the ready queue, what a wait keeps when it queues its coroutine: the coroutine's own
+    /// entry, or, when it was queued already, one behind it. Read only just after a coroutine was queued here.
+    [[nodiscard]] std::uint32_t
+    last_place() const noexcept {
+        return ready_queue_.last_place();
+    }
+
+    /**
+     * @brief The wait that queued `h` at `place` (`last_place()` then) is over and the coroutine goes on: it leaves the
+     *        ready queue, unless the drain is what resumed it.
+     * @details A drain pops an entry before it resumes it, so an entry still in the queue is that of a coroutine resumed
+     *          by its handle: `forget()` takes it out, and no drain resumes the coroutine again for a wait it has left. In
+     *          the usual order, two reads and a comparison: nothing is looked up.
+     */
+    void
+    leave_queue(std::coroutine_handle<> h, std::uint32_t place) noexcept {
+        if (ready_queue_.holds(place)) [[unlikely]]
+            forget_apart(h);
+    }
+
     /**
      * @brief Run ready coroutines
      *
@@ -1240,6 +1260,12 @@ public:
     }
 
 private:
+    /// `forget()`, out of line: the end of a wait calls it for a coroutine resumed by its handle alone.
+    QB_NOINLINE void
+    forget_apart(std::coroutine_handle<> h) noexcept {
+        forget(h);
+    }
+
     friend std::coroutine_handle<> detail::defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
 
     /// `detail::defer_spawned_frame_destruction()` with no scheduler bound here, or no room left in its list. Out of line,
@@ -1335,26 +1361,38 @@ private:
         }
         void
         clear() noexcept {
-            head_ = size_ = 0;
+            head_ += size_;
+            size_ = 0;
+        }
+        /// An entry's place: how many were queued before it since the ring was built, its low 32 bits. The ring growing or
+        /// turning does not change it.
+        [[nodiscard]] std::uint32_t
+        last_place() const noexcept {
+            return static_cast<std::uint32_t>(head_ + size_ - 1);
+        }
+        /// The entry at `place` has not been popped.
+        [[nodiscard]] bool
+        holds(std::uint32_t place) const noexcept {
+            return static_cast<std::uint32_t>(place - static_cast<std::uint32_t>(head_)) < size_;
         }
 
     private:
-        void
+        /// Out of line: inlined, it keeps `push_back()` itself from being, which every wake runs.
+        QB_NOINLINE void
         grow() {
             const std::size_t ncap = cap_ ? cap_ * 2 : 64;
             auto             *nbuf = new ready_item[ncap];
-            for (std::size_t n = 0; n < size_; ++n)
-                nbuf[n] = buf_[(head_ + n) & mask_];
+            for (std::size_t n = head_; n != head_ + size_; ++n)
+                nbuf[n & (ncap - 1)] = buf_[n & mask_];
             delete[] buf_;
             buf_  = nbuf;
             cap_  = ncap;
             mask_ = ncap - 1;
-            head_ = 0;
         }
         ready_item *buf_  = nullptr;
         std::size_t cap_  = 0;
         std::size_t mask_ = 0;
-        std::size_t head_ = 0; ///< Free-running; `& mask_` is exact because 2^64 is a multiple of `cap_`.
+        std::size_t head_ = 0; ///< Free-running, never set back; `& mask_` is exact because 2^64 is a multiple of `cap_`.
         std::size_t size_ = 0;
     };
 
@@ -1798,17 +1836,34 @@ unregister_suspended_from(CoroutineScheduler *registered, std::coroutine_handle<
 }
 
 /// The end of a wait, from its watcher: `unregister_suspended_from()`, then `schedule_via_current()`. On the thread that
-/// pumps the loop both are the current scheduler's: one read of it.
-inline void
+/// pumps the loop both are the current scheduler's: one read of it. The scheduler the coroutine is queued on, or null once
+/// the thread's loop is gone: the wake was dropped.
+inline CoroutineScheduler *
 wake_registered(CoroutineScheduler *registered, std::coroutine_handle<> handle) noexcept {
     if (CoroutineScheduler *const current = CoroutineScheduler::current_ptr(); current == registered && current != nullptr) [[likely]] {
         current->unregister_suspended(handle);
         current->schedule_resume(handle);
-        return;
+        return current;
     }
     if (registered != nullptr)
         unregister_suspended_from(registered, handle);
     schedule_via_current(handle); // the loop's scheduler, bound here if none is
+    return CoroutineScheduler::current_ptr();
+}
+
+/// `CoroutineScheduler::leave_queue()` on `queued_on`, the scheduler a wait queued its coroutine on. No-op once that one is
+/// gone: its queue went with it.
+QB_NOINLINE inline void
+leave_queue_elsewhere(CoroutineScheduler *queued_on, std::coroutine_handle<> handle, std::uint32_t place) noexcept {
+    if (detail::is_live_scheduler(queued_on))
+        queued_on->leave_queue(handle, place);
+}
+inline void
+leave_queue_of(CoroutineScheduler *queued_on, std::coroutine_handle<> handle, std::uint32_t place) noexcept {
+    if (queued_on == CoroutineScheduler::current_ptr()) [[likely]]
+        queued_on->leave_queue(handle, place);
+    else
+        leave_queue_elsewhere(queued_on, handle, place);
 }
 
 /// Scrub a frame from every set of `registration_scheduler(registered)` (`forget()`), before it is freed. No-op without one.
