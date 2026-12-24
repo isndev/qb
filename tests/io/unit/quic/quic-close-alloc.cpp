@@ -3,12 +3,12 @@
  * @brief A QUIC registry's walking closes, the list of keys they take first refused by the allocator: they still hold
  *        no place in the table across the release of a session, and let go what is theirs (Huly QB-1284).
  *
- * clearSessions(connection_id) walks the table when its index does not know every session, and clearSessions() always
- * walks it. Both take the keys first, then let each session go by its key: a release runs the session's destructor,
- * the program's code, which may take out or admit any session. When the list of keys cannot be made, the walk begins
- * again after each release, as many times as it counted sessions to let go. The first allocation of each close is made
- * to fail; the first session it lets go takes out, in its destructor, the session a walk holding its place would read
- * next.
+ * clearSessions(connection_id) walks the table when its index does not know every session. It takes the keys first, then
+ * lets each session go by its key: a release runs the session's destructor, the program's code, which may take out or
+ * admit any session. When the list of keys cannot be made, the walk begins again after each release, as many times as it
+ * counted sessions to let go. The first allocation of the close is made to fail; the first session it lets go takes out,
+ * in its destructor, the session a walk holding its place would read next. clearSessions() asks for no memory: the table
+ * leaves the registry before its sessions go.
  *
  * A registry destroyed with its sessions lets them go in its destructor's body, in its table's order, and allocates
  * nothing to do it: with every allocation refused, each session is destroyed once, in that order.
@@ -163,11 +163,11 @@ TEST(QuicCloseAlloc, AWalkingCloseWhoseKeysCannotBeListedLetsItsSessionsGoOneWal
 }
 
 /**
- * @test clearSessions() whose list of keys cannot be made lets every session go, the first of the table each time
- * @brief Huly QB-1284: its first allocation fails; the first session it lets go takes out, in its destructor, the one a
- *        walk holding its place would read next. Every session is let go.
+ * @test clearSessions() lets every session go and asks for no memory
+ * @brief Huly QB-1284: every allocation under it would fail; the first session it lets go takes a sibling out, in its
+ *        destructor, which finds none in the registry. Every session is let go once.
  */
-TEST(QuicCloseAlloc, ClearSessionsWhoseKeysCannotBeListedLetsEverySessionGo) {
+TEST(QuicCloseAlloc, ClearSessionsLetsEverySessionGoAndAsksForNoMemory) {
     using namespace quic_close_alloc_test;
     if (debug_library())
         GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
@@ -185,7 +185,7 @@ TEST(QuicCloseAlloc, ClearSessionsWhoseKeysCannotBeListedLetsEverySessionGo) {
     injection::countdown = 0;
     registry.clearSessions();
     injection::countdown = -1;
-    EXPECT_TRUE(injection::fired) << "clearSessions() made no allocation: the case proves nothing";
+    EXPECT_FALSE(injection::fired) << "clearSessions() asked for memory";
     EXPECT_FALSE(registry.on_destroyed);
     EXPECT_EQ(registry.session_count(), 0u);
     EXPECT_EQ(registry.taken_out_count(), 0u);

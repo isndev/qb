@@ -347,7 +347,6 @@ public:
     void
     clearSessions() noexcept {
         qb_registry_::cleared_under_a_hook_(*this, nullptr);
-        // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
         for (auto &[key, session] : _sessions)
             qb_registry_::set_stream_gone(*session); // one the application still holds: nothing of its stream is ours any more
         for (auto &[key, taken] : qb_registry_._taken_out) {
@@ -357,8 +356,6 @@ public:
             }
         }
         qb_registry_::let_go_every_session(*this);
-        qb_registry_._ended_streams.clear();
-        qb_registry_._taken_out.clear();
     }
 
     void
@@ -2352,28 +2349,27 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         release_under_a_frame(self, std::move(session));
     }
 
-    /// Every session of the registry let go, one at a time (`let_go()`): the keys taken in one walk, then each session
-    /// looked up and let go by its key -- no place in the table is held across a release, whose destructor may take out
-    /// or admit any session. A session a destructor admits meanwhile outlives the call. With no room for the keys, the
-    /// first session the table holds is let go, as many times as it held sessions.
+    /// Every session of the registry let go, the streams it remembers as ended and the sessions taken out of it forgotten.
+    /// The table leaves the registry whole first, as at its end (`end_()`), then each session is released under a frame
+    /// of its own: a destructor -- the program's code -- finds a registry with no session, nothing it does to it reaches
+    /// the table that is walked, and a session it admits outlives the call. Nothing is allocated, and nothing of the
+    /// registry is read after a release but for the next one's frame.
     static void
     let_go_every_session(io_handler &self) noexcept {
-        std::vector<stream_key> keys;
-        try {
-            keys.reserve(self._sessions.size());
+        if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
             for (auto const &[key, session] : self._sessions)
-                keys.push_back(key);
-        } catch (...) {
-            for (auto left = self._sessions.size(); left > 0 && !self._sessions.empty(); --left)
-                let_go(self, self._sessions.begin());
-            keys.clear();
-        }
-        for (auto const &key : keys)
-            if (const auto it = self._sessions.find(key); it != self._sessions.end())
-                let_go(self, it);
-        self.qb_registry_._keys_of     = {}; // the ended streams and the sessions taken out are cleared with it (clearSessions())
+                if (owned_elsewhere(self, session))
+                    may_outlive(self, *session);
+        self.qb_registry_._keys_of     = {};
         self.qb_registry_._indexed     = 0;
         self.qb_registry_._index_whole = true;
+        self.qb_registry_._ended_streams.clear();
+        self.qb_registry_._taken_out.clear();
+        if (self._sessions.empty())
+            return; // its slots are kept
+        session_map_t leaving{std::move(self._sessions)};
+        for (auto &[key, session] : leaving)
+            release_under_a_frame(self, std::move(session));
     }
 
     /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.

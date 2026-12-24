@@ -12838,7 +12838,7 @@ TEST(QuicRegistryIndex, AWalkingCloseHoldsNoPlaceInTheTableAcrossTheReleaseOfASe
     const auto left = registry.session_count();
     EXPECT_EQ(left, 8u * 4u + 1u - 4u - (next->connection_id == closing ? 0u : 1u));
 
-    // clearSessions(): the first session it lets go takes out the one its walk reads next.
+    // clearSessions(): the first session it lets go takes out the one its walk reads next, and finds none in the registry.
     auto second = registry.sessions().begin();
     ASSERT_NE(second, registry.sessions().end());
     ++second;
@@ -13008,6 +13008,46 @@ TEST(QuicRegistryEnd, ADestructorPutsAnotherTableInPlaceOfItsRegistrysWhileItEnd
         EXPECT_EQ(found, 0u) << "a destructor found the table being walked";
         EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
     }
+}
+
+/**
+ * @test A whole clear takes its table out of the registry before its sessions go
+ * @brief Huly QB-1284: the clear let each session go from the registry's own table, found again by its key: a destructor
+ *        found the sessions not yet let go, and one that destroyed the registry left the clear reading it
+ *        (AddressSanitizer: heap-use-after-free). As at the registry's end, a destructor finds no session, whatever it
+ *        does to `sessions()`; a session it admits outlives the clear.
+ */
+TEST(QuicRegistryClear, ADestructorFindsNoSessionAndTheOneItAdmitsOutlivesTheClear) {
+    using quic_adapter_end_test::seen;
+    auto        registry = quic_adapter_end_test::filled();
+    std::size_t found    = 12;
+    seen.armed           = [&] {
+        found = registry->session_count();
+        registry->unregisterSession(2, 36);
+        registry->sessions() = quic_adapter_end_test::Registry::session_map_t{};
+        static_cast<void>(registry->registerSession(9, 0));
+    };
+    registry->clearSessions();
+    EXPECT_FALSE(seen.armed) << "no session was destroyed";
+    EXPECT_EQ(found, 0u) << "a destructor found the table being cleared";
+    EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
+    EXPECT_EQ(registry->session_count(), 1u);
+    EXPECT_NE(registry->session(9, 0), nullptr) << "a session admitted under the clear went with it";
+    EXPECT_EQ(registry->taken_out_count(), 0u);
+    registry->clearSessions(9);
+    EXPECT_EQ(seen.order.size(), 13u) << "the session admitted under the clear is not its connection's";
+}
+
+/// A registry with no endpoint of its own, whose frames would refuse it: the clear reads nothing of it any more.
+TEST(QuicRegistryClear, ARegistryASessionItClearsDestroysIsReadNoMore) {
+    using quic_adapter_end_test::seen;
+    auto registry = quic_adapter_end_test::filled();
+    seen.armed    = [&registry] {
+        registry.reset();
+    };
+    registry->clearSessions();
+    EXPECT_EQ(registry, nullptr) << "no session was destroyed";
+    EXPECT_EQ(seen.order.size(), 12u) << "a session destroyed twice, or not at all";
 }
 
 /// The control: a registry that lets its sessions go in its own destructor's body first, as the close tests' do.
