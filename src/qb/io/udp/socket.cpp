@@ -141,6 +141,34 @@ send_to_the_peer(socket_type s, const void *data, std::size_t len) noexcept {
 }
 #endif
 
+#if defined(__linux__)
+// Whether `to` names `peer`, the AF_UNIX peer a socket was adopted connected to, by the name that peer had or took since.
+// An empty `to` does not, nor one whose path does not fit: neither has a name.
+[[nodiscard]] bool
+names_adopted_peer(const qb::io::endpoint &peer, const qb::io::endpoint &to) noexcept {
+#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
+    if (peer.len() == 0 || to.af() != AF_UNIX)
+        return false;
+    const std::string_view name = unix_name(peer);
+    return !name.empty() && unix_name(to) == name;
+#else
+    static_cast<void>(peer);
+    static_cast<void>(to);
+    return false;
+#endif
+}
+
+// write() on a socket adopted connected to the AF_UNIX `peer`: through the association for a datagram named to it, to its
+// destination for any other. Out of line, and the last thing write() does: no other socket's send keeps a frame for it.
+[[nodiscard]] QB_NOINLINE int
+send_beside_peer(const qb::io::socket &s, const qb::io::endpoint &peer, const void *data, std::size_t len,
+                 const qb::io::endpoint &to) noexcept {
+    if (names_adopted_peer(peer, to))
+        return send_to_the_peer(s.native_handle(), data, len);
+    return s.sendto(data, clamp_io_len(len), to);
+}
+#endif
+
 // Resolves an interface specification (numeric index or name like "eth0") to
 // an interface index in a noexcept-safe way. The previous implementation used
 // std::stoi(iface), which throws on non-numeric input — fatal here because
@@ -324,9 +352,9 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // const member reads `_peer` and writes nothing -- a name the peer took after the adoption is learned by the
     // object's transport, on its thread, before it sends (`learn_peer_name()`). `_peer` is asked first, here: no
     // socket but one adopted connected to an AF_UNIX peer keeps one, and a datagram of any other pays that test and
-    // nothing of the comparison, which is made out of this function (`write_keeping_a_peer()`).
-    if (_peer.len() != 0 && to.len()) [[unlikely]]
-        return write_keeping_a_peer(data, clamp_io_len(len), to);
+    // nothing of the comparison, which is made out of this function (`send_beside_peer()`).
+    if (_peer.len() != 0) [[unlikely]]
+        return send_beside_peer(*this, _peer, data, len, to);
 #endif
 #if defined(_WIN32) || defined(__linux__)
     return sendto(data, clamp_io_len(len), to);
@@ -345,24 +373,9 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 }
 
 #if defined(__linux__)
-QB_NOINLINE QB_COLD int
-socket::write_keeping_a_peer(const void *data, int len, qb::io::endpoint const &to) const noexcept {
-    if (is_its_peer(to))
-        return send_to_the_peer(native_handle(), data, static_cast<std::size_t>(len));
-    return sendto(data, len, to);
-}
-
 bool
 socket::is_its_peer(qb::io::endpoint const &to) const noexcept {
-#if defined(QB_ENABLE_UDS) && QB__HAS_UDS
-    if (_peer.len() == 0 || to.af() != AF_UNIX)
-        return false;
-    const std::string_view name = unix_name(_peer);
-    return !name.empty() && unix_name(to) == name;
-#else
-    static_cast<void>(to);
-    return false;
-#endif
+    return names_adopted_peer(_peer, to);
 }
 
 void
