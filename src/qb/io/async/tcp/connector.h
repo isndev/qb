@@ -165,6 +165,11 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * context that is not ok, a setting OpenSSL refuses): the next address would present the same context. Only a
  * descriptor the connector opens itself is replaced: a socket handed over already open keeps its one attempt.
  *
+ * **What is no connection (3.4, Huly QB-1284).** An address refused with a would-block -- on Linux a Unix socket whose
+ * server's backlog is full -- has nothing under way (`qb::io::socket::connect_in_progress()`), and a TCP connect that
+ * reached the socket itself is undone (`qb::io::socket::refuse_self_connection()`: ECONNREFUSED): each is a failed TCP
+ * connect as any other, the next address is tried, and no TLS or STARTTLS step is made. 3.3.0 took both for connected.
+ *
  * **What each form is handed (3.4, Huly QB-1284).** A callback taking `(Socket_ &&)`: the socket -- never open on a
  * failure, carrying `tls_failure()` for a TLS one -- and the connect's own error in the thread's last error. A callback
  * taking `(Socket_ &&, std::error_code const &)`: the same socket and that error, typed, read from no slot. A
@@ -503,6 +508,21 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
             return EV_READ | EV_WRITE;
     }
 
+    /// Whether the TCP connect just made reached the socket ITSELF -- the system gave it, as its local port, the port of the
+    /// server of this machine it tries, which is down --: undone, a refusal (`socket::refuse_self_connection()`).
+    [[nodiscard]] bool
+    reached_itself() {
+        return qb::io::socket::refuse_self_connection(socket_.native_handle(),
+                                                      endpoints_.empty() ? remote_.u_port() : endpoints_[next_ - 1].port());
+    }
+
+    /// Closes the socket that reached itself, its watcher released: without a shutdown, which would keep the port.
+    void
+    close_what_reached_itself() {
+        if constexpr (requires { socket_.close(QB_SD_NONE); })
+            socket_.close(QB_SD_NONE);
+    }
+
     /// Start one TCP connect: the next endpoint, or the remote URI itself when there is no list (an AF_UNIX
     /// remote, or a socket that resolves its URI itself). Returns `n_connect`'s result; the errno is the
     /// caller's to read.
@@ -576,7 +596,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
             const int ret = connect_step();
             const int err = qb::io::socket::get_last_errno();
             if constexpr (Negotiator_::enabled) {
-                if (ret && !socket_no_error(err)) {
+                if (ret && !qb::io::socket::connect_in_progress(err)) {
                     QB_LOG_DEBUG("STARTTLS connect to " << host_ << " refused at once err=" << err);
                     error_ = err;
                     continue;
@@ -587,7 +607,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                     arm_attempt_deadline();
                     return;
                 }
-                error_ = !ret || socket_no_error(err) ? refused_descriptor_error() : err; // no watcher for its descriptor
+                error_ = refused_descriptor_error(); // connected or under way, and no watcher for its descriptor
                 continue;
             } else {
                 if (!ret) {
@@ -615,12 +635,13 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
                     deliver_failure_deferred(); // past the TCP connect: final
                     return;
                 }
-                if (socket_no_error(err) && arm_io(EV_WRITE)) {
+                const bool under_way = qb::io::socket::connect_in_progress(err); // on POSIX a would-block is a refusal
+                if (under_way && arm_io(EV_WRITE)) {
                     arm_deadline();
                     arm_attempt_deadline();
                     return;
                 }
-                error_ = socket_no_error(err) ? refused_descriptor_error() : err; // refused at once, or no watcher for its descriptor
+                error_ = under_way ? refused_descriptor_error() : err; // no watcher for its descriptor, or refused at once
                 QB_LOG_DEBUG("Failed to connect to " << host_ << " err=" << err);
                 if (refused_its_tls_setup()) [[unlikely]] {
                     ++attempt_;
@@ -768,6 +789,9 @@ public:
             err = refused_descriptor_error(); // what asking the descriptor answers
         else if (!tcp_up_ && socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err))
             err = refused_descriptor_error(); // its error unreadable
+        const bool itself = !killed && !tcp_up_ && !err && reached_itself();
+        if (itself)
+            err = ECONNREFUSED;
 
         if (!killed && (tcp_up_ || !err || err == EISCONN)) {
             if (!tcp_up_) {
@@ -813,6 +837,8 @@ public:
         // The TCP connect failed: the next address, if there is one.
         listener::release(event._interface);
         io_iface_ = nullptr;
+        if (itself)
+            close_what_reached_itself();
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size() << ") failed err=" << err);
         start_next();
     }
@@ -897,11 +923,15 @@ public:
         // The loop's kill is three bits -- EV_ERROR with EV_READ and EV_WRITE, its watcher stopped -- in every phase: a
         // failure, never a readiness (Huly QB-1284). Its error, or one unreadable: what asking the descriptor answers.
         const bool killed = ::qb::io::async::detail::killed_by_its_loop(event._revents);
-        if (killed || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err) || (err && err != EISCONN)) {
-            error_ = !killed && err != 0 ? err : refused_descriptor_error();
+        bool       itself = false;
+        if (killed || socket_.template get_optval<int>(SOL_SOCKET, SO_ERROR, err) || (err && err != EISCONN)
+            || (sphase_ == sphase::connecting && (itself = reached_itself()))) {
+            error_ = itself ? ECONNREFUSED : !killed && err != 0 ? err : refused_descriptor_error();
             if (sphase_ == sphase::connecting) { // the TCP connect itself failed: the next address, if any
                 listener::release(event._interface);
                 io_iface_ = nullptr;
+                if (itself)
+                    close_what_reached_itself();
                 QB_LOG_DEBUG("STARTTLS connect to " << host_ << " failed err=" << err);
                 start_next();
                 return;

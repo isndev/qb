@@ -1743,9 +1743,11 @@ policy.
   is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives out as
   a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written, and the
   server could not bind its port again. Every connect of the TCP and TLS sockets, timed or not, now compares its two ends
-  and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. A program that completes a
-  non-blocking connect itself asks `qb::io::socket::refuse_self_connection(handle, port)`, new. One system call a
-  connection. A socket the program bound to the port it then connects to is refused too.
+  and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. The loop's connects --
+  `qb::io::async::tcp::connect()`, its coroutine form, `starttls_connect()` --, which handed over an open socket and no
+  error, now try the next address, or complete with that failure. A program that completes a non-blocking connect itself
+  asks `qb::io::socket::refuse_self_connection(handle, port)`, new. One system call a connection. A socket the program
+  bound to the port it then connects to is refused too.
 - **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
   non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
   its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two
@@ -1785,7 +1787,9 @@ policy.
   timeout)` and `connect_n(endpoint, timeout)` took that answer for a connect under way and returned 0 at once -- the
   first write failed with `ENOTCONN`, and a retry policy had counted a success. They now return -1 with `EAGAIN`, as
   the system told it; over a list of endpoints the next one is tried. The TLS socket's connects tell the same, and make
-  no TLS session on a socket that is not connected. A program that asks a non-blocking connect's error itself asks
+  no TLS session on a socket that is not connected. The loop's connects -- `qb::io::async::tcp::connect()`, its
+  coroutine form, `starttls_connect()` -- completed with an open socket and no error there; they now try the next
+  address, or complete with the failure, `EAGAIN`, and a retry policy counts it. A program that asks a non-blocking connect's error itself asks
   `qb::io::socket::connect_in_progress(error)`, new: true for `EINPROGRESS` and `EINTR` on POSIX -- a timed connect that
   a signal interrupts now waits for its end instead of failing --, for `WSAEWOULDBLOCK` on Windows, which is unchanged.
   `qb::io::socket_no_error()` stays what it is for reads and writes.
