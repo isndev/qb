@@ -3823,10 +3823,9 @@ struct scene {
     using map                         = typename Tables::template map<Hash>;
     static inline map          *table = nullptr;
     static inline std::set<int> there; ///< the keys the table holds now
-    static inline act           what       = act::look;
-    static inline int           until      = 0; ///< deaths before the one that acts
-    static inline bool          one_by_one = true;
-    static inline std::string   wrong; ///< the first thing that was not as the model says
+    static inline act           what  = act::look;
+    static inline int           until = 0; ///< deaths before the one that acts
+    static inline std::string   wrong;     ///< the first thing that was not as the model says
 
     static void
     check(bool ok, char const *text) {
@@ -3855,7 +3854,7 @@ struct scene {
     death(int number) {
         const int key = number % another;
         if (there.count(key) && !(number < another && died.count(key + another))) {
-            if (one_by_one)
+            if (Tables::one_by_one)
                 there.erase(key);
             else
                 there.clear();
@@ -3983,10 +3982,8 @@ struct scene {
             const std::vector<int> leaves(walked.begin() + from, walked.begin() + to);
             const auto             slots = table->bucket_count();
             there.insert(walked.begin(), walked.end());
-            const bool range = how >= leaving::range_all, partial = range && to - from != entries;
-            one_by_one = Tables::one_by_one || partial;
-            const bool at_once =
-                how == leaving::erase_key || how == leaving::erase_at || (Tables::one_by_one && range) || (!Tables::one_by_one && !partial);
+            const bool range   = how >= leaving::range_all;
+            const bool at_once = how == leaving::erase_key || how == leaving::erase_at || range || !Tables::one_by_one;
             if (at_once)
                 for (const int key : leaves)
                     there.erase(key);
@@ -4030,7 +4027,7 @@ struct scene {
                 if (w == act::look && (range || how == leaving::erase_at))
                     check(to == entries ? next == table->end() : next != table->end() && next->first == walked[static_cast<std::size_t>(to)],
                           "the position returned is not the next entry's");
-                const bool keeps_slots = w == act::look || (w == act::insert_and_erase && !one_by_one); // the larger of two arrays
+                const bool keeps_slots = w == act::look || (w == act::insert_and_erase && !Tables::one_by_one); // the larger of two arrays
                 if (keeps_slots && how != leaving::copy_assignment && how != leaving::move_assignment)
                     check(table->bucket_count() == slots, "the slots are not the ones the table had");
                 for (int k = 9600; k < 9700; ++k) {
@@ -4158,7 +4155,7 @@ TYPED_TEST(TableLeaving, AnErasedValueFindsTheFlatTableWithoutIt) {
 }
 
 // The range is slots: a destructor may read the table there, it must not change it.
-TYPED_TEST(TableLeaving, ThePartOfAFlatTableARangeEraseTakesLeavesOneByOne) {
+TYPED_TEST(TableLeaving, ThePartOfAFlatTableARangeEraseTakesIsReadWithoutIt) {
     using namespace unordered_map_leaving_test;
     scene<flat_table, TypeParam>::play_all(
         {leaving::range_tail, leaving::range_head, leaving::range_middle, leaving::range_one, leaving::range_none}, {act::look});
@@ -4340,7 +4337,8 @@ TEST(UnorderedMapContract, TheFlatTableMovesAValueOutToDieOnlyWhereItsDestructor
     EXPECT_EQ((cost_of<moved_quietly>(5, position)), (counts{3, 0}));
     EXPECT_EQ((cost_of<rule>(5, position)), (counts{3 + 1, 1}));
     EXPECT_EQ((cost_of<moved_quietly>(5, range)), (counts{3, 0}));
-    EXPECT_EQ((cost_of<rule>(5, range)), (counts{(4 + 1) + (3 + 1), 2}));
+    EXPECT_EQ((cost_of<rule>(5, range)), (counts{3 * 3, 2}));
+    EXPECT_EQ((cost_of<throws>(5, range)), (counts{3, 2}));
     EXPECT_EQ((cost_of<moved_quietly>(5, all)), (counts{0, 0}));
     EXPECT_EQ((cost_of<rule>(5, all)), (counts{0, 5}));
     EXPECT_EQ((cost_of<throws>(5, all)), (counts{0, 5}));
@@ -4583,5 +4581,136 @@ TEST(UnorderedMapContract, AValueThatMovesByACopyMaySearchTheFlatTableAsItIsEras
         EXPECT_FALSE(table.contains(k));
     }
     EXPECT_GE(deaths, 2 * 67);
+    for (int part = 1; !held.empty(); part = part % 7 + 1) { // and a part of it
+        const auto begin = std::next(table.begin(), static_cast<std::ptrdiff_t>(held.size() / 3));
+        auto       end   = begin;
+        for (int i = 0; i < part && end != table.end(); ++i)
+            held.erase((end++)->first);
+        table.erase(begin, end);
+        EXPECT_EQ(table.size(), held.size());
+    }
+    EXPECT_TRUE(table.empty());
     registered::at_death = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// The part of a flat table a range erase takes (Huly QB-1284): out of the table before the first of its values dies
+// ---------------------------------------------------------------------------
+namespace unordered_map_part_test {
+
+/// The slot of a key is its hundreds: the test makes the chains.
+struct by_hundred {
+    using hash_policy = ska::power_of_two_hash_policy;
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 100);
+    }
+};
+
+inline long moves = 0;
+struct parted {
+    static inline std::function<void(int)> at_death;
+    int                                    number;
+    explicit parted(int n)
+        : number(n) {}
+    parted(parted &&other) noexcept
+        : number(std::exchange(other.number, -1)) {
+        ++moves;
+    }
+    parted &
+    operator=(parted &&other) noexcept {
+        number = std::exchange(other.number, -1);
+        ++moves;
+        return *this;
+    }
+    ~parted() {
+        if (number >= 0 && at_death)
+            at_death(number);
+    }
+};
+} // namespace unordered_map_part_test
+
+// Every part of dense tables of long chains. At each death the table is without the whole part: a walk visits the others in
+// their order, find() finds each. The values die in the order of a walk; the position returned is that of the entry that
+// followed the part; and each entry that moves back -- once, as in 3.3.0 -- costs one swap with the value that stood in
+// its slot.
+TEST(UnorderedMapContract, ThePartARangeEraseTakesLeavesAFlatTableBeforeItsFirstValueDies) {
+    using namespace unordered_map_part_test;
+    using table_type    = qb::unordered_flat_map<int, parted, by_hundred>;
+    std::uint32_t state = 4321;
+    const auto    next  = [&state](std::uint32_t below) { // the same numbers on every platform
+        state = state * 1664525u + 1013904223u;
+        return static_cast<int>((state >> 8) % below);
+    };
+    long inside = 0, farther = 0; // the parts that end inside a chain; the entries moved back by two slots or more
+    for (int layout = 0; layout < 6; ++layout) {
+        const int     homes = 15 + 2 * layout, entries = 24; // more than one entry a slot, to about one
+        std::set<int> drawn;
+        while (static_cast<int>(drawn.size()) < entries)
+            drawn.insert(100 * next(static_cast<std::uint32_t>(homes)) + next(5));
+        const int size = static_cast<int>(drawn.size());
+        for (int from = 0; from < size; ++from)
+            for (int to = from; to <= size; ++to) {
+                table_type table;
+                table.max_load_factor(0.9f);
+                table.rehash(512); // up to nine slots away
+                for (int k : drawn)
+                    table.try_emplace(k, k);
+                const auto slots = table.bucket_count();
+                ASSERT_LE(slots, 2048u);
+                std::vector<int> walked, left, order;
+                for (auto const &entry : table)
+                    walked.push_back(entry.first);
+                left = walked;
+                left.erase(left.begin() + from, left.begin() + to);
+                const std::vector<int>      part(walked.begin() + from, walked.begin() + to);
+                std::map<int, void const *> stood;
+                for (int k : left)
+                    stood[k] = &*table.find(k);
+                long wrong       = 0;
+                parted::at_death = [&](int number) {
+                    order.push_back(number);
+                    std::size_t at = 0;
+                    for (auto const &entry : table) {
+                        wrong += at == left.size() || entry.first != left[at] || entry.second.number != entry.first;
+                        at += at != left.size();
+                    }
+                    wrong += at != left.size() || table.size() != left.size();
+                    for (int k : left)
+                        wrong += table.find(k) == table.end();
+                    for (int k : part)
+                        wrong += table.find(k) != table.end();
+                };
+                moves               = 0;
+                const auto returned = table.erase(std::next(table.begin(), from), std::next(table.begin(), to));
+                const long spent    = moves;
+                parted::at_death    = nullptr;
+                long moved          = 0;
+                for (int k : left) {
+                    const auto by = static_cast<char const *>(stood[k]) - reinterpret_cast<char const *>(&*table.find(k));
+                    moved += by != 0;
+                    farther += by > static_cast<std::ptrdiff_t>(2 * sizeof(*table.begin()));
+                }
+                inside += moved != 0;
+                SCOPED_TRACE(::testing::Message() << "layout " << layout << ", from " << from << " to " << to << " of " << size);
+                EXPECT_EQ(wrong, 0);
+                EXPECT_EQ(order, part);
+                EXPECT_EQ(spent, 3 * moved); // the entry's, and out and in for the value in its slot
+                if (to == size) {
+                    EXPECT_EQ(returned, table.end());
+                } else {
+                    EXPECT_EQ(returned->first, walked[static_cast<std::size_t>(to)]);
+                }
+                EXPECT_EQ(table.bucket_count(), slots);
+                for (int k : order) // what was taken is put in again: the slots given back are good
+                    EXPECT_TRUE(table.try_emplace(k, k).second);
+                EXPECT_EQ(table.size(), walked.size());
+                for (int k : walked)
+                    EXPECT_EQ(table.at(k).number, k);
+                if (::testing::Test::HasFailure())
+                    return;
+            }
+    }
+    EXPECT_GE(inside, 1000);
+    EXPECT_GE(farther, 1000);
 }

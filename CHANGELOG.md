@@ -658,17 +658,17 @@ policy.
   turn --, reserve, `clear()` again, swap, move or assign it, not end it. The values die in 3.3.0's order and the
   slots are kept. `erase()` moves the value out of its slot and lets it die last: its destructor finds the table
   without it and with the others, and may change it, the position returned being valid only when it did not. The erase
-  of a part of the table lets its values go one by one in the same way, and their destructors must not change the
-  table there: the range is slots. A value whose move or whose destructor may throw dies in its slot in an erase, and
-  must not reach the table there; one whose move leaves its destructor something to do -- a type with a destructor and
-  no move constructor is copied -- must not change it there. In 3.3.0 such a destructor found its own value half
-  destroyed in a slot still counted, and an insertion, a second `clear()`, a swap or a reserve freed or moved the
-  slots under the walk. A destructor that throws leaves the table whole, with the values `clear()` had not reached.
-  The cost, against 3.3.0 and for values whose destructor may run code of the program's: 15 to 37 instructions for a
-  `clear()` or an assignment, whatever the number of values, and 11 to 20 for the end of a table of one -- the end of
-  1 000 values costs about one a value fewer --; at most one a value in `erase()`; in the erase of a part of the
-  table, where the values behind are moved back once for each that leaves, 25 to 30 a value, and 70 to 100 with string
-  keys.
+  of a part of the table takes the whole part out before the first of its values dies, in 3.3.0's order: their
+  destructors find the others, and must not change the table there: the range is slots. A value whose move or whose
+  destructor may throw dies in its slot in an erase, and must not reach the table there; one whose move leaves its
+  destructor something to do -- a type with a destructor and no move constructor is copied -- must not change it
+  there. In 3.3.0 such a destructor found its own value half destroyed in a slot still counted, and an insertion, a
+  second `clear()`, a swap or a reserve freed or moved the slots under the walk. A destructor that throws leaves the
+  table whole, with the values `clear()` had not reached. The cost, against 3.3.0 and for values whose destructor may
+  run code of the program's: 15 to 37 instructions for a `clear()` or an assignment, whatever the number of values,
+  and 11 to 20 for the end of a table of one -- the end of 1 000 values costs about one a value fewer --; at most one
+  a value in `erase()`; in the erase of a part of the table, 8 to 13 a value for a hundred or more, 18 to 160 for a
+  part of one and 100 to 640 for one of ten.
 
 - **A value leaves its hash table just before it dies (Huly QB-1284).** Whenever a value's destructor runs, `size()`
   is what a walk of the table visits and what `find()` finds, and the value that dies is not among them. While
