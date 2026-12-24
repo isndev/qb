@@ -1761,12 +1761,9 @@ namespace detail {
  *          last entry in the removed one's place, every other where it was. False when @p id has no entry. A template so
  *          that a test runs this step on entries and ids that count what it reads; the core calls it with its own.
  */
-template <typename List, typename Index, typename Id>
-bool
-erase_ticking(List &list, Index &at, Id const &id) noexcept {
-    const auto found = at.find(id);
-    if (found == at.end())
-        return false;
+template <typename List, typename Index, typename Found>
+QB_NOINLINE void
+erase_ticking_at(List &list, Index &at, Found const found) noexcept {
     const auto hole = found->second;
     at.erase(found);
     if (hole + 1 != list.size()) {
@@ -1775,6 +1772,16 @@ erase_ticking(List &list, Index &at, Id const &id) noexcept {
             moved->second = hole;
     }
     list.pop_back();
+}
+
+/// The lookup alone stands in the caller: most actors that end never ticked, and pay for nothing more.
+template <typename List, typename Index, typename Id>
+inline bool
+erase_ticking(List &list, Index &at, Id const &id) noexcept {
+    const auto found = at.find(id);
+    if (found == at.end())
+        return false;
+    erase_ticking_at(list, at, found);
     return true;
 }
 } // namespace detail
