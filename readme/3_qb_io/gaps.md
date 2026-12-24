@@ -18,7 +18,7 @@ The complete list, and it is short. Everything else in `qb-io` reaches coroutine
 | `co_await wait_readable(fd)` / `wait_writable(fd)` / `wait_for_io(fd, events)` | a `ev_io` watcher on a **raw descriptor** | `coroutine/utils.h:126`, `:157`, `:180` |
 | `co_await tcp::connect<Transport>(uri, timeout, verify_peer)` | the callback connector's completion | `async/tcp/connector.h:1317` |
 | `co_await tcp::starttls_connect<Transport, Negotiator>(uri, timeout, verify_peer)` | the same, plus an in-band TLS upgrade | `async/tcp/connector.h:1595` |
-| `co_await async_awaiter<T>(start_op)` | whatever callback you hand it | `coroutine/awaiter.h:649` |
+| `co_await async_awaiter<T>(start_op)` | whatever callback you hand it | `coroutine/awaiter.h:673` |
 | `co_await offload(fn, args...)` | a pool thread running the call; the coroutine resumes on its own loop | `coroutine/offload.h:302` |
 
 Everything above `wait_readable` in the stack — sessions, servers, acceptors, the QUIC endpoint — is **callback-driven by construction**, and the bridge back into a coroutine is `async_awaiter<T>` or a hand-rolled awaiter of the same shape. That is not an accident of implementation: a session's bytes belong to a protocol, and a protocol's `onMessage()` is a `void` function called from inside the read loop. There is no point in that chain where the framework could suspend on your behalf without deciding *which* message you were waiting for.
@@ -32,7 +32,7 @@ The structural reason is that "accept" is not a suspension point with one answer
 If you want it in a `main()` or a test, `wait_readable` on the listening descriptor gives it to you in five lines:
 
 ```cpp
-// src: derived from qb/tests/io/unit/coroutine/awaiter-protocol.cpp:780-799 (wait_readable on a raw fd)
+// src: derived from qb/tests/io/unit/coroutine/awaiter-protocol.cpp:781-800 (wait_readable on a raw fd)
 #include <qb/io/async.h>
 #include <qb/io/tcp/listener.h>
 
@@ -53,9 +53,9 @@ Two caveats that the acceptor component handles for you and this loop does not: 
 
 ## A session has no `co_await read()`
 
-Nothing lets you write `auto msg = co_await session.next_message()`. Bytes arrive at the `io` base's `on(event::io const &event)` handler (`src/qb/io/async/io.h:5407`), are framed by the active protocol in `process_messages()` (`:5078`), and are delivered synchronously to your `on(Protocol::message&&)`. The read loop drains every complete frame in the buffer before returning.
+Nothing lets you write `auto msg = co_await session.next_message()`. Bytes arrive at the `io` base's `on(event::io const &event)` handler (`src/qb/io/async/io.h:5541`), are framed by the active protocol in `process_messages()` (`:5135`), and are delivered synchronously to your `on(Protocol::message&&)`. The read loop drains every complete frame in the buffer before returning.
 
-The bridge in the other direction is the one qbm's three modules use, and it is worth naming because it is the pattern: a request is written, its completion callback is stored, and an awaiter parks the coroutine until that callback fires. `async_awaiter<T>` does this generically (`src/qb/io/async/coroutine/awaiter.h:649-731`), and the modules hand-roll the same shape when they need a richer result type. See [C++20 coroutines](./coroutines.md#bridging-a-callback-api) for the mechanics and the lifetime rules.
+The bridge in the other direction is the one qbm's three modules use, and it is worth naming because it is the pattern: a request is written, its completion callback is stored, and an awaiter parks the coroutine until that callback fires. `async_awaiter<T>` does this generically (`src/qb/io/async/coroutine/awaiter.h:673-755`), and the modules hand-roll the same shape when they need a richer result type. See [C++20 coroutines](./coroutines.md#bridging-a-callback-api) for the mechanics and the lifetime rules.
 
 ## QUIC has no coroutine surface at all
 
@@ -73,7 +73,7 @@ Use the callback surface, and if you want coroutine ergonomics on top of it, par
 
 `event::signal<Sig>` wraps a libev `ev::sig` watcher (`src/qb/io/async/event/signal.h:82`) and is delivered like any other event: register it, implement `on(event::signal<SIGINT>&)`. There is no `co_await wait_signal(SIGINT)`.
 
-Under `qb-core` you do not use it directly at all: `qb::Main` installs the process-level handler and turns a raw signal into a `SignalEvent` broadcast, one per signal raised (repeats of the same signal between two passes coalesce), which reaches actors through `onSignal` / `kill()` (`src/qb/core/VirtualCore.cpp:1698-1731`). That is the supported path, and it is an actor-tier concern.
+Under `qb-core` you do not use it directly at all: `qb::Main` installs the process-level handler and turns a raw signal into a `SignalEvent` broadcast, one per signal raised (repeats of the same signal between two passes coalesce), which reaches actors through `onSignal` / `kill()` (`src/qb/core/VirtualCore.cpp:1696-1729`). That is the supported path, and it is an actor-tier concern.
 
 ## File I/O is watched metadata plus a blocking read
 
@@ -81,8 +81,8 @@ This one is a **capability gap, not a documentation gap**, and it is the one mos
 
 `async::file<Derived>` is `file_watcher<Derived>` composed with `transport::file` (`src/qb/io/async/file.h:44-46`). Two things follow:
 
-- **The notification is a `stat()` comparison — inotify-woken on Linux, polled elsewhere.** `file_watcher::start(path, interval)` arms a libev `ev::stat` watcher, which compares two `stat()`s of the path. On Linux qev also adds an inotify watch: for a path on a filesystem libev knows to be local — ext2/3/4, xfs, btrfs, tmpfs, ramfs, jfs, reiserfs, fat, ntfs — a change wakes the loop at once and `interval` is not used (`infy_add` in `src/qb/ev/ev.c`); on any other filesystem (overlayfs, NFS, CIFS, 9p, FUSE, ZFS, …) inotify still catches local writes and the path is also `stat()`ed every `interval` for what it cannot see, and where inotify cannot be set up at all (the per-user watch limit, say) it is polling alone. On macOS and Windows it is always polling: one `stat()` per `interval`, 100 ms by default (`src/qb/io/async/io.h:1538`), and libev raises any interval under ~0.107 s to that floor (`MIN_STAT_INTERVAL`, applied in `ev_stat_start`). Where it polls, a shorter interval costs CPU proportionally. Nowhere does the event carry an inotify, FSEvents or `ReadDirectoryChangesW` record: it is the previous and the current `stat`.
-- **The read is synchronous.** When the watcher reports growth, `read_all()` loops `Derived.read()` until the file is drained, or until its input buffer holds the read cap with nothing framed, where it returns `-1` and the watcher stops -- until 3.4 it read on for ever there -- and a message whose handler throws is skipped and the read goes on -- the file is one stream others write; it terminated the process until 3.4 (Huly QB-1283) (`src/qb/io/async/io.h:1585-1644`), and that read is `qb::io::sys::file::read`, an ordinary blocking descriptor read (`src/qb/io/system/file.h:166`). `transport::file::write()` is just as synchronous: it commits `out()` with the descriptor's ordinary blocking `write` (`src/qb/io/stream.h:507-522`) -- until 3.3 an override made it a placeholder that returned `0` and wrote nothing.
+- **The notification is a `stat()` comparison — inotify-woken on Linux, polled elsewhere.** `file_watcher::start(path, interval)` arms a libev `ev::stat` watcher, which compares two `stat()`s of the path. On Linux qev also adds an inotify watch: for a path on a filesystem libev knows to be local — ext2/3/4, xfs, btrfs, tmpfs, ramfs, jfs, reiserfs, fat, ntfs — a change wakes the loop at once and `interval` is not used (`infy_add` in `src/qb/ev/ev.c`); on any other filesystem (overlayfs, NFS, CIFS, 9p, FUSE, ZFS, …) inotify still catches local writes and the path is also `stat()`ed every `interval` for what it cannot see, and where inotify cannot be set up at all (the per-user watch limit, say) it is polling alone. On macOS and Windows it is always polling: one `stat()` per `interval`, 100 ms by default (`src/qb/io/async/io.h:1600`), and libev raises any interval under ~0.107 s to that floor (`MIN_STAT_INTERVAL`, applied in `ev_stat_start`). Where it polls, a shorter interval costs CPU proportionally. Nowhere does the event carry an inotify, FSEvents or `ReadDirectoryChangesW` record: it is the previous and the current `stat`.
+- **The read is synchronous.** When the watcher reports growth, `read_all()` loops `Derived.read()` until the file is drained, or until its input buffer holds the read cap with nothing framed, where it returns `-1` and the watcher stops -- until 3.4 it read on for ever there -- and a message whose handler throws is skipped and the read goes on -- the file is one stream others write; it terminated the process until 3.4 (Huly QB-1283) (`src/qb/io/async/io.h:1647-1706`), and that read is `qb::io::sys::file::read`, an ordinary blocking descriptor read (`src/qb/io/system/file.h:166`). `transport::file::write()` is just as synchronous: it commits `out()` with the descriptor's ordinary blocking `write` (`src/qb/io/stream.h:507-522`) -- until 3.3 an override made it a placeholder that returned `0` and wrote nothing.
 
 On a page-cached local file the read returns without ever blocking and none of this is observable. On a cold file, a network filesystem, or a slow device, the `VirtualCore` thread stops inside `read()` — every actor on that core with it, and with no diagnostic, exactly as described for [`run_sync`](./async_system.md#run_sync-and-run_for-block-the-calling-thread).
 

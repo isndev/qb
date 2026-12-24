@@ -179,7 +179,7 @@ pipe<char>& pipe<char>::put<chat::Message>(const chat::Message& msg) {
 > member may hold no pointer into its own storage; a *short* `std::string` on libstdc++ holds
 > exactly that, because `_M_p` addresses its own inline buffer. libc++ recomputes `data()` from
 > `this`, which is why the by-value form was invisible on macOS and corrupted on Linux.
-> <!-- src: qb/src/qb/core/Actor.h:1084-1093 -->
+> <!-- src: qb/src/qb/core/Actor.h:1085-1094 -->
 > It was not hypothetical here: `ChatRoomActor` runs on core 3 and the two `ServerActor`s on core 1
 > (`examples/05-services/01-tcp-chat/server/main.cpp:72`, `:78`), and `ChatRoomActor::sendToSession()` does
 > `push<SendMessageEvent>(server_id)` (`examples/05-services/01-tcp-chat/server/ChatRoomActor.cpp:161`) — so
@@ -196,7 +196,7 @@ pipe<char>& pipe<char>::put<chat::Message>(const chat::Message& msg) {
 > before relocating an event cross-core the engine scans it for a pointer into its own storage and
 > aborts with a diagnostic; the check is compiled out under `NDEBUG`, and on libc++ there is no
 > self-pointer for it to find, which is precisely why a macOS-only workflow never saw it.
-> <!-- src: qb/src/qb/core/Actor.h:1094-1097 -->
+> <!-- src: qb/src/qb/core/Actor.h:1095-1098 -->
 
 ## Server walkthrough
 
@@ -548,7 +548,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > `qb::io::async::callback([this]{ … connect(); }, RECONNECT_DELAY)`. The timed
 > `qb::io::async::callback` overload heap-allocates a `Timeout` owned by the **listener**, not by any
 > actor: it fires when the loop says so, whatever happened to the actor meanwhile.
-> <!-- src: qb/src/qb/io/async/io.h:1332 -->
+> <!-- src: qb/src/qb/io/async/io.h:1394 -->
 > The precondition is present in this program: `_should_reconnect` is cleared only by
 > `ClientActor::disconnect()`, which nothing here ever calls — when `InputActor` sends
 > `qb::KillEvent`, the framework's default kill handling tears the actor down with the flag still
@@ -557,14 +557,14 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > (`qb/src/qb/core/Actor.h:870-873`), so on a destroyed actor the guard *is* the use-after-free.
 >
 > `spawn` registers the coroutine in the actor's cancellation scope
-> (`qb/src/qb/core/Actor.h:1537-1538`), and `Actor::kill()` cancels that scope
-> (`qb/src/qb/core/Actor.cpp:823-834`), so the wait simply stops existing. Note that this is not a
+> (`qb/src/qb/core/Actor.h:1538-1539`), and `Actor::kill()` cancels that scope
+> (`qb/src/qb/core/Actor.cpp:827-847`), so the wait simply stops existing. Note that this is not a
 > search-and-replace: a coroutine may not touch actor state after a `co_await`, so the body captures
 > only the delay, by value, and everything that reads `_should_reconnect` or calls `connect()` moved
 > into the `ReconnectTickEvent` handler. That is the shape — roughly six extra lines per actor, not
 > per site. Where you want a handle rather than a coroutine, hold the `std::unique_ptr` returned by
 > `qb::io::async::scoped_callback` as an actor member — destroying it cancels the pending callback.
-> <!-- src: qb/src/qb/io/async/io.h:1433-1441 -->
+> <!-- src: qb/src/qb/io/async/io.h:1495-1503 -->
 > The AddressSanitizer evidence that made this a rule was measured on a pre-3.0 example that carried the shape at eight sites — three runs of three aborted with `heap-use-after-free`, reported inside exactly such a lambda. That program was retired with the rest of the pre-3.0 examples; see [async operations inside actors](../async_in_actors.md) for the mechanism.
 
 ## Lifecycle, end to end
@@ -593,7 +593,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 - **Bad frames are terminal.** `ChatProtocol` calls `not_ok()` for a bad magic/version or a payload beyond either the 64 KiB application ceiling or the I/O limit. It never allocates from an untrusted announced length while the body is incomplete.
 - **A `this`-capturing `qb::io::async::callback(f, delay)` is a dangling timer, and an `is_alive()` guard does not save it.** The timer is owned by the listener, not by the actor, so it fires after `~Actor()`; the guard is a member read, which makes the guard itself the use-after-free. This example's reconnect path used to have that shape and no longer does — it waits with `spawn(...)` + `co_await ctx.sleep(d)` and wakes the actor with a `ReconnectTickEvent`. Where you want a handle rather than a coroutine, hold a `qb::io::async::scoped_callback` as a member. See [Reconnection](#client-walkthrough).
 - **Never put a bare `std::string` in an event.** Events are relocated with `memcpy` and the source destructor never runs, so a payload member may hold no pointer into its own storage — which a short `std::string` does on libstdc++. `SendMessageEvent` used to carry its `chat::Message` (and therefore that string) by value, across a core boundary, on every delivered line; it now carries a `std::shared_ptr<const chat::Message>`. Use `qb::string<N>` for bounded text or put the data on the heap behind a `std::shared_ptr`, as every other event on both sides of this example does. And note the second half of the rule: boxing makes the *event* relocatable, not the *pointee* owned — do not mutate a payload after publishing it to another core.
-- **Timeouts are `qb::duration` now, not `double`.** `qb::io::async::tcp::connect()` takes a `qb::duration`; `qb::io::async::callback()` and `ctx.sleep()` take any `std::chrono::duration`. The checked-in client uses chrono constants (`CONNECT_TIMEOUT`, `RECONNECT_DELAY`, both `std::chrono::seconds(5)`), passing a `std::chrono::duration_cast<qb::duration>` of each. New code should likewise pass a chrono literal such as `std::chrono::seconds(5)`; a bare `double` does not convert to `qb::duration`. See [Async I/O inside actors](../async_in_actors.md). <!-- src: qb/src/qb/system/time.h:94 -->
+- **Timeouts are `qb::duration` now, not `double`.** `qb::io::async::tcp::connect()` takes a `qb::duration`; `qb::io::async::callback()` and `ctx.sleep()` take any `std::chrono::duration`. The checked-in client uses chrono constants (`CONNECT_TIMEOUT`, `RECONNECT_DELAY`, both `std::chrono::seconds(5)`), passing a `std::chrono::duration_cast<qb::duration>` of each. New code should likewise pass a chrono literal such as `std::chrono::seconds(5)`; a bare `double` does not convert to `qb::duration`. See [Async I/O inside actors](../async_in_actors.md). <!-- src: qb/src/qb/system/time.h:96 -->
 
 ## See also
 

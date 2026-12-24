@@ -44,7 +44,7 @@ The consequence: when an `on(Event&)` handler or an `on(qb::LoopEvent const&)` t
 
 This is a deliberate fail-stop design: a thrown exception signals that an invariant the actor relied on has been violated, and the runtime declines to keep running corrupt or half-initialized state. It is not a recovery mechanism. The handler-level corollary is below.
 
-> **Note.** Both arms of the `start_thread` boundary are caught: `catch (const std::exception &)` logs `what()`, and a `catch (...)` beside it logs "Non-standard exception thrown". Both select the error by phase: a throw before `__workflow__` stores `ExceptionThrown`, while a runtime throw stores the distinct marker (`src/qb/core/Main.cpp:692-753`). A non-`std::exception` throw therefore does not escape this `noexcept` boundary and terminate the process. Prefer `std::exception` subtypes so the log can say *what* was thrown.
+> **Note.** Both arms of the `start_thread` boundary are caught: `catch (const std::exception &)` logs `what()`, and a `catch (...)` beside it logs "Non-standard exception thrown". Both select the error by phase: a throw before `__workflow__` stores `ExceptionThrown`, while a runtime throw stores the distinct marker (`src/qb/core/Main.cpp:692-754`). A non-`std::exception` throw therefore does not escape this `noexcept` boundary and terminate the process. Prefer `std::exception` subtypes so the log can say *what* was thrown.
 
 ```mermaid
 flowchart TD
@@ -82,7 +82,7 @@ Two practical rules follow. First, sending an event never throws, so you cannot 
 | `push`/`send` to a dead or unknown `ActorId`, or to an actor with no handler for the type | A dead letter on the receiving core | Event dropped and disposed; sender keeps running | The receiving core: `getCoreStats().dead_letters`, a WARN line (the first 16, then one per power of two), its `DeadLetterHandler` — never the sender; design an explicit ack/timeout if the sender must know |
 | A watched actor ends, whatever ended it | One `qb::DownEvent{watched, reason}` to each watcher, after its destructor | Nothing else changes; the watcher decides | Each actor that called `watch()` on it — see [Supervision](#supervision) |
 | Peer closes, socket error, protocol violation | `on(event::disconnected&&)` | Connection disposed; event delivered to the I/O component | The actor's `disconnected` handler |
-| Callback exception (`async::callback`, `scoped_callback`) | Contained and logged on the timer; an inline `callback()` propagates | On the timer: caught by an internal `catch (...)` and logged at WARN with its `what()` (until 3.4: silently). Run inline -- `callback(fn)`, `callback(fn, delay <= 0)` -- `fn` throws into the caller, as a direct call does; `scoped_callback(fn, delay <= 0)` contains and logs it. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:1135`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:1353`) does **not** — it is owned by its handle and only marks itself fired | The log only — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
+| Callback exception (`async::callback`, `scoped_callback`) | Contained and logged on the timer; an inline `callback()` propagates | On the timer: caught by an internal `catch (...)` and logged at WARN with its `what()` (until 3.4: silently). Run inline -- `callback(fn)`, `callback(fn, delay <= 0)` -- `fn` throws into the caller, as a direct call does; `scoped_callback(fn, delay <= 0)` contains and logs it. `async::callback`'s `Timeout` (`src/qb/io/async/io.h:1197`) then deletes itself; `scoped_callback`'s `ScopedTimeout` (`src/qb/io/async/io.h:1415`) does **not** — it is owned by its handle and only marks itself fired | The log only — see [the callback footgun](#the-asynccallback-lifetime-footgun) |
 
 ### Dead letters: what reached no actor
 
@@ -222,7 +222,7 @@ qb has no Erlang-style supervision *tree*, but it ships the pieces one is made o
 
 ### Learning that an actor is gone: death watch
 
-`watch(id)`, from any actor, of an actor on any core, is answered by exactly one `qb::DownEvent{watched, reason}` — after the watched actor's destructor ran, whatever ended it: `killed`, `init_failed`, `init_threw`; at once with `unknown` for an id no actor holds; `core_stopped` when its core had stopped, or ended on an exception (`src/qb/core/DeathWatch.h:36-56`). Register `qb::DownEvent`, or the answer is an `unhandled` dead letter.
+`watch(id)`, from any actor, of an actor on any core, is answered by exactly one `qb::DownEvent{watched, reason}` — after the watched actor's destructor ran, whatever ended it: `killed`, `init_failed`, `init_threw`; at once with `unknown` for an id no actor holds; `core_stopped` when its core had stopped, or ended on an exception (`src/qb/core/DeathWatch.h:39-59`). Register `qb::DownEvent`, or the answer is an `unhandled` dead letter.
 
 ```cpp
 #include <qb/actor.h>
@@ -385,12 +385,12 @@ A throw from inside a callback on its timer does **not** reach the `VirtualCore`
 
 `callback()` with a positive timeout allocates a self-deleting `Timeout<F>` on the heap and hands ownership to the event loop. The closure runs at some *later* loop iteration. If that closure captures `this` (an actor) by raw pointer or reference, and the actor is destroyed before the timer fires, the callback dereferences freed memory. ASan does not always catch this — the timing is loop-dependent.
 
-`is_alive()` is **not** a guard for a callback that captures `this`: it reads a member of the actor, so calling it after destruction is already a use-after-free (`qb/src/qb/core/Actor.h:870-873`). Same-core execution does not extend the actor's lifetime. Bind the wait to the actor's cancellation scope with `spawn` and `co_await ctx.sleep(delay)`, then send a self-addressed event through the context; the coroutine must not access actor members after suspension (`qb/src/qb/core/Actor.h:1537-1538`).
+`is_alive()` is **not** a guard for a callback that captures `this`: it reads a member of the actor, so calling it after destruction is already a use-after-free (`qb/src/qb/core/Actor.h:870-873`). Same-core execution does not extend the actor's lifetime. Bind the wait to the actor's cancellation scope with `spawn` and `co_await ctx.sleep(delay)`, then send a self-addressed event through the context; the coroutine must not access actor members after suspension (`qb/src/qb/core/Actor.h:1538-1539`).
 
 Another option is to **own the timer with `scoped_callback`** so it is cancelled deterministically when the actor dies. `scoped_callback` returns `std::unique_ptr<ScopedTimeout<…>>`; store it as an actor member. When the actor is destroyed, the member's destructor stops the watcher and releases its registration, so the callback cannot run after the actor is gone:
 
 ```cpp
-// src: qb/src/qb/io/async/io.h:1353 (class ScopedTimeout), :1421, :1433-1440 (scoped_callback overloads)
+// src: qb/src/qb/io/async/io.h:1415 (class ScopedTimeout), :1483, :1495-1502 (scoped_callback overloads)
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <chrono>
@@ -425,7 +425,7 @@ The correct primitive for "continue **after the current event handler returns**,
 Use it when a handler must do something that is unsafe inline — above all, destroy or replace the very object it is running on:
 
 ```cpp
-// src: qb/src/qb/io/async/listener.h:2246 (qb::io::async::defer), :1618 (listener::defer)
+// src: qb/src/qb/io/async/listener.h:2392 (qb::io::async::defer), :1764 (listener::defer)
 // This connection is owned by std::shared_ptr and derives from
 // std::enable_shared_from_this<Connection>.
 void on(event::disconnected const &) {

@@ -27,7 +27,7 @@ Include the whole library through one umbrella header:
 
 using namespace qb::time_literals;   // needed for the 500ms / 2s / 10s literals used below
 ```
-<!-- src: qb/src/qb/patterns.h:18-21; qb/src/qb/system/time.h:116-118 (inline namespace qb::time_literals) -->
+<!-- src: qb/src/qb/patterns.h:18-21; qb/src/qb/system/time.h:118-120 (inline namespace qb::time_literals) -->
 
 > **Every timeout in this page's snippets is a chrono literal** (`500ms`, `2s`, `10s`). Those suffixes
 > are not available by default — `qb::time_literals` is an inline namespace inside `qb` that re-exports
@@ -51,24 +51,24 @@ this page only states what the patterns depend on.
 - **Single-writer actors.** Each actor runs on one `VirtualCore` thread; its handlers and the
   coroutines it spawns execute cooperatively on that thread, so the per-core state these patterns
   hold (quorum tallies, dedup caches, breaker state) needs no locking
-  (`qb/src/qb/core/patterns/scatter.h:155-157`, `qb/src/qb/core/patterns/idempotency.h:61-63`).
+  (`qb/src/qb/core/patterns/scatter.h:155-157`, `qb/src/qb/core/patterns/idempotency.h:85-87`).
 - **`ScopedCoroContext` carries the actor's id and cancellation scope.** A coroutine launched with
-  `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1514-1516`);
+  `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1515-1517`);
   inside `onInit()` or any handler you obtain the same context from `Actor::context()`
-  (`qb/src/qb/core/Actor.h:1570`, `:2444-2448`). The context exposes the safe send surface
+  (`qb/src/qb/core/Actor.h:1571`, `:2451-2455`). The context exposes the safe send surface
   (`push`, `push_to`, `broadcast`, `id`, `time` from `CoroContext`,
-  `qb/src/qb/core/Actor.h:1719,1739,1751,1760,1767,1775`) plus the scope token and cancellation-aware `sleep`
-  (`qb/src/qb/core/Actor.h:2325-2326,2338-2342,2366-2368`). **Never capture `this` past a `co_await`** — capture by
-  value (`qb/src/qb/core/Actor.h:1518-1520`).
+  `qb/src/qb/core/Actor.h:1720,1740,1752,1761,1768,1776`) plus the scope token and cancellation-aware `sleep`
+  (`qb/src/qb/core/Actor.h:2332-2333,2345-2349,2373-2375`). **Never capture `this` past a `co_await`** — capture by
+  value (`qb/src/qb/core/Actor.h:1519-1521`).
 - **Correlation via `CorrelatedEvent`.** A reply is routed back to its waiting coroutine by a
   `correlation_id` carried at a fixed base-class offset. `qb::CorrelatedEvent` holds that id
-  (`qb/src/qb/core/Event.h:867-868`); `qb::AskEvent` derives from it for the request/response API
-  (`qb/src/qb/core/Actor.h:1789`);
+  (`qb/src/qb/core/Event.h:877-878`); `qb::AskEvent` derives from it for the request/response API
+  (`qb/src/qb/core/Actor.h:1790`);
   `qb::PingEvent` / `qb::RequireEvent` derive from it for
-  discovery (`qb/src/qb/core/Event.h:890,909`). Because the id sits at a uniform offset, the
+  discovery (`qb/src/qb/core/Event.h:900,919`). Because the id sits at a uniform offset, the
   per-core continuation registry can deliver a reply even to an actor that is still *Activating*
   (inside `onInit()`), so the whole library works during init
-  (`qb/src/qb/core/Event.h:860-864`).
+  (`qb/src/qb/core/Event.h:870-874`).
 
 ### Cancellation, timeout and failure — the common contract
 
@@ -76,7 +76,7 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
 
 - **Cancel-on-kill.** When an actor is killed/destroyed its scope token is cancelled; any pattern
   parked on a cancellation-aware wait wakes within the next loop iteration and throws
-  `qb::io::async::cancelled_error` (`qb/src/qb/core/Actor.h:1507-1511`).
+  `qb::io::async::cancelled_error` (`qb/src/qb/core/Actor.h:1508-1512`).
 - **Timeouts throw.** A relative `qb::duration` timeout that elapses throws
   `qb::io::async::timeout_error`. A `timeout <= 0` waits indefinitely (until reply or kill)
   (`qb/src/qb/core/patterns/request.h:298-302`).
@@ -86,7 +86,7 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
   O(1) --, and in a red-black tree that the deadline itself carries otherwise -- a shorter timeout, a
   deadline `ask_by` propagates --, in O(log n) of the n deadlines pending on the core; a reply disarms
   it at the same cost, and nothing is allocated (since 3.4, Huly QB-1284; an arm used to walk back
-  over every later deadline of the core) (`qb/src/qb/core/detail/deadline_order.h:61-151`).
+  over every later deadline of the core) (`qb/src/qb/core/detail/deadline_order.h:62-175`).
 - **No teardown residual.** A cross-core ask leaves nothing for LeakSanitizer to report: qb's
   pattern tests run with it on in the `sanitize` lane (3.4, Huly QB-1246), where this page used to
   advise running them with leak detection off (`qb/tests/core/system/coroutine/ask-patterns.cpp:37-38`).
@@ -168,7 +168,7 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
   sending nothing, if the budget is already spent (`request.h:422-427`).
 
 The asker routes replies by calling `resolve_ask(e)` in its own `on(E&)` handler
-(`qb/src/qb/core/Actor.h:1590-1613`); one actor can both ask and answer the same event type
+(`qb/src/qb/core/Actor.h:1591-1614`); one actor can both ask and answer the same event type
 because `answer`/`resolve_ask` disambiguate replies from inbound requests
 (`qb/tests/core/system/coroutine/ask-patterns.cpp:22-23`).
 
@@ -189,7 +189,7 @@ it (Huly QB-1100). Its request and its reply then carry the same correlation id 
 tells them apart while the exchange is live: the first arrival is the request and reaches the handler — also when the handler calls
 `resolve_ask` before `answer` calls it again — and the next one is the answer, whatever its form: `reply()`,
 `push_reply()`, a copy of the request, a freshly built event, or the answer of an actor the request was forwarded
-to (see `ask_self_arrival` in `qb/src/qb/core/Actor.cpp:625-644`). The plain ask pays one compare for it at send time. Not from `onInit()`:
+to (see `ask_self_arrival` in `qb/src/qb/core/Actor.cpp:629-648`). The plain ask pays one compare for it at send time. Not from `onInit()`:
 a self-ask before `onInit()` completes could never be answered — the handlers run only afterwards — and throws
 `std::logic_error` at once (`qb/tests/core/system/coroutine/ask-self.cpp`).
 
@@ -262,7 +262,7 @@ sequenceDiagram
     Reg-->>Co: resume → returns filled E
     Note over Co: timeout → timeout_error · kill → cancelled_error
 ```
-<!-- Reflects qb/src/qb/core/patterns/request.h:315-319,467-474 and qb/src/qb/core/Actor.h:1590-1613 -->
+<!-- Reflects qb/src/qb/core/patterns/request.h:315-319,467-474 and qb/src/qb/core/Actor.h:1591-1614 -->
 
 ---
 
@@ -605,18 +605,18 @@ spawn([prod, count, to](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:144-145` |
-| `PubSub::subscribe` | `bool subscribe(ActorId who)` (idempotent; `true` when the next publication reaches `who`) | `pubsub.h:164-184` |
-| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:185-189` |
-| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:211-238` |
-| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:203-209` |
+| `qb::PubSub<Topic>` | `class PubSub : public qb::ServiceActor<PubSub<Topic>>` | `pubsub.h:267-268` |
+| `PubSub::subscribe` | `bool subscribe(ActorId who)` (idempotent; `true` when the next publication reaches `who`) | `pubsub.h:277-297` |
+| `PubSub::unsubscribe` | `void unsubscribe(ActorId who)` | `pubsub.h:298-302` |
+| `PubSub::publish` | `template <class... Args> void publish(Args const &...args)` | `pubsub.h:324-346` |
+| `PubSub::subscriber_count` | `std::size_t subscriber_count() const noexcept` | `pubsub.h:316-322` |
 
 `PubSub<Topic>` is a `ServiceActor` (one instance per `VirtualCore`); add it with
 `main.addActor<qb::PubSub<Topic>>(coreId)`. Same-core actors reach it via
 `getService<qb::PubSub<Topic>>()`. A subscriber calls `subscribe(id())` (and registers a `Topic`
 handler); a publisher calls `publish(args…)`, which builds a `Topic{args…}` and pushes a copy to
 every current subscriber. **Per-core by design** — a publication reaches subscribers on the bus's own
-core only; add a bus per core for cross-core topics (`pubsub.h:105-109`).
+core only; add a bus per core for cross-core topics (`pubsub.h:224-228`).
 
 `subscribe()` and `unsubscribe()` find the subscriber by its id, O(1) amortized whatever their number. A
 subscriber that dies without `unsubscribe()` stays in the list until the next sweep -- a `subscribe()` that
@@ -633,7 +633,7 @@ published meanwhile is wanted on activation and fits that bound. The list holds 
 sweep kept, plus one. `subscribe()` returns `true` when the next publication reaches the subscriber, now or once
 its `onInit()` completes, and refuses, returning `false`, an id of another core, a broadcast or an invalid one, and
 an actor that is dead, killed or whose activation has failed (since 3.4; 3.3 added it, and the next sweep dropped it). A
-publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:34-96`).
+publication walks the subscribers in the order they subscribed, whatever was removed (`pubsub.h:35-215`).
 
 ### Example
 
@@ -650,7 +650,7 @@ for (int i = 1; i <= publications; ++i)
 // Wiring (the bus is added first):
 main.addActor<qb::PubSub<Tick>>(0);
 ```
-<!-- src: qb/tests/core/system/patterns/pubsub-fanout.cpp:120-121,186-188,202 -->
+<!-- src: qb/tests/core/system/patterns/pubsub-fanout.cpp:126-127,192-194,208 -->
 
 ---
 
@@ -791,24 +791,24 @@ once.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:49-53` |
-| `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:67-229` |
+| `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:51-55` |
+| `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:92-283` |
 | `qb::dedup_reply_dies_quietly<Reply>` | `template <typename Reply> inline constexpr bool` — a program specialises it to `true` for its own reply | `idempotency.h:57-77` |
-| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:255-276` |
+| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:309-330` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
 request (added to your `Request<Resp>` subtype) and let the responder de-duplicate by it
-(`idempotency.h:1-9`, `:41-53`).
+(`idempotency.h:1-9`, `:43-55`).
 
 - `answer_idempotent` (1) consumes live or obsolete own responses via `resolve_ask(e)`, returning
   before cache lookup, effect or reply, (2) for a non-default key already in
   the cache, replies the cached response **without** running `fn`, otherwise (3) runs `fn`, caches
   the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`
-  (`idempotency.h:232-276`).
+  (`idempotency.h:286-330`).
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
-  member (`idempotency.h:55-230`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it and the list has let its node go -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:105-119`, `:137-149`, `:169-191`, `:194-217`).
+  member (`idempotency.h:79-284`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it and the list has let its node go -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:131-146`, `:167-192`, `:212-237`, `:248-271`).
 - That promise costs a replacement and a `clear()` a few moves. A reply whose destructor calls nothing of the
   program's needs none of it: the map knows it of a trivially copyable type, of the standard strings and of vectors of
   such replies, with the standard allocator, and a program says it of its own aggregate of those, at namespace scope,
@@ -972,8 +972,8 @@ public:
 
 The awaitable patterns work during actor activation: obtain the context with `Actor::context()` and
 `co_await` directly in `onInit()`. Replies reach the still-*Activating* asker through the
-continuation registry (`qb/src/qb/core/Actor.h:1554-1570`,
-`qb/src/qb/core/Event.h:860-864`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
+continuation registry (`qb/src/qb/core/Actor.h:1555-1571`,
+`qb/src/qb/core/Event.h:870-874`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
 `ask_any`, `ask_guarded`, `ask_quorum`, `ask_by`, `run_saga` and `rate_limiter` all inside `onInit()`
 (`qb/tests/core/system/init/init-patterns.cpp:105-107,166,203,260,295,327,367,398,503`).
 
@@ -1005,10 +1005,10 @@ qb::io::async::task<bool> onInit() override {
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:316,352,368`) |
-| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:145`) |
+| Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
-| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:257,69`) |
+| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:311,94`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:66`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 
@@ -1020,14 +1020,14 @@ qb::io::async::task<bool> onInit() override {
   per-event exception containment on the steady-state dispatch path. Validate before `answer`, or
   carry failure in the response payload (`request.h:459-466`).
 - **Capture by value, never `this`.** The scope token bounds a coroutine's lifetime but does not make
-  actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1518-1520`). The
+  actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1519-1521`). The
   long-lived resilience helpers (`CircuitBreaker`, `rate_limiter`, `bulkhead`) are held by
   `std::shared_ptr` and captured by value so they outlive the actor
   (`resilience.h:115-118`, `:268-271`, `:360-362`).
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
   the scope-bound timer guarantees no post-death flush (`aggregate.h:53-63`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add
-  a bus per core for cross-core topics (`pubsub.h:108-110`).
+  a bus per core for cross-core topics (`pubsub.h:227-229`).
 - **Supervision is cooperative by default.** A child must call `stop()` (or
   `notify_supervisor_down()`); a child that dies silently is not auto-restarted
   (`supervisor.h:136-146`) — unless the supervisor runs in `qb::supervision::watch` mode, which

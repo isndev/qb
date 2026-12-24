@@ -270,7 +270,7 @@ void AcceptActor::on(qb::io::async::event::disconnected const &) {
 }
 ```
 
-`push<NewSessionEvent>(server_id)` constructs the event in the **sender's** outbound pipe for that destination and returns a reference for in-place field assignment; the framework relocates it into the recipient's mailbox afterwards (`sender pipe → peer mailbox ring → receive buffer`). Moving the socket into `evt.socket` transfers the live file descriptor; nothing is duplicated. <!-- src: qb/src/qb/core/Actor.h:1085-1087 -->
+`push<NewSessionEvent>(server_id)` constructs the event in the **sender's** outbound pipe for that destination and returns a reference for in-place field assignment; the framework relocates it into the recipient's mailbox afterwards (`sender pipe → peer mailbox ring → receive buffer`). Moving the socket into `evt.socket` transfers the live file descriptor; nothing is duplicated. <!-- src: qb/src/qb/core/Actor.h:1086-1088 -->
 
 ### ServerActor — own sessions, bridge to the topic manager
 
@@ -555,14 +555,14 @@ The connection deadline and the reconnect delay are both five seconds. Both reco
 > `qb::io::async::callback([this]{ … connect(); }, RECONNECT_DELAY)`. That runs the lambda on the
 > actor's core with no extra thread — but the timer belongs to the **event loop**, not to the actor:
 > the timed overload heap-allocates a `Timeout` that the listener owns and that fires whatever
-> happened to the actor meanwhile. <!-- src: qb/src/qb/io/async/io.h:1332 -->
+> happened to the actor meanwhile. <!-- src: qb/src/qb/io/async/io.h:1394 -->
 > This program supplies the precondition: `_should_reconnect` is cleared only by
 > `ClientActor::disconnect()`, which nothing here calls, so when `InputActor` pushes
 > `qb::KillEvent` the actor would be destroyed with a five-second timer still holding `this`. An
 > `if (is_alive())` guard inside the lambda does not help — `is_alive()` is a member read
 > (`qb/src/qb/core/Actor.h:870-873`), so on a destroyed actor the guard *is* the use-after-free.
-> `spawn` puts the coroutine in the actor's cancellation scope (`qb/src/qb/core/Actor.h:1537-1538`),
-> which `Actor::kill()` cancels (`qb/src/qb/core/Actor.cpp:823-834`). Note the shape of the
+> `spawn` puts the coroutine in the actor's cancellation scope (`qb/src/qb/core/Actor.h:1538-1539`),
+> which `Actor::kill()` cancels (`qb/src/qb/core/Actor.cpp:827-847`). Note the shape of the
 > conversion: a coroutine may not touch actor state after a `co_await`, so the delay is captured by
 > value and everything that reads `_should_reconnect` or calls `connect()` moved into the
 > `ReconnectTickEvent` handler. The

@@ -34,7 +34,7 @@ or function, that symbol is named so you can verify it directly.
 
 - Each thread owns **exactly one** `qb::io::async::listener`, reachable through
   the `thread_local` static member `listener::current`
-  (`src/qb/io/async/listener.h:112,138`). Under `qb-core`, every `VirtualCore`
+  (`src/qb/io/async/listener.h:260,286`). Under `qb-core`, every `VirtualCore`
   worker thread has its own `listener::current`; the worker installs it before
   any I/O object is constructed on that core.
 - Every async object — `async::input<>`, `async::output<>`, `async::io<>`,
@@ -42,11 +42,11 @@ or function, that symbol is named so you can verify it directly.
   `Timeout<F>`, `ScopedTimeout<F>`, and the file and directory watchers — binds
   to `listener::current` **at construction**. `async::base` registers its libev
   watcher in its constructor and stops + unregisters it in its destructor
-  (`src/qb/io/async/io.h:227-228`, `:239-240`). The object **must be constructed and
+  (`src/qb/io/async/io.h:230-231`, `:242-243`). The object **must be constructed and
   destroyed on the same thread**; the libev watcher is not cross-thread safe.
 - The listener is **never locked**. All event handlers (`on()` methods) run
   sequentially on the listener's own thread, so I/O state needs no mutex or
-  atomic (`src/qb/io/async/listener.h:95-97`). This is a strictly stronger and
+  atomic (`src/qb/io/async/listener.h:243-245`). This is a strictly stronger and
   strictly single-threaded guarantee than `std::thread`-safety: `qb-io` objects
   are *not* `std::thread`-safe, they are *thread-confined*.
 - To reach an I/O object from another thread, go through the actor mailbox
@@ -54,12 +54,12 @@ or function, that symbol is named so you can verify it directly.
   destination core dequeues and dispatches the event on its own thread.
 - On Windows, the libev epoll backend is wepoll (IOCP). The loop must not run
   on one thread while another thread closes the same loop or its epoll handle
-  (`src/qb/io/async/listener.h:100-102`). One thread per listener satisfies this
+  (`src/qb/io/async/listener.h:248-250`). One thread per listener satisfies this
   contract; do not break it on Windows even for "read-only" access.
 
 Moving an async object is also forbidden. `async::base` declares no move
 operations of its own, and the embedded `_async_event` reference binds to the
-original object's address (`src/qb/io/async/io.h:220`). Copy is blocked at the
+original object's address (`src/qb/io/async/io.h:223`). Copy is blocked at the
 derived `input`/`output`/`io` level; a move would corrupt the listener
 registration. Hold these objects in place — by `shared_ptr`, in a session
 registry, or as a member — never relocate them.
@@ -69,7 +69,7 @@ registry, or as a member — never relocate them.
 ## 2. `async::init()` and listener teardown
 
 - `qb::io::async::init()` is a deliberate **no-op**
-  (`src/qb/io/async/listener.h:2172-2175`). `listener::current` is a
+  (`src/qb/io/async/listener.h:2318-2321`). `listener::current` is a
   self-initializing `thread_local`; `init()` exists only as an explicit
   "this thread uses qb-io" marker. It must **not** clear the listener: it is
   called from multi-threaded test fixtures that have already constructed objects
@@ -78,20 +78,20 @@ registry, or as a member — never relocate them.
 - To reset event-loop state (for example in a unit-test teardown), call
   `listener::current.clear()` directly — never via `init()`.
 - `listener::clear()` (and the destructor) **detach** watchers without
-  **deleting** them (`src/qb/io/async/listener.h:1158,1190-1191,1234-1236`). Each `async::base`
+  **deleting** them (`src/qb/io/async/listener.h:1303,1335-1336,1379-1381`). Each `async::base`
   still holds a reference to its embedded event, so the owning object's
   destructor performs the final unregister and delete. Deleting in `clear()`
   would leave a dangling `_async_event`.
 - `clear()` runs the loop four times with `EVRUN_NOWAIT`, not `EVRUN_ONCE`,
   because under a monotonic-clock + timerfd libev build the loop can pick a
   multi-million-second wait time when `timercnt == 0`, which would wedge thread
-  teardown (`src/qb/io/async/listener.h:1244-1249`). This is intentional; do not
+  teardown (`src/qb/io/async/listener.h:1389-1394`). This is intentional; do not
   "simplify" it to a single `EVRUN_ONCE`.
 - `clear()` runs no deferred callback. It holds the queue for the whole
   call and drops it on entry and again on exit, so work deferred while it
   tears down — by a released closure, by the capture of a loop-owned timer it
   destroys, by a coroutine its flush passes resume — is dropped and its captured
-  state released, never run (`src/qb/io/async/listener.h:1170-1181,1252`; Huly
+  state released, never run (`src/qb/io/async/listener.h:1315-1326,1397`; Huly
   QB-276). Called from a deferred callback, it also ends that drain — and every
   drain on the stack, when that callback runs under a turn another one opened
   (section 3): what it drops counts as taken off the queue, which is what each
@@ -111,7 +111,7 @@ registry, or as a member — never relocate them.
   coroutine body or an actor handler that is already executing under
   `CoroutineScheduler::run_ready()`. `ensure_not_inside_ready_drain()` asserts
   in debug builds and throws `std::logic_error` in release
-  (`src/qb/io/async/listener.h:2192`).
+  (`src/qb/io/async/listener.h:2338`).
 - The same applies to the synchronous coroutine bridges `run_sync()` and
   `run_for()` (`src/qb/io/async/coroutine/utils.h:302`, `:228`): they are for
   test setup/teardown and non-coroutine entry points only. Each calls
@@ -120,7 +120,7 @@ registry, or as a member — never relocate them.
   (`src/qb/io/async/coroutine/utils.h:305`, `:229`). A second, deeper
   per-scheduler `in_run_ready_` guard inside `run_ready()` itself makes a
   nested drain a no-op: it resumes nothing and returns `0`
-  (`src/qb/io/async/coroutine/scheduler.h:900-902`). That is what the member
+  (`src/qb/io/async/coroutine/scheduler.h:972-974`). That is what the member
   `listener::run()` meets when it is nested inside a drain — the library
   drains `Redis::await()` and `Transaction::await()` run one from a coroutine
   body: the pass runs its watchers and deferred callbacks and leaves the
@@ -176,7 +176,7 @@ registry, or as a member — never relocate them.
   message processing within the same thread; the flag is the read pass's own
   -- since 3.4 `start()` and `reset_io_state()` no longer zero it, so a handler
   that re-arms its component stays guarded until it returns
-  (`src/qb/io/async/io.h:2558-2567`). This is intra-thread re-entrance
+  (`src/qb/io/async/io.h:2620-2629`). This is intra-thread re-entrance
   protection, not cross-thread synchronization.
 
 > **`run_once()` footgun.** The bundled libev disables timerfd by default — the
@@ -184,7 +184,7 @@ registry, or as a member — never relocate them.
 > Built with `-DQB_EV_USE_TIMERFD=ON` and with only `ev_io` watchers active
 > (no heap timers, `timercnt == 0`), a single `run_once()` can block for libev's
 > internal maximum wait time. Drive manual pumps with `run_until(...)` or
-> `run(EVRUN_NOWAIT)` instead (`src/qb/io/async/listener.h:2255-2258`).
+> `run(EVRUN_NOWAIT)` instead (`src/qb/io/async/listener.h:2401-2404`).
 
 ---
 
@@ -192,30 +192,30 @@ registry, or as a member — never relocate them.
 
 - `async::callback(func)` with no duration, or with a non-positive duration,
   runs `func()` **inline immediately** — not on the next loop iteration
-  (`src/qb/io/async/io.h:1322-1324`, `:1300-1301`). `Timeout<F>` and `ScopedTimeout<F>`
+  (`src/qb/io/async/io.h:1384-1386`, `:1362-1363`). `Timeout<F>` and `ScopedTimeout<F>`
   mirror this fire-immediately semantics in their constructors.
 - `async::callback(func, timeout)` with a positive duration creates a
   self-deleting `Timeout<F>` on the heap, which registers a libev timer.
   `Timeout<F>` owns its own lifetime and calls `delete this` when it fires
-  (`src/qb/io/async/io.h:1275`). Do not store, delete, or otherwise hold a
+  (`src/qb/io/async/io.h:1337`). Do not store, delete, or otherwise hold a
   `Timeout<F>` — it is fire-and-forget by design.
 - For a timer you can **cancel or own**, use `async::scoped_callback(...)` /
-  `ScopedTimeout<F>` (`src/qb/io/async/io.h:1353,1435`). These are caller-owned
+  `ScopedTimeout<F>` (`src/qb/io/async/io.h:1415,1497`). These are caller-owned
   via `unique_ptr`; cancellation is destroying or reusing the object. They do
   not participate in the `delete this` dance.
 - `Timeout` and `RegisteredKernelEvent` use per-instantiation, thread-local LIFO
   freelists (custom `operator new` / `operator delete`). A steady-state
   `callback()` performs **zero** `malloc`/`free` once the pool is warm
-  (`src/qb/io/async/io.h:1184-1202,1222-1224` and `src/qb/io/async/listener.h:246-264,282-285`). At the thread's exit an RAII owner
+  (`src/qb/io/async/io.h:1246-1264,1284-1286` and `src/qb/io/async/listener.h:403-411,423-425`). At the thread's exit an RAII owner
   marks the pool unavailable and releases every parked aligned block. A later
   delete observes that mark and falls back to global aligned delete, so it never
   parks a block nothing would release. `ScopedTimeout` itself has no separate
   object pool; its registered watcher uses the watcher pool.
-  (`src/qb/io/async/io.h:1150-1187,1210-1224`; `src/qb/io/async/listener.h:209-250,272-285`)
+  (`src/qb/io/async/io.h:1212-1249,1272-1286`; `src/qb/io/async/listener.h:357-400,413-425`)
 - All timeout, interval, and delay parameters in this layer are
   `qb::duration` (`std::chrono::nanoseconds`); the only raw `double` is libev's
   `ev_tstamp` (seconds) at the `qb::detail::to_ev_seconds` /
-  `from_ev_seconds` seam (`src/qb/io/async/io.h:309`). The retired
+  `from_ev_seconds` seam (`src/qb/io/async/io.h:312`). The retired
   pre-2.0 capitalized time identifiers appear nowhere in this layer and must
   never be reintroduced; the canonical vocabulary is `qb::duration`,
   `qb::mono_time`, and `qb::wall_time`
@@ -280,20 +280,20 @@ registry, or as a member — never relocate them.
 - `disconnect(0)` is remapped to `user_initiated` (`1`) because internally
   `_reason == 0` is the sentinel for "no disconnect pending"; the `peer_closed`
   (`0`) code is generated automatically on kernel EOF
-  (`src/qb/io/async/io.h:2358`).
+  (`src/qb/io/async/io.h:2420`).
 - `dispose()` is **idempotent** — guarded by `_is_disposed`, it runs once
-  (`src/qb/io/async/io.h:2827-2830`). It fires `on(event::disconnected)` if the
+  (`src/qb/io/async/io.h:2889-2892`). It fires `on(event::disconnected)` if the
   derived class implements it; for a server-owned object it then stops the
   watcher and notifies `server().disconnected(id())`, otherwise it stops the
   watcher, ends the transport and fires `on(event::dispose)`.
 - A standalone object's `dispose()` **ends its transport** once the watcher is
-  stopped (`src/qb/io/async/io.h:5812-5818`), after `on(event::disconnected)`
+  stopped (`src/qb/io/async/io.h:5946-5952`), after `on(event::disconnected)`
   — which still sees it as the connection left it — and before
   `on(event::dispose)`, the one hook that may free the object -- but an
   object derived from `destructible_in_handlers<T>`, which may be freed in
   any of its handlers (3.4, `src/qb/io/async/destructible.h:294-319`)
   (`src/qb/io/async/teardown.h:397-443`). Who ended the connection is read
-  before the hooks run (`src/qb/io/async/io.h:5755-5760`): no reason of the
+  before the hooks run (`src/qb/io/async/io.h:5889-5894`): no reason of the
   object's and a protocol still ok mean the peer's EOF or a socket error did,
   and the transport is closed — `disconnect()` when it has one, then
   `close()` — so a client whose peer hung up keeps no CLOSE_WAIT socket.
@@ -357,7 +357,7 @@ registry, or as a member — never relocate them.
   and nothing is written after a reset
   (`src/qb/io/async/teardown.h:294-299`). What is queued is
   read before `on(event::disconnected&&)` runs and again after it
-  (`src/qb/io/async/io.h:5757`), and the stream is judged
+  (`src/qb/io/async/io.h:5891`), and the stream is judged
   before it: a hook that empties the queue, or closes the transport itself,
   does not make a cut stream whole. One write on a non-blocking
   socket, never retried: a socket that cannot take it is closed without it.
@@ -365,7 +365,7 @@ registry, or as a member — never relocate them.
   resumes (`src/qb/io/tcp/ssl/socket.cpp:1199-1233`).
 - A **server session** is released by its server whoever ended the
   connection, its watcher stopped first
-  (`src/qb/io/async/io.h:5786-5808`): a disposed session somebody
+  (`src/qb/io/async/io.h:5920-5942`): a disposed session somebody
   still holds — `server.session(id)` is a `shared_ptr` — was dispatched on
   every loop pass until it was let go. One that ended its own connection
   (`disconnect()`, a framing error) with everything it had queued written
@@ -381,17 +381,17 @@ registry, or as a member — never relocate them.
 - A session a server accepted **closes after its peer** when its
   `close_after_deliver()` has delivered everything (Huly QB-1089): after
   `event::eos` the write path begins a lingering close
-  (`src/qb/io/async/io.h:3772-3774`) instead of disposing — the sending side is shut
+  (`src/qb/io/async/io.h:3831-3833`) instead of disposing — the sending side is shut
   down, the input is reset and only reads are watched
-  (`src/qb/io/async/io.h:3696-3721`); every later dispatch that reads or
-  writes nothing drops what arrived (`src/qb/io/async/io.h:5629-5633`,
-  `:3788-3803`) until the peer's EOF, a socket error or the bound —
+  (`src/qb/io/async/io.h:3755-3780`); every later dispatch that reads or
+  writes nothing drops what arrived (`src/qb/io/async/io.h:5763-5767`,
+  `:3847-3862`) until the peer's EOF, a socket error or the bound —
   `linger()`, 2 s by default, `set_linger()` — ends it at the error label,
   which disposes as for any graceful close. A session whose read cap is 0
   can drain nothing: its linger ends at the first octet that arrives. The bound's timer only flags the
-  expiry and feeds the watcher (`src/qb/io/async/io.h:3807-3810`): the
+  expiry and feeds the watcher (`src/qb/io/async/io.h:3866-3869`): the
   session, which owns the timer, is never disposed from under it. `dispose()`
-  releases the timer whatever ended the linger (`src/qb/io/async/io.h:5758`),
+  releases the timer whatever ended the linger (`src/qb/io/async/io.h:5892`),
   `disconnect()` still aborts at once, a server's teardown destroys a lingering
   session with no wait, and `extractSession()` takes one out of it
   (`src/qb/io/async/io_handler.h:376-377`). Closing at once closed a socket
@@ -410,7 +410,7 @@ registry, or as a member — never relocate them.
   logs a CRIT line, as `tcp::server` does; it used to throw.
 - For the entire duration of `on(event::io)`, the handler holds a
   `std::shared_ptr<void> _self_guard` to itself — acquired before any branch
-  that can reach `dispose()` (`src/qb/io/async/io.h:2556-2578,5416-5442`). This means a user
+  that can reach `dispose()` (`src/qb/io/async/io.h:2618-2640,5550-5576`). This means a user
   who releases the last external `shared_ptr` from inside `on(disconnected)`
   cannot trigger a use-after-free in the rest of `dispose()`. The guard is typed
   `shared_ptr<void>` so it works even when `_Derived` inherits
@@ -483,9 +483,9 @@ The protocol base class `IProtocol` / `AProtocol<_IO_>` lives in
   snapshots the **old** protocol pointer and its `should_flush()` before calling
   `onMessage()`, because `onMessage()` may `switch_protocol()` (handshake or
   upgrade) or `clear_protocols()` — the flush must use the old protocol's policy
-  (`src/qb/io/async/io.h:2415-2416`). A protocol cleared there is destroyed once
+  (`src/qb/io/async/io.h:2477-2478`). A protocol cleared there is destroyed once
   the read pass has returned, never under its own `onMessage()`
-  (`src/qb/io/async/io.h:2625`; since 3.4, Huly QB-1278).
+  (`src/qb/io/async/io.h:2687`; since 3.4, Huly QB-1278).
 - **A protocol is not destroyed under a pass**: the read loop's dispatch, or
   one the component opened with `protocol_pass()` around a protocol member
   function it runs outside the read loop
@@ -517,25 +517,25 @@ relies on:
 
 - **No message reaches the protocol under a suspension.** The message whose
   handler suspends is the last of its read pass
-  (`src/qb/io/async/io.h:5163-5168`); a dispatch that comes while suspended
+  (`src/qb/io/async/io.h:5220-5225`); a dispatch that comes while suspended
   reads nothing for the application and is served, never an error
-  (`src/qb/io/async/io.h:5456-5473`, `:4021-4050`).
+  (`src/qb/io/async/io.h:5590-5607`, `:4080-4109`).
 - **`resume_reading()` never calls a handler.** What the suspension retained is
   sliced by a dispatch the resume asks of the loop
-  (`src/qb/io/async/io.h:3966-3981`), before anything is read again, so the
+  (`src/qb/io/async/io.h:4025-4040`), before anything is read again, so the
   peer's end is seen after it, once. That slice is owed until it is made: a
   `stop()` that drops the dispatch, or a resume made while stopped, is made
-  good by the next `start()` (`src/qb/io/async/io.h:4305-4313`).
+  good by the next `start()` (`src/qb/io/async/io.h:4364-4372`).
 - **Nothing re-arms readability for the application under a suspension**:
   `ready_to_read()`, a drain of the output, an empty write arm, output left
-  queued, a `start()` (`src/qb/io/async/io.h:4322-4323`, `:3909-3913`).
+  queued, a `start()` (`src/qb/io/async/io.h:4381-4382`, `:3968-3972`).
   Readability is watched under a suspension only for a TLS handshake under
   way, a lingering close reading its peer out and a close under way
-  (`src/qb/io/async/io.h:3926-3928`).
+  (`src/qb/io/async/io.h:3985-3987`).
 - **The state is the connection's.** One byte
-  (`src/qb/io/async/io.h:173`) that lasts until the resume or until
+  (`src/qb/io/async/io.h:176`) that lasts until the resume or until
   `dispose()` has told `on(event::disconnected&&)`, which still reads it
-  (`reading_paused()`, `src/qb/io/async/io.h:5779-5782`), and that
+  (`reading_paused()`, `src/qb/io/async/io.h:5913-5916`), and that
   `reset_io_state()` and `reset_for_reconnect()` clear. `start()` neither sets
   nor clears it, and it does not follow an extracted transport.
 - **A suspended component is not told that its peer closed** until it writes or
@@ -549,7 +549,7 @@ with I/O lifetime are:
 
 - The entire layer is **strictly mono-thread (cooperative)**. One
   `CoroutineScheduler` belongs to exactly one thread — the VirtualCore worker or
-  the listener's I/O thread (`src/qb/io/async/coroutine/scheduler.h:214-218`).
+  the listener's I/O thread (`src/qb/io/async/coroutine/scheduler.h:262-266`).
   Resuming or pushing from another thread is undefined behavior; cross-thread
   wake-ups go through the actor mailbox.
 - A thread's scheduler is its `listener::current` loop's, created on first use:
@@ -558,7 +558,7 @@ with I/O lifetime are:
   is bound, so a waiter queued before anything bound a scheduler is drained by
   that loop. `schedule_via_current()` used to assert in debug and drop the
   handle in release, and `current()` to create a private scheduler no loop pumped
-  (`src/qb/io/async/coroutine/scheduler.h:1014-1018`, `:1465-1475`).
+  (`src/qb/io/async/coroutine/scheduler.h:1086-1090`, `:1600-1634`).
 - **Awaiters must remain alive until `await_resume()`**
   (`src/qb/io/async/coroutine/awaiter.h:30-33`). Never create a temporary
   awaiter that goes out of scope before resumption; watchers are stopped in
@@ -577,11 +577,11 @@ with I/O lifetime are:
   QB-1246).
 - `spawn()` takes ownership of the coroutine handle and runs it to completion
   even if the original `task` object is destroyed
-  (`src/qb/io/async/coroutine/scheduler.h:605-620`). Pass a callable to `spawn`
+  (`src/qb/io/async/coroutine/scheduler.h:653-668`). Pass a callable to `spawn`
   **without invoking it** (`spawn(f)`, not `spawn(f())`): creating a coroutine
   from a temporary lambda with reference or loop-variable captures dangles after
   the first suspension. `spawn(Callable)` moves the closure into an owning frame
-  (`src/qb/io/async/coroutine/scheduler.h:759-765`).
+  (`src/qb/io/async/coroutine/scheduler.h:811-817`).
 
 ---
 
@@ -602,7 +602,7 @@ with I/O lifetime are:
 - A default-constructed socket is **uninitialized**; call `init()` before any
   connect/accept/read/write. The success conventions differ and cannot be
   treated uniformly (`src/qb/io/tcp/socket.h:133`,
-  `src/qb/io/udp/socket.h:134`, `src/qb/io/tcp/ssl/socket.h:594`):
+  `src/qb/io/udp/socket.h:152`, `src/qb/io/tcp/ssl/socket.h:594`):
   - `tcp::socket::init(int af)` returns `int` (`0` = success).
   - `udp::socket::init(int af)` returns `bool` (`true` = success).
   - `ssl::socket::init(SSL*)` returns `void` and adopts the supplied handle.
@@ -620,13 +620,13 @@ with I/O lifetime are:
   the TCP phase (the TLS handshake is unbounded), and `udp::socket::read_timeout`
   returns `-ETIMEDOUT` on expiry, whereas a generic non-blocking "no data" read
   returns `0` (`src/qb/io/tcp/ssl/socket.h:616-618,642-644`,
-  `src/qb/io/udp/socket.cpp:265`).
+  `src/qb/io/udp/socket.cpp:270`).
 - The `file_watcher<>` / `directory_watcher<>` **own the watched path string for
   the watcher's lifetime**. Their `start()` takes a `std::filesystem::path`, but
   qev's `ev_stat` stores the narrow `const char *` it is given **without
   copying** (`src/qb/ev/ev++.h:785`). `start()` therefore stashes
   `fpath.string()` in the watcher's own `_watched_path` member and passes
-  `_watched_path.c_str()` to the watcher (`src/qb/io/async/io.h:1541-1542`, `:1737-1738`).
+  `_watched_path.c_str()` to the watcher (`src/qb/io/async/io.h:1603-1604`, `:1799-1800`).
   Do not pass a temporary's `c_str()` straight to the underlying `ev::stat`, and
   do not reassign or shrink `_watched_path` while the watcher is armed — the
   pointer libev holds would dangle and the next stat poll would read freed memory.

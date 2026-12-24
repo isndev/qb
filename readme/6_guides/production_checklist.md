@@ -140,7 +140,7 @@ qb caps inbound work per connection to resist oversized-message denial of servic
 
 Every protocol-driven I/O component carries a `_max_message_size`, initialized to `QB_MAX_MESSAGE_SIZE` (**100 MB** by default — note that a stale doc comment on `max_message_size()` in `qb/io/async/io.h` says 10 MB; the macro definition in `config.h` is the source of truth). A frame larger than the limit marks the protocol invalid and disconnects with reason `-2` ("message too large").
 
-<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1460,1801,3652 (_max_message_size members), :2400-2403,:5095-5098 (reason -2, message too large) -->
+<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1522,1863,3711 (_max_message_size members), :2462-2465,:5152-5155 (reason -2, message too large) -->
 
 100 MB is generous for most services. Lower it per component to match the largest legitimate message you accept:
 
@@ -151,7 +151,7 @@ this->set_max_message_size(1 * 1024 * 1024);
 
 You can read the active limit back with `max_message_size()`. Setting it too low rejects legitimate traffic; too high re-opens the DoS surface — size it to the workload.
 
-<!-- src: qb/src/qb/io/async/io.h:2164-2167 (max_message_size), :2191-2192 (set_max_message_size); the second copy lives on the bidirectional base, :4605-4607, :4636-4637 -->
+<!-- src: qb/src/qb/io/async/io.h:2226-2229 (max_message_size), :2253-2254 (set_max_message_size); the second copy lives on the bidirectional base, :4662-4664, :4693-4694 -->
 
 The framework also defines input/output buffer ceilings in the same header for the same reason; see [config.h](../../src/qb/io/config.h) for `QB_MAX_MESSAGE_SIZE` and the buffer-limit macros, all overridable at compile time with `-D`.
 
@@ -245,11 +245,11 @@ Two related options affect diagnostics rather than the file logger: `QB_STDOUT_L
 
 `qb::Main::start()` installs handlers for **both** `SIGINT` and `SIGTERM` automatically (in both async and synchronous modes), before it launches its cores: a signal that arrives while the engine starts already shuts it down (Huly QB-1070). The handler is async-signal-safe: it bumps that signal's own generation and a global `_signal_generation` counter that each `VirtualCore` polls every loop iteration — one `SignalEvent` per signal raised, so a signal raised after a `SIGTERM` can never hide it — and the write is observed within the configured mailbox latency and the engine shuts down gracefully.
 
-<!-- src: qb/src/qb/core/Main.cpp:535-546 (onSignal), :995-1005 (install_default_signals registers SIGINT + SIGTERM), :848 (start(): installed before any core is launched, both modes) -->
+<!-- src: qb/src/qb/core/Main.cpp:535-546 (onSignal), :996-1006 (install_default_signals registers SIGINT + SIGTERM), :849 (start(): installed before any core is launched, both modes) -->
 
 On POSIX the handler is installed with `sigaction` (no `SA_RESETHAND`, with `SA_RESTART`), so a *second* `SIGINT` still triggers the graceful path rather than the historical System-V behavior of resetting to default and terminating the process. On Windows, `std::signal` is used.
 
-<!-- src: qb/src/qb/core/Main.cpp:952-970 (install_signal incl. comment + sigaction body) -->
+<!-- src: qb/src/qb/core/Main.cpp:953-971 (install_signal incl. comment + sigaction body) -->
 
 `SIGINT` and `SIGTERM` need no explicit registration. To receive an additional
 platform signal such as `SIGHUP`, register it after constructing the engine and
@@ -279,13 +279,13 @@ int main() {
 
 The three signal entry points are static and `noexcept`: `registerSignal(signum)` routes the signal to the graceful-shutdown handler, `unregisterSignal(signum)` restores the OS default disposition (`SIG_DFL`), and `ignoreSignal(signum)` sets `SIG_IGN`.
 
-<!-- src: qb/src/qb/core/Main.cpp:1015-1028 (registerSignal / unregisterSignal / ignoreSignal) -->
+<!-- src: qb/src/qb/core/Main.cpp:1016-1029 (registerSignal / unregisterSignal / ignoreSignal) -->
 
 > **Both** `SIGINT` and `SIGTERM` are registered automatically by `start()`, so the signal most container runtimes and service managers send on shutdown already gets the graceful drain — you do not need to register it. `registerSignal()` is for the non-terminal signals (`SIGHUP`, `SIGUSR1`, …), which are delivered as a `qb::SignalEvent` but do **not** kill anything unless you override `on(qb::SignalEvent &)`.
 
 `qb::Main::stop()` is itself async-signal-safe and may be called from a signal handler; it raises SIGINT's generation the same way and leaves the heavier `std::stop_source` broadcast to `~Main()` / `join()` where normal thread synchronization is safe.
 
-<!-- src: qb/src/qb/core/Main.cpp:906-915 (stop) -->
+<!-- src: qb/src/qb/core/Main.cpp:907-916 (stop) -->
 
 **Checklist**
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:895-897 (LOG_CRIT/stderr on init failure), :901-904 (hasError), qb/src/qb/io/async/io.h:2400-2403,5095-5098 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:993,1036,1011 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:229 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:896-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:2462-2465,5152-5155 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:993,1036,1011 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:229 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 
