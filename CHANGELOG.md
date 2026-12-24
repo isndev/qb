@@ -1538,6 +1538,15 @@ policy.
 
 ### Fixed
 
+- **A date the wall clock does not hold is its nearer end or "no", never another date (Huly QB-1284).** With libstdc++
+  the clock counts nanoseconds and ends in 2262: `parse_utc("9999-12-31T00:00:00Z", ...)`, `wall_from_unix_seconds()`,
+  `wall_from_unix_millis()` and `date::to_wall_time()` overflowed and gave the year 1816. `parse_utc()` and
+  `from_iso8601()` now answer `std::nullopt`; the others, which have no "no", give `wall_time::min()` or
+  `wall_time::max()`. `qb::date` holds the days an int32 counts, on every platform, and stops at its ends;
+  `date::parse()` says no past them; `year_month_day()` answers a value that is not `ok()` past the year 32767, not
+  another year. `unix_nanos()`, `calendar_interval::to_micros()` and `from_ev_seconds()` stop at their limits, and no
+  text of a time of day or of an interval is cut at an `int` of hours. `tests/core/unit/system/time-edge.cpp` sweeps
+  each limit.
 - **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
   QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
   builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that

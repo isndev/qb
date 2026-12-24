@@ -994,7 +994,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   (`qb::mono_now()`, since Huly QB-1194): a step of the time of day moves none of them. `ev_now()` is the loop's
   time of day: never measure a span on it. The retired tokens
   `qb::Timestamp`, `qb::Duration`, `qb::TimePoint`, `to_timestamp(`, `to_time_point(` no longer exist —
-  never emit them. _(time.h:8-25, aliases :93, :96, :99)_
+  never emit them. _(time.h:8-25, aliases :94, :97, :100)_
 - **`qb::string<N>` silently truncates** anything past capacity `N` (only `at()` / out-of-range
   `substr` throw). _(string.h:289)_ Its value is its `size()` characters: comparisons, searches and
   `operator<<` span that whole length, an interior `'\0'` included, as `std::string`'s do. A char

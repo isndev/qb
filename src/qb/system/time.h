@@ -63,6 +63,7 @@
 #include <iomanip>
 #include <limits>
 #include <optional>
+#include <ratio>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -117,6 +118,51 @@ using namespace std::chrono_literals;
 } // namespace time_literals
 
 // ---------------------------------------------------------------------------
+// What the wall clock holds
+// ---------------------------------------------------------------------------
+//
+// `wall_time` is an int64 count of the C++ library's own tick, so the dates it holds depend on the library: 1677-09-21 to
+// 2262-04-11 with libstdc++ (a nanosecond), the years -290308 to 294247 with libc++ (a microsecond), about -27258 to 31197
+// with Microsoft's (100 ns). A date outside them is never read as another date. A conversion that can answer "no" does
+// (parse_utc, from_iso8601: std::nullopt); one that cannot gives the end of the clock on that side, wall_time::min() or
+// wall_time::max(): "9999-12-31" stays a date far ahead. The arithmetic operators of an instant are std::chrono's and
+// check nothing.
+
+namespace detail {
+
+/// Whether the wall clock holds the instant @p count units of @p Unit (seconds, milliseconds, ...) from the Unix epoch.
+template <typename Unit>
+[[nodiscard]] constexpr bool
+wall_holds(std::int64_t count) noexcept {
+    using ticks = wall_time::duration;
+    if constexpr (std::ratio_less_equal_v<typename Unit::period, ticks::period>)
+        return true; // a unit no longer than the tick: every int64 of it fits
+    else
+        return count >= std::chrono::duration_cast<Unit>(ticks::min()).count()
+               && count <= std::chrono::duration_cast<Unit>(ticks::max()).count();
+}
+
+/// That instant, or the end of the clock on its side when the clock does not hold it.
+template <typename Unit>
+[[nodiscard]] constexpr wall_time
+wall_from_count(std::int64_t count) noexcept {
+    if (!wall_holds<Unit>(count))
+        return count < 0 ? wall_time::min() : wall_time::max();
+    return wall_time{std::chrono::duration_cast<wall_time::duration>(Unit{count})};
+}
+
+/// @p tp moved by @p span, or the end of the clock on that side when the sum passes it: a lifetime counted from now.
+[[nodiscard]] constexpr wall_time
+wall_after(wall_time tp, duration span) noexcept {
+    const auto step = std::chrono::duration_cast<wall_time::duration>(span);
+    if (step > wall_time::duration::zero() ? tp > wall_time::max() - step : tp < wall_time::min() - step)
+        return step > wall_time::duration::zero() ? wall_time::max() : wall_time::min();
+    return tp + step;
+}
+
+} // namespace detail
+
+// ---------------------------------------------------------------------------
 // Unix-epoch scalar extraction (wire / logging boundaries)
 // ---------------------------------------------------------------------------
 
@@ -140,25 +186,36 @@ unix_micros(wall_time tp) noexcept {
     return std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
 }
 
-/// Whole nanoseconds since the Unix epoch.
+/// Whole nanoseconds since the Unix epoch. An int64 of them ends in 1677 and in 2262: an instant past that, which a clock
+/// with a longer tick holds, gives the nearer int64 limit.
 [[nodiscard]] inline std::int64_t
 unix_nanos(wall_time tp) noexcept {
+    using ticks = wall_time::duration;
+    if constexpr (std::ratio_greater_v<ticks::period, std::nano>) {
+        if (tp.time_since_epoch() > std::chrono::duration_cast<ticks>(std::chrono::nanoseconds::max()))
+            return std::numeric_limits<std::int64_t>::max();
+        if (tp.time_since_epoch() < std::chrono::duration_cast<ticks>(std::chrono::nanoseconds::min()))
+            return std::numeric_limits<std::int64_t>::min();
+    }
     return std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
 }
 
-/// Build a wall instant from whole seconds since the Unix epoch.
+/// Build a wall instant from whole seconds since the Unix epoch. A date the clock does not hold gives its nearer end,
+/// wall_time::min() or wall_time::max().
 [[nodiscard]] inline wall_time
 wall_from_unix_seconds(std::int64_t s) noexcept {
-    return wall_time{std::chrono::seconds{s}};
+    return detail::wall_from_count<std::chrono::seconds>(s);
 }
 
-/// Build a wall instant from whole milliseconds since the Unix epoch.
+/// Build a wall instant from whole milliseconds since the Unix epoch. A date the clock does not hold gives its nearer end,
+/// like wall_from_unix_seconds.
 [[nodiscard]] inline wall_time
 wall_from_unix_millis(std::int64_t ms) noexcept {
-    return wall_time{std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::milliseconds{ms})};
+    return detail::wall_from_count<std::chrono::milliseconds>(ms);
 }
 
-/// Build a wall instant from whole nanoseconds since the Unix epoch.
+/// Build a wall instant from whole nanoseconds since the Unix epoch. Every int64 is a date each of the clocks holds; one
+/// with a longer tick drops what is finer than it.
 [[nodiscard]] inline wall_time
 wall_from_unix_nanos(std::int64_t ns) noexcept {
     return wall_time{std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds{ns})};
@@ -241,6 +298,21 @@ scan_literal(std::string_view sv, std::size_t &pos, char c) noexcept {
     return true;
 }
 
+/// "HH:MM:SS", or "HH:MM:SS.ffffff" when @p micros is positive. The hours are as many as they are: 292 277 years of them
+/// in microseconds, more than an int counts.
+[[nodiscard]] inline std::string
+format_hms(std::int64_t total_seconds, int micros) {
+    const auto hour   = static_cast<long long>(total_seconds / 3600);
+    const int  minute = static_cast<int>((total_seconds % 3600) / 60);
+    const int  second = static_cast<int>(total_seconds % 60);
+    char       buf[64];
+    if (micros > 0)
+        std::snprintf(buf, sizeof(buf), "%02lld:%02d:%02d.%06d", hour, minute, second, micros);
+    else
+        std::snprintf(buf, sizeof(buf), "%02lld:%02d:%02d", hour, minute, second);
+    return std::string(buf);
+}
+
 } // namespace detail
 
 /// Thread-safe, portable UTC breakdown of a `time_t` (replacement for gmtime_r /
@@ -285,7 +357,7 @@ safe_gmtime(std::time_t t, std::tm &out) noexcept {
 /// _mkgmtime). Inverse of safe_gmtime; exact for all dates including pre-1970.
 [[nodiscard]] inline std::time_t
 safe_timegm(const std::tm &in) noexcept {
-    const std::int64_t days = detail::days_from_civil(static_cast<std::int64_t>(in.tm_year) + 1900, static_cast<unsigned>(in.tm_mon + 1),
+    const std::int64_t days = detail::days_from_civil(static_cast<std::int64_t>(in.tm_year) + 1900, static_cast<unsigned>(in.tm_mon) + 1u,
                                                       static_cast<unsigned>(in.tm_mday));
     return static_cast<std::time_t>(days * 86400 + static_cast<std::int64_t>(in.tm_hour) * 3600 + static_cast<std::int64_t>(in.tm_min) * 60
                                     + static_cast<std::int64_t>(in.tm_sec));
@@ -329,26 +401,29 @@ to_iso8601(wall_time tp) {
 
 /// Parse a UTC time string with a get_time-compatible format. The broken-down
 /// time is interpreted as UTC (timegm / _mkgmtime), never local time. Returns
-/// std::nullopt on any parse error.
+/// std::nullopt on any parse error, and for a date the wall clock does not hold.
 [[nodiscard]] inline std::optional<wall_time>
 parse_utc(std::string_view str, std::string_view fmt) noexcept {
     try {
         std::tm            tm{};
-        const std::string  s(str);
+        std::string        s(str);
         const std::string  f(fmt); // get_time needs a null-terminated format
-        std::istringstream iss(s);
+        std::istringstream iss(std::move(s));
         iss >> std::get_time(&tm, f.c_str());
         if (iss.fail())
             return std::nullopt;
         // safe_timegm is exact for every date (no -1 sentinel) and handles
         // pre-1970 instants that _mkgmtime rejects on Windows.
-        return wall_from_unix_seconds(static_cast<std::int64_t>(safe_timegm(tm)));
+        const auto secs = static_cast<std::int64_t>(safe_timegm(tm));
+        if (!detail::wall_holds<std::chrono::seconds>(secs))
+            return std::nullopt;
+        return wall_from_unix_seconds(secs);
     } catch (...) {
         return std::nullopt;
     }
 }
 
-/// Parse an ISO-8601 UTC string ("YYYY-MM-DDTHH:MM:SSZ").
+/// Parse an ISO-8601 UTC string ("YYYY-MM-DDTHH:MM:SSZ"); std::nullopt like parse_utc.
 [[nodiscard]] inline std::optional<wall_time>
 from_iso8601(std::string_view iso8601) noexcept {
     return parse_utc(iso8601, "%Y-%m-%dT%H:%M:%SZ");
@@ -369,7 +444,13 @@ from_iso8601(std::string_view iso8601) noexcept {
 /// whole days since the Unix epoch (1970-01-01). Negative = before the epoch.
 [[nodiscard]] inline std::string
 format_date(std::int64_t days_since_epoch) {
-    const detail::civil_date c = detail::civil_from_days(days_since_epoch);
+    // civil_from_days adds 719 468 days to the count. The last int64s have no room for them: there, 2000 years (five cycles of
+    // 146 097 days) are taken off the days and put back on the year.
+    constexpr std::int64_t days_2000y = 5 * 146097;
+    const bool             late       = days_since_epoch > std::numeric_limits<std::int64_t>::max() - days_2000y;
+    detail::civil_date     c          = detail::civil_from_days(late ? days_since_epoch - days_2000y : days_since_epoch);
+    if (late)
+        c.year += 2000;
     // Sized for the worst case the formatter can produce: a full 64-bit year
     // (up to 20 chars incl. sign) + two unsigned month/day fields + separators + NUL.
     char buf[48];
@@ -396,17 +477,7 @@ parse_date(std::string_view date) noexcept {
 /// midnight. The fractional part is emitted only when non-zero.
 [[nodiscard]] inline std::string
 format_time_of_day(std::int64_t micros_since_midnight) {
-    const std::int64_t total_seconds = micros_since_midnight / 1000000;
-    const int          hour          = static_cast<int>(total_seconds / 3600);
-    const int          minute        = static_cast<int>((total_seconds % 3600) / 60);
-    const int          second        = static_cast<int>(total_seconds % 60);
-    const int          micros        = static_cast<int>(micros_since_midnight % 1000000);
-    char               buf[32];
-    if (micros > 0)
-        std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%06d", hour, minute, second, micros);
-    else
-        std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hour, minute, second);
-    return std::string(buf);
+    return detail::format_hms(micros_since_midnight / 1000000, static_cast<int>(micros_since_midnight % 1000000));
 }
 
 /// Parse a time of day ("HH:MM:SS" or "HH:MM:SS.ffffff") to microseconds since
@@ -495,23 +566,38 @@ parse_utc_offset(std::string_view off) noexcept {
 /// A calendar date (proleptic Gregorian; no time, no time zone). Stored as whole
 /// days since the Unix epoch via `std::chrono::sys_days`. Distinct from
 /// `qb::wall_time`: a date is a civil label, not an instant.
+///
+/// It holds the days an int32 counts from 1970-01-01 -- `-5877641-06-23` to `5881580-07-11` -- on every platform, far past
+/// what a wall instant holds. A day outside them gives the nearer of the two; `parse`, which can, says no.
 class date {
+    // An int in libc++ and in Microsoft's library, an int64 in libstdc++: the range is the int32's in all three.
     std::chrono::sys_days days_{};
+
+    static constexpr std::int64_t first_day = std::numeric_limits<std::int32_t>::min();
+    static constexpr std::int64_t last_day  = std::numeric_limits<std::int32_t>::max();
+
+    [[nodiscard]] static constexpr std::int64_t
+    within(std::int64_t v, std::int64_t lo, std::int64_t hi) noexcept {
+        return v < lo ? lo : v > hi ? hi : v;
+    }
 
 public:
     constexpr date() noexcept = default;
     constexpr explicit date(std::chrono::sys_days d) noexcept
-        : days_(d) {}
+        : date(from_days_since_epoch(d.time_since_epoch().count())) {}
 
     /// From whole days since the Unix epoch (1970-01-01). Negative = before.
     [[nodiscard]] static constexpr date
     from_days_since_epoch(std::int64_t d) noexcept {
-        return date{std::chrono::sys_days{std::chrono::days{d}}};
+        date r;
+        r.days_ = std::chrono::sys_days{std::chrono::days{static_cast<std::chrono::days::rep>(within(d, first_day, last_day))}};
+        return r;
     }
     /// From a civil year/month/day (proleptic Gregorian; `y` may be <= 0).
     [[nodiscard]] static constexpr date
     from_ymd(std::int64_t y, unsigned m, unsigned d) noexcept {
-        return from_days_since_epoch(detail::days_from_civil(y, m, d));
+        // Six million years are past the last day on both sides, and days_from_civil counts them without overflow.
+        return from_days_since_epoch(detail::days_from_civil(within(y, -6'000'000, 6'000'000), m, d));
     }
     /// The UTC calendar date containing a wall instant (floored).
     [[nodiscard]] static date
@@ -533,11 +619,18 @@ public:
     days_since_epoch() const noexcept {
         return days_.time_since_epoch().count();
     }
+    /// The civil fields. std::chrono::year counts to 32767 and no further: a date outside its years gives a value whose
+    /// ok() is false, never another year. to_string() writes every date.
     [[nodiscard]] std::chrono::year_month_day
     year_month_day() const noexcept {
+        constexpr std::chrono::sys_days first = std::chrono::year::min() / std::chrono::January / 1;
+        constexpr std::chrono::sys_days last  = std::chrono::year::max() / std::chrono::December / 31;
+        if (days_ < first || days_ > last)
+            return std::chrono::year_month_day{std::chrono::year{0}, std::chrono::month{0}, std::chrono::day{0}};
         return std::chrono::year_month_day{days_};
     }
-    /// Midnight UTC of this date as a wall instant.
+    /// Midnight UTC of this date as a wall instant; for a date the clock does not hold, its nearer end, wall_time::min()
+    /// or wall_time::max(). std::chrono's own conversion of to_sys_days() to an instant checks nothing.
     [[nodiscard]] wall_time
     to_wall_time() const noexcept {
         return wall_from_unix_seconds(days_since_epoch() * 86400);
@@ -548,31 +641,33 @@ public:
     to_string() const {
         return format_date(days_since_epoch());
     }
-    /// Parse "YYYY-MM-DD"; std::nullopt on malformed input.
+    /// Parse "YYYY-MM-DD"; std::nullopt on malformed input and for a day this type does not hold.
     [[nodiscard]] static std::optional<date>
     parse(std::string_view s) noexcept {
-        if (auto d = parse_date(s))
+        if (const auto d = parse_date(s); d && *d >= first_day && *d <= last_day)
             return from_days_since_epoch(*d);
         return std::nullopt;
     }
 
     constexpr date &
     operator+=(std::chrono::days n) noexcept {
-        days_ += n;
-        return *this;
+        // A step longer than the whole range ends at its limit, so nothing is lost by cutting it there first.
+        return *this = from_days_since_epoch(days_since_epoch() + within(n.count(), first_day - last_day, last_day - first_day));
     }
     constexpr date &
     operator-=(std::chrono::days n) noexcept {
-        days_ -= n;
-        return *this;
+        return *this = from_days_since_epoch(days_since_epoch() - within(n.count(), first_day - last_day, last_day - first_day));
     }
     [[nodiscard]] friend constexpr date
     operator+(date a, std::chrono::days n) noexcept {
         return a += n;
     }
+    /// The days from @p b to @p a. Where std::chrono::days counts them in an int, more than it holds gives its limit.
     [[nodiscard]] friend constexpr std::chrono::days
     operator-(date a, date b) noexcept {
-        return a.days_ - b.days_;
+        using rep = std::chrono::days::rep;
+        return std::chrono::days{static_cast<rep>(
+            within(a.days_since_epoch() - b.days_since_epoch(), std::numeric_limits<rep>::min(), std::numeric_limits<rep>::max()))};
     }
     [[nodiscard]] constexpr auto operator<=>(const date &) const noexcept = default;
 };
@@ -634,10 +729,12 @@ struct time_of_day_tz {
         return {time_of_day::from_hms(h, m, s, us), std::chrono::seconds{offset_secs_east}};
     }
 
-    /// "HH:MM:SS[.ffffff]±HH:MM".
+    /// "HH:MM:SS[.ffffff]±HH:MM". An offset an int32 of seconds does not hold is written as the nearest one it does.
     [[nodiscard]] std::string
     to_string() const {
-        return tod.to_string() + format_utc_offset(static_cast<std::int32_t>(offset.count()));
+        using limits   = std::numeric_limits<std::int32_t>;
+        const auto off = offset.count() < limits::min() ? limits::min() : offset.count() > limits::max() ? limits::max() : offset.count();
+        return tod.to_string() + format_utc_offset(static_cast<std::int32_t>(off));
     }
     [[nodiscard]] constexpr auto operator<=>(const time_of_day_tz &) const noexcept = default;
 };
@@ -658,16 +755,29 @@ struct calendar_interval {
 
     /// Total span under the conventional fold used by PostgreSQL EXTRACT(EPOCH):
     /// a day = 24h, a whole year (12 months) = 365.25 days, a residual month = 30
-    /// days. Lossy by nature (calendar units collapsed to a fixed span).
+    /// days. Lossy by nature (calendar units collapsed to a fixed span). A span of more microseconds than an int64
+    /// counts, about 292 277 years, gives the limit on its side.
     [[nodiscard]] constexpr std::chrono::microseconds
     to_micros() const noexcept {
-        constexpr std::int64_t USECS_PER_DAY  = 86400LL * 1000000;
-        constexpr std::int64_t USECS_PER_YEAR = 31557600LL * 1000000; // 365.25 days
-        return micros
-               + std::chrono::microseconds{
-                   static_cast<std::int64_t>(days) * USECS_PER_DAY + static_cast<std::int64_t>(months / 12) * USECS_PER_YEAR
-                   + static_cast<std::int64_t>(months % 12) * 30 * USECS_PER_DAY
-               };
+        constexpr std::int64_t SECS_PER_DAY  = 86400;
+        constexpr std::int64_t SECS_PER_YEAR = 31557600; // 365.25 days
+        using limits                         = std::numeric_limits<std::int64_t>;
+        // Whole seconds and a remainder in [0, 1 s): added in seconds, no two of the parts overflow.
+        std::int64_t secs = static_cast<std::int64_t>(days) * SECS_PER_DAY + static_cast<std::int64_t>(months / 12) * SECS_PER_YEAR
+                            + static_cast<std::int64_t>(months % 12) * 30 * SECS_PER_DAY + micros.count() / 1000000;
+        std::int64_t rest = micros.count() % 1000000;
+        if (rest < 0) {
+            rest += 1000000;
+            --secs;
+        }
+        constexpr std::int64_t last = limits::max() / 1000000, last_rest = limits::max() % 1000000;
+        constexpr std::int64_t first = limits::min() / 1000000 - 1, first_rest = limits::min() % 1000000 + 1000000;
+        if (secs > last || (secs == last && rest > last_rest))
+            return std::chrono::microseconds::max();
+        if (secs < first || (secs == first && rest < first_rest))
+            return std::chrono::microseconds::min();
+        // Below zero, counted from the next second up: the first second of all does not fit by itself.
+        return std::chrono::microseconds{secs < 0 ? (secs + 1) * 1000000 + (rest - 1000000) : secs * 1000000 + rest};
     }
 
     /// A readable "[N mons] [N days] HH:MM:SS[.ffffff]" form (not bit-identical to
@@ -682,7 +792,10 @@ struct calendar_interval {
         const std::int64_t us = micros.count();
         if (us < 0)
             out += '-';
-        out += format_time_of_day(us < 0 ? -us : us);
+        // Divided before it is negated: the lowest int64 has no positive of its own.
+        const std::int64_t secs = us / 1000000;
+        const int          rest = static_cast<int>(us % 1000000);
+        out += detail::format_hms(us < 0 ? -secs : secs, us < 0 ? -rest : rest);
         return out;
     }
     [[nodiscard]] constexpr auto operator<=>(const calendar_interval &) const noexcept = default;
@@ -849,9 +962,16 @@ to_ev_seconds(duration d) noexcept {
     return std::chrono::duration_cast<std::chrono::duration<double>>(d).count();
 }
 
-/// Convert the event loop's `ev_tstamp` (double seconds) back to a span.
+/// Convert the event loop's `ev_tstamp` (double seconds) back to a span; past what a span holds, its limit on that side.
 [[nodiscard]] inline duration
 from_ev_seconds(double seconds) noexcept {
+    // Converting a double past the int64 of nanoseconds is undefined, and duration::max() itself comes back as such a one:
+    // 2^63 ns, one above it. What is not a number is no span.
+    constexpr double end = 9223372036.854775807;
+    if (!(seconds < end))
+        return seconds >= end ? duration::max() : duration::zero();
+    if (seconds <= -end)
+        return duration::min();
     return std::chrono::duration_cast<duration>(std::chrono::duration<double>(seconds));
 }
 

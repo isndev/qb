@@ -444,10 +444,10 @@ llm/qb.llm.md	teardown.h:397-443	ba0d695a948e	end_transport(Transport &transport
 llm/qb.llm.md	teardown.h:424-429	099d857b83e3	if constexpr (tls_transport<Transport>) {
 llm/qb.llm.md	teardown.h:64-64	12cffac47308	run_teardown_hook([[maybe_unused]] char const *hook, Run &&run) noexc...
 llm/qb.llm.md	thread_arena.h:126-171	1e7eb599b710	allocate(std::size_t const size) {
+llm/qb.llm.md	time.h:100-100	49cf8beff960	using wall_time = std::chrono::system_clock::time_point;
 llm/qb.llm.md	time.h:8-25	980581677f9f	*  - `qb::duration`  — a span. Signed, nanosecond resolution (`int64`...
-llm/qb.llm.md	time.h:93-93	5ca19947bbc8	using duration = std::chrono::nanoseconds;
-llm/qb.llm.md	time.h:96-96	93d026d68ec7	using mono_time = std::chrono::steady_clock::time_point;
-llm/qb.llm.md	time.h:99-99	49cf8beff960	using wall_time = std::chrono::system_clock::time_point;
+llm/qb.llm.md	time.h:94-94	5ca19947bbc8	using duration = std::chrono::nanoseconds;
+llm/qb.llm.md	time.h:97-97	93d026d68ec7	using mono_time = std::chrono::steady_clock::time_point;
 llm/qb.llm.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.md	type_traits.h:744-753	c06907c9bdbd	_qb_detect_own() noexcept {                                          ...
 llm/qb.llm.md	type_traits.h:920-920	d9321c5c623d	inline constexpr bool has_own_on = ::has_method_on<D, void, Evt>::tem...

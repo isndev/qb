@@ -37,17 +37,25 @@
  *   - calendar_interval folding with NEGATIVE months/days/micros and the
  *     12-month-year vs residual-month split (truncation toward zero on % and /).
  *   - the date / time_of_day / time_of_day_tz value types at their boundaries.
+ *   - a date past what the wall clock holds (WallClockEnds; Huly QB-1284): never another date, at each end, in each unit.
  *
  * BUG-HUNTING MANDATE: cases marked `BUG-EXPOSING` below assert the
  * oracle-correct value even when the current implementation is believed wrong, so
  * a failure flags the defect rather than masking it.
  */
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <initializer_list>
 #include <limits>
 #include <optional>
+#include <ratio>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <qb/system/time.h>
@@ -106,6 +114,126 @@ TEST(UnixScalarsEdge, MillisAndNanosBuildersRoundTrip) {
     // 1ns past a whole second floors to the whole second at microsecond resolution.
     auto c = qb::wall_from_unix_nanos(1'000'000'001LL); // 1.000000001 s
     EXPECT_EQ(qb::unix_micros(c), 1'000'000LL);
+}
+
+// ---------------------------------------------------------------------------
+// The ends of the wall clock (Huly QB-1284). Its tick is the C++ library's -- a nanosecond, a microsecond, 100 ns -- so where
+// they lie depends on the platform: every limit below is computed from the clock, and no case names one.
+// ---------------------------------------------------------------------------
+
+constexpr std::int64_t int64_min = std::numeric_limits<std::int64_t>::min();
+constexpr std::int64_t int64_max = std::numeric_limits<std::int64_t>::max();
+
+/// The last count of `Unit` the clock holds, on each side.
+template <typename Unit>
+constexpr std::int64_t last_of = std::chrono::duration_cast<Unit>(qb::wall_time::max().time_since_epoch()).count();
+template <typename Unit>
+constexpr std::int64_t first_of = std::chrono::duration_cast<Unit>(qb::wall_time::min().time_since_epoch()).count();
+
+template <typename Unit, typename Build, typename Read>
+void
+each_end_of(Build &&build, Read &&read) {
+    constexpr std::int64_t last = last_of<Unit>, first = first_of<Unit>;
+    for (const std::int64_t held : {last, last - 1, first, first + 1, std::int64_t{0}, std::int64_t{-1}})
+        EXPECT_EQ(build(held).time_since_epoch(), Unit{held}); // the instant itself, not the end next to it
+    EXPECT_EQ(read(build(last)), last);
+    EXPECT_EQ(read(build(first)), first);
+    for (const std::int64_t past : {last + 1, last + 2, int64_max - 1, int64_max})
+        EXPECT_EQ(build(past), qb::wall_time::max()) << past;
+    for (const std::int64_t past : {first - 1, first - 2, int64_min + 1, int64_min})
+        EXPECT_EQ(build(past), qb::wall_time::min()) << past;
+}
+
+TEST(WallClockEnds, ACountPastTheClockGivesTheEndOnItsSide) {
+    each_end_of<std::chrono::seconds>([](std::int64_t v) { return qb::wall_from_unix_seconds(v); },
+                                      [](qb::wall_time t) { return qb::unix_seconds(t); });
+    each_end_of<std::chrono::milliseconds>([](std::int64_t v) { return qb::wall_from_unix_millis(v); },
+                                           [](qb::wall_time t) { return qb::unix_millis(t); });
+    // Every int64 of nanoseconds is a date each clock holds; a longer tick drops what is finer than it.
+    for (const std::int64_t ns : {int64_min, int64_min + 1, std::int64_t{0}, int64_max - 1, int64_max})
+        EXPECT_EQ(qb::unix_micros(qb::wall_from_unix_nanos(ns)), ns / 1000) << ns;
+}
+
+TEST(WallClockEnds, NanosecondsOfAnInstantStopAtTheInt64) {
+    EXPECT_EQ(qb::unix_nanos(qb::wall_from_unix_nanos(1'710'513'045'123'456'000)), 1'710'513'045'123'456'000);
+    if constexpr (std::ratio_greater_v<qb::wall_time::period, std::nano>) {
+        // The clock goes past 1677 and 2262, where an int64 of nanoseconds ends.
+        EXPECT_EQ(qb::unix_nanos(qb::wall_time::max()), int64_max);
+        EXPECT_EQ(qb::unix_nanos(qb::wall_time::min()), int64_min);
+        EXPECT_EQ(qb::unix_nanos(qb::wall_from_unix_seconds(253'402'300'799)), int64_max); // 9999-12-31T23:59:59Z
+        const auto edge = qb::wall_from_unix_nanos(int64_max);
+        EXPECT_EQ(qb::unix_nanos(edge), qb::unix_micros(edge) * 1000);
+        EXPECT_EQ(qb::unix_nanos(edge + qb::wall_time::duration{1}), int64_max);
+        const auto low = qb::wall_from_unix_nanos(int64_min);
+        EXPECT_EQ(qb::unix_nanos(low), qb::unix_micros(low) * 1000);
+        EXPECT_EQ(qb::unix_nanos(low - qb::wall_time::duration{1}), int64_min);
+    } else {
+        EXPECT_EQ(qb::unix_nanos(qb::wall_time::max()), int64_max);
+        EXPECT_EQ(qb::unix_nanos(qb::wall_time::min()), int64_min);
+    }
+}
+
+TEST(WallClockEnds, ADateOfEveryDayIsItselfOrAnEnd) {
+    // Dates programs do write: "no end" as 9999-12-31, a birth before 1677, the ends of PostgreSQL's timestamps.
+    for (const auto &[text, seconds] : std::initializer_list<std::pair<const char *, std::int64_t>>{
+             {"9999-12-31T23:59:59Z", 253'402'300'799},
+             {"2300-01-01T00:00:00Z", 10'413'792'000},
+             {"2262-04-11T23:47:16Z", 9'223'372'036},
+             {"1600-01-01T00:00:00Z", -11'676'096'000},
+             {"1000-01-01T00:00:00Z", -30'610'224'000}
+         }) {
+        const bool held = seconds >= first_of<std::chrono::seconds> && seconds <= last_of<std::chrono::seconds>;
+        const auto made = qb::wall_from_unix_seconds(seconds);
+        EXPECT_EQ(made, held ? qb::wall_time{std::chrono::duration_cast<qb::wall_time::duration>(std::chrono::seconds{held ? seconds : 0})}
+                             : (seconds < 0 ? qb::wall_time::min() : qb::wall_time::max()))
+            << text;
+        // The parsers can say no, and do.
+        const auto read = qb::from_iso8601(text);
+        ASSERT_EQ(read.has_value(), held) << text;
+        EXPECT_EQ(qb::parse_utc(text, "%Y-%m-%dT%H:%M:%SZ").has_value(), held) << text;
+        if (held) {
+            EXPECT_EQ(qb::unix_seconds(*read), seconds) << text;
+            EXPECT_EQ(qb::to_iso8601(*read), text);
+        }
+        // A civil date is no instant: it holds the day on every platform, and its midnight is one or an end.
+        const auto day = qb::date::parse(text);
+        ASSERT_TRUE(day.has_value()) << text;
+        EXPECT_EQ(day->to_string(), std::string{text}.substr(0, 10));
+        const std::int64_t midnight = day->days_since_epoch() * 86400;
+        EXPECT_EQ(day->to_wall_time(), qb::wall_from_unix_seconds(midnight)) << text;
+    }
+}
+
+TEST(WallClockEnds, ALifetimeFromAnInstantStopsAtTheEnd) {
+    using qb::detail::wall_after;
+    const auto now = qb::wall_from_unix_seconds(1'780'000'000);
+    EXPECT_EQ(wall_after(now, 60s), qb::wall_from_unix_seconds(1'780'000'060));
+    EXPECT_EQ(wall_after(now, -60s), qb::wall_from_unix_seconds(1'779'999'940));
+    EXPECT_EQ(wall_after(now, 0s), now);
+    EXPECT_EQ(wall_after(qb::wall_time::max(), 1s), qb::wall_time::max());
+    EXPECT_EQ(wall_after(qb::wall_time::max() - 1s, 1s), qb::wall_time::max());
+    EXPECT_EQ(wall_after(qb::wall_time::max(), qb::duration::max()), qb::wall_time::max());
+    EXPECT_EQ(wall_after(qb::wall_time::min(), -1s), qb::wall_time::min());
+    EXPECT_EQ(wall_after(qb::wall_time::min() + 1s, -1s), qb::wall_time::min());
+    EXPECT_EQ(wall_after(qb::wall_time::min(), qb::duration::min()), qb::wall_time::min());
+    // 292 years from today: within a clock that counts microseconds, past one that counts nanoseconds. Later in both.
+    EXPECT_GT(wall_after(now, qb::duration::max()), wall_after(now, std::chrono::hours{24 * 365}));
+    EXPECT_LT(wall_after(now, qb::duration::min()), wall_after(now, -std::chrono::hours{24 * 365}));
+}
+
+TEST(WallClockEnds, AnEventLoopSpanPastADurationIsItsLimit) {
+    using qb::detail::from_ev_seconds;
+    using qb::detail::to_ev_seconds;
+    // duration::max() is one below 2^63 ns, which is what a double keeps of it.
+    EXPECT_EQ(from_ev_seconds(to_ev_seconds(qb::duration::max())), qb::duration::max());
+    EXPECT_EQ(from_ev_seconds(to_ev_seconds(qb::duration::min())), qb::duration::min());
+    EXPECT_EQ(from_ev_seconds(1e300), qb::duration::max());
+    EXPECT_EQ(from_ev_seconds(-1e300), qb::duration::min());
+    EXPECT_EQ(from_ev_seconds(std::numeric_limits<double>::infinity()), qb::duration::max());
+    EXPECT_EQ(from_ev_seconds(-std::numeric_limits<double>::infinity()), qb::duration::min());
+    EXPECT_EQ(from_ev_seconds(std::numeric_limits<double>::quiet_NaN()), qb::duration::zero());
+    EXPECT_EQ(from_ev_seconds(1.5), 1500ms);
+    EXPECT_EQ(from_ev_seconds(-1.5), -1500ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +393,18 @@ TEST(FormatDateEdge, YearZeroNegativeAndFiveDigit) {
 
     // Max representable proleptic anchor used elsewhere: 9999-12-31.
     EXPECT_EQ(qb::format_date(2932896), "9999-12-31");
+}
+
+TEST(FormatDateEdge, EveryInt64OfDaysHasItsYear) {
+    // The arithmetic counts from 719 468 days before 1970 (Huly QB-1284): the last days had no room for them. A cycle of
+    // 146 097 days is 400 years, to the day: the oracle of a count far out is the same day in the first cycle.
+    for (const std::int64_t days :
+         {int64_max, int64_max - 719'468, int64_max - 719'469, int64_max - 730'485, int64_max - 730'486, int64_min, int64_min + 1}) {
+        const std::int64_t cycles = days / 146'097, rest = days % 146'097;
+        const std::string  near = qb::format_date(rest);
+        const std::int64_t year = std::stoll(near.substr(0, near.size() - 6)) + cycles * 400;
+        EXPECT_EQ(qb::format_date(days), std::to_string(year) + near.substr(near.size() - 6)) << days;
+    }
 }
 
 TEST(ParseDateEdge, NegativeYearAndPartialFields) {
@@ -467,6 +607,38 @@ TEST(CalendarIntervalEdge, ToStringSignsAndPluralAndZero) {
     EXPECT_EQ(qb::calendar_interval(0, 0, us{-1'500'000LL}).to_string(), "-00:00:01.500000");
 }
 
+TEST(CalendarIntervalEdge, AFoldPastTheMicrosecondsIsTheLimitOnItsSide) {
+    using us                     = std::chrono::microseconds;
+    using ci                     = qb::calendar_interval;
+    constexpr std::int32_t imax  = std::numeric_limits<std::int32_t>::max();
+    constexpr std::int32_t imin  = std::numeric_limits<std::int32_t>::min();
+    constexpr std::int64_t a_day = 86'400'000'000;
+    static_assert(ci(imax, imax, us::max()).to_micros() == us::max()); // still a constant expression, so it overflows nowhere
+    static_assert(ci(imin, imin, us::min()).to_micros() == us::min());
+    EXPECT_EQ(ci(0, imax, us{0}).to_micros(), us::max()); // 1.8e20 us
+    EXPECT_EQ(ci(0, imin, us{0}).to_micros(), us::min());
+    EXPECT_EQ(ci(0, 0, us::max()).to_micros(), us::max());
+    EXPECT_EQ(ci(0, 0, us::min()).to_micros(), us::min());
+    EXPECT_EQ(ci(0, 1, us::max()).to_micros(), us::max());
+    EXPECT_EQ(ci(0, -1, us::min()).to_micros(), us::min());
+    // The edge itself, from both sides: what fits is exact.
+    EXPECT_EQ(ci(0, 1, us{int64_max - a_day}).to_micros().count(), int64_max);
+    EXPECT_EQ(ci(0, 1, us{int64_max - a_day + 1}).to_micros().count(), int64_max);
+    EXPECT_EQ(ci(0, 1, us{int64_max - a_day - 1}).to_micros().count(), int64_max - 1);
+    EXPECT_EQ(ci(0, -1, us{int64_min + a_day}).to_micros().count(), int64_min);
+    EXPECT_EQ(ci(0, -1, us{int64_min + a_day - 1}).to_micros().count(), int64_min);
+    EXPECT_EQ(ci(0, -1, us{int64_min + a_day + 1}).to_micros().count(), int64_min + 1);
+    // Parts that pass it one way and come back the other.
+    EXPECT_EQ(ci(0, 106'751'992, us{-2 * a_day}).to_micros().count(), 106'751'990 * a_day);
+    EXPECT_EQ(ci(0, -106'751'992, us{2 * a_day}).to_micros().count(), -106'751'990 * a_day);
+    EXPECT_EQ(ci(0, 0, us{-1}).to_micros().count(), -1);
+    EXPECT_EQ(ci(0, 1, us{-1}).to_micros().count(), a_day - 1);
+
+    // Its hours are more than an int counts, and the lowest int64 has no positive of its own.
+    EXPECT_EQ(ci(0, 0, us::max()).to_string(), "2562047788:00:54.775807");
+    EXPECT_EQ(ci(0, 0, us::min()).to_string(), "-2562047788:00:54.775808");
+}
+
 TEST(CalendarIntervalEdge, ComponentsStaySeparateAndComparable) {
     using us = std::chrono::microseconds;
     // 1 month and 30 days fold to the SAME micros but are DISTINCT values (lossless).
@@ -536,6 +708,71 @@ TEST(DateEdge, ArithmeticAcrossLeapDayAndYearBoundary) {
     EXPECT_EQ((qb::date::from_ymd(2024, 1, 1) - qb::date::from_ymd(2023, 1, 1)), std::chrono::days{365});
 }
 
+TEST(DateEdge, TheRangeIsTheInt32sOnEveryPlatform) {
+    // The days an int32 counts, whatever std::chrono::days counts them in (Huly QB-1284): PostgreSQL's last date fits.
+    const auto first = qb::date::from_days_since_epoch(std::numeric_limits<std::int32_t>::min());
+    const auto last  = qb::date::from_days_since_epoch(std::numeric_limits<std::int32_t>::max());
+    EXPECT_EQ(first.to_string(), "-5877641-06-23");
+    EXPECT_EQ(last.to_string(), "5881580-07-11");
+    EXPECT_EQ(qb::date::from_ymd(5874897, 12, 31).to_string(), "5874897-12-31");
+
+    // Past it, the nearer end, never a day an int wrapped onto: 2^32 days ahead read 1970-01-01.
+    for (const std::int64_t past : {std::int64_t{2'147'483'648}, std::int64_t{4'294'967'296}, int64_max})
+        EXPECT_EQ(qb::date::from_days_since_epoch(past), last) << past;
+    for (const std::int64_t past : {std::int64_t{-2'147'483'649}, std::int64_t{-4'294'967'296}, int64_min})
+        EXPECT_EQ(qb::date::from_days_since_epoch(past), first) << past;
+    for (const std::int64_t year : {std::int64_t{5'881'581}, std::int64_t{100'000'000}, int64_max})
+        EXPECT_EQ(qb::date::from_ymd(year, 1, 1), last) << year;
+    for (const std::int64_t year : {std::int64_t{-5'877'642}, std::int64_t{-100'000'000}, int64_min})
+        EXPECT_EQ(qb::date::from_ymd(year, 1, 1), first) << year;
+
+    // The parser says no.
+    EXPECT_EQ(qb::date::parse("5881580-07-11"), last);
+    EXPECT_EQ(qb::date::parse("-5877641-06-23"), first);
+    EXPECT_EQ(qb::date::parse("5881580-07-12"), std::nullopt);
+    EXPECT_EQ(qb::date::parse("-5877641-06-22"), std::nullopt);
+    EXPECT_EQ(qb::date::parse("99999999-01-01"), std::nullopt);
+
+    // Its midnight is past every clock.
+    EXPECT_EQ(last.to_wall_time(), qb::wall_time::max());
+    EXPECT_EQ(first.to_wall_time(), qb::wall_time::min());
+}
+
+TEST(DateEdge, ArithmeticStopsAtTheRange) {
+    using days       = std::chrono::days;
+    const auto first = qb::date::from_days_since_epoch(std::numeric_limits<std::int32_t>::min());
+    const auto last  = qb::date::from_days_since_epoch(std::numeric_limits<std::int32_t>::max());
+    const auto today = qb::date::from_ymd(2026, 12, 24);
+    EXPECT_EQ(last + days{1}, last);
+    EXPECT_EQ(last + days{0}, last);
+    EXPECT_EQ((last + days{-1}).to_string(), "5881580-07-10");
+    EXPECT_EQ(today + days::max(), last);
+    EXPECT_LT(today + days::min(), qb::date::from_ymd(-5'000'000, 1, 1)); // to the day where days is an int, past it elsewhere
+    EXPECT_EQ(first + days{-1}, first);
+    auto moved = today;
+    moved -= days::max();
+    EXPECT_GE(moved, first);
+    EXPECT_LT(moved, qb::date::from_ymd(-5'000'000, 1, 1));
+    moved = today;
+    moved -= days::min();
+    EXPECT_EQ(moved, last);
+    // 2^32 - 1 days apart: std::chrono::days holds that many, or its last.
+    EXPECT_EQ((last - first).count(), std::min<std::int64_t>(4'294'967'295, days::max().count()));
+    EXPECT_EQ((first - last).count(), std::max<std::int64_t>(-4'294'967'295, days::min().count()));
+}
+
+TEST(DateEdge, CivilFieldsPastTheYearsOfChronoAreNotOk) {
+    const auto held = qb::date::from_ymd(32767, 12, 31).year_month_day();
+    EXPECT_TRUE(held.ok());
+    EXPECT_EQ(int(held.year()), 32767);
+    EXPECT_EQ(int(qb::date::from_ymd(-32767, 1, 1).year_month_day().year()), -32767);
+    // std::chrono::year is a short: the year 32768 read -32768, the year 65536 + 2026 read 2026.
+    EXPECT_FALSE(qb::date::from_ymd(32768, 1, 1).year_month_day().ok());
+    EXPECT_FALSE(qb::date::from_ymd(67562, 6, 1).year_month_day().ok());
+    EXPECT_FALSE(qb::date::from_ymd(-32768, 12, 31).year_month_day().ok());
+    EXPECT_FALSE(qb::date::from_ymd(5'881'580, 1, 1).year_month_day().ok());
+}
+
 TEST(DateEdge, ParseMalformedAndDefaultCtor) {
     EXPECT_FALSE(qb::date::parse("").has_value());
     EXPECT_FALSE(qb::date::parse("2024/03/15").has_value()); // wrong separator: parser reads year then stops
@@ -578,6 +815,15 @@ TEST(TimeOfDayTzEdge, NegativeOffsetAndFractionRendering) {
     EXPECT_EQ(qb::time_of_day_tz::from_hms_offset(12, 0, 0, 0, 5 * 3600 + 45 * 60).to_string(), "12:00:00+05:45");
     // Default-constructed: midnight at +00:00.
     EXPECT_EQ(qb::time_of_day_tz{}.to_string(), "00:00:00+00:00");
+    // An offset past an int32 of seconds is written as the last one it holds, not as the one its low 32 bits are.
+    const qb::time_of_day noon = qb::time_of_day::from_hms(12, 0, 0);
+    const auto            at   = [&](std::int64_t east) {
+        return qb::time_of_day_tz(noon, std::chrono::seconds{east}).to_string();
+    };
+    constexpr std::int64_t limit = std::numeric_limits<std::int32_t>::max();
+    EXPECT_EQ(at(limit + 1), at(limit));
+    EXPECT_EQ(at(-limit - 2), at(-limit - 1));
+    EXPECT_NE(at(limit), at(-limit - 1));
     // Equality of the aggregate via the defaulted spaceship.
     EXPECT_EQ(qb::time_of_day_tz::from_hms_offset(1, 2, 3, 0, 60),
               qb::time_of_day_tz(qb::time_of_day::from_hms(1, 2, 3), std::chrono::seconds{60}));
