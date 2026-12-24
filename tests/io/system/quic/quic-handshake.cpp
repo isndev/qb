@@ -326,6 +326,60 @@ TEST(QuicHandshakeNativeBackend, PreConnectionOperationsAreStableAndReportFailur
 }
 
 /**
+ * @test A client's handshake timeout is counted from its start, not from the making of its backend
+ * @brief The backend is made, more than the timeout passes, then the client is started and its timer served once: it is not told closed.
+ *        A turn the host held for the timeout or more is played again.
+ */
+TEST(QuicHandshakeNativeBackend, AClientsHandshakeTimeoutIsCountedFromItsStart) {
+    using clock = std::chrono::steady_clock;
+    constexpr std::chrono::milliseconds timeout{200};
+    bool                                judged = false;
+    for (const auto give_up = clock::now() + std::chrono::seconds(30); !judged && clock::now() < give_up;) {
+        auto                   client = qb::io::quic::make_native_backend();
+        qb::io::quic::settings settings;
+        settings.handshake_timeout = timeout;
+        client->configure(settings);
+        std::this_thread::sleep_for(timeout + std::chrono::milliseconds(50));
+        qb::io::quic::tls_config tls;
+        tls.server_name    = "localhost";
+        tls.verify_peer    = false;
+        const auto started = clock::now();
+        client->start_client(qb::io::endpoint{"127.0.0.1", 54321}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, tls);
+        client->on_timeout(clock::now());
+        const auto closes = std::ranges::count_if(
+            client->drain_events(), [](auto const &event) { return event.type == qb::io::quic::backend_event::kind::connection_closed; });
+        if (clock::now() - started >= timeout)
+            continue;
+        judged = true;
+        EXPECT_EQ(closes, 0) << "the time before the start was counted";
+    }
+    EXPECT_TRUE(judged) << "the host held every turn";
+}
+
+/**
+ * @test A client's timer served with a time sampled before its start closes nothing
+ * @brief on_timeout() takes its caller's time. One row gives a time between the making of the backend and the start, one a time before both:
+ *        the client is told no close and its first flight leaves. The library asserts that no time given to it goes back.
+ */
+TEST(QuicHandshakeNativeBackend, AClientsTimerServedWithATimeBeforeItsStartClosesNothing) {
+    using clock = std::chrono::steady_clock;
+    for (const auto earlier : {std::chrono::milliseconds(1), std::chrono::milliseconds(1000)}) {
+        SCOPED_TRACE(std::to_string(earlier.count()) + " ms before the start");
+        auto client = qb::io::quic::make_native_backend();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        qb::io::quic::tls_config tls;
+        tls.server_name    = "localhost";
+        tls.verify_peer    = false;
+        const auto sampled = clock::now() - earlier;
+        client->start_client(qb::io::endpoint{"127.0.0.1", 54321}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, tls);
+        client->on_timeout(sampled);
+        for (auto const &event : client->drain_events())
+            EXPECT_NE(event.type, qb::io::quic::backend_event::kind::connection_closed) << event.text;
+        EXPECT_FALSE(client->drain_packets().empty());
+    }
+}
+
+/**
  * @test Pre-connection send queue and datagram caps are enforced with typed reasons
  * @brief Exhausts each cap (stream byte queue, stream frame queue, datagrams-disabled, configured-max
  *        datagram size, datagram frame queue, datagram byte queue) and asserts both the typed

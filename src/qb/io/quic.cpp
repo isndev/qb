@@ -557,7 +557,9 @@ public:
             return;
         // Not marked here. A timeout or a failure queues or keeps a close, whose deadline is qb's own. Else the writer below
         // marks first. It returns before its mark only once a close is queued: settle() refreshes that one all the same.
-        auto rv = ngtcp2_conn_handle_expiry(_conn, timestamp(now));
+        // `now` is the caller's, the one time not read here: sampled before the start, it is held at the last time the library was given. The
+        // library asserts that its time does not go back, and one before `_base` would be read as a huge one.
+        auto rv = ngtcp2_conn_handle_expiry(_conn, std::max(timestamp(std::max(now, _base)), ngtcp2_conn_get_timestamp(_conn)));
         if (rv == NGTCP2_ERR_IDLE_CLOSE) {
             queue_close_event(disconnect_reason::idle_timeout, 0, "QUIC idle timeout");
         } else if (rv < 0) {
@@ -1608,7 +1610,7 @@ private:
     make_native_settings() const {
         ngtcp2_settings native_settings;
         ngtcp2_settings_default(&native_settings);
-        native_settings.initial_ts              = timestamp(_base);
+        native_settings.initial_ts = timestamp(std::chrono::steady_clock::now()); // the start: `_base` is the making, which can be long before
         native_settings.max_tx_udp_payload_size = NGTCP2_MAX_UDP_PAYLOAD_SIZE;
         native_settings.handshake_timeout =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(_config.handshake_timeout).count())
