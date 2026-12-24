@@ -455,6 +455,72 @@ not_sent_once(walk_server &server) {
     return wrong;
 }
 
+// -----------------------------------------------------------------------------
+// A registry with the registration hook
+// -----------------------------------------------------------------------------
+
+struct hooked_server;
+
+/// What registerSession() asks of a session whose server has the on(Session&) hook: the registration, and the end a
+/// hook that throws gives it.
+struct hooked_session {
+    using base_io_t = hooked_session;
+    struct transport_io_type {
+        void
+        close() noexcept {}
+    };
+
+    hooked_session(hooked_server &, std::size_t &destroyed) noexcept
+        : _destroyed(destroyed) {}
+    ~hooked_session() {
+        ++_destroyed;
+    }
+    hooked_session(hooked_session const &)            = delete;
+    hooked_session &operator=(hooked_session const &) = delete;
+
+    transport_io_type &
+    transport() noexcept {
+        return _transport;
+    }
+    void
+    start() noexcept {}
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return _id;
+    }
+    [[nodiscard]] int
+    disconnection_reason() const noexcept {
+        return ended;
+    }
+    void
+    disconnect(int reason = 1) noexcept {
+        ended = reason;
+    }
+
+    int ended = 0;
+
+private:
+    std::size_t      &_destroyed;
+    transport_io_type _transport;
+    qb::uuid          _id = qb::generate_random_uuid();
+};
+
+/// A registry whose registration hook runs what a case asks, once.
+struct hooked_server : public qb::io::async::io_handler<hooked_server, hooked_session> {
+    std::function<void()> hook;
+
+    void
+    on(hooked_session &) {
+        if (auto act = std::exchange(hook, {}))
+            act();
+    }
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
 } // namespace session_registry_test
 
 namespace session_registry_test {
@@ -662,6 +728,29 @@ TEST(SessionRegistry, ATableJustOverTheBoundIsListedWhenItIsSparse) {
     EXPECT_FALSE(session_registry_test::ending_door::kept(at)) << "a table of " << at.sessions().bucket_count() << " slots was listed";
     over.stream('x');
     EXPECT_EQ(book.sends, 3u * 2 + 3u);
+}
+
+// registerSession() runs the server's on(Session&) hook and then looks the session up in the table: a hook that ends
+// the server leaves it nothing to read, and the registration reports no session -- the one it made dies as it returns.
+// Asked of the registry directly, so that the answer is read: under qb's own server the acceptor drops it.
+TEST(SessionRegistry, ARegistrationHookMayDestroyItsServer) {
+    using tio = session_registry_test::hooked_session::transport_io_type;
+    for (const bool then_throws : {false, true}) {
+        std::size_t destroyed = 0;
+        auto        server    = std::make_unique<session_registry_test::hooked_server>();
+        ASSERT_NE(server->registerSession(tio{}, destroyed), nullptr);
+        server->hook = [&] {
+            delete server.release();
+            if (then_throws)
+                throw std::runtime_error("the hook throws after it ended its server");
+        };
+        session_registry_test::hooked_session *registered = nullptr;
+        EXPECT_NO_THROW(registered = server->registerSession(tio{}, destroyed));
+        EXPECT_EQ(registered, nullptr) << "a session reported registered in a registry its hook ended";
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(destroyed, 2u);
+        EXPECT_TRUE(qb::test::buried_intact());
+    }
 }
 
 // extractSession() runs the session's on(event::extracted) and then looked the session up again in the registry's table:
