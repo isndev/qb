@@ -61,6 +61,7 @@
 #include <cassert>
 #include <coroutine>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <optional>
 // No <atomic>: libev callbacks fire on the same thread as the coroutines
@@ -106,7 +107,13 @@ struct awaiter_base {
     bool resumed_{false};
 
     /**
-     * @brief The scheduler current at the suspension; reached afterwards only while it lives (Huly QB-1220)
+     * @brief Once the wait has queued the coroutine: its place in the ready queue of `scheduler_`
+     */
+    std::uint32_t place_{0};
+
+    /**
+     * @brief The scheduler current at the suspension, then the one the coroutine is queued on; reached afterwards only
+     *        while it lives (Huly QB-1220)
      */
     CoroutineScheduler *scheduler_ = nullptr;
 
@@ -165,6 +172,8 @@ struct awaiter_base {
     void
     await_resume() noexcept {
         resumed_ = true;
+        if (ready_)
+            leave_queue();
     }
 
     /**
@@ -207,7 +216,9 @@ struct awaiter_base {
 #endif
 
         if (handle_) {
-            wake_registered(scheduler_, handle_); // out of the suspended set, into the current scheduler's queue
+            scheduler_ = wake_registered(scheduler_, handle_); // out of the suspended set, into the current scheduler's queue
+            if (scheduler_ != nullptr)
+                place_ = scheduler_->last_place();
         }
 #ifdef QB_DEBUG_COROUTINES
         else {
@@ -241,6 +252,18 @@ struct awaiter_base {
         if (scheduler_ && handle_) {
             unregister_suspended_from(scheduler_, handle_);
         }
+    }
+
+    /**
+     * @brief The coroutine goes on after a wait that queued it: resumed by its handle, it is still in the queue, and leaves
+     *        it, so that the drain does not resume it a second time, in whatever it waits for next.
+     * @details Called as the wait ends and not as the awaiter is destroyed: an awaiter kept in a local outlives the
+     *          coroutine's next wait. When the drain resumed the coroutine, its entry is gone, and this is a comparison.
+     */
+    void
+    leave_queue() noexcept {
+        if (scheduler_ != nullptr)
+            leave_queue_of(scheduler_, handle_, place_);
     }
 
     /**
@@ -351,7 +374,8 @@ struct timer_awaiter : awaiter_base {
             scheduler_ = &CoroutineScheduler::current();
         }
         if (yield_only_) {
-            enqueue_for_later_via_current(h);
+            scheduler_->enqueue_for_later(h);
+            place_ = scheduler_->last_place();
             return;
         }
         register_suspended(); // Track this coroutine as suspended
@@ -372,12 +396,14 @@ struct timer_awaiter : awaiter_base {
      * @brief Stop timer on resume
      *
      * Stops the watcher to prevent it from firing after resumption.
-     * Also marks the awaiter as resumed and unregisters from suspended set.
+     * Also marks the awaiter as resumed, and takes the coroutine out of the suspended set and of the ready queue if it is
+     * still there: it was resumed by its handle.
      */
     void
     await_resume() {
         if (yield_only_) {
             awaiter_base::await_resume();
+            leave_queue();
             return;
         }
         // Always stop when armed — see the destructor's note on the one-shot
@@ -388,7 +414,7 @@ struct timer_awaiter : awaiter_base {
             started_ = false;
         }
         if (!ready_)
-            unregister_suspended(); // resumed by other means than its timer, which took it out (`on_event_ready()`)
+            unschedule(); // resumed by other means than its timer: still in the suspended set, and queued if its owner did it
         awaiter_base::await_resume();
     }
 
@@ -562,7 +588,8 @@ struct socket_awaiter : awaiter_base {
      * @brief Stop watcher on resume
      *
      * Stops the watcher to prevent it from firing after resumption.
-     * Also marks the awaiter as resumed and unregisters from suspended set.
+     * Also marks the awaiter as resumed, and takes the coroutine out of the suspended set and of the ready queue if it is
+     * still there: it was resumed by its handle.
      */
     void
     await_resume() {
@@ -575,7 +602,7 @@ struct socket_awaiter : awaiter_base {
             started_ = false;
         }
         if (!ready_)
-            unregister_suspended(); // resumed by other means than its watcher, which took it out (`on_event_ready()`)
+            unschedule(); // resumed by other means than its watcher: still in the suspended set, and queued if its owner did it
         awaiter_base::await_resume();
     }
 
