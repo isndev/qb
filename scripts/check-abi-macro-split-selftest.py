@@ -484,6 +484,34 @@ def on_its_own(r: Control) -> None:
         Case("near it: debugger, my_debug, Debug, debug_, a string, a comment",
              'bool a = debugger; bool b = my_debug; bool c = Debug; bool d = debug_; // debug\n'
              'const char *s = "debug"; char k = \'d\'; /* qb::debug */\n'),
+        Case("a line behind a division, which opens no comment", "int half = 8 / 2;\nint level = NDEBUG;\n",
+             own(2, "NDEBUG")),
+        Case("a line that holds a division with no blank before the name", "int half = 8/2; int level = NDEBUG;\n",
+             own(1, "NDEBUG")),
+        Case("a line behind an #include that another line's > would close", "#include <a\nint level = NDEBUG > 1;\n",
+             own(2, "NDEBUG")),
+        Case("a line behind a name with a string directly behind it, no raw string's prefix",
+             'const char *s = "%" PRIu64"x(";\nint level = NDEBUG;\n', own(2, "NDEBUG")),
+        Case("a line before a raw string never closed", 'int level = NDEBUG; const char *s = R"x(a\n',
+             own(1, "NDEBUG")),
+        Case("a line behind a raw string's prefix and no delimiter",
+             'const char *s = R"a b(c)a b";\nint level = NDEBUG;\n',
+             own(2, "NDEBUG")),
+        Case("a line behind an #error with an apostrophe", "#error don't\nint level = NDEBUG;\n#error can't\n",
+             own(2, "NDEBUG")),
+        Case("a line behind an #include never closed", "#include <a'b\nint level = NDEBUG;\nchar c = 'x';\n",
+             own(2, "NDEBUG")),
+        Case("a line that holds a digit separator before the name", "int q = 1'0; int level = NDEBUG;\n",
+             own(1, "NDEBUG")),
+        Case("one behind a hexadecimal digit", "int q = 0xA'B; int level = NDEBUG;\n", own(1, "NDEBUG")),
+        Case("a line that holds an escaped quote before the name",
+             "char c = '\\''; int level = NDEBUG; char d = 'x';\n",
+             own(1, "NDEBUG")),
+        Case("a character literal's prefix that holds a digit", "auto c = u8'x'; int level = NDEBUG;\n",
+             own(1, "NDEBUG")),
+        Case("a line before a comment never closed", "int level = NDEBUG; /* a\n", own(1, "NDEBUG")),
+        Case("a line before a number that ends the file", "int level = NDEBUG;\ndouble d = 1e", own(1, "NDEBUG")),
+        Case("a line before a literal that ends the file", "int level = NDEBUG;\n#error don't", own(1, "NDEBUG")),
         Case("near it: a directive other than #define is not read for `debug`",
              "#include <debug/vector>\n#if 0\n#error no debug here\n#endif\n#pragma debug\n"),
     ])
@@ -498,6 +526,13 @@ def on_its_own(r: Control) -> None:
         Case("the argument over two lines: the place is its last", fn("    assert(n", "           += 2);"), writes(3)),
         Case("blanks before the parenthesis, the write on the next line", fn("    assert (", "        (n = 3));"),
              writes(3)),
+        Case("the write opens the next line", fn("    assert(n == 3 &&", "++m);"), writes(3)),
+        Case("the write behind a parenthesis closed inside the argument", fn("    assert((n) == 3 && ++m);"),
+             writes(2)),
+        Case("the argument never closed, to the file's end", "void f(int n) {\n    assert(++n\n", writes(2)),
+        Case("the argument never closed before a directive, a blank line between",
+             fn("    assert(++n", "", "#error a", ");"),
+             writes(2)),
         Case("the second `assert` of a line", fn("    assert(n == 1); assert(m = 2);"), writes(2)),
         Case("near it: comparisons and shifts",
              fn("    assert(n == 3 && n != 4 && n <= 5 && n >= 1 && n < 9 && m > 0);", "    assert(n << 2 | m >> 1);",
@@ -519,7 +554,12 @@ def no_reason_answers(r: Control) -> None:
         Case("co_yield and a value", fn("#ifndef NDEBUG", "    co_yield n;", "#endif"), closed(2, 3, at, "returns")),
         Case("return, its value on the next line", fn("#ifndef NDEBUG", "    return", "        n;", "#endif"),
              closed(2, 3, at, "returns")),
+        Case("return ends the file, its value in none of its lines", "int level = NDEBUG; return",
+             closed(1, 1, "governed on its own", "returns")),
         Case("return in a #define, within the line", "#ifndef NDEBUG\n#define QB_N1 return 1\n#endif\n",
+             closed(1, 2, at, "returns")),
+        Case("return and nothing in a #define, a ; on the next line",
+             "#ifndef NDEBUG\n#define QB_N1 return\n;\n#endif\n",
              closed(1, 2, at, "returns")),
         Case("return on a line governed on its own", "inline bool on() {\n    return qb::debug;\n}\n",
              closed(2, 2, "governed on its own", "returns")),
@@ -533,6 +573,7 @@ def no_reason_answers(r: Control) -> None:
              fn("#ifndef NDEBUG " + allow("own.h", "#ifndef NDEBUG", "return 1;"), "    return 1;", "#endif"),
              closed(2, 3, at, "returns"), name="own.h"),
         Case("#pragma", rec("#ifndef NDEBUG", "#pragma pack(1)", "#endif"), closed(3, 4, at, "pragma")),
+        Case("%:pragma", rec("#ifndef NDEBUG", "%:pragma pack(1)", "#endif"), closed(3, 4, at, "pragma")),
         Case("_Pragma", rec("#ifndef NDEBUG", '_Pragma("pack(1)")', "#endif"), closed(3, 4, at, "pragma")),
         Case("__pragma", rec("#ifndef NDEBUG", "__pragma(pack(1))", "#endif"), closed(3, 4, at, "pragma")),
         Case("_Pragma on a line governed on its own", 'int a = NDEBUG; _Pragma("pack(1)")\n',
@@ -554,6 +595,9 @@ def no_reason_answers(r: Control) -> None:
     r.kept("near them: the same lines without what no reason answers are answered by a reason", [
         Case("return and nothing", fn("#ifndef NDEBUG", "    return;", "#endif"), under(2, "#ifndef NDEBUG"), pinned=1),
         Case("return and its ; on two lines", fn("#ifndef NDEBUG", "    return", "        ;", "#endif"),
+             under(2, "#ifndef NDEBUG", lines=2), pinned=1),
+        Case("return and its ; behind a line of comment and an empty one",
+             fn("#ifndef NDEBUG", "    return", "        // nothing", "", "        ;", "#endif"),
              under(2, "#ifndef NDEBUG", lines=2), pinned=1),
         Case("a name that holds return", fn("#ifndef NDEBUG", "    int return_code = 1, returns = 2;", "#endif"),
              under(2, "#ifndef NDEBUG"), pinned=1),
@@ -624,6 +668,9 @@ def refused_whole(r: Control) -> None:
              whole(behind % "__has_include")),
         Case("#embed", 'const char d[] = {\n#embed "d.bin"\n};\n', whole("line 2: " + embed)),
         Case("__has_embed", '#if __has_embed("d.bin")\n#endif\n', whole("line 1: " + embed)),
+        Case("two of these, the first said", "#embed <a>\n#embed <b>\n", whole("line 1: " + embed)),
+        Case("a header-name that holds an apostrophe behind %:include", "%:include <a'b>\n",
+             whole("a header-name holds `'` (line 1)")),
         Case("import and a header-name, in code", "import <vector>;\n", whole("`import` followed by a header-name")),
         Case("a #pragma line holds /*", "#pragma mark /* x */\n", whole(said % "pragma")),
         Case("an #error line holds /*", "#if 0\n#error a /* b */\n#endif\n", whole(said % "error")),
@@ -695,6 +742,12 @@ def annotations(r: Control) -> None:
              [(3, "the reason is the placeholder the refusal prints")], 0),
             ("a part of the placeholder", " // abi-lint: allow %s <why it is fine",
              [(3, "the reason is the placeholder the refusal prints")], 0),
+            ("its end alone", " // abi-lint: allow %s it is used elsewhere>",
+             [(3, "the reason is the placeholder the refusal prints")], 0),
+            ("an earlier one's end", " // abi-lint: allow %s nothing in these lines>",
+             [(3, "the reason is the placeholder the refusal prints")], 0),
+            ("the placeholder without its brackets", " // abi-lint: allow %s " + QUESTION.strip("<>"),
+             [(3, "the reason is the placeholder the refusal prints")], 0),
             ("in a block comment", " /* abi-lint: allow %s " + REASON + " */",
              [(3, "`abi-lint:` in a block comment, " + nowhere), unit], 0),
             ("not at its comment's start", " // see: abi-lint: allow %s " + REASON,
@@ -722,6 +775,10 @@ def annotations(r: Control) -> None:
         Case("in a // comment a backslash continues", rec("    int b; // abi-lint: allow %s reason \\" % d,
                                                           "    and more"),
              (3, "`abi-lint:` in a `//` comment a backslash continues onto the next line, " + nowhere)),
+        Case("in a string literal behind a comment", '/* a */ const char *s = "abi-lint: allow";\n',
+             (1, "`abi-lint:` in a string literal, " + nowhere)),
+        Case("outside every comment, behind a literal and a comment", '/* a */ const char *s = "b"; int abi-lint: x;\n',
+             (1, "`abi-lint:` outside every comment, " + nowhere)),
         Case("outside every comment", "int abi-lint: x;\n", (1, "`abi-lint:` outside every comment, " + nowhere)),
         Case("near it: abi-lint apart from its colon", "int a; // the abi-lint comment, an abi-lint digest: none\n"),
     ]
@@ -868,6 +925,11 @@ def script_table(r: Control, guard: str) -> None:
                              + member("#if EV_FEATURES")}),
               {name: [(0, stale), (0, stale)], "src/user.h": [under(1, "#ifdef NDEBUG"), under(6, "#if EV_FEATURES")]},
               at_least=True)
+    r.refused("another macro a pinned file defines by build mode derives, its pins standing",
+              dict(files, **{"src/qb/ev/ev.h": ev + "#ifdef NDEBUG\n#define QB_OWN 1\n#endif\n",
+                             "src/user.h": member("#if QB_OWN")}),
+              {"src/qb/ev/ev.h": [under(len(lines), "#ifdef NDEBUG")], "src/user.h": [under(3, "#if QB_OWN")]},
+              derived=["QB_OWN"])
     r.refused("the file gone, its directory still under the root: each pin is stale",
               {"src/qb/ev/other.h": "int a;\n"}, {name: [(0, stale), (0, stale)]})
     r.accepted("near it: no such directory under the root, the table answers nothing", {"src/qb/other.h": "int a;\n"})
@@ -899,6 +961,8 @@ def roots_and_usage(r: Control) -> None:
     r.refused("a context header refused whole: its definitions go unread, an error",
               {"ctx/d.h": "int a;\n#endif\n", "src/a.h": "int a;\n"},
               {"ctx/d.h": [(0, "read as a context, so its definitions are not read")]}, "--context", "ctx", "src")
+    r.refused("no path named: `src` is judged", {"src/a.h": "int a[NDEBUG];\n", "ctx/b.h": "int b;\n"},
+              {"src/a.h": [own(1, "NDEBUG")]}, "--context", "ctx", also="1 header(s) scanned (src: 1)")
     r.usage("two paths to judge", {"src/a.h": "int a;\n", "inc/b.h": "int b;\n"}, "one root is judged a run", "src",
             "inc")
     r.usage("a header under the path judged and under a context", clean, "a header is one or the other", "--context",
@@ -908,6 +972,9 @@ def roots_and_usage(r: Control) -> None:
     r.usage("a path that does not exist", clean, "no such path: nowhere", "nowhere")
     r.usage("an option that is none", clean, "no other option but -h", "--strict", "src")
     r.usage("--context with no value", clean, "usage:", "src", "--context")
+    r.usage("--units-to whose value is an option: no file of that name is written", clean, "usage:", "--units-to",
+            "--context", "src")
+    r.usage("--context with an empty value", clean, "usage:", "--context", "", "src")
     r.usage("--units-to given twice", clean, "usage:", "--units-to", "u1", "--units-to", "u2", "src")
     r.usage("--units-to a file that cannot be written", clean, "cannot write the list of units", "--units-to",
             "nowhere/units.tsv", "src")
@@ -927,7 +994,7 @@ def roots_and_usage(r: Control) -> None:
     r.batch("every header suffix, in any case; a directory named near one left out", [
         Case(name, member_text, under(3, "#ifndef NDEBUG"), name=name) for name in (
             "s.h", "s.hh", "s.hpp", "s.hxx", "s.tpp", "s.ipp", "s.inl", "u.H", "u.HPP", "u.Inl", "t.h.cmakein",
-            "t.Hpp.CMakeIn", "vendors/a.h", "test/a.h", "tests.d/a.h", "a/b/c/d/e.h")])
+            "t.Hpp.CMakeIn", "vendors/a.h", "test/a.h", "tests.d/a.h", "a/b/c/d/e.h", "Vendor/a.h", ".cache/a.h")])
     res = r.run(r.tree({"src/sub/a.def": member_text}), "src/sub/a.def")
     r.verdict(res.rc == 1 and [(p, n) for p, n, _w in res.findings] == [("src/sub/a.def", 3)]
               and "is given as a file" in res.out, "CAUGHT", "a file given is read whatever its name", res.brief())
@@ -973,7 +1040,8 @@ def links_and_permissions(r: Control) -> None:
         os.symlink("b.h", os.path.join(top, "src", "c.h"))
     except (OSError, NotImplementedError, AttributeError) as exc:
         for label in ("a link named `build` does not hide the directory it names",
-                      "a link to a directory left out stays left out", "a link to nothing is an error"):
+                      "a link to a directory left out stays left out", "a link back up the tree is not followed round",
+                      "a link to nothing is an error", "a link to nothing, whose name is no header's, is an error"):
             r.skip(label, "no link can be made here: %s" % exc)
     else:
         res = r.run(top)
@@ -989,11 +1057,30 @@ def links_and_permissions(r: Control) -> None:
                   and res.number("headers") == 2, "CAUGHT",
                   "a link to a directory left out stays left out; one to a directory outside the root is read under "
                   "the link's name", res.brief() + ", %d header(s)" % res.number("headers"))
+        top = r.tree({"src/sub/a.h": member_text})
+        os.symlink("..", os.path.join(top, "src", "sub", "up"), target_is_directory=True)
+        res = r.run(top)
+        r.verdict(res.rc == 1 and [(p, n) for p, n, _w in res.findings] == [("src/sub/a.h", 3)]
+                  and res.number("headers") == 1, "CAUGHT", "a link back up the tree is not followed round",
+                  res.brief() + ", %d header(s)" % res.number("headers"))
         top = r.tree({"src/a.h": "int a;\n"})
         os.symlink("nothing.h", os.path.join(top, "src", "gone.h"))
         res = r.run(top)
         r.verdict(res.rc == 2 and "a link to nothing" in res.out, "CAUGHT", "a link to nothing is an error",
                   res.brief())
+        top = r.tree({"src/a.h": "int a;\n"})
+        os.symlink("nothing", os.path.join(top, "src", "sub"))
+        res = r.run(top)
+        r.verdict(res.rc == 2 and "a link to nothing" in res.out, "CAUGHT",
+                  "a link to nothing, whose name is no header's, may have been a directory: an error", res.brief())
+    if hasattr(os, "mkfifo"):
+        top = r.tree({"src/a.h": "int a;\n"})
+        os.mkfifo(os.path.join(top, "src", "b.h"))
+        res = r.run(top)
+        r.verdict(res.rc == 2 and "or no file" in res.out, "CAUGHT", "a pipe with a header's name is an error",
+                  res.brief())
+    else:
+        r.skip("a pipe with a header's name is an error", "no pipe has a name here")
     if os.name != "posix" or os.geteuid() == 0:
         r.skip("a file and a directory that cannot be read are errors", "this user reads every file")
         return
