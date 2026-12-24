@@ -2693,7 +2693,7 @@ private:
 
 public:
     [[nodiscard]] bool
-    tells_received_stop_sending() const noexcept override {
+    do_tells_received_stop_sending(backend_hook) const noexcept override {
 #if defined(NGTCP2_VERSION_NUM) && NGTCP2_VERSION_NUM >= 0x011800
         return true;
 #else
@@ -2702,11 +2702,11 @@ public:
     }
 
     std::optional<std::uint64_t>
-    local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
+    do_local_streams_left(std::uint64_t connection_id, stream_direction direction, backend_hook) const noexcept override {
         if (_server_parent) { // ngtcp2's credit, told always: a value, 0 when there is no such connection; 0 names the sole one
             const auto  named = named_connection(connection_id);
             const auto *child = server_connection(named);
-            return child ? child->local_streams_left(named, direction) : std::optional<std::uint64_t>{0};
+            return child ? child->do_local_streams_left(named, direction, backend_hook{}) : std::optional<std::uint64_t>{0};
         }
         // Not up: none, closing -- this side wrote its close --, or its close queued (or kept, to be queued): draining
         // -- the one read that meets the peer's close queues it, and ngtcp2 still answers the credit it had --, or ended
@@ -3541,11 +3541,11 @@ public:
         return inner.set_accepting_connections(accepting);
     }
     [[nodiscard]] std::optional<std::uint64_t>
-    local_streams_left(std::uint64_t connection_id, stream_direction direction) const noexcept override {
+    do_local_streams_left(std::uint64_t connection_id, stream_direction direction, backend_hook) const noexcept override {
         return inner.local_streams_left(connection_id, direction);
     }
     [[nodiscard]] bool
-    tells_received_stop_sending() const noexcept override {
+    do_tells_received_stop_sending(backend_hook) const noexcept override {
         return inner.tells_received_stop_sending();
     }
 };
@@ -3566,12 +3566,12 @@ backend::set_accepting_connections(bool) noexcept {
 }
 
 std::optional<std::uint64_t>
-backend::local_streams_left(std::uint64_t, stream_direction) const noexcept {
+backend::do_local_streams_left(std::uint64_t, stream_direction, backend_hook) const noexcept {
     return std::nullopt; // this backend does not tell its credit (Huly QB-1284)
 }
 
 bool
-backend::tells_received_stop_sending() const noexcept {
+backend::do_tells_received_stop_sending(backend_hook) const noexcept {
     return false; // this backend tells no received STOP_SENDING (Huly QB-1284)
 }
 

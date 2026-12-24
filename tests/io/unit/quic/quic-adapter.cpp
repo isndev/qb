@@ -15080,6 +15080,108 @@ TEST(QuicAdapterEndpoint, AClassThatFailsItsTransportFromAReadsHandlerHasTheRead
     EXPECT_EQ(endpoint.closes, 1) << "the failure's close was not told";
 }
 
+namespace quic_adapter_backend_names_test {
+
+/// A backend as a program writes one against 3.3.0 -- every function 3.3.0's backend asks for, and nothing of what the
+/// library's backend gained since -- with two functions of its own under names the library's gained, of the library's
+/// very signatures: the streams its own accounting has left -- none --, and a yes of its own.
+struct CountsItsOwnStreams : qb::io::quic::backend {
+    int opened = 0;
+
+    [[nodiscard]] std::optional<std::uint64_t>
+    local_streams_left(std::uint64_t, qb::io::quic::stream_direction) const noexcept {
+        return 0;
+    }
+    [[nodiscard]] bool
+    tells_received_stop_sending() const noexcept {
+        return true;
+    }
+
+    void
+    configure(qb::io::quic::settings const &) override {}
+    void
+    start_server(qb::io::endpoint const &, std::vector<std::string> const &, qb::io::quic::tls_config const &) override {}
+    void
+    start_client(qb::io::endpoint const &, qb::io::endpoint const &, std::vector<std::string> const &,
+                 qb::io::quic::tls_config const &) override {}
+    void
+    on_udp_datagram(qb::io::quic::packet_view) override {}
+    void
+    on_timeout(std::chrono::steady_clock::time_point) override {}
+    [[nodiscard]] std::chrono::steady_clock::time_point
+    next_timeout() const override {
+        return std::chrono::steady_clock::time_point::max();
+    }
+    [[nodiscard]] bool
+    wants_write() const noexcept override {
+        return false;
+    }
+    std::vector<qb::io::quic::packet>
+    drain_packets() override {
+        return {};
+    }
+    std::vector<qb::io::quic::backend_event>
+    drain_events() override {
+        return {};
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(qb::io::quic::stream_direction) override {
+        ++opened;
+        return 0;
+    }
+    [[nodiscard]] std::uint64_t
+    open_stream(std::uint64_t, qb::io::quic::stream_direction) override {
+        ++opened;
+        return 0;
+    }
+    void
+    send_stream_data(std::uint64_t, std::uint64_t, std::span<const std::byte>, bool) override {}
+    void
+    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t) override {}
+    void
+    reset_stream(std::uint64_t, std::uint64_t, std::uint64_t) override {}
+    void
+    stop_stream(std::uint64_t, std::uint64_t, std::uint64_t) override {}
+    void
+    send_datagram(std::uint64_t, std::span<const std::byte>) override {}
+    void
+    close_connection(std::uint64_t, std::uint64_t, std::string_view) override {}
+    void
+    close(std::uint64_t, std::string_view) override {}
+    [[nodiscard]] qb::io::quic::stats
+    current_stats() const noexcept override {
+        return {};
+    }
+};
+
+} // namespace quic_adapter_backend_names_test
+
+/**
+ * @test A backend's own function under a name the library's backend gained since 3.3.0 is not taken for the library's
+ * @brief Huly QB-1284: `backend::local_streams_left()` and `backend::tells_received_stop_sending()` were virtual, and a
+ *        backend written against 3.3.0 that had a function of its own under one of those names, of the same signature,
+ *        overrode it without saying so. Its own "none left" became the connection's stream credit: the endpoint said no
+ *        stream could be opened, and a program that reads the credit first -- an HTTP/3 client -- never opened its
+ *        stream. The two are public and not virtual; a backend answers through hooks whose last parameter is a type
+ *        3.3.0 does not declare, and this one, which overrides neither, tells no credit and no received STOP_SENDING.
+ */
+TEST(QuicAdapterEndpoint, ABackendsOwnFunctionUnderANameTheLibraryGainedIsNotTakenForTheLibrarys) {
+    namespace t                       = quic_adapter_backend_names_test;
+    auto *const                   raw = new t::CountsItsOwnStreams;
+    qb::io::async::quic::endpoint ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+
+    EXPECT_EQ(ep.bidirectional_streams_left(), std::nullopt) << "the backend's own count was read as the connection's stream credit";
+    EXPECT_EQ(ep.unidirectional_streams_left(), std::nullopt);
+    const qb::io::quic::backend &as_the_library_names_it = *raw;
+    EXPECT_FALSE(as_the_library_names_it.tells_received_stop_sending()) << "the backend's own function was taken for the library's";
+    static_cast<void>(ep.open_bidirectional_stream());
+    EXPECT_EQ(raw->opened, 1) << "the stream was not opened";
+    // its own functions mean what they meant, for the code that names its class
+    EXPECT_EQ(raw->local_streams_left(0, qb::io::quic::stream_direction::bidirectional), std::optional<std::uint64_t>{0});
+    EXPECT_TRUE(raw->tells_received_stop_sending());
+}
+
 /**
  * @test One packet drain follows a batch whether or not a handler sent
  * @brief Huly QB-1284: a call's packet drain comes first, as before, and one follows each pass of events that told

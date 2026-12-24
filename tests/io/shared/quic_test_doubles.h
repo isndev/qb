@@ -517,17 +517,18 @@ public:
     mutable qb::io::quic::stream_direction streams_left_direction    = qb::io::quic::stream_direction::bidirectional;
 
     [[nodiscard]] bool
-    tells_received_stop_sending() const noexcept override {
+    do_tells_received_stop_sending(qb::io::quic::backend_hook) const noexcept override {
         return tells_stop_sending_answer;
     }
 
     std::optional<std::uint64_t>
-    local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {
+    do_local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction,
+                          qb::io::quic::backend_hook hook) const noexcept override {
         ++streams_left_calls;
         streams_left_connection = connection_id;
         streams_left_direction  = direction;
         if (keeps_default_credit)
-            return backend::local_streams_left(connection_id, direction); // the base class's own answer
+            return backend::do_local_streams_left(connection_id, direction, hook); // the base class's own answer
         return streams_left_answer;
     }
 };
@@ -899,11 +900,12 @@ public:
         return _native->set_accepting_connections(accepting);
     }
     [[nodiscard]] std::optional<std::uint64_t>
-    local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept override {
+    do_local_streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction,
+                          qb::io::quic::backend_hook) const noexcept override {
         return _native->local_streams_left(connection_id, direction);
     }
     [[nodiscard]] bool
-    tells_received_stop_sending() const noexcept override {
+    do_tells_received_stop_sending(qb::io::quic::backend_hook) const noexcept override {
         return _native->tells_received_stop_sending();
     }
 };

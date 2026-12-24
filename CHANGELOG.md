@@ -130,9 +130,12 @@ policy.
   callbacks: once right after `connected`, on both sides, for the limit the peer's transport parameters set, then
   once per MAX_STREAMS that raises it; nothing is told while no stream ends. An open past the limit still throws
   `std::runtime_error` ("ngtcp2 stream open failed with -206"), nothing opened, the connection intact: read the
-  credit first, and wait for the raise at 0. The backend gains a non-pure
-  `local_streams_left(connection_id, direction)` (default: no value; such a backend tells no raise either) and
-  `backend_event::kind::stream_limit_raised`: a custom backend rebuilds for the extended vtable. Witnessed in
+  credit first, and wait for the raise at 0. The backend gains
+  `local_streams_left(connection_id, direction)`, public and not virtual, answered through a protected hook a backend
+  overrides, `do_local_streams_left(connection_id, direction, backend_hook)` (default: no value; such a backend tells
+  no raise either) -- `backend_hook` is a type 3.3 does not declare, so no function of a backend written against 3.3 is
+  taken for the hook, whatever its name and signature --, and `backend_event::kind::stream_limit_raised`: a custom
+  backend rebuilds for the extended vtable. Witnessed in
   `qb-io-test-system-quic-endpoint-loop`
   (`QuicStreamLimit.TheCreditReadsWhatIsLeftAndARaiseIsToldWithTheNewLimit`: a server allowing 2, the credit reads 2,
   1, 0, the third open throws and the connection stays, a stream ended at both ends raises the limit to 3, told once;
@@ -607,7 +610,8 @@ policy.
   Nothing of the stream ends there: it stays open, its session registered, the peer's data still arrives on a
   bidirectional stream; what this side sends on the stream from then on is dropped for that stream alone, the connection
   untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code). A backend says
-  whether it tells it: `backend::tells_received_stop_sending()` (non-pure, default `false`) -- the native backend does
+  whether it tells it: `backend::tells_received_stop_sending()` (public, not virtual; a backend answers through the
+  protected hook `do_tells_received_stop_sending(backend_hook)`, default `false`) -- the native backend does
   when qb is built against the headers of ngtcp2 1.24.0 or later, whose `recv_stop_sending` it then sets; built against
   older headers, the stop is known only at the close. The headers decide it, not the library a program loads, which must
   be of those headers' minor release or a later one within their major (an installed qb holds a consumer to it). A
