@@ -333,6 +333,22 @@ enum class suspended_dispatch : std::uint8_t {
     failed,   ///< the read failed, or a handler ended the connection: dispose
     resumed   ///< slice retained bytes without reading the socket
 };
+
+/// The thread's `listener::current`, for what registers a watcher on it. Once it is built the thread's record holds
+/// its address (`thread_loop_t::owner`) and it is taken there, as `thread_listener_loop()` takes its loop: by its
+/// name it is a call at every use -- the thread_local has a constructor, and each use asks whether it ran --, and g++
+/// builds its address again for each member read. Unborn, the record holds no address and the listener is named,
+/// which builds it. Gone, the record still holds the address its name gives, and nothing is read through it here:
+/// its `registerEvent()` stops the process by name before it reads a member (`listener::_require_loop()`), as it
+/// does when named. One load and one test, no more: with the record's phase asked too, the constructor of a timer
+/// passes clang's inlining threshold, and a timer made and destroyed where that constructor was inlined pays its
+/// call (counted on the timer cells: the commit has the figures).
+[[nodiscard]] inline listener &
+thread_listener() {
+    if (void const *const owner = thread_loop().owner) [[likely]]
+        return *const_cast<listener *>(static_cast<listener const *>(owner));
+    return listener::current;
+}
 } // namespace detail
 
 /**
@@ -366,7 +382,7 @@ protected:
      */
     QB_NO_SANITIZE_VPTR
     base()
-        : _async_event(listener::current.registerEvent<_EV_EVENT>(Derived)) {}
+        : _async_event(detail::thread_listener().registerEvent<_EV_EVENT>(Derived)) {}
 
     /**
      * @brief Destructor that unregisters the event watcher.

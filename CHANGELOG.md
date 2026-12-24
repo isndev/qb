@@ -1563,6 +1563,15 @@ policy.
   life +36 instructions (+57 with a spawn), a loop destroyed +493 and 31 per watcher still on it (teardown only),
   `ChildTokenChurn/1024` +0.35 %.
 
+- **An io object, a timer and an `async::callback()` reach their thread's listener through its record (Huly
+  QB-1284).** `io::async::base` named `listener::current` to register its watcher: a thread_local with a constructor,
+  so every use of the name asks whether it was built, and each member read builds its address again. Once the
+  listener is built the thread's record holds its address, and it is taken there; before, it is named, which builds
+  it. After the thread's loop is gone that address is the one the name gives, and a registration still stops the
+  process on its named line (`qb-io-test-unit-listener-after-loop`). One `async::callback(fn, d)` armed,
+  single-stepped on Linux arm64 with the clock left out, is 224 instructions where 3.3.0 ran 226 (g++ 14) and 206
+  where it ran 210 (clang 22), the refusal and the lazy loop's test included.
+
 - **`listener::release()` is how an io object gives its registration back (Huly QB-1246).** In 3.3.0
   `io::async::base`, the QUIC endpoint and the tcp connector called `listener::current.unregisterEvent()`, which read
   the listener before it looked at the wrapper. `listener::release()`, static, frees a wrapper `clear()` detached
@@ -2438,12 +2447,12 @@ policy.
     `ready_to_write()` outside a handler. Counted by single-stepping whole passes of the loop, user instructions
     only, the smallest of fifteen runs on Linux and of five on macOS, this release against 3.3.0. Linux arm64, g++ 14,
     a static link: a pass with nothing to do, 619 against 598 (the loop and its listener, which every pass below
-    pays too); a request read and its answer of one operand written, 1 603 against 1 499 -- 43 the two reads, 14 the
-    loop and its listener, 15 the read and its dispatch, 39 the write pass (12 at the loop's entry, 8 in the socket's
+    pays too); a request read and its answer of one operand written, 1 603 against 1 499 -- 43 the two reads, 13 the
+    loop and its listener, 15 the read and its dispatch, 40 the write pass (12 at the loop's entry, 8 in the socket's
     `write()`, which asks whether the socket keeps an AF_UNIX peer's name, the others what seals a datagram at its
     write and retires its head), the expression itself 7 under 3.3.0 --; an answer of four operands, 2 039 against
-    1 986; an answer by `publish_to()`, 1 368 against 1 308; one operand and its `write()` outside a handler, 459
-    against 401; a write-only object's publish and its pass, 1 464 against 1 358. An answer in two statements is two
+    1 986; an answer by `publish_to()`, 1 368 against 1 308; one operand and its `write()` outside a handler, 460
+    against 401; a write-only object's publish and its pass, 1 465 against 1 358. An answer in two statements is two
     datagrams and two sends where 3.3.0 made one: 2 103 against 1 666. macOS arm64, Apple clang 21: nothing to do,
     625 against 684; a request and its answer, 1 503 against 1 544; four operands, 1 946 against 2 033;
     `publish_to()`, 1 236 against 1 321; a write-only object, 1 335 against 1 350; one operand and its `write()`
