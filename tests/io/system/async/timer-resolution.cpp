@@ -33,12 +33,18 @@
  * processors are all busy made each of them wait for a processor, and a batch of such waits reads as one at the tick --
  * the control said LIVE, and the two children, their opt-out in place, failed (seen under a suite and two builds: the
  * control 36 % of its time in such batches, the children 25 to 30 %). The throttling judged here is the process's, its
- * timer requests ignored, which no priority of a thread lifts: a child whose timer requests are ignored by its own
- * choice still sleeps to the tick at that priority (measured, 15.6 ms). The priority each measured at is on its line,
- * and a measure taken at another fails the case. Two more children have a launcher's
+ * timer requests ignored, which no priority of a thread lifts -- and the case holds that in every run, by the fourth
+ * measuring child below. The priority each measured at is on its line, and a measure taken at another fails the case.
+ * Two more children have a launcher's
  * choice set on their handle before qb-io's initialisation runs in them: their execution-speed throttling (EcoQoS),
  * which qb-io's opt-out must keep -- a call replaces the process's whole power-throttling state --, and their timer
- * requests IGNORED (the timer bit in both masks), an explicit choice qb-io must leave as it is, where the system answers
+ * requests IGNORED (the timer bit in both masks), an explicit choice qb-io must leave as it is. That last child also
+ * measures, as the three do and at their priority: a process the system throttles on demand, whose 1 ms waits must last
+ * to the tick (three quarters of its judged time or more in batches at the tick; 15.6 ms a wait, measured). It is the
+ * measure's own proof that it sees a throttle on this host, in this run -- printed, `timing half: the measure sees a
+ * throttle`, and without it the two children's waits at the millisecond would prove nothing on a host that throttles no
+ * one by itself (the control VACUOUS); a child that claims the state and is not at the tick fails the case, the measure
+ * blind. All of it where the system answers
  * the class -- and where it also knows the bit (this process's control mask holds it), a choice that could not be set or
  * a child whose state is not answered fails the case, never a printed skip. Every child is created suspended, and its
  * state read through its handle before anything is set on it: what a process this one creates starts with, printed. A
@@ -327,7 +333,8 @@ start_child(Launch const launch) {
         start.StartupInfo.wShowWindow = SW_HIDE;
     }
     const bool chosen = launch == Launch::eco_preset || launch == Launch::ignore_preset;
-    ::SetEnvironmentVariableA(kChildVariable, chosen ? "state" : launch == Launch::control ? "control" : "measure");
+    // The child whose timer requests are ignored measures too: the process this case can have throttled on demand.
+    ::SetEnvironmentVariableA(kChildVariable, launch == Launch::eco_preset ? "state" : launch == Launch::control ? "control" : "measure");
     child.started =
         ::CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &start.StartupInfo, &child.process) != FALSE;
     if (!child.started)
@@ -436,6 +443,39 @@ kind_of(Launch const launch) {
             return "timer requests ignored before it ran";
     }
     return "?";
+}
+
+/// Whether a kind of wait lasted to the tick: three quarters of its judged time or more in batches at the tick. The
+/// rule of the child whose timer requests are ignored, which is throttled from its first wait.
+bool
+was_at_the_tick(long long const slow_ms, long long const time_ms) {
+    return time_ms > 0 && slow_ms * 4 >= time_ms * 3;
+}
+
+/// What the timing half rests on, from the child whose launcher ignored its timer requests (`judged`: its choice was
+/// set and its state answered): the measure sees a throttle here when that child's state reads back the bit and its
+/// waits lasted to the tick at the others' priority; it is BLIND when the child holds the state and waited the
+/// millisecond; it is not proven where the system does not know the bit.
+std::string
+measure_proof_of(bool const judged, std::string const &line) {
+    if (!judged || line.empty())
+        return "timing half: the measure is not proven here -- the child whose launcher ignores its timer requests could not be "
+               "given that state, or did not answer: nothing shows that a throttle would be seen";
+    const long long   sleep_ms = field_of(line, "sleep_ms"), sleep_slow = field_of(line, "sleep_slow_ms");
+    const long long   timer_ms = field_of(line, "timer_ms"), timer_slow = field_of(line, "timer_slow_ms");
+    const std::string spent = " (its Sleep(1) " + std::to_string(sleep_slow) + " of " + std::to_string(sleep_ms)
+                              + " ms in batches at the tick, its loop's 1 ms timer " + std::to_string(timer_slow) + " of "
+                              + std::to_string(timer_ms) + " ms, at priority " + std::to_string(field_of(line, "priority")) + ")";
+    if ((field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution)) == 0)
+        return "timing half: the measure is not proven here -- the child whose launcher ignores its timer requests does not "
+               "hold that state"
+               + spent;
+    if (was_at_the_tick(sleep_slow, sleep_ms) && was_at_the_tick(timer_slow, timer_ms))
+        return "timing half: the measure sees a throttle -- the child whose timer requests are ignored waited to the tick" + spent
+               + ": the two measuring children's waits at the millisecond are their opt-out's or the host's doing, never a "
+                 "measure that sees none";
+    return "timing half: BLIND -- the child whose timer requests are ignored did not wait to the tick" + spent
+           + ": the measure sees no throttle here, and the two measuring children's verdicts prove nothing";
 }
 
 /// Whether the host throttles a process no one sees NOW, by the control: a child whose opt-out is undone, measured as
@@ -564,6 +604,7 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
     }
     std::printf("inheritance: this process %s; %s\n", described(self).c_str(), inheritance_of(self, children, std::size(children)).c_str());
     std::printf("%s\n", timing_half_of(children[2], runs[2]).c_str());
+    std::printf("%s\n", measure_proof_of(premise_of(self, children[4], line_of(runs[4])) == Premise::judged, line_of(runs[4])).c_str());
     std::fflush(stdout);
     for (std::size_t i = 0; i < std::size(children); ++i) {
         char const *const kind = kind_of(launches[i]);
@@ -599,6 +640,19 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
                 << "qb-io's opt-out took the timer back from the choice its launcher made: " << line;
             EXPECT_NE(field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution), 0)
                 << "qb-io's opt-out overrode its launcher's explicit choice to ignore its timer requests: " << line;
+            // The measure's own proof: this process is throttled, by that choice, and measured as the others did.
+            EXPECT_EQ(field_of(line, "priority"), THREAD_PRIORITY_TIME_CRITICAL)
+                << "the child whose timer requests are ignored did not measure at the others' priority: " << line;
+            if ((field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution)) != 0) {
+                EXPECT_TRUE(was_at_the_tick(field_of(line, "sleep_slow_ms"), field_of(line, "sleep_ms")))
+                    << "Sleep(1) in a process whose timer requests are ignored did not last to the tick: the measure sees no "
+                       "throttle here, and the two measuring children's verdicts prove nothing: "
+                    << line;
+                EXPECT_TRUE(was_at_the_tick(field_of(line, "timer_slow_ms"), field_of(line, "timer_ms")))
+                    << "a 1 ms timer of the loop in a process whose timer requests are ignored did not last to the tick: the "
+                       "measure sees no throttle here: "
+                    << line;
+            }
             continue;
         }
         if (launches[i] == Launch::control) {
@@ -730,6 +784,24 @@ TEST(TimerResolution, ItsJudgementsReadWhatTheyAreGiven) {
     EXPECT_EQ(premise_of(with(false, 0, 0), unset, unread), Premise::skipped);
     EXPECT_EQ(premise_of(with(false, 0, 0), set, unread), Premise::skipped);
     EXPECT_EQ(premise_of(with(true, 0, 0), unset, answered), Premise::skipped); // the bit not known: the first check fails there
+
+    // what the timing half rests on, from the child whose launcher ignored its timer requests: at the tick -- three
+    // quarters is the boundary --, not at the tick, without the state, not judged
+    const std::string ignored = std::string(kMarker) + " answered=1 error=0 control=0x4 state=0x4 ";
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=3000 priority=15");
+    EXPECT_TRUE(starts_with(v, "timing half: the measure sees a throttle -- ")) << v;
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=2999 priority=15");
+    EXPECT_TRUE(starts_with(v, "timing half: BLIND -- ")) << v;
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=0 priority=15");
+    EXPECT_TRUE(starts_with(v, "timing half: BLIND -- ")) << v;
+    v = measure_proof_of(true, std::string(kMarker)
+                                   + " answered=1 error=0 control=0x4 state=0x0 sleep_ms=4000 sleep_slow_ms=0 "
+                                     "timer_ms=4000 timer_slow_ms=0 priority=15");
+    EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
+    v = measure_proof_of(false, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000 priority=15");
+    EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
+    v = measure_proof_of(true, "");
+    EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
 }
 
 } // namespace timer_resolution_test
