@@ -163,12 +163,13 @@ struct router_handler_stub {
     void
     on(Event &) {}
 };
-// The request write_pass<> derives from: what a transport's ask_write_pass() hands it, three virtual members.
+// The request write_pass<> derives from: what a transport's ask_write_pass() hands it, four virtual members.
 struct write_request_stub {
-    virtual ~write_request_stub()     = default;
-    virtual void ask() noexcept       = 0;
-    virtual void ask_later() noexcept = 0;
-    virtual void withdraw() noexcept  = 0;
+    virtual ~write_request_stub()                                                         = default;
+    virtual void ask() noexcept                                                           = 0;
+    virtual void ask_later() noexcept                                                     = 0;
+    virtual void ask_holding(bool (*reads_again)(void *) noexcept, void *reader) noexcept = 0;
+    virtual void withdraw() noexcept                                                      = 0;
 };
 
 // ---- the bodies of the tree's templates, laid out by sizeof
