@@ -4260,11 +4260,14 @@ policy.
   client waited for a first publication, and a server that publishes once its client is there waited for the client.
   3.3.0 answered it in one case, a TLS 1.3 client whose ClientHello was there before `start()`. An `input<>` or an `io<>`
   started on a connection `n_connect()` opened never sent its ClientHello, in 3.3.0 too, unless the program stepped the
-  handshake itself. All three now drive it with TLS 1.2 and 1.3, under `pause_reading()` as well. A handshake that fails
-  ends the object once, with its error. An `output<>` hears `eos` for its `start()` at once, as before; when the
+  handshake itself. All three now drive it with TLS 1.2 and 1.3, under `pause_reading()` as well, whatever steps the
+  program made before -- through the socket, or on the `SSL` object itself (`ssl_handle()`) --: a message the socket had
+  no room for then is sent at the `start()`. `io<>` and `input<>` send that of a later handshake too, at the `start()` or
+  at the `resume_reading()`; `output<>`, which reads nothing, at its next output, as before. A handshake that fails ends
+  the object once, with its error. An `output<>` hears `eos` for its `start()` at once, as before; when the
   socket has no room for its first flight, `eos` comes once that flight has left. `ssl::socket::read_wants_write()` says
   what the objects ask at `start()`: before the end of the first handshake it speaks of the step to make -- true from a
-  connect until this side's ClientHello, and after a step the socket refused, whichever call made it. A transport whose
+  connect until this side's ClientHello, and after a step the socket refused, whoever made it. A transport whose
   socket holds qb's TLS socket as a member keeps the earlier behaviour. As before, the connector steps the socket type
   it is given through that type's `handshake_status()`. Cases:
   `TlsHandshakeDrive` (`qb-io-test-system-tls-read-wants-write`), `AWriteOnlyTlsObject`

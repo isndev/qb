@@ -2824,6 +2824,11 @@ public:
 
     DriveOutput()
         : qb::io::async::with_timeout<DriveOutput>(qb::duration::zero()) {}
+    /// No cap: what the publish() of output<> asks.
+    [[nodiscard]] static constexpr std::size_t
+    max_write_buffer_size() noexcept {
+        return static_cast<std::size_t>(-1);
+    }
     void
     on(qb::io::async::event::eos &&) {
         ++told.eos;
@@ -3252,6 +3257,142 @@ TYPED_TEST(TlsHandshakeDrive, AStepTheSocketRefusedBeforeTheStartIsMadeAgain) {
             EXPECT_TRUE(wired.both_end()) << "each end waits for the other: " << wired.object.told.message;
             EXPECT_FALSE(transport.read_wants_write());
         }
+    }
+}
+
+// The same step made by the program on the SSL itself (`ssl_handle()`), of which qb is told nothing: the first one, or the
+// one that answers the peer after a step of qb's own. Its message is still OpenSSL's to send and the peer waits for it: the
+// object started on that session sends it, its reading suspended or not.
+TYPED_TEST(TlsHandshakeDrive, AStepMadeOnTheSslItselfThatTheSocketRefusedIsMadeAgain) {
+    for (const auto &side : kSides) {
+        for (const bool after_a_step_of_qb : {false, true}) {
+            for (const bool suspended : {false, true}) {
+                if (suspended && !TypeParam::reads)
+                    continue;
+                SCOPED_TRACE(std::string(side.name) + (after_a_step_of_qb ? ", after a step of qb's" : ", the first step")
+                             + (suspended ? ", suspended" : ""));
+                Wired<TypeParam> wired{side, this->listener};
+                if (this->HasFatalFailure())
+                    return;
+                auto      &transport = wired.object.transport();
+                SSL *const ssl       = transport.ssl_handle();
+                const auto handle    = transport.native_handle();
+                if (after_a_step_of_qb) { // a client's ClientHello leaves; a server has nothing to read yet
+                    const auto peer_socket = wired.peer.tcp.native_handle();
+                    wait_for([&] { return transport.handshake_status() != 0 || side.server || readable_now(peer_socket); });
+                    ASSERT_FALSE(transport.handshake_complete());
+                }
+                if (side.server || after_a_step_of_qb) {
+                    ASSERT_EQ(wired.peer.handshake_step(), 0); // what this side answers: the ClientHello, or the server's flight
+                    wait_for([&] { return readable_now(handle); });
+                }
+                ASSERT_TRUE(qb::io::ssl::attach_socket(ssl, handle));
+                ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
+                refuse::would_block = 1;
+                ERR_clear_error();
+                const int step = SSL_do_handshake(ssl);
+                ASSERT_EQ(SSL_get_error(ssl, step), SSL_ERROR_WANT_WRITE) << "the case proves nothing: the step met no full socket";
+                EXPECT_TRUE(transport.read_wants_write());
+                if constexpr (TypeParam::reads) {
+                    if (suspended)
+                        wired.object.pause_reading();
+                }
+                wired.object.start();
+                ASSERT_TRUE(wired.both_end()) << "each end waits for the other, the object watching " << spell(wired.object.watching());
+                EXPECT_FALSE(transport.read_wants_write());
+                const std::size_t owed = TypeParam::reads ? 0u : 1u; // an output<>'s start()
+                wait_for([&] { return wired.object.told.eos >= owed; });
+                pump(20ms);
+                EXPECT_EQ(wired.object.told.eos, owed);
+            }
+        }
+    }
+}
+
+// A later handshake begun so, a renegotiation, whose ClientHello the socket refused: the start of a stopped object sends
+// it, and so does the resume of a suspended one, which watched nothing. An output<>, which reads nothing, drives a later
+// handshake with its next output.
+TYPED_TEST(TlsHandshakeDrive, ARenegotiationBegunOnTheSslItselfGoesOnAtTheStartOrTheResume) {
+    for (const bool resumed : {false, true}) {
+        if (resumed && !TypeParam::reads)
+            continue;
+        SCOPED_TRACE(resumed ? "resumed" : "started again");
+        Wired<TypeParam> wired{kSides[3], this->listener}; // the client, TLS 1.2
+        if (this->HasFatalFailure())
+            return;
+        SSL_set_options(wired.peer.ssl, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+        wired.object.start();
+        ASSERT_TRUE(wired.both_end());
+        pump(20ms);
+        if constexpr (TypeParam::reads) {
+            if (resumed)
+                wired.object.pause_reading();
+        }
+        if (!resumed)
+            wired.object.stop();
+        auto      &transport = wired.object.transport();
+        SSL *const ssl       = transport.ssl_handle();
+        ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
+        refuse::would_block = 1;
+        ASSERT_EQ(SSL_renegotiate(ssl), 1);
+        ERR_clear_error();
+        const int step = SSL_do_handshake(ssl);
+        ASSERT_EQ(SSL_get_error(ssl, step), SSL_ERROR_WANT_WRITE) << "the case proves nothing: the step met no full socket";
+        EXPECT_TRUE(transport.read_wants_write());
+        if constexpr (TypeParam::reads) {
+            if (resumed)
+                wired.object.resume_reading();
+        }
+        if (!resumed)
+            wired.object.start();
+        if constexpr (!TypeParam::reads) {
+            wait_for([&] { return wired.object.told.eos == 2u; }); // the start()'s own
+            ASSERT_NE(wired.object.send_text("hello\n"), nullptr);
+        }
+        EXPECT_TRUE(wired.peer.pump_until([&] { return SSL_in_init(ssl) == 0 || wired.object.told.disconnected != 0u; }))
+            << "the ClientHello never left, the object watching " << spell(wired.object.watching());
+        EXPECT_FALSE(transport.read_wants_write());
+        if constexpr (TypeParam::reads) {
+            ASSERT_TRUE(wired.peer.write("ping\n"));
+            EXPECT_TRUE(wired.peer.pump_until([&] { return wired.object.told.pings == 1u; }));
+        } else
+            EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; }));
+        const std::size_t owed = TypeParam::reads ? 0u : 3u; // an output<>: one for each start(), one for its output
+        wait_for([&] { return wired.object.told.eos >= owed; });
+        pump(20ms);
+        EXPECT_EQ(wired.object.told.disconnected, 0u) << wired.object.told.message;
+        EXPECT_EQ(wired.object.told.eos, owed);
+    }
+}
+
+// A record of the application's the socket had no room for waits to be written as well, and no handshake is under way: a
+// reading resumed meanwhile reads at once, whenever that output leaves.
+TEST_F(TlsReadWantsWrite, AReadingResumedWhileARecordWaitsForRoomReadsAtOnce) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<DriveBoth<qb::io::tcp::ssl::socket>> wired{side, listener};
+        if (HasFatalFailure())
+            return;
+        auto &object = wired.object;
+        object.start();
+        ASSERT_TRUE(wired.both_end());
+        pump(20ms);
+        object.pause_reading();
+        SSL *const ssl = object.transport().ssl_handle();
+        ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
+        refuse::hold = true;
+        ASSERT_NE(object.send_text("hello\n"), nullptr);
+        wait_for([&] { return SSL_want_write(ssl); });
+        ASSERT_TRUE(SSL_want_write(ssl)) << "the case proves nothing: OpenSSL holds no record";
+        EXPECT_FALSE(object.transport().read_wants_write());
+        ASSERT_TRUE(wired.peer.write("ping\n"));
+        object.resume_reading();
+        EXPECT_TRUE(pump_while_not([&] { return object.told.pings == 1u; })) << "the reading waits for the output to leave";
+        refuse::hold = false;
+        EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; })) << "the output never arrived";
+        wait_for([&] { return object.told.eos != 0u; });
+        EXPECT_EQ(object.told.disconnected, 0u);
+        EXPECT_EQ(object.told.eos, 1u);
     }
 }
 
