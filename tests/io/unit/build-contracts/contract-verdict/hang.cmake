@@ -1,5 +1,6 @@
-# What does not end, for the controls of a bound (check.cmake beside this file): it starts a child that writes ALIVE
-# after three seconds, and waits for it, then for a minute more. With CONTRACT, it is a contract with a bound of its own
+# What does not end, for the controls of a bound (check.cmake beside this file): it starts a child, which writes ALIVE.on
+# as it begins, waits a minute for ALIVE.go -- written once the run was stopped -- and writes ALIVE then: so a file ALIVE
+# is a child that outlived the run, however late the bound came. With CONTRACT, it is a contract with a bound of its own
 # (tests/shared/bounded.cmake); with ENDS, pass or fail, one that ends so, SAYS printed.
 #   cmake -DALIVE=<file> [-DCONTRACT=<seconds>] [-DSAYS=<text>] [-DENDS=<pass|fail>] -P hang.cmake
 cmake_minimum_required(VERSION 3.24)
@@ -8,8 +9,14 @@ if(CONTRACT)
     qb_bounded_contract(${CONTRACT})
 endif()
 if(CHILD)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
-    file(TOUCH "${ALIVE}")
+    file(TOUCH "${ALIVE}.on")
+    foreach(_i RANGE 1 300)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.2)
+        if(EXISTS "${ALIVE}.go")
+            file(TOUCH "${ALIVE}")
+            return()
+        endif()
+    endforeach()
     return()
 endif()
 message("said: ${SAYS}")
@@ -18,5 +25,6 @@ if(ENDS STREQUAL "fail")
 elseif(ENDS STREQUAL "pass")
     return()
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" "-DALIVE=${ALIVE}" -DCHILD=ON -P "${CMAKE_CURRENT_LIST_FILE}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DALIVE=${ALIVE}" -DCHILD=ON -P "${CMAKE_CURRENT_LIST_FILE}"
+                OUTPUT_QUIET ERROR_QUIET) # it has no hold on the output of the run, whose reader would wait for it
 execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 60)

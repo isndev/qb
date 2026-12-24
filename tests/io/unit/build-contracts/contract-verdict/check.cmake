@@ -51,7 +51,7 @@ if(NOT _bcv_absolute) # the fixture reads OUT_DIR from its own build directory
 endif()
 # What the entry made there before, and nothing else: WORK_DIR may be a directory a hand run names.
 file(REMOVE_RECURSE "${WORK_DIR}/out" "${WORK_DIR}/build" "${WORK_DIR}/build-configs" "${WORK_DIR}/out.path"
-     "${WORK_DIR}/contract.alive")
+     "${WORK_DIR}/contract.alive" "${WORK_DIR}/contract.alive.on" "${WORK_DIR}/contract.alive.go")
 file(MAKE_DIRECTORY "${WORK_DIR}/out")
 unset(ENV{CMAKE_TOOLCHAIN_FILE}) # every fresh build tree takes it (3.21 on): the fixture has no language to cross-build
 set(ENV{CLICOLOR_FORCE} 1)
@@ -172,14 +172,20 @@ if(CONFIG)
 endif()
 set(_wrong "") # a string, not a list: an output holds `;` and square brackets, which a list would split or keep open
 set(_judged)
+set(_bounds 2 8 25) # for what does not end, in seconds: the next one where a busy host had not begun it by then
 foreach(_case IN LISTS _accepted _refused ITEMS built hanging)
-    set(_limit)
+    set(_limits 0) # the verdict's own
     if(_case STREQUAL "hanging")
-        set(_limit -DLIMIT=2)
+        set(_limits ${_bounds})
     endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${WORK_DIR}/build" "-DTARGET=${_case}" ${_config_arg}
-                            "-DMESSAGE=${_msg}" ${_limit} -P "${VERDICT}"
-                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+    foreach(_seconds IN LISTS _limits)
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${WORK_DIR}/build" "-DTARGET=${_case}" ${_config_arg}
+                                "-DMESSAGE=${_msg}" -DLIMIT=${_seconds} -P "${VERDICT}"
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+        if(EXISTS "${_out}/hanging.alive.on")
+            break()
+        endif()
+    endforeach()
     list(APPEND _judged ${_case})
     string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
     if(_case IN_LIST _accepted)
@@ -299,16 +305,25 @@ if(_mc_ninja)
 endif()
 
 # A contract's own bound: hang.cmake as one, its command line holding what a list would split, its output read as
-# CTest reads it. The marker is looked for once the time a child left alive needs to write it is over.
+# CTest reads it.
 set(_hang "${CMAKE_CURRENT_LIST_DIR}/hang.cmake")
 unset(ENV{QB_CONTRACT_UNDER_A_BOUND}) # this contract's own: a contract started here gets its own bound
 set(_why_pass "said: a;b[c")
 set(_why_fail "hang.cmake: failed (1), for what is said above")
-set(_why_never "hang.cmake: DID NOT END -- 2 s are over")
 foreach(_case pass fail never)
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-DALIVE=${WORK_DIR}/contract.alive" -DCONTRACT=2 "-DSAYS=a;b[c"
-                            -DENDS=${_case} -P "${_hang}"
-                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+    set(_limits 60)
+    if(_case STREQUAL "never")
+        set(_limits ${_bounds})
+    endif()
+    foreach(_seconds IN LISTS _limits)
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DALIVE=${WORK_DIR}/contract.alive" -DCONTRACT=${_seconds}
+                                "-DSAYS=a;b[c" -DENDS=${_case} -P "${_hang}"
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+        set(_why_never "hang.cmake: DID NOT END -- ${_seconds} s are over")
+        if(EXISTS "${WORK_DIR}/contract.alive.on")
+            break()
+        endif()
+    endforeach()
     string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
     string(FIND "${_flat}" "${_why_pass}" _says)
     string(FIND "${_flat}" "${_why_${_case}}" _says_why)
@@ -317,9 +332,13 @@ foreach(_case pass fail never)
         string(APPEND _wrong "\na contract to end: ${_case} (to say: ${_why_${_case}}) -- rc ${_rc}:\n${_said}")
     endif()
 endforeach()
+# Both runs were stopped: a child of theirs that is still there now writes its file.
+file(TOUCH "${_out}/hanging.alive.go" "${WORK_DIR}/contract.alive.go")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
 foreach(_alive "${_out}/hanging.alive" "${WORK_DIR}/contract.alive")
-    if(EXISTS "${_alive}")
+    if(NOT EXISTS "${_alive}.on")
+        string(APPEND _wrong "\n${_alive}.on: the run was stopped before it started a child, so its end proves nothing")
+    elseif(EXISTS "${_alive}")
         string(APPEND _wrong "\n${_alive}: a child of a run that was stopped went on")
     endif()
 endforeach()

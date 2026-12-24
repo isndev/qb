@@ -45,15 +45,20 @@ def git(where: str, *words: str) -> str:
                           env=ENV).stdout
 
 
-LEFT = """(sleep 3; echo alive > "$0") & """
+# What a run leaves behind it: a child that writes <file>.on as it begins, waits a minute for <file>.go, which is written
+# once the run is over, and writes <file> then. So <file> is a child that outlived the run, however late the bound came.
+# It has no hold on the run's output, whose reader would wait for it.
+LEFT = """(: > "$0.on"; for i in $(seq 300); do sleep 0.2; [ -e "$0.go" ] && { : > "$0"; exit; }; done) > /dev/null 2>&1 & """
 BOUND = """
-import subprocess, sys, time
+import os, subprocess, sys, time
 from bounded import bounded, child
-def left(): subprocess.Popen(["sh", "-c", sys.argv[1], sys.argv[2]])
+def left():
+    subprocess.Popen(["sh", "-c", sys.argv[1], sys.argv[2]])
+    while not os.path.exists(sys.argv[2] + ".on"): time.sleep(0.02)
 def ends(): left(); return 7
 def says(): left(); raise SystemExit("why")
 def raises(): left(); raise RuntimeError("why")
-def dies(): left(); import os, signal; os.kill(os.getpid(), signal.SIGKILL)
+def dies(): left(); import signal; os.kill(os.getpid(), signal.SIGKILL)
 def hangs(): left(); time.sleep(30)
 def waits(): left(); child(["sleep", "30"], 1); return 0
 def under(): return subprocess.run([sys.executable, __file__, *sys.argv[1:3], "hangs", "1"], timeout=20).returncode
@@ -72,23 +77,30 @@ def bound(work: str) -> list[tuple[str, bool, str]]:
     def one(case: tuple[str, int, int, str]) -> tuple[str, bool, str]:
         how, limit, status, said = case
         alive = os.path.join(work, how + ".alive")
-        run = subprocess.Popen([sys.executable, script, LEFT, alive, "hangs" if how == "stopped" else how, str(limit)],
-                               cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if how == "stopped":
-            time.sleep(1)
-            run.send_signal(signal.SIGTERM)
-        text = run.communicate(timeout=60)[0]
-        time.sleep(4)
-        left = os.path.exists(alive)
-        return (f"a run that {how}", run.returncode == status and said in text and not left,
-                f"exit {run.returncode}, wanted {status} and `{said}`; what it started {'went on' if left else 'ended'}: "
-                + text[-600:])
+        began = False
+        for limit in (limit, 4 * limit, 16 * limit):  # a busy host may not have begun it by the first
+            run = subprocess.Popen([sys.executable, script, LEFT, alive, "hangs" if how == "stopped" else how, str(limit)],
+                                   cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            while how == "stopped" and not os.path.exists(alive + ".on") and run.poll() is None:
+                time.sleep(0.05)
+            if how == "stopped":
+                run.send_signal(signal.SIGTERM)
+            text = run.communicate(timeout=400)[0]
+            began = os.path.exists(alive + ".on")
+            if began:
+                break
+        open(alive + ".go", "w", encoding="utf-8").close()
+        time.sleep(3)
+        left, said = os.path.exists(alive), said.format(limit=limit)
+        return (f"a run that {how}", began and run.returncode == status and said in text and not left,
+                f"exit {run.returncode}, wanted {status} and `{said}`; what it started "
+                f"{'went on' if left else 'ended' if began else 'had not begun'}: {text[-600:]}")
 
     with ThreadPoolExecutor(8) as pool:
         return list(pool.map(one, (
             ("ends", 20, 7, ""), ("says", 20, 1, "why"), ("raises", 20, 1, "RuntimeError: why"),
-            ("dies", 20, 128 + signal.SIGKILL, ""), ("hangs", 1, 3, "DID NOT END -- 1 s are over"),
-            ("waits", 20, 3, "DID NOT END -- 1 s for one child: sleep 30"), ("under", 2, 3, "DID NOT END -- 2 s are over"),
+            ("dies", 20, 128 + signal.SIGKILL, ""), ("hangs", 1, 3, "DID NOT END -- {limit} s are over"),
+            ("waits", 20, 3, "DID NOT END -- 1 s for one child: sleep 30"), ("under", 2, 3, "DID NOT END -- {limit} s are over"),
             ("stopped", 20, 128 + signal.SIGTERM, ""))))
 
 

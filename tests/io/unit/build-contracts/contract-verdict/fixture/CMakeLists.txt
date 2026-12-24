@@ -1,10 +1,9 @@
 # The fixture of qb-io-test-unit-build-contract-verdict (check.cmake beside it): no language, nothing compiled. Each
 # case is a target that prints the output check.cmake planted for it (OUT_DIR/<case>.txt) and fails, as a refused unit's
 # build fails; `built` prints its own -- the expected error -- and succeeds, as a unit that lost its refusal builds;
-# `hanging` prints its own and does not end, nor does what it starts, which writes OUT_DIR/hanging.alive once its three
-# seconds are over. Not in ALL: the verdict builds one at a time. With CONFIG_CASE, a multi-config fixture holds that
-# one target alone, which prints OUT_DIR/<case>-<configuration>.txt: the configurations are CONFIG_TYPES, the default
-# the first.
+# `hanging` prints its own and does not end, nor does what it starts (hang.cmake). Not in ALL: the verdict builds one at
+# a time. With CONFIG_CASE, a multi-config fixture holds that one target alone, which prints
+# OUT_DIR/<case>-<configuration>.txt: the configurations are CONFIG_TYPES, the default the first.
 #   cmake -S fixture -B <dir> -G <generator> -DOUT_DIR=<planted outputs> -DCASES=<case>|<case>|...
 #   cmake -S fixture -B <dir> -G "Ninja Multi-Config" -DOUT_DIR=<planted outputs> -DCONFIG_TYPES=<config>|<config>
 #         -DCONFIG_CASE=<case>
