@@ -535,11 +535,14 @@ private:
             : registry(&of)
             , first(of.scratch_for_(of._sessions.size()))
             , room(of._scratch_room) {
+            // The address of a mark on the stack, stored in the registry: g++ 12 and later (-Wdangling-pointer, in -Wall)
+            // cannot see that the pass takes it back at its end -- or that the registry is gone when it does not. A
+            // false positive, silenced at this one store, as the frames of destructible.h do.
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
 #endif
-            of._broadcast = &mark; // taken back at this pass's end, unless the registry is gone by then
+            of._broadcast = &mark;
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
@@ -584,7 +587,9 @@ public:
     /**
      * @brief Broadcast data to all sessions
      *
-     * Sends the provided data to all active sessions.
+     * Sends the provided data to all active sessions. Each operand is given to a session through its class's
+     * `operator<<`: a session class that declares one of its own receives the broadcast there, as in 3.3 -- the writes
+     * qb makes for a session itself never go through it.
      *
      * @tparam _Args Types of data to send
      * @param args Data to send to all sessions

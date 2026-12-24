@@ -604,6 +604,32 @@ public:
     }
 };
 
+class ServerOfSelfWritingSessions;
+
+/// A session whose class declares an operator<< of its own -- it hides the one of qb's io base -- and counts what it
+/// is given there.
+class SelfWritingSession : public qb::io::use<SelfWritingSession>::tcp::client<ServerOfSelfWritingSessions> {
+public:
+    using Protocol = qb::protocol::text::command<SelfWritingSession>;
+
+    explicit SelfWritingSession(IOServer &server)
+        : client(server) {}
+
+    void
+    on(Protocol::message &&) {}
+
+    template <typename T>
+    SelfWritingSession &
+    operator<<(T const &) noexcept {
+        ++operands;
+        return *this;
+    }
+
+    static inline int operands = 0; ///< operands the class's own operator<< was given
+};
+
+class ServerOfSelfWritingSessions : public qb::io::use<ServerOfSelfWritingSessions>::tcp::server<SelfWritingSession> {};
+
 class ServerWithNamesOfItsOwn : public LoopCensus {
 protected:
     NamedState          named;
@@ -951,6 +977,27 @@ TEST_F(ServerWithNamesOfItsOwn, AServerWithAFunctionNamedAsTheRegistryMayBeRelea
 // where it used it. The hook of this one uses the three.
 TEST_F(ServerWithNamesOfItsOwn, AServerWhoseOwnBaseDeclaresTheLifetimesNamesMayBeReleasedInTheDisconnectHandler) {
     ASSERT_NO_FATAL_FAILURE(the_disconnect_handler_releases_a<ServerOnAGameLoop>());
+}
+
+// The registry's broadcast gives each operand to a session through the session class's operator<<, as 3.3.0 does: a
+// class that declares one of its own is given the broadcast there, and nothing is written for it. The writes qb makes
+// for a session itself go to its io base whatever the class declares; this one is the program's to redefine.
+TEST_F(ServerWithNamesOfItsOwn, ABroadcastGoesThroughTheSessionClassesOwnInsertionOperator) {
+    auto server = std::make_unique<ServerOfSelfWritingSessions>();
+    ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const auto port = server->transport().local_endpoint().port();
+    server->start();
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server->session_count() == 1u; })) << "the session was never registered";
+    SelfWritingSession::operands = 0;
+    server->stream("hello", '\n');
+    EXPECT_EQ(SelfWritingSession::operands, 2) << "the broadcast did not go through the session class's own operator<<";
+    EXPECT_TRUE(read_all(peer, 100ms).received.empty()) << "the broadcast was written for a session that redefines it";
+    // The control: an operand through the io base is written, and the peer reads it.
+    for (auto &[id, session] : server->sessions())
+        static_cast<qb::io::async::io<SelfWritingSession> &>(*session) << "hello\n";
+    EXPECT_EQ(read_all(peer, 200ms).received, "hello\n");
+    EXPECT_EQ(SelfWritingSession::operands, 2);
 }
 
 // A server on two registries: the session's own class says which of them it belongs to, and that one's lifetime is
