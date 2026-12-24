@@ -2337,10 +2337,12 @@ policy.
   statement, which cuts the line -- one the evaluation of a field's own expression throws included --, and anything else
   leaves it as before, no handler of it entered. Every cut a throw makes there is marked as the line writers mark theirs
   (`qb::io::cout()`, below); a line cut by the end of its thread has no mark. So a log line whose fields cannot throw --
-  literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. Witnessed, the
-  allocation failures made through nanolog's test-only hook, in `qb-io-test-unit-guaranteed-logger-buffer` (a rotation
-  that cannot allocate, alone and under four producers; a count line that cannot be queued; a roll that cannot; one in
-  a process with no descriptor left),
+  literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. The text a field's own `operator<<`
+  writes goes from its stream into the record with no `std::string` made of it, where the standard library's string
+  streams have `view()`: such a statement runs fewer instructions than in 3.3.0, its tests for a cut included.
+  Witnessed, the allocation failures made through nanolog's test-only hook, in
+  `qb-io-test-unit-guaranteed-logger-buffer` (a rotation that cannot allocate, alone and under four producers; a count
+  line that cannot be queued; a roll that cannot; one in a process with no descriptor left),
   `qb-io-test-unit-nanolog-record` (a text and a scalar the record cannot hold, a field whose `operator<<` throws or
   fails its stream) and `qb-io-test-unit-stdout-log-fallback`.
 

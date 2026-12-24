@@ -628,6 +628,50 @@ TEST(NanoLogRecord, AProgramEncodesATypeOfItsOwn) {
 }
 
 namespace nanolog_record_test {
+// A type of the program's: its operator<< writes a text, and may go back in the stream to write over a part of it.
+struct Printed {
+    std::string    text;
+    std::streamoff back_to = -1;
+
+    friend std::ostream &
+    operator<<(std::ostream &os, Printed const &field) {
+        os << field.text;
+        if (field.back_to >= 0)
+            os.seekp(field.back_to) << '*';
+        return os;
+    }
+};
+} // namespace nanolog_record_test
+
+/**
+ * @test The text a program's type gives its stream is recorded whole -- whatever its length, a NUL inside it, the stream left
+ *       in the middle of it --, or cuts the line where the record finds no memory for it (Huly QB-1284).
+ */
+TEST(NanoLogRecord, AProgramsTypeIsRecordedAsItsStreamHoldsIt) {
+    using nanolog_record_test::payload_of;
+    using nanolog_record_test::Printed;
+    std::string text(3500, ' ');
+    for (std::size_t i = 0; i < text.size(); ++i)
+        text[i] = static_cast<char>('a' + i * 7 % 26);
+    text[7] = '\0';
+    for (std::size_t const length : {0u, 1u, 15u, 16u, 200u, 300u, 1000u, 1001u, 3500u}) {
+        auto line = nanolog_record_test::record();
+        line << "a " << Printed{text.substr(0, length)} << 'z' << 7;
+        EXPECT_EQ(payload_of(line), "a " + text.substr(0, length) + "z7") << length << " bytes";
+    }
+
+    auto over = nanolog_record_test::record();
+    over << "a " << Printed{"0123456789", 3} << 'z';
+    EXPECT_EQ(payload_of(over), "a 012*456789z");
+
+    auto cut = nanolog_record_test::record();
+    nanolog_record_test::fail_next_growth.store(true);
+    cut << "a " << Printed{text.substr(0, 900)} << 'z';
+    EXPECT_FALSE(nanolog_record_test::fail_next_growth.load()) << "the record never grew";
+    EXPECT_EQ(payload_of(cut), "a  [cut: memory exhausted]");
+}
+
+namespace nanolog_record_test {
 // A field whose operator<< prints the exception its thread is handling, as a program that logs its errors through one
 // function does.
 struct WhatIsHandled {
