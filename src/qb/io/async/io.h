@@ -3202,7 +3202,7 @@ protected:
             if constexpr (requires { detail::registry_key::at_its_end(server, Derived); })
                 server.disconnected(detail::registry_key::at_its_end(server, Derived)); // by its key there
             else
-                server.disconnected(Derived.id());
+                server.disconnected(Derived.id()); // no component of qb's on this base has a server: the class is its own
         } else {
             this->_async_event.stop();
             detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer, true,
@@ -3995,7 +3995,7 @@ protected:
             if constexpr (requires { detail::registry_key::at_its_end(server, Derived); })
                 server.disconnected(detail::registry_key::at_its_end(server, Derived)); // by its key there
             else
-                server.disconnected(Derived.id());
+                server.disconnected(Derived.id()); // no component of qb's on this base has a server: the class is its own
         } else {
             this->_async_event.stop();
             detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer,
