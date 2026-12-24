@@ -5342,6 +5342,87 @@ TEST(QuicHandshakeNativeBackend, AStreamResetTwiceIsToldOneClose) {
 }
 
 /**
+ * @test A stop made after a stream's whole close tells nothing; one made before it is told, then the whole close
+ * @brief Huly QB-1284: a stop told its half close whether or not the stream was still there, as in 3.3.0: a program that had
+ *        freed the stream at its whole close was told one more event of it. Told nothing on a stream that closed, its close
+ *        drained or not, on one a call of ours reset, on an id never opened -- whose stream, opened after, is told as any
+ *        other. On an open stream the stop is told at the call, and the whole close still comes after it.
+ */
+TEST(QuicHandshakeNativeBackend, AStopIsToldBeforeTheWholeCloseNeverAfterIt) {
+    namespace t = quic_handshake_told_once_test;
+    ASSERT_TRUE(require_ssl_files());
+    using strings = std::vector<std::string>;
+    for (const auto direction : {qb::io::quic::stream_direction::unidirectional, qb::io::quic::stream_direction::bidirectional})
+        for (const bool drained : {false, true}) {
+            SCOPED_TRACE(std::string(direction == qb::io::quic::stream_direction::bidirectional ? "bidirectional" : "unidirectional")
+                         + (drained ? ", its close drained before the stop" : ", its close not drained yet"));
+            t::stop::pair p;
+            ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+            const auto stream = t::closed_in_the_read_of_its_last_data(p, direction);
+            ASSERT_TRUE(stream) << "the stream did not close";
+            strings told;
+            if (drained)
+                t::stop::collect(*p.server, *stream, told);
+            p.server->stop_stream(p.connection, *stream, 0x9);
+            t::stop::collect(*p.server, *stream, told);
+            EXPECT_TRUE(t::another_stream_ends(p, *stream, told)) << "a stream after it did not end";
+            EXPECT_EQ(told, (strings{"data:4", "close:1:whole"})) << t::stop::spelled(told);
+        }
+    {
+        SCOPED_TRACE("after a reset of ours");
+        t::stop::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+        p.server->send_stream_data(p.connection, stream, t::stop::bytes("first"), false);
+        p.server->reset_stream(p.connection, stream, 0x7);
+        p.server->stop_stream(p.connection, stream, 0x9);
+        strings told;
+        t::stop::collect(*p.server, stream, told);
+        EXPECT_TRUE(t::another_stream_ends(p, stream, told)) << "a stream after it did not end";
+        EXPECT_EQ(told, strings{"close:-1:whole"}) << t::stop::spelled(told);
+    }
+    {
+        SCOPED_TRACE("an id never opened, then opened");
+        t::stop::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        const auto first = p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional);
+        p.server->stop_stream(p.connection, first, 0x9);
+        EXPECT_TRUE(p.server->drain_events().empty()) << "a close was told of a stream the server does not know";
+        p.client->send_stream_data(0, first, t::stop::bytes("b"), true);
+        strings told;
+        EXPECT_TRUE(t::exchange_until(p, [&] {
+            t::stop::collect(*p.server, first, told);
+            return told.size() >= 2;
+        })) << "the stream of a stopped id did not end";
+        EXPECT_TRUE(t::another_stream_ends(p, first, told)) << "a stream after it did not end";
+        EXPECT_EQ(told, (strings{"data:1", "close:1:whole"})) << t::stop::spelled(told);
+    }
+    {
+        SCOPED_TRACE("an open stream: the stop, then the whole close");
+        t::stop::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        const auto stream = p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional);
+        p.client->send_stream_data(0, stream, t::stop::bytes("first"), false);
+        strings told;
+        ASSERT_TRUE(t::exchange_until(p, [&] {
+            t::stop::collect(*p.server, stream, told);
+            return !told.empty();
+        })) << "the server was not told the first bytes";
+        p.server->stop_stream(p.connection, stream, 0x9);
+        t::stop::collect(*p.server, stream, told);
+        EXPECT_EQ(told, (strings{"data:5", "close:-2:half"})) << "the stop was not told at the call: " << t::stop::spelled(told);
+        EXPECT_TRUE(t::exchange_until(p, [&] {
+            t::stop::collect(*p.server, stream, told);
+            return !told.empty() && told.back().ends_with(":whole");
+        })) << "the whole close was not told after the stop";
+        EXPECT_TRUE(t::another_stream_ends(p, stream, told)) << "a stream after it did not end";
+        EXPECT_EQ(std::count(told.begin(), told.end(), std::string("close:-2:half")), 1) << t::stop::spelled(told);
+        EXPECT_EQ(std::count_if(told.begin(), told.end(), [](auto const &one) { return one.ends_with(":whole"); }), 1)
+            << t::stop::spelled(told);
+    }
+}
+
+/**
  * @test A stream that closes in the read its session ends on is told closed once
  * @brief Huly QB-1284: over real sockets, a client's unidirectional stream whose message and end come in one datagram. Its
  *        session disconnects on the message, or throws: the server resets the stream, which has closed already, and the
