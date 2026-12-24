@@ -435,10 +435,6 @@ private:
     /// unnamed (`write()`).
     [[nodiscard]] bool is_its_peer(qb::io::endpoint const &to) const noexcept;
 
-    /// `write()` for a socket that keeps a peer's name and a datagram that names a destination: unnamed to that peer,
-    /// by name to any other. Out of `write()`, whose every other datagram then pays one test for it and no more.
-    [[nodiscard]] int write_keeping_a_peer(const void *data, int len, qb::io::endpoint const &to) const noexcept;
-
     /// Whether this socket was adopted connected to an AF_UNIX peer that had no name then -- a socket pair's other end
     /// -- and has learned none since (`learn_peer_name()`): its length alone, Linux's nameless address, in memory.
     [[nodiscard]] bool
