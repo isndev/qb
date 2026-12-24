@@ -3550,15 +3550,23 @@ TEST(UnorderedMapContract, ACopyAssignmentMakesRoomOnceUnderTheSourcesFactor) {
 
 namespace unordered_map_asked_test {
 
-/// An allocator that counts in itself what it destroys: the table's own is the one that knows.
+struct counts_what_it_destroys {
+    long destroyed = 0;
+    template <typename U>
+    void
+    destroy(U *p) {
+        ++destroyed;
+        p->~U();
+    }
+};
+/// An allocator that counts in itself what it destroys, by a base's destroy(): the table's own is the one that knows.
 template <typename T>
-struct counting_in_itself {
+struct counting_in_itself : counts_what_it_destroys {
     using value_type     = T;
-    long destroyed       = 0;
     counting_in_itself() = default;
     template <typename U>
     counting_in_itself(counting_in_itself<U> const &other) noexcept
-        : destroyed(other.destroyed) {}
+        : counts_what_it_destroys(other) {}
     T *
     allocate(std::size_t n) {
         return std::allocator<T>{}.allocate(n);
@@ -3566,12 +3574,6 @@ struct counting_in_itself {
     void
     deallocate(T *p, std::size_t n) noexcept {
         std::allocator<T>{}.deallocate(p, n);
-    }
-    template <typename U>
-    void
-    destroy(U *p) {
-        ++destroyed;
-        p->~U();
     }
     friend bool
     operator==(counting_in_itself const &, counting_in_itself const &) noexcept {
@@ -3584,6 +3586,10 @@ struct counting_in_itself {
 };
 template <typename Mapped>
 using counted_map = qb::unordered_map<int, Mapped, std::hash<int>, std::equal_to<int>, counting_in_itself<std::pair<int, Mapped>>>;
+
+struct may_throw_as_it_dies {
+    ~may_throw_as_it_dies() noexcept(false) {}
+};
 
 template <typename Mapped>
 void
@@ -3644,9 +3650,11 @@ TEST(UnorderedMapContract, AnInsertionSearchesForItsKeyOnceEvenWhenTheTableGrows
 }
 
 TEST(UnorderedMapContract, TheTablesOwnAllocatorDestroysTheValuesItHolds) {
-    unordered_map_asked_test::the_tables_allocator_destroys<std::shared_ptr<int>>(); // let go one at a time
-    unordered_map_asked_test::the_tables_allocator_destroys<std::string>();          // destroyed where they are
-    unordered_map_asked_test::the_tables_allocator_destroys<int>();
+    using namespace unordered_map_asked_test;
+    the_tables_allocator_destroys<std::shared_ptr<int>>(); // let go one at a time
+    the_tables_allocator_destroys<may_throw_as_it_dies>(); // its entry freed whatever it throws
+    the_tables_allocator_destroys<std::string>();          // destroyed where they are
+    the_tables_allocator_destroys<int>();
 }
 
 // rehash() of fewer slots than the entries need under the factor takes the slots they need; from a destructor during

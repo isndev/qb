@@ -1827,8 +1827,9 @@ policy.
     program's own, the entries that go back are hashed again, and one whose hash throws again is destroyed, once, and
     counted out.
   - A value's destructor that threw out of `erase()` left its entry in the table, no longer counted, to be destroyed
-    again with the table; out of `clear()`, a slot kept entries already freed. The entry is freed, and those `clear()`
-    had not reached stay in the table, found and counted.
+    again with the table; out of `clear()`, a slot kept entries already freed. With MSVC's library, whose
+    `std::destroy_at()` is `noexcept`, it ended the program. The entry is freed, and those `clear()` had not reached
+    stay in the table, found and counted.
   - `max_load_factor(f)` with an infinite `f`, then `rehash(0)`: the table dropped its array with every entry in it. A
     table that holds entries keeps one slot at least. The magnitude of `f` is what the table keeps, and a NaN as
     infinity; `max_load_factor()` answers the factor the table uses. A negative factor made an insertion double the array
