@@ -146,7 +146,11 @@ private:
     // field (Huly QB-367) is tag_text, its length on 32 bits, then exactly that many bytes.
     enum Tag : uint8_t { tag_char = 0, tag_uint32 = 1, tag_uint64 = 2, tag_int32 = 3, tag_int64 = 4, tag_double = 5, tag_literal = 6, tag_text = 7 };
     static constexpr size_t text_field_overhead = 1 + sizeof(uint32_t);
-    static constexpr size_t max_text_field      = std::numeric_limits<uint32_t>::max();
+#ifdef NANOLOG_TEST_TEXT_FIELD // qb fork (Huly QB-1284): a test's, whose texts of several fields then take no 4 GiB
+    static constexpr size_t max_text_field = NANOLOG_TEST_TEXT_FIELD;
+#else
+    static constexpr size_t max_text_field = std::numeric_limits<uint32_t>::max();
+#endif
 
     // Out of line, in nanolog.cpp: the two writers that grow the buffer first, and the decoder. qb fork (Huly QB-1283):
     // the buffer grows -- or the record is cut, memory exhausted -- without a throw.
@@ -193,10 +197,10 @@ private:
         return m_buffer_size <= cut_format;
     }
 
+    // Of a record that is not: the one that is takes nothing that could cut it again.
     void
     cut(Cut why) noexcept {
-        if (!is_cut())
-            m_buffer_size = why;
+        m_buffer_size = why;
     }
 
     char *
