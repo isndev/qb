@@ -263,10 +263,16 @@ struct reconnect_policy {
         connect_timeout = t;
         return *this;
     }
-    /** @brief Set the callback invoked before each wait (attempts failed so far, next_delay) */
+    /**
+     * @brief Set the callback invoked before each wait (attempts failed so far, next_delay)
+     * @note The callback this one replaces ends with the argument, once the policy is no longer used here: it may
+     *       be the last owner of the object the policy lives in.
+     */
     reconnect_policy &
     with_on_retry(std::function<void(int, qb::duration)> cb) {
-        on_retry = std::move(cb);
+        // Swapped, never assigned: an assignment ends the callback it replaces and then writes this policy -- with
+        // Microsoft's library --, and that end may be the last hold on the object the policy lives in (Huly QB-1284).
+        on_retry.swap(cb);
         return *this;
     }
 

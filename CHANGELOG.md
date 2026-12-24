@@ -4902,6 +4902,15 @@ policy.
   no memory holds -- `reserve(static_cast<std::size_t>(-1) / 2)` -- left it unable to grow again: every later growth threw.
   Witnessed in `qb-io-test-system-refused-growth` (`RefusedPipeGrowth`).
 
+- **`reconnect_policy::with_on_retry()` no longer writes a policy that the callback it replaces has ended (Huly
+  QB-1284).** The setter assigned the callback. With Microsoft's standard library an assignment ends the callback it
+  replaces and then writes the one given; a callback that held the last owner of the object a program keeps the
+  policy in ended that object in between, the policy with it -- and the policy's destructor ended the same callback a
+  second time (MSVC 19.51: the owner's count left at a value that is not zero; under AddressSanitizer a
+  heap-use-after-free write at the assignment). In 3.3.0 as well; with libstdc++ and libc++ the callback replaced ends
+  last, and nothing was wrong. The callback is now swapped in: the one replaced leaves in the argument and ends with
+  it, once the policy is no longer used. Witnessed in `qb-io-test-unit-reconnect-contract`.
+
 ### Documentation
 
 - **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
