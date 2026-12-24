@@ -503,8 +503,11 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   `t.out() << m; while (t.pendingWrite()) t.write();` on the bare transport loses the refused message alone.
   `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
   what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, 64 a pass at most,
-  what is left written before the object reads again, and the whole queue when the handler ended its object --, and
-  outside the dispatch of a message `ready_to_write()` after them sends what they queued (a STREAM object's raw
+  what is left written before the object reads again, and the whole queue when the handler ended its object
+  (`disconnect()`, `stop()`: no budget, up to the write-buffer cap and the socket's refusal; an object DESTROYED with
+  datagrams queued has sent its last pass alone, 64 at most, 3.3.0 one). A `write()` of the application's own that
+  takes nothing ends the pass and never suspends the reads. Outside the dispatch of a message `ready_to_write()`
+  after them sends what they queued (a STREAM object's raw
   `out()` build is the same: its handler's dispatch writes it, and watches writability for what the socket did not
   take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`
   of a datagram object

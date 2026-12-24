@@ -2396,13 +2396,17 @@ policy.
   had. A handler's answers leave in the dispatch that handed its request over. What a pass leaves on its budget is
   written BEFORE the object reads again -- writability alone is watched, a pass an iteration, the loop's other watchers
   served between two; the pass that empties the queue reads again --, so the queue stays under what ONE request
-  queues, whatever the number of requests. Only while the socket takes the writes: one it refuses (a would-block)
-  keeps its head as before and never suspends the reads. An object that is ENDING writes its whole queue in that last
-  pass, past the budget too, up to the socket's own refusal; what the socket refuses stays queued for the restart, as
-  before. An object destroyed after a pass has sent what that pass wrote: all of it up to 64 datagrams.
+  queues, whatever the number of requests. Only while the writes are made: one the socket refuses (a would-block)
+  keeps its head as before, and a `write()` of an application's own that takes nothing ends the pass where it is met;
+  neither suspends the reads. An object that is ENDING -- `disconnect()`, `stop()` -- writes its whole queue in that
+  last pass: no budget there, the bounds are the write-buffer cap and the socket's own refusal. What the socket
+  refuses then stays queued for a restart, as before, and is lost with an object that is destroyed instead. An object
+  DESTROYED with datagrams queued, neither ended nor stopped first, has sent what its last pass wrote: 64 datagrams at
+  most (3.3.0: one).
   - **Witness.** `qb-io-test-system-datagram-loop`: the queue's longest length over IPv4, IPv6 and AF_UNIX, from 1 to
     1000 datagrams a request, by statements, `publish()`, `publish_to()` and raw `out()` builds, to one destination
-    and to two; a second watcher's turns between two bursts; the reads under a refusal; the three ends. The cases
+    and to two; a second watcher's turns between two bursts; the reads under a refusal and under a `write()` that
+    takes nothing; the three ends, and the mark of a cut build at the head of the last pass and of a restart. The cases
     that pinned one write a pass changed with the rule, the three of `qb-io-test-system-destroyed-in-handler` that end
     an object in `on(event::pending_write)` among them: their request now asks for more answers than a pass writes.
 
