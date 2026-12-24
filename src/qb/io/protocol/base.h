@@ -42,7 +42,7 @@
 #if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
-#include <intrin.h> // _BitScanForward64
+#include <intrin.h> // _tzcnt_u64
 #endif
 #define QB_OCTET_BLOCKS_SSE2 1
 #elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
@@ -202,9 +202,9 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
     [[nodiscard]] static std::size_t
     __size_at__(const std::size_t from, const std::uint64_t mask) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64) && !defined(_M_ARM64EC)
-        unsigned long place; // std::countr_zero() tests at each call which instruction the processor has
-        _BitScanForward64(&place, mask);
-        return from + place / bits + delimiter_size;
+        // std::countr_zero() tests at each call which instruction the processor has. One without `tzcnt` reads it as `bsf`,
+        // whose answer differs for a mask of 0 alone.
+        return from + _tzcnt_u64(mask) / bits + delimiter_size;
 #else
         return from + static_cast<unsigned>(std::countr_zero(mask)) / bits + delimiter_size;
 #endif
