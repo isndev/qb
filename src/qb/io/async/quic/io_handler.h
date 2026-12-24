@@ -492,9 +492,9 @@ protected:
      *          twice. A session of a type of one's own, on no io base of qb's, has no end the registry knows of:
      *          its output is handed over and it is told `on(event::eos)`, as in 3.3.0. What the input of a session
      *          that ends here still held is given back (`credit`): it was received. Nothing is sent of a session
-     *          whose stream is gone or whose FIN went out: what its output holds is dropped, for every facade. Each
-     *          chunk leaves the output before its send: a hand-over of the same session that a handler under the
-     *          send makes finds it already out, and sends it once.
+     *          whose stream is gone or whose FIN went out: what its output holds is dropped, for every facade. A
+     *          hand-over of the same session that a handler under a send makes sends no byte again: a chunk leaves
+     *          a pipe before its send, an output of a type of one's own is read in place, what was sent kept count of.
      *
      *          Called outside the facades -- a custom one, outside a dispatch --, it runs under a `call_scope` of the
      *          endpoint that `send` writes to, as `__flush_session__()` does: with none, the send is the
