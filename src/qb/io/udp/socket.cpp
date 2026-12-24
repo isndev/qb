@@ -225,7 +225,12 @@ socket::operator=(io::socket &&sock) noexcept {
 bool
 socket::init(int af) noexcept {
 #if defined(__linux__)
-    _peer = {};
+    // The peer is the DESCRIPTOR's. open() below makes one only for a socket that has none, and keeps an open one as
+    // it is, connected to what it was connected to: its peer is kept with it (Huly QB-1284: a second init() forgot
+    // the AF_UNIX peer of a descriptor it kept -- a datagram named to that peer then went by name, to whatever socket
+    // its path designates now, where write() sends it through the association).
+    if (!is_open())
+        _peer = {};
 #endif
     auto ret = open(af, SOCK_DGRAM, 0);
 

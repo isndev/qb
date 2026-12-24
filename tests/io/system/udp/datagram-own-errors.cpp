@@ -10573,6 +10573,37 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
         EXPECT_EQ(datagram_within(server, 1000ms), "named");
     }
 }
+
+// An `init()` of a socket that is still OPEN opens nothing: the descriptor is kept, connected to its peer, and so is
+// the peer `udp::socket` knows for it -- a datagram named to that peer still goes through the association. Red before
+// on Linux: the peer was forgotten and the descriptor kept, so the datagram went BY NAME, to whatever socket the path
+// designates now -- another one bound there since --, and the peer, alive, read nothing. A pin on macOS, whose
+// connected socket sends to its peer unnamed whatever `udp::socket` remembers.
+TEST(UdpDatagramOwnErrors, AnInitOfASocketStillOpenKeepsThePeerOfTheDescriptorItKeeps) {
+    const unix_path        server_path{"init-server"};
+    const unix_path        own_path{"init-client"};
+    qb::io::transport::udp server;
+    ASSERT_TRUE(server.transport().init(AF_UNIX));
+    ASSERT_EQ(server.transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_UNIX, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.bind(own_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_EQ(generic.connect(server_path.endpoint()), 0) << "errno " << errno;
+    qb::io::transport::udp client;
+    client.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(client.transport().set_nonblocking(true), 0);
+    const auto descriptor = client.transport().native_handle();
+    ASSERT_TRUE(client.transport().init(AF_UNIX));
+    ASSERT_EQ(client.transport().native_handle(), descriptor) << "init() of an open socket opened another: the case proves nothing";
+    ASSERT_EQ(::unlink(server_path.path.c_str()), 0) << "errno " << errno; // the server stays alive
+    qb::io::transport::udp other;                                          // and another socket takes its path
+    ASSERT_TRUE(other.transport().init(AF_UNIX));
+    ASSERT_EQ(other.transport().bind(server_path.endpoint()), 0) << "errno " << errno;
+    ASSERT_NE(client.publish_to(qb::io::transport::udp::identity{server_path.endpoint()}, "named", 5), nullptr);
+    EXPECT_EQ(client.write(), 5) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(datagram_within(server, 1000ms), "named") << "the datagram named to the peer did not go through the association";
+    EXPECT_EQ(datagram_within(other, 200ms), "<nothing>") << "it went by name, to the socket bound at the peer's path since";
+}
 #endif
 
 // A documented limit, pinned: qb never shuts down a datagram

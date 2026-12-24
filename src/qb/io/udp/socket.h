@@ -130,6 +130,9 @@ public:
      *          Windows it turns off the two ICMP reports a UDP socket delivers in place of a datagram, both on by
      *          default: a port unreachable (`SIO_UDP_CONNRESET`, the next read fails with `WSAECONNRESET`) and a time to
      *          live expired (`SIO_UDP_NETRESET`, `WSAENETRESET`). POSIX reports neither on an unconnected socket.
+     *          Called on a socket that is already open it opens nothing: that descriptor is kept as it is, whatever
+     *          `af` says, and on Linux the AF_UNIX peer it was adopted connected to is kept with it (Huly QB-1284: the
+     *          peer was forgotten, the descriptor still connected to it). `close()` first for another socket.
      */
     bool init(int af = AF_INET) noexcept;
 
@@ -435,8 +438,9 @@ protected:
 
 private:
     /// The AF_UNIX peer this socket was connected to when it was adopted (`socket(io::socket &&)`, `operator=`), with
-    /// its name or with none: getpeername() read once there; empty for any other socket, and from `init()` on -- a
-    /// socket closed or handed away (`close()`, `release_handle()`) is live again only through one of those three. A
+    /// its name or with none: getpeername() read once there; empty for any other socket, and from an `init()` that
+    /// opens a descriptor on -- a socket closed or handed away (`close()`, `release_handle()`) is live again only
+    /// through one of those three, and an `init()` on a socket still open keeps its descriptor and this peer. A
     /// datagram named to it is sent UNNAMED, through the association (`write()`): a peer gone answers there --
     /// ECONNREFUSED --, where a send by name reached whatever socket its path designates now, a server bound there
     /// again whose answers the kernel refused (EPERM), the client told nothing (Huly QB-1284).
