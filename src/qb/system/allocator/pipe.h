@@ -1036,6 +1036,42 @@ pipe<char> &pipe<char>::put<const char *>(const char *const &c);
 template <>
 pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
 
+namespace detail {
+
+/// A class with the member types every `nlohmann::basic_json` has. pipe.h does not see that library: its own trait is
+/// out of reach here, and its classes are told by what they all declare.
+template <typename T>
+concept has_the_members_of_a_json = requires {
+    typename T::value_t;
+    typename T::json_pointer;
+    typename T::binary_t;
+    typename T::object_t;
+    typename T::array_t;
+    typename T::number_float_t;
+};
+
+/**
+ * @brief The pipe a class BUILDS when it converts to a `pipe<char>` by value, held for the time of one `operator<<`
+ * @details What the third `operator<<` below takes: its operand is reached by this constructor, a user-defined
+ *          conversion, so it ranks as the conversion it was for the operator of 3.3.0. The constructor takes a class,
+ *          asked in this order: it is complete where it is asked -- an incomplete class is asked nothing more --; it is
+ *          no pipe and no class derived from one (the first operator's); it does not bind to a `pipe<char> const
+ *          volatile &` (the second operator's); it has not the members of a `nlohmann::basic_json`, which MSVC takes
+ *          for convertible to a pipe and which is no pipe; and it converts to a `pipe<char>`.
+ */
+struct built_pipe {
+    template <typename T>
+    requires(std::is_class_v<T> && qb::detail::complete_class<T> && !std::is_base_of_v<pipe<char>, T>
+             && !std::is_convertible_v<T const &, pipe<char> const volatile &> && !has_the_members_of_a_json<T>
+             && std::is_convertible_v<T const &, pipe<char>>)
+    built_pipe(T const &from)
+        : held(static_cast<pipe<char>>(from)) {}
+
+    pipe<char> held;
+};
+
+} // namespace detail
+
 } // namespace qb::allocator
 
 /**
@@ -1044,8 +1080,8 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
  *          as the conversion it needs, so a program's own `operator<<` for its class, or for a nearer base, was
  *          preferred. But the compiler chose what converts: MSVC takes nlohmann's `qb::json` for convertible to a pipe,
  *          by a conversion that would BUILD one, and `object << j` on an async io object was ambiguous there (C2666)
- *          with the object's own `operator<<` (Huly QB-1284). TWO operators give each operand the rank it had, and
- *          leave that conversion out. This one takes a `pipe<C> const &` with `C` DEDUCED, and `char`: a `pipe<char>`
+ *          with the object's own `operator<<` (Huly QB-1284). THREE operators give each operand the rank it had, and
+ *          leave that `qb::json` out. This one takes a `pipe<C> const &` with `C` DEDUCED, and `char`: a `pipe<char>`
  *          is an exact match, a class derived from it a derived-to-base conversion -- as a name or as a temporary --,
  *          and nothing else is deduced at all: no conversion function is considered, and a class that is incomplete
  *          where it is sent is asked nothing. Never an async io object's (its class is built on an async base of qb's,
@@ -1071,10 +1107,10 @@ operator<<(stream &os, qb::allocator::pipe<C> const &p) {
  *          `std::cref(pipe)`, a class with an `operator pipe<char> const &()` or an `operator pipe<char> &()`, const or
  *          not, are sent as that pipe, and a program's own `operator<<` for the class, or for a base of it, is
  *          preferred, as in 3.3.0. The parameter is a `pipe<char> const volatile &` for what it REFUSES: no temporary
- *          binds to such a reference, so a conversion that builds a pipe (`operator pipe<char>() const`, which 3.3.0
- *          sent: send what it returns) does not reach the operator -- the shape MSVC reads a `qb::json` as. Nothing is
- *          volatile about the pipe it takes. Never into an async io object, a pipe, or the datagram a datagram object
- *          builds: each has an `operator<<` of its own, which refuses such an operand as in 3.3.0.
+ *          binds to such a reference, so a conversion that builds a pipe does not reach this operator -- the shape MSVC
+ *          reads a `qb::json` as; the third operator takes the classes that do build one. Nothing is volatile about the
+ *          pipe it takes. Never into an async io object, a pipe, or the datagram a datagram object builds: each has an
+ *          `operator<<` of its own, which refuses such an operand as in 3.3.0.
  */
 template <typename stream>
 requires(!std::is_same_v<stream, qb::allocator::pipe<char>> && !qb::io::async::detail::puts_pipes_itself<stream>)
@@ -1082,6 +1118,21 @@ stream &
 operator<<(stream &os, qb::allocator::pipe<char> const volatile &p) {
     const auto &sent = const_cast<qb::allocator::pipe<char> const &>(p);
     os << std::string_view(sent.begin(), sent.size());
+    return os;
+}
+
+/**
+ * @brief Stream output operator for a class that converts to a `pipe<char>` by value
+ * @details The third of what 3.3.0's one operator took: a class with an `operator pipe<char>() const` is sent as the
+ *          pipe it builds, through `qb::allocator::detail::built_pipe` -- a conversion, so a program's own `operator<<`
+ *          for the class, or for a base of it, is preferred as in 3.3.0. Never into an async io object, a pipe, or the
+ *          datagram a datagram object builds.
+ */
+template <typename stream>
+requires(!std::is_same_v<stream, qb::allocator::pipe<char>> && !qb::io::async::detail::puts_pipes_itself<stream>)
+stream &
+operator<<(stream &os, qb::allocator::detail::built_pipe const &p) {
+    os << std::string_view(p.held.begin(), p.held.size());
     return os;
 }
 
