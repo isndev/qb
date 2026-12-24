@@ -165,6 +165,11 @@ def lines_of(text):
     return out, Unclosed("fence", opened) if fence else never
 
 
+def block_key(name):
+    """What makes two blocks one, in a file and against its base: the name in any case."""
+    return name.casefold()
+
+
 def blocks(text):
     """[(its name, its lines), ...] of [Unreleased] and each release, in the file's order, their headings aside."""
     out = []
@@ -192,10 +197,11 @@ def headings(path, text):
     for number, line, kind, _ in lines_of(text)[0]:
         if kind == "block":
             name = BLOCK.match(line).group(1)
-            first, at = seen.setdefault(name.casefold(), (name, number))
-            if at != number and {first, name} != {"Unreleased"}:  # [Unreleased] twice is check()'s to say
-                findings.append(f"{path}:{number}: a second block `## [{name}]`, the first at line {at}: each is read "
-                                f"by its name")
+            key = block_key(name)
+            if key in seen:
+                findings.append(f"{path}:{number}: a second block `## [{name}]`, the first at line "
+                                f"{seen[key]}: each is read by its name")
+            seen.setdefault(key, number)
         elif kind not in ("fence", "comment") and SHOWN.match(line) and not WRITTEN.match(line):
             findings.append(f"{path}:{number}: UNREADABLE, a heading written in a way no reader of this file knows (a "
                             f"block is `## [name]`, a section `### Title`, at the margin, one blank): {line[:70]}")
@@ -258,8 +264,9 @@ def lost(path, text, base, named):
             (entry.head, flat[len(f"- **{entry.head}**"):].strip())
 
     before = [(entry.number, *known(entry)) for entry in entries_of(held)[0]]
-    released = {name for name, _ in blocks(base)} - {"Unreleased"}
-    now = [known(entry) for name, lines in blocks(text) if name not in released for entry in entries_of(lines)[0]]
+    released = {block_key(name) for name, _ in blocks(base)} - {block_key("Unreleased")}
+    now = [known(entry) for name, lines in blocks(text) if block_key(name) not in released
+           for entry in entries_of(lines)[0]]
     names, findings, notes = {name for _, name, _ in before}, [], []
 
     rest, free = [], [name for name, _ in now]     # the headline first, an entry for an entry
@@ -354,12 +361,8 @@ def check(path):
     lines = unreleased(text)
     if lines is None:
         return None, f"{path}: no [Unreleased] section", 0
-    findings, paragraphs = [], 0
-    sections = sum(1 for name, _ in blocks(text) if name == "Unreleased")
-    if sections > 1:
-        findings.append(f"{path}: {sections} [Unreleased] sections -- only the first is read, by this check as by "
-                        f"the release gate")
-    findings += headings(path, text) + titles(path, text)
+    findings = headings(path, text) + titles(path, text)
+    paragraphs = 0
     hidden = {}  # what shows nothing of the kind, and the release body's reader reads: the first such line of a block
     for number, line, kind, opened in lines:
         if kind in ("fence", "comment") and line.startswith(MARKS):
@@ -452,7 +455,8 @@ def check(path):
     elif left:
         findings.append(f"{path}:{left.number}: an HTML comment opens a line and closes nowhere: it hides the rest of "
                         f"the file")
-    if not paragraphs:
+    # An empty first block must not hide a second heading.
+    if not paragraphs and not findings:
         return None, f"{path}: no paragraph in [Unreleased]", 0
     (entries, leads), seen = entries_of(lines), {}
     for number, lead in leads:
