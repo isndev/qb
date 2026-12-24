@@ -876,7 +876,7 @@ private:
         return {{new_entry, bucket}, true};
     }
 
-    bool
+    SKA_EMPTYING_WALK_BODY(bool) // qb: cl called it, 4 instructions more an insertion (Huly QB-1284)
     is_full() const {
         if (!num_slots_minus_one)
             return true;
@@ -934,6 +934,19 @@ private:
             take_array_of(num_buckets, policy);
     }
 
+    // With cl a try block keeps the walk of take_array_of() in memory, 8 instructions an entry: the walk has none there
+    // when nothing can throw -- a hash declared noexcept, under one of the three policies here; a program may write its
+    // own. g++ and clang pay nothing for the try.
+#if defined(_MSC_VER) && !defined(__clang__)
+    static constexpr bool moves_without_a_try =
+        std::is_nothrow_invocable_v<ArgumentHash &, FindKey const &> && std::is_nothrow_invocable_v<ArgumentHash const &, FindKey const &>
+        && (std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, fibonacci_hash_policy>
+            || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, power_of_two_hash_policy>
+            || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, prime_number_hash_policy>);
+#else
+    static constexpr bool moves_without_a_try = false;
+#endif
+
     // The table on an array of `num_buckets` slots, the size of `policy`, every entry in it; whatever throws leaves the
     // table as it was.
     template <typename Policy>
@@ -952,11 +965,9 @@ private:
         else
             holds_an_array = entries != Entry::empty_pointer();
         if (holds_an_array) {
-            EntryPointer *it = entries;
-            EntryPointer  e  = nullptr;
-            try {
-                for (EntryPointer *const end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
-                    for (e = *it; e;) {
+            if constexpr (moves_without_a_try) {
+                for (EntryPointer *it = entries, *const end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
+                    for (EntryPointer e = *it; e;) {
                         EntryPointer  next     = e->next;
                         size_t        index    = policy.index_for_hash(hash_object(e->value), num_buckets - 1);
                         EntryPointer &new_slot = fresh[index];
@@ -965,9 +976,24 @@ private:
                         e                      = next;
                     }
                 }
-            } catch (...) {
-                take_entries_back(fresh, num_buckets, it, e);
-                throw;
+            } else {
+                EntryPointer *it = entries;
+                EntryPointer  e  = nullptr;
+                try {
+                    for (EntryPointer *const end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
+                        for (e = *it; e;) {
+                            EntryPointer  next     = e->next;
+                            size_t        index    = policy.index_for_hash(hash_object(e->value), num_buckets - 1);
+                            EntryPointer &new_slot = fresh[index];
+                            e->next                = new_slot;
+                            new_slot               = e;
+                            e                      = next;
+                        }
+                    }
+                } catch (...) {
+                    take_entries_back(fresh, num_buckets, it, e);
+                    throw;
+                }
             }
             BucketAllocatorTraits::deallocate(*this, entries - 1, num_slots_minus_one + 2);
         }
