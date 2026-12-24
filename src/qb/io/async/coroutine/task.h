@@ -909,9 +909,9 @@ private:
 namespace detail {
 // Defined in scheduler.h, `inline` for the reason defer_frame_destruction() is: the hand-over of a completed spawned
 // task<void> frame to the current scheduler for destruction, its index in that scheduler's deferred destructions kept in
-// `at` -- what lets CoroutineScheduler::cancel_spawned() take it out of that list without searching it.
-inline void defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
-inline void defer_spawned_frame_destruction_apart(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
+// `at` -- what lets CoroutineScheduler::cancel_spawned() take it out of that list without searching it. It returns what the
+// thread goes on with, nothing (`std::noop_coroutine()`), so that the end of a coroutine calls it last.
+inline std::coroutine_handle<> defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
 } // namespace detail
 
 /**
@@ -1004,13 +1004,19 @@ public:
                     if (promise_->continuation_)
                         return promise_->continuation_;
                     if (promise_->spawned_) {
-                        // …and no owner means no `await_resume()`, so a stored exception would
-                        // be destroyed unobserved. Report it rather than drop it.
-                        if (promise_->exception_)
-                            report_detached_coroutine_exception(promise_->exception_);
-                        detail::defer_spawned_frame_destruction(h, promise_->deferred_at_);
+                        if (promise_->exception_) [[unlikely]]
+                            return end_with_exception(*promise_, h);
+                        return detail::defer_spawned_frame_destruction(h, promise_->deferred_at_);
                     }
                     return std::noop_coroutine();
+                }
+
+                // …and no owner means no `await_resume()`, so a stored exception would
+                // be destroyed unobserved. Report it rather than drop it.
+                QB_NOINLINE static std::coroutine_handle<>
+                end_with_exception(promise_type &self, std::coroutine_handle<> h) noexcept {
+                    report_detached_coroutine_exception(self.exception_);
+                    return detail::defer_spawned_frame_destruction(h, self.deferred_at_);
                 }
 
                 void
