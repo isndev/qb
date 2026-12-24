@@ -594,23 +594,25 @@ TEST(SessionRegistry, ALastBroadcastSnapshotOwnerMayDestroyItsServer) {
 }
 
 // A broadcast holds an owner of every session it started with. A session's operator<<, or the selection's predicate,
-// that ends the server leaves the broadcast the sessions it has not sent to yet: it sends to them, as it sends to one
-// that left -- stream() and stream_if() alike --, and reads and writes nothing of the registry afterwards.
-TEST(SessionRegistry, ABroadcastGoesOnOverItsSnapshotWhenItsServerEndsUnderIt) {
-    enum class by { an_operand_of_stream, an_operand_of_stream_if, the_predicate };
-    for (const by how : {by::an_operand_of_stream, by::an_operand_of_stream_if, by::the_predicate}) {
+// that ends the server ends the broadcast with it -- stream() and stream_if() alike: the session being served is
+// served whole -- the predicate's answer acted on, every operand given --, and no session after it is asked the
+// predicate or given anything. Nothing of the registry is read or written afterwards; the owners are let go.
+TEST(SessionRegistry, ABroadcastGivesNothingToAnotherSessionOnceItsServerEndedUnderIt) {
+    enum class by { an_operand_of_stream, the_first_of_two_operands, an_operand_of_stream_if, the_predicate };
+    for (const by how : {by::an_operand_of_stream, by::the_first_of_two_operands, by::an_operand_of_stream_if, by::the_predicate}) {
+        SCOPED_TRACE(testing::Message() << "case " << static_cast<int>(how));
         session_registry_test::ledger book;
         auto                          server = std::make_unique<session_registry_test::ending_server>();
         session_registry_test::three(*server, book, false);
-        book.sends         = 0;
-        const auto release = [&] {
+        book.sends          = 0;
+        std::size_t asked   = 0; // sessions the predicate was asked about
+        const auto  release = [&] {
             delete server.release();
         };
         if (how == by::the_predicate) {
-            bool released = false;
             server->stream_if(
                 [&](session_registry_test::ending_session const &) {
-                    if (!std::exchange(released, true))
+                    if (++asked == 1)
                         release();
                     return true;
                 },
@@ -619,13 +621,61 @@ TEST(SessionRegistry, ABroadcastGoesOnOverItsSnapshotWhenItsServerEndsUnderIt) {
             book.on_send = release;
             if (how == by::an_operand_of_stream)
                 server->stream('x');
+            else if (how == by::the_first_of_two_operands)
+                server->stream('x', 'y');
             else
-                server->stream_if([](session_registry_test::ending_session const &) { return true; }, 'x');
+                server->stream_if(
+                    [&](session_registry_test::ending_session const &) {
+                        ++asked;
+                        return true;
+                    },
+                    'x');
         }
         EXPECT_EQ(server, nullptr);
-        EXPECT_EQ(book.sends, 3u) << "the broadcast stopped where its server ended (case " << static_cast<int>(how) << ")";
+        EXPECT_EQ(book.sends, how == by::the_first_of_two_operands ? 2u : 1u)
+            << "operands given: the session being served, whole, and no other";
+        if (how == by::the_predicate || how == by::an_operand_of_stream_if) {
+            EXPECT_EQ(asked, 1u) << "the predicate was asked about a session after the server ended";
+        }
         EXPECT_EQ(book.destroyed, 3u);
-        EXPECT_TRUE(qb::test::buried_intact()) << "the broadcast wrote to a registry that had ended (case " << static_cast<int>(how) << ")";
+        EXPECT_TRUE(qb::test::buried_intact()) << "the broadcast wrote to a registry that had ended";
+    }
+}
+
+// The same for a broadcast made under another -- from a session's operator<< --, when the server ends under the inner
+// one: neither gives anything to another session.
+TEST(SessionRegistry, ABroadcastUnderAnotherGivesNothingToAnotherSessionOnceItsServerEnded) {
+    for (const bool a_selection : {false, true}) {
+        SCOPED_TRACE(a_selection ? "stream_if under stream_if" : "stream under stream");
+        session_registry_test::ledger book;
+        auto                          server = std::make_unique<session_registry_test::ending_server>();
+        session_registry_test::three(*server, book, false);
+        book.sends           = 0;
+        std::size_t asked    = 0;
+        const auto  everyone = [&](session_registry_test::ending_session const &) {
+            ++asked;
+            return true;
+        };
+        book.on_send = [&] {     // the first session the outer broadcast sends to: a broadcast under it
+            book.on_send = [&] { // whose first session ends the server
+                delete server.release();
+            };
+            if (a_selection)
+                server->stream_if(everyone, 'n');
+            else
+                server->stream('n');
+        };
+        if (a_selection)
+            server->stream_if(everyone, 'x');
+        else
+            server->stream('x');
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(book.sends, 2u) << "one by the outer broadcast and one by the inner: the two sessions being served";
+        if (a_selection) {
+            EXPECT_EQ(asked, 2u) << "a predicate was asked about a session after the server ended";
+        }
+        EXPECT_EQ(book.destroyed, 3u);
+        EXPECT_TRUE(qb::test::buried_intact()) << "a broadcast wrote to a registry that had ended";
     }
 }
 
