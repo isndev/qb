@@ -363,6 +363,8 @@ against_a_vector() {
         ASSERT_EQ(walked, model) << "step " << step;
         ASSERT_EQ(table.size(), model.size());
         ASSERT_LE(table.slots(), 2 * model.size() + 1);
+        if (model.empty())
+            ASSERT_TRUE(table.packed()) << "no entry, no hole";
     }
 }
 
@@ -374,18 +376,29 @@ TEST(OrderedTable, FewOrManyEntriesAreFoundAlikeWhateverTheTableCompares) {
 }
 
 // What a lookup reads: at most the entries the table compares while it holds no more, and a hash and its few compares
-// past them, an entry held or not, whatever the number of the entries.
+// past them, an entry held or not, whatever the number of the entries, however they came, and whatever room the table
+// kept of those it held before.
 TEST(OrderedTable, ALookupReadsAFewKeysWhateverTheNumberOfTheEntries) {
-    for (std::uint64_t const n : {1u, 8u, 9u, 1000u, 16000u}) {
-        SCOPED_TRACE(testing::Message() << n << " entries");
-        qb::detail::ordered_table<Read, qb::detail::no_value> table;
-        for (std::uint64_t k = 0; k < n; ++k)
-            ASSERT_TRUE(table.insert(Read{k}));
-        Read::reads = 0;
-        for (std::uint64_t k = 0; k < 2 * n; ++k)
-            ASSERT_EQ(table.contains(Read{k}), k < n);
-        EXPECT_LE(Read::reads, 8 * 2 * n);
-    }
+    for (bool const appended : {false, true})
+        for (std::uint64_t const n : {1u, 8u, 9u, 1000u, 16000u}) {
+            SCOPED_TRACE(testing::Message() << n << " entries" << (appended ? " appended" : " inserted"));
+            qb::detail::ordered_table<Read, qb::detail::no_value> table;
+            for (int const time : {1, 2}) {
+                SCOPED_TRACE(testing::Message() << "time " << time);
+                for (std::uint64_t k = 0; k < n; ++k)
+                    if (appended)
+                        table.append(Read{k});
+                    else
+                        ASSERT_TRUE(table.insert(Read{k}));
+                Read::reads = 0;
+                for (std::uint64_t k = 0; k < 2 * n; ++k)
+                    ASSERT_EQ(table.contains(Read{k}), k < n);
+                EXPECT_LE(Read::reads, 8 * 2 * n);
+                for (std::uint64_t k = 0; k < n; ++k)
+                    ASSERT_TRUE(table.erase(Read{k}));
+                ASSERT_TRUE(table.empty());
+            }
+        }
 }
 
 } // namespace ordered_table_test

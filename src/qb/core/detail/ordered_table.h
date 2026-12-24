@@ -190,6 +190,17 @@ class ordered_table {
         ++_live;
     }
 
+    // `append()` to a table that must grow, or holds an index. Out of line: the other holds no register for it.
+    template <typename... Args>
+    QB_NOINLINE void
+    append_with_more(Key const &key, Args &&...args) {
+        if (!indexed() && slots() == Scanned)
+            outgrow();
+        if (indexed())
+            _at.try_emplace(key, _keys.size());
+        push(key, std::forward<Args>(args)...);
+    }
+
     // The walk of a table with empty slots. Out of line: the walk of one without holds no register for it.
     template <typename F>
     QB_NOINLINE void
@@ -273,15 +284,20 @@ public:
         push(key, std::forward<Args>(args)...);
         return true;
     }
-    /// Appends @p key, which the table does not hold: its caller has looked (`contains()`).
+    /// Appends @p key, which the table does not hold: its caller has looked (`contains()`). A table that compares its keys
+    /// and has room for one more pays what a vector's `push_back()` does, twice.
     template <typename... Args>
     void
     append(Key const &key, Args &&...args) {
-        if (!indexed() && slots() == Scanned) [[unlikely]]
-            outgrow();
-        if (indexed())
-            _at.try_emplace(key, _keys.size());
-        push(key, std::forward<Args>(args)...);
+        if constexpr (std::is_nothrow_copy_constructible_v<Key> && std::is_nothrow_constructible_v<Value, Args...>)
+            if (const bool compared = _live == 0 ? Scanned != 0 : !indexed() && slots() != Scanned; // an empty table has no index
+                compared && _keys.size() != _keys.capacity() && _values.size() != _values.capacity()) [[likely]] {
+                _keys.push_back(key);
+                _values.emplace_back(std::in_place, std::forward<Args>(args)...);
+                ++_live;
+                return;
+            }
+        append_with_more(key, std::forward<Args>(args)...);
     }
     /// Appends @p key with @p value, or replaces the value of the entry that holds @p key where it stands.
     void
@@ -294,6 +310,17 @@ public:
     /// Removes @p key's entry, the others keeping their order. False when the table does not hold @p key.
     bool
     erase(Key const &key) noexcept {
+        if constexpr (std::is_trivially_destructible_v<Value>)
+            if (_live == 1 && !indexed()) { // the one entry: compared, and the table is empty
+                if (!(_keys[_first] == key))
+                    return false;
+                _keys.clear();
+                _values.clear();
+                _live  = 0;
+                _first = 0;
+                _gaps  = 0;
+                return true;
+            }
         return take(key).has_value();
     }
     /// `erase()` that hands the value over: empty when the table does not hold @p key.

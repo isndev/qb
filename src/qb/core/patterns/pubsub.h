@@ -160,7 +160,7 @@ public:
     template <typename Alive>
     bool
     add(Id const &who, Alive &&alive) {
-        if (_ids.contains(who))
+        if (!_ids.empty() && _ids.contains(who))
             return false;
         leave_the_walked_one();
         if (_ids.size() >= _prune_at)
@@ -203,9 +203,9 @@ public:
         return true;
     }
     /// Removes every id @p alive says is dead, the others keeping their order; the next prune waits for twice what is
-    /// left.
+    /// left. Out of line: `add()` holds no register for it.
     template <typename Alive>
-    void
+    QB_NOINLINE void
     prune(Alive &&alive) {
         static_assert(std::is_nothrow_invocable_r_v<bool, Alive &, Id const &>, "a prune's test may not throw");
         leave_the_walked_one();
