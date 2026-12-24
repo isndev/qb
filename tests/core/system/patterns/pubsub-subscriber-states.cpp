@@ -45,13 +45,16 @@ struct Order : qb::Event {};
 enum class State {
     // the subject asks
     constructing,
-    constructing_killed, ///< it called kill() just before
-    in_init,             ///< before any co_await
-    in_init_then_awaits, ///< the same, and its onInit() awaits afterwards
+    constructing_killed,      ///< it called kill() just before
+    constructing_killed_hook, ///< a hook of its scope asks, from inside that kill()
+    in_init,                  ///< before any co_await
+    in_init_then_awaits,      ///< the same, and its onInit() awaits afterwards
     in_init_killed,
+    in_init_killed_hook,       ///< a hook of its scope asks, from inside that kill()
     in_init_that_failed,       ///< a hook of its scope asks: its onInit() has returned false without a co_await
     activating,                ///< its onInit() was resumed after a co_await
     activating_cancelled,      ///< the same, by the activation deadline's cancellation
+    activating_killed_hook,    ///< a hook of its scope asks, from inside its kill()
     init_frame_dies,           ///< its onInit(), which awaited, has returned true: a parameter of that coroutine asks as it dies
     init_frame_dies_unawaited, ///< the same, onInit() having awaited nothing
     init_frame_dies_failed,    ///< the same, onInit() having awaited, then returned false
@@ -154,7 +157,9 @@ class Subject final : public Base {
 public:
     Subject() {
         g_run->subject = this->id();
-        if (in(State::constructing_killed))
+        if (in(State::constructing_killed_hook))
+            this->context().token().on_cancel([this] { ask(*this); });
+        if (in(State::constructing_killed) || in(State::constructing_killed_hook))
             this->kill();
         if (in(State::constructing) || in(State::constructing_killed))
             ask(*this);
@@ -175,6 +180,13 @@ public:
         this->template registerEvent<Filler>(*this);
         this->template registerEvent<Order>(*this);
         switch (g_run->how.state) {
+            case State::in_init_killed_hook:
+            case State::activating_killed_hook:
+                this->context().token().on_cancel([this] { ask(*this); });
+                if (in(State::activating_killed_hook))
+                    co_await this->context().cancellation_point();
+                this->kill();
+                break;
             case State::init_frame_dies:
             case State::init_frame_dies_failed:
                 co_await this->context().cancellation_point();
@@ -371,12 +383,15 @@ check(Case const &how, bool const by_address) {
 constexpr Case kCases[] = {
     {State::constructing, false, true, "constructing"},
     {State::constructing_killed, false, false, "constructing, killed"},
+    {State::constructing_killed_hook, false, false, "constructing, killed, its scope's hook asks"},
     {State::in_init, false, true, "in its onInit()"},
     {State::in_init_then_awaits, false, true, "in its onInit(), which awaits afterwards"},
     {State::in_init_killed, false, false, "in its onInit(), killed"},
+    {State::in_init_killed_hook, false, false, "in its onInit(), killed, its scope's hook asks"},
     {State::in_init_that_failed, false, false, "in its onInit(), which returned false"},
     {State::activating, false, true, "activating"},
     {State::activating_cancelled, false, false, "activating, past the deadline"},
+    {State::activating_killed_hook, false, false, "activating, killed, its scope's hook asks"},
     {State::init_frame_dies, false, true, "its onInit() returned true, its frame dies"},
     {State::init_frame_dies_unawaited, false, true, "its onInit() returned true and awaited nothing, its frame dies"},
     {State::init_frame_dies_failed, false, false, "its onInit() returned false, its frame dies"},
@@ -394,6 +409,7 @@ constexpr Case kCases[] = {
     {State::in_init, true, true, "in its onInit() at the start"},
     {State::in_init_then_awaits, true, true, "in its onInit() at the start, which awaits afterwards"},
     {State::in_init_killed, true, false, "in its onInit() at the start, killed"},
+    {State::in_init_killed_hook, true, false, "in its onInit() at the start, killed, its scope's hook asks"},
     {State::init_frame_dies, true, true, "its onInit() returned true, its frame dies, added before the start"},
     {State::init_frame_dies_unawaited, true, true, "its onInit() returned true at the start, its frame dies"},
     {State::activating, true, true, "activating since the start"},

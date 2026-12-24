@@ -31,6 +31,7 @@
  * `hasError()` (BadActorInit-class), and is still destroyed.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <gtest/gtest.h>
@@ -233,3 +234,99 @@ TEST(ActorLifecycle, FailedOnInitAbortsStartAndStillDestroys) {
     EXPECT_TRUE(g_failinit_oninit_ran.load()) << "onInit must actually have run";
     EXPECT_TRUE(g_failinit_destroyed.load()) << "a failed-init actor must still be destroyed";
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// An actor killed by a hook of another's kill is destroyed before it (Huly QB-1284). A parent whose scope's hook kills
+// its child -- the child holds a reference to the parent and reads it as it dies -- finds it gone first, whether the
+// parent is active, awaiting in its onInit(), or in the first part of it; three generations go youngest first.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace hook_kill_order_test {
+
+enum class When { active, activating, in_first_part };
+When             g_when; // core 0's thread, all of them
+std::vector<int> g_destroyed;
+bool             g_parent_stood = true;
+
+class Generation final : public qb::Actor {
+    int const        _n;      ///< 0: the eldest, killed by itself
+    Generation      *_parent; ///< read as this one dies
+    std::vector<int> _alive{7};
+
+public:
+    struct End : qb::Event {};
+    explicit Generation(int const n, Generation *const parent)
+        : _n(n)
+        , _parent(parent) {}
+    ~Generation() override {
+        g_destroyed.push_back(_n);
+        if (_parent != nullptr)
+            g_parent_stood = g_parent_stood && std::find(g_destroyed.begin(), g_destroyed.end(), _n - 1) == g_destroyed.end()
+                             && _parent->_alive.front() == 7;
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<End>(*this);
+        if (_n < 2) {
+            auto const child = addRefActor<Generation>(_n + 1, this);
+            context().token().on_cancel([this, child] {
+                if (auto *const c = child.get())
+                    c->kill();
+                else
+                    ADD_FAILURE() << "the child of generation " << _n << " is gone";
+            });
+        }
+        if (_n == 0) {
+            if (g_when == When::activating)
+                co_await context().cancellation_point();
+            if (g_when != When::active)
+                kill();
+            else
+                push<End>(id());
+        }
+        co_return true;
+    }
+    void
+    on(End const &) {
+        kill();
+    }
+};
+
+class Root final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _passes = 0;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1)
+            (void) addRefActor<Generation>(0, nullptr);
+        if (_passes == 12)
+            kill();
+    }
+};
+
+TEST(ActorLifecycle, AnActorKilledByAHookOfAnothersKillIsDestroyedBeforeIt) {
+    for (const When when : {When::active, When::activating, When::in_first_part}) {
+        SCOPED_TRACE(when == When::active       ? "active"
+                     : when == When::activating ? "awaiting in its onInit()"
+                                                : "in the first part of its onInit()");
+        g_when = when;
+        g_destroyed.clear();
+        g_parent_stood = true;
+        qb::Main main;
+        main.addActor<Root>(0);
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+        EXPECT_EQ(g_destroyed, (std::vector<int>{2, 1, 0}));
+        EXPECT_TRUE(g_parent_stood) << "a child outlived the parent it holds a reference to";
+    }
+}
+
+} // namespace hook_kill_order_test
