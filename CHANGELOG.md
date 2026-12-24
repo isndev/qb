@@ -3381,12 +3381,16 @@ policy.
   nothing. Every clear, at once or deferred, ends its protocols one at a time, front to back (the order they were
   switched in; with libc++, 3.3.0 destroyed them back to front), each out of the list before its destructor runs,
   the sentinel already active: a destructor's `switch_protocol()` installs a protocol that is kept, and its
-  `clear_protocols()` joins the clear under way. `reset_for_reconnect()` stays forbidden from a handler, for its
-  buffers: the dispatch frees the message's bytes from the `in()` it empties. The cost is one load and one branch per
-  read pass, nothing per message, and no octet per component (`qb::io::async::detail::protocol_list`, the 24 octets of
-  the vector it replaces); an A/B on an M4 (macOS arm64) resolves no slowdown on the `buffered_io` and TCP read loops,
-  an HTTP/1.1 request through the server or the WebSocket decoder. Witnessed in `qb-io-test-system-async-bases-framing`
-  (`io`) and `qb-io-test-unit-buffered-io-session` (`input`, `buffered_io` and `ProtocolList.*`): a handler that clears,
+  `clear_protocols()` joins the clear under way. The component's own end is the last of those clears, for `async::io`,
+  `async::input`, `buffered_io` and `async::file_watcher`: until 3.4 a protocol's destructor it ran that called
+  `clear_protocols()` destroyed the same protocol again, without end, and one that called `switch_protocol()` wrote
+  into a list already freed; what it switches in now ends with the component. `reset_for_reconnect()` stays forbidden
+  from a handler, for its buffers: the dispatch frees the message's bytes from the `in()` it empties. The cost is one
+  load and one branch per read pass, nothing per message, and no octet per component
+  (`qb::io::async::detail::protocol_list`, the 24 octets of the vector it replaces); an A/B on an M4 (macOS arm64)
+  resolves no slowdown on the `buffered_io` and TCP read loops, an HTTP/1.1 request through the server or the
+  WebSocket decoder. Witnessed in `qb-io-test-system-async-bases-framing` (`io`) and
+  `qb-io-test-unit-buffered-io-session` (`input`, `buffered_io` and `ProtocolList.*`): a handler that clears,
   disconnects then clears, or clears then switches.
 
 - **A connection a standalone qb-io object ended itself no longer leaves a peer that keeps writing blocked for ever,

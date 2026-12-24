@@ -401,8 +401,8 @@ namespace detail {
  *          with the component's dispatch flag set for the duration -- what such a destructor saw when the clear
  *          destroyed at once -- so `disconnect_now()` leaves its teardown to the event `disconnect()` fed. Ending
  *          entries mean a clear is under way (a dispatch on the stack, or a destructor running), so a clear that
- *          finds some joins it rather than destroying under it. The component's own destruction is not a clear: no
- *          protocol destructor may call back into a component that is being destroyed.
+ *          finds some joins it rather than destroying under it. The component's own end is such a clear, the last one:
+ *          it goes on until the list is empty, what a destructor switches in then included.
  *
  *          A component also runs member functions of its protocol OUTSIDE the read loop, and opens a `pass` across
  *          them: a clear under a pass retires too, and the outermost of the passes and the read pass on the stack
@@ -560,12 +560,16 @@ public:
     protocol_list() = default;
     /// A pass holds a reference to its component: one that outlives it writes into freed memory when it returns. Not a
     /// pass, nor an ending, of a component its frames tell of its destruction (`framed`).
+    /// The protocols end as in a clear, front to back, the order they were switched in: each out of the list before its
+    /// destructor runs, which may clear or switch another in -- that one ends here too.
     ~protocol_list() noexcept {
         assert((_passes == 0u || (_passes & framed) != 0u)
                && "a protocol_pass() outlived its component: a pass is one call's scope -- or a protocol's "
                   "destructor destroyed the component that was ending it");
-        for (std::uint32_t i = 0u; i != _count; ++i) // front to back, the order they were switched in
-            delete _owned[i];
+        while (_count != 0u) {
+            _ending = _count;
+            destroy_ending();
+        }
     }
     protocol_list(protocol_list const &)            = delete; // `_ending` counts entries of this very list: never copied nor moved
     protocol_list &operator=(protocol_list const &) = delete;

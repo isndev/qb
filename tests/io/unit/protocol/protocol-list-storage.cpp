@@ -1,8 +1,8 @@
 /**
  * @file qb/tests/io/unit/protocol/protocol-list-storage.cpp
  * @brief Where `detail::protocol_list` keeps the protocols an io component owns: the size it adds to every io object, the
- *        order across its growth, its growth while it ends them, a refused allocation. Its clears, passes and dispatches
- *        are buffered-io-session's.
+ *        order across its growth, its growth while it ends them, a refused allocation, its end under destructors that
+ *        call back into the component. Its clears, passes and dispatches are buffered-io-session's.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -144,4 +144,134 @@ TEST(ProtocolListStorage, IsAsItWasWhereItsMemoryIsRefused) {
     EXPECT_EQ(arrays_made, made + 1) << "the room refused was taken for had";
     list.clear(false);
     EXPECT_EQ(ended, (ended_t{0, 1, 2}));
+}
+
+// =============================================================================
+// The component's end
+// =============================================================================
+//
+// Its protocols end with it, and a protocol's destructor may call the component back: `clear_protocols()` there deleted
+// the protocol that was ending a second time, `switch_protocol()` wrote into a list on its way out.
+
+namespace protocol_list_storage_test {
+
+enum class act { nothing, clears, switches, clears_then_switches, switches_then_clears };
+
+/// A protocol that says when it ends, and calls its component back there.
+template <typename Io>
+class Ending : public qb::io::async::AProtocol<Io> {
+    int      _number;
+    act      _act;
+    ended_t &_ended;
+
+    void
+    clear() {
+        if constexpr (requires { this->_io.clear_protocols(); })
+            this->_io.clear_protocols();
+    }
+
+public:
+    using message = int;
+    Ending(Io &io, int number, act does, ended_t &ended)
+        : qb::io::async::AProtocol<Io>(io)
+        , _number(number)
+        , _act(does)
+        , _ended(ended) {}
+    ~Ending() override {
+        _ended.push_back(_number);
+        if (_act == act::clears || _act == act::clears_then_switches)
+            clear();
+        if (_act != act::nothing && _act != act::clears)
+            static_cast<void>(this->_io.template switch_protocol<Ending>(this->_io, 10 + _number, act::nothing, _ended));
+        if (_act == act::switches_then_clears)
+            clear();
+    }
+    std::size_t
+    getMessageSize() noexcept override {
+        return this->kNoMessage;
+    }
+    void
+    onMessage(std::size_t) override {}
+    void
+    reset() noexcept override {}
+};
+
+struct Client : qb::io::async::tcp::client<Client, qb::io::transport::tcp, void> {};
+struct ClientDestructibleInItsHandlers
+    : qb::io::async::tcp::client<ClientDestructibleInItsHandlers, qb::io::transport::tcp, void>
+    , qb::io::async::destructible_in_handlers<ClientDestructibleInItsHandlers> {};
+struct Reader
+    : qb::io::async::input<Reader>
+    , qb::io::transport::tcp {};
+struct Buffered : qb::io::async::buffered_io<Buffered> {};
+struct Watcher
+    : qb::io::async::file_watcher<Watcher>
+    , qb::io::transport::file {};
+
+template <typename Component>
+class ProtocolsOfAnEndingComponent : public ::testing::Test {
+protected:
+    void
+    SetUp() override {
+        qb::io::async::init();
+    }
+
+    /// The protocols of a component that ends owning `count` of them, each one's destructor doing `does`.
+    ended_t
+    ended_with(int count, act does) {
+        ended_t   ended;
+        const int held = arrays_held;
+        {
+            Component component;
+            for (int i = 0; i < count; ++i)
+                EXPECT_NE((component.template switch_protocol<Ending<Component>>(component, i, does, ended)), nullptr);
+            EXPECT_TRUE(ended.empty());
+        }
+        EXPECT_EQ(arrays_held, held);
+        return ended;
+    }
+};
+using Components = ::testing::Types<Client, ClientDestructibleInItsHandlers, Reader, Buffered, Watcher>;
+
+} // namespace protocol_list_storage_test
+
+TYPED_TEST_SUITE(ProtocolsOfAnEndingComponent, Components);
+
+TYPED_TEST(ProtocolsOfAnEndingComponent, EndOnceInTheOrderTheyWereSwitchedIn) {
+    EXPECT_EQ(this->ended_with(1, act::nothing), (ended_t{0}));
+    EXPECT_EQ(this->ended_with(3, act::nothing), (ended_t{0, 1, 2}));
+}
+
+TYPED_TEST(ProtocolsOfAnEndingComponent, EndOnceWhereADestructorClears) {
+    EXPECT_EQ(this->ended_with(1, act::clears), (ended_t{0}));
+    EXPECT_EQ(this->ended_with(3, act::clears), (ended_t{0, 1, 2}));
+}
+
+TYPED_TEST(ProtocolsOfAnEndingComponent, EndWithWhatADestructorSwitchesIn) {
+    EXPECT_EQ(this->ended_with(1, act::switches), (ended_t{0, 10}));
+    EXPECT_EQ(this->ended_with(3, act::switches), (ended_t{0, 1, 2, 10, 11, 12}));
+}
+
+TYPED_TEST(ProtocolsOfAnEndingComponent, EndOnceWhereADestructorDoesBoth) {
+    for (act does : {act::clears_then_switches, act::switches_then_clears}) {
+        EXPECT_EQ(this->ended_with(1, does), (ended_t{0, 10}));
+        EXPECT_EQ(this->ended_with(3, does), (ended_t{0, 1, 2, 10, 11, 12}));
+    }
+}
+
+// Under the read loop's dispatch a clear retires: an object destroyed in its own handler ends what a destructor of its
+// protocols retires there.
+TEST(ProtocolListStorage, EndsWhatADestructorRetiresAtItsEnd) {
+    ended_t ended;
+    {
+        protocol_list list;
+        for (int i = 0; i < 3; ++i)
+            list.push_back(std::make_unique<Numbered>(i, ended, [&list, &ended, i] {
+                list.push_back(std::make_unique<Numbered>(10 + i, ended));
+                list.clear(true);
+            }));
+        list.clear(true);
+        EXPECT_TRUE(ended.empty());
+    }
+    EXPECT_EQ(ended, (ended_t{0, 1, 2, 10, 11, 12}));
 }

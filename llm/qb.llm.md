@@ -1076,13 +1076,15 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `protocol_pass()`, it destroys them before it returns. Before 3.4 it destroyed on the spot, a use-after-free in the
   protocols that touch their state after their handler (qbm-http's WebSocket and HTTP/1.1, qbm-redis's; Huly QB-1278).
   Either way they end one at a time, front to back, the sentinel already active: a destructor's `switch_protocol()`
-  is kept, its `clear_protocols()` joins. A component that runs a member function of its protocol OUTSIDE the read
-  loop (from `on(event::pending_write&&)` / `on(event::eos&&)`, a timer, its own interface) and lets application code
-  be reached from it holds `const auto pass = this->protocol_pass();` across the call (3.4): a clear under the pass
-  retires as under the dispatch, and the outermost pass ends what was retired; with no pass the clear destroys the
-  protocol under its own member function. A pass does nothing else -- the component is still dispatched, its teardown
-  is not held --, nests with the read loop's dispatch, and is one call's scope: never kept, never held across a
-  suspension. Retired protocols end with the dispatch flag raised and no read pass on the stack: a destructor that
+  is kept, its `clear_protocols()` joins. The component's own end is the last such clear (3.4; before, either call made
+  there destroyed a protocol twice or used a freed list): what a destructor switches in then ends with it. A component
+  that runs a member function of its protocol OUTSIDE the read loop (from `on(event::pending_write&&)` /
+  `on(event::eos&&)`, a timer, its own interface) and lets application code be reached from it holds
+  `const auto pass = this->protocol_pass();` across the call (3.4): a clear under the pass retires as under the
+  dispatch, and the outermost pass ends what was retired; with no pass the clear destroys the protocol under its own
+  member function. A pass does nothing else -- the component is still dispatched, its teardown is not held --, nests
+  with the read loop's dispatch, and is one call's scope: never kept, never held across a suspension. Retired
+  protocols end with the dispatch flag raised and no read pass on the stack: a destructor that
   calls `resume_reading()` there asks the loop for what the suspension retained, as from anywhere else, and a
   dispatch refused during the ending (the destructor ran the loop itself) is asked again once it is over.
   _(protocol.h:638-698, :550-568, :586-592; io.h:4254-4260, :1965-1967; buffered_io.h:226-228)_

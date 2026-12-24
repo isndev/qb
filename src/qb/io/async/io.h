@@ -1598,10 +1598,10 @@ class file_watcher : public base<file_watcher<_Derived>, event::file> {
     qb_part_found(qb::detail::part_tag<file_watcher>, const volatile void *) {
         return {};
     }
-    using base_t         = base<file_watcher<_Derived>, event::file>;
-    IProtocol *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
-    std::vector<std::unique_ptr<IProtocol>> _protocol_list;                          /**< Owned protocol instances (RAII). */
-    std::size_t                             _max_message_size = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size. */
+    using base_t                    = base<file_watcher<_Derived>, event::file>;
+    IProtocol            *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
+    detail::protocol_list _protocol_list;            /**< Owned protocols: they end with the watcher, one at a time. */
+    std::size_t           _max_message_size = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size. */
 
 public:
     using base_io_t                     = file_watcher<_Derived>; /**< Base I/O type alias for CRTP. */
@@ -2674,6 +2674,8 @@ private:
     /// where a class of the program's says so (`holds_input`); qb's TLS transport, whatever a class built on it
     /// declares; null for any other, whose `held_input()` is the program's. Asked here, where the base can name what its
     /// component keeps from everyone else.
+    // The mark is read through `enable_if_t`: in a member of a class template, g++ 14 finds `requires { requires
+    // std::bool_constant<component_type::holds_input>::value; }` false for a mark that is there, without a word.
     [[nodiscard]] QB_GNU_ALWAYS_INLINE auto
     qb_input_holder() noexcept {
         auto &component      = detail::component_of(Derived);
@@ -6156,6 +6158,8 @@ private:
     /// where a class of the program's says so (`holds_input`); qb's TLS transport, whatever a class built on it
     /// declares; null for any other, whose `held_input()` is the program's. Asked here, where the base can name what its
     /// component keeps from everyone else.
+    // The mark is read through `enable_if_t`: in a member of a class template, g++ 14 finds `requires { requires
+    // std::bool_constant<component_type::holds_input>::value; }` false for a mark that is there, without a word.
     [[nodiscard]] QB_GNU_ALWAYS_INLINE auto
     qb_input_holder() noexcept {
         auto &component      = detail::component_of(Derived);
