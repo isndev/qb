@@ -528,7 +528,9 @@ private:
                     // any live object of this type -- its own timer is armed by its constructor when it has a
                     // timeout, so the lines below arm nothing for it, and it is not ended.
                     if (!listener::current.template _dispatching_for<event::timer, with_timeout>(*this)) [[unlikely]] {
-                        detail::log_handler_destroyed_its_object("on(event::timer)");
+                        detail::log_handler_exception("on(event::timer)",
+                                                      "its timer is no longer registered with this thread's listener -- the object "
+                                                      "ended in the handler, or the handler cleared the listener: nothing of it is read");
                         return;
                     }
                     if (detail::goes_on_after_its_timer(Derived)) {

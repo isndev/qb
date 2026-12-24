@@ -99,9 +99,10 @@ struct Acceptor
     static inline int ended     = 0; ///< on(event::disconnected&&) calls, of any of them
     /// What the next fire does: bit 1 ends this, 2 builds another on the heap, 4 clears the listener, 8 throws; 16
     /// ends this and builds another IN ITS STORAGE, listening, with the timeout `in_place`.
-    static inline int          mode     = 0;
-    static inline qb::duration in_place = 20ms;
-    static inline Acceptor    *next     = nullptr;
+    static inline int                mode     = 0;
+    static inline qb::duration       in_place = 20ms;
+    static inline Acceptor          *next     = nullptr;
+    static inline steady::time_point built{}, last_tick{}; ///< when the one in place was built; when a timer last fired
 
     explicit Acceptor(qb::duration timeout = 20ms)
         : with_timeout(timeout) {}
@@ -118,6 +119,7 @@ struct Acceptor
     void
     on(qb::io::async::event::timer &) {
         ++ticks;
+        last_tick      = steady::now();
         const int what = mode;
         mode           = 0; // the fires that follow do nothing
         if (what & 4)
@@ -128,6 +130,7 @@ struct Acceptor
             next = new Acceptor;
         if (what & 16) {
             void *const storage = this;
+            built               = steady::now();
             this->~Acceptor();
             next = ::new (storage) Acceptor(in_place);
             if (next->transport().listen_v4(0, "127.0.0.1") == qb::io::SocketStatus::Done)
@@ -290,8 +293,10 @@ TEST_F(TimeoutHandler, AServerWhoseHandlerClearsTheListenerAndThrowsIsNotArmedAg
 /**
  * @test A server that ends and builds another IN ITS OWN STORAGE before it throws: the other is alive, and left alone
  * @brief Both addresses are the ended one's -- the object's, and its registration's, recycled last in first out --, so
- *        the listener answers "alive", and what is read is the server built there: its own timer, armed by its
- *        constructor, goes on; it is not ended, and nothing is armed for it.
+ *        the listener answers "alive", and what is read is the server built there. What happens to THAT server, whose
+ *        handler threw nothing: the line logged for the throw is written for it ("on(event::timer) threw ... the object
+ *        goes on, its timer armed again: it serves every peer"); its timer, armed by its constructor, is left as it
+ *        is -- the catch arms a timer only when it is not armed -- and fires once, at its own timeout; it is not ended.
  */
 TEST_F(TimeoutHandler, AServerBuiltInTheStorageOfTheOneThatEndedAndThrewKeepsItsOwnTimer) {
     alignas(Acceptor) static unsigned char storage[sizeof(Acceptor)];
@@ -304,6 +309,9 @@ TEST_F(TimeoutHandler, AServerBuiltInTheStorageOfTheOneThatEndedAndThrewKeepsIts
     EXPECT_EQ(Acceptor::destroyed, 1);
     EXPECT_TRUE(Acceptor::next->is_connected());
     EXPECT_TRUE(pump_until([] { return Acceptor::ticks >= 2; }, 3s)) << "the timer of the server built in place never fired";
+    EXPECT_GE(Acceptor::last_tick - Acceptor::built, 15ms) << "its timer fired before its own timeout: the catch armed it";
+    (void) pump_until([] { return false; }, 80ms);
+    EXPECT_EQ(Acceptor::ticks, 2) << "a second timer was armed for the server built in place";
     EXPECT_EQ(Acceptor::ended, 0) << "the server built in place was ended for what the one before it threw";
     EXPECT_TRUE(Acceptor::next->is_connected());
     Acceptor::next->~Acceptor();
