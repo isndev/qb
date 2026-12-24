@@ -265,7 +265,7 @@ public:
          *      class sees: a queue emptied under the record through the base type. A release build compiles no check.
          */
         template <typename T, bool Raw = false>
-        [[nodiscard]] appended
+        [[nodiscard]] QB_GNU_ALWAYS_INLINE appended
         append(T &&data) {
             assert(!proxy.a_put_runs() && "an operand's put touched the transport it is put into: a raw append through its out()");
             auto                 &owner      = proxy;
