@@ -2414,6 +2414,13 @@ policy.
   the default level replaced them once qb-io's object was constructed. Witnessed in `qb-io-test-unit-logger-before-main`
   and `qb-io-test-unit-logger-before-main-own`.
 
+- **A `NonGuaranteedLogger` writes its newest lines after an overrun (Huly QB-1284).** Once the threads that log had
+  passed the writer thread by a lap of the ring, the writer kept its place: it wrote the newest lines first, as if they
+  were the oldest, then waited at a slot no line had come back to, and the lines behind it -- the last of a burst, those
+  before a crash -- stayed in the ring, at the exit too. A slot says which line it holds now, and the writer goes on from
+  the oldest line the ring still holds: every line in it is written, in order. qb's own logger is a `GuaranteedLogger`,
+  which has no overrun. Witnessed in `qb-io-test-unit-nanolog-record`.
+
 - **The logger prints a line's timestamp itself, without `strftime()` (Huly QB-1283).** nanolog's writer thread
   formatted the UTC breakdown of each line's time with `strftime("%Y-%m-%d %T.")`, and `strftime()` is the C library's
   door to the time zone: on macOS the writer thread's first call opened `/etc/localtime` and

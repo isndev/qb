@@ -21,8 +21,9 @@
  *  - A text field is its whole length (Huly QB-367). It was written with a NUL terminator and read up to the first
  *    NUL, so a std::string with an inner NUL cut the record and the bytes after it were decoded as type tags.
  *  - A NonGuaranteedLogger ring is never empty (Huly QB-368). Its capacity, `MB * 4096` items, was computed in 32 bits
- *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity its 32-bit indices
- *    cannot count is refused before its slots are allocated or its writer thread started.
+ *    and wrapped to 0 at 1 048 576 MB; the writer thread then computed `index % 0`. A capacity of 2^32 items or more
+ *    is refused before its slots are allocated or its writer thread started. Nor does an overrun leave its newest lines
+ *    in the ring (Huly QB-1284): the reader, passed by a lap, waited at a slot no line had come back to.
  *  - A record never throws (Huly QB-1283). A field it cannot hold -- its growth on the heap fails -- or
  *    format -- its operator<< threw, or left its stream failed -- cuts the line there and says why; the growth
  *    is made to fail through nanolog's allocation hook, as guaranteed-logger-buffer does.
@@ -71,6 +72,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 #include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -529,7 +531,7 @@ TEST(NonGuaranteedLoggerRing, ACapacityItsIndicesCannotCountIsRefusedBeforeTheWr
 
 /**
  * @test The capacity arithmetic at its bounds, without allocating them: 4096 items of 256 bytes per MB, at least one MB,
- *       at most the 1 048 575 MB whose 4 294 963 200 items a 32-bit index still counts.
+ *       at most the 1 048 575 MB of 4 294 963 200 items, the last size under 2^32.
  */
 TEST(NonGuaranteedLoggerRing, CapacityIsComputedWithoutWrapping) {
     EXPECT_EQ(nanolog::ring_buffer_items(0), 4096u) << "a 0 MB ring is the 1 MB minimum";
@@ -555,6 +557,114 @@ TEST(NonGuaranteedLoggerRing, AnOrdinaryRingWritesItsRecords) {
     std::stringstream content;
     content << in.rdbuf();
     EXPECT_NE(content.str().find("[fn:1] through the ring 3"), std::string::npos) << content.str();
+}
+
+/**
+ * @test What a ring gives back is, in order, every record not read yet, or -- after an overrun -- the newest ones it
+ *       holds (Huly QB-1284): against a model, over every ring of 1 to 5 slots and random runs of pushes and pops.
+ * @brief The reader kept its place when the producers passed it: it took the newest records first, as if they were the
+ *        oldest, then waited at a slot whose next record came a lap later. The lines behind it were not written, not
+ *        even at the exit.
+ */
+TEST(NonGuaranteedLoggerRing, AfterAnOverrunItGivesTheNewestRecordsInOrder) {
+    std::mt19937 random(20261224);
+    for (std::size_t slots = 1; slots <= 5; ++slots) {
+        nanolog::RingBuffer ring(slots);
+        std::uint32_t       written = 0, read = 0; // the model: the next record's number, the next one to give back
+        std::size_t         overruns = 0;
+        for (int step = 0; step < 1000; ++step) {
+            for (std::uint32_t pushes = random() % (3 * static_cast<std::uint32_t>(slots)); pushes != 0; --pushes) {
+                auto line = nanolog_record_test::record();
+                line << written++;
+                ring.push(std::move(line));
+            }
+            if (written - read > slots) {
+                read = written - static_cast<std::uint32_t>(slots);
+                ++overruns;
+            }
+            for (std::uint32_t pops = random() % (2 * static_cast<std::uint32_t>(slots)); pops != 0; --pops) {
+                auto       line = nanolog_record_test::record();
+                bool const got  = ring.try_pop(line);
+                ASSERT_EQ(got, read < written) << slots << " slots, step " << step << ": record " << read << " of " << written;
+                if (got) {
+                    ASSERT_EQ(nanolog_record_test::payload_of(line), std::to_string(read)) << slots << " slots, step " << step;
+                    ++read;
+                }
+            }
+        }
+        EXPECT_GT(overruns, 100u) << slots << " slots: the ring was not overrun";
+    }
+}
+
+/**
+ * @test Several threads that overrun a ring together leave its newest records in it (Huly QB-1284): a thread passed by a
+ *       lap between the number its record took and its slot leaves the newer record there.
+ */
+TEST(NonGuaranteedLoggerRing, ThreadsThatOverrunItLeaveItsNewestRecords) {
+    constexpr int            threads = 4, rounds = 4000, records = 5;
+    constexpr std::size_t    slots = 2;
+    nanolog::RingBuffer      ring(slots);
+    std::atomic<int>         round{0}, done{0};
+    std::vector<std::thread> producers;
+    for (int t = 0; t < threads; ++t)
+        producers.emplace_back([&] {
+            for (int r = 1; r <= rounds; ++r) {
+                while (round.load(std::memory_order_acquire) < r)
+                    std::this_thread::yield();
+                for (int i = 0; i < records; ++i) {
+                    auto line = nanolog_record_test::record();
+                    line << r;
+                    ring.push(std::move(line));
+                }
+                done.fetch_add(1, std::memory_order_release);
+            }
+        });
+    int missing = 0;
+    for (int r = 1; r <= rounds; ++r) {
+        round.store(r, std::memory_order_release);
+        while (done.load(std::memory_order_acquire) < r * threads)
+            std::this_thread::yield();
+        for (std::size_t i = 0; i < slots; ++i) {
+            auto line = nanolog_record_test::record();
+            if (!ring.try_pop(line) || nanolog_record_test::payload_of(line) != std::to_string(r))
+                ++missing;
+        }
+        auto line = nanolog_record_test::record();
+        if (ring.try_pop(line))
+            ++missing; // more than the ring holds
+    }
+    for (auto &producer : producers)
+        producer.join();
+    EXPECT_EQ(missing, 0) << "records missing or given twice, over " << rounds << " overruns";
+}
+
+/**
+ * @test Through the logger: whatever a burst longer than its ring lost, the lines logged at leisure afterwards are all
+ *       written when it stops, in order, the last one last (Huly QB-1284).
+ */
+TEST(NonGuaranteedLoggerRing, LinesLoggedAfterAnOverrunAreWrittenBeforeTheLoggerStops) {
+    const nanolog_record_test::ScratchDir dir;
+    constexpr int                         burst = 6000, after = 100; // 4096 slots
+    {
+        nanolog::NanoLogger logger(nanolog::NonGuaranteedLogger(1), dir.path() / "ring", 16);
+        for (int n = 0; n < burst + after; ++n) {
+            auto line = nanolog_record_test::record();
+            line << "line=" << n;
+            logger.add(std::move(line));
+        }
+    }
+    std::ifstream in(dir.path() / "ring.1.log");
+    int           last = -1, written = 0;
+    for (std::string text; std::getline(in, text);) {
+        auto const at = text.find("line=");
+        ASSERT_NE(at, std::string::npos) << text;
+        int const n = std::stoi(text.substr(at + 5));
+        ASSERT_GT(n, last) << "a line written out of its order";
+        written += n >= burst;
+        last = n;
+    }
+    EXPECT_EQ(written, after);
+    EXPECT_EQ(last, burst + after - 1);
 }
 
 // =============================================================================

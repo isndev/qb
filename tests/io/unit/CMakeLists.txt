@@ -314,7 +314,8 @@ qb_add_test(MODULE qb-io TIER unit NAME region-cache SOURCES core/region-cache.c
 # defines every form.
 qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp DEPENDS ${PROJECT_NAME})
 # nanolog-record pins nanolog's record and its NonGuaranteedLogger ring (Huly QB-366, QB-367, QB-368): a char array is
-# copied into the record, a text field keeps its whole length, a ring its 32-bit indices cannot count is refused. Like
+# copied into the record, a text field keeps its whole length, a ring of 2^32 items or more is refused, and an overrun
+# leaves the newest lines to be written (Huly QB-1284). Like
 # guaranteed-logger-buffer it compiles nanolog.cpp privately, with abi.cpp for the fingerprint symbols -- and with
 # strftime() and its kin undeclared: a line's timestamp is printed by nanolog itself, a signed count (Huly QB-1283).
 qb_add_test(MODULE qb-io TIER unit NAME nanolog-record
