@@ -3192,6 +3192,9 @@ TEST_F(TlsReadWantsWrite, AStepThatFailsWithABrokenPipeTellsTheErrorOfTheConnect
         static_cast<void>(plain.n_connect(endpoint));
         const int own = held_error(plain);
         ASSERT_NE(own, 0) << "the case proves nothing: the connect did not fail";
+#if defined(_WIN32)
+        static_cast<void>(held_error(client)); // two refusals two seconds later end in either order there; asked, its error stays
+#endif
         ASSERT_TRUE(qb::io::ssl::attach_socket(client.ssl_handle(), client.native_handle()));
         ASSERT_NO_FATAL_FAILURE(refuse::install(client.ssl_handle()));
         refuse::fail_with = EPIPE;
