@@ -1091,10 +1091,12 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     // set_insecure() disables verification either way.
     apply_client_verification_(_pending_sni_hostname);
     // SSL_set_connect_state() returns nothing: an allocation refused inside it is told by the queue alone, and leaves a
-    // session whose next use reads a null pointer inside libssl -- such a session is let go of, the set-up refused. The
-    // queue is emptied first, so that what it holds after the call is the call's: a step served above may have left
-    // an entry (an allocation OpenSSL was refused and did without), which may carry the very code a refused state does.
-    ERR_clear_error();
+    // session whose next use reads a null pointer inside libssl -- such a session is let go of, the set-up refused. What
+    // the queue holds after the call must be the call's: this set-up emptied it at its start, and a step served since
+    // may have left an entry (an allocation OpenSSL was refused and did without), which may carry the very code a
+    // refused state does. It is emptied again only then: a call that finds nothing, where emptying visits every slot.
+    if (ERR_peek_last_error() != 0)
+        ERR_clear_error();
     SSL_set_connect_state(h_ssl);
     if (ERR_peek_last_error() != 0) {
         _ssl_handle.reset(nullptr);
