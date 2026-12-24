@@ -67,6 +67,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -168,9 +169,10 @@ struct ledger {
     std::size_t           read                  = 0;     ///< what the armed destructor read of the registry
     bool                  register_at_end       = false; ///< every destructor of a session not itself late registers a late one
     std::size_t           registrations_per_end = 1;
-    std::function<void()> on_send;
+    std::function<void()> on_send; ///< run once, by the first session a broadcast sends to after it is set
     std::function<void()> on_destroy;
     std::function<void()> on_extracted;
+    std::size_t           sends          = 0; ///< every operand a broadcast gave a session
     std::size_t           late_made      = 0;
     std::size_t           late_refused   = 0;
     std::size_t           late_destroyed = 0; ///< late sessions destroyed: each broadcasts as it goes
@@ -218,8 +220,9 @@ struct ending_session {
     }
     template <typename T>
     ending_session &
-    operator<<(T const &) noexcept {
+    operator<<(T const &) {
         ++received;
+        ++_book.sends;
         if (auto callback = std::exchange(_book.on_send, {}))
             callback();
         return *this;
@@ -517,6 +520,148 @@ TEST(SessionRegistry, ALastBroadcastSnapshotOwnerMayDestroyItsServer) {
     server->stream('x');
     EXPECT_EQ(server, nullptr);
     EXPECT_EQ(book.destroyed, 1u);
+    EXPECT_TRUE(qb::test::buried_intact()) << "the broadcast wrote to its registry after a session's destructor ended it";
+}
+
+// A broadcast holds an owner of every session it started with. A session's operator<<, or the selection's predicate,
+// that ends the server leaves the broadcast the sessions it has not sent to yet: it sends to them, as it sends to one
+// that left -- stream() and stream_if() alike --, and reads and writes nothing of the registry afterwards.
+TEST(SessionRegistry, ABroadcastGoesOnOverItsSnapshotWhenItsServerEndsUnderIt) {
+    enum class by { an_operand_of_stream, an_operand_of_stream_if, the_predicate };
+    for (const by how : {by::an_operand_of_stream, by::an_operand_of_stream_if, by::the_predicate}) {
+        session_registry_test::ledger book;
+        auto                          server = std::make_unique<session_registry_test::ending_server>();
+        session_registry_test::three(*server, book, false);
+        book.sends         = 0;
+        const auto release = [&] {
+            delete server.release();
+        };
+        if (how == by::the_predicate) {
+            bool released = false;
+            server->stream_if(
+                [&](session_registry_test::ending_session const &) {
+                    if (!std::exchange(released, true))
+                        release();
+                    return true;
+                },
+                'x');
+        } else {
+            book.on_send = release;
+            if (how == by::an_operand_of_stream)
+                server->stream('x');
+            else
+                server->stream_if([](session_registry_test::ending_session const &) { return true; }, 'x');
+        }
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(book.sends, 3u) << "the broadcast stopped where its server ended (case " << static_cast<int>(how) << ")";
+        EXPECT_EQ(book.destroyed, 3u);
+        EXPECT_TRUE(qb::test::buried_intact()) << "the broadcast wrote to a registry that had ended (case " << static_cast<int>(how) << ")";
+    }
+}
+
+// A broadcast made under another -- from a session's operator<< here -- snapshots into a block of its own. The outer
+// one's block holds its owners until its end, and among them the last owner of a session that left: overwritten by the
+// inner broadcast, that owner was never let go, and the outer one sent to whatever the inner one had put in its place.
+TEST(SessionRegistry, ABroadcastUnderAnotherTakesABlockOfItsOwn) {
+    for (const bool a_selection : {false, true}) {
+        session_registry_test::ledger        book;
+        session_registry_test::ending_server server;
+        session_registry_test::three(server, book, false);
+        std::vector<qb::uuid> order; // the order the outer broadcast walks: the table's
+        for (auto const &[id, session] : server.sessions())
+            order.push_back(id);
+        ASSERT_EQ(order.size(), 3u);
+        book.sends   = 0;
+        book.on_send = [&] {
+            server.sessions().erase(order[1]); // the next one the outer broadcast sends to leaves: its block holds the last owner
+            if (a_selection)                   // and a broadcast under it, to the two that stay
+                server.stream_if([](session_registry_test::ending_session const &) { return true; }, 'n');
+            else
+                server.stream('n');
+        };
+        if (a_selection)
+            server.stream_if([](session_registry_test::ending_session const &) { return true; }, 'x');
+        else
+            server.stream('x');
+        EXPECT_EQ(book.destroyed, 1u) << "the session that left under the outer broadcast was let go " << book.destroyed << " times";
+        EXPECT_EQ(book.sends, 5u) << "three by the outer broadcast, the one that left among them, and two by the inner one";
+        ASSERT_EQ(server.session_count(), 2u);
+        EXPECT_EQ(server.session(order[0])->received, 2u);
+        EXPECT_EQ(server.session(order[2])->received, 2u);
+    }
+}
+
+// The registry keeps the block a broadcast built its owners in: the next broadcast allocates nothing. One that took
+// itself for a broadcast under another -- the registry still holding the mark of the one before -- allocated a block
+// of its own each time.
+TEST(SessionRegistry, ABroadcastAfterAnotherAllocatesNothing) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none counted";
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server server;
+    session_registry_test::three(server, book, false);
+    for (const bool a_selection : {false, true}) {
+        session_registry_alloc::made     = 0;
+        session_registry_alloc::counting = true;
+        if (a_selection)
+            server.stream_if([](session_registry_test::ending_session const &) { return true; }, 'y');
+        else
+            server.stream('y');
+        session_registry_alloc::counting = false;
+        EXPECT_EQ(session_registry_alloc::made.load(), 0u) << "a broadcast after another allocated (a selection: " << a_selection << ")";
+    }
+}
+
+// A session whose operator<< throws under a broadcast: the exception goes on to the broadcast's caller, and the
+// broadcast lets go the owners it had taken, as it does at its end. None is left built in the registry's block -- a
+// session would never be destroyed --, and the next broadcast is the registry's own again.
+TEST(SessionRegistry, ASessionThatThrowsUnderABroadcastLeavesNoOwnerBehind) {
+    for (const bool selected : {false, true}) {
+        session_registry_test::ledger book;
+        {
+            session_registry_test::ending_server server;
+            const auto                           ids = session_registry_test::three(server, book, false);
+            book.on_send                             = [] {
+                throw std::runtime_error("the session throws");
+            };
+            if (selected)
+                EXPECT_THROW(server.stream_if([](session_registry_test::ending_session const &) { return true; }, 'x'), std::runtime_error);
+            else
+                EXPECT_THROW(server.stream('x'), std::runtime_error);
+            for (auto const &id : ids)
+                EXPECT_EQ(server.session(id).use_count(), 2) << "the table's owner and this one: the broadcast kept one";
+            book.sends = 0;
+            server.stream('y');
+            EXPECT_EQ(book.sends, 3u);
+            for (auto const &id : ids)
+                EXPECT_EQ(server.session(id).use_count(), 2);
+        }
+        EXPECT_EQ(book.destroyed, 3u) << "a session the broadcast still owned outlived its server";
+    }
+}
+
+// The broadcast's walk skips the test for a sparse table up to 1 024 slots, where no table is sparse. The first table
+// size above the bound is still listed when it is sparse, and a table at the bound is not.
+TEST(SessionRegistry, ATableJustOverTheBoundIsListedWhenItIsSparse) {
+    using tio = session_registry_test::ending_session::transport_io_type;
+    session_registry_test::ledger        book;
+    session_registry_test::ending_server over;
+    over.sessions().rehash(1025);
+    ASSERT_GT(over.sessions().bucket_count(), 64u * 3 + 1024) << "the first size above the bound is not sparse with three sessions";
+    session_registry_test::ending_server at;
+    at.sessions().rehash(1024);
+    ASSERT_LE(at.sessions().bucket_count(), 1024u);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_NE(over.registerSession(tio{}, book), nullptr);
+        ASSERT_NE(at.registerSession(tio{}, book), nullptr);
+    }
+    over.stream('w');
+    at.stream('w');
+    EXPECT_TRUE(session_registry_test::ending_door::kept(over))
+        << "a sparse table of " << over.sessions().bucket_count() << " slots was not listed";
+    EXPECT_FALSE(session_registry_test::ending_door::kept(at)) << "a table of " << at.sessions().bucket_count() << " slots was listed";
+    over.stream('x');
+    EXPECT_EQ(book.sends, 3u * 2 + 3u);
 }
 
 // extractSession() runs the session's on(event::extracted) and then looked the session up again in the registry's table:
@@ -705,6 +850,34 @@ TEST(SessionRegistry, ABroadcastThroughTheIndexSendsInTheOrderTheSessionsCame) {
     ASSERT_EQ(order.size(), 6u);
     EXPECT_EQ(std::vector<int>(order.begin() + 2, order.end()), (std::vector<int>{1, 3, 4, 20}))
         << "the order a broadcast through the index sends in";
+}
+
+// The index is read for as long as it is kept: sessions that came back fill the table past the point where it is
+// sparse, and until they fill it enough for the index to be dropped a broadcast still sends in the index's order --
+// the ids its first walk met, then the order the sessions came --, never in the table's.
+TEST(SessionRegistry, ABroadcastReadsTheIndexForAsLongAsItIsKept) {
+    using session_registry_test::walk_door;
+    session_registry_test::walk_server server;
+    session_registry_test::sparse(server, 0); // two drawn sessions, listed by the broadcast that read the table
+    ASSERT_TRUE(walk_door::kept(server));
+    std::vector<int> order;
+    for (auto const &[id, session] : server.sessions())
+        session->order = &order;
+    const std::size_t slots = server.sessions().bucket_count();
+    const auto        many  = static_cast<std::uint32_t>((slots - 1024) / 64 + 8); // no longer sparse with these
+    ASSERT_GT(slots, 16 * (std::size_t{many} + 2) + 1024) << "the table would be dense: the index is dropped, the case proves nothing";
+    std::vector<int> came;
+    for (std::uint32_t n = 1; n <= many; ++n) {
+        auto *session  = server.registerSession(session_registry_test::walk_session::transport_io_type{}, session_registry_test::chosen(n));
+        session->tag   = static_cast<int>(n);
+        session->order = &order;
+        came.push_back(static_cast<int>(n));
+    }
+    ASSERT_LE(slots, 64 * server.session_count() + 1024) << "the table is still sparse: the case proves nothing";
+    ASSERT_TRUE(walk_door::kept(server)) << "the index was dropped: the case proves nothing";
+    server.stream('y');
+    ASSERT_EQ(order.size(), came.size() + 2u);
+    EXPECT_EQ(std::vector<int>(order.begin() + 2, order.end()), came) << "a kept index was not read: the table's order";
 }
 
 // =============================================================================
