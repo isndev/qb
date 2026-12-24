@@ -1335,8 +1335,12 @@ public:
      *          Every call seals the datagram under construction, whatever it sends or keeps: what is appended after
      *          it begins a datagram of its own -- a head kept for a would-block no longer takes the appends that
      *          follow -- and a datagram cut since its last seal is refused no more (Huly QB-1284).
+     *
+     *          Inlined at each call, the write pass's first: g++ spends one inlining budget a translation unit, and a
+     *          unit that grows elsewhere leaves this call out of line -- a call and its frame for every datagram
+     *          written, for a change in another class (the commit has the figures).
      */
-    int
+    QB_GNU_ALWAYS_INLINE int
     write() noexcept {
         assert(!a_put_runs() && "an operand's put touched the transport it is put into: a write() of it");
         _last_pushed_offset = kNoPendingMessage; // a seal (the class's doc)
