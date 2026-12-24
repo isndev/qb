@@ -101,13 +101,14 @@ private:
         ~block() {}
     };
 
-    callable *_head     = nullptr; ///< the first callable; `_tail` when there is none
-    callable *_head_end = nullptr;
-    callable *_tail     = nullptr; ///< where the next one goes, or the end of the last block
-    callable *_tail_end = nullptr;
-    block    *_first    = nullptr; ///< the head's block
-    block    *_last     = nullptr; ///< the tail's
-    block    *_spare    = nullptr; ///< two at most, chained
+    std::size_t _count    = 0;       ///< the callables held: what a pass asks, in one read
+    callable   *_head     = nullptr; ///< the first callable; `_tail` when there is none
+    callable   *_head_end = nullptr;
+    callable   *_tail     = nullptr; ///< where the next one goes, or the end of the last block
+    callable   *_tail_end = nullptr;
+    block      *_first    = nullptr; ///< the head's block
+    block      *_last     = nullptr; ///< the tail's
+    block      *_spare    = nullptr; ///< two at most, chained
 
     // The last block is full, or there is none.
     QB_NOINLINE void
@@ -162,27 +163,24 @@ public:
     }
     [[nodiscard]] bool
     empty() const noexcept {
-        return _head == _tail;
+        return _count == 0;
     }
     [[nodiscard]] std::size_t
     size() const noexcept {
-        if (_first == _last) [[likely]]
-            return static_cast<std::size_t>(_tail - _head);
-        std::size_t n = static_cast<std::size_t>((_head_end - _head) + (_tail - _last->places));
-        for (block const *b = _first->next; b != _last; b = b->next)
-            n += per_block;
-        return n;
+        return _count;
     }
     void
     push(callable &&fn) {
         if (_tail == _tail_end) [[unlikely]]
             extend();
         ::new (static_cast<void *>(_tail++)) callable(std::move(fn));
+        ++_count;
     }
     /// The first callable of a queue that holds one, out of it: the caller runs it, then `finish()`es it.
     [[nodiscard]] entry
     take() noexcept {
         const entry taken{_head, _first};
+        --_count;
         if (++_head == _head_end) [[unlikely]]
             leave_block();
         return taken;
@@ -213,6 +211,7 @@ public:
     }
     void
     swap(deferred_queue &other) noexcept {
+        std::swap(_count, other._count);
         std::swap(_head, other._head);
         std::swap(_head_end, other._head_end);
         std::swap(_tail, other._tail);
