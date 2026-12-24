@@ -651,10 +651,14 @@ policy.
 
 ### Changed
 
-- **A table is empty while it is emptied (Huly QB-1284).** While `clear()`, the destructor or an assignment of
-  `qb::unordered_map` or `qb::unordered_set` destroys the values, the table holds none of them -- a search, a walk and
-  an erase made by a value's destructor find nothing, and what it inserts during `clear()` stays -- where 3.3.0 let
-  that destructor find values already destroyed.
+- **Each entry leaves the table just before its value dies (Huly QB-1284).** While `clear()`, the destructor or an
+  assignment of `qb::unordered_map` or `qb::unordered_set` destroys the values, an entry is out of the table --
+  unlinked, counted out -- before its value's destructor runs, and the table holds the others: that destructor may
+  search and walk the table, read its size, erase another entry by its key or by a position it holds, insert, reserve,
+  `clear()` again, swap, move or assign the table, or end it. An insertion, a reserve or a rehash made there parts the
+  table from the entries still to die, which die in `clear()`: `find()` no longer sees them, and a position held to
+  one of them is no longer valid, as after any rehash. 3.3.0 destroyed each value in an entry still linked and
+  counted, and freed under its walk what an insertion, a second `clear()` or the table's end let go.
 
 - **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
   empty (Huly QB-1284).** A refusal for which OpenSSL queued nothing leaves the queue as it was; one for which it
