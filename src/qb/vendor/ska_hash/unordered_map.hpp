@@ -287,7 +287,7 @@ public:
     // owns it; the array is then left to the outer walk, which frees it. The entries of an array the table had parted
     // from before that are the exception: they die in the clear() that walks it, after the table.
     ~sherwood_v10_table() {
-        if constexpr (std::is_trivially_destructible_v<T>) {
+        if constexpr (qb::detail::dies_quietly_v<T>) {
             if (num_elements)
                 free_entries<false>();
             deallocate_data();
@@ -571,7 +571,7 @@ public:
 
     void
     rehash(size_t num_buckets) {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             // a clear() walks this array: it is left to that walk, never rebuilt
             if (std::signbit(_max_load_factor)) [[unlikely]] {
                 rehash_under_a_walk(num_buckets);
@@ -622,7 +622,7 @@ public:
     // code: its entries go one by one.
     convertible_to_iterator
     erase(const_iterator begin_it, const_iterator end_it) {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             EntryPointer *const last  = end_it.current_bucket;
             EntryPointer       *link  = begin_it.current_bucket;
             EntryPointer        range = nullptr, *tail = &range;
@@ -703,7 +703,7 @@ public:
     clear() {
         if (!num_elements) // qb: nothing to destroy, every slot null (Huly QB-1284)
             return;
-        if constexpr (std::is_trivially_destructible_v<T>) {
+        if constexpr (qb::detail::dies_quietly_v<T>) {
             free_entries<true>();
             num_elements = 0;
         } else {
@@ -721,7 +721,7 @@ public:
             swap(static_cast<EntryAlloc &>(*this), static_cast<EntryAlloc &>(other));
         if (BucketAllocatorTraits::propagate_on_container_swap::value)
             swap(static_cast<BucketAllocator &>(*this), static_cast<BucketAllocator &>(other));
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             if ((std::bit_cast<std::uint32_t>(_max_load_factor) | std::bit_cast<std::uint32_t>(other._max_load_factor)) & walk_bit) [[unlikely]]
                 swapped_a_walked_array(other);
         }
@@ -769,7 +769,7 @@ public:
     }
     float
     max_load_factor() const {
-        if constexpr (std::is_trivially_destructible_v<T>)
+        if constexpr (qb::detail::dies_quietly_v<T>)
             return _max_load_factor;
         else
             return std::fabs(_max_load_factor);
@@ -1063,7 +1063,7 @@ private:
     // few, under a factor lowered since.
     SKA_NOINLINE(EntryPointer *)
     grow(size_t hash) {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             if (std::signbit(_max_load_factor)) [[unlikely]] {
                 new_array_under_a_walk(bucket_count(), hash_policy);
                 return is_full() ? grow(hash) : slot_of(hash);
@@ -1120,15 +1120,20 @@ private:
     // walked the array to its end and leaves it to that clear(), as a table that ends does.
     void
     give_up_everything() {
-        if constexpr (std::is_trivially_destructible_v<T>) {
-            clear();
-            reset_to_empty_state();
-        } else if (entries != Entry::empty_pointer()) {
-            end_with_an_array();
+        if (entries != Entry::empty_pointer()) {
+            if constexpr (qb::detail::dies_quietly_v<T>) {
+                if (num_elements)
+                    free_entries<false>();
+                num_elements = 0;
+                deallocate_data();
+            } else {
+                end_with_an_array();
+            }
             entries             = Entry::empty_pointer();
             num_slots_minus_one = 0;
             hash_policy.reset();
-            _max_load_factor = std::fabs(_max_load_factor); // the walk's sign, which a table that ends leaves set
+            if constexpr (!qb::detail::dies_quietly_v<T>)
+                _max_load_factor = std::fabs(_max_load_factor); // the walk's sign, which a table that ends leaves set
         }
     }
 
@@ -1417,7 +1422,7 @@ private:
     // what they would hold had the walked table left its array first.
     void
     settle_taken(sherwood_v10_table &other) noexcept {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             if (std::signbit(_max_load_factor)) [[unlikely]]
                 took_a_walked_array(other);
         }
@@ -1438,7 +1443,7 @@ private:
     // a clear() that walks its array, if one does.
     static sherwood_v10_table &
     out_of_a_walk(sherwood_v10_table &table) {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
             if (std::signbit(table._max_load_factor))
                 table.leave_array_to_its_walk();
         }
@@ -1451,7 +1456,7 @@ private:
     // rest, on the static empty array.
     SKA_EMPTYING_WALK_BODY(void)
     empty_out() {
-        if constexpr (std::is_trivially_destructible_v<T>) {
+        if constexpr (qb::detail::dies_quietly_v<T>) {
             clear();
         } else {
             while (num_elements) {

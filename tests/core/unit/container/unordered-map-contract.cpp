@@ -64,9 +64,9 @@
  * 6. **A value whose destructor reaches its table finds it whole and without its own entry** (Huly QB-1284). The node
  *    map's erase takes an entry out -- counted out, unlinked -- before it destroys its value; a destructor may erase
  *    another entry, and insert during an erase; a range erase takes its whole range out before the first of its values
- *    dies. The fork destroyed the value first, in a node still linked:
- *    `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session twice when its
- *    destructor broadcast. The flat map is not held to this in an erase: a value's destructor must not reach it there.
+ *    dies. The fork destroyed the value first, in a node still linked: `io_handler`'s session registry, whose table
+ *    holds a session's last owner, destroyed a session twice when its destructor broadcast. The flat map's erase moves
+ *    the value out of its slot and lets it die last, where its type moves without throwing.
  *
  * 7. **The node table's slots, walked as clear() walks them** (Huly QB-1284): the head of a slot's chain, reached through
  *    the table's detail access type (`ska::detailv10::slot_access`, no member of the public table), walked ascending and
@@ -81,6 +81,10 @@
  *    order, and the table holds what was put in since. No value is destroyed twice, and clear() keeps the slots. 3.3.0
  *    destroyed each value in an entry still linked and counted, and an insertion, a second clear() or the table's end
  *    freed what the walk read next.
+ *
+ *    The flat table lets its values go all at once, before the first one dies, in their slots, which come back after the
+ *    last: a destructor finds the table empty. In both tables, at every death, `size()` is what a walk visits and what
+ *    `find()` finds. What dies quietly -- no destructor, a string, a pair of such -- pays for none of it.
  *
  * 9. **Whatever throws, the node table is whole and nothing is leaked** (Huly QB-1284): its count is what a walk visits,
  *    and each entry is found by its key. A hash that throws while the table takes another array leaves the table with the
@@ -3640,8 +3644,9 @@ TEST(UnorderedMapContract, AnInsertionSearchesForItsKeyOnceEvenWhenTheTableGrows
 }
 
 TEST(UnorderedMapContract, TheTablesOwnAllocatorDestroysTheValuesItHolds) {
-    unordered_map_asked_test::the_tables_allocator_destroys<std::string>(); // let go one at a time
-    unordered_map_asked_test::the_tables_allocator_destroys<int>();         // destroyed where they are
+    unordered_map_asked_test::the_tables_allocator_destroys<std::shared_ptr<int>>(); // let go one at a time
+    unordered_map_asked_test::the_tables_allocator_destroys<std::string>();          // destroyed where they are
+    unordered_map_asked_test::the_tables_allocator_destroys<int>();
 }
 
 // rehash() of fewer slots than the entries need under the factor takes the slots they need; from a destructor during
@@ -4131,4 +4136,327 @@ TEST(UnorderedMapContract, OfTheDestructorsThatThrowTheFirstOneIsHeard) {
         EXPECT_EQ(numbered::died.size(), 24u);
         EXPECT_EQ(table.size(), range ? 0u : 1u);
     }
+}
+
+TYPED_TEST(TableLeaving, AFlatTableIsEmptyAndWholeWhileTheValuesItLetsGoDie) {
+    using namespace unordered_map_leaving_test;
+    scene<flat_table, TypeParam>::play_all(
+        {leaving::clear, leaving::end, leaving::copy_assignment, leaving::move_assignment, leaving::range_all}, all_acts);
+}
+
+TYPED_TEST(TableLeaving, AnErasedValueFindsTheFlatTableWithoutIt) {
+    using namespace unordered_map_leaving_test;
+    scene<flat_table, TypeParam>::play_all({leaving::erase_key, leaving::erase_at}, all_acts);
+}
+
+// The range is slots: a destructor may read the table there, it must not change it.
+TYPED_TEST(TableLeaving, ThePartOfAFlatTableARangeEraseTakesLeavesOneByOne) {
+    using namespace unordered_map_leaving_test;
+    scene<flat_table, TypeParam>::play_all(
+        {leaving::range_tail, leaving::range_head, leaving::range_middle, leaving::range_one, leaving::range_none}, {act::look});
+}
+
+// ---------------------------------------------------------------------------
+// The flat table: the moves a death costs, a destructor that throws, a value that dies quietly (Huly QB-1284)
+// ---------------------------------------------------------------------------
+namespace unordered_map_flat_test {
+
+/// Every key in one slot: an entry erased is followed by the others, each moved back one slot.
+struct one_slot {
+    std::size_t
+    operator()(int) const noexcept {
+        return 0;
+    }
+};
+
+inline long moves = 0, deaths = 0;
+/// Dies quietly: it has no destructor.
+struct moved_quietly {
+    int number = 0;
+    explicit moved_quietly(int n)
+        : number(n) {}
+    moved_quietly(moved_quietly &&other) noexcept
+        : number(other.number) {
+        ++moves;
+    }
+    moved_quietly &
+    operator=(moved_quietly &&other) noexcept {
+        number = other.number;
+        ++moves;
+        return *this;
+    }
+};
+/// Has a destructor, and a move that throws or not.
+template <bool Nothrow>
+struct moved_and_dies {
+    int number = 0;
+    explicit moved_and_dies(int n)
+        : number(n) {}
+    moved_and_dies(moved_and_dies &&other) noexcept(Nothrow)
+        : number(std::exchange(other.number, -1)) {
+        ++moves;
+    }
+    moved_and_dies &
+    operator=(moved_and_dies &&other) noexcept(Nothrow) {
+        number = std::exchange(other.number, -1);
+        ++moves;
+        return *this;
+    }
+    ~moved_and_dies() {
+        deaths += number >= 0;
+    }
+};
+template <typename Value>
+using map_of = qb::unordered_flat_map<int, Value, one_slot>;
+
+struct counts {
+    long moves, deaths;
+    bool
+    operator==(counts const &other) const {
+        return moves == other.moves && deaths == other.deaths;
+    }
+    friend std::ostream &
+    operator<<(std::ostream &out, counts const &c) {
+        return out << c.moves << " moves, " << c.deaths << " deaths";
+    }
+};
+
+/// What `leave` costs a table of five entries that stand one behind the other.
+template <typename Value, typename Leave>
+counts
+cost_of(int entries, Leave &&leave) {
+    map_of<Value> table;
+    for (int k = 0; k < entries; ++k)
+        table.try_emplace(k, k);
+    moves = deaths = 0;
+    leave(table);
+    const counts seen = {moves, deaths};
+    for (auto const &entry : table)
+        EXPECT_EQ(entry.second.number, entry.first);
+    return seen;
+}
+
+inline long             alive = 0;
+inline std::vector<int> throwing, died;
+inline void (*acting)(int) = nullptr;
+struct fault {};
+struct thrower {
+    int number;
+    explicit thrower(int n)
+        : number(n) {
+        ++alive;
+    }
+    thrower(thrower const &other)
+        : number(other.number) {
+        ++alive;
+    }
+    thrower(thrower &&other) noexcept
+        : number(std::exchange(other.number, -1)) {
+        ++alive;
+    }
+    thrower &
+    operator=(thrower &&other) noexcept {
+        number = std::exchange(other.number, -1);
+        return *this;
+    }
+    ~thrower() noexcept(false) {
+        --alive;
+        if (number < 0)
+            return;
+        died.push_back(number);
+        if (acting)
+            acting(number);
+        if (std::find(throwing.begin(), throwing.end(), number) != throwing.end())
+            throw fault{};
+    }
+};
+struct by_four {
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 4);
+    }
+};
+using throwing_map             = qb::unordered_flat_map<int, thrower, by_four>;
+inline throwing_map *thrown_in = nullptr;
+
+inline void
+expect_whole(throwing_map const &table) {
+    std::size_t walked = 0;
+    for (auto const &entry : table) {
+        ++walked;
+        EXPECT_EQ(entry.second.number, entry.first);
+        EXPECT_TRUE(table.contains(entry.first)) << entry.first;
+    }
+    EXPECT_EQ(walked, table.size());
+}
+
+template <typename T>
+struct another_allocator : std::allocator<T> {
+    another_allocator() = default;
+    template <typename U>
+    another_allocator(another_allocator<U> const &) noexcept {}
+    template <typename U>
+    struct rebind {
+        using other = another_allocator<U>;
+    };
+};
+} // namespace unordered_map_flat_test
+
+// The one more move is paid where the value's destructor may run code of the program's and its type moves without
+// throwing; clear() moves a value only when it is the table's last.
+TEST(UnorderedMapContract, TheFlatTableMovesAValueOutToDieOnlyWhereItsDestructorMayReachTheTable) {
+    using namespace unordered_map_flat_test;
+    const auto first = [](auto &table) {
+        table.erase(0);
+    };
+    const auto last = [](auto &table) {
+        table.erase(4);
+    };
+    const auto position = [](auto &table) {
+        table.erase(table.find(1));
+    };
+    const auto all = [](auto &table) {
+        table.clear();
+    };
+    const auto range = [](auto &table) {
+        table.erase(table.begin(), std::next(table.begin(), 2));
+    };
+    using rule   = moved_and_dies<true>;
+    using throws = moved_and_dies<false>;
+    EXPECT_EQ((cost_of<moved_quietly>(5, first)), (counts{4, 0}));
+    EXPECT_EQ((cost_of<rule>(5, first)), (counts{4 + 1, 1}));
+    EXPECT_EQ((cost_of<throws>(5, first)), (counts{4, 1}));
+    EXPECT_EQ((cost_of<moved_quietly>(5, last)), (counts{0, 0}));
+    EXPECT_EQ((cost_of<rule>(5, last)), (counts{0 + 1, 1}));
+    EXPECT_EQ((cost_of<throws>(5, last)), (counts{0, 1}));
+    EXPECT_EQ((cost_of<moved_quietly>(5, position)), (counts{3, 0}));
+    EXPECT_EQ((cost_of<rule>(5, position)), (counts{3 + 1, 1}));
+    EXPECT_EQ((cost_of<moved_quietly>(5, range)), (counts{3, 0}));
+    EXPECT_EQ((cost_of<rule>(5, range)), (counts{(4 + 1) + (3 + 1), 2}));
+    EXPECT_EQ((cost_of<moved_quietly>(5, all)), (counts{0, 0}));
+    EXPECT_EQ((cost_of<rule>(5, all)), (counts{0, 5}));
+    EXPECT_EQ((cost_of<throws>(5, all)), (counts{0, 5}));
+    EXPECT_EQ((cost_of<moved_quietly>(1, all)), (counts{0, 0}));
+    EXPECT_EQ((cost_of<rule>(1, all)), (counts{1, 1}));
+    EXPECT_EQ((cost_of<throws>(1, all)), (counts{0, 1}));
+}
+
+TEST(UnorderedMapContract, OnlyAValueKnownToRunNobodysCodeDiesQuietly) {
+    using qb::detail::dies_quietly_v;
+    static_assert(dies_quietly_v<int> && dies_quietly_v<void *> && dies_quietly_v<std::string_view>);
+    static_assert(dies_quietly_v<std::string> && dies_quietly_v<const std::string>);
+    static_assert(dies_quietly_v<std::pair<const std::string, std::string>> && dies_quietly_v<std::pair<int, std::pair<int, std::string>>>);
+    static_assert(!dies_quietly_v<std::shared_ptr<int>> && !dies_quietly_v<std::unique_ptr<int>> && !dies_quietly_v<std::vector<int>>);
+    static_assert(!dies_quietly_v<std::pair<int, std::shared_ptr<int>>> && !dies_quietly_v<std::pair<std::shared_ptr<int>, std::string>>);
+    static_assert(!dies_quietly_v<std::basic_string<char, std::char_traits<char>, unordered_map_flat_test::another_allocator<char>>>);
+    struct named : std::string {};
+    static_assert(!dies_quietly_v<named>);
+    // and what dies quietly dies all the same: texts too long to stand in the string itself, for the leak check
+    const auto text = [](int k) {
+        return std::string(64, 'x') + std::to_string(k);
+    };
+    const auto each = [&](auto table) {
+        const auto fill = [&](auto &t) {
+            for (int k = 0; k < 40; ++k)
+                t.try_emplace(k, text(k));
+        };
+        fill(table);
+        table.erase(3);
+        table.erase(table.find(4));
+        table.erase(std::next(table.begin(), 2), std::next(table.begin(), 9));
+        EXPECT_EQ(table.size(), 31u);
+        for (auto const &entry : table)
+            EXPECT_EQ(entry.second, text(entry.first));
+        table.clear();
+        EXPECT_TRUE(table.empty());
+        fill(table);
+        table.erase(table.begin(), table.end());
+        EXPECT_TRUE(table.empty());
+        fill(table);
+        auto other = table;
+        table      = other;
+        table      = std::move(other);
+        EXPECT_EQ(table.size(), 40u);
+    };
+    each(qb::unordered_flat_map<int, std::string>{});
+    each(qb::unordered_map<int, std::string>{});
+}
+
+// A destructor that throws out of an erase or a clear() leaves a table that finds what it holds: clear() leaves the values
+// it had not reached, one taken by a destructor's insertion keeps that, and those not reached die.
+TEST(UnorderedMapContract, ADestructorThatThrowsOutOfTheFlatTableLeavesItWhole) {
+    using namespace unordered_map_flat_test;
+    for (const int entries : {1, 2, 9, 24})
+        for (const int which : {0, entries / 2, entries - 1})
+            for (int way = 0; way < 6; ++way)
+                for (const bool inserts : {false, true}) {
+                    if (inserts && way != 0)
+                        continue;
+                    SCOPED_TRACE(::testing::Message()
+                                 << entries << " entries, " << which << " throws, way " << way << (inserts ? ", inserts" : ""));
+                    {
+                        throwing_map table, source;
+                        for (int k = 0; k < entries; ++k)
+                            table.try_emplace(k, k);
+                        source.try_emplace(77, 77);
+                        thrown_in        = &table;
+                        const auto slots = table.bucket_count();
+                        throwing.assign(1, which);
+                        if (inserts)
+                            throwing.push_back(entries - 1); // a second one: the first goes on
+                        died.clear();
+                        acting     = !inserts ? nullptr : +[](int number) {
+                            if (number < 100 && !thrown_in->contains(100))
+                                thrown_in->try_emplace(100, 100);
+                        };
+                        bool threw = false;
+                        try {
+                            switch (way) {
+                                case 0:
+                                    table.clear();
+                                    break;
+                                case 1:
+                                    table.erase(which);
+                                    break;
+                                case 2:
+                                    table.erase(table.find(which));
+                                    break;
+                                case 3:
+                                    table.erase(table.begin(), table.end());
+                                    break;
+                                case 4:
+                                    table = source;
+                                    break;
+                                case 5:
+                                    table.erase(table.find(which), std::next(table.find(which)));
+                                    break;
+                            }
+                        } catch (fault const &) {
+                            threw = true;
+                        }
+                        acting = nullptr;
+                        throwing.clear();
+                        EXPECT_TRUE(threw);
+                        expect_whole(table);
+                        EXPECT_FALSE(table.contains(which));
+                        EXPECT_EQ(alive, static_cast<long>(table.size() + source.size()));
+                        if (inserts) {
+                            EXPECT_EQ(table.size(), 1u);
+                            EXPECT_EQ(died.size(), static_cast<std::size_t>(entries));
+                        } else {
+                            EXPECT_EQ(table.size() + died.size(), static_cast<std::size_t>(entries));
+                            EXPECT_EQ(table.bucket_count(), slots);
+                        }
+                        for (int k = 200; k < 260; ++k)
+                            table.try_emplace(k, k);
+                        expect_whole(table);
+                        table.clear();
+                        EXPECT_TRUE(table.empty());
+                        table.try_emplace(1, 1);
+                        expect_whole(table);
+                    }
+                    EXPECT_EQ(alive, 0);
+                    if (::testing::Test::HasFailure())
+                        return;
+                }
 }

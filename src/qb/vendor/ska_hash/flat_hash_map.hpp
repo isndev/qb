@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <string> // qb local modification: a string dies quietly (Huly QB-1284)
 #include <new> // qb local modification: placement new + std::launder in empty_default_table()
 #include <tuple> // qb local modification: std::forward_as_tuple for try_emplace (Huly QB-369)
 #include <type_traits>
@@ -55,6 +56,23 @@
 #define SKA_EMPTYING_WALK_BODY(...) __VA_ARGS__ __attribute__((always_inline))
 #define SKA_EMPTYING_WALK_IN_A_TRY(...) SKA_EMPTYING_WALK_BODY(__VA_ARGS__)
 #endif
+
+// qb local modification (Huly QB-1284): is the destruction of a T sure to run no code of the program's? Yes for a type
+// with no destructor, for std::string with its own allocator, and for a pair of such; no for anything else, which may
+// well be sure of it. A table of values that die quietly is emptied without what a destructor that reaches its table
+// needs, and pays nothing for it. This is the tables' own: a program does not specialise it.
+namespace qb::detail {
+template <typename T>
+struct dies_quietly : std::is_trivially_destructible<T> {};
+template <typename T>
+struct dies_quietly<const T> : dies_quietly<T> {};
+template <>
+struct dies_quietly<std::string> : std::true_type {};
+template <typename First, typename Second>
+struct dies_quietly<std::pair<First, Second>> : std::bool_constant<dies_quietly<First>::value && dies_quietly<Second>::value> {};
+template <typename T>
+inline constexpr bool dies_quietly_v = dies_quietly<T>::value;
+} // namespace qb::detail
 
 namespace ska {
 struct prime_number_hash_policy;
@@ -475,7 +493,7 @@ public:
         if (this == std::addressof(other))
             return *this;
 
-        clear();
+        empty_out();
         if (AllocatorTraits::propagate_on_container_copy_assignment::value) {
             if (static_cast<EntryAlloc &>(*this) != static_cast<const EntryAlloc &>(other)) {
                 reset_to_empty_state();
@@ -500,14 +518,14 @@ public:
         if (this == std::addressof(other))
             return *this;
         else if (AllocatorTraits::propagate_on_container_move_assignment::value) {
-            clear();
+            empty_out();
             reset_to_empty_state();
             AssignIfTrue<EntryAlloc, AllocatorTraits::propagate_on_container_move_assignment::value>()(*this, std::move(other));
             swap_pointers(other);
         } else if (static_cast<EntryAlloc &>(*this) == static_cast<EntryAlloc &>(other)) {
             swap_pointers(other);
         } else {
-            clear();
+            empty_out();
             _max_load_factor             = other._max_load_factor;
             static_cast<Hasher &>(*this) = std::move(other);
             static_cast<Equal &>(*this)  = std::move(other);
@@ -521,8 +539,16 @@ public:
         static_cast<Equal &>(*this)  = std::move(other);
         return *this;
     }
+    // qb local modification (Huly QB-1284): the values die as in clear(), in turns: what a value's destructor inserted
+    // dies in the next one. The slots are freed, never written to.
     ~sherwood_v3_table() {
-        clear();
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
+            while (num_elements)
+                let_values_go<true>();
+        } else if constexpr (!std::is_trivially_destructible_v<T>) {
+            if (num_elements)
+                destroy_values<false>(entries, entries + static_cast<ptrdiff_t>(num_slots_minus_one + max_lookups));
+        }
         deallocate_data(entries, num_slots_minus_one, max_lookups);
     }
 
@@ -760,40 +786,60 @@ public:
     // the reason for doing this is that it's not free to find the
     // iterator pointing at the next element. if you care about the
     // next iterator, turn the return value into an iterator
+    //
+    // qb local modification (Huly QB-1284): a value whose destructor may run code of the program's (dies_quietly) is moved
+    // out of its slot when its type moves without throwing, and dies last: its destructor finds the table whole, without
+    // it and with the others. The position returned is valid only if that destructor did not change the table. A value of
+    // a type whose move may throw dies in its slot, as in 3.3.0: its destructor must not reach the table.
     convertible_to_iterator
     erase(const_iterator to_erase) {
-        EntryPointer current = to_erase.current;
-        current->destroy_value();
-        --num_elements;
-        for (EntryPointer next = current + ptrdiff_t(1); !next->is_at_desired_position(); ++current, ++next) {
-            current->emplace(next->distance_from_desired - 1, std::move(next->value));
-            next->destroy_value();
+        if constexpr (leaves_its_slot_to_die) {
+            T dying(std::move(to_erase.current->value));
+            take_out(to_erase.current);
+            return {to_erase.current};
+        } else {
+            take_out(to_erase.current);
+            return {to_erase.current};
         }
-        return {to_erase.current};
     }
 
+    // qb local modification (Huly QB-1284): a range of the whole table goes as clear() lets it. Of any other, the values
+    // whose destructor may run code of the program's leave one by one, as in erase(): that destructor may search the table
+    // and walk it, it must not change it -- the range is slots.
     iterator
     erase(const_iterator begin_it, const_iterator end_it) {
         if (begin_it == end_it)
             return {begin_it.current};
-        for (EntryPointer it = begin_it.current, end = end_it.current; it != end; ++it) {
-            if (it->has_value()) {
-                it->destroy_value();
-                --num_elements;
+        if constexpr (!qb::detail::dies_quietly_v<T>) {
+            if (end_it == end() && begin_it == begin()) {
+                clear();
+                return end();
             }
+            size_t       count = 0;
+            EntryPointer it    = begin_it.current;
+            for (EntryPointer at = it; at != end_it.current; ++at)
+                count += at->has_value();
+            for (; count; --count) {
+                while (it->is_empty())
+                    ++it;
+                erase(const_iterator(it));
+            }
+            while (it->is_empty())
+                ++it;
+            return {it};
+        } else {
+            for (EntryPointer it = begin_it.current, end = end_it.current; it != end; ++it) {
+                if (it->has_value()) {
+                    it->destroy_value();
+                    --num_elements;
+                }
+            }
+            if (end_it == this->end())
+                return this->end();
+            const ptrdiff_t room = std::min(static_cast<ptrdiff_t>(end_it.current->distance_from_desired), end_it.current - begin_it.current);
+            close_the_gap(end_it.current, room);
+            return {end_it.current - room};
         }
-        if (end_it == this->end())
-            return this->end();
-        ptrdiff_t    num_to_move = std::min(static_cast<ptrdiff_t>(end_it.current->distance_from_desired), end_it.current - begin_it.current);
-        EntryPointer to_return   = end_it.current - num_to_move;
-        for (EntryPointer it = end_it.current; !it->is_at_desired_position();) {
-            EntryPointer target = it - num_to_move;
-            target->emplace(it->distance_from_desired - num_to_move, std::move(it->value));
-            it->destroy_value();
-            ++it;
-            num_to_move = std::min(static_cast<ptrdiff_t>(it->distance_from_desired), num_to_move);
-        }
-        return {to_return};
     }
 
     size_t
@@ -807,15 +853,30 @@ public:
         }
     }
 
+    // qb local modification (Huly QB-1284): whenever a value's destructor runs, size() is what a walk of the table visits
+    // and what find() finds. In clear() that is NOTHING: the values leave the table all at once, before the first of them
+    // dies -- its slots taken out, the table left as one that never held anything -- and die in the slots taken, these
+    // ascending (3.3.0's order). (The node table still holds the entries its clear() has not reached.) A destructor may
+    // search, walk, insert -- what it inserts stays --, erase, reserve, clear() again, swap, move or assign the table;
+    // it must not end it. When the last value is gone the slots come back: the capacity is kept; a table that holds
+    // entries by then keeps the slots they are in.
+    // The destructor and the assignments empty the table the same way, in turns: what a destructor inserts dies in the
+    // next one -- a value whose destructor always puts its own key back never lets them finish.
+    // The table's one value, of a type that moves without throwing, is moved out and dies last, as in erase().
+    // A destructor that throws out of clear() leaves the table whole, with the values it had not reached; a table that
+    // took other content meanwhile keeps that, and the values not reached die first.
+    // Values that die quietly (dies_quietly) run nobody's code: they die in the table's slots and the count is settled
+    // once, as in 3.3.0.
     void
     clear() {
         if (!num_elements) // qb: nothing to destroy (Huly QB-1284)
             return;
-        for (EntryPointer it = entries, end = it + static_cast<ptrdiff_t>(num_slots_minus_one + max_lookups); it != end; ++it) {
-            if (it->has_value())
-                it->destroy_value();
+        if constexpr (qb::detail::dies_quietly_v<T>) {
+            destroy_values<true>(entries, entries + static_cast<ptrdiff_t>(num_slots_minus_one + max_lookups));
+            num_elements = 0;
+        } else {
+            let_values_go<false>();
         }
-        num_elements = 0;
     }
 
     void
@@ -953,6 +1014,200 @@ private:
     void
     grow() {
         rehash(std::max(size_t(4), 2 * bucket_count()));
+    }
+
+    // qb local modification (Huly QB-1284): whether a value is moved out of its slot to die (erase(), clear()).
+    static constexpr bool leaves_its_slot_to_die =
+        !qb::detail::dies_quietly_v<T> && std::is_nothrow_move_constructible_v<T> && std::is_nothrow_destructible_v<T>;
+
+    // The value of `current` destroyed and its slot empty, the entries that stood past their own slot one slot back. (In
+    // the body of each erase, as 3.3.0 had it: a call would be an instruction or ten more.)
+    SKA_EMPTYING_WALK_BODY(void)
+    take_out(EntryPointer current) {
+        if constexpr (std::is_nothrow_destructible_v<T>) {
+            current->destroy_value();
+        } else { // qb: a destructor that throws has destroyed the value all the same (Huly QB-1284)
+            try {
+                current->destroy_value();
+            } catch (...) {
+                current->distance_from_desired = -1;
+                close_the_gap(current);
+                throw;
+            }
+        }
+        close_the_gap(current);
+    }
+    SKA_EMPTYING_WALK_BODY(void)
+    close_the_gap(EntryPointer current) {
+        --num_elements;
+        for (EntryPointer next = current + ptrdiff_t(1); !next->is_at_desired_position(); ++current, ++next) {
+            current->emplace(next->distance_from_desired - 1, std::move(next->value));
+            next->destroy_value();
+        }
+    }
+
+    // qb local modification (Huly QB-1284): the values of the slots [it, end) destroyed, the slots ascending -- 3.3.0's
+    // order. KeepSlots marks each slot empty, for a table that keeps them; an end does not write to slots it is about to
+    // free.
+    template <bool KeepSlots>
+    SKA_EMPTYING_WALK(void)
+    destroy_values(EntryPointer it, EntryPointer end) {
+        do {
+            if (it->has_value()) {
+                if constexpr (KeepSlots)
+                    it->destroy_value();
+                else
+                    it->value.~T();
+            }
+        } while (++it != end);
+    }
+
+    // The slots of a table, out of it.
+    struct slots_taken {
+        EntryPointer                                    first;
+        size_t                                          slots_minus_one;
+        int8_t                                          lookups;
+        typename HashPolicySelector<ArgumentHash>::type policy;
+        EntryPointer
+        end() const {
+            return first + static_cast<ptrdiff_t>(slots_minus_one + lookups);
+        }
+    };
+    slots_taken
+    take_slots() {
+        const slots_taken taken = {entries, num_slots_minus_one, max_lookups, hash_policy};
+        entries                 = Entry::empty_default_table();
+        num_slots_minus_one     = 0;
+        max_lookups             = detailv3::min_lookups - 1;
+        hash_policy.reset();
+        num_elements = 0;
+        return taken;
+    }
+    void
+    put_slots_back(slots_taken const &taken) {
+        entries             = taken.first;
+        num_slots_minus_one = taken.slots_minus_one;
+        max_lookups         = taken.lookups;
+        hash_policy         = taken.policy;
+    }
+    // Is the table still as take_slots() left it, and its allocator the one the slots came from? No storage has fewer
+    // lookups than min_lookups.
+    bool
+    holds_no_slots(EntryAlloc const &memory) const {
+        if constexpr (!AllocatorTraits::is_always_equal::value) {
+            if (!(static_cast<EntryAlloc const &>(*this) == memory))
+                return false;
+        }
+        return max_lookups == detailv3::min_lookups - 1;
+    }
+
+    // qb local modification (Huly QB-1284): a table that holds values, of a type whose destructor may run code of the
+    // program's: clear()'s body, and one turn of the table's end (Ending), which gives no slots back.
+    template <bool Ending>
+    void
+    let_values_go() {
+        if constexpr (leaves_its_slot_to_die) {
+            if (num_elements == 1) { // moved out; the table is empty, with its slots; nothing of it is read after the value
+                EntryPointer it = entries;
+                while (it->is_empty())
+                    ++it;
+                T last(std::move(it->value));
+                it->destroy_value();
+                num_elements = 0;
+                return;
+            }
+        }
+        EntryAlloc        memory(static_cast<EntryAlloc &>(*this));
+        const slots_taken taken = take_slots();
+        if constexpr (Ending) {
+            destroy_values<false>(taken.first, taken.end());
+            AllocatorTraits::deallocate(memory, taken.first, taken.slots_minus_one + taken.lookups + 1);
+        } else {
+            if constexpr (std::is_nothrow_destructible_v<T>)
+                destroy_values<true>(taken.first, taken.end());
+            else
+                destroy_values_that_throw(memory, taken);
+            if (holds_no_slots(memory)) [[likely]]
+                put_slots_back(taken);
+            else
+                keep_the_better_slots(memory, taken);
+        }
+    }
+
+    // The slots taken come back to a table that has slots of its own by now -- a value's destructor inserted, reserved, or
+    // put another table's content here. A table that holds entries keeps the slots they are in; one that holds none keeps
+    // the larger of the two. No value is moved, nothing is allocated.
+    SKA_NOINLINE(void)
+    keep_the_better_slots(EntryAlloc &memory, slots_taken const &taken) {
+        if constexpr (!AllocatorTraits::is_always_equal::value) {
+            if (!(static_cast<EntryAlloc const &>(*this) == memory)) {
+                AllocatorTraits::deallocate(memory, taken.first, taken.slots_minus_one + taken.lookups + 1);
+                return;
+            }
+        }
+        if (num_elements || taken.slots_minus_one <= num_slots_minus_one) {
+            deallocate_data(taken.first, taken.slots_minus_one, taken.lookups);
+            return;
+        }
+        deallocate_data(entries, num_slots_minus_one, max_lookups);
+        put_slots_back(taken);
+    }
+
+    // The walk of clear() for values whose destructor may throw. The table that took nothing meanwhile takes the slots back
+    // with the values not reached, those that stood past their own slot moved into the slots before them, all empty. A
+    // table that has other content keeps it: the values not reached die here, and the exception that ended the walk goes on.
+    void
+    destroy_values_that_throw(EntryAlloc &memory, slots_taken const &taken) {
+        EntryPointer it = taken.first;
+        try {
+            for (; it != taken.end(); ++it) {
+                if (it->has_value())
+                    it->destroy_value();
+            }
+        } catch (...) {
+            it->distance_from_desired = -1;
+            if (holds_no_slots(memory)) {
+                put_slots_back(taken);
+                for (EntryPointer at = it; at != taken.end(); ++at)
+                    num_elements += at->has_value();
+                close_the_gap(it + 1, it + 1 - entries);
+            } else {
+                while (++it != taken.end()) {
+                    if (it->has_value()) {
+                        try {
+                            it->destroy_value();
+                        } catch (...) { // the first exception goes on
+                        }
+                    }
+                }
+                keep_the_better_slots(memory, taken);
+            }
+            throw;
+        }
+    }
+
+    // The `room` slots before `it` are empty: the entries from `it` on that stand past their own slot move back, each as
+    // far as it may.
+    SKA_EMPTYING_WALK_BODY(void)
+    close_the_gap(EntryPointer it, ptrdiff_t room) {
+        while (!it->is_at_desired_position()) {
+            room = std::min(static_cast<ptrdiff_t>(it->distance_from_desired), room);
+            (it - room)->emplace(static_cast<int8_t>(it->distance_from_desired - room), std::move(it->value));
+            it->destroy_value();
+            ++it;
+        }
+    }
+
+    // qb local modification (Huly QB-1284): the first half of an assignment: clear() until nothing is left -- what a
+    // value's destructor inserted meanwhile goes too.
+    void
+    empty_out() {
+        if constexpr (qb::detail::dies_quietly_v<T>) {
+            clear();
+        } else {
+            while (num_elements)
+                let_values_go<false>();
+        }
     }
 
     void
