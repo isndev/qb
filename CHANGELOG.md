@@ -1951,6 +1951,10 @@ policy.
     (new, `-3`), and the async components read on. A send the system refuses for its datagram -- its size, its
     destination, the network -- retires that datagram, `write()` answering `ErrDatagramDropped`, and
     the queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full (see Changed).
+    On macOS that size is the socket's SEND BUFFER when the datagram is longer than it -- 9216 octets as the system
+    gives it over IPv4 and IPv6, 2048 over AF_UNIX (measured, macOS 27) --: `publish()` takes a datagram of 9217
+    octets and the send drops it, counted, where 3.3.0 ended the object; `udp::socket::set_buffer_size(n)` raises the
+    bound to n, and `udp/socket.h` now says so beside `MaxDatagramSize`.
     A refusal answered to a socket CONNECTED over IP may be the report of an EARLIER send, a port unreachable for a
     datagram already gone: on POSIX it is counted and the datagram that met it is sent once more in the same call --
     it leaves when the peer is back, is dropped when that send is refused for it too, and a peer gone for good costs

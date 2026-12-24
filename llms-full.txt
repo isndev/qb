@@ -474,7 +474,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
   3.4, Huly QB-1284). A late report that answers a SEND on a connected POSIX socket is counted and costs that send
-  nothing: the datagram is sent once more in the same call. What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
+  nothing: the datagram is sent once more in the same call. On macOS a datagram longer than the socket's send buffer
+  (9216 octets by default over IP, 2048 over AF_UNIX) is taken by `publish()` and dropped at its send, counted:
+  `transport().set_buffer_size(n)` raises that bound. What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
   -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
   macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at its next send to that peer, named or not, whatever the peer --
@@ -2021,14 +2023,14 @@ Without `QB_HAS_SSL`, `<qb/io/tcp/ssl/context.h>`, `socket.h`, `listener.h`, `<q
 *   `struct qb::io::ssl::Session { SSL_SESSION* _session_handle = nullptr; bool is_valid() const; }`; `void free_session(Session&)`.
 
 ### UDP (`<qb/io/udp/socket.h>`)
-*   `class qb::io::udp::socket : private qb::io::socket` — datagram socket (IPv4/IPv6/Unix DGRAM) with multicast. Constants `DefaultDatagramSize = 512` (a size for an application's own datagrams; qb reads and sends past it), `MaxDatagramSize = 65507` (the largest datagram `transport::udp` sends, IPv4's largest payload), `MaxReceivedDatagramSize = 65527` (the largest a read takes: the largest UDP payload, an IPv6 datagram's -- since 3.4, Huly QB-1284). No `is_secure()`.
+*   `class qb::io::udp::socket : private qb::io::socket` — datagram socket (IPv4/IPv6/Unix DGRAM) with multicast. Constants `DefaultDatagramSize = 512` (a size for an application's own datagrams; qb reads and sends past it), `MaxDatagramSize = 65507` (the largest datagram `transport::udp` queues, IPv4's largest payload; on macOS a socket sends none longer than its send buffer -- 9216 octets by default over IP, 2048 over AF_UNIX: longer, it is dropped at its send and counted, `set_buffer_size(n)` raises the bound), `MaxReceivedDatagramSize = 65527` (the largest a read takes: the largest UDP payload, an IPv6 datagram's -- since 3.4, Huly QB-1284). No `is_secure()`.
     *   `bool init(int af = AF_INET) noexcept` — open SOCK_DGRAM; **returns bool** (true = success). On Windows it turns off the two ICMP reports a UDP socket delivers in place of a datagram (`SIO_UDP_CONNRESET`, `SIO_UDP_NETRESET`), as the conversions from an open `io::socket` do (before 3.4: only the first, and only by `init()`).
     *   `int write(const void *data, std::size_t len, qb::io::endpoint const &to) const noexcept` — one datagram to `to`. An empty `to` names no address: a connected socket's peer. A socket connected to a peer sends a datagram named to that peer on every system: macOS and the BSDs refuse a destination named to a connected socket (`EISCONN`), so it goes unnamed; an AF_UNIX destination that names no path -- what those systems report for every unbound socket, a socket pair's other end among them -- names the peer only of a socket bound to no path itself, and one named to another destination stays refused (since 3.4, Huly QB-1284: a connected socket's first answer to what it read ended the UDP object there).
     *   `int bind(const qb::io::endpoint&)` / `bind(const qb::io::uri&)` / `bind_v4(uint16_t port, const std::string& host="0.0.0.0")` / `bind_v6(uint16_t, const std::string& host="::")` / `bind_un(const std::filesystem::path& path)`.
     *   `int read(void* dest, std::size_t len, qb::io::endpoint& peer) const noexcept` — captures sender.
     *   `int read_timeout(void* dest, std::size_t len, qb::io::endpoint& peer, const qb::duration& timeout) const noexcept` — `-ETIMEDOUT` on expiry.
     *   `int try_read(void* dest, std::size_t len, qb::io::endpoint& peer) const noexcept` — non-blocking.
-    *   `int set_buffer_size(std::size_t)`, `set_broadcast(bool)`, `join_multicast_group(const std::string& group, const std::string& iface="")`, `leave_multicast_group(...)`, `set_multicast_ttl(int)` (clamped to [0, 255]; 0 keeps datagrams on this host -- since 3.3, it was forced to 1), `set_multicast_loopback(bool)`.
+    *   `int set_buffer_size(std::size_t)` (`SO_SNDBUF` and `SO_RCVBUF`; on macOS the send buffer is also the largest datagram the socket sends), `set_broadcast(bool)`, `join_multicast_group(const std::string& group, const std::string& iface="")`, `leave_multicast_group(...)`, `set_multicast_ttl(int)` (clamped to [0, 255]; 0 keeps datagrams on this host -- since 3.3, it was forced to 1), `set_multicast_loopback(bool)`.
     *   `int address_family() const noexcept` (read from the system whole -- an AF_UNIX path past `sun_path` too --, the last error left as it was: since 3.4, Huly QB-1284), `bool is_bound() const noexcept`, `int disconnect() const noexcept`.
 
 ### QUIC (`<qb/io/quic.h>`, `<qb/io/async/quic/...>`) — gated on `QB_HAS_QUIC`
