@@ -859,7 +859,8 @@ TEST(QuicNativeAllocFailure, DatagramsQueuedBeforeAPacketDrainFailedLeaveAtTheNe
                 }
             };
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-            while (received < packets && std::chrono::steady_clock::now() < deadline) {
+            // A pass writes one datagram: a least number of them whatever the clock says, a thread stopped here losing the time alone.
+            for (int passes = 0; received < packets && (passes < 4 * packets || std::chrono::steady_clock::now() < deadline); ++passes) {
                 qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
                 collect();
             }
@@ -3838,13 +3839,14 @@ timer_of(qb::io::async::quic::endpoint &ep) noexcept {
     return ep.*qb::io::test::private_member<endpoint_timer_event>::pointer;
 }
 
-/// The instant of an armed timer, come at once: what the loop does with an expired one -- stopped, its callback run by
-/// the pass -- with no wait for its delay.
+/// The instant of an armed timer, come at once: what the loop does with an expired one -- stopped, its callback run --
+/// with no wait for its delay, and once: a whole pass of the loop then read the clock, and on a thread stopped there for
+/// longer than the delay that callback had armed, ran it a second time.
 inline void
 expire(qb::io::async::event::timer &timer) {
     timer.stop();
     timer.feed_event(EV_TIMER);
-    static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+    ev_invoke_pending(timer.loop);
 }
 
 /// An endpoint that writes what it is told into a buffer of its own -- " +5" a peer connected, " -5" its close, " -0" its
