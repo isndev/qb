@@ -27,7 +27,15 @@
  * the opt-out once qb-io's initialisation made it (every mechanism the system's again, {1, 0, 0}) and measures as the
  * two do -- this case prints whether it was throttled, `timing half: LIVE` (the host throttles a process no one sees
  * now: the two verdicts test the opt-out) or `timing half: VACUOUS` ("the timing half is vacuous here": it does not,
- * and they test nothing of it), never a failure for that; its undo must hold. Two more children have a launcher's
+ * and they test nothing of it), never a failure for that; its undo must hold. The three measure on a thread at the
+ * highest priority of its class (`THREAD_PRIORITY_TIME_CRITICAL`), the loop's timers on that same thread: a wait that
+ * ends is then run before the threads of every busy process of the host. At the ordinary priority a host whose
+ * processors are all busy made each of them wait for a processor, and a batch of such waits reads as one at the tick --
+ * the control said LIVE, and the two children, their opt-out in place, failed (seen under a suite and two builds: the
+ * control 36 % of its time in such batches, the children 25 to 30 %). The throttling judged here is the process's, its
+ * timer requests ignored, which no priority of a thread lifts: a child whose timer requests are ignored by its own
+ * choice still sleeps to the tick at that priority (measured, 15.6 ms). The priority each measured at is on its line,
+ * and a measure taken at another fails the case. Two more children have a launcher's
  * choice set on their handle before qb-io's initialisation runs in them: their execution-speed throttling (EcoQoS),
  * which qb-io's opt-out must keep -- a call replaces the process's whole power-throttling state --, and their timer
  * requests IGNORED (the timer bit in both masks), an explicit choice qb-io must leave as it is, where the system answers
@@ -205,6 +213,10 @@ report_the_state() {
 /// reads, with their medians and the first batches' (the process's first moments), then `extra`.
 void
 measure_as_the_child(char const *const extra = "") {
+    // The highest priority of the process's class, for this thread, which runs the sleeps and the loop's timers: a wait
+    // that ends runs at once, whatever else the host runs. What it read back is printed, and judged by the parent.
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    const int  priority = ::GetThreadPriority(::GetCurrentThread());
     Judged     sleeps, timers;
     long       first_sleep = -1, first_timer = -1;
     const auto begin = steady::now();
@@ -229,10 +241,11 @@ measure_as_the_child(char const *const extra = "") {
     qb::io::async::listener::current.clear();
     const Throttling t = throttling_of_this_process();
     std::printf("%s answered=%d error=%lu control=0x%lx state=0x%lx sleep_us=%ld timer_us=%ld batches=%zu sleep_ms=%lld "
-                "sleep_slow_ms=%lld timer_ms=%lld timer_slow_ms=%lld first_sleep_us=%ld first_timer_us=%ld%s\n",
+                "sleep_slow_ms=%lld timer_ms=%lld timer_slow_ms=%lld first_sleep_us=%ld first_timer_us=%ld priority=%d%s\n",
                 kMarker, t.answered ? 1 : 0, static_cast<unsigned long>(t.error), static_cast<unsigned long>(t.control),
                 static_cast<unsigned long>(t.state), median_of(sleeps.means), median_of(timers.means), sleeps.means.size(),
-                sleeps.time_us / 1000, sleeps.slow_us / 1000, timers.time_us / 1000, timers.slow_us / 1000, first_sleep, first_timer, extra);
+                sleeps.time_us / 1000, sleeps.slow_us / 1000, timers.time_us / 1000, timers.slow_us / 1000, first_sleep, first_timer, priority,
+                extra);
     std::fflush(stdout);
 }
 
@@ -594,6 +607,8 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
             const long long sleep_ms = field_of(line, "sleep_ms"), timer_ms = field_of(line, "timer_ms");
             ASSERT_GT(sleep_ms, 0) << "no batch begun past " << kJudgedFrom.count() << " s: " << line;
             ASSERT_GT(timer_ms, 0) << line;
+            EXPECT_EQ(field_of(line, "priority"), THREAD_PRIORITY_TIME_CRITICAL)
+                << "the control did not measure at the raised priority: its verdict would read a busy host as a throttle: " << line;
             if (self.answered) {
                 EXPECT_EQ(field_of(line, "undone"), 1) << "the control could not undo the opt-out: " << line;
                 EXPECT_EQ(field_of(line, "control") & static_cast<long long>(kIgnoreTimerResolution), 0)
@@ -615,6 +630,8 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
         const long long timer_ms = field_of(line, "timer_ms"), timer_slow = field_of(line, "timer_slow_ms");
         ASSERT_GT(sleep_ms, 0) << "no batch begun past " << kJudgedFrom.count() << " s: " << line;
         ASSERT_GT(timer_ms, 0) << line;
+        EXPECT_EQ(field_of(line, "priority"), THREAD_PRIORITY_TIME_CRITICAL)
+            << "the child did not measure at the raised priority: a busy host would read as a throttle: " << line;
         EXPECT_FALSE(spent_at_the_tick(sleep_slow, sleep_ms))
             << "Sleep(1) in a process no one sees spent a quarter of the judged time or more in batches at the tick: " << line;
         EXPECT_FALSE(spent_at_the_tick(timer_slow, timer_ms))
