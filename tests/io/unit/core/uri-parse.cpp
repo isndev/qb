@@ -1638,3 +1638,12 @@ TEST(UriParse, TheAuthoritiesThatWereRightReadAsBefore) {
     EXPECT_FALSE(qb::io::uri::authority_form(":443").is_valid());
     EXPECT_TRUE(qb::io::uri::authority_form("host:443").is_valid());
 }
+
+// The first `@` ends the user info, and the others are the host's, as in 3.3.0.
+TEST(UriParse, TheFirstAtSignEndsTheUserInfo) {
+    using uri_parse_test::authority;
+    for (auto const &row :
+         {authority{"http://a@b@c:1/p", "b@c", "1", 1, "a"}, authority{"http://a:x@b@c", "b@c", "80", 80, "a:x"},
+          authority{"http://a@b@", "b@", "80", 80, "a"}, authority{"//@@", "@", "", 0, ""}})
+        uri_parse_test::expect_authority(row);
+}
