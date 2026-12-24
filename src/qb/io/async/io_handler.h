@@ -317,7 +317,8 @@ public:
      * @param args  Additional arguments forwarded to the session constructor.
      * @return Pointer to the newly created session on success, or `nullptr` if the session limit has been reached
      *         or the registry is being destroyed (Huly QB-1284; in either case `new_io` is closed and no session is
-     *         allocated), or the `on(_Session&)` hook extracted or replaced it, or threw -- the session
+     *         allocated), or the session's constructor ended this registry's server (see below), or the
+     *         `on(_Session&)` hook extracted or replaced it, or threw -- the session
      *         then ends (`handler_error`, or the reason the hook ended it with before it threw; Huly
      *         QB-1283). A hook that ended it without throwing (`disconnect()`) gets it back: it is valid
      *         until its next dispatch disposes of it.
@@ -350,6 +351,10 @@ public:
      *       `disconnect_reason::handler_error`, disposed of at its next dispatch -- and registration returns `nullptr`,
      *       as when the cap refuses. The caller goes on: an acceptor listening, an actor that hands sockets over
      *       serving the next -- a rethrow reached that actor's handler, and qb-core's fail-stop stopped its whole core.
+     * @note **A session's constructor may end the server it is given** (Huly QB-1284), and so may its protocol's: nothing
+     *       of the registry is read after it, the hook is not called, and registration returns `nullptr`. The session
+     *       ends with that server and dies as this returns. `new_io` is left as it is -- it may be the server's own, an
+     *       acceptor's accepted socket, and gone with it --: a socket of the caller's is still the caller's, open.
      */
     template <typename... Args>
     _Session *
@@ -362,7 +367,14 @@ public:
             return nullptr;
         }
 
-        auto session        = std::make_shared<_Session>(static_cast<_Derived &>(*this), std::forward<Args>(args)...);
+        // The session's constructor -- its protocol's runs in it -- is given its server and may end it, as the hook below
+        // may: one frame across both, declared before the session, which may die as this returns.
+        detail::registry_lifetime::frame registry_frame{&_registry_lifetime};
+        const auto                       session = std::make_shared<_Session>(static_cast<_Derived &>(*this), std::forward<Args>(args)...);
+        if (registry_frame.destroyed()) [[unlikely]] {
+            end_with_its_server_(*session);
+            return nullptr;
+        }
         auto [it, inserted] = emplace_session_(session);
 
         if (!inserted) {
@@ -378,7 +390,6 @@ public:
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
             // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
-            detail::registry_lifetime::frame registry_frame{&_registry_lifetime};
             try {
                 static_cast<_Derived &>(*this).on(registered);
             } catch (...) {
@@ -540,6 +551,17 @@ private:
                     != static_cast<const volatile void *>(static_cast<_Derived *>(this)))
                     return;
             }
+            end_with_its_server_(session);
+        }
+    }
+
+    /// A session whose server ended is told so, and its inactivity timer stops: one somebody else holds as the registry
+    /// ends (`end_held_()`), or one whose own constructor ended the server it was given (`registerSession()`), which
+    /// nobody holds and dies next -- its destructor, which may end the connection as a session's does, asks nothing of the
+    /// server. Reads nothing of the registry.
+    QB_NOINLINE QB_COLD static void
+    end_with_its_server_([[maybe_unused]] _Session &session) noexcept {
+        if constexpr (requires { detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session)); }) {
             stop_inactivity_(session);
             detail::server_end_access::tell(static_cast<detail::session_io_base_t<_Session> &>(session));
         }
