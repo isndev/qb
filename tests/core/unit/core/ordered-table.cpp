@@ -314,11 +314,16 @@ against_a_vector() {
             ASSERT_EQ(value, nullptr);
         switch (random(5)) {
             case 0:
-            case 1:
                 if (model.size() < most || has) {
                     ASSERT_EQ(table.insert(Read{key}, step), !has);
                     if (!has)
                         model.emplace_back(key, step);
+                }
+                break;
+            case 1:
+                if (model.size() < most && !has) {
+                    table.append(Read{key}, step); // for a caller that has looked, as this one has
+                    model.emplace_back(key, step);
                 }
                 break;
             case 2:
