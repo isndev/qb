@@ -230,7 +230,7 @@ socket::connect(uri const &u) noexcept {
             return connect_in(u.af(), std::string(u.host()), u.u_port());
         case AF_UNIX:
             const auto path = std::string(u.path()) + std::string(u.host());
-            return connect_un(path);
+            return connect(qb::io::endpoint().as_un(path.c_str())); // its octets as they are: no path reads them
     }
     return -1;
 }
@@ -260,7 +260,8 @@ socket::connect_v6(std::string const &host, uint16_t port) noexcept {
 
 int
 socket::connect_un(std::filesystem::path const &path) noexcept {
-    return connect(qb::io::endpoint().as_un(path.string().c_str()));
+    qb::io::endpoint at;
+    return unix_address(path, at) ? connect(at) : -1;
 }
 
 // non blocking version
@@ -311,7 +312,7 @@ socket::n_connect(uri const &u) noexcept {
             return n_connect_in(u.af(), std::string(u.host()), u.u_port());
         case AF_UNIX:
             const auto path = std::string(u.path()) + std::string(u.host());
-            return n_connect_un(path);
+            return n_connect(qb::io::endpoint().as_un(path.c_str()));
     }
     return -1;
 }
@@ -328,7 +329,8 @@ socket::n_connect_v6(std::string const &host, uint16_t port) noexcept {
 
 int
 socket::n_connect_un(std::filesystem::path const &path) noexcept {
-    return n_connect(qb::io::endpoint().as_un(path.string().c_str()));
+    qb::io::endpoint at;
+    return unix_address(path, at) ? n_connect(at) : -1;
 }
 
 int

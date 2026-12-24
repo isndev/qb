@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -56,6 +57,7 @@
 #include <qb/utility/build_macros.h>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -733,3 +735,94 @@ TEST(KernelEvents, AWatcherWhoseRawFileHandlerThrowsStillReadsTheChange) {
     qb::io::async::listener::current.clear();
 }
 #endif
+
+// ===========================================================================
+// A watched name the C library cannot be told (Huly QB-1284)
+// ===========================================================================
+
+namespace kernel_events_test {
+
+/// A watcher that says whether it watches.
+template <template <typename> class Watcher>
+class Named : public Watcher<Named<Watcher>> {
+public:
+    bool changed = false;
+
+    [[nodiscard]] bool
+    watches() const {
+        return this->_async_event.is_active();
+    }
+    void
+    on(qb::io::async::event::file const &) {
+        changed = true;
+    }
+    void
+    close() {}
+};
+
+} // namespace kernel_events_test
+
+// The loop polls the file by its narrow name, which the C library of Windows reads in the ANSI code page: a name that page
+// lacks threw out of the noexcept start(), and ended the process. It is watched where it can be told -- every name on
+// POSIX, the page's own on Windows, as before -- and is an error that start() leaves in errno where it cannot, the name
+// watched before given up. No other file is watched in its place.
+TEST(KernelEvents, AWatchedNameIsToldOrRefused) {
+    qb::io::async::init();
+    {
+        const ScopedTempDir         tmp;
+        const std::filesystem::path at      = tmp("");
+        auto const                  watched = [&](auto &watcher, std::filesystem::path const &file) {
+            SCOPED_TRACE(::testing::PrintToString(file.native()));
+            bool told = true;
+#ifdef _WIN32
+            char const *const plain = "plain.txt";
+            try {
+                static_cast<void>(file.string());
+            } catch (std::system_error const &) {
+                told = false; // not in this process's code page
+            }
+            watcher.start(at / plain, std::chrono::milliseconds(110));
+            ASSERT_TRUE(watcher.watches());
+#endif
+            errno = 0;
+            watcher.start(file, std::chrono::milliseconds(110));
+            EXPECT_EQ(watcher.watches(), told);
+            if (!told) {
+                EXPECT_EQ(errno, EILSEQ);
+            }
+            watcher.disconnect();
+        };
+        for (char16_t const *name : {u"caf\u00e9.txt", u"\u0141ukasz.txt", u"\u65e5\u672c.txt", u"\uff21.txt"}) {
+            kernel_events_test::Named<qb::io::async::directory_watcher> directory;
+            watched(directory, at / name);
+        }
+#ifdef _WIN32
+        kernel_events_test::Named<qb::io::async::directory_watcher> half;
+        watched(half, at / std::wstring(1, static_cast<wchar_t>(0xd800)));
+#endif
+        // file_watcher's start(), whose handlers read the file: a line appended to it arrives.
+        for (char16_t const *name : {u"caf\u00e9.txt", u"\u0141ukasz.txt"}) {
+            auto const file = at / name;
+            SCOPED_TRACE(::testing::PrintToString(file.u8string()));
+            {
+                std::ofstream seed(file, std::ios::binary);
+            }
+            kernel_events_test::LineReader reader;
+            ASSERT_NE(reader.switch_protocol<kernel_events_test::LineReader::Protocol>(reader), nullptr);
+            ASSERT_GE(reader.transport().open(file), 0);
+            errno = 0;
+            reader.start(file, std::chrono::milliseconds(110));
+#ifdef _WIN32
+            if (errno == EILSEQ)
+                continue; // refused, above
+#endif
+            {
+                std::ofstream(file, std::ios::binary | std::ios::app) << "line\n";
+            }
+            EXPECT_TRUE(qb::io::test::pump_until([&] { return !reader.lines.empty(); }, std::chrono::seconds(10)));
+            reader.disconnect();
+            reader.close();
+        }
+    }
+    qb::io::async::listener::current.clear();
+}

@@ -44,7 +44,7 @@ listener::listen(io::uri const &u, listen_options const &opts) noexcept {
             return listen(io::endpoint().as_in(std::string(u.host()).c_str(), u.u_port()), opts);
         case AF_UNIX:
             const auto path = std::string(u.path()) + std::string(u.host());
-            return listen_un(path.c_str());
+            return listen(io::endpoint().as_un(path.c_str())); // its octets as they are: no path reads them
     }
     return -1;
 }
@@ -61,7 +61,8 @@ listener::listen_v6(uint16_t port, std::string const &host, listen_options const
 
 int
 listener::listen_un(std::filesystem::path const &path) noexcept {
-    return listen(io::endpoint().as_un(path.string().c_str()));
+    io::endpoint at;
+    return unix_address(path, at) ? listen(at) : -1;
 }
 
 namespace {

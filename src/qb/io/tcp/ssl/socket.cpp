@@ -1005,7 +1005,7 @@ socket::connect(uri const &u) noexcept {
             return connect_in(u.af(), std::string(u.host()), u.u_port());
         case AF_UNIX:
             const auto path = std::string(u.path()) + std::string(u.host());
-            return connect_un(path);
+            return connect(endpoint().as_un(path.c_str()));
     }
     return fail_with_(EAFNOSUPPORT); // a family the URI names that this socket does not connect
 }
@@ -1036,7 +1036,9 @@ socket::connect_v6(std::string const &host, uint16_t port) noexcept {
 
 int
 socket::connect_un(std::filesystem::path const &path) noexcept {
-    return connect(endpoint().as_un(path.string().c_str()));
+    begin_connect_(); // a record speaks of the connect that carries it, one whose name is refused too
+    endpoint at;
+    return unix_address(path, at) ? connect(at) : -1;
 }
 
 // NON BLOCKING
@@ -1162,7 +1164,7 @@ socket::n_connect(uri const &u) noexcept {
             return n_connect_in(u.af(), std::string(u.host()), u.u_port());
         case AF_UNIX:
             const auto path = std::string(u.path()) + std::string(u.host());
-            return n_connect_un(path);
+            return n_connect(endpoint().as_un(path.c_str()));
     }
     return fail_with_(EAFNOSUPPORT);
 }
@@ -1179,7 +1181,9 @@ socket::n_connect_v6(std::string const &host, uint16_t port) noexcept {
 
 int
 socket::n_connect_un(std::filesystem::path const &path) noexcept {
-    return n_connect(endpoint().as_un(path.string().c_str()));
+    begin_connect_(); // a record speaks of the connect that carries it, one whose name is refused too
+    endpoint at;
+    return unix_address(path, at) ? n_connect(at) : -1;
 }
 
 // TLS has its own end of stream, the close_notify alert: a peer that reads the TCP FIN without it cannot tell a stream

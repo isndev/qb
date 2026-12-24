@@ -40,6 +40,7 @@
 #include <qb/io/system/sys__socket.h>
 #endif
 
+#include <qb/io/system/path_octets.h>
 #include <qb/io/system/sys__utils.h>
 
 #if !defined(_WIN32)
@@ -950,6 +951,21 @@ socket::connect_n(socket_type s, const endpoint &ep) {
     if (set_nonblocking(s, true) != 0)
         return -1;
     return socket::connect(s, ep);
+}
+
+bool
+socket::unix_address(const std::filesystem::path &path, endpoint &at) noexcept {
+#if defined(_WIN32)
+    std::string octets;
+    if (const std::errc refused = sys::path_octets(path, sys::path_reader::unix_socket, octets); refused != std::errc{}) {
+        set_last_errno(refused == std::errc::not_enough_memory ? WSA_NOT_ENOUGH_MEMORY : WSAEINVAL);
+        return false;
+    }
+    at.as_un(octets.c_str());
+#else
+    at.as_un(path.c_str()); // its own octets: no copy, nothing to refuse
+#endif
+    return true;
 }
 
 bool
