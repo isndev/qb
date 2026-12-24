@@ -200,10 +200,10 @@ endif()
 qb_add_test(MODULE qb-core TIER unit NAME program-function-names SOURCES core/program-function-names.cpp DEPENDS ${PROJECT_NAME})
 # A using-directive also finds objects and types. Exercise all eight names at global scope.
 qb_add_test(MODULE qb-core TIER unit NAME program-using-names SOURCES core/program-using-names.cpp DEPENDS ${PROJECT_NAME})
-# sanitize-refused (Huly QB-1284; cmake/qbSanitizerCheck.cmake): a QB_SANITIZE the compiler refuses stops the configure
-# in the compiler's words, one it takes costs one compile a tree, and nothing else about a tree -- one that links no
-# program, a warning, a target, a launcher -- refuses it. Two dozen configures of qb's compiler module alone, each held
-# to what this build's compiler answers by hand: 20 s with clang 22, 11 s with g++ 14, in a Linux container; TIMEOUT 300.
+# sanitize-refused (Huly QB-1284; cmake/qbSanitizerCheck.cmake): a QB_SANITIZE no unit of qb compiles with stops the
+# configure in the compiler's words; one a unit takes, alone or beside another option of the tree, never does, nor does a
+# tree that links no program, a warning, a target, a launcher. 37 configures of qb's compiler module alone, each held to
+# what this build's compiler answers by hand: 56 s with clang 22, 27 s with g++ 14, in a busy container; TIMEOUT 300.
 if(QB_BUILD_TESTS AND (QB_COMPILER_GCC OR QB_COMPILER_CLANG) AND NOT WIN32
    AND CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")
     add_test(NAME qb-core-test-unit-sanitize-refused
