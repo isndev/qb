@@ -663,6 +663,32 @@ private:
         return false;
     }
 
+    /// Whether `actor`, the object the innermost running dispatch was made for, still lives (Huly QB-1284): asked by
+    /// the `catch` of a handler, which must read nothing of an object its handler ended before it threw. The wrapper
+    /// of that dispatch is known without reading the object or its event (`_dispatch_top`: every nested dispatch has
+    /// returned by then), and it leaves the list of registered events when its object ends (`unregisterEvent()`).
+    /// Found on the list is not enough: wrappers are recycled, so a handler that ended its object, built another and
+    /// threw may have put a wrapper at the same address. The one found IS of this type -- the caller is a handler
+    /// that only this wrapper type's `invoke()` calls, so the innermost dispatch began on one, and the pool a wrapper
+    /// type is recycled from gives nothing back to the heap before its thread ends: no other type is ever built at
+    /// that address -- and it must have been made for this very object. Made for it, a live object of this type is at
+    /// `actor`'s address: the one the dispatch began for, or one built in its storage since, which the caller may
+    /// read all the same. A wrapper that `clear()` detached is on no list: its object is not told alive. One walk of
+    /// the list per exception; nothing of it runs on a dispatch that does not throw.
+    template <typename _Event, typename _Actor>
+    [[nodiscard]] bool
+    _dispatching_for(_Actor const &actor) const noexcept {
+        if (_dispatch_top == nullptr)
+            return false;
+        IRegisteredKernelEvent const *const wrapper = _dispatch_top->iface;
+        for (auto const *cur = _registered_head; cur != nullptr; cur = cur->_list_next)
+            if (cur == wrapper)
+                return std::addressof(static_cast<RegisteredKernelEvent<_Event, _Actor> const *>(cur)->_actor) == std::addressof(actor);
+        return false;
+    }
+    template <typename>
+    friend class with_timeout;
+
     std::size_t _nb_invoked_events      = 0; /**< Counter for the number of invoked events */
     std::size_t _total_events_processed = 0; /**< Total number of events processed since listener creation */
 
