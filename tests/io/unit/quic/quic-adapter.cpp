@@ -11235,7 +11235,7 @@ TEST(QuicAdapterLifetimeDeathTest, AClientDestroyedUnderAFailureOrADrainItsClass
 
 /**
  * @test A server destroyed from a connection's close its start kept and told is refused
- * @brief Huly QB-1284: the closes a start after a close kept (`tell_pending_closes()`), told by the drain after the
+ * @brief Huly QB-1284: the closes a start after a close kept (`tell_pending_closes_under()`), told by the drain after the
  *        handler that listened again.
  */
 TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromACloseItsStartKeptIsRefused) {
