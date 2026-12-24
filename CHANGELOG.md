@@ -1852,6 +1852,16 @@ policy.
     own packets ask once more -- and the call returns: from there a pass repeats only when a handler or a credit asks,
     as before.
 
+  What the rule costs, in instructions (callgrind over a backend that does nothing, g++ 14.2 | clang 19.1.7; nothing
+  timed). A call that tells one event outside a read -- `poll()`, the timer's pass -- runs 139 | 143 more than in 3.3.0
+  (602 | 605 against 463 | 462): the packet drain after the pass that told, 102 | 103, and the pass after it, 50 | 50.
+  For those a program gets, before the call returns, what its handlers left the backend to write written, the timer
+  set at the backend's deadline as the handlers left it, and what that write queued told; 3.3.0 gave none of the three
+  before the next drain, and without the two lines the same call runs 13 | 10 under 3.3.0. A read does not pay them:
+  its packets are owed from the read on, so its packet drain is 3.3.0's own, made after the handlers. A read that
+  tells one event runs 101 | 109 more than in 3.3.0 (1562 | 1509 against 1461 | 1400), of which 45 | 51 are the UDP
+  socket's own for the datagram written and the one read, and about 50 the pass that follows the read's packet drain.
+
 - **A read or a write on a TLS socket no longer empties an OpenSSL error queue that holds nothing (Huly QB-1284).**
   `SSL_get_error()` needs that queue, which every session of the thread shares, empty before the call it judges:
   `ssl::socket` emptied it before each one, sixteen slots every time. It now asks first, and empties it when an earlier
