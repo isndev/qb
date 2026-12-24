@@ -726,6 +726,8 @@ qb_add_build_contract(MODULE qb-io NAME part-session-incomplete SOURCE build-con
 # program-names (Huly QB-1284): each name qb asks through qb::detail::part, in a class of the program's that declares it for
 # something of its own, and the code of qb's that asks, run: it does what it does for a class that declares nothing.
 qb_add_test(MODULE qb-io TIER unit NAME program-names SOURCES async/program-names.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
+# program-detail (Huly QB-1284): a program's own namespace `detail` beside its `using namespace qb::io;`, which compiles.
+qb_add_test(MODULE qb-io TIER unit NAME program-detail SOURCES core/program-detail.cpp DEPENDS ${PROJECT_NAME})
 # program-arguments (Huly QB-1284): qb's io bases on a class template over a type that is an error to instantiate, which a call
 # or an operator of qb's that looks its name up by argument would instantiate.
 qb_add_test(MODULE qb-io TIER unit NAME program-arguments SOURCES async/program-arguments.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})

@@ -265,7 +265,7 @@ socket::connect_v6(std::string const &host, uint16_t port) noexcept {
 int
 socket::connect_un(std::filesystem::path const &path) noexcept {
     qb::io::endpoint at;
-    return qb::io::detail::unix_address(path, at) ? connect(at) : -1;
+    return qb::detail::unix_address(path, at) ? connect(at) : -1;
 }
 
 // non blocking version
@@ -334,7 +334,7 @@ socket::n_connect_v6(std::string const &host, uint16_t port) noexcept {
 int
 socket::n_connect_un(std::filesystem::path const &path) noexcept {
     qb::io::endpoint at;
-    return qb::io::detail::unix_address(path, at) ? n_connect(at) : -1;
+    return qb::detail::unix_address(path, at) ? n_connect(at) : -1;
 }
 
 int

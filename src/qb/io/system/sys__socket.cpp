@@ -1557,13 +1557,13 @@ socket::gai_strerror(int error) {
 } // namespace inet
 } // namespace qb::io
 
-namespace qb::io::detail {
+namespace qb::detail {
 bool
-unix_address(const std::filesystem::path &path, endpoint &at) noexcept {
+unix_address(const std::filesystem::path &path, qb::io::endpoint &at) noexcept {
 #if defined(_WIN32)
     std::string octets;
     if (const std::errc refused = path_octets(path, path_reader::unix_socket, octets); refused != std::errc{}) {
-        socket::set_last_errno(refused == std::errc::not_enough_memory ? WSA_NOT_ENOUGH_MEMORY : WSAEINVAL);
+        qb::io::socket::set_last_errno(refused == std::errc::not_enough_memory ? WSA_NOT_ENOUGH_MEMORY : WSAEINVAL);
         return false;
     }
     at.as_un(octets.c_str());
@@ -1572,7 +1572,7 @@ unix_address(const std::filesystem::path &path, endpoint &at) noexcept {
 #endif
     return true;
 }
-} // namespace qb::io::detail
+} // namespace qb::detail
 
 // initialize win32 socket library
 #ifdef _WIN32

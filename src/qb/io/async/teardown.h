@@ -31,7 +31,7 @@
 #include <qb/io.h>                          /* QB_LOG_WARN */
 #include <qb/io/async/event/disconnected.h> /* event::disconnect_reason */
 #include <qb/io/async/lingering_close.h>    /* detail::close_after_peer, detail::default_linger */
-#include <qb/io/stream.h>                   /* qb::io::detail::end_and_close */
+#include <qb/io/stream.h>                   /* qb::detail::end_and_close */
 #include <qb/io/system/sys__socket.h>       /* qb::io::invalid_socket, QB_SD_SEND, ::shutdown */
 #include <qb/io/tcp/ssl/error.h>            /* qb::io::ssl::failure_marker: no OpenSSL */
 #include <qb/system/time.h>                 /* qb::duration */
@@ -415,7 +415,7 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
     detail::end_cut_stream(transport, complete); // output dropped since the stream was judged (a hook that queued more)
     if (ended_by_peer) {
         if constexpr (requires { transport.close(); })
-            qb::io::detail::end_and_close(transport);
+            qb::detail::end_and_close(transport);
         else if constexpr (qb::has_disconnect<Transport>)
             static_cast<void>(transport.disconnect());
         return;

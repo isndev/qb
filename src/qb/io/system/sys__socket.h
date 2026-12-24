@@ -1718,11 +1718,11 @@ using namespace qb::io::inet;
 #endif
 } // namespace qb::io
 
-namespace qb::io::detail {
+namespace qb::detail {
 /// The address of the Unix socket at `path`. False for a name the system cannot take, the last error saying so: EINVAL,
 /// WSAEINVAL on Windows. A path too long makes an endpoint that says it (`path_too_long()`).
-QB__DECL bool unix_address(const std::filesystem::path &path, endpoint &at) noexcept;
-} // namespace qb::io::detail
+QB__DECL bool unix_address(const std::filesystem::path &path, qb::io::endpoint &at) noexcept;
+} // namespace qb::detail
 
 namespace std { // VS2013 the operator must be at namespace std
 inline bool

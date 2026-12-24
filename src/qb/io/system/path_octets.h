@@ -26,7 +26,7 @@
 #include <string>
 #include <system_error>
 
-namespace qb::io::detail {
+namespace qb::detail {
 
 /**
  * @brief Who reads the octets that name a path.
@@ -67,6 +67,6 @@ path_octets(std::filesystem::path const &path, [[maybe_unused]] path_reader read
     }
 }
 
-} // namespace qb::io::detail
+} // namespace qb::detail
 
 #endif // QB_IO_SYSTEM_PATH_OCTETS_H_
