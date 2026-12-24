@@ -12642,6 +12642,25 @@ TEST(QuicRegistryIndex, AnIndexShortOfAKeyLeavesTheClosesWalkingUntilOneMakesItA
     EXPECT_TRUE(door::counted(registry));
 }
 
+/**
+ * @test A session put in through sessions() that leaves through the registry leaves the index's count as it was
+ * @brief Huly QB-1284: the index was never told of it. Counted out all the same, in a registry whose index counts none,
+ *        the count passed under zero: it was the table's size no more, and every close walked until one made the index
+ *        again.
+ */
+TEST(QuicRegistryIndex, ASessionPutInThroughSessionsLeavesNoTraceInTheIndexesCount) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_index_test::Registry>;
+    quic_adapter_index_test::Registry registry;
+    registry.sessions().emplace(qb::io::async::quic::stream_key{5, 0}, std::make_shared<quic_adapter_index_test::StreamOnly>(0));
+    registry.unregisterSession(5, 0);
+    ASSERT_EQ(registry.session_count(), 0u);
+    EXPECT_TRUE(door::counted(registry)) << "the index counted out a session it was never told of";
+    ASSERT_NE(registry.registerSession(6, 0), nullptr);
+    EXPECT_TRUE(door::counted(registry));
+    registry.clearSessions(6);
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+
 namespace quic_adapter_close_test {
 
 struct Registry;
@@ -12881,6 +12900,29 @@ struct probe {
 
 } // namespace quic_adapter_end_test
 
+namespace qb::io::async::quic {
+/// The door a case reads the index of a registry being destroyed through (the product declares it, and never defines it).
+template <>
+struct io_handler_test_peer<quic_adapter_end_test::Registry> {
+    using handler = io_handler<quic_adapter_end_test::Registry, quic_adapter_end_test::Session>;
+    /// Data for a stream, fed as a facade of one's own feeds it: a stream refused a session is remembered as ended.
+    static void
+    feed(handler &h, std::uint64_t connection_id, std::uint64_t stream_id) {
+        event::stream_data data;
+        data.connection_id = connection_id;
+        data.id            = stream_id;
+        data.payload       = "data";
+        static_cast<void>(h.feed_stream_data(data));
+    }
+    /// The stream ids a connection's close reads.
+    static std::size_t
+    listed(handler const &h, std::uint64_t connection_id) {
+        const auto it = h._keys_of.find(connection_id);
+        return it == h._keys_of.end() ? 0 : it->second.first.size();
+    }
+};
+} // namespace qb::io::async::quic
+
 /**
  * @test A registry destroyed with its sessions lets them go while all of it lives, and takes nothing in meanwhile
  * @brief Huly QB-1284: the registry's destructor was defaulted and its table its first member: the sessions taken out,
@@ -12912,6 +12954,28 @@ TEST(QuicRegistryEnd, ARegistryBeingDestroyedAdmitsNoSession) {
     ASSERT_TRUE(asked);
     EXPECT_EQ(admitted, nullptr) << "a registry being destroyed admitted a session";
     EXPECT_EQ(quic_adapter_end_test::seen.order.size(), 12u);
+}
+
+/**
+ * @test A registry being destroyed lists no key it still takes in
+ * @brief Huly QB-1284: data a session's destructor feeds is refused a session, and its stream remembered as ended. No
+ *        close will read the index of a registry that ends: listing the stream asked for memory to no use.
+ */
+TEST(QuicRegistryEnd, ARegistryBeingDestroyedListsNoKeyItTakesIn) {
+    using door = qb::io::async::quic::io_handler_test_peer<quic_adapter_end_test::Registry>;
+    using quic_adapter_end_test::seen;
+    auto        registry = quic_adapter_end_test::filled();
+    bool        taken_in = false;
+    std::size_t listed   = 0;
+    seen.armed           = [&] {
+        door::feed(*seen.registry, 9, 0);
+        taken_in = seen.registry->is_ended_stream(9, 0);
+        listed   = door::listed(*seen.registry, 9);
+    };
+    registry.reset();
+    ASSERT_TRUE(taken_in) << "no key was taken in: the case proves nothing";
+    EXPECT_EQ(listed, 0u) << "a registry being destroyed listed a key";
+    EXPECT_EQ(seen.order.size(), 12u);
 }
 
 /// The control: a registry that lets its sessions go in its own destructor's body first, as the close tests' do.
