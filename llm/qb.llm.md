@@ -514,16 +514,19 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   return that datagram as it is built, no longer the object: `auto &&r` and `auto r` hold it by name as `publish()`
   returns it, `const auto &r` too (no `<<`, its end delayed to that scope's end), `auto &r` does not compile, and past a
   second `<<` a name binds a builder that ended with its statement. An operand is taken by the datagram's own `<<` and
-  written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<`
-  TEMPLATE for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves no datagram object:
-  for a const operand that comes first it receives the OBJECT -- `return s << a << b;` does not compile, a body of
-  statements publishes a datagram a statement --; a const operand anywhere else (a later operand, `publish(x)`,
-  `publish() << x`) g++, clang and clang-cl read as ambiguous with the builder's own `<<` or the pipe's, and MSVC takes
-  the template where it can bind the builder (`publish(x)`, a third operand on: one datagram) and fails inside the
-  pipe elsewhere (C2665, `std::to_string`); a NON-const operand first is ambiguous, as on a stream object, and anywhere
-  else the builder's or the pipe's own `<<` binds it better than the template's `T const &` and the pipe's generic
-  put fails (`std::to_string`, on g++, clang, MSVC and clang-cl alike); give T a `qb::allocator::pipe<char>::put<T>`
-  specialization instead (qb's own hook, `qb::json`'s: every position, every compiler) or format it first. That put
+  written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<` TEMPLATE
+  for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves a datagram object again: a
+  const operand after the first of a chain -- 3.3.0's octets, in the expression's one datagram --, an operand of
+  `publish()` and one chained to what `publish()` returned (both ambiguous in 3.3.0) are given the DATAGRAM being
+  built for their stream, and what the operator writes there, one chain or several statements, goes into that one
+  datagram (the builder's own `<<` is a member of a base of it: the application's template is the better match for it,
+  as it is for the object). A const operand that comes FIRST on the object, `*this << x`, is given the object, as in
+  3.3.0: written `return s << a << b;` it no longer compiles (the builder is no `S &`), and written as statements it
+  publishes one datagram a statement. A NON-const operand or an rvalue for a template that takes `T const &` is not
+  portable: first on the object it is ambiguous, as on a stream object; to `publish()`, which 3.3.0 did not compile,
+  clang refuses it as ambiguous and g++ takes the template. Pass it const, or give T a
+  `qb::allocator::pipe<char>::put<T>` specialization (qb's own hook, `qb::json`'s: every position, every compiler), or
+  format it first. That put
   appends to the pipe it is given and must not TOUCH the object it is put into -- no publish to it, no raw `out()`
   append, no `publish_to()`, no other destination, no `write()`, no read, no `close()`: the datagram's record is
   half-written while a put runs (a build without NDEBUG asserts it where the touch is made; in a release build the

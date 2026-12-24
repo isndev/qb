@@ -977,7 +977,7 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
  */
 template <typename stream, typename Pipe>
 requires(std::is_same_v<Pipe, qb::allocator::pipe<char>> && !std::is_same_v<stream, qb::allocator::pipe<char>>
-         && !qb::io::async::detail::has_io_base<stream>)
+         && !qb::io::async::detail::puts_pipes_itself<stream>)
 stream &
 operator<<(stream &os, Pipe const &p) {
     os << std::string_view(p.begin(), p.size());
