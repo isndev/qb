@@ -4714,3 +4714,682 @@ TEST(UnorderedMapContract, ThePartARangeEraseTakesLeavesAFlatTableBeforeItsFirst
     EXPECT_GE(inside, 1000);
     EXPECT_GE(farther, 1000);
 }
+
+// ---------------------------------------------------------------------------
+// The insertion that makes the table grow (Huly QB-1284): what it is given may be in the table, and may be refused
+// ---------------------------------------------------------------------------
+namespace unordered_map_growing_test {
+
+inline std::string
+text(int k) { ///< longer than a string holds in its own body: read after its entry died, it is freed memory
+    return "a text that lives on the heap, number " + std::to_string(k);
+}
+
+/// Eight texts a slot: the flat table reaches the limit of its search long before its load factor.
+struct crowded {
+    std::size_t
+    operator()(std::string const &key) const {
+        const auto at = key.rfind(' ');
+        return at == std::string::npos ? 0 : static_cast<std::size_t>(std::stoi(key.substr(at)) / 8);
+    }
+};
+
+inline long granted = -1; ///< the allocations still granted, all of them when negative
+template <typename T>
+struct refusing : std::allocator<T> {
+    refusing() = default;
+    template <typename U>
+    refusing(refusing<U> const &) noexcept {}
+    template <typename U>
+    struct rebind {
+        using other = refusing<U>;
+    };
+    T *
+    allocate(std::size_t n) {
+        if (granted == 0)
+            throw std::bad_alloc();
+        granted -= granted > 0;
+        return std::allocator<T>::allocate(n);
+    }
+};
+
+struct in_nodes {
+    template <typename K, typename V, typename H>
+    using map = qb::unordered_map<K, V, H, std::equal_to<K>, refusing<std::pair<K, V>>>;
+    template <typename H>
+    using set                   = qb::unordered_set<std::string, H>;
+    static constexpr bool slots = false;
+};
+struct in_slots {
+    template <typename K, typename V, typename H>
+    using map = qb::unordered_flat_map<K, V, H, std::equal_to<K>, refusing<std::pair<K, V>>>;
+    template <typename H>
+    using set                   = qb::unordered_flat_set<std::string, H>;
+    static constexpr bool slots = true;
+};
+
+/// How often the table grew, by the reason it had: its load factor, or the limit of its search.
+struct growths {
+    int by_the_factor = 0, by_the_limit = 0;
+    template <typename Table, typename Insert>
+    void
+    see(Table &table, Insert &&insert) {
+        const auto slots = table.bucket_count();
+        const bool full  = static_cast<double>(table.size() + 1) > static_cast<double>(slots) * static_cast<double>(table.max_load_factor());
+        insert();
+        if (table.bucket_count() > slots)
+            ++(full ? by_the_factor : by_the_limit);
+    }
+};
+
+template <typename Table>
+void
+fill(Table &table, int entries) {
+    table.max_load_factor(0.9f);
+    for (int k = 0; k < entries; ++k)
+        table.emplace(text(k), text(1000 + k));
+}
+template <typename Table>
+void
+expect_filled(Table &table, int entries) {
+    ASSERT_EQ(table.size(), static_cast<std::size_t>(entries));
+    for (int k = 0; k < entries; ++k) {
+        const auto found = table.find(text(k));
+        ASSERT_NE(found, table.end()) << "entry " << k << " of " << entries;
+        EXPECT_EQ(found->second, text(1000 + k));
+    }
+}
+
+/// A key changed where it is, its entry left where the former key filed it: one the table does not find there.
+template <typename Table>
+void
+change_in_place(Table &table, std::string &key) {
+    int k = 5000;
+    do
+        key = text(k++);
+    while (table.find(std::string(key)) != table.end());
+}
+
+/// Puts its table's own text in it, by a reference to an entry still to die, when the table lets it go.
+struct naming {
+    using table_type  = qb::unordered_map<std::string, naming>;
+    table_type *table = nullptr;
+    std::string name;
+    naming(table_type *t, std::string n)
+        : table(t)
+        , name(std::move(n)) {}
+    naming(naming const &) = delete;
+    ~naming() {
+        if (table && table->size() == 7)
+            table->try_emplace(table->begin()->second.name, nullptr, "put");
+    }
+};
+
+/// Ten numbers a slot, the next ten in the next one: 20 to 23 stand in the slots 2 to 5 and 10 in the slot 1; then 11
+/// takes the slot of 20, which pushes on the three behind it, and 23 has no slot left in reach. Three slots are free.
+struct by_ten {
+    using hash_policy = ska::power_of_two_hash_policy;
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 10);
+    }
+};
+template <typename Value>
+struct about_to_push {
+    using map = in_slots::map<int, Value, by_ten>;
+    map table;
+    explicit about_to_push(Value const &value) {
+        table.max_load_factor(0.9f);
+        for (int k : {20, 21, 22, 23, 10})
+            table.emplace(k, value);
+        EXPECT_EQ(table.bucket_count(), 8u);
+    }
+    void
+    expect_whole(std::size_t slots) {
+        EXPECT_EQ(table.bucket_count(), slots);
+        EXPECT_EQ(table.size(), 5u + (table.count(11) != 0));
+        std::size_t walked = 0;
+        for (auto const &entry : table)
+            walked += table.count(entry.first);
+        EXPECT_EQ(walked, table.size());
+        for (int k : {20, 21, 22, 23, 10})
+            EXPECT_TRUE(table.contains(k)) << k;
+    }
+};
+
+/// A value made of a number and of nothing when it is refused.
+struct refused_value {
+    int number;
+    explicit refused_value(int n)
+        : number(n) {
+        if (n < 0)
+            throw std::invalid_argument("refused");
+    }
+};
+} // namespace unordered_map_growing_test
+
+template <typename Tables>
+class TableGrowing : public ::testing::Test {
+protected:
+    void
+    TearDown() override {
+        unordered_map_growing_test::granted = -1;
+    }
+};
+using GrowingTables = ::testing::Types<unordered_map_growing_test::in_nodes, unordered_map_growing_test::in_slots>;
+TYPED_TEST_SUITE(TableGrowing, GrowingTables);
+
+template <typename Tables, typename Hash>
+unordered_map_growing_test::growths
+insert_what_the_table_holds() {
+    using namespace unordered_map_growing_test;
+    using map = typename Tables::template map<std::string, std::string, Hash>;
+    using set = typename Tables::template set<Hash>;
+    growths grown;
+    for (int entries = 1; entries <= 40; ++entries) {
+        for (int way = 0; way < 14; ++way) {
+            map table;
+            fill(table, entries);
+            auto at = table.begin();
+            for (int k = 0; k < entries / 2; ++k)
+                ++at;
+            std::string key = at->second, value = "put";
+            grown.see(table, [&] {
+                switch (way) {
+                    case 0: // the key: a mapped value
+                        table.emplace(at->second, "put");
+                        break;
+                    case 1:
+                        table.emplace(std::as_const(at->second), "put");
+                        break;
+                    case 2:
+                        table.emplace(std::move(at->second), "put");
+                        break;
+                    case 3:
+                        table[at->second] = "put";
+                        break;
+                    case 4:
+                        table[std::as_const(at->second)] = "put";
+                        break;
+                    case 5:
+                        table.try_emplace(at->second, "put");
+                        break;
+                    case 6: // a pointer into a text short enough to live in its entry
+                        at->second = "short";
+                        key        = "short";
+                        table.emplace(at->second.c_str(), "put");
+                        break;
+                    case 7: // the mapped value
+                        value = std::exchange(key, text(5000));
+                        table.emplace(key, at->second);
+                        break;
+                    case 8:
+                        value = std::exchange(key, text(5000));
+                        table.emplace(key, std::as_const(at->second));
+                        break;
+                    case 9:
+                        value = std::exchange(key, text(5000));
+                        table.try_emplace(key, at->second);
+                        break;
+                    case 10: // both
+                        value = key;
+                        table.emplace(at->second, at->second);
+                        break;
+                    case 11: // an entry whose key is not the one it was filed under
+                        change_in_place(table, at->first);
+                        key = at->first;
+                        table.insert(std::as_const(*at));
+                        break;
+                    case 12:
+                        change_in_place(table, at->first);
+                        key = at->first;
+                        table.emplace(at->first, "put");
+                        break;
+                    case 13:
+                        change_in_place(table, at->first);
+                        key              = at->first;
+                        table[at->first] = "put";
+                        break;
+                }
+            });
+            const auto found = table.find(key);
+            EXPECT_NE(found, table.end()) << "way " << way << ", " << entries << " entries";
+            if (found == table.end())
+                continue;
+            if (way < 11) { // from there on the entry changed in place holds the key as well
+                EXPECT_EQ(found->second, value) << "way " << way << ", " << entries << " entries";
+                EXPECT_EQ(table.size(), static_cast<std::size_t>(entries) + 1) << "way " << way;
+                EXPECT_EQ(table[table.begin()->first], table.begin()->second); // held already: nothing is put in
+                EXPECT_EQ(table.size(), static_cast<std::size_t>(entries) + 1) << "way " << way;
+            }
+        }
+        for (int way = 0; way < 3; ++way) {
+            set table;
+            table.max_load_factor(0.9f);
+            for (int k = 0; k < entries; ++k)
+                table.insert(text(k));
+            auto &changed = const_cast<std::string &>(*table.begin());
+            change_in_place(table, changed);
+            const std::string key = changed;
+            grown.see(table, [&] {
+                switch (way) {
+                    case 0:
+                        table.insert(std::as_const(changed));
+                        break;
+                    case 1:
+                        table.emplace(changed);
+                        break;
+                    case 2:
+                        table.insert(std::move(changed));
+                        break;
+                }
+            });
+            EXPECT_TRUE(table.contains(key)) << "way " << way << ", " << entries << " entries";
+        }
+    }
+    return grown;
+}
+
+// The insertion that grows the table reads what it is given where it is, in an entry of that table: a mapped value
+// taken for the new key, a value copied to another key, both, a key changed in place since its entry was filed.
+TYPED_TEST(TableGrowing, WhatIsInsertedMayBeReadInTheTableThatGrows) {
+    using namespace unordered_map_growing_test;
+    const auto wide = insert_what_the_table_holds<TypeParam, std::hash<std::string>>();
+    EXPECT_GE(wide.by_the_factor, 50);
+    const auto close = insert_what_the_table_holds<TypeParam, crowded>();
+    EXPECT_GE(close.by_the_factor + close.by_the_limit, 50);
+    EXPECT_EQ(close.by_the_limit >= 30, TypeParam::slots) << close.by_the_limit;
+}
+
+// The same from a value's destructor during clear(): the entry the key is read in is one still to die.
+TEST(UnorderedMapContract, WhatIsInsertedDuringClearMayBeReadInAnEntryStillToDie) {
+    using namespace unordered_map_growing_test;
+    naming::table_type table;
+    for (int k = 0; k < 8; ++k)
+        table.try_emplace(text(k), &table, text(1000 + k));
+    table.clear();
+    ASSERT_EQ(table.size(), 1u);
+    EXPECT_EQ(table.begin()->first.substr(0, 38), text(0).substr(0, 38));
+    EXPECT_EQ(table.begin()->second.name, "put");
+    EXPECT_TRUE(table.contains(std::string(table.begin()->first)));
+}
+
+// An allocation refused to the insertion that grows the table: the key and the value given up to it are still the
+// caller's, the table holds what it held and finds it, and the same insertion does what it says once memory is there.
+TYPED_TEST(TableGrowing, AnAllocationRefusedTakesNothingFromTheCallerNorFromTheTable) {
+    using namespace unordered_map_growing_test;
+    using map = typename TypeParam::template map<std::string, std::string, crowded>;
+    growths grown;
+    for (int entries = 0; entries <= 40; ++entries) {
+        for (int way = 0; way < 3; ++way) {
+            map table;
+            fill(table, entries);
+            const auto insert = [&](std::string &key, std::string &value) {
+                if (way == 0)
+                    table.emplace(std::move(key), std::move(value));
+                else if (way == 1)
+                    table[std::move(key)] = std::move(value);
+                else
+                    table.emplace(std::as_const(key), std::as_const(value));
+            };
+            std::string key = text(entries), value = text(1000 + entries);
+            const auto  slots  = table.bucket_count();
+            bool        thrown = false;
+            granted            = 0;
+            try {
+                insert(key, value);
+            } catch (std::bad_alloc const &) {
+                thrown = true;
+            }
+            granted = -1;
+            if (thrown) {
+                EXPECT_EQ(key, text(entries)) << "way " << way << ", " << entries << " entries";
+                EXPECT_EQ(value, text(1000 + entries)) << "way " << way << ", " << entries << " entries";
+                EXPECT_EQ(table.bucket_count(), slots);
+                expect_filled(table, entries);
+                grown.see(table, [&] { insert(key, value); });
+            }
+            expect_filled(table, entries + 1);
+        }
+    }
+    EXPECT_GE(grown.by_the_factor + grown.by_the_limit, 12);
+    EXPECT_EQ(grown.by_the_limit >= 6, TypeParam::slots) << grown.by_the_limit;
+}
+
+// A value whose constructor throws in that insertion: the table is as it was, its slots too in the flat table.
+TYPED_TEST(TableGrowing, AValueThatIsNotMadeLeavesTheTableAsItWas) {
+    using namespace unordered_map_growing_test;
+    using map = typename TypeParam::template map<std::string, refused_value, crowded>;
+    for (int entries = 0; entries <= 40; ++entries) {
+        map table;
+        table.max_load_factor(0.9f);
+        for (int k = 0; k < entries; ++k)
+            table.emplace(text(k), k);
+        const auto slots = table.bucket_count();
+        EXPECT_THROW(table.emplace(text(entries), -1), std::invalid_argument);
+        if (TypeParam::slots && entries) {
+            EXPECT_EQ(table.bucket_count(), slots) << entries;
+        }
+        EXPECT_EQ(table.size(), static_cast<std::size_t>(entries));
+        for (int k = 0; k < entries; ++k) {
+            const auto found = table.find(text(k));
+            ASSERT_NE(found, table.end()) << "entry " << k << " of " << entries;
+            EXPECT_EQ(found->second.number, k);
+        }
+        EXPECT_FALSE(table.contains(text(entries)));
+    }
+}
+
+// What goes too far is not what is inserted but an entry it pushes on. Refused, that entry goes back where find() looks
+// for it -- in 3.3.0 it stayed in the slot of the value inserted, before its own, out of reach until the next growth --,
+// and so does a value given whole; a key and a value given one by one may be lost, as in 3.3.0.
+TEST(UnorderedMapContract, AnEntryPushedTooFarGoesBackWhenNothingIsInserted) {
+    using namespace unordered_map_growing_test;
+    {
+        about_to_push<std::string>  t(text(1));
+        std::pair<int, std::string> whole(11, text(2));
+        for (int way = 0; way < 3; ++way) {
+            std::string value = text(2);
+            granted           = 0;
+            if (way == 0)
+                EXPECT_THROW(t.table.emplace(11, std::move(value)), std::bad_alloc);
+            else if (way == 1)
+                EXPECT_THROW(t.table.insert(std::move(whole)), std::bad_alloc);
+            else
+                EXPECT_THROW(t.table.try_emplace(11, std::move(value)), std::bad_alloc);
+            granted = -1;
+            t.expect_whole(8);
+            EXPECT_FALSE(t.table.contains(11));
+        }
+        EXPECT_EQ(whole.second, text(2));
+        t.table.insert(std::move(whole));
+        t.expect_whole(32); // 16 slots have the same limit
+        EXPECT_EQ(t.table.at(11), text(2));
+    }
+    {
+        about_to_push<refused_value> t(refused_value(1));
+        EXPECT_THROW(t.table.emplace(11, -1), std::invalid_argument);
+        t.expect_whole(8);
+        EXPECT_FALSE(t.table.contains(11));
+    }
+    {
+        about_to_push<std::string> t(text(1));
+        t.table.emplace(11, t.table.find(23)->second);
+        t.expect_whole(32);
+        EXPECT_EQ(t.table.at(11), text(1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A refused allocation, wherever it falls (Huly QB-1284)
+// ---------------------------------------------------------------------------
+namespace unordered_map_refused_test {
+
+using unordered_map_growing_test::granted;
+using unordered_map_growing_test::refusing;
+
+inline long hashes_left = -1, faults_left = 0; ///< the hashes before the first that throws, never when negative; how many throw
+struct fault {};
+
+/// The slot of a key is chosen by the test: `Policy` takes the hash as it is, or not.
+template <typename Policy>
+struct by_hundred {
+    using hash_policy = Policy;
+    std::size_t
+    operator()(int key) const {
+        if (hashes_left > 0)
+            --hashes_left;
+        else if (hashes_left == 0 && faults_left > 0) {
+            --faults_left;
+            throw fault{};
+        }
+        return static_cast<std::size_t>(key / 100);
+    }
+};
+template <typename Policy>
+using map_of =
+    qb::unordered_flat_map<int, std::shared_ptr<int>, by_hundred<Policy>, std::equal_to<int>, refusing<std::pair<int, std::shared_ptr<int>>>>;
+
+/// A number whose destructor throws once, after so many deaths of values moved from; never when negative.
+struct throws_moved_from {
+    static inline long deaths_left = -1;
+    int                number;
+    explicit throws_moved_from(int n)
+        : number(n) {}
+    throws_moved_from(throws_moved_from &&other) noexcept
+        : number(std::exchange(other.number, -1)) {}
+    throws_moved_from &
+    operator=(throws_moved_from &&other) noexcept {
+        number = std::exchange(other.number, -1);
+        return *this;
+    }
+    ~throws_moved_from() noexcept(false) {
+        if (number == -1 && deaths_left >= 0 && deaths_left-- == 0)
+            throw fault{};
+    }
+};
+
+/// Every key found, with its value, once; as many as size() says.
+template <typename Map>
+bool
+holds(Map const &map, std::set<int> const &keys) {
+    std::multiset<int> walked;
+    for (auto const &entry : map) {
+        walked.insert(entry.first);
+        if (!entry.second || *entry.second != entry.first)
+            return false;
+    }
+    for (int k : keys) {
+        const auto found = map.find(k);
+        if (found == map.end() || found->first != k)
+            return false;
+    }
+    return map.size() == keys.size() && walked == std::multiset<int>(keys.begin(), keys.end());
+}
+
+/// Where each entry stands, in the order of a walk.
+template <typename Map>
+std::vector<std::pair<void const *, int>>
+places(Map const &map) {
+    std::vector<std::pair<void const *, int>> seen;
+    for (auto const &entry : map)
+        seen.emplace_back(&entry, entry.first);
+    return seen;
+}
+
+struct tally {
+    int refused = 0, second = 0; ///< operations refused, and refused after an allocation that was granted
+};
+
+/// `change` asked of a table of these keys with 0, 1, 2... allocations granted, until it is done: each time it is refused
+/// the table holds what it held, and does what is asked of it after: that change, or the erase of each entry. Refused the
+/// first allocation, it has every entry in the slot it had: a reference to one is still good.
+template <typename Map, typename Fill, typename Change>
+void
+refuse_each(Fill &&fill, std::set<int> const &before, std::set<int> const &after, Change &&change, tally &seen) {
+    for (long grants = 0; grants < 40; ++grants) {
+        Map map;
+        fill(map);
+        ASSERT_TRUE(holds(map, before));
+        const auto stood   = places(map);
+        bool       refused = false;
+        granted            = grants;
+        try {
+            change(map);
+        } catch (std::bad_alloc const &) {
+            refused = true;
+        }
+        granted = -1;
+        if (!refused) {
+            EXPECT_TRUE(holds(map, after));
+            return;
+        }
+        ++seen.refused;
+        seen.second += grants > 0;
+        ASSERT_TRUE(holds(map, before)) << "after " << grants << " allocations granted";
+        if (grants == 0) {
+            ASSERT_EQ(places(map), stood);
+        }
+        auto left = before;
+        if (seen.refused % 2) {
+            change(map);
+            left = after;
+            ASSERT_TRUE(holds(map, left)) << "after " << grants << " allocations granted";
+        }
+        while (!left.empty()) {
+            ASSERT_EQ(map.erase(*left.begin()), 1u);
+            left.erase(left.begin());
+            ASSERT_TRUE(holds(map, left)) << "after " << grants << " allocations granted";
+        }
+    }
+    FAIL() << "refused forty times";
+}
+
+template <typename Policy>
+tally
+refuse_everywhere() {
+    using map = map_of<Policy>;
+    tally         seen;
+    std::uint32_t state = 12345;
+    const auto    next  = [&state](std::uint32_t below) { // the same numbers on every platform
+        state = state * 1664525u + 1013904223u;
+        return static_cast<int>((state >> 8) % below);
+    };
+    for (int round = 0; round < 400; ++round) {
+        std::vector<int> order;
+        std::set<int>    keys;
+        const int        entries = 1 + next(12), homes = 1 + next(round % 2 ? 4 : 32); // a slot of twelve asks for 4 096
+        while (static_cast<int>(keys.size()) < entries) {
+            const int key = 100 * next(static_cast<std::uint32_t>(homes)) + next(12);
+            if (keys.insert(key).second)
+                order.push_back(key);
+        }
+        const int  gone = next(3) ? 0 : next(static_cast<std::uint32_t>(entries));
+        const auto fill = [&](map &m) {
+            m.max_load_factor(round % 3 ? 0.9f : 0.5f);
+            for (int k : order)
+                m.emplace(k, std::make_shared<int>(k));
+            for (int i = 0; i < gone; ++i)
+                m.erase(order[static_cast<std::size_t>(i)]);
+            if (round % 5 == 0) // more entries than the factor now allows
+                m.max_load_factor(0.25f);
+        };
+        for (int i = 0; i < gone; ++i)
+            keys.erase(order[static_cast<std::size_t>(i)]);
+        int added;
+        do
+            added = 100 * next(static_cast<std::uint32_t>(homes)) + next(50);
+        while (keys.count(added));
+        auto with = keys;
+        with.insert(added);
+        const auto value = std::make_shared<int>(added);
+        refuse_each<map>(fill, keys, with, [&](map &m) { m.emplace(added, value); }, seen);
+        refuse_each<map>(fill, keys, with, [&](map &m) { m.try_emplace(added, value); }, seen);
+        refuse_each<map>(fill, keys, keys, [&](map &m) { m.rehash(0); }, seen);
+        refuse_each<map>(fill, keys, keys, [&](map &m) { m.rehash(2 * m.bucket_count()); }, seen);
+        if (::testing::Test::HasFatalFailure() || ::testing::Test::HasNonfatalFailure()) {
+            ADD_FAILURE() << "round " << round;
+            break;
+        }
+    }
+    return seen;
+}
+} // namespace unordered_map_refused_test
+
+// Whatever allocation of an insertion or of a rehash is refused -- the larger slots, those of a second growth in a row,
+// those of a growth while the values move --, every entry is still there and found, once, and the table goes on.
+TEST(UnorderedMapContract, AnAllocationRefusedAnywhereLeavesTheFlatTableWhole) {
+    using namespace unordered_map_refused_test;
+    for (const tally seen :
+         {refuse_everywhere<ska::fibonacci_hash_policy>(), refuse_everywhere<ska::power_of_two_hash_policy>(),
+          refuse_everywhere<ska::prime_number_hash_policy>()}) {
+        EXPECT_GE(seen.refused, 600);
+        EXPECT_GE(seen.second, 60);
+    }
+}
+
+// A hash that throws while the values move to larger slots: they are all there again, in the slots they had. One that
+// throws for some of them again as they come back lets go of those: destroyed, counted out, the others found. The same
+// under a factor lowered since, and in an insertion that has pushed entries on.
+TEST(UnorderedMapContract, AHashThatThrowsWhileTheFlatTableGrowsLeavesItWhole) {
+    using namespace unordered_map_refused_test;
+    const std::set<int> spread = {100, 200, 201, 300, 700, 800, 801, 900}, close = {100, 200, 201, 202, 203};
+    for (const bool pushed : {false, true})
+        for (const float factor : {0.9f, 0.1f})
+            for (const int faults : {1, 2, 4, 100})
+                for (int before = 0; before < (pushed ? 5 : 8); ++before) {
+                    if (pushed && factor < 0.5f)
+                        continue; // the factor asks for the growth
+                    SCOPED_TRACE(::testing::Message() << (pushed ? "pushed, " : "") << faults << " throw after " << before);
+                    auto const                           &keys = pushed ? close : spread;
+                    map_of<ska::power_of_two_hash_policy> map;
+                    map.max_load_factor(0.9f);
+                    for (int k : keys)
+                        map.emplace(k, std::make_shared<int>(k));
+                    map.max_load_factor(factor);
+                    std::vector<std::weak_ptr<int>> values;
+                    for (auto const &entry : map)
+                        values.push_back(entry.second);
+                    const auto slots = map.bucket_count();
+                    hashes_left      = before + pushed; // the insertion's own hash is the first
+                    faults_left      = faults;
+                    if (pushed) {
+                        EXPECT_THROW(map.emplace(101, std::make_shared<int>(101)), fault);
+                    } else {
+                        EXPECT_THROW(map.rehash(2 * slots), fault);
+                    }
+                    hashes_left = -1;
+                    EXPECT_EQ(map.bucket_count(), slots);
+                    std::set<int> left;
+                    for (auto const &entry : map)
+                        left.insert(entry.first);
+                    EXPECT_TRUE(holds(map, left));
+                    EXPECT_EQ(left.size(), keys.size() - static_cast<std::size_t>(std::min(faults - 1, before))); // those that had moved
+                    EXPECT_EQ(std::count_if(values.begin(), values.end(), [](auto const &v) { return !v.expired(); }),
+                              static_cast<std::ptrdiff_t>(left.size()));
+                    while (!left.empty()) {
+                        EXPECT_EQ(map.erase(*left.rbegin()), 1u);
+                        left.erase(std::prev(left.end()));
+                        EXPECT_TRUE(holds(map, left));
+                    }
+                    map.emplace(5000, std::make_shared<int>(5000));
+                    EXPECT_TRUE(holds(map, {5000}));
+                }
+}
+
+// A flat table with slots and no entry takes others: the former are freed.
+TEST(UnorderedMapContract, AnEmptyFlatTableChangesItsSlots) {
+    using namespace unordered_map_refused_test;
+    map_of<ska::fibonacci_hash_policy> map;
+    map.rehash(8);
+    map.rehash(64);
+    EXPECT_EQ(map.bucket_count(), 64u);
+    map.emplace(1, std::make_shared<int>(1));
+    map.erase(1);
+    map.rehash(16);
+    EXPECT_EQ(map.bucket_count(), 16u);
+    map.emplace(1, std::make_shared<int>(1));
+    EXPECT_TRUE(holds(map, {1}));
+}
+
+// The same for a destructor that throws as a value moved to its new slot is destroyed in the former one.
+TEST(UnorderedMapContract, ADestructorThatThrowsWhileTheFlatTableGrowsLeavesItWhole) {
+    using namespace unordered_map_refused_test;
+    for (int before = 0; before < 8; ++before) {
+        qb::unordered_flat_map<int, throws_moved_from, by_hundred<ska::power_of_two_hash_policy>> map;
+        const std::set<int> keys = {100, 200, 201, 300, 700, 800, 801, 900};
+        for (int k : keys)
+            map.try_emplace(k, k);
+        const auto slots               = map.bucket_count();
+        throws_moved_from::deaths_left = before;
+        EXPECT_THROW(map.rehash(2 * slots), fault);
+        throws_moved_from::deaths_left = -1;
+        EXPECT_EQ(map.bucket_count(), slots);
+        EXPECT_EQ(map.size(), keys.size());
+        for (int k : keys) {
+            const auto found = map.find(k);
+            ASSERT_NE(found, map.end()) << k << ", thrown after " << before;
+            EXPECT_EQ(found->second.number, k);
+        }
+    }
+}

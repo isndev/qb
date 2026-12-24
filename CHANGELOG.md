@@ -1819,6 +1819,18 @@ policy.
 
 ### Fixed
 
+- **What an insertion is given may be in its flat table (Huly QB-1284).** An insertion that made a
+  `qb::unordered_flat_map` or a `qb::unordered_flat_set` grow moved the values to their new slots, then read the key
+  and the value it was given: when these were references into the table -- `map.emplace(key, map.at(other))`,
+  `map[map.begin()->second]`, `insert()`, `try_emplace()`, a set's `emplace()` --, it read a value moved from, in
+  slots already freed. They are read first, once the larger slots are there. And an allocation refused leaves the
+  table whole, every entry found, once: a refused growth could leave an entry counted and out of reach, and a growth
+  refused while another moved the values lost those not moved yet. The same goes for a hash or a value's destructor
+  that throws as the values move; an entry whose hash throws again as it goes back is destroyed, once, and counted
+  out. 3.3.0 has all of these defects. What was given stays the caller's when nothing is inserted, but a key or a
+  value given up (`std::move`) may be lost, as in 3.3.0, in three places: where an entry pushed on by the new one
+  finds no slot, in a second growth in a row, and in `try_emplace()`.
+
 - **A `qb::unordered_map` is whole after a hash, a comparison, an allocation or a value's destructor that throws, and
   loses no entry to its maximum load factor (Huly QB-1284).** In 3.3.0, and for `qb::unordered_set` too:
   - A hash that threw while the table took another array -- an insertion that grew it, `rehash()`, `reserve()` -- left
