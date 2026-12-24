@@ -23,15 +23,28 @@
 # INSIDE this submodule; the superproject's dev/agent/llm-guard.py covers it (and keeps
 # reading llm/ too, from where it can see qb and all three modules at once).
 #
-# Usage:  ./scripts/doc-lint.sh        (run from the qb root)
+# Usage:  ./scripts/doc-lint.sh [--base <commit>]        (run from the qb root)
+#         with --base, the CHANGELOG is also compared with the one of the commit HEAD and <commit> share (section 5)
 #
 set -uo pipefail
+
+case "$#:${1:-}" in
+  0:) BASE="" ;;
+  2:--base) BASE="$2" ;;
+  *) echo "usage: $0 [--base <commit>]" >&2; exit 2 ;;
+esac
 
 # Resolve the qb root as the parent of this script's directory.
 # `python3` is not a given on Windows hosts (the launcher is `py`, the binary `python`);
 # resolve it once so a direct invocation of this script works everywhere verify.sh's shim
 # is not wrapping it. A no-op wherever python3 exists.
 command -v python3 >/dev/null 2>&1 || python3() { python "$@"; }
+
+# The run ends within a bound, what it starts with it: exit 3 and DID NOT END then (scripts/bounded.py). Not under a
+# Windows shell, whose processes are in no group Python can end.
+if [[ -z "${QB_GUARD_UNDER_A_BOUND:-}" && "${OSTYPE:-}" != msys* && "${OSTYPE:-}" != cygwin* ]]; then
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/bounded.py" 540 "${BASH}" "${BASH_SOURCE[0]}" "$@"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -269,11 +282,23 @@ echo "== 5. CHANGELOG [Unreleased] (every sentence ended, every entry on one hea
 # [Unreleased] for four days, under every guard here (Huly QB-1221): nothing read the section whole.
 # The release body is generated from these entries, so check-changelog.py reads them as the
 # superproject's release-gate.sh does; it is shared by the four repositories, byte-identical.
-if command -v python3 >/dev/null 2>&1; then
-  python3 "${SCRIPT_DIR}/check-changelog.py" CHANGELOG.md || fail=1   # run from ${ROOT}, above
-else
+# With --base, no entry of the CHANGELOG this work started from is lost, or it is named by one of its commits.
+if ! command -v python3 >/dev/null 2>&1; then
   red "  python3 not found — check-changelog.py cannot run, and this lint does not pass without it"
   fail=1
+elif [ -z "${BASE:-}" ]; then
+  python3 "${SCRIPT_DIR}/check-changelog.py" CHANGELOG.md || fail=1   # run from ${ROOT}, above
+else
+  before="$(mktemp -d)"
+  if since="$(git merge-base "${BASE}" HEAD)" && git show "${since}:CHANGELOG.md" >"${before}/base.md" &&
+     git log -z --format=%B "${since}..HEAD" >"${before}/said.txt"; then
+    echo "  compared with ${since}, $(git rev-list --count "${since}..HEAD") commit(s) behind HEAD"
+    python3 "${SCRIPT_DIR}/check-changelog.py" --base "${before}/base.md" --named "${before}/said.txt" CHANGELOG.md || fail=1
+  else
+    red "  no CHANGELOG to compare with at '${BASE}': its commit or its file is not in this clone"
+    fail=1
+  fi
+  rm -rf "${before}"
 fi
 
 # ---------------------------------------------------------------------------
