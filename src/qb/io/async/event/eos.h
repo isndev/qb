@@ -39,7 +39,9 @@ namespace qb::io::async::event {
  *
  * It also answers an empty arm: `ready_to_write()`, or `publish()` with no operand, while nothing is
  * queued makes the next write pass find nothing to send and report `eos` -- on every transport, TLS
- * included, since the stream hands no transport an empty write (3.4, Huly QB-1176).
+ * included, since the stream hands no transport an empty write (3.4, Huly QB-1176). The `start()` of an
+ * `output<>` is such a pass: over TLS, when the socket has no room for the handshake flight it sends, its
+ * `eos` comes once that flight has left.
  *
  * This is often used to signal completion of a data transfer or to manage flow control
  * (e.g., stop listening for write readiness on the socket until more data is available).

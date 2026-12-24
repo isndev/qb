@@ -805,6 +805,18 @@ public:
     }
 
     /**
+     * @brief Whether the handshake waits for this side to begin it: a connection this side opened, its ClientHello not
+     *        sent yet.
+     * @details What an async io object asks when it is started: its peer sends nothing before that message, so the
+     *          first read, which sends it, is made when the socket can take a write. False on the server's side, whose
+     *          peer speaks first, and once a step was made. No I/O.
+     */
+    [[nodiscard]] bool
+    begins_handshake() const noexcept {
+        return !_connected && _ssl_handle && SSL_in_before(_ssl_handle.get()) == 1 && SSL_is_server(_ssl_handle.get()) == 0;
+    }
+
+    /**
      * @brief Initiate a non-blocking SSL/TLS connection to a remote URI.
      * @param u The `qb::io::uri` of the remote server. Host from URI is used for SNI.
      * @return 0 on TCP connection progress/success, non-zero error on immediate failure.

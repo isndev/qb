@@ -47,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
@@ -62,6 +63,7 @@
 #include <qb/io/async/destructible.h>
 #include <qb/io/protocol/handshake.h>
 #include <qb/io/protocol/text.h>
+#include <qb/io/stream.h>
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qb/io/tcp/ssl/listener.h>
@@ -2739,4 +2741,428 @@ TEST_F(TlsReadWantsWrite, AClientNotDestroyedInItsHandshakeHandlerGoesOn) {
     EXPECT_EQ(seen.disconnected, 0u);
     client->disconnect();
     EXPECT_TRUE(pump_while_not([&] { return seen.disconnected == 1u; })) << "its own disconnect() never ended it";
+}
+
+// ---- An object drives the handshake its transport is in to its end ------------------------------------------------
+//
+// Whatever half it is -- `input<>`, `output<>`, `io<>` -- and whatever side: with nothing to write, an object started on a
+// TLS transport whose handshake is not over ends it. On the server's side an `output<>` answered nothing before its first
+// publication. On the client's side nothing sent the ClientHello of an `input<>` or an `io<>`: each end waited for the
+// other. Here every object of the six runs with TLS 1.2 and 1.3 against the raw peer.
+
+namespace tls_read_wants_write_test {
+
+constexpr int kDeadline = 77; ///< The reason an object gives when its deadline comes first.
+
+/// What an object's handlers were told.
+struct Told {
+    std::size_t     disconnected = 0;
+    std::size_t     eos          = 0;
+    std::size_t     pings        = 0;
+    int             reason       = -99;
+    std::error_code error;
+    std::string     message;
+
+    void
+    end(const qb::io::async::event::disconnected &event) {
+        ++disconnected;
+        reason  = event.reason;
+        error   = event.error_code;
+        message = event.message;
+    }
+};
+
+/// An object on `input<>` alone, with a deadline.
+template <typename Socket>
+class DriveInput
+    : public qb::io::async::input<DriveInput<Socket>>
+    , public qb::io::istream<Socket>
+    , public qb::io::async::with_timeout<DriveInput<Socket>> {
+    using base = qb::io::async::input<DriveInput>;
+
+public:
+    static constexpr bool reads = true, writes = false;
+    using Protocol = qb::protocol::text::command<DriveInput>;
+    Told told;
+
+    DriveInput()
+        : qb::io::async::with_timeout<DriveInput>(qb::duration::zero()) {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    void
+    on(typename Protocol::message &&message) {
+        told.pings += message.text == "ping";
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        told.end(event);
+    }
+    void
+    on(qb::io::async::event::timer &) {
+        base::disconnect(kDeadline);
+    }
+    [[nodiscard]] int
+    watching() const noexcept {
+        return base::_async_event.events;
+    }
+};
+
+/// An object on `output<>` alone, with a deadline.
+template <typename Socket>
+class DriveOutput
+    : public qb::io::async::output<DriveOutput<Socket>>
+    , public qb::io::ostream<Socket>
+    , public qb::io::async::with_timeout<DriveOutput<Socket>> {
+    using base = qb::io::async::output<DriveOutput>;
+
+public:
+    static constexpr bool reads = false, writes = true;
+    Told                  told;
+
+    DriveOutput()
+        : qb::io::async::with_timeout<DriveOutput>(qb::duration::zero()) {}
+    void
+    on(qb::io::async::event::eos &&) {
+        ++told.eos;
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        told.end(event);
+    }
+    void
+    on(qb::io::async::event::timer &) {
+        base::disconnect(kDeadline);
+    }
+    /// Queues `text` and asks for the write pass that sends it.
+    char *
+    send_text(std::string_view text) {
+        char *const queued = static_cast<qb::io::ostream<Socket> &>(*this).publish(text.data(), text.size());
+        base::ready_to_write();
+        return queued;
+    }
+    [[nodiscard]] int
+    watching() const noexcept {
+        return base::_async_event.events;
+    }
+};
+
+/// An object on `io<>`, with a deadline.
+template <typename Socket>
+class DriveBoth
+    : public qb::io::async::io<DriveBoth<Socket>>
+    , public qb::io::stream<Socket>
+    , public qb::io::async::with_timeout<DriveBoth<Socket>> {
+    using base = qb::io::async::io<DriveBoth>;
+
+public:
+    static constexpr bool reads = true, writes = true;
+    using Protocol = qb::protocol::text::command<DriveBoth>;
+    Told told;
+
+    DriveBoth()
+        : qb::io::async::with_timeout<DriveBoth>(qb::duration::zero()) {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    void
+    on(typename Protocol::message &&message) {
+        told.pings += message.text == "ping";
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++told.eos;
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        told.end(event);
+    }
+    void
+    on(qb::io::async::event::timer &) {
+        base::disconnect(kDeadline);
+    }
+    /// Queues `text` and asks for the write pass that sends it.
+    char *
+    send_text(std::string_view text) {
+        char *const queued = static_cast<qb::io::stream<Socket> &>(*this).publish(text.data(), text.size());
+        base::ready_to_write();
+        return queued;
+    }
+    [[nodiscard]] int
+    watching() const noexcept {
+        return base::_async_event.events;
+    }
+};
+
+/// A TLS transport of the program's own that says neither that it begins a handshake nor how to step one.
+class OwnTlsSocket : public qb::io::tcp::ssl::socket {
+public:
+    bool begins_handshake() const = delete;
+    int  handshake_status()       = delete;
+};
+static_assert(qb::io::async::detail::tls_io<DriveOutput<OwnTlsSocket>> && !qb::io::async::detail::steps_handshake<DriveOutput<OwnTlsSocket>>);
+
+struct Side {
+    const char *name;
+    bool        server; ///< The object is the server's end.
+    int         version;
+};
+constexpr Side kSides[] = {
+    {"the server, TLS 1.3", true, TLS1_3_VERSION},
+    {"the server, TLS 1.2", true, TLS1_2_VERSION},
+    {"the client, TLS 1.3", false, TLS1_3_VERSION},
+    {"the client, TLS 1.2", false, TLS1_2_VERSION}
+};
+
+/// An object of the case's on one side of a connection whose handshake has not begun, the raw peer on the other.
+template <typename Object>
+struct Wired {
+    RawContext context;
+    RawPeer    peer;
+    Object     object;
+
+    Wired(const Side &side, qb::io::tcp::listener &listener)
+        : context(side.server ? RawContext::role::client : RawContext::role::server, side.version)
+        , peer(context, side.server ? RawContext::role::client : RawContext::role::server) {
+        connect(side, listener);
+    }
+
+    void
+    connect(const Side &side, qb::io::tcp::listener &listener) {
+        auto &transport = static_cast<qb::io::tcp::ssl::socket &>(object.transport());
+        if (side.server) {
+            qb::io::tcp::ssl::listener tls_listener;
+            tls_listener.init(qb::io::ssl::create_server_context(TLS_server_method(), qb::io::test::ssl_resource_path("cert.pem"),
+                                                                 qb::io::test::ssl_resource_path("key.pem")));
+            ASSERT_EQ(tls_listener.listen_v4(0, "127.0.0.1"), 0);
+            ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", tls_listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+            ASSERT_EQ(tls_listener.accept(transport), 0);
+        } else {
+            transport.set_insecure();
+            static_cast<void>(transport.n_connect(qb::io::endpoint{"127.0.0.1", listener.local_endpoint().port()}, "localhost"));
+            ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+        }
+        ASSERT_NO_FATAL_FAILURE(peer.attach());
+    }
+
+    /// The loop and the peer run until both ends say the handshake is over.
+    [[nodiscard]] bool
+    both_end() {
+        int theirs = 0;
+        return pump_while_not([&] {
+                   if (theirs == 0)
+                       theirs = peer.handshake_step();
+                   return theirs != 0 && (object.told.disconnected != 0u || object.transport().handshake_complete());
+               })
+               && theirs == 1 && object.told.disconnected == 0u;
+    }
+
+    /// The handshake is in its middle: the object's first message, or its answer to the peer's, has reached the peer.
+    [[nodiscard]] bool
+    reaches_the_middle(const Side &side) {
+        if (side.server && peer.handshake_step() != 0)
+            return false;
+        return pump_while_not([&] { return readable_now(peer.tcp.native_handle()); });
+    }
+};
+
+template <typename Object>
+class TlsHandshakeDrive : public TlsReadWantsWrite {};
+using DrivenObjects =
+    ::testing::Types<DriveInput<qb::io::tcp::ssl::socket>, DriveOutput<qb::io::tcp::ssl::socket>, DriveBoth<qb::io::tcp::ssl::socket>>;
+using WritingObjects = ::testing::Types<DriveOutput<qb::io::tcp::ssl::socket>, DriveBoth<qb::io::tcp::ssl::socket>>;
+using ReadingObjects = ::testing::Types<DriveInput<qb::io::tcp::ssl::socket>, DriveBoth<qb::io::tcp::ssl::socket>>;
+TYPED_TEST_SUITE(TlsHandshakeDrive, DrivenObjects);
+
+template <typename Object>
+class TlsHandshakeDriveOfAWriter : public TlsReadWantsWrite {};
+TYPED_TEST_SUITE(TlsHandshakeDriveOfAWriter, WritingObjects);
+
+template <typename Object>
+class TlsHandshakeDriveOfAReader : public TlsReadWantsWrite {};
+TYPED_TEST_SUITE(TlsHandshakeDriveOfAReader, ReadingObjects);
+
+} // namespace tls_read_wants_write_test
+
+TYPED_TEST(TlsHandshakeDrive, AnObjectStartedWithNothingToWriteEndsItsHandshakeThenSleeps) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        wired.object.start();
+        EXPECT_TRUE(wired.both_end()) << "each end waits for the other: " << wired.object.told.message;
+        pump(20ms); // the tickets of a TLS 1.3 server
+        const Told told = wired.object.told;
+        EXPECT_EQ(told.disconnected, 0u) << told.message;
+        // start() asks output<> for one write pass, whose eos is told at once; the end of the handshake tells none.
+        EXPECT_EQ(told.eos, TypeParam::reads ? 0u : 1u);
+        EXPECT_EQ(spell(wired.object.watching()), TypeParam::reads ? "EV_READ" : "nothing");
+        EXPECT_LE(events_in(kPasses), kIdleEvents) << "the loop is woken once the handshake is over";
+        if constexpr (TypeParam::reads) {
+            ASSERT_TRUE(wired.peer.write("ping\n"));
+            EXPECT_TRUE(pump_while_not([&] { return wired.object.told.pings == 1u; })) << "the first message was never read";
+        }
+        if constexpr (TypeParam::writes) {
+            ASSERT_NE(wired.object.send_text("hello\n"), nullptr);
+            EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; })) << "the first output never arrived";
+        }
+    }
+}
+
+TYPED_TEST(TlsHandshakeDrive, AHandshakeThatWaitsForItsPeerDoesNotWakeTheLoop) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        wired.object.start();
+        pump(20ms); // a server has nothing to answer yet; a client's first message has left
+        EXPECT_EQ(readable_now(wired.peer.tcp.native_handle()), !side.server);
+        EXPECT_EQ(spell(wired.object.watching()), "EV_READ");
+        EXPECT_LE(events_in(kPasses), kIdleEvents) << "the loop is woken while the handshake waits for the peer";
+        EXPECT_EQ(wired.object.told.disconnected, 0u);
+        EXPECT_TRUE(wired.both_end());
+    }
+}
+
+TYPED_TEST(TlsHandshakeDrive, APeerThatLeavesInTheMiddleEndsTheObjectOnce) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        wired.object.start();
+        ASSERT_TRUE(wired.reaches_the_middle(side));
+        ASSERT_FALSE(wired.object.transport().handshake_complete());
+        wired.peer.tcp.close();
+        EXPECT_TRUE(pump_while_not([&] { return wired.object.told.disconnected != 0u; })) << "the object never knew its peer left";
+        pump(20ms);
+        EXPECT_EQ(wired.object.told.disconnected, 1u);
+        EXPECT_EQ(wired.object.told.reason, 0);
+        EXPECT_TRUE(wired.object.told.error) << "a handshake cut short was told as a clean end";
+    }
+}
+
+TYPED_TEST(TlsHandshakeDrive, AHandshakeThatFailsEndsTheObjectOnceWithItsReason) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        wired.object.start();
+        constexpr std::string_view text = "HTTP/1.1 400 Bad Request\r\n\r\n";
+        ASSERT_EQ(wired.peer.tcp.write(text.data(), text.size()), static_cast<int>(text.size()));
+        EXPECT_TRUE(pump_while_not([&] { return wired.object.told.disconnected != 0u; })) << "a refused handshake never ended";
+        pump(20ms);
+        EXPECT_EQ(wired.object.told.disconnected, 1u);
+        EXPECT_EQ(wired.object.told.reason, 0);
+        EXPECT_TRUE(wired.object.told.error);
+        EXPECT_NE(wired.object.told.error.category(), std::system_category()) << "not what OpenSSL said: " << wired.object.told.error.message();
+        EXPECT_FALSE(wired.object.told.message.empty());
+    }
+}
+
+TYPED_TEST(TlsHandshakeDrive, ADeadlineThatComesDuringTheHandshakeEndsTheObjectWithItsReason) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        wired.object.start();
+        ASSERT_TRUE(wired.reaches_the_middle(side));
+        wired.object.setTimeout(30ms);
+        EXPECT_TRUE(pump_while_not([&] { return wired.object.told.disconnected != 0u; })) << "the deadline ended nothing";
+        pump(20ms);
+        EXPECT_EQ(wired.object.told.disconnected, 1u);
+        EXPECT_EQ(wired.object.told.reason, kDeadline);
+    }
+}
+
+// What was published before start() on the client's side: its write begins the handshake, and it arrives.
+TYPED_TEST(TlsHandshakeDriveOfAWriter, OutputPublishedBeforeTheStartArrivesOnceTheHandshakeIsOver) {
+    for (const auto &side : kSides) {
+        SCOPED_TRACE(side.name);
+        Wired<TypeParam> wired{side, this->listener};
+        if (this->HasFatalFailure())
+            return;
+        ASSERT_NE(wired.object.send_text("hello\n"), nullptr);
+        wired.object.start();
+        EXPECT_TRUE(wired.both_end()) << wired.object.told.message;
+        EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; })) << "the output never arrived";
+        EXPECT_EQ(wired.object.told.disconnected, 0u);
+        EXPECT_EQ(wired.object.told.eos, 1u);
+    }
+}
+
+// A reading suspended before the start, or suspended and resumed before the loop ran: the handshake goes on, no message
+// is handed over under the suspension.
+TYPED_TEST(TlsHandshakeDriveOfAReader, ASuspendedReadingDoesNotHoldTheHandshake) {
+    for (const auto &side : kSides) {
+        for (const bool resumed : {false, true}) {
+            SCOPED_TRACE(std::string(side.name) + (resumed ? ", resumed at once" : ", suspended"));
+            Wired<TypeParam> wired{side, this->listener};
+            if (this->HasFatalFailure())
+                return;
+            wired.object.pause_reading();
+            wired.object.start();
+            if (resumed)
+                wired.object.resume_reading();
+            EXPECT_TRUE(wired.both_end()) << "the suspended object left its peer waiting";
+            ASSERT_TRUE(wired.peer.write("ping\n"));
+            if (!resumed) {
+                pump(50ms);
+                EXPECT_EQ(wired.object.told.pings, 0u) << "a suspended object was handed a message";
+                wired.object.resume_reading();
+            }
+            EXPECT_TRUE(pump_while_not([&] { return wired.object.told.pings == 1u; }));
+            EXPECT_EQ(wired.object.told.disconnected, 0u);
+            EXPECT_EQ(wired.object.told.eos, 0u) << "an eos nobody asked for: the writability was the handshake's";
+        }
+    }
+}
+
+// A transport that says neither: the object does what it did, and nothing asks the transport what it does not say.
+TEST_F(TlsReadWantsWrite, AnObjectOverATransportThatSaysNoHandshakeStepWaitsAsBefore) {
+    const Side &client = kSides[2];
+    {
+        Wired<DriveBoth<OwnTlsSocket>> wired{client, listener};
+        wired.object.start();
+        pump(50ms);
+        EXPECT_FALSE(readable_now(wired.peer.tcp.native_handle())) << "the ClientHello left by itself";
+        auto &transport = static_cast<qb::io::tcp::ssl::socket &>(wired.object.transport());
+        ASSERT_EQ(transport.handshake_status(), 0); // the program's own first step, as before
+        EXPECT_TRUE(wired.both_end());
+        EXPECT_EQ(wired.object.told.disconnected, 0u);
+    }
+    {
+        Wired<DriveOutput<OwnTlsSocket>> wired{kSides[0], listener};
+        wired.object.start();
+        ASSERT_EQ(wired.peer.handshake_step(), 0);
+        pump(50ms);
+        EXPECT_FALSE(readable_now(wired.peer.tcp.native_handle()));
+        EXPECT_EQ(wired.object.told.eos, 1u);
+        ASSERT_NE(wired.object.send_text("hello\n"), nullptr); // the first publication steps it, as before
+        EXPECT_TRUE(wired.both_end());
+        EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; }));
+    }
+}
+
+// The socket has no room for the flight output<> answers with: the eos of start() is told when that flight has left, once.
+TEST_F(TlsReadWantsWrite, AnOutputObjectWhoseFlightFindsNoRoomIsToldEosOnceItHasLeft) {
+    Wired<DriveOutput<qb::io::tcp::ssl::socket>> wired{kSides[0], listener};
+    ASSERT_EQ(wired.peer.handshake_step(), 0); // the ClientHello leaves
+    const auto handle = wired.object.transport().native_handle();
+    wait_for([&] { return readable_now(handle); });
+    ASSERT_TRUE(readable_now(handle));
+    ASSERT_NO_FATAL_FAILURE(refuse::install(wired.object.transport().ssl_handle()));
+    refuse::would_block = 1;
+    wired.object.start();
+    qb::io::async::run(EVRUN_NOWAIT);
+    ASSERT_EQ(refuse::would_block, 0) << "the case proves nothing: the pass drove no flight";
+    EXPECT_EQ(wired.object.told.eos, 0u) << "told before its flight had left";
+    EXPECT_EQ(spell(wired.object.watching()), "EV_WRITE");
+    EXPECT_TRUE(wired.both_end());
+    pump(20ms);
+    EXPECT_EQ(wired.object.told.eos, 1u);
+    EXPECT_EQ(wired.object.told.disconnected, 0u);
+    EXPECT_EQ(spell(wired.object.watching()), "nothing");
 }
