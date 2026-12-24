@@ -35,8 +35,8 @@ namespace qb {
 // when the queue was empty, 3.3.0's words -- and leaves the queue empty: none of its entries stays, and the entries
 // another call had left there go with them. errors.reason() empties the queue BEFORE it builds its text, so that an
 // allocation refused there leaves neither an entry nor a mark. What a refused call does to the queue is decided in
-// one place, detail::openssl_error_drain::failed(), at the end of crypto.cpp: eight lines here, as many as the helper
-// that stood here, so that the lines below, which the documentation cites, did not move.
+// one place, detail::openssl_error_drain::failed(), at the end of crypto.cpp. One refusal looks before it empties: a
+// tag that does not verify (decrypt_authenticated(), below), which a peer sends at will.
 
 static void
 validate_symmetric_parameters(const EVP_CIPHER *cipher, const std::vector<unsigned char> &key, const std::vector<unsigned char> &iv,
@@ -88,11 +88,14 @@ crypto::get_evp_md(DigestAlgorithm algorithm) {
 }
 
 // RAND_bytes takes an int: a chunk at a time, or a buffer past 4 GiB was filled modulo 2^32 and the
-// rest left zero while the call reported success (Huly QB-344).
+// rest left zero while the call reported success (Huly QB-344). `refused` is what a chunk OpenSSL refuses answers: it
+// sits on the refusal's own branch, so a draw that is served runs what it ran in 3.3.0.
+template <typename Refused>
 static bool
-random_fill(std::vector<unsigned char> &buffer) {
-    return detail::for_each_openssl_chunk(
-        buffer.size(), [&buffer](std::size_t offset, int length) { return RAND_bytes(buffer.data() + offset, length) == 1; });
+random_fill(std::vector<unsigned char> &buffer, Refused &&refused) {
+    return detail::for_each_openssl_chunk(buffer.size(), [&buffer, &refused](std::size_t offset, int length) {
+        return RAND_bytes(buffer.data() + offset, length) == 1 || refused();
+    });
 }
 
 // Generate cryptographically secure random bytes
@@ -100,7 +103,7 @@ std::vector<unsigned char>
 crypto::generate_random_bytes(size_t size) {
     const detail::openssl_error_drain errors;
     std::vector<unsigned char>        bytes(size);
-    if (!random_fill(bytes)) {
+    if (!random_fill(bytes, [] { return false; })) {                                  // refused: named below, by errors.reason()
         throw std::runtime_error(errors.reason("Failed to generate random bytes: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     return bytes;
@@ -109,7 +112,7 @@ crypto::generate_random_bytes(size_t size) {
 bool
 crypto::secure_random_fill(std::vector<unsigned char> &buffer) {
     const detail::openssl_error_drain errors;
-    return random_fill(buffer) || errors.refused();
+    return random_fill(buffer, [&errors] { return errors.refused(); });
 }
 
 // Generate initialization vector (IV)

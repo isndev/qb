@@ -61,7 +61,7 @@ key_to_pem(EVP_PKEY *pkey, bool is_private) {
     const detail::openssl_error_drain errors;
     const detail::openssl_ptr<BIO>    bio{BIO_new(BIO_s_mem())};
     if (!bio) {
-        throw std::runtime_error("Failed to allocate memory for key conversion"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.refused("Failed to allocate memory for key conversion")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     int result;
     if (is_private) {
@@ -85,7 +85,7 @@ pem_to_key(const std::string &pem_str, bool is_private) {
     const detail::openssl_error_drain errors;
     const detail::openssl_ptr<BIO>    bio{BIO_new_mem_buf(pem_str.c_str(), -1)};
     if (!bio) {
-        throw std::runtime_error("Failed to allocate memory for key parsing"); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        throw std::runtime_error(errors.refused("Failed to allocate memory for key parsing")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     detail::openssl_ptr<EVP_PKEY> pkey{
         is_private ? PEM_read_bio_PrivateKey(bio.get(), NULL, NULL, NULL) : PEM_read_bio_PUBKEY(bio.get(), NULL, NULL, NULL)
