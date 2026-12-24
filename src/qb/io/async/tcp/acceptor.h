@@ -30,6 +30,7 @@
 #include "../../tcp/ssl/listener.h"
 #endif
 #include "../../protocol/accept.h"
+#include "../../uri.h"
 #include "../io.h"
 
 namespace qb::io::async::tcp {
