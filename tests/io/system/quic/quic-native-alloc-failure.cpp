@@ -49,6 +49,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <optional>
@@ -1811,6 +1812,137 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the pass's last allocation";
     EXPECT_GE(refused, 1u) << "no allocation of the pass failed it: the sweep proves nothing";
+}
+
+namespace quic_native_alloc_failure_test {
+
+/// Every event each side of a pair was told, from the start of a case.
+struct told_events {
+    std::vector<qb::io::quic::backend_event> client, server;
+};
+
+/// Both sides exchange, their events kept in `told`, until `done` -- or ten seconds: false.
+template <typename Done>
+bool
+exchange_until(Pair &pair, told_events &told, Done const &done) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;) {
+        for (auto &event : pair.client->drain_events())
+            told.client.push_back(std::move(event));
+        for (auto &event : pair.server->drain_events())
+            told.server.push_back(std::move(event));
+        if (done())
+            return true;
+        if (std::chrono::steady_clock::now() >= give_up)
+            return false;
+        pair.exchange();
+    }
+}
+
+inline std::vector<qb::io::quic::backend_event>
+of_stream(std::vector<qb::io::quic::backend_event> const &events, std::uint64_t stream, qb::io::quic::backend_event::kind kind) {
+    std::vector<qb::io::quic::backend_event> out;
+    std::copy_if(events.begin(), events.end(), std::back_inserter(out),
+                 [&](auto const &event) { return event.type == kind && event.stream_id == stream; });
+    return out;
+}
+
+inline std::string
+data_of(std::vector<qb::io::quic::backend_event> const &events, std::uint64_t stream) {
+    std::string out;
+    for (auto const &event : of_stream(events, stream, qb::io::quic::backend_event::kind::stream_data))
+        out.append(reinterpret_cast<char const *>(event.payload.data()), event.payload.size());
+    return out;
+}
+
+} // namespace quic_native_alloc_failure_test
+
+/**
+ * @test A reset or a stop that an allocation refused leaves the stream as it was, and can be made again
+ * @brief Huly QB-1284: both calls told the stream's close after their act. A reset whose event could not be made threw with
+ *        its RESET_STREAM on the way and the stream marked as told: its close was told by nobody, where 3.3.0's came with
+ *        the library's own. A stop threw with the reading half stopped, its close untold. Every allocation of the call
+ *        swept, on the server and on the client, over a stream the client opened: a call that threw told nothing, and the
+ *        stream still carries bytes both ways; made again, it tells one close, with its code, and the peer hears it. A
+ *        stream reset ends on both sides, and the side that reset it is told no other close of it.
+ */
+TEST(QuicNativeAllocFailure, AResetOrAStopThatAnAllocationRefusedLeavesTheStreamAsItWas) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_native_alloc_failure_test;
+    using kind  = qb::io::quic::backend_event::kind;
+    for (const bool reset : {true, false})
+        for (const bool by_server : {true, false}) {
+            std::size_t refused = 0, n = 1;
+            for (bool reached = true; reached && n < kBound; ++n) {
+                SCOPED_TRACE(std::string(reset ? "reset" : "stop") + (by_server ? " by the server" : " by the client") + ", allocation "
+                             + std::to_string(n));
+                t::Pair pair;
+                ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
+                const auto stream = pair.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+                pair.client->send_stream_data(0, stream, bytes_of("hello"), false);
+                t::told_events told;
+                ASSERT_TRUE(t::exchange_until(pair, told, [&] { return t::data_of(told.server, stream) == "hello"; }));
+                auto      &side  = by_server ? *pair.server : *pair.client;
+                auto      &peer  = by_server ? *pair.client : *pair.server;
+                auto      &here  = by_server ? told.server : told.client;
+                auto      &there = by_server ? told.client : told.server;
+                const auto on = by_server ? pair.id : 0, back = by_server ? 0 : pair.id;
+                const auto act = [&] {
+                    reset ? side.reset_stream(on, stream, 9) : side.stop_stream(on, stream, 9);
+                };
+                arm(n);
+                bool threw = false;
+                try {
+                    act();
+                } catch (std::bad_alloc const &) {
+                    threw = true;
+                }
+                reached = disarm(); // false: the call made no n-th allocation, the sweep's last turn
+                EXPECT_EQ(threw, reached) << "an allocation failed and the call returned";
+                if (threw) {
+                    ++refused;
+                    side.send_stream_data(on, stream, bytes_of(" on"), false);
+                    peer.send_stream_data(back, stream, bytes_of(" back"), false);
+                    EXPECT_TRUE(t::exchange_until(
+                        pair, told, [&] { return t::data_of(there, stream).ends_with(" on") && t::data_of(here, stream).ends_with(" back"); }))
+                        << "after a call that threw, the peer was given \"" << t::data_of(there, stream) << "\", this side \""
+                        << t::data_of(here, stream) << '"';
+                    EXPECT_TRUE(t::of_stream(here, stream, kind::stream_closed).empty()) << "a call that threw told a close";
+                    EXPECT_TRUE(t::of_stream(there, stream, kind::stream_closed).empty()
+                                && t::of_stream(there, stream, kind::peer_stop_sending).empty())
+                        << "the peer heard a call that threw";
+                    act();
+                }
+                // The peer hears a reset in full: its own library closes the stream. A stop, where the library tells it.
+                EXPECT_TRUE(t::exchange_until(pair, told, [&] {
+                    const auto closes = t::of_stream(there, stream, kind::stream_closed);
+                    return reset ? !closes.empty() && !closes.back().one_half
+                                 : !peer.tells_received_stop_sending() || !t::of_stream(there, stream, kind::peer_stop_sending).empty();
+                })) << "the peer never heard the call";
+                // A stream after it, there and back: what the library still had to tell of the first is told by then.
+                const auto after = side.open_stream(on, qb::io::quic::stream_direction::unidirectional);
+                side.send_stream_data(on, after, bytes_of("after"), true);
+                EXPECT_TRUE(t::exchange_until(pair, told, [&] {
+                    return t::data_of(there, after) == "after" && !t::of_stream(here, after, kind::stream_closed).empty();
+                })) << "a stream opened after did not end";
+                auto closes = t::of_stream(here, stream, kind::stream_closed);
+                if (!reset) // the peer's library answers a stop with a reset of its half, told as the peer's
+                    std::erase_if(closes, [](auto const &event) {
+                        return event.stream_reason == qb::io::quic::stream_close_reason::reset && event.one_half;
+                    });
+                ASSERT_EQ(closes.size(), 1u) << "the call's close is told once";
+                EXPECT_EQ(closes[0].one_half, !reset);
+                EXPECT_EQ(closes[0].error_code, 9u);
+                EXPECT_EQ(closes[0].stream_reason,
+                          reset ? qb::io::quic::stream_close_reason::reset : qb::io::quic::stream_close_reason::stop_sending);
+                if (HasFailure())
+                    return;
+            }
+            ASSERT_LT(n, kBound) << "the sweep never reached the call's last allocation";
+            EXPECT_GE(refused, 1u) << "no allocation refused the call: the sweep proves nothing";
+        }
 }
 
 namespace quic_native_alloc_failure_test {
