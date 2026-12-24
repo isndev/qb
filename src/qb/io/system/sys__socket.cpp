@@ -1055,16 +1055,23 @@ socket::send_n(socket_type s, const void *buf, int len, qb::duration wtimeout, i
 
         error = socket::get_last_errno();
         if (n == -1 && socket::not_send_error(error)) {
-            const auto start = std::chrono::steady_clock::now();
-            int const  rtn   = handle_write_ready(s, wtimeout);
-            wtimeout -= std::chrono::duration_cast<qb::duration>(std::chrono::steady_clock::now() - start);
+            // The bound limits the waits: a thread held past it in one -- not scheduled, its process stopped, in a signal
+            // handler -- looks again, and writes what there is room for.
+            if (wtimeout.count() > 0) {
+                const auto start = std::chrono::steady_clock::now();
+                int const  rtn   = handle_write_ready(s, wtimeout);
+                wtimeout -= std::chrono::duration_cast<qb::duration>(std::chrono::steady_clock::now() - start);
 
-            if (rtn != -1 && wtimeout.count() > 0) {
-                continue;
-            }
+                if (rtn != -1)
+                    continue; // whatever the time
+                error = socket::get_last_errno();
+            } else
+                error = ETIMEDOUT;
         }
 
-        break;
+        socket::set_nonblocking(s, false);
+        socket::set_last_errno(error); // after set_nonblocking(), which clears it on Windows
+        return bytes_transferred;
     }
 
     socket::set_nonblocking(s, false);
@@ -1097,16 +1104,21 @@ socket::recv_n(socket_type s, void *buf, int len, qb::duration wtimeout, int fla
 
         error = socket::get_last_errno();
         if (n == -1 && socket::not_recv_error(error)) {
-            const auto start = std::chrono::steady_clock::now();
-            int const  rtn   = handle_read_ready(s, wtimeout);
-            wtimeout -= std::chrono::duration_cast<qb::duration>(std::chrono::steady_clock::now() - start);
+            if (wtimeout.count() > 0) {
+                const auto start = std::chrono::steady_clock::now();
+                int const  rtn   = handle_read_ready(s, wtimeout);
+                wtimeout -= std::chrono::duration_cast<qb::duration>(std::chrono::steady_clock::now() - start);
 
-            if (rtn != -1 && wtimeout.count() > 0) {
-                continue;
-            }
+                if (rtn != -1)
+                    continue; // whatever the time, as in send_n()
+                error = socket::get_last_errno();
+            } else
+                error = ETIMEDOUT;
         }
 
-        break;
+        socket::set_nonblocking(s, false);
+        socket::set_last_errno(error); // after set_nonblocking(), as above
+        return bytes_transferred;
     }
 
     socket::set_nonblocking(s, false);

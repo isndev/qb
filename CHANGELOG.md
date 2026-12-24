@@ -1716,6 +1716,12 @@ policy.
 
 ### Fixed
 
+- **`send_n()` and `recv_n()` take what came while their thread was held past their bound (Huly QB-1284).** The bound was
+  read after the wait, before the transfer it had waited for: a thread not scheduled in time, a process stopped, or a
+  signal handler that outlasted the bound, made `recv_n()` answer 0 with the octets there to read, and `send_n()` a short
+  count with room to write. The bound now limits the waits alone: once it has passed, what can be transferred at once is,
+  and the short count that remains is told `ETIMEDOUT`. On Windows the last error now says why any short count is one:
+  it was read as 0, cleared by the call that makes the socket blocking again.
 - **The end of a connection asks for one `shutdown()` (Huly QB-1270, QB-1284).** `stream::close()`, and an io object whose
   peer ended the connection, disconnect the socket, then close it, and each of the two made the same shutdown of both
   directions: two system calls in 3.3.0, and three on macOS since a shutdown there sends the FIN after the peer's own.

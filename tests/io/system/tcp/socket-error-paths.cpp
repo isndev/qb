@@ -80,6 +80,7 @@
 // For the SIGPIPE-containment cases at the bottom of this file: they fork a child,
 // reset the signal disposition and observe the wait status.
 #include <csignal>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -570,6 +571,166 @@ TEST(SocketErrorPaths, SendNBreaksInsteadOfBlockingOnBackpressuredClosedPeer) {
     client.close();
     server_thread.join();
 }
+
+/**
+ * @test A timed transfer that ends short says why: its bound has passed, or the connection is gone
+ */
+TEST(SocketErrorPaths, ATimedTransferThatEndsShortSaysWhy) {
+    qb::io::socket server, client;
+    ASSERT_EQ(server.pserve("127.0.0.1", 0), 0);
+    ASSERT_TRUE(client.open(AF_INET, SOCK_STREAM, 0));
+    ASSERT_EQ(client.connect(server.local_endpoint()), 0);
+    qb::io::socket peer = server.accept();
+    ASSERT_TRUE(peer.is_open());
+    char room[10] = {};
+    ASSERT_EQ(peer.send("0123", 4), 4);
+    EXPECT_EQ(client.recv_n(room, 10, 50ms), 4);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+
+    ::linger reset{};
+    reset.l_onoff = 1; // for no time: the close is a reset
+    ASSERT_EQ(peer.set_optval(SOL_SOCKET, SO_LINGER, reset), 0);
+    peer.close(QB_SD_NONE);
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(client.recv_n(room, 10, 5s), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ECONNRESET);
+    qb::io::socket::set_last_errno(0);
+    EXPECT_EQ(client.send_n("0123456789", 10, 5s), 0);
+    int const gone = qb::io::socket::get_last_errno(); // EPIPE on POSIX, a reset or an abort on Windows
+    EXPECT_NE(gone, 0);
+    EXPECT_FALSE(qb::io::socket::not_send_error(gone)) << gone;
+}
+
+#if !defined(_WIN32)
+// A thread held past the bound of a timed transfer, what it waits for having come meanwhile. Windows runs the same code; it
+// has no way to hold one thread from outside that leaves the locks it may hold free, so the cases are POSIX's.
+namespace {
+
+struct socket_pair {
+    int fd[2] = {-1, -1};
+    socket_pair() {
+        EXPECT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd), 0);
+    }
+    ~socket_pair() {
+        ::close(fd[0]);
+        ::close(fd[1]);
+    }
+    /// Fills `fd[0]`'s way out: the next send has no room.
+    void
+    fill() const {
+        std::vector<char> const many(4096);
+        while (::send(fd[0], many.data(), many.size(), MSG_DONTWAIT) > 0) {
+        }
+    }
+    /// Takes all that `fd[1]` holds. Nothing here allocates: a signal handler and a forked child call it.
+    void
+    drain() const {
+        char some[4096];
+        while (::recv(fd[1], some, sizeof(some), MSG_DONTWAIT) > 0) {
+        }
+    }
+};
+
+constexpr auto bound = 50ms;
+
+/// This process, stopped from outside 10 ms from now and until the bound has passed, `meanwhile` run while it is.
+template <typename Meanwhile>
+pid_t
+stop_past_the_bound(Meanwhile const &meanwhile) {
+    pid_t const stopped = ::getpid();
+    pid_t const child   = ::fork();
+    if (child == 0) {
+        ::usleep(10'000);
+        ::kill(stopped, SIGSTOP);
+        meanwhile();
+        ::usleep(100'000);
+        ::kill(stopped, SIGCONT);
+        ::_exit(0);
+    }
+    EXPECT_GT(child, 0);
+    return child;
+}
+
+socket_pair const *handled = nullptr;
+
+} // namespace
+
+/**
+ * @test recv_n(), its process stopped past the bound: the octets that came meanwhile are read
+ */
+TEST(SocketErrorPaths, ATimedReceiveStoppedPastItsBoundReadsWhatCame) {
+    socket_pair const pair;
+    pid_t const       child   = stop_past_the_bound([&] { static_cast<void>(!::write(pair.fd[1], "0123456789", 10)); });
+    char              got[10] = {};
+    EXPECT_EQ(qb::io::socket::recv_n(pair.fd[0], got, 10, bound), 10);
+    EXPECT_EQ(std::string(got, 10), "0123456789");
+    ::waitpid(child, nullptr, 0);
+}
+
+/**
+ * @test send_n(), its process stopped past the bound: what there is room for by then is written
+ */
+TEST(SocketErrorPaths, ATimedSendStoppedPastItsBoundWritesWhereThereIsRoom) {
+    socket_pair const pair;
+    pair.fill();
+    pid_t const child = stop_past_the_bound([&] { pair.drain(); });
+    EXPECT_EQ(qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound), 10);
+    ::waitpid(child, nullptr, 0);
+}
+
+/**
+ * @test A signal handler that outlives the bound, in the wait itself: the wait ends as a timeout, and what came is still taken
+ */
+TEST(SocketErrorPaths, ATimedTransferHeldByASignalHandlerTakesWhatCame) {
+    struct sigaction act{}, before{};
+    act.sa_handler = [](int) {
+        int const kept = errno;
+        handled->drain();
+        static_cast<void>(!::write(handled->fd[1], "0123456789", 10));
+        ::usleep(100'000);
+        errno = kept;
+    };
+    ASSERT_EQ(::sigaction(SIGUSR1, &act, &before), 0);
+    for (bool const sends : {false, true}) {
+        SCOPED_TRACE(sends ? "send_n" : "recv_n");
+        socket_pair const pair;
+        handled = &pair;
+        if (sends)
+            pair.fill();
+        pthread_t const held = ::pthread_self();
+        std::thread     from([held] {
+            std::this_thread::sleep_for(10ms);
+            ::pthread_kill(held, SIGUSR1);
+        });
+        char            room[10] = {};
+        EXPECT_EQ(sends ? qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound) : qb::io::socket::recv_n(pair.fd[0], room, 10, bound),
+                  10);
+        from.join();
+    }
+    ::sigaction(SIGUSR1, &before, nullptr);
+}
+
+/**
+ * @test Nothing came: the count is short once the bound has passed, and the error is the wait's
+ */
+TEST(SocketErrorPaths, ATimedTransferWithNothingToTakeEndsAtItsBound) {
+    socket_pair const pair;
+    pair.fill();
+    char room[10] = {};
+    ASSERT_EQ(::write(pair.fd[1], "0123", 4), 4);
+    auto const begun = std::chrono::steady_clock::now();
+    EXPECT_EQ(qb::io::socket::recv_n(pair.fd[0], room, 10, bound), 4);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+    EXPECT_EQ(qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+    EXPECT_GE(std::chrono::steady_clock::now() - begun, 2 * bound - 5ms);
+
+    // No bound at all: one try, no wait.
+    ASSERT_EQ(::write(pair.fd[1], "0123", 4), 4);
+    EXPECT_EQ(qb::io::socket::recv_n(pair.fd[0], room, 10, 0ms), 4);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+}
+#endif
 
 TEST(SocketErrorPaths, TcpRttOnAnUnconnectedSocketIsZero) {
     qb::io::socket sock;
