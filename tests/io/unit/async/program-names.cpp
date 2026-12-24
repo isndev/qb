@@ -29,6 +29,9 @@
  *     the `transport_epoch()` of the server's class. Data members named `connection_id` and `id` among them: such a
  *     session did not compile.
  *
+ * The other way round, a TCP server, its session, a client, an acceptor and a stream session use, by their plain names,
+ * types their program declares outside them, whichever name qb's own code has needed there since 3.3.0.
+ *
  * And one class built on NONE of qb's bases: the names are its own contract there, `base_io_t` among them -- it is
  * asked as it was.
  */
@@ -290,7 +293,7 @@ public:
     }
 };
 
-/// `io_handler::take_transport_()`, what `extractSession()` runs on the session it lets go.
+/// `detail::session_registry::take_transport_()`, what `extractSession()` runs on the session it lets go.
 struct take_transport {
     using type = qb::io::tcp::socket (*)(chat_session &, bool);
 };
@@ -456,7 +459,7 @@ public:
     }
 };
 
-/// `io_handler::output_queued_()`, what `extractSession()` asks of the session it lets go.
+/// `detail::session_registry::output_queued_()`, what `extractSession()` asks of the session it lets go.
 struct output_queued {
     using type = bool (*)(outbox_session &) noexcept;
 };
@@ -528,21 +531,18 @@ desk_io::end() {
     _registry.disconnected(_id);
 }
 
-/// `io_handler::take_transport_()`, for the session built on none of qb's bases.
+/// `detail::session_registry::take_transport_()`, for the session built on none of qb's bases.
 struct take_desk_transport {
     using type = desk_io::transport_io_type (*)(desk_session &, bool);
 };
 
 } // namespace program_names_test
-template struct qb::io::test::private_member_door<
-    program_names_test::take_desk_transport,
-    &qb::io::async::io_handler<program_names_test::desk_registry, program_names_test::desk_session>::take_transport_>;
-template struct qb::io::test::private_member_door<
-    program_names_test::output_queued,
-    &qb::io::async::io_handler<program_names_test::outbox_registry, program_names_test::outbox_session>::output_queued_>;
-template struct qb::io::test::private_member_door<
-    program_names_test::take_transport,
-    &qb::io::async::io_handler<program_names_test::chat_registry, program_names_test::chat_session>::take_transport_>;
+template struct qb::io::test::private_member_door<program_names_test::take_desk_transport,
+                                                  &qb::io::async::detail::session_registry<program_names_test::desk_session>::take_transport_>;
+template struct qb::io::test::private_member_door<program_names_test::output_queued,
+                                                  &qb::io::async::detail::session_registry<program_names_test::outbox_session>::output_queued_>;
+template struct qb::io::test::private_member_door<program_names_test::take_transport,
+                                                  &qb::io::async::detail::session_registry<program_names_test::chat_session>::take_transport_>;
 
 // =============================================================================
 // A QUIC session and its server
@@ -822,6 +822,124 @@ TEST(ProgramNames, ASessionBuiltOnNoneOfQbsBasesNamesItsIoBaseItself) {
     session->end(); // through the registry's disconnected(): the io base the session names is the registry's friend
     EXPECT_TRUE(registry.sessions().empty());
 }
+
+// Every name the registry of a TCP server, its acceptor, its session and `buffered_io` have needed since 3.3.0, as a type
+// of the program's: declared outside its classes, and used in them as it is, or found there in another base of theirs.
+// One of them declared in a base of qb's -- private, it is found all the same -- and the class no longer compiles.
+// clang-format off
+#define QB_NAMES_OF_A_REGISTRY(X) \
+    X(owner_t) X(place) X(no_list) X(linked_t) X(broadcast_mark) X(broadcast_pass) X(nested_pass) X(frame) \
+    X(registry_lifetime) X(registry_link) X(session_registry) X(_registry_lifetime) X(_registry_link) \
+    X(_acceptor_lifetime) X(_scratch) X(_scratch_room) X(_broadcast) X(_listed) X(_first) X(_last) X(_listed_kept) \
+    X(_ending) X(_registered) X(_frame) X(_no_frame) X(_named) X(_next) X(listing_) X(output_queued_) \
+    X(take_transport_) X(stop_inactivity_) X(end_held_) X(end_with_its_server_) X(stop_timer_) X(scratch_for_) \
+    X(grow_scratch_) X(table_sparse_) X(table_dense_) X(listed_) X(unlist_) X(unthread_) X(forget_listed_) \
+    X(trim_listed_) X(emplace_session_) X(erase_session_) X(snapshot_into_) X(snapshot_listed_) X(end_) \
+    X(list_held_) X(end_registered_) X(end_dispatch) X(no_frame) X(frame_of_its_server)
+// clang-format on
+namespace program_names_test::outside {
+#define X(NAME)        \
+    struct NAME {      \
+        int value = 1; \
+    };
+QB_NAMES_OF_A_REGISTRY(X)
+struct shelf {
+    QB_NAMES_OF_A_REGISTRY(X)
+};
+#undef X
+#define X(NAME) +NAME{}.value
+constexpr int names = 0 QB_NAMES_OF_A_REGISTRY(X);
+class hall;
+class guest : public qb::io::use<guest>::tcp::client<hall> {
+public:
+    using Protocol = qb::protocol::text::command<guest>;
+    explicit guest(hall &server)
+        : client(server) {}
+    void
+    on(Protocol::message &&) {}
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class hall : public qb::io::use<hall>::tcp::server<guest> {
+public:
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class caller : public qb::io::use<caller>::tcp::client<> {
+public:
+    using Protocol = qb::protocol::text::command<caller>;
+    void
+    on(Protocol::message &&) {}
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class porter : public qb::io::use<porter>::tcp::acceptor {
+public:
+    void
+    on(qb::io::tcp::socket &&) {}
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class reel : public async::buffered_io<reel> {
+public:
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class library;
+class reader_of
+    : public qb::io::use<reader_of>::tcp::client<library>
+    , public shelf {
+public:
+    using Protocol = qb::protocol::text::command<reader_of>;
+    explicit reader_of(library &server)
+        : client(server) {}
+    void
+    on(Protocol::message &&) {}
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+class library
+    : public qb::io::use<library>::tcp::server<reader_of>
+    , public shelf {
+public:
+    int
+    used() {
+        return 0 QB_NAMES_OF_A_REGISTRY(X);
+    }
+};
+#undef X
+} // namespace program_names_test::outside
+
+TEST(ProgramNames, ATcpServerAndItsSessionUseTheNamesOfTheirProgram) {
+    using namespace program_names_test::outside;
+    qb::io::async::init();
+    hall        server;
+    auto *const session = server.registerSession(qb::io::tcp::socket{});
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(server.used(), names);
+    EXPECT_EQ(session->used(), names);
+    library     shelves;
+    auto *const reading = shelves.registerSession(qb::io::tcp::socket{});
+    ASSERT_NE(reading, nullptr);
+    EXPECT_EQ(shelves.used(), names) << "found in a second base of the server's class";
+    EXPECT_EQ(reading->used(), names) << "found in a second base of the session's class";
+    EXPECT_EQ(caller{}.used(), names);
+    EXPECT_EQ(porter{}.used(), names);
+    EXPECT_EQ(reel{}.used(), names);
+}
+#undef QB_NAMES_OF_A_REGISTRY
 
 // =============================================================================
 // A QUIC session and its registry

@@ -465,7 +465,7 @@ public:
 
             // Snapshot the protocol pointer AND its should_flush() before onMessage():
             // onMessage() may switch_protocol() or clear_protocols() (retired: destroyed by
-            // end_dispatch() once this pass is over, QB-1278). should_flush() is a
+            // __end_dispatch__() once this pass is over, QB-1278). should_flush() is a
             // per-protocol invariant (no setter is ever called), so capturing the OLD
             // protocol's value now is equivalent and removes every post-onMessage deref.
             auto      *protocol         = _protocol;
@@ -722,13 +722,11 @@ struct buffered_io<_Derived>::qb_buffered_io_ {
         return false;
     }
 
-    /// No frame: what every session whose server has no endpoint frame gets -- a TCP server's, a client's --, empty and
-    /// trivially destructible, so that its dispose is the same instructions as without one.
-    struct no_frame {};
-
     /// A QUIC server's session: its `on(event::disconnected)`, then its server told, each run under a frame of the
     /// server's endpoint (`quic::endpoint::handler_frame`) that ends with it: the endpoint destroyed from that code is
-    /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). Nothing for another.
+    /// refused as control returns there, before the session or the endpoint is read (Huly QB-1284). For any other session
+    /// -- a TCP server's, a client's -- a constant, `0`, as `detail::frame_for()` gives: its dispose is the same
+    /// instructions as without one.
     /// The endpoint is read from the BASES of the server's class -- qb's QUIC endpoint, for every class derived from
     /// it (`qb::detail::class_part`) --, never from a name looked up in that class, which is the program's: a member type named
     /// `handler_frame` there, public or private, is its own business (it was built in place of the frame, hid the
@@ -744,7 +742,7 @@ struct buffered_io<_Derived>::qb_buffered_io_ {
             auto &endpoint = qb::detail::class_part<quic::endpoint>(qb::detail::part<quic::client>(self.derived()).server());
             return typename std::remove_reference_t<decltype(endpoint)>::handler_frame{endpoint};
         } else
-            return no_frame{};
+            return 0;
     }
 
     /// Whether the form of a disposal that takes the session, asked of a server's class, is a member that class

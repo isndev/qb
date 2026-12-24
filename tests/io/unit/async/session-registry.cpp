@@ -109,12 +109,12 @@ struct io_handler_test_peer {
     template <typename Handler>
     static bool
     kept(Handler const &h) {
-        return h._listed_kept;
+        return h.__registry__._listed_kept;
     }
     template <typename Handler>
     static bool
     lists(Handler const &h, qb::uuid const &id) {
-        return h._listed.contains(id);
+        return h.__registry__._listed.contains(id);
     }
     /// The order is whole: each place the index's own node, linked both ways, as many as the ids, the ends right; and
     /// an index not kept holds nothing.
@@ -122,17 +122,17 @@ struct io_handler_test_peer {
     static bool
     order_whole(Handler const &h) {
         std::size_t n    = 0;
-        auto const *prev = static_cast<decltype(h._first)>(nullptr);
-        for (auto const *at = h._first; at; prev = at, at = at->next) {
+        auto const *prev = static_cast<decltype(h.__registry__._first)>(nullptr);
+        for (auto const *at = h.__registry__._first; at; prev = at, at = at->next) {
             if (at->prev != prev)
                 return false;
-            const auto found = h._listed.find(at->id);
-            if (found == h._listed.end() || &found->second != at || ++n > h._listed.size())
+            const auto found = h.__registry__._listed.find(at->id);
+            if (found == h.__registry__._listed.end() || &found->second != at || ++n > h.__registry__._listed.size())
                 return false;
         }
-        if (n != h._listed.size() || h._last != prev)
+        if (n != h.__registry__._listed.size() || h.__registry__._last != prev)
             return false;
-        return h._listed_kept || (h._listed.empty() && h._first == nullptr);
+        return h.__registry__._listed_kept || (h.__registry__._listed.empty() && h.__registry__._first == nullptr);
     }
 };
 } // namespace qb::io::async

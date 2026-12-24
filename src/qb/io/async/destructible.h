@@ -37,9 +37,6 @@ namespace qb::io::async {
 template <typename _Derived>
 class io;
 
-template <typename _Derived, typename _Session>
-class io_handler;
-
 template <typename T>
 class destructible_in_handlers;
 
@@ -64,11 +61,11 @@ struct handler_frame_record {
 /// under another) and the acceptor's (its dispatch, its `dispose()`). A SESSION makes none: it cannot know that its
 /// server lives, and is told of its end instead (`server_end_access`).
 ///
-/// A registry and an acceptor each hold one as a PRIVATE MEMBER, reached through `registry_lifetime_access`. Neither
-/// has it as a base, nor a member function that returns it: the program's server derives from both, and whatever they
-/// declared for it would be one more name in the program's class -- as a base it gave every server a `frame` and a
-/// `mark_destroyed`, the registry's accessor a `session_registry`, and a server with a base of its own that declares
-/// one of them no longer compiled where it used it (Huly QB-1284).
+/// A registry has one in its state (`session_registry`), an acceptor one as a PRIVATE MEMBER, reached through
+/// `registry_lifetime_access`. Neither has it as a base, nor a member function that returns it: the program's server
+/// derives from both, and whatever they declared for it would be one more name in the program's class -- as a base it
+/// gave every server a `frame` and a `mark_destroyed`, and a server whose program declares one of them no longer
+/// compiled where it used it (Huly QB-1284).
 class registry_lifetime {
 public:
     /// An automatic object of the function that runs the program's code, as `handler_destructible::frame` is: never
@@ -123,18 +120,13 @@ private:
     static constexpr handler_frame_record _no_frame{};
 };
 
-/// How qb reaches the lifetime a registry or an acceptor holds: each befriends this struct, and nothing of it is a
-/// name in the program's classes.
+/// How qb reaches the lifetime an acceptor holds: it befriends this struct, and nothing of it is a name in the program's
+/// classes.
 struct registry_lifetime_access {
-    template <typename D, typename S>
-    [[nodiscard]] static registry_lifetime &
-    of_registry(io_handler<D, S> &registry) noexcept {
-        return registry._registry_lifetime;
-    }
     template <typename D, typename P>
     [[nodiscard]] static registry_lifetime &
     of_acceptor(tcp::acceptor<D, P> &acceptor) noexcept {
-        return acceptor._acceptor_lifetime;
+        return acceptor.__lifetime__;
     }
 };
 
@@ -171,7 +163,7 @@ started_again(unsigned char ended) noexcept {
     return HasServer ? static_cast<unsigned char>(ended & ended_with_its_server) : static_cast<unsigned char>(0);
 }
 
-/// How a registry that ends tells a session its table held and somebody else still owns (`io_handler::end_()`): the
+/// How a registry that ends tells a session its table held and somebody else still owns (`session_registry::end_()`): the
 /// session ends WITH its server. `input<>`, `output<>` and `io<>` befriend this struct; nothing of it is a name in the
 /// program's classes.
 ///
@@ -585,8 +577,8 @@ private:
 struct registry_link_access {
     template <typename Part>
     [[nodiscard]] static auto
-    of(Part &part) noexcept -> decltype((part._registry_link)) {
-        return part._registry_link;
+    of(Part &part) noexcept -> decltype((part.__registry_link__)) {
+        return part.__registry_link__;
     }
 
     /// Whether the session is on a list.
