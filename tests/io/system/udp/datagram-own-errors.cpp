@@ -8698,6 +8698,40 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketsLateReportCostsNoDatagramOneMoreSend
     }
 }
 
+#if defined(__APPLE__)
+// A late report THEN a head the system refuses for itself are two datagrams dropped, counted two. macOS answers a
+// connected socket's pending report before it looks at what is sent: the send of a head past its bound
+// (`net.inet.udp.maxdgram`, the send buffer's default) is answered the report of the datagram before it, ECONNREFUSED,
+// and its one more send its own EMSGSIZE -- another errno, so the first refusal was the earlier datagram's and the
+// head is a second one dropped (one count for the two: red before). The same errno twice stays one count, the head's
+// own refusal asked twice (pinned above). Linux looks at the size and the route first: this order is not its own.
+TEST(UdpDatagramOwnErrors, ALateReportThenAHeadRefusedForItselfAreTwoDatagramsDropped) {
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(qb::io::endpoint().as_in("127.0.0.1", closed)), 0) << "errno " << errno;
+    qb::io::transport::udp sender;
+    sender.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(sender.transport().set_nonblocking(true), 0);
+    const auto bound = static_cast<std::size_t>(sender.transport().get_optval<int>(SOL_SOCKET, SO_SNDBUF));
+    ASSERT_GT(bound, 0u);
+    ASSERT_LT(bound, qb::io::udp::socket::MaxDatagramSize)
+        << "this system gives a send buffer a whole datagram fits in: the case proves nothing";
+    const std::string too_long(bound + 1, 'h');
+
+    ASSERT_NE(sender.publish("1", 1), nullptr);
+    EXPECT_EQ(sender.write(), 1) << "a send to a closed port is taken: its report comes later";
+    if (qb::io::socket::handle_read_ready(sender.transport().native_handle(), 2000ms) <= 0)
+        GTEST_SKIP() << "no port unreachable came back for a closed loopback port: the case proves nothing here";
+    ASSERT_NE(sender.publish(too_long.data(), too_long.size()), nullptr);
+    EXPECT_EQ(sender.write(), qb::io::ErrDatagramDropped) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE) << "the refusal reported is not the head's own";
+    EXPECT_EQ(sender.pendingWrite(), 0u);
+    EXPECT_EQ(sender.dropped_writes(), 2u) << "the datagram a report told lost and the head refused for itself are two datagrams";
+}
+#endif
+
 // Nothing spins when the peer is gone for good: a datagram written to its closed port may be answered the report of
 // one before it, and is then sent once more -- ONE `write()` a datagram empties the queue and answers its octets, and
 // each report a send met is counted: at least as many as were seen pending before a send, at most one a send after
