@@ -167,7 +167,7 @@ not have to pass them by hand. Configure with `cmake --preset <name>`:
 | `release` | `CMAKE_BUILD_TYPE=Release`; inherits `base`, so `QB_BUILD_TESTS=ON`. For a tests-off release, pass `-DQB_BUILD_TESTS=OFF` manually. |
 | `relwithdebinfo` | `CMAKE_BUILD_TYPE=RelWithDebInfo`. |
 | `dev` | Debug with `QB_BUILD_TESTS=ON`, `QB_BUILD_BENCHMARKS=ON`, `QB_BUILD_EXAMPLES=ON`. |
-| `sanitize` | Debug with `QB_SANITIZE=address,undefined`. |
+| `sanitize` | Debug with `QB_SANITIZE=address,undefined,vptr`. |
 | `sanitize-thread` | Debug with `QB_SANITIZE=thread`. |
 | `coverage` | Debug with `QB_BUILD_COVERAGE=ON`. |
 | `release-lto` | Release with `QB_ENABLE_LTO=ON`. |

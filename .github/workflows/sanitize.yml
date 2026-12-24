@@ -47,6 +47,9 @@ jobs:
       # ${sourceDir}/build/${presetName} (CMakePresets.json), so the step died with
       # FileNotFoundError on every run — the lane's two runs of that version, in this repository — having never
       # looked at a compile line. A guard that cannot find its subject is not a guard.
+      #
+      # The sanitizers are the preset's: this step gives no QB_SANITIZE, so what a local
+      # `cmake --preset sanitize` checks is what this lane checks (Huly QB-1284).
       - name: Configure
         run: |
           set -euo pipefail
@@ -55,7 +58,6 @@ jobs:
             -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" \
             -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
             -DQB_CXX_STANDARD=20 \
-            "-DQB_SANITIZE=address,undefined,vptr" \
             -DQB_BUILD_EXAMPLES=OFF \
             -DQB_USE_SYSTEM_GTEST=OFF \
             -DQB_ENABLE_NATIVE_ARCH=OFF \
@@ -77,10 +79,11 @@ jobs:
       # lane would still pass, just testing nothing. compile_commands.json holds the exact
       # command each TU is compiled with, so this reads the real thing and gates on it.
       #
-      # Every line is held, the link lines too (Huly QB-1284): each names the checks the configure
-      # above asks for, `vptr` by its own name (clang 21 took it out of `undefined`, and this lane,
+      # Every line is held, the link lines too (Huly QB-1284): each names the checks this lane
+      # requires, `vptr` by its own name (clang 21 took it out of `undefined`, and this lane,
       # on a clang after that, built without it and said nothing), and none takes a check back, by
       # any of the sanitizers' other options. The script says which, and carries its controls.
+      # The list is written here, never read from the preset: a preset that drops a check fails.
       - name: Prove the sanitizer reaches the compile and link lines
         run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
 

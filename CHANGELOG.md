@@ -1449,10 +1449,10 @@ policy.
   categories and a socket's record, and a message asked after an explicit `OPENSSL_cleanup()` follows what OpenSSL
   says of its strings (qb's text on 3, OpenSSL's reason on 4).
 
-- **With clang 21 or later the configure says that `undefined` in `QB_SANITIZE` has no `vptr` check, and qb's sanitizer
-  lane asks for it by name (Huly QB-1284).** clang's `undefined` group held `vptr` through clang 20, and clang 21 took
-  it out: the same `QB_SANITIZE=address,undefined` -- the `sanitize` preset, `QB_DEBUG_MEMORY` -- checked less from one
-  clang to the next and said nothing, and clang 22 puts no check, under `undefined` alone, on the kind of cast clang 19
+- **With clang 21 or later the configure says that `undefined` in `QB_SANITIZE` has no `vptr` check, and qb's `sanitize`
+  preset asks for it by name (Huly QB-1284).** clang's `undefined` group held `vptr` through clang 20, and clang 21 took
+  it out: the same `QB_SANITIZE=address,undefined` -- 3.3.0's `sanitize` preset, `QB_DEBUG_MEMORY` -- checked less from
+  one clang to the next and said nothing, and clang 22 puts no check, under `undefined` alone, on the kind of cast clang 19
   reported in qb's constructors (under Fixed). The configure now says so in one status line, when the compiler is clang
   21 or later for a target that is not of the MSVC ABI and the list names `undefined` without `vptr`. The options qb
   gives its targets are 3.3.0's: the sanitizers the list names, and no other. `QB_SANITIZE=address,undefined,vptr` asks
@@ -1460,7 +1460,8 @@ policy.
   runtime into a program only when the program's own link line names `vptr`, and a program linked with
   `-fsanitize=address,undefined` over a qb built with it stops at `__ubsan_vptr_type_cache`. clang refuses the check by
   name for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its
-  group. The lane configures with `address,undefined,vptr`, and holds it: before the build it reads every compile line
+  group. The preset names `address,undefined,vptr`, so `cmake --preset sanitize` checks what qb's sanitize lane checks:
+  the lane takes its list from the preset, and holds it: before the build it reads every compile line
   and every link line (`scripts/check-sanitizer-lines.py`), and fails on one that does not name the three, that has an
   option taking a check back -- `-fno-sanitize=`, an ignore list, a trap in place of a report --, or that carries
   `-fno-rtti`, and on fewer than 100 lines of a kind; the thread lane reads `thread` the same way. The lane also runs
