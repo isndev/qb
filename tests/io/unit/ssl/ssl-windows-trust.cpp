@@ -60,7 +60,20 @@
 namespace ssl_windows_trust_test {
 
 /// The calls qb makes of Windows, in the order a verification makes them.
-enum class call { none, open_root, follow_root, arm_engine, find_name, open_memory, add, chain, policy, find_root };
+enum class call {
+    none,
+    open_root,
+    follow_root,
+    arm_engine,
+    find_name,
+    open_memory,
+    add,
+    chain,
+    policy,
+    find_root,
+    status_refuses,
+    policy_refuses
+};
 
 /// What stands for Windows' ROOT, and what was asked of it.
 struct {
@@ -77,6 +90,8 @@ struct {
     std::atomic<bool> dated{false};
     FILETIME          date{};
 } windows;
+
+thread_local bool chain_of_a_client = false; ///< the role this thread last asked a chain for
 
 /// The failure a case asked of `which`, as Windows tells one.
 bool
@@ -181,6 +196,10 @@ seam_CertGetCertificateChain(HCERTCHAINENGINE engine, PCCERT_CONTEXT peer, LPFIL
     EXPECT_NE(flags & CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0u) << "a chain could be fetched";
     EXPECT_NE(flags & CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE, 0u) << "an authority could be fetched";
     ++windows.asked;
+    CERT_ENHKEY_USAGE const &uses = para->RequestedUsage.Usage;
+    EXPECT_EQ(uses.cUsageIdentifier, 1u) << "a chain is asked for one role";
+    ssl_windows_trust_test::chain_of_a_client =
+        uses.cUsageIdentifier == 1 && std::strcmp(uses.rgpszUsageIdentifier[0], szOID_PKIX_KP_CLIENT_AUTH) == 0;
     windows.dated = date != nullptr;
     if (date != nullptr)
         windows.date = *date;
@@ -192,6 +211,10 @@ seam_CertGetCertificateChain(HCERTCHAINENGINE engine, PCCERT_CONTEXT peer, LPFIL
                                   flags | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE, reserved, chain);
     if (done)
         ssl_windows_trust_test::handed(*chain);
+    if (done && windows.failing == call::status_refuses)
+        for (DWORD i = 0; i <= (*chain)->cLowerQualityChainContext; ++i)
+            const_cast<CERT_CHAIN_CONTEXT *>(i == 0 ? *chain : (*chain)->rgpLowerQualityChainContext[i - 1])->TrustStatus.dwErrorStatus |=
+                CERT_TRUST_IS_EXPLICIT_DISTRUST;
     return done;
 }
 
@@ -205,9 +228,17 @@ BOOL WINAPI
 seam_CertVerifyCertificateChainPolicy(LPCSTR policy, PCCERT_CHAIN_CONTEXT chain, PCERT_CHAIN_POLICY_PARA para,
                                       PCERT_CHAIN_POLICY_STATUS status) {
     EXPECT_EQ(policy, CERT_CHAIN_POLICY_SSL);
+    EXPECT_EQ(static_cast<SSL_EXTRA_CERT_CHAIN_POLICY_PARA const *>(para->pvExtraPolicyPara)->dwAuthType,
+              static_cast<DWORD>(ssl_windows_trust_test::chain_of_a_client ? AUTHTYPE_CLIENT : AUTHTYPE_SERVER))
+        << "the policy is asked for another role than the chain";
     if (ssl_windows_trust_test::fails(call::policy))
         return FALSE;
-    return ::CertVerifyCertificateChainPolicy(policy, chain, para, status);
+    BOOL const done = ::CertVerifyCertificateChainPolicy(policy, chain, para, status);
+    if (windows.failing == call::status_refuses) // the policy alone would have it trusted
+        status->dwError = 0;
+    if (windows.failing == call::policy_refuses)
+        status->dwError = static_cast<DWORD>(CERT_E_UNTRUSTEDROOT);
+    return done;
 }
 
 #define CertOpenStore seam_CertOpenStore
@@ -713,6 +744,73 @@ TEST(SslWindowsTrust, ThePeersOwnCopiesOfARootDoNotHideWindows) {
     EXPECT_EQ(client_verifies(alone, {}), (ended{false, X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT}));
 }
 
+/// A peer whose issuer has two certificates, one signed by `pki().root`, one by `other`: the order they are sent in and
+/// their dates, which OpenSSL and Windows choose by, are those of `shape`, 0 to 15. From 8 the first of the two is expired,
+/// and OpenSSL passes over it where it can.
+struct a_crossed_peer {
+    identity              server, client;
+    std::vector<identity> sent;
+    a_crossed_peer(int shape, identity const &other) {
+        long const     from = (shape & 1) != 0 ? 1 : -1, to = (shape & 2) != 0 ? 1 : -1;
+        identity const one =
+            made("a crossed issuer", &pki().root, kind::authority, (from - 800) * day, (shape & 8) != 0 ? -day : (800 - to) * day);
+        identity const two = made("a crossed issuer", &other, kind::authority, (-from - 800) * day, (800 + to) * day, &one);
+        server             = made("localhost", &one, kind::server, -day, day);
+        client             = made("a client", &one, kind::client, -day, day);
+        sent               = (shape & 4) != 0 ? std::vector{two, one} : std::vector{one, two};
+    }
+};
+
+/// What OpenSSL alone answers a client that holds `pki().root`.
+ended
+openssl_alone(identity const &peer, std::vector<identity> const &sent) {
+    auto const client = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
+    X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), pki().root.x509.get());
+    SSL_CTX_set_verify(client.native(), SSL_VERIFY_PEER, nullptr);
+    return handshake(client.native(), a_server(peer, sent).native()).run();
+}
+
+/**
+ * @test The peer sends two certificates of its issuer, each signed by another authority. Windows prefers one path and
+ *       OpenSSL may take the other: with both authorities in ROOT either is accepted, whatever the order and the dates
+ */
+TEST(SslWindowsTrust, AnIssuerSignedByTwoAuthoritiesIsAcceptedByEither) {
+    identity const other = made("another root", nullptr, kind::authority, -3000 * day, 3000 * day);
+    for (int shape = 0; shape < 16; ++shape) {
+        SCOPED_TRACE("shape " + std::to_string(shape));
+        a_crossed_peer const peer(shape, other);
+        {
+            a_windows const here({pki().root, other});
+            EXPECT_EQ(client_verifies(peer.server, peer.sent), accepted);
+            EXPECT_EQ(server_verifies(peer.client, peer.sent), accepted);
+        }
+        a_windows const here({pki().root}); // one of the two: the path OpenSSL takes decides, here as in a store that holds it
+        EXPECT_EQ(client_verifies(peer.server, peer.sent), openssl_alone(peer.server, peer.sent));
+    }
+}
+
+/**
+ * @test The same peer, one of the two authorities being the program's: Windows is not asked, and the answer is OpenSSL's
+ *       alone. OpenSSL may take the certificate the program's authority did not sign: it is never given that authority for it
+ */
+TEST(SslWindowsTrust, AnIssuerTheProgramsAuthoritySignedTooIsOpenSslsToFind) {
+    identity const other = made("another root", nullptr, kind::authority, -3000 * day, 3000 * day);
+    int            taken = 0;
+    for (int shape = 0; shape < 16; ++shape) {
+        SCOPED_TRACE("shape " + std::to_string(shape));
+        a_crossed_peer const peer(shape, other);
+        a_windows const      here({other});
+        auto const           client = qb::io::ssl::Context::client();
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), pki().root.x509.get());
+        ended const answer = handshake(client.native(), a_server(peer.server, peer.sent).native()).run();
+        EXPECT_EQ(answer, openssl_alone(peer.server, peer.sent));
+        EXPECT_EQ(windows.asked, 0);
+        taken += answer == accepted ? 1 : 0;
+    }
+    EXPECT_GT(taken, 0);
+    EXPECT_LT(taken, 16);
+}
+
 /**
  * @test ROOT holds two authorities of one name: the one that signed the chain is given. The other alone is not enough
  */
@@ -794,6 +892,10 @@ TEST(SslWindowsTrust, TheProgramsAuthoritiesAnswerFirst) {
     X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), pki().issuer.x509.get());
     X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(client.native()), X509_V_FLAG_PARTIAL_CHAIN);
     EXPECT_EQ(handshake(client.native(), server.native()).run(), accepted);
+    // So does one above an issuer the peer sent.
+    identity const middle = made("a middle issuer", &pki().issuer, kind::authority, -day, day);
+    auto const     longer = a_server(made("localhost", &middle, kind::server, -day, day), {middle});
+    EXPECT_EQ(handshake(client.native(), longer.native()).run(), accepted);
     EXPECT_EQ(windows.asked, 0);
     EXPECT_EQ(windows.searched, 0);
     EXPECT_EQ(windows.opened, 0);
@@ -816,7 +918,8 @@ counting_lookup(X509_STORE *store) {
 
 /**
  * @test A verification that ends at an authority of the program's own makes the searches it made and allocates what it did,
- *       however many issuers the peer sent
+ *       however many issuers the peer sent. Where OpenSSL allocates to compare two certificates, as 3.0.2 does, the three
+ *       comparisons made for each issuer sent are all there is on top
  */
 TEST(SslWindowsTrust, TheProgramsAuthoritiesCostWhatTheyDid) {
     ASSERT_EQ(allocator_taken, 1);
@@ -843,14 +946,19 @@ TEST(SslWindowsTrust, TheProgramsAuthoritiesCostWhatTheyDid) {
         identity              peer;
         std::vector<identity> sent;
         int                   searches; // that the store's memory does not answer
-    } const peers[] = {{direct, {}, 0}, {pki().server, {pki().issuer}, 1}, {behind, {middle, pki().issuer}, 2}};
+    } const peers[]    = {{direct, {}, 0}, {pki().server, {pki().issuer}, 1}, {behind, {middle, pki().issuer}, 2}};
+    long const unspent = allocated;
+    EXPECT_EQ(X509_check_issued(pki().issuer.x509.get(), pki().server.x509.get()), X509_V_OK);
+    long const a_comparison = allocated - unspent;
     for (auto const &one : peers) {
         SCOPED_TRACE(std::to_string(one.sent.size()) + " issuers sent");
         for (bool const with : {false, true}) // what OpenSSL reads of a certificate once
             spent(one.peer, one.sent, with);
         auto const before = spent(one.peer, one.sent, false);
         EXPECT_EQ(before.second, one.searches);
-        EXPECT_EQ(spent(one.peer, one.sent, true), before);
+        auto const now = spent(one.peer, one.sent, true);
+        EXPECT_EQ(now.second, before.second);
+        EXPECT_LE(now.first, before.first + 3 * a_comparison * static_cast<long>(one.sent.size()));
     }
     EXPECT_EQ(windows.opened + windows.searched + windows.asked, 0);
 }
@@ -961,6 +1069,23 @@ TEST(SslWindowsTrust, AFailureOfWindowsAddsNothing) {
 }
 
 /**
+ * @test Windows refuses by the status of the chain it built or by its policy for TLS: either is enough, the other content
+ */
+TEST(SslWindowsTrust, EitherAnswerOfWindowsRefuses) {
+    a_windows const here({pki().root});
+    for (auto const which : {call::status_refuses, call::policy_refuses})
+        for (bool const of_a_client : {false, true}) {
+            SCOPED_TRACE(std::string(which == call::status_refuses ? "the status" : "the policy")
+                         + (of_a_client ? ", of a client" : ", of a server"));
+            windows.failing = which;
+            EXPECT_EQ(of_a_client ? server_verifies(pki().client, {pki().issuer}) : client_verifies(pki().server, {pki().issuer}),
+                      nobody_trusts_it);
+        }
+    EXPECT_EQ(windows.asked, 4);
+    windows.failing = call::none;
+}
+
+/**
  * @test The thread's OpenSSL queue and its last error are the program's after a verification, trusted, refused or failed
  */
 TEST(SslWindowsTrust, NothingIsLeftInTheThread) {
@@ -1000,8 +1125,27 @@ queued() {
     return all;
 }
 
+/// A lookup that finds nothing and queues four errors a search, the first alone not the system's, as 3.0.2 does for default
+/// locations that are not there. SSL_get_error() reads the oldest entry. OpenSSL's queue holds fifteen: its own three
+/// searches and the refusal fit.
+void
+queueing_lookup(X509_STORE *store) {
+    static X509_LOOKUP_METHOD *const method = [] {
+        X509_LOOKUP_METHOD *const made = X509_LOOKUP_meth_new("queues");
+        X509_LOOKUP_meth_set_get_by_subject(made, [](X509_LOOKUP *, X509_LOOKUP_TYPE, auto *, X509_OBJECT *) {
+            ERR_raise(ERR_LIB_USER, 1);
+            for (int i = 0; i < 3; ++i)
+                ERR_raise(ERR_LIB_SYS, ERROR_FILE_NOT_FOUND);
+            return 0;
+        });
+        return made;
+    }();
+    X509_STORE_add_lookup(store, method);
+}
+
 /**
- * @test A refused handshake leaves the queue it left before, and SSL_get_error() says the same
+ * @test A refused handshake leaves the queue it left before, and SSL_get_error() says the same as with OpenSSL's default
+ *       locations alone, whatever a search queues
  */
 TEST(SslWindowsTrust, ARefusalIsToldAsBefore) {
     a_windows const here({pki().root}, limits()[5].set); // disallowed
@@ -1009,7 +1153,6 @@ TEST(SslWindowsTrust, ARefusalIsToldAsBefore) {
     struct told {
         int                        error;
         std::vector<unsigned long> queue;
-        bool                       operator==(told const &) const = default;
     };
     auto const refusal = [&](SSL_CTX *client) {
         handshake one(client, server.native());
@@ -1022,14 +1165,28 @@ TEST(SslWindowsTrust, ARefusalIsToldAsBefore) {
         }
         return told{SSL_get_error(one.client.get(), answer), queued()};
     };
-    auto const with = refusal(qb::io::ssl::Context::client().native());
-    EXPECT_EQ(windows.asked, 1);
-    auto const bare = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
-    SSL_CTX_set_verify(bare.native(), SSL_VERIFY_PEER, nullptr);
-    auto const without = refusal(bare.native());
-    EXPECT_EQ(windows.asked, 1);
-    EXPECT_EQ(with.error, SSL_ERROR_SSL);
-    EXPECT_TRUE(with == without);
+    for (bool const queues : {false, true}) {
+        SCOPED_TRACE(queues ? "each search queues errors" : "the default locations alone");
+        windows.asked     = 0;
+        auto const client = qb::io::ssl::Context::client();
+        if (queues)
+            queueing_lookup(SSL_CTX_get_cert_store(client.native()));
+        auto const with = refusal(client.native());
+        EXPECT_EQ(windows.asked, 1);
+        auto const bare = qb::io::ssl::Context::adopt(SSL_CTX_new(TLS_client_method()));
+        SSL_CTX_set_default_verify_paths(bare.native());
+        SSL_CTX_set_verify(bare.native(), SSL_VERIFY_PEER, nullptr);
+        if (queues)
+            queueing_lookup(SSL_CTX_get_cert_store(bare.native()));
+        auto const without = refusal(bare.native());
+        EXPECT_EQ(windows.asked, 1);
+        EXPECT_EQ(with.error, without.error);
+        EXPECT_EQ(with.queue, without.queue);
+        ASSERT_FALSE(with.queue.empty());
+        EXPECT_EQ(ERR_GET_REASON(with.queue.back()), SSL_R_CERTIFICATE_VERIFY_FAILED);
+        if (queues)
+            EXPECT_GE(without.queue.size(), 13u) << "what the searches queue is not seen";
+    }
 }
 
 /**
@@ -1097,6 +1254,27 @@ TEST(SslWindowsTrust, NothingIsFetched) {
     EXPECT_EQ(::WSAGetLastError(), WSAEWOULDBLOCK);
     ::closesocket(listening);
     ::WSACleanup();
+}
+
+/**
+ * @test A session resumed verifies nothing again: Windows is not asked
+ */
+TEST(SslWindowsTrust, ASessionResumedAsksNothing) {
+    a_windows const here({pki().root});
+    auto            client = qb::io::ssl::Context::client();
+    auto const      server = a_server(pki().server, {pki().issuer});
+    client.max_version(qb::io::ssl::TlsVersion::v1_2); // where the session is there once the handshake ends
+    handshake first(client.native(), server.native());
+    ASSERT_EQ(first.run(), accepted);
+    std::unique_ptr<SSL_SESSION, decltype(&SSL_SESSION_free)> const session{SSL_get1_session(first.client.get()), &SSL_SESSION_free};
+    int const                                                       searched = windows.searched;
+    EXPECT_EQ(windows.asked, 1);
+    handshake again(client.native(), server.native());
+    SSL_set_session(again.client.get(), session.get());
+    EXPECT_EQ(again.run(), accepted);
+    EXPECT_EQ(SSL_session_reused(again.client.get()), 1);
+    EXPECT_EQ(windows.asked, 1);
+    EXPECT_EQ(windows.searched, searched);
 }
 
 /**
@@ -1174,12 +1352,18 @@ TEST(SslWindowsTrust, MoreThanAConnectionTakesIsNotShownToWindows) {
 TEST(SslWindowsTrust, AThousandHandshakesGiveEverythingBack) {
     ASSERT_EQ(allocator_taken, 1);
     a_windows const here({pki().root});
-    identity const  expired  = made("localhost", &pki().issuer, kind::server, -100 * day, -day);
-    identity const  unknown  = made("localhost", nullptr, kind::server, -day, day);
-    auto const      ten_more = [&] {
+    identity const  expired     = made("localhost", &pki().issuer, kind::server, -100 * day, -day);
+    identity const  unknown     = made("localhost", nullptr, kind::server, -day, day);
+    auto const      one_of_each = [&] {
         EXPECT_EQ(client_verifies(pki().server, {pki().issuer}), accepted);
         EXPECT_EQ(client_verifies(pki().server, {pki().issuer, pki().root}), accepted);
         EXPECT_EQ(server_verifies(pki().client, {pki().issuer}), accepted);
+        {
+            auto const                                        client = qb::io::ssl::Context::client();
+            std::unique_ptr<X509, decltype(&X509_free)> const own{X509_dup(pki().root.x509.get()), &X509_free}; // the program's
+            X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), own.get());
+            EXPECT_EQ(handshake(client.native(), a_server(pki().server, {pki().issuer}).native()).run(), accepted);
+        }
         EXPECT_FALSE(client_verifies(pki().server, {pki().issuer}, "elsewhere.example").completed);
         EXPECT_FALSE(client_verifies(expired, {pki().issuer}).completed);
         EXPECT_FALSE(client_verifies(unknown, {}).completed);
@@ -1190,11 +1374,11 @@ TEST(SslWindowsTrust, AThousandHandshakesGiveEverythingBack) {
         }
         windows.failing = call::none;
     };
-    ten_more();
-    ten_more();
+    one_of_each();
+    one_of_each();
     long const before = live;
     for (int i = 0; i < 100; ++i)
-        ten_more();
+        one_of_each();
     EXPECT_EQ(windows.held, 0);
     EXPECT_EQ(live, before);
 }
@@ -1314,8 +1498,8 @@ private:
 };
 
 /**
- * @test ROOT changes while the program runs, its contexts made before: an authority added is trusted, one removed is trusted
- *       no more by the next verification, and one that Windows comes to refuse is refused once Windows does
+ * @test ROOT changes while the program runs, its contexts made before: an authority added comes to be trusted, one
+ *       removed to be trusted no more, and one that Windows comes to refuse to be refused
  */
 TEST(SslWindowsTrust, RootIsFollowedWhileTheProgramRuns) {
     the_file const file;
@@ -1328,7 +1512,7 @@ TEST(SslWindowsTrust, RootIsFollowedWhileTheProgramRuns) {
         auto const          verdict = [&] {
             return handshake(client.native(), server.native()).run();
         };
-        // Windows' engine learns of a change a moment after the store does: what it adds is waited for.
+        // Windows tells the store and its engine of a change a moment after it: that moment is waited for.
         auto const comes_to = [&](ended const &end) {
             auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             while (verdict() != end && std::chrono::steady_clock::now() < deadline)
@@ -1339,7 +1523,7 @@ TEST(SslWindowsTrust, RootIsFollowedWhileTheProgramRuns) {
         root.add(pki().root);
         comes_to(accepted);
         root.remove_all();
-        EXPECT_EQ(verdict(), nobody_trusts_it) << "an authority taken out of ROOT is still trusted";
+        comes_to(nobody_trusts_it);
         root.add(pki().root);
         comes_to(accepted);
         root.limit_all(limits()[5].set); // disallowed since yesterday
