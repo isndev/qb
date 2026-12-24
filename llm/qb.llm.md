@@ -460,7 +460,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
   3.4, Huly QB-1284). A late report that answers a SEND on a connected POSIX socket is counted and costs that send
-  nothing: the datagram is sent once more in the same call. What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
+  nothing: the datagram is sent once more in the same call. On macOS a datagram longer than the socket's send buffer
+  (9216 octets by default over IP, 2048 over AF_UNIX) is taken by `publish()` and dropped at its send, counted:
+  `transport().set_buffer_size(n)` raises that bound. What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
   -- but on Linux for a datagram an AF_UNIX socket NAMES to another destination, dropped, so an unconnected one shut
   for sending drops what it names for ever --, a peer it is connected to that shut its receiving side (Linux `EPIPE`,
   macOS `EINVAL`) or exited (Linux: `ECONNREFUSED` at its next send to that peer, named or not, whatever the peer --

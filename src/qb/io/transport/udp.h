@@ -1039,6 +1039,8 @@ public:
      *          for a mark.
      *          So is, on POSIX, the report of an EARLIER send that a send on a socket connected over IP met: the
      *          datagram that met it is sent once more and may well leave, what is counted is the earlier one.
+     *          On macOS a datagram longer than the socket's send buffer is refused at its send and counted here, as
+     *          any the system refuses for itself (`udp::socket::MaxDatagramSize`).
      */
     [[nodiscard]] std::size_t
     dropped_writes() const noexcept {

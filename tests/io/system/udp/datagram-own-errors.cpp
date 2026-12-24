@@ -8096,6 +8096,70 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectRetiresTheMarkOfARawBuildItsHandlerCut
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
 
+#if defined(__APPLE__)
+// What bounds a datagram on macOS is the socket's SEND BUFFER, small as the system gives it (9216 octets over IP):
+// `publish_to()` takes anything up to `MaxDatagramSize`, and the send refuses what is longer than that buffer
+// (EMSGSIZE). The datagram is dropped, COUNTED (`dropped_writes()`), `write()` answering `ErrDatagramDropped`, and the
+// queue goes on; `set_buffer_size()` raises the bound -- a datagram of `MaxDatagramSize` octets leaves once the buffer
+// holds it. The bound is read from the socket, never assumed. A pin: what `udp/socket.h` says of `MaxDatagramSize`.
+TEST(UdpDatagramOwnErrors, ADatagramPastTheSendBufferOfMacOsIsDroppedAndCountedAndSetBufferSizeRaisesTheBound) {
+    qb::io::transport::udp receiver;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(receiver));
+    ASSERT_EQ(receiver.transport().set_buffer_size(1u << 20), 0);
+    const qb::io::endpoint to = loopback_of(receiver);
+    qb::io::transport::udp t;
+    ASSERT_TRUE(t.transport().init(AF_INET));
+    t.setDestination(to);
+    const auto bound = static_cast<std::size_t>(t.transport().get_optval<int>(SOL_SOCKET, SO_SNDBUF));
+    ASSERT_GT(bound, 0u);
+    ASSERT_LT(bound, qb::io::udp::socket::MaxDatagramSize)
+        << "this system gives a send buffer a whole datagram fits in: the case proves nothing";
+    const std::string whole = pattern(qb::io::udp::socket::MaxDatagramSize);
+
+    ASSERT_NE(t.publish_to(to, whole.data(), bound), nullptr);
+    EXPECT_EQ(t.write(), static_cast<int>(bound))
+        << "a datagram of the send buffer's size was refused, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(read_within(receiver, 1000ms), static_cast<int>(bound));
+    receiver.in().reset();
+
+    ASSERT_NE(t.publish_to(to, whole.data(), bound + 1), nullptr) << "the queue refuses past MaxDatagramSize alone";
+    EXPECT_EQ(t.write(), qb::io::ErrDatagramDropped) << "a datagram one octet past the send buffer left, or ended the queue";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(t.pendingWrite(), 0u);
+    EXPECT_EQ(t.dropped_writes(), 1u) << "the datagram the send refused is not counted";
+    EXPECT_EQ(read_within(receiver, 200ms), kNeverReady);
+
+    ASSERT_EQ(t.transport().set_buffer_size(qb::io::udp::socket::MaxDatagramSize), 0);
+    ASSERT_NE(t.publish_to(to, whole.data(), whole.size()), nullptr);
+    EXPECT_EQ(t.write(), static_cast<int>(whole.size()))
+        << "set_buffer_size() did not raise the bound, error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(read_within(receiver, 1000ms), static_cast<int>(whole.size()));
+    EXPECT_EQ(std::string_view(receiver.in().begin(), receiver.pendingRead()), whole);
+    EXPECT_EQ(t.dropped_writes(), 1u);
+
+    // The same from a socket CONNECTED to the receiver: EMSGSIZE is of the kind a late report is told by, so the
+    // datagram is sent once more (`written_past_a_late_report()`), refused for itself again, and dropped -- once, and
+    // counted once; kept there, it came back at every write and ended an async object (a mutant: the second refusal
+    // keeps the head).
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(to), 0) << "errno " << errno;
+    qb::io::transport::udp connected;
+    connected.transport() = qb::io::udp::socket(std::move(generic));
+    const auto its_bound  = static_cast<std::size_t>(connected.transport().get_optval<int>(SOL_SOCKET, SO_SNDBUF));
+    ASSERT_LT(its_bound, qb::io::udp::socket::MaxDatagramSize);
+    ASSERT_NE(connected.publish(whole.data(), its_bound + 1), nullptr);
+    EXPECT_EQ(connected.write(), qb::io::ErrDatagramDropped) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EMSGSIZE);
+    EXPECT_EQ(connected.pendingWrite(), 0u) << "a datagram refused for itself twice stayed at the head";
+    EXPECT_EQ(connected.dropped_writes(), 1u) << "sent twice, dropped once: counted once";
+    ASSERT_NE(connected.publish("after", 5), nullptr);
+    EXPECT_EQ(connected.write(), 5);
+    receiver.in().reset();
+    EXPECT_EQ(read_within(receiver, 1000ms), 5);
+}
+#endif
+
 #ifndef _WIN32
 // A late report costs no datagram that one more send carries. A CONNECTED socket -- one converted from a generic
 // socket -- is answered the ICMP port unreachable of an EARLIER datagram at its next send (ECONNREFUSED), and that

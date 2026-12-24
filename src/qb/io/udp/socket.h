@@ -52,13 +52,28 @@ public:
     /**
      * @brief A conservative datagram size, 512 bytes, for an application that sizes its own datagrams: one this small
      *        crosses any path unfragmented. qb itself reads up to `MaxReceivedDatagramSize` and sends up to
-     *        `MaxDatagramSize`; `set_buffer_size()` sizes the socket's buffers, not a datagram.
+     *        `MaxDatagramSize`; `set_buffer_size()` sizes the socket's buffers -- which on macOS bound a datagram too
+     *        (`MaxDatagramSize`).
      */
     constexpr static const std::size_t DefaultDatagramSize = 512;
 
     /**
      * @brief The largest datagram `transport::udp` sends: 65507 bytes, the largest an IPv4 datagram carries
      *        (65535 less its 20-byte IP header and its 8-byte UDP header), so that every family takes it.
+     * @details That is what `transport::udp` QUEUES: `publish()`, `publish_to()` and `out() << x` refuse past it, and
+     *          take anything up to it. What a SOCKET sends may be less, and the system says so at the send. On macOS
+     *          a datagram longer than the socket's SEND BUFFER is refused (`EMSGSIZE`), and that buffer is small as
+     *          the system gives it: 9216 octets for UDP over IPv4 and IPv6 (`net.inet.udp.maxdgram`), 2048 for an
+     *          AF_UNIX datagram socket (`net.local.dgram.maxdgram`) -- measured, macOS 27: a datagram of n octets
+     *          leaves exactly when `SO_SNDBUF` is n or more, up to 65507 over IPv4 and 65527 over IPv6. So a datagram
+     *          of 9217 octets is taken by `publish()` and refused by the send: `transport::udp::write()` retires it,
+     *          answers `qb::io::ErrDatagramDropped`, counts it in `transport::udp::dropped_writes()`, and the object
+     *          goes on (3.3.0 ended the object there). `set_buffer_size(n)` raises that bound to n: call it with the
+     *          largest datagram the application sends. The receiver's buffer bounds what it keeps the same way there
+     *          (`SO_RCVBUF`: of 4096, a datagram of 4000 is read and one of 4096 is dropped, the send answering its
+     *          octets). On Linux (measured, 7.0) the buffers as the system gives them bound no datagram this transport
+     *          queues: over IP none at all, over AF_UNIX one longer than the send buffer less 32 octets -- 212960, past
+     *          `MaxDatagramSize` unless `set_buffer_size()` made that buffer smaller.
      */
     constexpr static const std::size_t MaxDatagramSize = 65507;
 
@@ -251,6 +266,9 @@ public:
      * @brief Set the socket's send and receive buffer sizes (SO_SNDBUF, SO_RCVBUF).
      * @param size The desired buffer size in bytes for both send and receive buffers.
      * @return 0 on success for both options, or a non-zero error code if setting either option fails.
+     * @details On macOS the send buffer is also the largest datagram the socket sends -- 9216 octets as the system
+     *          gives it over IP, 2048 over AF_UNIX: one longer is refused at the send, dropped and counted
+     *          (`MaxDatagramSize`). A size of at least the largest datagram the application sends lifts that.
      */
     int set_buffer_size(std::size_t size) noexcept;
 
