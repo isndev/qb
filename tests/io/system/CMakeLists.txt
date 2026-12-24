@@ -82,6 +82,9 @@ qb_add_test(MODULE qb-io TIER system NAME tcp-socket-loopback        SOURCES tcp
 qb_add_test(MODULE qb-io TIER system NAME socket-error-paths         SOURCES tcp/socket-error-paths.cpp         DEPENDS ${PROJECT_NAME} REQUIRES network)
 # Huly QB-1284: what a socket call refuses is told as that refusal. ${CMAKE_DL_LIBS}: its own connect() and getaddrinfo() reach the system's through dlsym().
 qb_add_test(MODULE qb-io TIER system NAME socket-refusals            SOURCES tcp/socket-refusals.cpp            DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES network)
+if (NOT WIN32) # what is counted is the shutdown() this binary puts before the system's
+    qb_add_test(MODULE qb-io TIER system NAME stream-close-calls     SOURCES tcp/stream-close-calls.cpp         DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES network)
+endif ()
 qb_add_test(MODULE qb-io TIER system NAME transport-accept-loopback  SOURCES tcp/transport-accept-loopback.cpp  DEPENDS ${PROJECT_NAME} REQUIRES network)
 # What qb asks of a TLS session is asked of its own TLS socket: a transport of the program's with members of those names.
 qb_add_test(MODULE qb-io TIER system NAME program-transport-names    SOURCES tcp/program-transport-names.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
