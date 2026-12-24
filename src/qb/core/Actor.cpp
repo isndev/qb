@@ -404,6 +404,7 @@ thread_local std::unordered_set<Event::id_type> tls_ask_types;
  *          the pre-check a busy pass makes: it lags the precise clock by less than one tick and
  *          both advance at one rate, so `precise_now < ref_precise + (coarse_now - ref_coarse) +
  *          tick`, and a pass whose bound falls before the earliest deadline reads nothing else.
+ *          `deadline_list::lead_ns` holds what is constant in it, `ref_precise - ref_coarse + tick`.
  *          Only differences of the coarse clock are ever taken (on Windows it does not even share
  *          the precise clock's origin). The tick bound is deliberately loose -- 20 ms on Linux and
  *          Windows (a 100 Hz jiffy, a 15.625 ms timer period), 50 ms on macOS, whose approximate
@@ -456,20 +457,20 @@ using deadline_steps = deadline_order<deadline_list, request_deadline>;
 
 void
 deadline_arm(request_deadline &d, qb::duration const timeout, void (*fire)(void *) noexcept, void *ctx) noexcept {
-    // The calling thread's core: an ask, a stream, a discovery can only be armed from an actor
-    // context, i.e. on a live core thread.
-    auto &l = VirtualCore::_handler->_deadlines;
     // Re-arming removes the node first, then inserts it with a fresh count: it fires after any
     // deadline of the same instant armed before it, as a first arm would.
-    if (d.armed())
-        deadline_steps::remove(l, d);
+    if (d.armed()) [[unlikely]]
+        deadline_disarm_armed(d);
     // One precise read: the deadline is absolute in the precise clock. A non-positive timeout is
     // one nanosecond, so that a deadline armed from a firing one (`at` >= this pass's reading)
     // fires on the NEXT pass rather than inside the check that is running.
     const std::uint64_t now = mono_ns();
-    d.at                    = now + (timeout.count() > 0 ? static_cast<std::uint64_t>(timeout.count()) : 1u);
-    d.fire                  = fire;
-    d.ctx                   = ctx;
+    // The calling thread's core: an ask, a stream, a discovery can only be armed from an actor
+    // context, i.e. on a live core thread. Read once the clock is: only the arguments are kept across that call.
+    auto &l = VirtualCore::_handler->_deadlines;
+    d.at    = now + (timeout.count() > 0 ? static_cast<std::uint64_t>(timeout.count()) : 1u);
+    d.fire  = fire;
+    d.ctx   = ctx;
     // Equal timeouts armed in order -- the common case -- land in the list in O(1), a few longer ones
     // armed before them stepped over; a shorter one, or a deadline propagated from an older request,
     // goes into the tree in O(log n), whatever the number of later deadlines pending. Two deadlines of one instant fire in the order
@@ -479,6 +480,8 @@ deadline_arm(request_deadline &d, qb::duration const timeout, void (*fire)(void 
 
 void
 deadline_disarm_armed(request_deadline &d) noexcept {
+    // `fire` alone says whether a node is armed: what it links and what it calls are read from an armed node only.
+    d.fire = nullptr;
     // A frame destroyed after its core thread has withdrawn (`_handler` null: the listener's
     // teardown runs at thread exit) has no list to leave; clearing the node is the whole job.
     // A removal reads O(1) nodes in the list and O(log n) in the tree; when the node was the
@@ -486,9 +489,8 @@ deadline_disarm_armed(request_deadline &d) noexcept {
     // The reply that disarms an ask in the common case removes the list's head: O(1), the tree empty.
     if (VirtualCore *const core = VirtualCore::_handler; core)
         deadline_steps::remove(core->_deadlines, d);
-    d.prev = d.next = d.up = nullptr;
-    d.fire                 = nullptr;
-    d.ctx                  = nullptr;
+    else
+        d.place = deadline_place::list; // an unlinked node's, as a removal leaves it
 }
 
 bool
@@ -505,24 +507,10 @@ deadlines_next_in(const deadline_list &l, std::uint64_t const now_ns) noexcept {
     return h->at > now_ns ? h->at - now_ns : 0u;
 }
 
-void
-deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
-    if (!l.first)
-        return;
-    if (now_ns == 0) {
-        const std::uint64_t coarse = coarse_ns();
-        if (l.have_ref) {
-            // The latest the precise clock can read now (see deadline_list): if even that is
-            // before the earliest deadline, nothing can have expired -- no precise read.
-            const std::uint64_t bound = l.ref_precise_ns + (coarse - l.ref_coarse_ns) + coarse_tick_ns;
-            if (bound < l.first->at)
-                return;
-        }
-        now_ns           = mono_ns();
-        l.ref_precise_ns = now_ns;
-        l.ref_coarse_ns  = coarse;
-        l.have_ref       = true;
-    }
+namespace {
+// Out of line: a pass with nothing due, by far the common one, saves no register for it.
+QB_NOINLINE void
+deadlines_fire(deadline_list &l, std::uint64_t const now_ns) noexcept {
     // Fire in deadline order. The node is unlinked and disarmed BEFORE its callback runs, so the
     // callback may arm or disarm anything, itself included; the earliest is re-read after each.
     // What a callback may do, each case read here as it was when the deadlines were one list:
@@ -538,11 +526,27 @@ deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
         request_deadline &d = *l.first;
         deadline_steps::remove(l, d);
         auto *const fire = d.fire;
-        void *const ctx  = d.ctx;
         d.fire           = nullptr;
-        d.ctx            = nullptr;
-        fire(ctx);
+        fire(d.ctx);
     }
+}
+} // namespace
+
+void
+deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
+    if (!l.first)
+        return;
+    if (now_ns == 0) {
+        const std::uint64_t coarse = coarse_ns();
+        // The latest the precise clock can read now (see deadline_list): if even that is
+        // before the earliest deadline, nothing can have expired -- no precise read.
+        if (coarse + l.lead_ns < l.first->at)
+            return;
+        now_ns    = mono_ns();
+        l.lead_ns = now_ns - coarse + coarse_tick_ns;
+    }
+    if (l.first->at <= now_ns)
+        deadlines_fire(l, now_ns);
 }
 
 std::uint64_t
