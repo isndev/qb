@@ -2397,11 +2397,12 @@ policy.
     `setDestination()` to the same peer before each: its loop reaches the `write()` that seals. Nothing of a refused
     build leaves -- `out() << a << BIG << c`, a named proxy over several statements, several `out()` statements closed
     by one `write()`. An empty queue takes its mark whatever its cap; a queue that holds datagrams takes it under the
-    cap only, and past it the build is counted at once. On an async object the write half of the dispatch retires the
-    mark a handler's raw build left, in one write, and `close_after_deliver()` ends over it. A publish expression
-    leaves none. **For an application:** after a refused raw build `pendingWrite()` is not 0 until the next `write()`,
-    which answers `-3` for it -- a caller that takes every negative answer for the socket's failure reads that one
-    first, as for a datagram the system refuses.
+    cap only, and past it the build is counted at once. A mark takes nothing of the cap from what is appended after
+    it: an answer that fits without it is taken, as in 3.3.0. On an async object the write half of the dispatch
+    retires the mark a handler's raw build left, in one write, and `close_after_deliver()` ends over it. A publish
+    expression leaves none. **For an application:** after a refused raw build `pendingWrite()` is not 0 until the next
+    `write()`, which answers `-3` for it -- a caller that takes every negative answer for the socket's failure reads
+    that one first, as for a datagram the system refuses.
   - On an async object (`async::output<>` / `async::io<>` over `transport::udp`: `udp::server`, `udp::client`) a
     datagram is what ONE publish expression appends -- `*this << a << b << end;`, `publish(a, b) << c;`,
     `publish() << a << b;` -- or one builder held by name during its scope (`auto &&d = publish(); d << a; d << b;`):

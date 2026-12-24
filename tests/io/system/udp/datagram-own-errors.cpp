@@ -383,6 +383,9 @@ public:
             this->out() << std::string_view("HDR:") << std::string(qb::io::udp::socket::MaxDatagramSize, 'r');
             if (asked == "raw-too-long-bye")
                 this->close_after_deliver();
+        } else if (asked == "raw-too-long-then-ok") { // a raw build that is cut, then the answer in an expression
+            this->out() << std::string_view("HDR:") << std::string(qb::io::udp::socket::MaxDatagramSize, 'r');
+            *this << std::string_view("ok");
         } else if (asked == "burst") {
             for (int i = 0; i < kBurst; ++i)
                 static_cast<void>(qb::io::transport::udp::publish(burst_word(i).data(), 3));
@@ -8492,6 +8495,40 @@ TEST(UdpDatagramOwnErrors, TheMarksOfCutBuildsAreBoundedByTheWriteCapAndAnEmptyD
         EXPECT_EQ(t.dropped_writes(), 0u) << "an empty datagram was taken for the mark of a cut build";
         EXPECT_EQ(datagram_within(receiver, 1000ms), "") << "the empty datagram did not arrive";
     }
+}
+
+// The mark a cut raw build leaves takes nothing of the write cap from the answer that follows it: under a cap that
+// holds one datagram of two octets and not a mark beside it, a handler whose raw build is cut and which then answers
+// "ok" in an expression is answered, as in 3.3.0, where a refused build queued nothing -- the mark counted, its 128
+// octets ended the object for its cap (`buffer_overflow`), the answer never left. The mark is retired and counted as
+// any other.
+TEST(UdpDatagramOwnErrors, AMarkTakesNothingOfTheWriteCapFromTheAnswerQueuedAfterIt) {
+    qb::io::async::init();
+    const clears_the_listener when_the_case_ends;
+    qb::io::transport::udp    peer;
+    ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
+    Server server;
+    ASSERT_TRUE(server.transport().init());
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+    const std::size_t cap = queued_size_of(0) + queued_size_of(2) - 6u;
+    ASSERT_GE(cap, queued_size_of(2)) << "the answer alone must fit: the case proves nothing";
+    ASSERT_LT(cap, queued_size_of(0) + queued_size_of(2)) << "a mark and the answer must not fit together: the case proves nothing";
+    server.set_max_write_buffer_size(cap);
+    server.start();
+    const qb::io::endpoint at = loopback_of(server);
+
+    ASSERT_EQ(peer.transport().write("raw-too-long-then-ok", 20, at), 20);
+    ASSERT_TRUE(pump_until([&] { return server.received.size() == 1u; }));
+    EXPECT_EQ(datagram_within(peer, 1000ms), "ok") << "the answer queued behind a mark was refused for the cap";
+    EXPECT_EQ(server.disconnected_events, 0u) << "the object ended, reason " << server.disconnect_reason;
+    EXPECT_EQ(server.dropped_writes(), 1u) << "the build that was cut is counted once";
+    EXPECT_EQ(server.pendingWrite(), 0u);
+
+    // And the cap still holds for what leaves: an answer past it is refused as before, mark or no mark.
+    server.set_max_write_buffer_size(queued_size_of(2) - 1u);
+    ASSERT_EQ(peer.transport().write("raw-too-long-then-ok", 20, at), 20);
+    EXPECT_TRUE(pump_until([&] { return server.disconnected_events != 0u; }, 2000ms)) << "an answer past the cap was taken";
+    EXPECT_EQ(server.disconnect_reason, static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
 }
 
 // An async object does not spin on a queue that holds only the mark of a raw build its handler had cut: the write
