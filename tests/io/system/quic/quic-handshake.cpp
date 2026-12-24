@@ -7005,6 +7005,7 @@ struct counted_server {
 
 struct peer {
     std::uint16_t            port;
+    std::uint16_t            seen_from = port; ///< where the server sees it: another port once an address translator changed it
     std::unique_ptr<backend> client    = qb::io::quic::make_native_backend();
     bool                     connected = false;
 
@@ -7022,7 +7023,15 @@ struct peer {
 
     void
     take(qb::io::quic::packet const &datagram) {
-        client->on_udp_datagram({datagram.local, datagram.remote, datagram.payload});
+        client->on_udp_datagram({datagram.local, qb::io::endpoint{"127.0.0.1", port}, datagram.payload});
+    }
+
+    /// What its client sent, as the server gets it.
+    std::vector<qb::io::quic::packet>
+    translated(std::vector<qb::io::quic::packet> sent) const {
+        for (auto &datagram : sent)
+            datagram.local = qb::io::endpoint{"127.0.0.1", seen_from};
+        return sent;
     }
 };
 
@@ -7031,7 +7040,7 @@ void
 route(backend &server, std::vector<std::unique_ptr<peer>> const &peers) {
     for (auto const &datagram : server.drain_packets())
         for (auto const &p : peers)
-            if (datagram.remote.port() == p->port)
+            if (datagram.remote.port() == p->seen_from)
                 p->take(datagram);
 }
 
@@ -7048,7 +7057,7 @@ exchange(counted_server &s, std::vector<std::unique_ptr<peer>> const &peers, Don
     for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);;) {
         for (auto const &p : peers) {
             serve_timer(*p->client);
-            for (auto const &datagram : p->client->drain_packets()) {
+            for (auto const &datagram : p->translated(p->client->drain_packets())) {
                 s.hand(datagram);
                 if (auto said = s.says_what_it_was_given(); !said)
                     return said;
@@ -7276,6 +7285,76 @@ TEST_P(QuicFirstExchange, NoSharedProtocolTellsOneClose) {
     EXPECT_EQ(others, 0);
     EXPECT_EQ(t::unanswered(*s.server, t::kProbes).size(), 1u) << "its CONNECTION_CLOSE";
     EXPECT_TRUE(s.server->drain_events().empty()) << "told again";
+}
+
+/**
+ * @test A client that comes back from another address is sent there three times what came from there at most, until that address answers
+ *       (RFC 9000 §9.3.1): the token echoed in its handshake proves the address it was given to, and no other
+ * @brief A connected client asks for 100 000 bytes. Asked from its own address, the answer's first flight is many times the request. Asked
+ *        from another port, that address is sent three times the request at most, probes included, as long as it says nothing more; then it
+ *        answers, and the whole answer arrives there.
+ */
+TEST_P(QuicFirstExchange, AnotherAddressIsSentThreeTimesWhatItSent) {
+    namespace t = quic_first_exchange_test;
+    ASSERT_TRUE(require_ssl_files());
+    const std::string answer(100'000, 'a');
+    for (const bool moved : {false, true}) {
+        SCOPED_TRACE(moved ? "asked from another address" : "asked from its own address");
+        t::counted_server                     s(GetParam());
+        std::vector<std::unique_ptr<t::peer>> peers;
+        auto                                 &p         = *peers.emplace_back(std::make_unique<t::peer>(54321));
+        bool                                  connected = false;
+        for (auto const &datagram : t::flight_to_accept(s, p, GetParam()))
+            s.hand(datagram);
+        ASSERT_TRUE(t::exchange(s, peers, [&] {
+            for (auto const &event : s.server->drain_events())
+                connected = connected || event.type == t::kind::connected;
+            return p.connected && connected && p.client->current_stats().bytes_in_flight == 0 && s.server->current_stats().bytes_in_flight == 0;
+        }));
+        if (moved)
+            p.seen_from = 54399;
+        const auto stream = p.client->open_stream(qb::io::quic::stream_direction::bidirectional);
+        p.client->send_stream_data(0, stream, std::as_bytes(std::span{"?", 1}), false);
+        const auto request = p.translated(t::unanswered(*p.client, t::kPaced));
+        for (auto const &datagram : request)
+            s.hand(datagram);
+        bool asked = false;
+        for (auto const &event : s.server->drain_events())
+            if (event.type == t::kind::stream_data) {
+                asked = true;
+                s.server->send_stream_data(event.connection_id, event.stream_id, std::as_bytes(std::span{answer}), true);
+            }
+        ASSERT_TRUE(asked) << "the server did not read the request";
+        const auto    sent  = t::unanswered(*s.server, t::kPaced);
+        std::uint64_t there = 0;
+        for (auto const &datagram : sent)
+            if (datagram.remote.port() == p.seen_from)
+                there += datagram.payload.size();
+        EXPECT_GT(there, 0u);
+        std::cout << "[  SENT    ] " << there << " bytes for a request of " << t::bytes_in(request) << ", " << t::bytes_in(sent) << " in all\n";
+        if (!moved) {
+            EXPECT_GT(there, 3 * t::bytes_in(request)) << "the answer is too small to tell a limit";
+            continue;
+        }
+        EXPECT_LE(there, 3 * t::bytes_in(request)) << "an address that has not answered was sent more than three times its bytes";
+        for (auto const &datagram : sent)
+            if (datagram.remote.port() == p.seen_from)
+                p.take(datagram);
+        std::size_t arrived = 0;
+        for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+             arrived < answer.size() && std::chrono::steady_clock::now() < give_up;) {
+            t::serve_timer(*p.client);
+            for (auto const &datagram : p.translated(p.client->drain_packets()))
+                s.hand(datagram);
+            t::serve_timer(*s.server);
+            t::route(*s.server, peers);
+            for (auto const &event : p.client->drain_events())
+                if (event.type == t::kind::stream_data)
+                    arrived += event.payload.size();
+        }
+        EXPECT_EQ(arrived, answer.size()) << "the answer did not go on once the address had answered";
+        EXPECT_TRUE(s.says_what_it_was_given());
+    }
 }
 
 /**
