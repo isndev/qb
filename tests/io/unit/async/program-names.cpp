@@ -31,6 +31,7 @@
  * asked as it was.
  */
 
+#include <any>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -41,6 +42,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -2917,24 +2919,47 @@ public:
     using connector::connector;
 };
 
-/// A registry of the program's, on no endpoint of qb's, with member types named as qb's endpoint names its call and its
-/// frame: nothing of the program's is built from the registry.
+/// A registry of the program's, on no endpoint of qb's, with a member type under each name the registry ever looked for
+/// a frame, a call or an endpoint by, each made from it, and a member under each name of an endpoint's it asked: they
+/// are the program's, and nothing is built from the registry nor called on it.
 struct shelf;
 struct volume : quic::client<volume, shelf> {
     using quic::client<volume, shelf>::client;
 };
 struct shelf : quic::io_handler<shelf, volume> {
-    struct call_scope {
-        explicit call_scope(shelf &) noexcept {
+    struct made {
+        explicit made(shelf &) noexcept {
             ++built;
         }
     };
-    struct handler_frame {
-        explicit handler_frame(shelf &) noexcept {
-            ++built;
-        }
+    struct call_scope : made {
+        using made::made;
     };
-    static inline int built = 0;
+    struct handler_frame : made {
+        using made::made;
+    };
+    struct own_call : made {
+        using made::made;
+    };
+    struct own_frame : made {
+        using made::made;
+    };
+    struct qb_call_scope : made {
+        using made::made;
+    };
+    struct qb_handler_frame : made {
+        using made::made;
+    };
+    static inline int built  = 0;
+    static inline int called = 0;
+    void
+    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t) noexcept {
+        ++called;
+    }
+    std::uint64_t
+    transport_epoch() const noexcept {
+        return static_cast<std::uint64_t>(++called);
+    }
 };
 
 } // namespace program_names_test::words_of_its_own
@@ -2961,9 +2986,11 @@ TEST(ProgramNames, WhatTheRegistryAndTheSessionBaseKeepIsBehindOneName) {
 }
 
 /**
- * @test A registry of the program's, on no endpoint of qb's, with member types named `call_scope` and `handler_frame`
- * @brief Huly QB-1284: an endpoint type of one's own names its call and its frame `qb_call_scope` and `qb_handler_frame`,
- *        two names reserved for that. The registry built the program's types, of whatever they were, from itself.
+ * @test A registry of the program's, on no endpoint of qb's, with member types named as an endpoint names its call and its
+ *       frame
+ * @brief Huly QB-1284: the registry built the program's types from itself, one for each registration, or did not compile
+ *        with them: found by their names, `call_scope` and `handler_frame` first, two names it reserved after. An endpoint
+ *        is one the registry's class derives from, qb's, or there is none.
  */
 TEST(ProgramNames, ARegistryBuildsNoTypeOfTheProgramsNamedAsAnEndpointsFrame) {
     namespace n = program_names_test::words_of_its_own;
@@ -2971,8 +2998,10 @@ TEST(ProgramNames, ARegistryBuildsNoTypeOfTheProgramsNamedAsAnEndpointsFrame) {
     ASSERT_NE(shelf.registerSession(5, 0), nullptr);
     ASSERT_NE(shelf.session(5, 0), nullptr);
     shelf.unregisterSession(5, 0);
+    shelf.clearSessions(5);
     shelf.clearSessions();
     EXPECT_EQ(n::shelf::built, 0);
+    EXPECT_EQ(n::shelf::called, 0);
 }
 
 namespace program_names_test::words_of_its_namespace {
@@ -3069,4 +3098,544 @@ TEST(ProgramNames, TheRegistryCallsNoMemberTheProgramNamesAsItsEntries) {
     EXPECT_EQ(rig.raw->fin_calls, 1);
     rig.closed(4);
     EXPECT_EQ(rig.host.session_count(), 0u);
+}
+
+// =============================================================================
+// QB-1284: A CLASS OF THE PROGRAM'S ON NONE OF QB'S BASES IS ASKED WHAT 3.3.0 ASKED OF IT
+// =============================================================================
+
+namespace program_names_test::asked_by_name {
+
+/// What a registry may keep that is no session: a record. Every member with the name of a session's is the record's own.
+struct record {
+    struct base_io_t {
+        explicit base_io_t(int) {}
+    };
+    std::string       id = "record", connection_id = "none", pendingRead = "?";
+    static inline int called = 0;
+    void
+    dispose(int) {
+        ++called;
+    }
+    std::string
+    is_connected() const {
+        ++called;
+        return "yes";
+    }
+    std::string
+    is_disposed() const {
+        ++called;
+        return "no";
+    }
+    void
+    disconnect() {
+        ++called;
+    }
+    void *
+    protocol() {
+        ++called;
+        return nullptr;
+    }
+    void
+    weak_from_this() {
+        ++called;
+    }
+};
+struct table : quic::io_handler<table, record> {
+    int seen = 0;
+    void
+    on(record &) {
+        ++seen;
+    }
+};
+
+/// A session that takes its stream's input and has no output, whose `id()` and `connection_id()` are a player's name and
+/// a room's.
+struct listener {
+    std::string       heard;
+    static inline int named = 0, disposed = 0;
+    std::string
+    id() const {
+        ++named;
+        return "ada";
+    }
+    std::string
+    connection_id() const {
+        ++named;
+        return "lobby";
+    }
+    bool
+    append(std::string_view bytes) {
+        heard += bytes;
+        return true;
+    }
+    bool
+    process() {
+        return heard != "end!";
+    }
+    std::size_t
+    pendingRead() const {
+        return 0;
+    }
+    std::size_t
+    pendingWrite() const {
+        return 0;
+    }
+    void
+    dispose() {
+        ++disposed;
+    }
+};
+
+/// A session whose ids are `int`, which a send's arguments convert.
+struct counted {
+    int                       connection = 0, stream = 0;
+    qb::allocator::pipe<char> queue;
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) {
+        connection = static_cast<int>(connection_id);
+        stream     = static_cast<int>(stream_id);
+    }
+    int
+    id() const {
+        return stream;
+    }
+    int
+    connection_id() const {
+        return connection;
+    }
+    qb::allocator::pipe<char> &
+    out() {
+        return queue;
+    }
+    std::size_t
+    pendingWrite() const {
+        return queue.size();
+    }
+    std::size_t
+    pendingRead() const {
+        return 0;
+    }
+    bool
+    append(std::string_view bytes) {
+        queue << bytes;
+        return true;
+    }
+    bool
+    process() {
+        return true;
+    }
+    void
+    dispose() {}
+};
+
+/// A session on `buffered_io` alone: its ids and its pipes are its own, its state is its base's -- the `is_connected()` and
+/// `is_disposed()` its class declares are a player's, away from the table. Its class writes its own `dispose()` round its
+/// base's, which 3.3.0 called for a read that ends with nothing to write.
+struct seat : async::buffered_io<seat> {
+    using Protocol                       = qb::protocol::text::command<seat>;
+    std::uint64_t             connection = 0, stream = 0;
+    qb::allocator::pipe<char> input, output;
+    int                       asked = 0, ended = 0, let_go = 0;
+    seat() {
+        this->template switch_protocol<Protocol>(*this);
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) {
+        connection = connection_id;
+        stream     = stream_id;
+    }
+    std::uint64_t
+    id() const {
+        return stream;
+    }
+    std::uint64_t
+    connection_id() const {
+        return connection;
+    }
+    qb::allocator::pipe<char> &
+    in() {
+        return input;
+    }
+    qb::allocator::pipe<char> &
+    out() {
+        return output;
+    }
+    std::size_t
+    pendingRead() const {
+        return input.size();
+    }
+    std::size_t
+    pendingWrite() const {
+        return output.size();
+    }
+    bool
+    append(std::string_view bytes) {
+        input << bytes;
+        return true;
+    }
+    bool
+    process() {
+        return this->process_input();
+    }
+    void
+    flush(std::size_t size) {
+        input.free_front(size);
+        if (input.empty())
+            input.reset();
+        else
+            input.reorder();
+    }
+    void
+    on(Protocol::message &&message) {
+        if (std::string_view(message.text) == "bye")
+            this->disconnect(7);
+        else
+            output << std::string_view{"ok"};
+    }
+    void
+    on(async::event::disconnected &&event) {
+        ended = event.reason;
+    }
+    void
+    dispose() {
+        ++let_go;
+        async::buffered_io<seat>::dispose();
+    }
+    bool
+    is_connected() {
+        ++asked;
+        return false;
+    }
+    bool
+    is_disposed() {
+        ++asked;
+        return true;
+    }
+};
+
+/// A server of the program's on none of qb's registries, told of an end by the ids; beside that, its own function of the
+/// same name that takes a session.
+struct office;
+struct clerk : quic::client<clerk, office> {
+    using client::client;
+};
+struct office {
+    int by_ids = 0, own = 0;
+    void
+    disconnected(std::uint64_t, std::uint64_t) {
+        ++by_ids;
+    }
+    void
+    disconnected(clerk &) {
+        ++own;
+    }
+};
+
+/// A session on `buffered_io` alone that has a server, on qb's registry: the four names 3.3.0 asked of such a class.
+struct hall;
+struct usher : async::buffered_io<usher> {
+    static constexpr bool     has_server = true;
+    hall                     *its        = nullptr;
+    std::uint64_t             connection = 0, stream = 0;
+    qb::allocator::pipe<char> input, output;
+    explicit usher(hall &of)
+        : its(std::addressof(of)) {}
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) {
+        connection = connection_id;
+        stream     = stream_id;
+    }
+    hall &
+    server() {
+        return *its;
+    }
+    std::uint64_t
+    id() const {
+        return stream;
+    }
+    std::uint64_t
+    connection_id() const {
+        return connection;
+    }
+    qb::allocator::pipe<char> &
+    in() {
+        return input;
+    }
+    qb::allocator::pipe<char> &
+    out() {
+        return output;
+    }
+    std::size_t
+    pendingRead() const {
+        return input.size();
+    }
+    std::size_t
+    pendingWrite() const {
+        return output.size();
+    }
+};
+struct hall : quic::io_handler<hall, usher> {
+    using io_handler::disconnected;
+    int own = 0;
+    void
+    disconnected(usher &) {
+        ++own;
+    }
+};
+
+/// 3.3.0's seven events of a facade, and a journal that keeps each it is told by one template: an event it does not know does
+/// not compile there.
+using known_event = std::variant<quic::event::connected, quic::event::connection_closed, quic::event::stream_started, quic::event::stream_data,
+                                 quic::event::stream_data_acked, quic::event::stream_closed, quic::event::datagram>;
+struct journal {
+    std::vector<known_event> kept;
+};
+struct walker : quic::stream_session<walker> {
+    using quic::stream_session<walker>::stream_session;
+};
+template <typename Session>
+struct journal_host
+    : quic::server<journal_host<Session>, Session>
+    , journal {
+    using quic::server<journal_host<Session>, Session>::server;
+    template <typename Event>
+    requires(!std::is_same_v<Event, Session>)
+    void
+    on(Event const &event) {
+        kept.emplace_back(event);
+    }
+};
+template <typename Session>
+struct journal_client
+    : quic::connector<journal_client<Session>, Session>
+    , journal {
+    using quic::connector<journal_client<Session>, Session>::connector;
+    template <typename Event>
+    requires(!std::is_same_v<Event, Session>)
+    void
+    on(Event const &event) {
+        kept.emplace_back(event);
+    }
+};
+/// One that takes anything, by a type that does.
+template <typename Session>
+struct box_host : quic::server<box_host<Session>, Session> {
+    using quic::server<box_host<Session>, Session>::server;
+    int boxed = 0;
+    void
+    on(std::any const &) {
+        ++boxed;
+    }
+};
+/// The same, with a handler for one of the two events that came after 3.3.0 beside it.
+template <typename Session>
+struct sorting_host : quic::server<sorting_host<Session>, Session> {
+    using quic::server<sorting_host<Session>, Session>::server;
+    int boxed = 0, raised = 0;
+    void
+    on(std::any const &) {
+        ++boxed;
+    }
+    void
+    on(quic::event::stream_limit_raised const &) {
+        ++raised;
+    }
+};
+/// One with a template for what it does not name, and a handler for each of the two events that came after 3.3.0.
+template <typename Session>
+struct reader_host : quic::server<reader_host<Session>, Session> {
+    using quic::server<reader_host<Session>, Session>::server;
+    int any = 0, raised = 0, stopped = 0;
+    template <typename Event>
+    void
+    on(Event const &) {
+        ++any;
+    }
+    void
+    on(quic::event::stream_limit_raised const &) {
+        ++raised;
+    }
+    void
+    on(quic::event::peer_stop_sending event) { // by value
+        stopped += event.id == 4 ? 1 : 100;
+    }
+};
+
+/// The two events that came after 3.3.0, told by the backend.
+template <typename Facade>
+void
+tells_the_new_events(qb::io::test::FakeQuicBackend &raw, Facade &facade, std::uint64_t connection_id) {
+    using kind = qb::io::quic::backend_event::kind;
+    raw.queued_events.push_back({kind::stream_limit_raised, connection_id, 0, 0, {}, {}});
+    raw.queued_events.push_back({kind::peer_stop_sending, connection_id, 4, 9, {}, {}});
+    facade.poll();
+    ASSERT_TRUE(raw.queued_events.empty()) << "the events were not told: the case proves nothing";
+}
+
+} // namespace program_names_test::asked_by_name
+
+/**
+ * @test A registry of the program's records, which are no sessions, compiles and calls nothing of them
+ * @brief Huly QB-1284: every name the registry asks of a session is asked of qb's bases, or, of a class on none, where
+ *        3.3.0 asked it: no record is fed, handed over or disposed of.
+ */
+TEST(ProgramNames, ARegistryOfRecordsCallsNothingOfThem) {
+    namespace n = program_names_test::asked_by_name;
+    n::table table;
+    table.set_max_sessions(2);
+    EXPECT_NE(table.registerSession(1, 4), nullptr);
+    EXPECT_NE(table.registerSession(2, 4), nullptr);
+    EXPECT_EQ(table.registerSession(3, 4), nullptr);
+    table.unregisterSession(1, 4);
+    table.disconnected(2, 8);
+    const auto held = table.session_handle(2, 4);
+    ASSERT_NE(held, nullptr);
+    table.clearSessions(2);
+    EXPECT_NE(table.registerSession(5), nullptr);
+    table.clearSessions();
+    EXPECT_EQ(table.session_count(), 0u);
+    EXPECT_EQ(table.seen, 3);
+    EXPECT_EQ(n::record::called, 0);
+}
+
+/**
+ * @test A session that has no output is asked for no ids, whatever its `id()` and `connection_id()` answer
+ * @brief Huly QB-1284: the registry read them to end the session's stream, found by their names: a session whose `id()`
+ *        is a player's name did not compile.
+ */
+TEST(ProgramNames, AQuicSessionWithNoOutputIsAskedForNoIds) {
+    namespace n           = program_names_test::asked_by_name;
+    n::listener::named    = 0;
+    n::listener::disposed = 0;
+    program_names_test::quic_rig<n::listener> rig;
+    rig.raw->reset_reports_close = false;
+    rig.data(4, "end?");
+    ASSERT_NE(rig.session(4), nullptr);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 0);
+    rig.session(4)->heard.clear();
+    rig.data(4, "end!");
+    EXPECT_EQ(n::listener::disposed, 1);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 1);
+    EXPECT_EQ(rig.raw->reset_stream_id, 4u);
+    EXPECT_EQ(rig.raw->extended_bytes, 8u);
+    rig.closed(4);
+    EXPECT_EQ(rig.host.session_count(), 0u);
+    EXPECT_EQ(n::listener::named, 0) << "its id() and its connection_id() were asked";
+    // One its server's creation hook refuses, by a throw, is let go: 3.3.0 called nothing of it.
+    program_names_test::quic_rig<n::listener, program_names_test::refusing_host> refusing;
+    refusing.data(4, "end?");
+    EXPECT_EQ(refusing.host.session_count(), 0u);
+    EXPECT_EQ(n::listener::disposed, 1) << "the dispose() of a session refused was called";
+}
+
+/**
+ * @test A session of the program's whose ids are `int` compiles, and its output is sent on its stream
+ * @brief Huly QB-1284: 3.3.0 handed the two ids to a send, which converts them; the registry made a key of them, which
+ *        refused the conversion.
+ */
+TEST(ProgramNames, AQuicSessionsOwnIdsAreConvertedAsASendsArgumentsAre) {
+    program_names_test::quic_rig<program_names_test::asked_by_name::counted> rig;
+    rig.data(4, "ping");
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(rig.raw->sent_connection_id, 5u);
+    EXPECT_EQ(rig.raw->sent_stream_id, 4u);
+    ASSERT_NE(rig.session(4), nullptr);
+    EXPECT_TRUE(rig.host.finish_stream_session(*rig.session(4)));
+    EXPECT_EQ(rig.raw->fin_calls, 1);
+}
+
+/**
+ * @test A session on `buffered_io` alone is connected, and disposed of, as its base says, not as its class does
+ * @brief Huly QB-1284: the registry asked the class `is_connected()` and `is_disposed()`, which 3.3.0 never did: a player
+ *        away from the table lost its answer. The `dispose()` its class writes round its base's is called for a read
+ *        that ends with nothing to write, as 3.3.0 called it.
+ */
+TEST(ProgramNames, AQuicSessionOnTheBufferedBaseAloneIsInTheStateItsBaseSays) {
+    program_names_test::quic_rig<program_names_test::asked_by_name::seat> rig;
+    rig.raw->reset_reports_close = false;
+    rig.data(4, "deal\n");
+    EXPECT_EQ(rig.raw->sent_stream_bytes, 2u) << "its answer was not handed over";
+    EXPECT_EQ(rig.raw->reset_stream_calls, 0);
+    const auto seat = rig.session(4);
+    ASSERT_NE(seat, nullptr);
+    rig.data(4, "bye\n");
+    EXPECT_EQ(seat->ended, 7);
+    EXPECT_EQ(seat->let_go, 1) << "the dispose() of its class was not called once";
+    EXPECT_EQ(rig.raw->reset_stream_calls, 1);
+    EXPECT_EQ(seat->asked, 0) << "its class was asked for the state of its stream";
+}
+
+/**
+ * @test A session is told to its server's class by the ids, never by a function of the program's that takes a session
+ * @brief Huly QB-1284: `dispose()` called `server().disconnected(session)` wherever the class had one: a server on none
+ *        of qb's registries heard its own function in place of the one 3.3.0 told, and the registry of one that is kept
+ *        the session.
+ */
+TEST(ProgramNames, AServersOwnFunctionThatTakesASessionIsToldNoEnd) {
+    namespace n = program_names_test::asked_by_name;
+    qb::io::async::init();
+    n::office office;
+    n::clerk  clerk{office, 4};
+    clerk.dispose();
+    EXPECT_EQ(office.by_ids, 1);
+    EXPECT_EQ(office.own, 0);
+    n::hall hall;
+    ASSERT_NE(hall.registerSession(1, 4), nullptr);
+    hall.session_handle(1, 4)->dispose();
+    EXPECT_EQ(hall.session_count(), 0u);
+    EXPECT_EQ(hall.own, 0);
+}
+
+/**
+ * @test A handler of the program's that takes any type is not told the two events that came after 3.3.0; one written for
+ *       them is, by a class that has such a template too
+ * @brief Huly QB-1284: a journal of 3.3.0's seven events in one template did not compile, the two new events told to it.
+ */
+TEST(ProgramNames, AQuicHandlerOfAnyTypeIsNotToldTheEventsThatCameAfterIt) {
+    namespace n = program_names_test::asked_by_name;
+    namespace t = program_names_test;
+    {
+        t::quic_rig<n::walker, n::journal_host> rig;
+        const auto                              kept = rig.host.kept.size();
+        EXPECT_GE(kept, 1u) << "the journal was not told the connection: the case proves nothing";
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        EXPECT_EQ(rig.host.kept.size(), kept);
+    }
+    {
+        qb::io::test::FakeQuicBackend *raw = nullptr;
+        n::journal_client<n::walker>   client{t::fake_backend(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        n::tells_the_new_events(*raw, client, 0);
+        EXPECT_EQ(client.kept.size(), 0u);
+    }
+    {
+        qb::io::test::FakeQuicBackend *raw = nullptr;
+        n::journal_client<void>        client{t::fake_backend(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        n::tells_the_new_events(*raw, client, 0);
+        EXPECT_EQ(client.kept.size(), 0u);
+    }
+    {
+        t::quic_rig<n::walker, n::box_host> rig;
+        const auto                          boxed = rig.host.boxed;
+        EXPECT_GE(boxed, 1);
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        EXPECT_EQ(rig.host.boxed, boxed);
+    }
+    {
+        t::quic_rig<n::walker, n::sorting_host> rig;
+        const auto                              boxed = rig.host.boxed;
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        EXPECT_EQ(rig.host.raised, 1);
+        EXPECT_EQ(rig.host.boxed, boxed) << "the one it has no handler for was told to the handler of any type";
+    }
+    {
+        t::quic_rig<n::walker, n::reader_host> rig;
+        const auto                             any = rig.host.any;
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        EXPECT_EQ(rig.host.any, any);
+        EXPECT_EQ(rig.host.raised, 1);
+        EXPECT_EQ(rig.host.stopped, 1);
+    }
 }

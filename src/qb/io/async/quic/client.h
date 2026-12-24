@@ -83,13 +83,29 @@ protected:
 
     void
     dispatch(event::stream_limit_raised const &ev) override {
-        if constexpr (requires(Derived &derived, event::stream_limit_raised const &event) { derived.on(event); })
+        constexpr bool heard = requires(Derived &derived, event::stream_limit_raised const &event) {
+            derived.on(event);
+            derived.on({event});
+        };
+        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::stream_limit_raised> const &any) {
+            derived.on({any});
+            derived.on(any);
+        };
+        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
 
     void
     dispatch(event::peer_stop_sending const &ev) override {
-        if constexpr (requires(Derived &derived, event::peer_stop_sending const &event) { derived.on(event); })
+        constexpr bool heard = requires(Derived &derived, event::peer_stop_sending const &event) {
+            derived.on(event);
+            derived.on({event});
+        };
+        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::peer_stop_sending> const &any) {
+            derived.on({any});
+            derived.on(any);
+        };
+        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
 };
@@ -215,13 +231,29 @@ protected:
 
     void
     dispatch(event::stream_limit_raised const &ev) override {
-        if constexpr (requires(Derived &derived, event::stream_limit_raised const &event) { derived.on(event); })
+        constexpr bool heard = requires(Derived &derived, event::stream_limit_raised const &event) {
+            derived.on(event);
+            derived.on({event});
+        };
+        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::stream_limit_raised> const &any) {
+            derived.on({any});
+            derived.on(any);
+        };
+        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
 
     void
     dispatch(event::peer_stop_sending const &ev) override {
-        if constexpr (requires(Derived &derived, event::peer_stop_sending const &event) { derived.on(event); })
+        constexpr bool heard = requires(Derived &derived, event::peer_stop_sending const &event) {
+            derived.on(event);
+            derived.on({event});
+        };
+        constexpr bool of_any_type = requires(Derived &derived, detail::no_event<event::peer_stop_sending> const &any) {
+            derived.on({any});
+            derived.on(any);
+        };
+        if constexpr (heard && !of_any_type) // it has a handler for it (detail::no_event)
             static_cast<Derived &>(*this).on(ev);
     }
 };

@@ -54,33 +54,50 @@ class endpoint;
 
 namespace detail {
 /// The session as the part of it that is qb's QUIC stream session (`quic::client` or, for a session written
-/// directly on it, `detail::session_base`, found by `qb::detail::part`): what the registry asks of a session -- its ids,
-/// its input and output, whether it is connected or disposed of, its disposal -- is asked of that base. Its io base
-/// (`session_io()`) is the `base_io_t` that base names; never a name looked up in the session's class, which is the
-/// program's. A member of its own under one of those names answered in qb's place -- another stream's key, an
-/// output that is not the one sent, a session taken for ended or for connected, its own `disconnect(int)` for its
-/// io base's --, hid qb's and left a branch silently skipped, or did not compile: a data member named
-/// `connection_id` or `id`, a `base_io_t` naming another type (Huly QB-1284). A session type of one's own, built on
-/// none of qb's QUIC session bases, is asked itself: those names are its contract.
+/// directly on it, `detail::session_base`, found by `qb::detail::part`): its ids, its input and its output are asked
+/// of that base, never of a name looked up in the session's class, which is the program's. A member of its own under one
+/// of those names answered in qb's place -- another stream's key, an output that is not the one sent --, hid qb's and
+/// left a branch silently skipped, or did not compile: a data member named `connection_id` or `id` (Huly QB-1284). A
+/// session type of one's own, built on none of qb's QUIC session bases, is asked itself, and for what 3.3.0's registry
+/// asked of it alone: what takes its input (`io_handler::takes_input()`) and what gives its output (`gives_output()`).
 inline constexpr auto session_part = qb::detail::part<quic::client, session_base>;
 
-/// Whether a class the registry serves is carried by qb's endpoint: read from its BASES, never from a name looked up
-/// in the class. A program's class may have member types of any name -- `own_frame`, `own_call`, `call_scope`,
-/// `handler_frame` among them, public or private --, and a lookup in it finds those before the endpoint's (Huly
-/// QB-1284: the registry built the program's type in place of a frame, or no longer compiled).
+/// Whether a session's class is built on qb's buffered io base, as every session on `quic::client` or `session_base`
+/// is: the base that says whether the session is connected or disposed of, why it ended and what its protocol is, and
+/// that disposes of it. 3.3.0's registry asked none of it. A class without that base is not asked: an `is_connected()`,
+/// an `is_disposed()`, a `disconnect(int)`, a `protocol()` or a `base_io_t` it has is the program's own, whatever it
+/// means there -- found by its name, a session the program said was away lost its output and its stream (Huly QB-1284).
 template <typename T>
-inline constexpr bool on_qbs_endpoint = qb::detail::derives_from<endpoint, T>;
+inline constexpr bool has_qbs_state = [] {
+    static_assert(qb::detail::complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
+    return requires { requires !std::is_void_v<qb::detail::found_part<T, buffered_io>>; };
+}();
+/// A session as that base: a name looked up through it is the base's own.
+inline constexpr auto state_of = qb::detail::part<buffered_io>;
 
-/// Whether a class the registry serves is carried by an endpoint at all: qb's, or an endpoint type of one's own, which
-/// declares a `qb_call_scope` (and a `qb_handler_frame`) for it -- names reserved for that: a `call_scope` or a
-/// `handler_frame` in a program's class is the program's.
-template <typename T>
-inline constexpr bool has_an_endpoint = on_qbs_endpoint<T> || requires { typename T::qb_call_scope; };
+/// Whether an output is one of qb's pipes, and not a class derived from one: a hand-over takes such an output's bytes out
+/// of it before their send. Any other output is of a type of the program's own, read in place as in 3.3.0
+/// (`io_handler::hand_over_in_place()`).
+template <typename Output>
+inline constexpr bool is_qbs_pipe = false;
+template <typename Unit>
+inline constexpr bool is_qbs_pipe<qb::allocator::pipe<Unit>> = true;
 
 /// The class whose frames and calls the registry takes for a class it serves: qb's endpoint for every class derived
 /// from it, else the class itself.
 template <typename T>
 using endpoint_of = std::conditional_t<on_qbs_endpoint<T>, endpoint, T>;
+
+/// Asks whether a class has a handler for `Event`, one that came after 3.3.0, or only handlers that would take anything:
+/// those were written for the events their program knew -- a journal of 3.3.0's seven in one template was told the two new
+/// ones, or no longer compiled (Huly QB-1284) -- and are not told it. It is no event, and converts to `Event`. In braces,
+/// from which a template deduces nothing, it finds a handler of any type that converts -- an `on(std::any const &)` --;
+/// bare, it finds that one alone, or two of equal rank when a handler for `Event` stands beside it. The facades ask with
+/// the event itself in braces too: a class with a template and a handler for the event is told it.
+template <typename Event>
+struct no_event {
+    operator Event const &() const noexcept;
+};
 
 /// How the stream of a session that ended ended (Huly QB-1283): what its later data does, and which close
 /// of the stream forgets it (`io_handler::__is_ended_stream__()`). Declared out of the class template so that a
@@ -257,7 +274,7 @@ public:
         // the endpoint's events outside a dispatch, and a close it delivers before the new session exists left that
         // session registered for a closed stream.
         std::uint64_t owed = 0;
-        if constexpr (detail::has_an_endpoint<Derived>) {
+        if constexpr (detail::on_qbs_endpoint<Derived>) {
             auto                                      call  = qb_registry_::call_on(endpoint_carrying(*this));
             const auto                                epoch = qb_registry_::epoch_of(endpoint_carrying(*this));
             const typename qb_registry_::kept_session admitted{
@@ -454,8 +471,9 @@ protected:
         return how == qb_registry_::fed::taken;
     }
 
+    /// 3.3.0's form, which answered nothing: what it answers may go unread, as there.
     template <typename Send>
-    [[nodiscard]] detail::stream_end
+    detail::stream_end
     drain_stream_output(StreamSession &session, Send &&send) {
         return drain_stream_output(session, std::forward<Send>(send), [](std::uint64_t, std::uint64_t, std::uint64_t) {});
     }
@@ -470,12 +488,13 @@ protected:
      *          disposed of, its stream to be finished; an `on(event::eos)` that throws there ends it with
      *          `handler_error` and its stream is reset -- the protocol_error qb-io set is not the handler's own reason.
      *          A session already in its `on(event::eos)` -- a finish of itself from there -- is not
-     *          told again (it recursed). A session disposed of is left alone, whatever its `is_connected()` says:
-     *          nothing leaves, nothing is told twice. What the input of a session that ends here still held is given back (`credit`): it was
-     *          received. Nothing is sent of a session whose stream is gone or whose FIN went out: what its output holds
-     *          is dropped, for every facade. Each chunk leaves the output before its send: a
-     *          hand-over of the same session that a handler under the send makes finds it already out, and sends it
-     *          once.
+     *          told again (it recursed). A session disposed of is left alone: nothing leaves, nothing is told
+     *          twice. A session of a type of one's own, on no io base of qb's, has no end the registry knows of:
+     *          its output is handed over and it is told `on(event::eos)`, as in 3.3.0. What the input of a session
+     *          that ends here still held is given back (`credit`): it was received. Nothing is sent of a session
+     *          whose stream is gone or whose FIN went out: what its output holds is dropped, for every facade. Each
+     *          chunk leaves the output before its send: a hand-over of the same session that a handler under the
+     *          send makes finds it already out, and sends it once.
      *
      *          Called outside the facades -- a custom one, outside a dispatch --, it runs under a `call_scope` of the
      *          endpoint that `send` writes to, as `__flush_session__()` does: with none, the send is the
@@ -485,14 +504,10 @@ protected:
     template <typename Send, typename Credit>
     [[nodiscard]] detail::stream_end
     drain_stream_output(StreamSession &session, Send &&send, Credit &&credit) {
-        constexpr bool ends = requires(StreamSession &s) {
-            { detail::session_part(s).is_connected() } -> std::same_as<bool>;
-            { detail::session_part(s).is_disposed() } -> std::same_as<bool>;
-            detail::session_part(s).dispose();
-        };
+        constexpr bool ends = detail::has_qbs_state<StreamSession>;
         if constexpr (ends) {
-            if (!detail::session_part(session).is_connected() || detail::session_part(session).is_disposed()) [[unlikely]] {
-                if (detail::session_part(session).is_disposed()) // whatever its is_connected() says: nothing of it leaves
+            if (!detail::state_of(session).is_connected() || qb_registry_::disposed(session)) [[unlikely]] {
+                if (qb_registry_::disposed(session)) // nothing of it leaves
                     return detail::stream_end::gone;
                 if (!qb_registry_::ended_by_its_protocol(session)) {
                     qb_registry_::end_session(*this, session, detail::ended_stream::reset, credit);
@@ -501,19 +516,14 @@ protected:
                 // Its protocol ended it: what it published is delivered below, then its stream finished.
             }
         }
-        if constexpr (requires(StreamSession &s) {
-                          detail::session_part(s).pendingWrite();
-                          detail::session_part(s).out();
-                          detail::session_part(s).id();
-                      }) {
+        if constexpr (qb_registry_::gives_a_pipe()) {
             while (detail::session_part(session).pendingWrite() > 0) {
                 // The chunk leaves the output before its send: a hand-over of this session that a
                 // handler under the send makes -- a flush or a finish of it from the close or the ack its drain
                 // delivers -- finds the output without it; it went out twice, and this loop's free_front() then passed
                 // the end of an output the inner hand-over had reset (a heap overflow at reorder()). The send copies
-                // the bytes, and the buffer goes back when nothing was written meanwhile (no allocation per chunk). The
-                // output is emptied even by a move that copies (an output type of one's own): the loop goes on with
-                // what is written after alone.
+                // the bytes, and the buffer goes back when nothing was written meanwhile (no allocation per chunk): the
+                // loop goes on with what is written after alone.
                 auto &out   = detail::session_part(session).out();
                 auto  chunk = std::move(out);
                 out.reset();
@@ -531,7 +541,10 @@ protected:
                         // send. Going on, the stream had a hole where the chunk was, what follows read in its place:
                         // the session ends (buffer_overflow), settled where it was refused -- disposed of, its stream
                         // reset (refused_send_ends()).
-                        qb_registry_::end_on_refused_send(session);
+                        if constexpr (detail::has_qbs_state<StreamSession>)
+                            qb_registry_::end_on_refused_send(session);
+                        else
+                            qb_registry_::takes_back(out, chunk); // one of one's own does not end here: its output is its, as in 3.3.0
                         throw;
                     }
                     if constexpr (requires(StreamSession &s) { detail::session_part(s).account_written(size); })
@@ -542,29 +555,29 @@ protected:
                     out = std::move(chunk);
                 }
             }
-            if constexpr (qb::has_on<StreamSession, qb::io::async::event::eos>) {
-                // Not to a session a hand-over under one of its sends disposed of: on(eos) after on(disconnected).
-                // Not again to one in its on(eos) (it recursed).
-                if (!qb_registry_::in_its_eos(*this, session) && !qb_registry_::disposed(session)) [[likely]]
-                    qb_registry_::tell_eos(*this, session);
-            }
+        } else if constexpr (qb_registry_::gives_output())
+            qb_registry_::hand_over_in_place(*this, session, send);
+        if constexpr (qb_registry_::gives_output() && qb::has_on<StreamSession, qb::io::async::event::eos>) {
+            // Not to a session a hand-over under one of its sends disposed of: on(eos) after on(disconnected).
+            // Not again to one in its on(eos) (it recursed).
+            if (!qb_registry_::in_its_eos(*this, session) && !qb_registry_::disposed(session)) [[likely]]
+                qb_registry_::tell_eos(*this, session);
         }
         if constexpr (ends) {
             // Disposed of by a nested hand-over its on(event::eos) ran (a finish_stream_session() on itself): that one
             // ended its stream already, and it is not ended twice.
-            if (detail::session_part(session).is_disposed()) [[unlikely]]
+            if (qb_registry_::disposed(session)) [[unlikely]]
                 return detail::stream_end::gone;
             if (qb_registry_::ended_by_its_protocol(session)) [[unlikely]] {
                 // close_after_deliver() -- or a framing error -- disabled its protocol: its output delivered, it ends
                 // (protocol_error, as buffered_io ends it with nothing left to deliver) and its stream is finished, as
                 // io<>'s write pass closes a connection once its output is flushed. No in-handler
                 // "deliver, then end" was left on a QUIC stream: disconnect() aborts.
-                if constexpr (requires { qb_registry_::session_io(session).disconnect(int{}); })
-                    qb_registry_::session_io(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error));
+                detail::state_of(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error));
                 qb_registry_::end_session(*this, session, detail::ended_stream::finished, credit);
                 return detail::stream_end::delivered;
             }
-            if (!detail::session_part(session).is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
+            if (!detail::state_of(session).is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
                 qb_registry_::end_session(*this, session, detail::ended_stream::reset, credit);
                 return detail::stream_end::ended;
             }
@@ -715,9 +728,15 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     // themselves -- does not tell them again (it recursed without end).
     struct eos_frame {
         StreamSession const *session;
-        eos_frame const     *prev;
+        eos_frame           *prev;
     };
-    eos_frame const *_in_eos = nullptr;
+    eos_frame *_in_eos = nullptr;
+    // A send of an output read in place (`hand_over_in_place()`), among them, its `session` null: `sending` is the session it
+    // is of, `given` how much of the output's front its sends were given.
+    struct send_frame : eos_frame {
+        StreamSession const *sending;
+        std::size_t          given;
+    };
     // The sessions reads are feeding (`feed_session()`), innermost first: what a session's input holds is its read's to
     // give back, also when a hand-over its handler runs disposes of it in the middle of the read.
     // `forgotten`: its stream closed in the middle of that read, and __forget_stream__() left what its input holds to the
@@ -965,14 +984,14 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         }
         if (const auto at = self._sessions.find(key); at != self._sessions.end()) {
             std::size_t unread = 0;
-            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
+            if constexpr (takes_input()) {
                 if (auto *const read = feeding(self, *at->second))
                     read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
                 else if constexpr (tracks_stream()) {
                     if (!tracked(*at->second).qb_buffered_io_._input_returned)
-                        unread = detail::session_part(*at->second).pendingRead();
+                        unread = input_of(*at->second);
                 } else if (!disposed(*at->second))
-                    unread = detail::session_part(*at->second).pendingRead();
+                    unread = input_of(*at->second);
             }
             if (whole)
                 set_stream_gone(*at->second); // whoever still holds it: nothing of its stream is ours any more
@@ -1128,9 +1147,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             // the registry was not told of (a session with no server hands nothing back) --: its stream was left
             // unended, settled here -- forgotten, remembered as ended, what its input held given back; the
             // facade resets it, unless its FIN left (finished: what came is dropped and given back).
-            std::size_t unread = 0;
-            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); })
-                unread = detail::session_part(*session).pendingRead();
+            std::size_t unread = input_of(*session);
             if constexpr (tracks_stream()) {
                 if (tracked(*session).qb_buffered_io_._input_returned || feeding(self, *session))
                     unread = 0; // a read still on the stack gives back its own input
@@ -1146,10 +1163,9 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 return fed::refused;
             return dropped_at_finished(self, ev, stop, credit, later);
         }
-        if constexpr (requires(StreamSession &s, std::string_view data) {
-                          detail::session_part(s).append(data);
-                          detail::session_part(s).process();
-                      }) {
+        if constexpr (!detail::has_qbs_state<StreamSession>)
+            return feed_one_of_ones_own(self, ev, keep_alive.shared(), credit, later);
+        else if constexpr (takes_input()) {
             const auto before = detail::session_part(*session).pendingRead();
             if (!detail::session_part(*session).append(ev.payload)) {
                 // Its read-buffer guard ended it (buffer_overflow): disposed of -- told on(event::disconnected) --
@@ -1194,7 +1210,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                         taken_out_read(self, {ev.connection_id, ev.id}, *session, after); // its own handlers took it out
                 }
             }
-            const bool goes_on = stream_goes_on(self, *session, keep_alive.shared());
+            const bool goes_on = keeps_its_stream(self, {ev.connection_id, ev.id}, *session);
             if (!goes_on && (!ok || reason_of(*session) != 0)) [[unlikely]] {
                 // It ended, and its stream is no longer its own -- it closed whole under the read, a handler cleared
                 // its connection's sessions or registered another session for it, or (a type of one's own) the registry
@@ -1208,7 +1224,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             }
             if (!ok && goes_on && detail::session_part(*session).pendingWrite() == 0 && !ended_by_its_protocol(*session)) {
                 later += consumed; // the facade resets the stream, then gives back what came with what it held
-                end_session(self, *session, ended_stream::reset, gather);
+                end_session<!tracks_stream()>(self, *session, ended_stream::reset, gather);
                 return fed::ended;
             }
             if (goes_on && (!ok || reason_of(*session) != 0))
@@ -1218,6 +1234,53 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             // ok, or it ended with output queued -- its hand-over resets it --, or its protocol ended it -- its
             // hand-over delivers and finishes its stream --; one whose stream another session took goes
             // on with its holder, and the hand-over that follows is the new session's.
+        }
+        return fed::taken;
+    }
+
+    /// The read of a session of a type of one's own, on no io base of qb's, as 3.3.0 made it: its `append()`, its
+    /// `process()`, and its `dispose()` when the read says it ends with nothing left to write. Nothing else is asked of
+    /// it: what else it has under a name of qb's bases is the program's (`detail::has_qbs_state`). Its stream is the
+    /// registry's to settle, under the key the data came with -- whatever ids its type says, or none: remembered as
+    /// ended when its read refuses the data or ends, what its input holds given back after the reset. One the registry
+    /// let go of under its own read left its stream to another session, or to none: nothing is reset for it.
+    template <typename Credit>
+    [[nodiscard]] static fed
+    feed_one_of_ones_own(io_handler &self, event::stream_data const &ev, std::shared_ptr<StreamSession> const &held, Credit &credit,
+                         std::uint64_t &later) {
+        if constexpr (takes_input()) {
+            auto             &session = *held;
+            const stream_key  key{ev.connection_id, ev.id};
+            const std::size_t before = input_of(session);
+            if (!session.append(ev.payload)) {
+                if (keeps_its_stream(self, key, session)) {
+                    later += input_of(session);
+                    mark_ended(self, key, ended_stream::reset);
+                }
+                return fed::refused;
+            }
+            const std::size_t available = before + ev.payload.size();
+            feed_frame        read{held.get(), false, self.qb_registry_._feeding};
+            bool              ok;
+            {
+                const feeding_scope reading{self, read};
+                ok = under_a_frame(self, [&session] { return static_cast<bool>(session.process()); });
+            }
+            // What the read consumed -- the whole of it when its stream closed under the read (`__forget_stream__()`).
+            const std::size_t after    = read.forgotten ? 0 : input_of(session);
+            const std::size_t consumed = available >= after ? available - after : 0;
+            if (!ok && session.pendingWrite() == 0) {
+                const bool ends_its_stream = keeps_its_stream(self, key, session);
+                if (ends_its_stream) {
+                    later += consumed + after; // the facade resets the stream, then gives it back
+                    mark_ended(self, key, ended_stream::reset);
+                } else if (consumed > 0)
+                    credit(ev.connection_id, ev.id, consumed);
+                under_a_frame(self, [&session] { session.dispose(); });
+                return ends_its_stream ? fed::ended : fed::gone;
+            }
+            if (consumed > 0)
+                credit(ev.connection_id, ev.id, consumed);
         }
         return fed::taken;
     }
@@ -1242,38 +1305,72 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
 
     /// Whether a hand-over of the session would send nothing, tell nothing and end nothing -- what
     /// `drain_stream_output()` then answers `detail::stream_end::open` for, and `hand_over()` after it: the session is
-    /// connected and not disposed of -- a type of one's own may still say it is connected once disposed of, which the
-    /// full hand-over answers `detail::stream_end::gone` --, its output is empty, its protocol has not ended it, and it has no
-    /// `on(event::eos)`, which every hand-over tells. A session of another shape -- a type of one's own whose state
-    /// reads may throw among them: the full hand-over settles what they throw -- is handed over in full.
+    /// connected and not disposed of, its output is empty, its protocol has not ended it, and it has no
+    /// `on(event::eos)`, which every hand-over tells. A session on no io base of qb's has no such state: its output
+    /// alone answers. One whose `pendingWrite()` may throw is handed over in full, which settles what it throws.
     [[nodiscard]] static bool
     nothing_to_hand_over(StreamSession &session) noexcept {
         if constexpr (qb::has_on<StreamSession, qb::io::async::event::eos>)
             return false;
-        else if constexpr (requires(StreamSession &s) {
-                               { detail::session_part(s).is_connected() } noexcept -> std::same_as<bool>;
-                               { detail::session_part(s).is_disposed() } noexcept -> std::same_as<bool>;
-                               detail::session_part(s).dispose();
+        else if constexpr (!gives_output())
+            return !detail::has_qbs_state<StreamSession>;
+        else if constexpr (!requires(StreamSession &s) {
                                { detail::session_part(s).pendingWrite() } noexcept;
-                               detail::session_part(s).out();
-                               detail::session_part(s).id();
                            })
-            return detail::session_part(session).pendingWrite() == 0 && detail::session_part(session).is_connected()
-                   && !detail::session_part(session).is_disposed() && !ended_by_its_protocol(session);
+            return false;
+        else if constexpr (detail::has_qbs_state<StreamSession>)
+            return detail::session_part(session).pendingWrite() == 0 && detail::state_of(session).is_connected() && !disposed(session)
+                   && !ended_by_its_protocol(session);
+        else
+            return detail::session_part(session).pendingWrite() == 0;
+    }
+
+    /// Whether a session's class takes the data of its stream: what 3.3.0's registry asked it for, by these names, of a
+    /// type of one's own too. One that does not is fed nothing, and asked nothing of an input.
+    [[nodiscard]] static constexpr bool
+    takes_input() noexcept {
+        return requires(StreamSession &s, std::string_view data) {
+            detail::session_part(s).append(data);
+            detail::session_part(s).process();
+        };
+    }
+    /// What the session's input holds, unread.
+    [[nodiscard]] static std::size_t
+    input_of(StreamSession &session) {
+        if constexpr (takes_input())
+            return detail::session_part(session).pendingRead();
+        else
+            return 0;
+    }
+    /// Whether a session's class has an output to hand over, the same: its ids are asked for the sends of that output,
+    /// and of no other class -- an `id()` elsewhere may be anything, a player's name.
+    [[nodiscard]] static constexpr bool
+    gives_output() noexcept {
+        return requires(StreamSession &s) {
+            detail::session_part(s).pendingWrite();
+            detail::session_part(s).out();
+            detail::session_part(s).id();
+        };
+    }
+
+    /// Whether that output is one of qb's pipes (`detail::is_qbs_pipe`).
+    [[nodiscard]] static constexpr bool
+    gives_a_pipe() noexcept {
+        if constexpr (gives_output())
+            return detail::is_qbs_pipe<std::remove_cvref_t<decltype(detail::session_part(std::declval<StreamSession &>()).out())>>;
         else
             return false;
     }
 
-    /// The ids a session says its stream has. A type of one's own may say none: nothing of it is handed over, reset or
-    /// finished, as `drain_stream_output()` answers for it.
+    /// The ids a session says its stream has, each converted as a send's arguments are. A type of one's own with no
+    /// output says none: nothing of it is handed over, reset or finished, as `drain_stream_output()` answers for it.
     [[nodiscard]] static stream_key
     ids_said_by(StreamSession &session) {
-        if constexpr (requires(StreamSession &s) {
-                          detail::session_part(s).connection_id();
-                          detail::session_part(s).id();
-                      })
-            return {detail::session_part(session).connection_id(), detail::session_part(session).id()};
-        else
+        if constexpr (gives_output()) {
+            const std::uint64_t connection_id = detail::session_part(session).connection_id();
+            const std::uint64_t stream_id     = detail::session_part(session).id();
+            return {connection_id, stream_id};
+        } else
             return {};
     }
 
@@ -1413,9 +1510,9 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// where it was refused it is disposed of and its stream reset (`refused_send_ends()`).
     static void
     end_on_refused_send(StreamSession &session) noexcept {
-        if constexpr (requires { session_io(session).disconnect(int{}); }) {
+        if constexpr (detail::has_qbs_state<StreamSession>) {
             if (reason_of(session) == 0)
-                session_io(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
+                detail::state_of(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
         }
     }
 
@@ -1524,11 +1621,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// that read records it when it returns (`taken_out_read()`).
     [[nodiscard]] static std::size_t
     unread_of(io_handler &self, StreamSession &session) noexcept {
-        if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
-            if (!feeding(self, session))
-                return detail::session_part(session).pendingRead();
-        }
-        return 0;
+        return feeding(self, session) ? 0 : input_of(session);
     }
 
     /// The read of a session its own handlers took out of the registry returned: what its input still holds is recorded
@@ -1676,11 +1769,11 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     }
 
     /// What `registerSession()` gives back through: the facade's endpoint, when it is one -- recognised as
-    /// `registerSession()` recognises it (`detail::has_an_endpoint`). Owed input came on a stream we read: no reading
+    /// `registerSession()` recognises it (`detail::on_qbs_endpoint`). Owed input came on a stream we read: no reading
     /// half to ask for (`give_back()`). A handler with no endpoint has no window to give back to.
     static void
     give_back_through_facade(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
-        if constexpr (detail::has_an_endpoint<Derived>) {
+        if constexpr (detail::on_qbs_endpoint<Derived>) {
             if (bytes > 0)
                 qb::detail::class_part<endpoint>(static_cast<Derived &>(self)).extend_stream_credit(connection_id, stream_id, bytes);
         }
@@ -1791,17 +1884,133 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         if (const auto held = taken.lock()) {
             untrack_notice(self, *held);
             set_stream_gone(*held);
-            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); }) {
+            if constexpr (takes_input()) {
                 if (owed && !left && !disposed(*held)) {
                     if (auto *const read = feeding(self, *held))
                         read->forgotten = true; // its read gives back the whole of what it was handed (feed_session())
                     else
-                        unread = detail::session_part(*held).pendingRead();
+                        unread = input_of(*held);
                 }
             }
         }
         if (unread > 0)
             credit(key.connection_id, key.stream_id, unread);
+    }
+    /// The chunk a refused send left goes back to the pipe it was taken from, before what was written there since: the
+    /// session of a type of one's own finds all of it at its next hand-over, as when the send read it in place.
+    template <typename Pipe>
+    static void
+    takes_back(Pipe &out, Pipe &chunk) {
+        if (!out.empty()) [[unlikely]]
+            chunk.put(out.begin(), out.size());
+        out = std::move(chunk);
+    }
+
+    /// The hand-over of an output of a type of the program's own, as 3.3.0 made it: each send reads the output in place, and
+    /// what it was given is freed after it. No object of that type is made, moved or copied -- it may be of a type that
+    /// cannot be --, and it is asked what 3.3.0 asked alone: `begin()`, `size()`, `free_front()`, `empty()`, `reset()` and
+    /// `reorder()`. A hand-over of the same session that a handler under such a send makes finds what that send was given
+    /// still at the output's front (`_in_eos`, a `send_frame`): it gives what follows, and leaves the freeing to the
+    /// first -- given again, it went out twice, and freed twice it passed the output's end. A send that throws
+    /// leaves the output whole.
+    template <typename Send>
+    static void
+    hand_over_in_place(io_handler &self, StreamSession &session, Send &send) {
+        send_frame *const under = sent_from(self, session);
+        while (detail::session_part(session).pendingWrite() > 0) {
+            auto             &out  = detail::session_part(session).out();
+            const std::size_t from = under ? under->given : 0;
+            const std::size_t held = out.size();
+            if (under && held <= from)
+                return;
+            const std::size_t size = held - from;
+            const auto        give = [&] {
+                if (stream_gone(session) || fin_already_sent(self, session)) // dropped, as from a pipe
+                    return;
+                send_under_a_frame(self, send, session,
+                                   std::span<const std::byte>(reinterpret_cast<const std::byte *>(out.begin()) + from, size));
+                if constexpr (requires(StreamSession &s) { detail::session_part(s).account_written(size); })
+                    detail::session_part(session).account_written(size);
+            };
+            const auto refused = [&]() noexcept { // the backend's own refusal: it took nothing
+                if constexpr (detail::has_qbs_state<StreamSession>)
+                    end_on_refused_send(session);
+            };
+            if (under) {
+                under->given += size; // before the send: a hand-over under it gives what follows
+                try {
+                    give();
+                } catch (...) {
+                    if (under->given == from + size)
+                        under->given = from;
+                    refused();
+                    throw;
+                }
+                continue;
+            }
+            std::size_t given = 0;
+            {
+                sending_scope sending{self, session, size};
+                try {
+                    give();
+                } catch (...) {
+                    refused();
+                    throw;
+                }
+                given = sending.frame.given;
+            }
+            out.free_front(given);
+            if (out.empty())
+                out.reset();
+            else
+                out.reorder();
+        }
+    }
+    /// The send of this session's output, read in place, that is on the stack; none when there is none.
+    [[nodiscard]] static send_frame *
+    sent_from(io_handler const &self, StreamSession const &session) noexcept {
+        for (auto *frame = self.qb_registry_._in_eos; frame; frame = frame->prev) {
+            if (!frame->session && static_cast<send_frame *>(frame)->sending == std::addressof(session))
+                return static_cast<send_frame *>(frame);
+        }
+        return nullptr;
+    }
+    /// A send of an output read in place, on the stack: pushed for the send, popped on every way out of it.
+    struct sending_scope {
+        io_handler &owner;
+        send_frame  frame;
+
+        sending_scope(io_handler &o, StreamSession const &session, std::size_t size) noexcept
+            : owner(o)
+            , frame{{nullptr, owner.qb_registry_._in_eos}, std::addressof(session), size} {
+            // -Wdangling-pointer cannot see that the frame is taken back on every way out (see feeding_scope).
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+            owner.qb_registry_._in_eos = &frame;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+        }
+        sending_scope(sending_scope const &)            = delete;
+        sending_scope &operator=(sending_scope const &) = delete;
+        ~sending_scope() noexcept {
+            owner.qb_registry_._in_eos = frame.prev;
+        }
+    };
+
+    /// Whether the stream a session was read from is still its own: not once it is gone. A session type of one's own,
+    /// which carries no such state, goes by the registry: not when another session is there under the stream's key, or
+    /// none -- whatever ids its type says.
+    [[nodiscard]] static bool
+    keeps_its_stream(io_handler &self, stream_key const &key, StreamSession &session) noexcept {
+        if constexpr (tracks_stream())
+            return !stream_gone(session);
+        else {
+            const auto at = self._sessions.find(key);
+            return at != self._sessions.end() && at->second.get() == std::addressof(session);
+        }
     }
     /// Whether the session's stream goes on after its hand-over: not once it is gone. A session type of one's own,
     /// which carries no such state, goes by the registry: not when the registry held it before the hand-over and no
@@ -1891,14 +2100,14 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             });
     }
 
-    /// The endpoint's transport epoch (`endpoint::transport_epoch()` of qb's endpoint among the class's bases:
-    /// `qb::detail::class_part`), 0 for an endpoint of one's own without one: an operation gives back nothing once it moved under it --
+    /// The endpoint's transport epoch (`endpoint::transport_epoch()` of qb's endpoint among the class's bases), 0 for an
+    /// endpoint of one's own, asked nothing: an operation gives back nothing once it moved under it --
     /// after a failure of the transport, connection 0 may be the next connection, which a connect() from the close's handler opened.
     template <typename Endpoint>
     [[nodiscard]] static std::uint64_t
     epoch_of(Endpoint const &ep) noexcept {
-        if constexpr (requires { qb::detail::class_part<endpoint>(ep).transport_epoch(); })
-            return qb::detail::class_part<endpoint>(ep).transport_epoch();
+        if constexpr (detail::on_qbs_endpoint<Endpoint>)
+            return static_cast<detail::endpoint_of<Endpoint> const &>(ep).transport_epoch();
         else
             return 0;
     }
@@ -1916,43 +2125,29 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// keeps across the hand-over (a close its send delivered may forget the session). None for one it does not hold.
     [[nodiscard]] static std::shared_ptr<StreamSession>
     held(io_handler &self, StreamSession &session) noexcept {
-        if constexpr (requires(StreamSession &s) {
-                          detail::session_part(s).connection_id();
-                          detail::session_part(s).id();
-                      }) {
-            if (const auto it =
-                    self._sessions.find(stream_key{detail::session_part(session).connection_id(), detail::session_part(session).id()});
+        if constexpr (gives_output()) {
+            if (const auto it = self._sessions.find(ids_said_by(session));
                 it != self._sessions.end() && it->second.get() == std::addressof(session))
                 return it->second;
         }
         return nullptr;
     }
 
-    /// The session's io base, whose `disconnect(int)` a contained throw calls -- the `base_io_t` of its part that is qb's.
-    static auto &
-    session_io(StreamSession &session) noexcept {
-        if constexpr (requires { typename qb::detail::part_t<StreamSession, quic::client, detail::session_base>::base_io_t; })
-            return static_cast<typename qb::detail::part_t<StreamSession, quic::client, detail::session_base>::base_io_t &>(session);
-        else
-            return session;
-    }
-
     /// The reason the session's io base ended it with -- never what a `disconnection_reason()` the session declares
-    /// says. 0 for a session type that has none.
+    /// says. 0 for a session on no io base of qb's.
     [[nodiscard]] static int
     reason_of(StreamSession &session) noexcept {
-        if constexpr (requires { session_io(session).disconnection_reason(); })
-            return session_io(session).disconnection_reason();
+        if constexpr (detail::has_qbs_state<StreamSession>)
+            return detail::state_of(session).disconnection_reason();
         else
             return 0;
     }
 
+    /// Whether its io base was disposed of. No for a session on no io base of qb's, whatever its class says of itself.
     [[nodiscard]] static bool
     disposed(StreamSession &session) noexcept {
-        if constexpr (requires(StreamSession &s) {
-                          { detail::session_part(s).is_disposed() } -> std::same_as<bool>;
-                      })
-            return detail::session_part(session).is_disposed();
+        if constexpr (detail::has_qbs_state<StreamSession>)
+            return detail::state_of(session).is_disposed();
         else
             return false;
     }
@@ -1964,42 +2159,47 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// here: its stream's close gave its input back (`__forget_stream__()`), a cleared connection has no window left, and
     /// one the application took out of the registry took its input with it. The ids and the input's size are read
     /// first: a server-associated session's `dispose()` hands it back to its server, which may free it. A session
-    /// disposed of already is left alone (told once, given back once). A session type without the QUIC ids is disposed
-    /// of alone.
-    template <typename Credit>
+    /// disposed of already is left alone (told once, given back once). A session type with no output, whose ids are
+    /// nobody's to ask, is disposed of alone. A session on no io base of qb's never ends here: `feed_one_of_ones_own()`.
+    ///
+    /// `FailedRead`: its read said it ends, with nothing left to write -- the one end 3.3.0 disposed of a session at, by the
+    /// name `dispose()` of a class on `buffered_io` alone, which that class may have written. Its io base's anywhere else.
+    template <bool FailedRead = false, typename Credit>
     static void
     end_session(io_handler &self, StreamSession &session, ended_stream how, Credit &&credit) {
-        if (disposed(session)) [[unlikely]]
-            return;
-        if constexpr (requires(StreamSession &s) {
-                          detail::session_part(s).connection_id();
-                          detail::session_part(s).id();
-                      }) {
-            const stream_key key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
-            std::size_t      unread = 0;
-            if constexpr (requires(StreamSession &s) { detail::session_part(s).pendingRead(); })
-                unread = detail::session_part(session).pendingRead();
-            // Only a stream still ours is remembered: one the application holds past its stream's close
-            // -- forgotten there, its input given back (__forget_stream__()) -- or past its connection's sessions being
-            // cleared left a mark no close would ever erase. One the application took out of the registry while its
-            // stream goes on IS remembered: its hand-over resets that stream, and what the batch still holds for it
-            // admitted a new session mid-stream. A session of qb's own base knows which
-            // (`stream_gone()`); one of a type of one's own goes by the registry. What its input holds is given back
-            // when the registry holds it, or it was taken out with its input (`_taken_out`; taken out, it
-            // gave none back). Read before the dispose, which hands a server-associated session back to its server.
-            const bool registered = held(self, session) != nullptr;
-            const bool owed       = take_out_ends(self, key, session) || registered;
-            const bool fed        = feeding(self, session) != nullptr; // a read feeding it gives its input back whole
-            if (tracks_stream() ? !stream_gone(session) : registered)
-                mark_ended(self, key, how);
-            if constexpr (tracks_stream())
-                tracked(session).qb_buffered_io_._input_returned = owed; // before dispose() can deliver a close
-            if constexpr (requires(StreamSession &s) { detail::session_part(s).dispose(); })
-                under_a_frame(self, [&session] { detail::session_part(session).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
-            if (owed && unread > 0 && !fed)
-                under_a_frame(self, [&] { credit(key.connection_id, key.stream_id, unread); }); // a facade of one's own's
-        } else if constexpr (requires(StreamSession &s) { detail::session_part(s).dispose(); })
-            under_a_frame(self, [&session] { detail::session_part(session).dispose(); });
+        if constexpr (detail::has_qbs_state<StreamSession>) {
+            if (disposed(session)) [[unlikely]]
+                return;
+            const auto dispose = [&session] { // its on(event::disconnected) (Huly QB-1284)
+                if constexpr (FailedRead)
+                    detail::session_part(session).dispose();
+                else
+                    detail::state_of(session).dispose();
+            };
+            if constexpr (gives_output()) {
+                const stream_key  key    = ids_said_by(session);
+                const std::size_t unread = input_of(session);
+                // Only a stream still ours is remembered: one the application holds past its stream's close
+                // -- forgotten there, its input given back (__forget_stream__()) -- or past its connection's sessions being
+                // cleared left a mark no close would ever erase. One the application took out of the registry while its
+                // stream goes on IS remembered: its hand-over resets that stream, and what the batch still holds for it
+                // admitted a new session mid-stream. A session of qb's own base knows which
+                // (`stream_gone()`); one of a type of one's own goes by the registry. What its input holds is given back
+                // when the registry holds it, or it was taken out with its input (`_taken_out`; taken out, it
+                // gave none back). Read before the dispose, which hands a server-associated session back to its server.
+                const bool registered = held(self, session) != nullptr;
+                const bool owed       = take_out_ends(self, key, session) || registered;
+                const bool fed        = feeding(self, session) != nullptr; // a read feeding it gives its input back whole
+                if (tracks_stream() ? !stream_gone(session) : registered)
+                    mark_ended(self, key, how);
+                if constexpr (tracks_stream())
+                    tracked(session).qb_buffered_io_._input_returned = owed; // before dispose() can deliver a close
+                under_a_frame(self, dispose);
+                if (owed && unread > 0 && !fed)
+                    under_a_frame(self, [&] { credit(key.connection_id, key.stream_id, unread); }); // a facade of one's own's
+            } else
+                under_a_frame(self, dispose);
+        }
     }
 
     /// Whether the session's own real protocol ended it -- close_after_deliver(), a framing error: not ok(), and no
@@ -2007,12 +2207,12 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// ok() is read first: a protocol that goes on -- every read's -- answers there.
     QB_GNU_ALWAYS_INLINE static bool
     ended_by_its_protocol(StreamSession &session) noexcept {
-        if constexpr (requires(StreamSession &s) { session_io(s).protocol(); }) {
-            if (session_io(session).protocol()->ok()) [[likely]]
+        if constexpr (detail::has_qbs_state<StreamSession>) {
+            if (detail::state_of(session).protocol()->ok()) [[likely]]
                 return false;
             const int reason = reason_of(session);
             return (reason == 0 || reason == static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error))
-                   && session_io(session).protocol() != qb::io::async::no_protocol();
+                   && detail::state_of(session).protocol() != qb::io::async::no_protocol();
         } else
             return false;
     }
@@ -2034,7 +2234,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// listener marks a dispatch (its `DispatchNode`).
     static void
     tell_eos(io_handler &self, StreamSession &session) {
-        const eos_frame frame{std::addressof(session), self.qb_registry_._in_eos};
+        eos_frame frame{std::addressof(session), self.qb_registry_._in_eos};
         // -Wdangling-pointer cannot see that the frame is taken back on every way out (see feeding_scope).
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic push
@@ -2044,13 +2244,13 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
-        if constexpr (requires { session_io(session).disconnect(int{}); }) {
+        if constexpr (detail::has_qbs_state<StreamSession>) {
             const int before = reason_of(session);
             try {
                 auto evt = qb::io::async::event::eos{};
                 under_a_frame(self, [&] { session.on(std::move(evt)); }); // the program's handler (Huly QB-1284)
             } catch (...) {
-                qb::io::async::detail::end_on_handler_exception(session_io(session), "a QUIC stream session's on(event::eos)", before);
+                qb::io::async::detail::end_on_handler_exception(detail::state_of(session), "a QUIC stream session's on(event::eos)", before);
             }
         } else {
             try {
@@ -2121,17 +2321,17 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             return;
         const kept_session held{self, it->second}; // alive through its dispose, which may erase the key; released framed
         // A session the hook ended itself before it threw keeps that end and its reason -- read on its io
-        // base, as it is ended there.
-        if constexpr (requires { session_io(*held.shared()).disconnect(int{}); }) {
+        // base, as it is ended there. One on no io base of qb's is let go, told nothing.
+        if constexpr (detail::has_qbs_state<StreamSession>) {
             if (reason_of(*held.shared()) == 0)
-                session_io(*held.shared()).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
+                detail::state_of(*held.shared()).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
         }
         // Refused: its stream is not its own -- told so before its disposal, which a server-associated session hands back
         // to its server: read as a session disposed of outside its end, it was kept to be settled, and the stream reset a
         // second time, or at its first data after a refusal at stream_started.
         set_stream_gone(*held.shared());
-        if constexpr (requires { detail::session_part(*held.shared()).dispose(); })
-            under_a_frame(self, [&held] { detail::session_part(*held.shared()).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
+        if constexpr (detail::has_qbs_state<StreamSession>)
+            under_a_frame(self, [&held] { detail::state_of(*held.shared()).dispose(); }); // its on(event::disconnected) (Huly QB-1284)
         if (it = self._sessions.find(key); it != self._sessions.end() && it->second == held.shared())
             erase_indexed_(self, it);
     }
@@ -2261,29 +2461,31 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
 
     /// A frame of the facade's endpoint, or nothing for a registry that no endpoint carries: qb's endpoint's own form
     /// -- the frames of its stack share one mark, nothing is linked (`endpoint::own_frame`) -- for a class derived from
-    /// it, reached through that base (`detail::endpoint_of`), never by a name in the program's class; else the
-    /// `qb_handler_frame` of an endpoint type of one's own. An automatic object of a function of the registry, none of
-    /// which suspends.
+    /// it, reached through that base (`detail::endpoint_of`), never by a name in the program's class. An automatic
+    /// object of a function of the registry, none of which suspends.
     [[nodiscard]] static auto
     frame_of_the_endpoint(io_handler &self) noexcept {
         if constexpr (detail::on_qbs_endpoint<Derived>)
             return typename detail::endpoint_of<Derived>::own_frame{endpoint_carrying(self)}; // declared after the class
-        else if constexpr (requires { typename Derived::qb_handler_frame; })
-            return typename Derived::qb_handler_frame{static_cast<Derived &>(self)};
         else
             return 0;
     }
 
     /// One call of the facade's endpoint that the registry makes, `call_scope`'s rule: qb's endpoint's own form of it
-    /// (`endpoint::own_call`, a frame of its stack, no node) for a class derived from it, reached through that base;
-    /// else the `qb_call_scope` of an endpoint type of one's own.
+    /// (`endpoint::own_call`, a frame of its stack, no node) for a class derived from it, reached through that base. An
+    /// endpoint of one's own, on none of qb's, has no such call: a facade that opens one opens it around its own.
     template <typename Endpoint>
     [[nodiscard]] static auto
     call_on(Endpoint &ep) noexcept {
         if constexpr (detail::on_qbs_endpoint<Endpoint>)
             return typename detail::endpoint_of<Endpoint>::own_call{static_cast<detail::endpoint_of<Endpoint> &>(ep)};
-        else
-            return typename Endpoint::qb_call_scope{ep};
+        else {
+            struct no_call {
+                void
+                finish() noexcept {}
+            };
+            return no_call{};
+        }
     }
 
     /// Whether a call of qb's endpoint is open on the stack: one made under it is no outermost call. An endpoint of one's
@@ -2819,7 +3021,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// A class whose objects give owners of themselves (`std::enable_shared_from_this`).
     [[nodiscard]] static constexpr bool
     owns_itself() noexcept {
-        return requires(StreamSession &session) { session.weak_from_this(); };
+        return qb::detail::has_part<StreamSession, std::enable_shared_from_this>;
     }
     /// Whether someone else may own a session the registry holds no more: the program, or a call of the registry on the
     /// stack, for which the answer changes nothing.
@@ -2842,7 +3044,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 make_the_counts(self);
                 notice = uncounted(self);
             } catch (...) {
-                session_io(session)._is_disposed = true;
+                detail::state_of(session)._is_disposed = true;
             }
         }
     }
@@ -2854,7 +3056,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     QB_NOINLINE QB_COLD static void
     ends_with_the_registry(StreamSession &session) noexcept {
         if constexpr (qb::detail::has_part<StreamSession, quic::client, detail::session_base>) {
-            session_io(session)._is_disposed = true;
+            detail::state_of(session)._is_disposed = true;
             if constexpr (requires { requires !std::is_void_v<qb::detail::found_part<StreamSession, with_timeout>>; })
                 static_cast<qb::detail::found_part<StreamSession, with_timeout> &>(session).setTimeout({});
         }
