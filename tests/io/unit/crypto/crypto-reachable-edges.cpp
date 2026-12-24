@@ -729,13 +729,19 @@ TEST(CryptoOpensslErrorQueue, ARefusalThatNamesNoReasonLeavesNothingEither) {
         {"sha256(), a vector, no algorithm served",
          [&] { with_no_algorithm_served([&] { EXPECT_THROW(static_cast<void>(crypto::sha256(data)), std::runtime_error); }); }},
         // Refused, a digest of a string is empty, at one iteration and at several: 3.3.0 answered a zero-filled hash, the
-        // same for every input. MD5's one-shot is OpenSSL's own code, which no provider refuses.
+        // same for every input. MD5's one-shot is OpenSSL's own code, which no provider refuses. A row for one
+        // iteration and a row for several: each has its own way out, and empties the queue itself.
         {"sha1(), sha256(), sha512(), a string, no algorithm served",
          [&] {
              with_no_algorithm_served([&] {
                  EXPECT_TRUE(crypto::sha1("qb").empty());
                  EXPECT_TRUE(crypto::sha256("qb").empty());
                  EXPECT_TRUE(crypto::sha512("qb").empty());
+             });
+         }},
+        {"sha1(), sha256(), sha512(), a string, several iterations, no algorithm served",
+         [&] {
+             with_no_algorithm_served([&] {
                  EXPECT_TRUE(crypto::sha1("qb", 2).empty());
                  EXPECT_TRUE(crypto::sha256("qb", 3).empty());
                  EXPECT_TRUE(crypto::sha512("qb", 2).empty());
@@ -873,7 +879,11 @@ TEST(CryptoOpensslErrorQueue, NoCallThatSucceedsLeavesAnEntryOrTakesOne) {
              small.parallelism = 1;
              EXPECT_EQ(crypto::derive_key("password", salt, 32, crypto::KdfAlgorithm::Argon2, 1, small).size(), 32u);
          }},
-        {"hash_password(), verify_password()", [&] { EXPECT_TRUE(crypto::verify_password("password", hashed)); }},
+        {"hash_password(), verify_password()",
+         [&] {
+             EXPECT_TRUE(crypto::verify_password("password", crypto::hash_password("password")));
+             EXPECT_TRUE(crypto::verify_password("password", hashed));
+         }},
         {"generate_token(), verify_token()",
          [&] {
              EXPECT_EQ(crypto::verify_token(crypto::generate_token("payload", key, std::chrono::seconds(60)), key), "payload");
@@ -884,14 +894,19 @@ TEST(CryptoOpensslErrorQueue, NoCallThatSucceedsLeavesAnEntryOrTakesOne) {
              EXPECT_TRUE(crypto::decrypt_with_metadata(crypto::encrypt_with_metadata(data, key, "m"), key).has_value());
              EXPECT_TRUE(crypto::decrypt_with_metadata(sealed, key).has_value());
          }},
-        {"ecies_encrypt(), ecies_decrypt()",
+        {"ecies_encrypt(), ecies_decrypt(): AES-GCM, ChaCha20, the standard mode",
          [&] {
              const auto made = crypto::ecies_encrypt(data, x_raw.second);
              EXPECT_EQ(crypto::ecies_decrypt(made.second, made.first, x_raw.first), data);
              EXPECT_EQ(crypto::ecies_decrypt(ecies.second, ecies.first, x_raw.first), data);
+             for (const auto mode : {crypto::ECIESMode::CHACHA20, crypto::ECIESMode::STANDARD}) {
+                 const auto other = crypto::ecies_encrypt(data, x_raw.second, {}, mode);
+                 EXPECT_EQ(crypto::ecies_decrypt(other.second, other.first, x_raw.first, {}, mode), data);
+             }
          }},
-        {"generate_ec_keypair(), generate_ed25519_keypair(), generate_x25519_keypair(), PEM and raw",
+        {"generate_rsa_keypair(), generate_ec_keypair(), generate_ed25519_keypair(), generate_x25519_keypair(), PEM and raw",
          [&] {
+             EXPECT_FALSE(crypto::generate_rsa_keypair(2048).first.empty());
              EXPECT_FALSE(crypto::generate_ec_keypair("secp384r1").first.empty());
              EXPECT_FALSE(crypto::generate_ed25519_keypair().first.empty());
              EXPECT_FALSE(crypto::generate_x25519_keypair().first.empty());
@@ -920,7 +935,13 @@ TEST(CryptoOpensslErrorQueue, NoCallThatSucceedsLeavesAnEntryOrTakesOne) {
              EXPECT_EQ(crypto::x25519_key_exchange(x.first, other_x.second), crypto::x25519_key_exchange(other_x.first, x.second));
              EXPECT_EQ(crypto::x25519_key_exchange(x_raw.first, x_raw.second).size(), 32u);
          }},
-        {"jwt::create(), jwt::verify(): HS256, RS256, ES256, EdDSA", [&] {
+        {"jwt::create(), jwt::create_token(), jwt::verify(): HS256, RS256, ES256, EdDSA", [&] {
+             qb::jwt::CreateOptions with_claims;
+             with_claims.algorithm = qb::jwt::Algorithm::HS256;
+             with_claims.key       = "secret";
+             EXPECT_FALSE(qb::jwt::create_token({{"a", "b"}}, "issuer", "subject", "audience", std::chrono::seconds(60),
+                                                std::chrono::seconds(0), "id", with_claims)
+                              .empty());
              jwt_of(qb::jwt::Algorithm::HS256, "secret", "secret");
              jwt_of(qb::jwt::Algorithm::RS256, rsa.first, rsa.second);
              jwt_of(qb::jwt::Algorithm::ES256, ec.first, ec.second);
