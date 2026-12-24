@@ -531,23 +531,24 @@ public:
 
     /**
      * @private
-     * @brief The index of the core this thread runs, `NoCoreScope` on a thread that runs none: what
-     *        `__broadcast_here__` compares a broadcast's core to (Huly QB-268).
-     * @details Bound with `VirtualCore::_handler` by `VirtualCore::__bind_thread__`, its one writer, so
+     * @brief What a thread that fans a broadcast out knows of it. `core`: the index of the core the thread runs, `NoCoreScope`
+     *        when it runs none, which `__broadcast_here__` compares the broadcast's core to (Huly QB-268). `reached`: the place,
+     *        in the walk, of the handler it runs, or ran last (Huly QB-1284).
+     * @details `core` is bound with `VirtualCore::_handler` by `VirtualCore::__bind_thread__`, its one writer, so
      *          the two cannot disagree; `inline` + QB_ABI_ANCHOR for the reason `_handler` is (one
      *          instance per thread across images). Read here only.
+     *
+     *          `reached` is written before each handler by the router (`qb::router::internal::places_handlers`) and by the
+     *          default events' resolver, never for a unicast: `qb::io::async::detail::current_run()` tells one handler of the
+     *          event from the next by it. In one object with `core`, which a broadcast has just read: a thread_local of
+     *          its own would have its address found again, four instructions a broadcast on Linux arm64 and a call on macOS.
      */
-    static constexpr CoreId                         NoCoreScope    = (std::numeric_limits<CoreId>::max)();
-    QB_ABI_ANCHOR static inline thread_local CoreId __core_scope__ = NoCoreScope;
-
-    /**
-     * @private
-     * @brief Of the broadcast this thread fans out, or fanned out last, the place of the handler it runs.
-     * @details Written before each handler by the router (`qb::router::internal::places_handlers`) and by the default
-     *          events' resolver, never for a unicast: `qb::io::async::detail::current_run()` tells one handler of the
-     *          event from the next by it (Huly QB-1284).
-     */
-    QB_ABI_ANCHOR static inline thread_local std::size_t __reached__ = 0;
+    static constexpr CoreId NoCoreScope = (std::numeric_limits<CoreId>::max)();
+    struct core_scope_t {
+        CoreId      core;
+        std::size_t reached;
+    };
+    QB_ABI_ANCHOR static inline thread_local core_scope_t __core_scope__ = {NoCoreScope, 0};
 
     /**
      * @private
@@ -569,13 +570,13 @@ public:
      *          exactly as before -- and of the default events' resolver. `false` when the broadcast
      *          names another core than the calling one: it is then reported as a `not_found` dead
      *          letter (`__broadcast_elsewhere__`), and the router disposes it as any event. `true` on a
-     *          thread that runs no core. Inline: one compare of the broadcast's core with `__core_scope__`
+     *          thread that runs no core. Inline: one compare of the broadcast's core with `__core_scope__.core`
      *          -- out of line, the call cost a broadcast receipt 3.4 ns on MSVC (+3.7 % on an
      *          eight-sink fan-out) for a question a compare answers.
      */
     [[nodiscard]] static bool
     __broadcast_here__(Event &event) noexcept {
-        const CoreId scope = __core_scope__;
+        const CoreId scope = __core_scope__.core;
         if (likely(event.getDestination().index() == scope || scope == NoCoreScope)) [[likely]]
             return true;
         __broadcast_elsewhere__(event);

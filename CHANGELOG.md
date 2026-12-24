@@ -643,6 +643,7 @@ policy.
 - **What an actor does most often costs less (Huly QB-1284).** Instructions here against 3.3.0, g++ 14 on Linux arm64
   unless said:
   - An event pushed to an actor of the same core and received: 101 against 104, 256 of them a pass.
+  - An event broadcast to a core, sixteen of its actors hearing it: 186 an actor against 205.
   - `defer()` and the turn that runs what it queued: 215 against 231 for one callable, 24 816 against 29 821 for 256.
     Turns that defer up to 31 callables allocate nothing (3.3.0: a block for each sixteen): a callable stays where it
     was put, runs there and dies there.

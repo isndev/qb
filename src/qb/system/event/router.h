@@ -110,7 +110,7 @@ struct dense_index<Key> {
 namespace internal {
 
 /**
- * @brief A broadcast's handler snapshot, one per thread and router type: a stack of `[base, end)`
+ * @brief A broadcast's handler snapshot, one per thread and `Walker` (the type that fans out): a stack of `[base, end)`
  *        frames -- a handler may broadcast again -- held as a region of slots and a logical end.
  * @details An append is a store and an increment. Appended through `push_back` on a `region_stack`
  *          (a `std::vector` on a non-default allocator), each element paid libc++'s construct
@@ -118,36 +118,48 @@ namespace internal {
  *          eight-sink broadcast fan-out +22 % against v3.2.1, which appended to a `std::vector` with
  *          the default allocator). The slots stay a region past 64 KiB (Huly QB-1012), grown by
  *          doubling out of line; a frame is popped by setting `end` back to its base.
+ *
+ *          Constant-initialised and with nothing to destroy, so that a broadcast asks no guard whether its thread has one:
+ *          what is released when the thread ends belongs to `grow()` (Huly QB-1284).
  */
-template <typename T>
+template <typename T, typename Walker>
 struct snapshot_stack {
-    qb::allocator::region_vector<T> slots;
-    std::size_t                     end = 0;
+    T          *slots = nullptr;
+    T          *last  = nullptr; ///< one past the last slot there is room for
+    std::size_t end   = 0;
+
+    [[nodiscard]] static snapshot_stack &
+    of_thread() noexcept {
+        static constinit thread_local snapshot_stack stack;
+        return stack;
+    }
 
     /// Pushes what `walk` hands to the function it is called with, in that order. Where the next one goes is asked of
     /// memory once, not once a value: `walk` pushes nothing else here.
     template <typename Walk>
     void
     push_all(Walk &&walk) {
-        T *next = slots.data() + end;
-        T *last = slots.data() + slots.size();
+        T *next  = slots + end;
+        T *limit = last;
         walk([&](T const &value) {
-            if (next == last) [[unlikely]] {
-                end = slots.size();
+            if (next == limit) [[unlikely]] {
+                end = static_cast<std::size_t>(limit - slots);
                 grow();
-                next = slots.data() + end;
-                last = slots.data() + slots.size();
+                next  = slots + end;
+                limit = last;
             }
             *next++ = value;
         });
-        end = static_cast<std::size_t>(next - slots.data());
+        end = static_cast<std::size_t>(next - slots);
     }
 
     QB_NOINLINE void
     grow() {
-        std::size_t const capacity = slots.size();
-        qb::allocator::detail::region_resize(slots, capacity != 0 ? capacity * 2 : 16,
-                                             capacity * 4 > 65536 ? capacity * 4 : std::size_t{65536});
+        static thread_local qb::allocator::region_vector<T> room; // the one of `of_thread()`
+        std::size_t const                                   capacity = room.size();
+        qb::allocator::detail::region_resize(room, capacity != 0 ? capacity * 2 : 16, capacity * 4 > 65536 ? capacity * 4 : std::size_t{65536});
+        slots = room.data();
+        last  = slots + room.size();
     }
 };
 
@@ -535,13 +547,14 @@ concept scopes_broadcast = requires(_Event &event) {
 
 /**
  * @brief An event type that keeps the place of the handler a broadcast has reached (Huly QB-1284).
- * @details `qb::Event` declares `static thread_local std::size_t __reached__`: the broadcast walk writes in it,
- *          before each handler, a number no other handler of that broadcast has. Any other event type routes exactly as it
- *          compiled before, and so does a unicast.
+ * @details `qb::Event` declares a `static thread_local` object `__core_scope__` with a member `std::size_t reached`: the
+ *          broadcast walk writes in it, before each handler, a number no other handler of that broadcast has -- how far in the
+ *          snapshot its slot is, in octets, which the walk has at hand. Any other event type routes exactly as it compiled
+ *          before, and so does a unicast.
  */
 template <typename _Event>
 concept places_handlers = requires {
-    { _Event::__reached__ } -> std::same_as<std::size_t &>;
+    { _Event::__core_scope__.reached } -> std::same_as<std::size_t &>;
 };
 
 /**
@@ -736,11 +749,12 @@ private:
                         return; // another core's: reported, disposed by route() (Huly QB-268)
                 }
                 // Snapshot before dispatch: a handler may (un)subscribe on THIS table.
-                static thread_local internal::snapshot_stack<_Handler *> bcast_snapshot;
-                const std::size_t                                        base = bcast_snapshot.end;
+                using Snapshot                   = internal::snapshot_stack<_Handler *, semh>;
+                Snapshot         &bcast_snapshot = Snapshot::of_thread();
+                const std::size_t base           = bcast_snapshot.end;
                 struct RestoreSnapshot {
-                    internal::snapshot_stack<_Handler *> &entries;
-                    std::size_t                           base;
+                    Snapshot   &entries;
+                    std::size_t base;
                     ~RestoreSnapshot() {
                         entries.end = base;
                     }
@@ -750,7 +764,7 @@ private:
                 const std::size_t end = bcast_snapshot.end;
                 for (std::size_t i = base; i < end; ++i) {
                     if constexpr (internal::places_handlers<_RawEvent>)
-                        _RawEvent::__reached__ = i;
+                        _RawEvent::__core_scope__.reached = i * sizeof(_Handler *);
                     invoke(*bcast_snapshot.slots[i], event);
                 }
                 return;
@@ -979,11 +993,12 @@ public:
             if (!_RawEvent::__broadcast_here__(event))
                 return; // another core's: reported, disposed by route() (Huly QB-268)
         }
-        static thread_local internal::snapshot_stack<Entry> bcast_snapshot;
-        const std::size_t                                   base = bcast_snapshot.end;
+        using Snapshot                   = internal::snapshot_stack<Entry, semh>;
+        Snapshot         &bcast_snapshot = Snapshot::of_thread();
+        const std::size_t base           = bcast_snapshot.end;
         struct RestoreSnapshot {
-            internal::snapshot_stack<Entry> &entries;
-            std::size_t                      base;
+            Snapshot   &entries;
+            std::size_t base;
             ~RestoreSnapshot() {
                 entries.end = base;
             }
@@ -996,7 +1011,7 @@ public:
             // never null for a live entry (C++23 `[[assume]]`); load into
             // locals so the predicate is side-effect-free.
             if constexpr (internal::places_handlers<_RawEvent>)
-                _RawEvent::__reached__ = i;
+                _RawEvent::__core_scope__.reached = i * sizeof(Entry);
             const auto  dispatch = bcast_snapshot.slots[i].dispatch;
             auto *const target   = bcast_snapshot.slots[i].handler;
             QB_ASSUME(dispatch != nullptr);
