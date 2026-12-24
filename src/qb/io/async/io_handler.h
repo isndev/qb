@@ -799,7 +799,9 @@ public:
     /// after the cap: a destructor of an old session that registers a session on its server, or takes one out, acts on
     /// the table the registry holds, never on one being assigned. The table's own assignment cleared it first: a
     /// successor a destructor registered under its own id went back into the slot being cleared, and was destroyed with
-    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed.
+    /// it. The index is forgotten before, and again after them: what a broadcast of theirs listed -- unless one of
+    /// their destructors ended the registry itself: nothing of it is read then, and the reference returned names an
+    /// object that is gone, as the caller's own does.
     io_handler &
     operator=(io_handler const &other) {
         if (this != &other) {
@@ -807,8 +809,10 @@ public:
             forget_listed_();
             _sessions.swap(incoming);
             _max_sessions = other._max_sessions;
+            detail::registry_lifetime::frame lifetime{this};
             incoming.clear(); // the old sessions die here, outside the registry's table
-            forget_listed_();
+            if (!lifetime.destroyed())
+                forget_listed_();
         }
         return *this;
     }
