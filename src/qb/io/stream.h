@@ -212,7 +212,7 @@ public:
      *
      * Resets or reorders the input buffer based on whether it contains data.
      */
-    void
+    QB_MSVC_FORCEINLINE void
     eof() noexcept {
         if (!_in_buffer.size())
             _in_buffer.reset();
