@@ -46,6 +46,12 @@
 #include <arm_neon.h>
 #define QB_OCTET_BLOCKS_NEON 1
 #endif
+// For a function that stands apart for its name and has one caller: inlined by every compiler, MSVC too.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define QB_OCTET_SEARCH_INLINE QB_MSVC_FORCEINLINE
+#else
+#define QB_OCTET_SEARCH_INLINE QB_GNU_ALWAYS_INLINE
+#endif
 
 namespace qb::detail {
 
@@ -284,6 +290,101 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
         return self.__none_in__(size);
     }
 
+    /**
+     * The search of `getMessageSize()` in a pipe. `getMessageSize()` bears one name in units built with vectors and without:
+     * it only calls this function, and what depends on the blocks is here.
+     * @tparam Blocks as for `__find_past__()`.
+     */
+    template <typename Blocks>
+    QB_OCTET_SEARCH_INLINE auto
+    __find__(const qb::allocator::pipe<char> &buffer) noexcept -> std::size_t {
+        if (_offset != 0)
+            return __resume__(buffer);
+        const std::size_t size = buffer.size();
+        if (size == 0)
+            return 0;
+        const char *const first = buffer.begin();
+        if constexpr (Blocks::sixteen_first) {
+            if (size > 64) {
+                // Several short messages, or a long one: one compare, whose answer the library's search does not repeat.
+                // A branch for each of the first eight octets: it is predicted, and the next message waits for no mask.
+                if (const auto mask = Blocks::sixteen(first, _EndByte)) {
+                    if (mask & 0x01)
+                        return 1;
+                    if (mask & 0x02)
+                        return 2;
+                    if (mask & 0x04)
+                        return 3;
+                    if (mask & 0x08)
+                        return 4;
+                    if (mask & 0x10)
+                        return 5;
+                    if (mask & 0x20)
+                        return 6;
+                    if (mask & 0x40)
+                        return 7;
+                    if (mask & 0x80)
+                        return 8;
+                    return __size_at__<1>(0, mask);
+                }
+                return __find_in_library__(first + 16, size - 16);
+            }
+        }
+        // The first eight octets one by one: a branch each is predicted, and the next message's place waits for no mask.
+        if (first[0] == _EndByte)
+            return 1;
+        if (size > 1 && first[1] == _EndByte)
+            return 2;
+        if (size < 8) {
+            if (size > 2 && first[2] == _EndByte)
+                return 3;
+            if (size > 3 && first[3] == _EndByte)
+                return 4;
+            if (size > 4 && first[4] == _EndByte)
+                return 5;
+            if (size > 5 && first[5] == _EndByte)
+                return 6;
+            if (size > 6 && first[6] == _EndByte)
+                return 7;
+        } else {
+            if (first[2] == _EndByte)
+                return 3;
+            if (first[3] == _EndByte)
+                return 4;
+            if constexpr (Blocks::inline_steps != 0) {
+                if (size > 64)
+                    return __find_past__<Blocks>(size, first, *this);
+            }
+            if (first[4] == _EndByte)
+                return 5;
+            if (first[5] == _EndByte)
+                return 6;
+            if (first[6] == _EndByte)
+                return 7;
+            if (first[7] == _EndByte)
+                return 8;
+            if (size < 16) {
+                if (size > 8 && first[8] == _EndByte)
+                    return 9;
+                if (size > 9 && first[9] == _EndByte)
+                    return 10;
+                if (size > 10 && first[10] == _EndByte)
+                    return 11;
+                if (size > 11 && first[11] == _EndByte)
+                    return 12;
+                if (size > 12 && first[12] == _EndByte)
+                    return 13;
+                if (size > 13 && first[13] == _EndByte)
+                    return 14;
+                if (size > 14 && first[14] == _EndByte)
+                    return 15;
+            } else if (const auto mask = Blocks::eight(first + 8, _EndByte)) {
+                return __size_at__<Blocks::eight_bits>(8, mask);
+            }
+        }
+        return __find_past__<Blocks>(size, first, *this);
+    }
+
 public:
     static constexpr std::size_t delimiter_size = 1;        /**< Delimiter size (1 byte) */
     static constexpr char        end            = _EndByte; /**< End character */
@@ -328,92 +429,7 @@ public:
     getMessageSize() noexcept final {
         const auto &buffer = qb::io::async::detail::framed_input(this->_io);
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
-            if (_offset != 0)
-                return __resume__(buffer);
-            using blocks           = qb::detail::octet_blocks;
-            const std::size_t size = buffer.size();
-            if (size == 0)
-                return 0;
-            const char *const first = buffer.begin();
-            if constexpr (blocks::sixteen_first) {
-                if (size > 64) {
-                    // Several short messages, or a long one: one compare, whose answer the library's search does not repeat.
-                    // A branch for each of the first eight octets: it is predicted, and the next message waits for no mask.
-                    if (const auto mask = blocks::sixteen(first, _EndByte)) {
-                        if (mask & 0x01)
-                            return 1;
-                        if (mask & 0x02)
-                            return 2;
-                        if (mask & 0x04)
-                            return 3;
-                        if (mask & 0x08)
-                            return 4;
-                        if (mask & 0x10)
-                            return 5;
-                        if (mask & 0x20)
-                            return 6;
-                        if (mask & 0x40)
-                            return 7;
-                        if (mask & 0x80)
-                            return 8;
-                        return __size_at__<1>(0, mask);
-                    }
-                    return __find_in_library__(first + 16, size - 16);
-                }
-            }
-            // The first eight octets one by one: a branch each is predicted, and the next message's place waits for no mask.
-            if (first[0] == _EndByte)
-                return 1;
-            if (size > 1 && first[1] == _EndByte)
-                return 2;
-            if (size < 8) {
-                if (size > 2 && first[2] == _EndByte)
-                    return 3;
-                if (size > 3 && first[3] == _EndByte)
-                    return 4;
-                if (size > 4 && first[4] == _EndByte)
-                    return 5;
-                if (size > 5 && first[5] == _EndByte)
-                    return 6;
-                if (size > 6 && first[6] == _EndByte)
-                    return 7;
-            } else {
-                if (first[2] == _EndByte)
-                    return 3;
-                if (first[3] == _EndByte)
-                    return 4;
-                if constexpr (blocks::inline_steps != 0) {
-                    if (size > 64)
-                        return __find_past__<blocks>(size, first, *this);
-                }
-                if (first[4] == _EndByte)
-                    return 5;
-                if (first[5] == _EndByte)
-                    return 6;
-                if (first[6] == _EndByte)
-                    return 7;
-                if (first[7] == _EndByte)
-                    return 8;
-                if (size < 16) {
-                    if (size > 8 && first[8] == _EndByte)
-                        return 9;
-                    if (size > 9 && first[9] == _EndByte)
-                        return 10;
-                    if (size > 10 && first[10] == _EndByte)
-                        return 11;
-                    if (size > 11 && first[11] == _EndByte)
-                        return 12;
-                    if (size > 12 && first[12] == _EndByte)
-                        return 13;
-                    if (size > 13 && first[13] == _EndByte)
-                        return 14;
-                    if (size > 14 && first[14] == _EndByte)
-                        return 15;
-                } else if (const auto mask = blocks::eight(first + 8, _EndByte)) {
-                    return __size_at__<blocks::eight_bits>(8, mask);
-                }
-            }
-            return __find_past__<blocks>(size, first, *this);
+            return __find__<qb::detail::octet_blocks>(buffer);
         } else {
             // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
             auto it = buffer.begin() + _offset;
@@ -425,8 +441,8 @@ public:
                 ++it;
             }
             _offset = it - buffer.begin();
+            return 0;
         }
-        return 0;
     }
 
     /**
@@ -645,5 +661,6 @@ public:
 
 #undef QB_OCTET_BLOCKS_SSE2
 #undef QB_OCTET_BLOCKS_NEON
+#undef QB_OCTET_SEARCH_INLINE
 
 #endif // QB_IO_PROT_BASE_H_
