@@ -21,9 +21,11 @@ verdict: the exit status, the place of every finding and its words, and that not
   * of every run above, the numbers it closes with -- its findings, its pinned units, their governed lines -- against
     the lines it printed;
   * the script's table again, with rows of this file's own in a copy of the guard;
+  * every compiler this host has, asked what it defines otherwise by a build mode's options: each such macro governs;
   * the tree's own run, last: the headers the guard says it scanned under this repository's `src` counted again here
-    by another reader, and its annotations counted again as comments -- the two must agree, so a guard that walks
-    less of the tree fails here on the day it does, and no number in this file moves when a header is added.
+    by another reader -- shown first, over trees with links, to count as the guard does --, and its annotations counted
+    again as comments -- the two must agree, so a guard that walks less of the tree fails here on the day it does, and
+    no number in this file moves when a header is added.
 
 Each plant is asserted LANDED -- the file is read back, byte for byte -- before the guard is allowed an opinion.
 
@@ -34,8 +36,9 @@ USAGE
     ./scripts/check-abi-macro-split-selftest.py --tree DIR      # another root for the last case
     ./scripts/check-abi-macro-split-selftest.py --verbose       # every case, not the MISSED alone
 
-Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run, or a run of the
-guard did not end in its limit: the control stops at the first such run and names it.
+Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run, 3 a run of the
+guard, or this one, did not end in its limit: the control stops at the first such run, names it, and what it started
+ends with it (scripts/bounded.py).
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ import subprocess
 import sys
 import tempfile
 
+from bounded import bounded, child
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.basename(__file__)
 GUARD_NAME = "check-abi-macro-split.py"
@@ -61,8 +66,10 @@ BUILD_MODE = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__", "__O
               "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__", "__GCC_IEC_559",
               "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL", "_CONTAINER_DEBUG_LEVEL",
               "_FORTIFY_SOURCE", "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST", "_M_FP_FAST", "_M_FP_PRECISE",
-              "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL")
-UNDER_PREFIX = ("_LIBCPP_HARDENING_MODE", "_LIBCPP_ABI_X", "_GLIBCXX_ASSERTIONS", "_GLIBCXX_DEBUG",
+              "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL", "__SSP_ALL__", "__SSP_EXPLICIT__",
+              "__STDC_IEC_559__", "__STDC_IEC_559_COMPLEX__", "__STDC_IEC_60559_BFP__", "__STDC_IEC_60559_COMPLEX__",
+              "__USE_EXTERN_INLINES", "__USE_FORTIFY_LEVEL", "__fortified_attr_access", "__wur", "__glibcxx_assert")
+UNDER_PREFIX = ("__glibc_fortify", "__glibc_objsize", "_LIBCPP_HARDENING_MODE", "_LIBCPP_ABI_X", "_GLIBCXX_ASSERTIONS", "_GLIBCXX_DEBUG",
                 "_MSVC_STL_HARDENING", "_MSVC_STL_DESTRUCTOR_TOMBSTONES")
 NEAR_NAMES = ("NDEBUG_", "XNDEBUG", "ndebug", "NDEBUGGING", "_DEBUG_", "DEBUG_LEVEL", "__OPTIMIZE", "OPTIMIZE__",
               "__OPTIMIZE_SPEED__", "__SSP_ALL", "FAST_MATH", "_FORTIFY", "EV_FEATURES", "EV_FEATURE_API",
@@ -71,6 +78,16 @@ NEAR_NAMES = ("NDEBUG_", "XNDEBUG", "ndebug", "NDEBUGGING", "_DEBUG_", "DEBUG_LE
 SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
 TEMPLATES = (".cmakein", ".in", ".cmake")
 LEFT_OUT = ("vendor", "modules", "build", "tests", "third_party")
+# The options a build mode adds, or a project adds to one: each compiler found here is asked what it defines under each,
+# and a macro it defines otherwise than under none is one of the guard's. What the list is bounded by, with the names
+# READ for a compiler this file does not start.
+MODES = ("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Og", "-Ofast", "-g", "-O2 -g", "-O3 -DNDEBUG", "-O2 -g -DNDEBUG",
+         "-Os -DNDEBUG", "-fno-inline", "-O2 -fno-inline", "-fno-stack-protector", "-fstack-protector",
+         "-fstack-protector-strong", "-fstack-protector-all", "-fstack-protector-explicit", "-ffast-math",
+         "-O2 -ffast-math", "-ffinite-math-only", "-fno-math-errno", "-fno-signed-zeros", "-fno-trapping-math",
+         "-freciprocal-math", "-fassociative-math -fno-signed-zeros -fno-trapping-math", "-funsafe-math-optimizations",
+         "-ffp-contract=fast", "-fno-omit-frame-pointer", "-ftrapv", "-fwrapv")
+COMPILERS = re.compile(r"(?:clang\+\+|g\+\+|c\+\+)(?:-[0-9]+)?$")
 REASON = "a member only a debug check reads: no layout a release build shares"
 QUESTION = "<why nothing these lines do changes a layout, a value or a definition used elsewhere>"
 WHOLE = "refused whole, not read"
@@ -177,7 +194,8 @@ class Result:
 
     def adds_up(self) -> bool:
         """Whether the numbers a run closes with are those of the lines it printed: its findings', its pinned units' and
-        their governed lines'. A run that prints no such numbers -- a usage error, a vacuous one -- prints no finding."""
+        their governed lines'. A run that prints no such numbers -- a usage error, a vacuous one -- prints no
+        finding."""
         m = COUNTED.search(self.out)
         if int(m.group(1) if m else 0) != len(self.findings) or (self.rc == 1) != bool(m):
             return False
@@ -203,7 +221,8 @@ class Control:
         self.missed: list[str] = []
         self.trees = self.runs = 0
         self.miscounted: list[str] = []
-        self.env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        # a copy of the guard in a scratch directory imports what stands beside this one
+        self.env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONPATH=HERE)
 
     # ---- the scratch trees and the runs
 
@@ -225,12 +244,8 @@ class Control:
 
     def ended(self, command: list[str], top: str, **streams: object) -> subprocess.CompletedProcess:
         """Runs the guard: every run of it goes through here, so none is without a limit. The first that reaches it ends
-        the control, exit 2: a guard whose scan does not end would hold every case after this one as long."""
-        try:
-            return subprocess.run(command, cwd=top, env=self.env, timeout=LIMIT, **streams)
-        except subprocess.TimeoutExpired:
-            raise CannotRun("the guard did not end in %d s: %s, in %s" % (
-                LIMIT, " ".join(command[command.index(self.guard):]), top))
+        the control: a guard whose scan does not end would hold every case after this one as long."""
+        return child(command, LIMIT, cwd=top, env=self.env, **streams)
 
     def run(self, top: str, *args: str) -> Result:
         res = self.ended([sys.executable, self.guard] + list(args or ("src",)), top, capture_output=True)
@@ -428,7 +443,7 @@ def governing(r: Control) -> None:
         Case("under a library's prefix: " + name, member("#if " + name), under(3, "#if " + name))
         for name in UNDER_PREFIX] + [
         Case("near it: " + name, member("#ifdef " + name)) for name in NEAR_NAMES])
-    r.batch("a macro's name is one wherever it is a token; DEBUG behind ::, . or -> is a member's", [
+    r.batch("a macro's name is one wherever it is a token, DEBUG behind ::, . or -> too", [
         Case("NDEBUG behind ::", "int a = Level::NDEBUG;\n", own(1, "NDEBUG")),
         Case("__OPTIMIZE__ behind .", "int a = level.__OPTIMIZE__;\n", own(1, "__OPTIMIZE__")),
         Case("_DEBUG behind ->", "int a = level->_DEBUG;\n", own(1, "_DEBUG")),
@@ -436,9 +451,24 @@ def governing(r: Control) -> None:
         Case("DEBUG behind an operator that is none of the three", "int a = b - DEBUG; int c = b > DEBUG;\n",
              own(1, "DEBUG")),
         Case("DEBUG in a conditional's directive", member("#if DEBUG"), under(3, "#if DEBUG")),
-        Case("near it: DEBUG behind ::, . and ->", "int a = LogLevel::DEBUG; int b = l.DEBUG; int c = p->DEBUG;\n"
-                                                   "int d = LogLevel :: DEBUG; int e = p\n    ->DEBUG;\n"),
+        Case("DEBUG behind ::, which a project's -DDEBUG=ALT makes A::ALT", "struct T { char x[A::DEBUG]; };\n",
+             own(1, "DEBUG")),
+        Case("DEBUG behind . and ->, and behind :: with blanks", "int b = l.DEBUG;\nint c = p->DEBUG;\n"
+             "int d = LogLevel :: DEBUG;\n", own(1, "DEBUG"), own(2, "DEBUG"), own(3, "DEBUG")),
     ])
+    r.batch("a conditional that names a macro which pastes a name governs: what it tests is not read here", [
+        Case("##", "#define QB_P1(a, b) a##b\n" + member("#if QB_P1(NDE, BUG)"), under(4, "#if QB_P1(NDE, BUG)")),
+        Case("%:%:", "#define QB_P2(a, b) a %:%: b\n" + member("#if QB_P2(NDE, BUG)"), under(4, "#if QB_P2(NDE, BUG)")),
+        Case("through another macro", "#define QB_P4(a, b) a##b\n#define QB_P3 QB_P4(NDE, BUG)\n" + member("#if QB_P3"),
+             under(5, "#if QB_P3")),
+        Case("near it: a macro that makes a string of its argument", "#define QB_P5(a) #a[0]\n" + member("#if QB_P5(x)")),
+        Case("near it: ## in a string", '#define QB_P6 "a##b"\n' + member("#ifdef QB_P6")),
+        Case("near it: a line of code that names one", "#define QB_P7(a, b) a##b\nint QB_P7(x, y);\n"),
+        Case("near it: another conditional", "#define QB_P8(a, b) a##b\n" + member("#ifdef QB_SOMETHING")),
+    ])
+    r.refused("a #define under such a conditional derives",
+              {"src/a.h": "#define QB_P1(a, b) a##b\n#if QB_P1(NDE, BUG)\n#define QB_P9 1\n#endif\n" + member("#if QB_P9")},
+              {"src/a.h": [under(2, "#if QB_P1(NDE, BUG)"), under(7, "#if QB_P9")]}, derived=["QB_P9"])
 
 
 def governed_lines(r: Control) -> None:
@@ -491,6 +521,30 @@ def derived_macros(r: Control) -> None:
               {"src/a.h": [under(4, "#if QB_CHECKED(1)")]}, derived=["QB_CHECKED"])
     r.accepted("near it: the name is a parameter's, not the replacement's",
                {"src/a.h": "#define QB_CHECKED(NDEBUG) (1)\n" + member("#if QB_CHECKED(1)")}, derived=[])
+    r.refused("a name behind the parameters that is none of them derives",
+              {"src/a.h": "#define QB_CHECKED(x) ((x) + debug)\n" + member("#if QB_CHECKED(1)")},
+              {"src/a.h": [under(4, "#if QB_CHECKED(1)")]}, derived=["QB_CHECKED"])
+    r.accepted("near it: a replacement that is its parameter, whatever the parameter's name",
+               {"src/a.h": "#define QB_ID(debug) debug\n#define QB_IT(a, NDEBUG) (a + NDEBUG)\nint i = QB_ID(3) + QB_IT(1, 2);\n"
+                + member("#if QB_IT(1, 2)")}, derived=[])
+    r.refused("the argument is read where it is written",
+              {"src/a.h": "#define QB_ID(debug) debug\nint i = QB_ID(debug);\n"}, {"src/a.h": [own(2, "debug")]},
+              derived=[])
+    r.refused("a name in parentheses behind an object-like macro is no parameter",
+              {"src/a.h": "#define QB_ID (debug)\nint i = QB_ID;\n"}, {"src/a.h": [own(2, "QB_ID")]}, derived=["QB_ID"])
+    level = "nanolog::LogLevel::DEBUG"
+    r.accepted("a logging macro whose whole replacement is cast to void: the level's name selects no value",
+               {"src/a.h": "#define QB_LOG(X) (void) (is_logged(%s) && LOG(%s) << X)\n"
+                           "#define QB_LOG2(X)  \\\n    ( void )(is_logged(%s)  \\\n    && (LOG(%s) << (X)))\n"
+                           "inline void f() { QB_LOG(1); QB_LOG2(2); }\n" % (level, level, level, level)}, derived=[])
+    for label, text in (("a level's name that is no such macro's", "#define QB_LOG(X) (is_logged(%s) && X)" % level),
+                        ("a value behind the one cast to void", "#define QB_LOG(X) (void) (X), int(%s)" % level),
+                        ("a value beside it", "#define QB_LOG(X) (void) (X) + (%s)" % level),
+                        ("a cast to a type that is not void", "#define QB_LOG(X) (void *) (%s + X)" % level),
+                        ("DEBUG alone in one cast to void", "#define QB_LOG(X) (void) (DEBUG + X)"),
+                        ("NDEBUG behind :: in one cast to void", "#define QB_LOG(X) (void) (Level::NDEBUG + X)")):
+        r.refused("near it: " + label, {"src/a.h": text + "\nint i = QB_LOG(1);\n"}, {"src/a.h": [own(2, "QB_LOG")]},
+                  derived=["QB_LOG"])
     r.refused("to a fixpoint: a macro derived from one derived from one",
               {"src/a.h": "#define QB_C (QB_B + 1)\n#define QB_B QB_A\n#define QB_A NDEBUG\n" + member("#if QB_C")},
               {"src/a.h": [under(6, "#if QB_C")]}, derived=["QB_A", "QB_B", "QB_C"])
@@ -573,6 +627,21 @@ def on_its_own(r: Control) -> None:
              writes(2)),
         Case("an `assert` on the file's first line", "inline void f(int n) { assert(++n); }\n", writes(1)),
         Case("the second `assert` of a line", fn("    assert(n == 1); assert(m = 2);"), writes(2)),
+        Case("or_eq, and_eq, xor_eq", fn("    assert(n or_eq 2);", "    assert(n and_eq 2);", "    assert(n xor_eq 2);"),
+             writes(2), writes(3), writes(4)),
+        Case("the parenthesis on the next line", fn("    assert", "        (++n);"), writes(3)),
+        Case("the parenthesis two lines below, a comment and an empty line between",
+             fn("    assert // why", "", "        (n = 3);"), writes(4)),
+        Case("a write beside an unevaluated operand", fn("    assert(sizeof(n) + (n = 2));"), writes(2)),
+        Case("a write in the bound of an array type, which GCC evaluates", fn("    assert(sizeof(int[n++]) > 1);"),
+             writes(2)),
+        Case("a write in a function whose name ends in sizeof", fn("    assert(my_sizeof(n = 2) > 1);"), writes(2)),
+        Case("a write behind sizeof with no parenthesis", fn("    assert(sizeof ++n);"), writes(2)),
+        Case("near it: a write in an unevaluated operand",
+             fn("    assert(sizeof(n = 2) == 4);", "    assert(noexcept(++n) && alignof(decltype(n = (3))) > 1);",
+                "    assert(sizeof", "           (n += 1) > 1);")),
+        Case("near it: a name that holds or_eq", fn("    assert(n == vector_eq(m, or_eq_2));")),
+        Case("near it: `assert` that opens no parenthesis", fn("    using std::assert;", "    ++n;", "    (n = 3);")),
         Case("near it: comparisons and shifts",
              fn("    assert(n == 3 && n != 4 && n <= 5 && n >= 1 && n < 9 && m > 0);", "    assert(n << 2 | m >> 1);",
                 "    assert(-n + +m);")),
@@ -632,6 +701,10 @@ def no_reason_answers(r: Control) -> None:
              "#if !defined(NDEBUG) && __COUNTER__\n#endif\n",
              closed(1, 1, "under `#if !defined(NDEBUG) && __COUNTER__`", "counter")),
     ])
+    r.batch("__COUNTER__ in a macro defined under it", [
+        Case("each expansion moves the value", "#ifndef NDEBUG\n#define QB_N2 __COUNTER__\n#endif\n",
+             closed(1, 2, at, "counter")),
+    ])
     r.kept("near them: the same lines without what no reason answers are answered by a reason", [
         Case("return and nothing", fn("#ifndef NDEBUG", "    return;", "#endif"), under(2, "#ifndef NDEBUG"), pinned=1),
         Case("return and its ; on two lines", fn("#ifndef NDEBUG", "    return", "        ;", "#endif"),
@@ -659,6 +732,16 @@ def no_reason_answers(r: Control) -> None:
               {"src/c.h.cmakein": [closed(1, 2, at, "cmake")]})
     r.refused("${VAR} on a unit's line", {"src/c.h.cmakein": "#ifndef NDEBUG\nint t = ${VALUE};\n#endif\n"},
               {"src/c.h.cmakein": [closed(1, 2, at, "cmake")]})
+    r.refused("@VAR@ in the directive that selects the unit",
+              {"src/c.h.cmakein": "#if NDEBUG && @ENABLE@\nint x;\n#endif\n"},
+              {"src/c.h.cmakein": [closed(1, 1, "under `#if NDEBUG && @ENABLE@`", "cmake")]})
+    r.refused("@VAR@ in a directive before the one that selects the unit",
+              {"src/c.h.cmakein": "#if @ENABLE@\n#elif defined(NDEBUG)\nint x;\n#else\nint y;\n#endif\n"},
+              {"src/c.h.cmakein": [closed(2, 1, "under `#if @ENABLE@` / `#elif defined(NDEBUG)`", "cmake"),
+                                   closed(4, 1, "under `#if @ENABLE@` / `#elif defined(NDEBUG)` / `#else`", "cmake")]})
+    r.refused("near it: @VAR@ in a directive behind it, in one of a conditional around it",
+              {"src/c.h.cmakein": "#if @ENABLE@\n#if defined(NDEBUG)\nint x;\n#elif @OTHER@\n#endif\n#endif\n"},
+              {"src/c.h.cmakein": [under(2, "#if defined(NDEBUG)")]})
     reach = "#define QB_T2 QB_T1\n" + rec("#ifndef NDEBUG", "    int t[QB_T2];", "#endif")
     r.refused("a unit, in a header, that names a macro whose definitions reach a @VAR@",
               {"src/c.h.cmakein": "#define QB_T1 @VALUE@\n", "src/a.h": reach}, {"src/a.h": [(4, cm)]})
@@ -1127,8 +1210,8 @@ def beside_the_reading(r: Control) -> None:
              "#ifdef NDEBUG " + allow("on.h", "#ifdef NDEBUG", "int once;") + "\nint once;\n#endif\n", name="on.h",
              pinned=1),
         Case("a template's conditional whose own line holds an @VAR@",
-             "#if defined(NDEBUG) && @QB_FLAG@\nint a;\n#endif\n", under(1, "#if defined(NDEBUG) && @QB_FLAG@"),
-             name="tv.h.cmakein"),
+             "#if defined(NDEBUG) && @QB_FLAG@\nint a;\n#endif\n",
+             closed(1, 1, "under `#if defined(NDEBUG) && @QB_FLAG@`", "cmake"), name="tv.h.cmakein"),
     ])
     r.batch("texts a compiler takes and few headers hold", [
         Case("a name that ends in R behind a `$`, before a string", 'const char *s = $R"x(";\nint level = NDEBUG;\n',
@@ -1404,24 +1487,124 @@ def links_and_permissions(r: Control) -> None:
 
 
 def census(root: str) -> tuple[int, int, int]:
-    """Another reader's count of a root: its headers and their templates outside the directories left out, the
-    `abi-lint: allow` comments they hold, and the links met (which this count does not follow)."""
-    headers = comments = links = 0
+    """Another reader's count of a root: its headers and their templates outside the directories left out, each file
+    once whatever names reach it, a link's target too; the `abi-lint: allow` comments they hold; the links met. What is
+    no file to read -- a link to nothing, a pipe -- ends the control by its name: nothing is opened that may not end."""
     marker = re.compile(rb"//[ \t]*abi-lint[ \t]*:[ \t]*allow[ \t]+[0-9a-f]{12}(?![0-9A-Za-z_])")
-    for at, dirs, names in os.walk(root):
-        links += sum(os.path.islink(os.path.join(at, d)) for d in dirs)
-        dirs[:] = [d for d in dirs if d not in LEFT_OUT and not os.path.islink(os.path.join(at, d))]
-        for name in names:
+    files: set[str] = set()
+    walked: set[str] = set()
+    links, top = 0, os.path.realpath(root)
+    todo = [root]
+    while todo:
+        at = todo.pop()
+        real = os.path.realpath(at)
+        inside = os.path.relpath(real, top) if (real + os.sep).startswith(top + os.sep) else os.path.basename(at)
+        if real in walked or set(inside.split(os.sep)) & set(LEFT_OUT):
+            continue
+        walked.add(real)
+        for name in os.listdir(at):
+            path = os.path.join(at, name)
+            links += os.path.islink(path)
+            if os.path.isdir(path):
+                todo.append(path)
+                continue
             low = name.lower()
             stem = next((low[:-len(t)] for t in TEMPLATES if low.endswith(t)), low)
             if not stem.endswith(SUFFIXES):
                 continue
-            path = os.path.join(at, name)
-            links += os.path.islink(path)
-            headers += 1
-            with open(path, "rb") as fh:
-                comments += len(marker.findall(fh.read()))
-    return headers, comments, links
+            if not os.path.isfile(path):
+                raise CannotRun("the count of the tree's headers cannot read %s: a link to nothing, or no file" % path)
+            files.add(os.path.realpath(path))
+    comments = 0
+    for path in files:
+        with open(path, "rb") as fh:
+            comments += len(marker.findall(fh.read()))
+    return len(files), comments, links
+
+
+def counted_alike(r: Control) -> None:
+    print("the count made here, over trees with links:")
+    text = "int a;\n"
+    for label, files, links, want in (
+            ("no link", {}, {}, 2),
+            ("a header that is a link to a file outside", {"far.h": text}, {"link.h": "../far.h"}, 3),
+            ("a header that is a link to one counted", {}, {"link.h": "a.h"}, 2),
+            ("a header that is a link into a directory left out", {"src/vendor/v.h": text}, {"link.h": "vendor/v.h"}, 3),
+            ("a link to a directory outside", {"far/f.h": text}, {"more": "../far"}, 3),
+            ("a link to a directory of the tree, named as one left out", {}, {"build": "sub"}, 2),
+            ("a link to a directory left out", {"src/vendor/v.h": text}, {"more": "vendor"}, 2),
+            ("a link up the tree", {}, {"sub/up": ".."}, 2)):
+        top = r.tree({"src/a.h": text, "src/sub/b.hpp": text, "src/tests/t.h": text, **files})
+        try:
+            for name, target in links.items():
+                os.symlink(target, os.path.join(top, "src", name))
+        except (OSError, NotImplementedError, AttributeError) as exc:
+            r.skip("counted alike: " + label, "no link can be made here: %s" % exc)
+            continue
+        headers, _comments, met = census(os.path.join(top, "src"))
+        res = r.run(top)
+        r.verdict(res.rc == 0 and headers == res.number("headers") == want and met == len(links), "CONFIRMED",
+                  "counted alike: " + label, "%d counted here, %d link(s); %s" % (headers, met, res.brief()))
+    for label, make in (("a link to nothing", lambda path: os.symlink("nothing.h", path)),
+                        ("a pipe", getattr(os, "mkfifo", None))):
+        if make is None:
+            r.skip("a header that is %s ends the count" % label, "no pipe has a name here")
+            continue
+        top = r.tree({"src/a.h": text})
+        make(os.path.join(top, "src", "b.h"))
+        try:
+            census(os.path.join(top, "src"))
+            said = "counted"
+        except CannotRun as why:
+            said = str(why)
+        r.verdict("cannot read" in said and "b.h" in said, "CAUGHT", "a header that is %s ends the count" % label, said)
+
+
+def inventory(r: Control) -> None:
+    """Every macro that a compiler found here defines otherwise under one of MODES than under none is one of the
+    guard's: its list says what compilers do, so compilers are asked."""
+    print("what the compilers here define otherwise by build mode:")
+    found = {}
+    for where in os.environ.get("PATH", "").split(os.pathsep):
+        for name in sorted(os.listdir(where)) if os.path.isdir(where) else ():
+            path = os.path.join(where, name)
+            if COMPILERS.match(name) and os.access(path, os.X_OK):
+                found.setdefault(os.path.realpath(path), path)
+    source = "#include <version>\n#include <vector>\n"
+
+    def defined(path: str, options: str) -> dict[str, str] | None:
+        res = child([path, "-std=c++20", *options.split(), "-dM", "-E", "-x", "c++", "-"], LIMIT, input=source,
+                    capture_output=True, text=True)
+        rows = [line.split(" ", 2)[1:] for line in res.stdout.split("\n") if line.startswith("#define ")]
+        return {row[0].split("(")[0]: " ".join(row) for row in rows} if res.returncode == 0 else None
+
+    asked: list[dict[str, str]] = []
+    for path in found.values():
+        plain = defined(path, "")
+        if plain is None:
+            r.skip("the macros of %s" % path, "it does not compile a C++20 unit here")
+            continue
+        if plain in asked:  # another name of the same compiler
+            continue
+        asked.append(plain)
+        differs: dict[str, str] = {}
+        for options in MODES:
+            here = defined(path, options)
+            if here is not None:  # an option the compiler has not
+                for name in here.keys() | plain.keys():
+                    if here.get(name) != plain.get(name):
+                        differs.setdefault(name, options)
+        r.verdict({"NDEBUG", "__OPTIMIZE__"} <= set(differs), "CONFIRMED",
+                  "%s defines NDEBUG and __OPTIMIZE__ by its options" % path, ", ".join(sorted(differs)))
+        top = r.tree({"src/%04d.h" % k: member("#ifdef " + name) for k, name in enumerate(sorted(differs))})
+        res = r.run(top)
+        refused = {p for p, _n, _w in res.findings}
+        missing = ["%s (%s)" % (name, differs[name]) for k, name in enumerate(sorted(differs))
+                   if "src/%04d.h" % k not in refused]
+        r.verdict(not missing, "CAUGHT", "each of the %d macros %s defines otherwise by a build mode's options governs" % (
+            len(differs), path), "not one of the guard's: " + ", ".join(missing))
+    if not asked:
+        r.skip("the macros a compiler defines by build mode", "no compiler here")
 
 
 def own_tree(r: Control, root: str) -> None:
@@ -1432,11 +1615,6 @@ def own_tree(r: Control, root: str) -> None:
     res = r.run(os.path.dirname(os.path.abspath(root)), os.path.basename(os.path.abspath(root)))
     detail = "%s; counted here: %d header(s), %d annotation(s), %d link(s)" % (res.last or res.brief(), headers,
                                                                               comments, links)
-    if links:  # never a skip: a floor that steps aside on the day a link appears holds nothing from that day on
-        r.verdict(False, "CONFIRMED", "the headers the guard scanned are the headers counted here",
-                  "%d link(s) under the root, which the count made here does not follow: it is to learn the link "
-                  "before this case can hold; %s" % (links, detail))
-        return
     r.verdict(res.rc in (0, 1) and headers > 0 and res.number("headers") == headers, "CONFIRMED",
               "the headers the guard scanned are the headers counted here (%d)" % headers, detail)
     if res.rc == 0:
@@ -1476,6 +1654,8 @@ def main() -> int:
         what_is_said(r)
         own_table(r, guard)
         links_and_permissions(r)
+        counted_alike(r)
+        inventory(r)
         own_tree(r, args.tree)
         r.verdict(r.runs > 0 and not r.miscounted, "CONFIRMED", "every run's own numbers are those of the lines it "
                   "printed (%d runs)" % r.runs, "%d are not: %s" % (len(r.miscounted), r.miscounted[:3]))
@@ -1487,13 +1667,17 @@ def main() -> int:
         shutil.rmtree(work, ignore_errors=True)
 
 
-if __name__ == "__main__":
+def run() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:  # pragma: no cover
         pass
     try:
-        sys.exit(main())
+        return main()
     except CannotRun as exc:
         print("%s: could not run: %s" % (PROG, exc), file=sys.stderr)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(bounded(run, 900))
