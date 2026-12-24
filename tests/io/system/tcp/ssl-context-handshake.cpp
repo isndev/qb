@@ -162,6 +162,7 @@ TEST(SslContextHandshake, VerifyingContextRejectsSelfSignedServer) {
     const int rc = client.connect_v4("127.0.0.1", port);
     EXPECT_NE(rc, 0) << "a verifying Context must not report a successful connect to a self-signed server";
     EXPECT_FALSE(client.handshake_complete()) << "a verifying Context must reject the self-signed server";
+    EXPECT_EQ(qb::io::test::verify_result(client.ssl_handle()), X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT) << "refused for another reason";
 
     listener.disconnect();
     server_thread.join();
