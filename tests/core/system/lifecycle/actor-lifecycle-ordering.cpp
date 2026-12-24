@@ -34,9 +34,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <qb/actor.h>
@@ -330,3 +335,92 @@ TEST(ActorLifecycle, AnActorKilledByAHookOfAnothersKillIsDestroyedBeforeIt) {
 }
 
 } // namespace hook_kill_order_test
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A core that ends destroys the actors it still has in one order: its services, by tag, then its other actors, by slot
+// (Huly QB-1284). What a destructor kills there is destroyed in its turn, once.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace teardown_order_test {
+
+struct Died {
+    bool          service;
+    std::uint32_t slot;
+    bool          operator==(Died const &) const = default;
+};
+std::vector<Died> g_died; // core 0's thread
+
+template <typename Base>
+class Member final : public Base {
+    qb::Actor *_kills = nullptr;
+
+public:
+    explicit Member(qb::Actor *const kills = nullptr)
+        : _kills(kills) {}
+    ~Member() override {
+        g_died.push_back({!std::is_same_v<Base, qb::Actor>, this->id().slot()});
+        if (_kills != nullptr)
+            _kills->kill();
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        co_return true;
+    }
+};
+template <int>
+struct Tag {};
+
+class Root final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _passes = 0;
+
+    template <int... N>
+    void
+    add_services(std::integer_sequence<int, N...>) {
+        (void) std::initializer_list<int>{(addRefActor<Member<qb::ServiceActor<Tag<sizeof...(N) - 1 - N>>>>(), 0)...};
+    }
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1) {
+            std::vector<Member<qb::Actor> *> added;
+            for (int i = 0; i < 40; ++i)
+                added.push_back(addRefActor<Member<qb::Actor>>().get());
+            for (std::size_t i = 0; i < 39; i += 3) // holes, five of them taken again
+                added[i]->kill();
+            _last = added[39];
+        } else if (_passes == 3) {
+            g_died.clear();
+            for (int i = 0; i < 5; ++i)
+                (void) addRefActor<Member<qb::Actor>>(_last); // kills, as it dies, one that goes after it
+            add_services(std::make_integer_sequence<int, 5>{});
+            throw std::runtime_error("the core ends here, its actors alive");
+        }
+    }
+
+private:
+    qb::Actor *_last = nullptr;
+};
+
+TEST(ActorLifecycle, ACoreThatEndsDestroysItsServicesThenItsActorsLowestSlotFirst) {
+    g_died.clear();
+    qb::Main main;
+    main.addActor<Root>(0);
+    main.start(false);
+    main.join();
+    EXPECT_TRUE(main.hasError());
+    ASSERT_EQ(g_died.size(), 5u + 40u - 13u + 5u) << "each of them once";
+    auto expected = g_died;
+    std::sort(expected.begin(), expected.end(),
+              [](Died const &l, Died const &r) { return l.service != r.service ? l.service : l.slot < r.slot; });
+    EXPECT_EQ(g_died, expected);
+    EXPECT_EQ(std::count_if(g_died.begin(), g_died.end(), [](Died const &d) { return d.service; }), 5);
+}
+
+} // namespace teardown_order_test
