@@ -816,6 +816,40 @@ TEST_F(CoroutineAwaiterTests, WaitReadableResumesWhenDataArrives) {
 }
 
 /**
+ * @test socket_awaiter: a wait resumed by its handle, its watcher silent, is no longer counted as suspended
+ * @brief The same as a sleep's: the watcher takes the frame out of the suspended set, and the resumption does when the
+ *        watcher did not.
+ */
+TEST_F(CoroutineAwaiterTests, ASocketWaitResumedByItsHandleLeavesTheSuspendedSet) {
+    int fds[2];
+    ASSERT_EQ(::pipe(fds), 0) << "pipe() failed";
+    const int       read_fd = fds[0];
+    socket_awaiter *parked  = nullptr;
+    std::size_t     left    = 99;
+
+    auto                                        parked_ptr = &parked;
+    auto                                        left_ptr   = &left;
+    const qb::io::test::coroutine_scope_cleanup cleanup_handle2;
+    coro_scheduler().spawn([parked_ptr, left_ptr, read_fd]() -> task<void> {
+        auto wait   = wait_readable(read_fd); // nothing is ever written
+        *parked_ptr = &wait;
+        co_await wait;
+        *left_ptr = coro_scheduler().active_count(); // the frame runs: neither queued nor suspended
+        co_return;
+    });
+    coro_scheduler().run_ready();
+    ASSERT_NE(parked, nullptr);
+    ASSERT_TRUE(parked->started_) << "the wait is not parked on its watcher: the case tests nothing";
+    ASSERT_EQ(coro_scheduler().active_count(), 1u);
+    coro_scheduler().schedule_resume(parked->handle_);
+    coro_scheduler().run_ready();
+    EXPECT_EQ(left, 0u) << "the wait that has gone on is still in the suspended set";
+
+    ::close(fds[0]);
+    ::close(fds[1]);
+}
+
+/**
  * @test wait_writable resumes immediately on an already-writable fd
  * @brief A fresh pipe's write end is immediately writable, so socket_awaiter's ev_io fires on the next
  *        loop tick — exercising the EV_WRITE branch of the io watcher through to await_resume.
@@ -1114,6 +1148,34 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenBeforeItIsAwaitedDoesNotSuspend) {
     coro_scheduler().run_ready(1); // the yield's step: it awaits the woken sleep
     EXPECT_EQ(resumed, 1) << "the sleep woken before it was awaited suspended";
     EXPECT_TRUE(ready) << "the woken sleep was not ready when awaited: await_suspend() armed its timer";
+}
+
+/**
+ * @test timer_awaiter: a sleep resumed by its handle, its timer not fallen, is no longer counted as suspended
+ * @brief The timer takes the frame out of the suspended set as it falls. A frame its owner queues by handle has not been
+ *        taken out: the resumption does it, or a later `destroy_all_suspended()` would destroy a frame that has gone on.
+ */
+TEST_F(CoroutineAwaiterTests, ASleepResumedByItsHandleLeavesTheSuspendedSet) {
+    timer_awaiter *parked = nullptr;
+    std::size_t    left   = 99;
+
+    auto                                        parked_ptr = &parked;
+    auto                                        left_ptr   = &left;
+    const qb::io::test::coroutine_scope_cleanup cleanup_handle1;
+    coro_scheduler().spawn([parked_ptr, left_ptr]() -> task<void> {
+        auto nap    = sleep(3000ms); // a timer we will not let fire
+        *parked_ptr = &nap;
+        co_await nap;
+        *left_ptr = coro_scheduler().active_count(); // the frame runs: neither queued nor suspended
+        co_return;
+    });
+    coro_scheduler().run_ready();
+    ASSERT_NE(parked, nullptr);
+    ASSERT_TRUE(parked->started_) << "the sleep is not parked on its timer: the case tests nothing";
+    ASSERT_EQ(coro_scheduler().active_count(), 1u);
+    coro_scheduler().schedule_resume(parked->handle_);
+    coro_scheduler().run_ready();
+    EXPECT_EQ(left, 0u) << "the sleep that has gone on is still in the suspended set";
 }
 
 /**
