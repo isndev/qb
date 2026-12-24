@@ -1005,14 +1005,20 @@ public:
      *
      * @return true if the socket is valid and open
      */
-    QB__DECL bool is_open() const;
+    bool
+    is_open() const {
+        return this->fd != invalid_socket;
+    }
 
     /**
      * @brief Gets the native socket handle
      *
      * @return The platform-specific socket handle
      */
-    QB__DECL socket_type native_handle() const;
+    socket_type
+    native_handle() const {
+        return this->fd;
+    }
 
     /**
      * @brief Releases ownership of the socket handle

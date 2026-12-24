@@ -645,6 +645,9 @@ policy.
 
 ### Changed
 
+- **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
+  call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
+  signatures are the same.
 - **What qb does with a session, a client, a server or a file it asks of the program's class, as in 3.3.0, and a class
   that takes a name qb must answer itself is refused (Huly QB-1284).** A class that wraps one of qb's operations by a
   member of its name has it called, wherever 3.3.0's call compiles on it; a member of that name with another purpose --
