@@ -70,21 +70,26 @@ private:
     unsigned           _holed_walks = 0; ///< the publications that walked over an empty slot since the list was last packed
     std::vector<table> _walked;          ///< the tables a publication under way walks, that a change of the list has left to it
 
-    // Before `_ids` changes. A publication that walks it keeps it as it is, its arrays where they are; a packed copy
-    // takes its place, once: what the same publication changes next finds a list nobody walks.
+    // Before `_ids` changes: nothing to do unless a publication walks it, or one that is over left tables behind.
     void
     leave_the_walked_one() {
-        if (_plain > 0) [[likely]] {
-            if (!_walked.empty()) [[unlikely]]
-                _walked.clear(); // of a publication that is over
-        } else if (_plain == 0) {
-            _walked.reserve(_walked.size() + 1);
-            table copy(_ids);
-            copy.close_ranks();
-            _walked.push_back(std::move(_ids));
-            _ids   = std::move(copy);
-            _plain = kReplaced;
-        }
+        if (_plain <= 0 || !_walked.empty()) [[unlikely]]
+            replace_the_walked_one();
+    }
+    // A publication that walks `_ids` keeps it as it is, its arrays where they are; a packed copy takes its place,
+    // once: what the same publication changes next finds a list nobody walks.
+    QB_NOINLINE void
+    replace_the_walked_one() {
+        if (_plain > 0)
+            return _walked.clear();
+        if (_plain == kReplaced)
+            return;
+        _walked.reserve(_walked.size() + 1);
+        table copy(_ids);
+        copy.close_ranks();
+        _walked.push_back(std::move(_ids));
+        _ids   = std::move(copy);
+        _plain = kReplaced;
     }
 
     // `publish()` when `_plain` says more than a count: the publication that prunes, those over an empty slot, and one
@@ -160,7 +165,8 @@ public:
         leave_the_walked_one();
         if (_ids.size() >= _prune_at)
             prune(alive);
-        return _ids.insert(who);
+        _ids.append(who);
+        return true;
     }
     /// Visits `f(id)` for each subscriber, in the order they subscribed: with no hole no test, else one test a slot;
     /// nothing packed, nothing hashed. The callback changes nothing of the list it walks: `publish()` is the walk of one

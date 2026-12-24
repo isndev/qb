@@ -10,11 +10,11 @@
 /**
  * @file unit/core/ordered-table.cpp
  * @brief Huly QB-1284: `qb::detail::ordered_table` and a value whose destructor calls the table back; entries that leave
- *        in the order they came.
+ *        in the order they came; the entries it compares, and those it hashes.
  *
  * The table holds a core's activations, a bus's subscribers, a spawner's requests and an actor's watches. Its order,
  * its bound on the slots and what its operations read are pinned with its users (`patterns/spawn-on.cpp`,
- * `patterns/pubsub-dead-subscribers.cpp`, `engine/death-watch.cpp`); here, the two things no user of it shows.
+ * `patterns/pubsub-dead-subscribers.cpp`, `engine/death-watch.cpp`); here, what no user of it shows.
  */
 
 #include <algorithm>
@@ -256,6 +256,130 @@ TEST(OrderedTable, AQueueThatNeverEmptiesTakesBackTheRoomOfItsFirstEntries) {
             ++expected;
         });
         EXPECT_EQ(expected, next) << "the live entries, in the order they came";
+    }
+}
+
+/// A key that counts what the table reads of it.
+struct Read {
+    static inline std::uint64_t reads = 0;
+    std::uint64_t               value = 0;
+    friend bool
+    operator==(Read const &l, Read const &r) noexcept {
+        ++reads;
+        return l.value == r.value;
+    }
+};
+
+} // namespace ordered_table_test
+
+template <>
+struct std::hash<ordered_table_test::Read> {
+    std::size_t
+    operator()(ordered_table_test::Read const &key) const noexcept {
+        ++ordered_table_test::Read::reads;
+        return std::hash<std::uint64_t>{}(key.value);
+    }
+};
+
+namespace ordered_table_test {
+
+// A table that compares its first entries one after the other, and hashes past them, is one table: whatever the number
+// it compares -- none, one, the default --, seeded steps around that number find, refuse, replace, take and drop the
+// same entries as a vector that is searched whole, and a copy, a move and an emptied table go on alike.
+template <std::size_t Scanned>
+void
+against_a_vector() {
+    SCOPED_TRACE(testing::Message() << "compares " << Scanned);
+    using Small          = qb::detail::ordered_table<Read, std::uint64_t, Scanned>;
+    using Model          = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+    std::uint64_t state  = 0x9e3779b97f4a7c15u + Scanned;
+    const auto    random = [&state](std::uint64_t const below) {
+        state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+        return state % below;
+    };
+    Small      table;
+    Model      model;
+    const auto held = [&model](std::uint64_t const key) {
+        return std::find_if(model.begin(), model.end(), [key](auto const &entry) { return entry.first == key; });
+    };
+    for (std::uint64_t step = 1; step <= 60000; ++step) {
+        const std::uint64_t most = 1 + (step / 200) % 24; // the entries wander from 0 to twice the default and more
+        const std::uint64_t key  = random(2 * most);
+        const auto          at   = held(key);
+        const bool          has  = at != model.end();
+        ASSERT_EQ(table.contains(Read{key}), has);
+        if (std::uint64_t const *const value = table.find(Read{key}); has)
+            ASSERT_TRUE(value != nullptr && *value == at->second);
+        else
+            ASSERT_EQ(value, nullptr);
+        switch (random(5)) {
+            case 0:
+            case 1:
+                if (model.size() < most || has) {
+                    ASSERT_EQ(table.insert(Read{key}, step), !has);
+                    if (!has)
+                        model.emplace_back(key, step);
+                }
+                break;
+            case 2:
+                table.insert_or_assign(Read{key}, step);
+                if (has)
+                    at->second = step;
+                else
+                    model.emplace_back(key, step);
+                break;
+            case 3:
+                ASSERT_EQ(table.erase(Read{key}), has);
+                if (has)
+                    model.erase(at);
+                break;
+            case 4:
+                if (std::optional<std::uint64_t> const taken = table.take(Read{key}); has) {
+                    ASSERT_TRUE(taken.has_value() && *taken == at->second);
+                    model.erase(at);
+                } else
+                    ASSERT_FALSE(taken.has_value());
+                break;
+        }
+        if (step % 97 == 0) {
+            const auto odd = [](auto const &, std::uint64_t const &value) noexcept {
+                return value % 2 != 0;
+            };
+            ASSERT_EQ(table.erase_if(odd), std::erase_if(model, [](auto const &entry) { return entry.second % 2 != 0; }));
+        }
+        if (step % 101 == 0) {
+            Small copy(table);
+            Small moved(std::move(table));
+            ASSERT_TRUE(table.empty());
+            table = step % 2 == 0 ? std::move(moved) : std::move(copy);
+        }
+        Model walked;
+        table.for_each([&walked](Read const &k, std::uint64_t const &value) { walked.emplace_back(k.value, value); });
+        ASSERT_EQ(walked, model) << "step " << step;
+        ASSERT_EQ(table.size(), model.size());
+        ASSERT_LE(table.slots(), 2 * model.size() + 1);
+    }
+}
+
+TEST(OrderedTable, FewOrManyEntriesAreFoundAlikeWhateverTheTableCompares) {
+    against_a_vector<0>();
+    against_a_vector<1>();
+    against_a_vector<2>();
+    against_a_vector<8>();
+}
+
+// What a lookup reads: at most the entries the table compares while it holds no more, and a hash and its few compares
+// past them, an entry held or not, whatever the number of the entries.
+TEST(OrderedTable, ALookupReadsAFewKeysWhateverTheNumberOfTheEntries) {
+    for (std::uint64_t const n : {1u, 8u, 9u, 1000u, 16000u}) {
+        SCOPED_TRACE(testing::Message() << n << " entries");
+        qb::detail::ordered_table<Read, qb::detail::no_value> table;
+        for (std::uint64_t k = 0; k < n; ++k)
+            ASSERT_TRUE(table.insert(Read{k}));
+        Read::reads = 0;
+        for (std::uint64_t k = 0; k < 2 * n; ++k)
+            ASSERT_EQ(table.contains(Read{k}), k < n);
+        EXPECT_LE(Read::reads, 8 * 2 * n);
     }
 }
 

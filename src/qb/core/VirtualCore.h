@@ -517,8 +517,8 @@ private:
                 waiters->link = &waiters;
         }
     };
-    detail::ordered_table<ActorId, Activation> _activating;       ///< in the order the activations began (Huly QB-1284)
-    DyingActorSet                              _dying_with_frame; ///< killed while their onInit frame was still suspended
+    detail::ordered_table<ActorId, Activation, 0> _activating;       ///< in the order the activations began (Huly QB-1284)
+    DyingActorSet                                 _dying_with_frame; ///< killed while their onInit frame was still suspended
 
 public:
     /// Per-actor stash cap: the events an Activating actor holds; the next one fails its activation.
