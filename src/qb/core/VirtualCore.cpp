@@ -113,27 +113,14 @@ VirtualCore::~VirtualCore() noexcept {
     listener.recycle_coro_scheduler();
     listener.clear();
 
-    // Destructors can kill peers. Re-scan until every actor has passed through
-    // removeActor's cancellation and watch path.
-    while (_actor_count != 0 || !_activating.empty()) {
-        // Empty since the first drain, no actor being added since; asked all the
-        // same: a frame left here would outlive its actor.
-        drain_activations();
-        if (_actor_count == 0)
-            break;
-        ActorId next = ActorId::NotFound;
-        for (auto *bank : {&_service_actors, &_actors}) {
-            for (auto const &slot : *bank)
-                if (slot) {
-                    next = slot->id();
-                    break;
-                }
-            if (next.is_instance())
-                break;
-        }
-        if (next.is_instance())
-            removeActor(next, DownReason::core_stopped);
-    }
+    // Every actor passes through removeActor's cancellation and watch path, the services
+    // first, the lowest slot first. One walk of each bank: a destructor may kill a peer,
+    // which stays in its slot until the walk is there, and no actor is added any more.
+    for (auto *bank : {&_service_actors, &_actors})
+        for (std::size_t slot = 0; slot < bank->size(); ++slot)
+            if (Actor const *const actor = (*bank)[slot].get())
+                removeActor(actor->id(), DownReason::core_stopped);
+    assert(_actor_count == 0 && _activating.empty());
 
     // Pipes contain placement-constructed events. Freeing their segments alone
     // loses non-trivial payloads (including a self-push from failed onInit).
