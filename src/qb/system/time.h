@@ -705,20 +705,25 @@ format_time_of_day(std::int64_t micros_since_midnight) {
 
 /// Parse a time of day ("HH:MM:SS" or "HH:MM:SS.ffffff") to microseconds since
 /// midnight. Returns std::nullopt if at least HH:MM:SS cannot be read. The
-/// fractional field is taken verbatim as microseconds (so a literal 6-digit
-/// fraction round-trips with format_time_of_day).
+/// fraction is a decimal one, to the microsecond: ".5" is half a second, and the
+/// digits past the sixth are dropped.
 [[nodiscard]] inline std::optional<std::int64_t>
 parse_time_of_day(std::string_view tod) noexcept {
     // Faithful replacement for sscanf("%d:%d:%d.%d") < 3: HH:MM:SS are required
-    // (a missing field or wrong separator fails); the ".ffffff" fraction is optional
-    // and taken verbatim as microseconds. Trailing characters are ignored.
+    // (a missing field or wrong separator fails); the ".ffffff" fraction is optional.
+    // Trailing characters are ignored.
     std::size_t pos  = 0;
     int         hour = 0, minute = 0, second = 0, micros = 0;
     if (!detail::scan_int_field(tod, pos, hour) || !detail::scan_literal(tod, pos, ':') || !detail::scan_int_field(tod, pos, minute)
         || !detail::scan_literal(tod, pos, ':') || !detail::scan_int_field(tod, pos, second))
         return std::nullopt;
-    if (detail::scan_literal(tod, pos, '.'))
-        (void) detail::scan_int_field(tod, pos, micros); // optional fraction; absent -> 0
+    if (detail::scan_literal(tod, pos, '.')) {
+        int digits = 0;
+        for (; digits < 6 && pos < tod.size() && tod[pos] >= '0' && tod[pos] <= '9'; ++digits)
+            micros = micros * 10 + (tod[pos++] - '0');
+        for (; digits < 6; ++digits)
+            micros *= 10;
+    }
     return ((static_cast<std::int64_t>(hour) * 3600) + (static_cast<std::int64_t>(minute) * 60) + second) * 1000000LL + micros;
 }
 

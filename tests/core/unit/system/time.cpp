@@ -229,8 +229,8 @@ TEST(Parse, Iso8601SecondSixtyNormalizesButSixtyOneRejects) {
 }
 
 TEST(Parse, TimeOfDayFractionalRoundTrip) {
-    // The time-of-day path DOES carry sub-second precision: a 6-digit fractional field is taken
-    // verbatim as microseconds, and format_time_of_day re-emits it (only when non-zero).
+    // The time-of-day path DOES carry sub-second precision: a 6-digit fractional field is
+    // so many microseconds, and format_time_of_day re-emits it (only when non-zero).
     auto us = qb::parse_time_of_day("14:30:45.123456");
     ASSERT_TRUE(us.has_value());
     EXPECT_EQ(*us, ((14 * 3600 + 30 * 60 + 45) * 1'000'000LL) + 123456);
