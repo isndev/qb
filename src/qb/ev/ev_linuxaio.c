@@ -594,13 +594,32 @@ linuxaio_init(EV_P_ int flags) {
 
     linuxaio_iteration = 0;
 
-    if (linuxaio_io_setup(EV_A) < 0) {
-        epoll_destroy(EV_A);
-        if (backend_fd != (uintptr_t) -1) {
-            close((int) (uintptr_t) backend_fd);
-            backend_fd = (uintptr_t) -1;
+    /* The context, then the backend's own two calls beside it, asked once as epoll_init asks for epoll_pwait2:
+     * io_submit of nothing, and io_getevents for nothing, at once. The backend serves only if all three WORKED;
+     * refused, whatever the errno (a seccomp filter that lets io_setup through and not these), it is not available and
+     * the loop takes the next one it was asked for: a pass that meets the refusal is fatal (ev_syserr). A call that
+     * worked here and fails later is that error still. EINTR is no refusal: io_getevents answers it when it has no
+     * event to give and a signal is pending, and is asked again. */
+    {
+        struct timespec zero  = {0, 0};
+        int const       made  = linuxaio_io_setup(EV_A) >= 0;
+        int             asked = -1;
+
+        if (made && evsys_io_submit(linuxaio_ctx, 0, 0) >= 0)
+            do
+                asked = evsys_io_getevents(linuxaio_ctx, 0, 0, 0, &zero);
+            while (asked < 0 && errno == EINTR);
+
+        if (asked < 0) {
+            if (made)
+                evsys_io_destroy(linuxaio_ctx);
+            epoll_destroy(EV_A);
+            if (backend_fd != (uintptr_t) -1) {
+                close((int) (uintptr_t) backend_fd);
+                backend_fd = (uintptr_t) -1;
+            }
+            return 0;
         }
-        return 0;
     }
 
     ev_io_init(&linuxaio_epoll_w, linuxaio_epoll_cb, (int) (uintptr_t) backend_fd, EV_READ);
