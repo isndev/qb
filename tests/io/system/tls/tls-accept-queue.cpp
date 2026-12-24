@@ -21,6 +21,8 @@
  *     queues nothing, and leaves the queue alone when it refuses its arguments;
  *   - a census: no TLS call that succeeds -- the two set-ups, the handshake's steps, a write, a read, the certificate
  *     getters, the two ends -- leaves an entry;
+ *   - an entry the program left in the queue, one that says what a refused state says included, makes no sound session
+ *     read as refused, at the accept, at the client's set-up or at the attach;
  *   - `SSL_set_accept_state()` and `SSL_set_connect_state()` return nothing: with one of their allocations refused,
  *     OpenSSL leaves a session whose next use reads a null pointer inside libssl. Each allocation of an accept, and of a
  *     client's set-up and first step, is refused in turn: the call refuses the connection or goes on with a session
@@ -302,6 +304,123 @@ TEST(TlsAcceptQueue, NoTlsCallThatSucceedsLeavesAnEntry) {
         left("the client's disconnect()");
         static_cast<void>(both.server.disconnect());
         left("the server's disconnect()");
+    }
+}
+
+/// The code OpenSSL queues when SSL_set_accept_state() (`server`) or SSL_set_connect_state() is refused an allocation:
+/// read from a refusal provoked here, on a session of OpenSSL's own. 0 when none could be provoked.
+unsigned long
+the_code_of_a_refused_state(bool const server) {
+    SSL_CTX *const context = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    unsigned long  code    = 0;
+    for (long n = 0; context != nullptr && n < 64 && code == 0; ++n) {
+        SSL *const session = SSL_new(context);
+        if (session == nullptr)
+            break;
+        ERR_clear_error();
+        one_was_refused = false;
+        refuse_after    = n;
+        if (server)
+            SSL_set_accept_state(session);
+        else
+            SSL_set_connect_state(session);
+        refuse_after = -1;
+        code         = ERR_peek_last_error();
+        SSL_free(session);
+        if (!one_was_refused)
+            break;
+    }
+    ERR_clear_error();
+    SSL_CTX_free(context);
+    return code;
+}
+
+// A session's state is judged by the queue at two doors, the accept and the client's set-up; the attach judges by what
+// SSL_set_fd() answers. Can an entry the program left before the call make a sound session read as refused? At each
+// door: the queue holding one old entry, then two, the newer saying what a refused state says -- the same library, the
+// same reason --, and the call is served, the session it made shakes hands. The accept reads above a mark of its own,
+// set on the newest entry when the call begins: what is under it is not read, whatever it says, and stays. The client's
+// set-up empties the queue before it reads, as each of its connection's steps does: nothing old is there to read.
+TEST(TlsAcceptQueue, AnOldEntryOfTheProgramFailsNoSoundSession) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const unsigned long refused_accept = the_code_of_a_refused_state(true), refused_connect = the_code_of_a_refused_state(false);
+    ASSERT_NE(refused_accept, 0ul) << "no refusal of the server state could be provoked: the case proves nothing";
+    ASSERT_NE(refused_connect, 0ul) << "no refusal of the client state could be provoked: the case proves nothing";
+    std::cout << "[  STATE   ] a refused server state queues " << openssl_text(refused_accept) << ", a refused client state "
+              << openssl_text(refused_connect) << '\n';
+    // What the program left: its own entry under its mark; then, for two, an entry that says what a refused state says.
+    const auto plant = [](int const entries, unsigned long const refusal) {
+        ERR_clear_error();
+        ERR_raise(ERR_LIB_USER, 41);
+        ASSERT_EQ(ERR_set_mark(), 1);
+        if (entries == 2)
+            ERR_raise(ERR_GET_LIB(refusal), ERR_GET_REASON(refusal));
+    };
+    const auto as_planted = [](int const entries, unsigned long const refusal, const char *after) {
+        if (entries == 2) {
+            EXPECT_EQ(ERR_peek_last_error(), refusal) << after << ": the newest entry is not the one planted";
+        }
+        EXPECT_EQ(ERR_pop_to_mark(), 1) << after << ": the program's mark is gone";
+        EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << after << ": the program's entry is gone";
+        EXPECT_EQ(ERR_peek_error(), 0ul) << after << ": an entry more than the program's";
+        ERR_clear_error();
+    };
+    listening server(Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")));
+    ASSERT_EQ(server.listener.set_nonblocking(true), 0);
+    const auto accept_into = [&server](qb::io::tcp::ssl::socket &accepted) {
+        int        answer = -1;
+        const auto until  = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while ((answer = server.listener.accept(accepted)) != 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return answer;
+    };
+    for (const int entries : {1, 2}) {
+        SCOPED_TRACE(entries == 1 ? "one old entry" : "two old entries, the newer saying what a refused state says");
+        {
+            SCOPED_TRACE("the accept");
+            connection both;
+            both.client.set_insecure();
+            const int connecting = both.client.n_connect(server.at, "localhost");
+            ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+            ASSERT_EQ(both.client.set_nonblocking(true), 0);
+            ASSERT_NO_FATAL_FAILURE(plant(entries, refused_accept));
+            ASSERT_EQ(accept_into(both.server), 0) << "the accept refused a sound session";
+            as_planted(entries, refused_accept, "the accept");
+            ASSERT_EQ(both.server.set_nonblocking(true), 0);
+            EXPECT_EQ(shake_hands(both), std::make_pair(1, 1)) << "the session accepted does not shake hands";
+        }
+        {
+            SCOPED_TRACE("the client's set-up");
+            connection both;
+            both.client.set_insecure();
+            ASSERT_NO_FATAL_FAILURE(plant(entries, refused_connect));
+            const int connecting = both.client.n_connect(server.at, "localhost");
+            ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno())) << "the set-up refused a sound session";
+            EXPECT_FALSE(both.client.tls_failure()) << both.client.tls_failure().message();
+            EXPECT_EQ(ERR_peek_error(), 0ul) << "the set-up empties the queue";
+            ASSERT_EQ(both.client.set_nonblocking(true), 0);
+            ASSERT_EQ(accept_into(both.server), 0);
+            ASSERT_EQ(both.server.set_nonblocking(true), 0);
+            EXPECT_EQ(shake_hands(both), std::make_pair(1, 1)) << "the session set up does not shake hands";
+        }
+        {
+            SCOPED_TRACE("the attach");
+            qb::io::tcp::listener plain;
+            ASSERT_EQ(plain.listen_v4(0, "127.0.0.1"), 0);
+            qb::io::tcp::socket peer;
+            ASSERT_EQ(peer.connect(qb::io::endpoint("127.0.0.1", plain.local_endpoint().port())), 0);
+            SSL_CTX *const context = SSL_CTX_new(TLS_client_method());
+            ASSERT_NE(context, nullptr);
+            SSL *const session = SSL_new(context);
+            ASSERT_NE(session, nullptr);
+            ASSERT_NO_FATAL_FAILURE(plant(entries, refused_accept));
+            EXPECT_TRUE(qb::io::ssl::attach_socket(session, peer.native_handle())) << "the attach refused a sound session";
+            EXPECT_EQ(SSL_get_fd(session), static_cast<int>(peer.native_handle()));
+            as_planted(entries, refused_accept, "the attach");
+            SSL_free(session);
+            SSL_CTX_free(context);
+        }
     }
 }
 
