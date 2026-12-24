@@ -204,6 +204,9 @@ public:
         auto it = _sessions.find({connection_id, stream_id});
         return it == _sessions.end() ? nullptr : it->second.get();
     }
+    /// An owner of the session, which may be kept past the server's destruction. A session the server still held ended there
+    /// without a word: it is not connected, and keeps nothing it is given to publish. Of any session kept past it, neither
+    /// `disconnect()` nor `dispose()` runs a handler or reads the server; `server()` names an object that is gone.
     /// By stream id alone: connection 0's session, else the only one of that id: every session read -- name the connection.
     [[nodiscard]] std::shared_ptr<StreamSession>
     session_handle(std::uint64_t stream_id) noexcept {
@@ -2410,7 +2413,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     std::size_t                                                                          _indexed     = 0;
     bool                                                                                 _index_whole = true;
     bool                                                                                 _ending      = false; ///< end_() began
-    detail::disposal<io_handler>                                                        *_disposing   = nullptr;
+    /// Whether the program was ever given an owner of a session, or the table: with none given, a session let go has no
+    /// owner but the calls of the registry on the stack, and nothing is asked of it.
+    mutable bool                  _handed_out = false;
+    detail::disposal<io_handler> *_disposing  = nullptr;
 
     /// A key a table took in, listed under its connection; a list grown to twice what its last compaction left keeps the
     /// ids a table still holds, once each. A list that cannot grow leaves the index short of a key: the closes walk until
@@ -2619,8 +2625,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             self._sessions.clear();
     }
 
-    // What a disposal left at a hand-over (Huly QB-1283). At the end of the class: the lines other repositories cite
-    // above it do not move.
+    // What a disposal left at a hand-over (Huly QB-1283).
 
     /// A session its hand-over found disposed of (`stream_end::gone`), still the registry's, its stream not remembered
     /// as ended: disposed of outside its end -- a `dispose()` the registry was not told of: a session with no server
@@ -2682,8 +2687,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             static_cast<Derived &>(self).disconnected(key.connection_id, key.stream_id);
     }
 
-    // A stream that closes under its own session's creation hook (Huly QB-1284). At the end of the class: the lines other
-    // repositories cite above it do not move.
+    // A stream that closes under its own session's creation hook (Huly QB-1284).
 
     /// A stream's close, told to the creation hooks on the stack that run for it (`feed_frame::opening`). Not the close of
     /// one half: the other's is still to come.
@@ -2753,8 +2757,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         return {nullptr, true};
     }
 
-    // A session that outlives the registry: someone else owns it (Huly QB-1284). At the end of the class: the lines other
-    // repositories cite above it do not move.
+    // A session that outlives the registry: someone else owns it (Huly QB-1284).
 
     /// The two counts a session's notice points to, made at the first one (`_taken_out_deaths`).
     static void
@@ -2791,10 +2794,6 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const auto at = self._sessions.find({connection_id, stream_id});
         return at == self._sessions.end() ? nullptr : at->second;
     }
-
-    /// Whether the program was ever given an owner of a session, or the table: with none given, a session let go has no
-    /// owner but the calls of the registry on the stack, and nothing is asked of it.
-    mutable bool _handed_out = false;
 
     /// The program is given an owner, or the table. Once the registry ends, every session it still holds ends with it
     /// there: one a destructor keeps then is one the program keeps past that end.
