@@ -655,20 +655,22 @@ policy.
   assignment of `qb::unordered_map` or `qb::unordered_set` destroys the values, an entry is out of the table --
   unlinked, counted out -- before its value's destructor runs, and the table holds the others: that destructor may
   search and walk the table, read its size, erase another entry by its key or by a position it holds, insert, reserve,
-  `clear()` again, swap, move or assign the table -- and end it, during `clear()` only. An insertion, a reserve or a
-  rehash made there parts the table from the entries still to die, which die in `clear()`: `find()` no longer sees them,
-  and a position held to one of them is no longer valid, as after any rehash. What is inserted during the destructor or
-  an assignment dies there too: a value whose destructor always puts its own key back never lets them finish. 3.3.0
-  destroyed each value in an entry still linked and counted, and freed under its walk what an insertion, a second
-  `clear()` or the table's end let go. The cost, in
-  instructions counted on x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have a
-  destructor, and buys a `size()`, a `find()` and an `erase()` that are right inside every such destructor: with g++
-  about half an instruction an entry in `clear()` and in the destruction of 1 000 entries (the count is kept an entry at
-  a time), with clang none; 3 to 5 for a `clear()` of one entry and up to 7 for the destruction of a table of one, 3 to
-  16 for a move assignment onto a table of one, 2 or 3 on a move construction and on a swap (a value's destructor can
-  move or swap the table from inside its own `clear()`). A table filled and dropped in one function costs less than in
-  3.3.0 at every count from 1 to 1 000: 56 to 201 fewer for one entry. An insertion that grows the table searches for its
-  key once, where 3.3.0 did twice, and `try_emplace()` hashes it once: a hash or a comparison that counts its calls sees
+  `clear()` again, swap, move or assign the table -- and end it, during `clear()` only. A range erase takes its whole
+  range out before the first of its values dies, and their destructors may do the same there, short of ending the
+  table. In `clear()`, an insertion, a reserve or a rehash parts the table from the entries still to die, which die in
+  `clear()`: `find()` no longer sees them, and a position held to one of them is no longer valid, as after any rehash.
+  What is inserted during the destructor or an assignment dies there too: a value whose destructor always puts its own
+  key back never lets them finish. 3.3.0 destroyed each value in an entry still linked and counted, and freed under
+  its walk what an insertion, a second `clear()` or the table's end let go. The cost, in instructions counted on
+  x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have a destructor, and buys a
+  `size()`, a `find()` and an `erase()` that are right inside every such destructor: with g++ about half an
+  instruction an entry in `clear()` and in the destruction of 1 000 entries (the count is kept an entry at a time),
+  with clang none; 3 to 5 for a `clear()` of one entry and up to 7 for the destruction of a table of one, 3 to 16 for
+  a move assignment onto a table of one, 2 or 3 on a move construction and on a swap (a value's destructor can move or
+  swap the table from inside its own `clear()`). A table filled and dropped in one function costs less than in 3.3.0
+  at every count from 1 to 1 000: 56 to 201 fewer for one entry. So does `erase(begin(), end())` of 1 000 entries, by
+  4 to 9 %; the erase of a range of one costs up to 11 more. An insertion that grows the table searches for its key
+  once, where 3.3.0 did twice, and `try_emplace()` hashes it once: a hash or a comparison that counts its calls sees
   fewer. A `clear()` of an emptied table returns at once.
 
 - **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
@@ -2209,8 +2211,8 @@ policy.
   broadcast then wrote into. The node map now takes an entry out of the table -- counted out, unlinked -- before it
   destroys its value, as `std::unordered_map` does, in `erase()` and `clear()` and its destructor; `clear()` reads each
   bucket's head again after a destruction. A value's destructor finds the table whole and without its own entry, and
-  may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --; not
-  during a range erase. An insertion during a direct `sessions().clear()` parts the table from the sessions still to
+  may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --, in a
+  range erase too. An insertion during a direct `sessions().clear()` parts the table from the sessions still to
   die, as the Changed entry of the table says. `io_handler::clear_sessions()` instead
   swaps the old table out and releases it locally: sessions registered by an old session's destructor remain in the
   registry. `~io_handler()` lets its sessions go first, while all of
