@@ -535,6 +535,10 @@ using session_registry_test::expect_its_end_runs_once;
 // A session's destructor may reach its server
 // =============================================================================
 
+// A session's destructor finds the registry WITHOUT the session: at the erase of one the others are there -- the six
+// cases below --, at the registry's end and when the registry is emptied, none. A session destroyed while the table
+// still held its owner would be found by its own destructor's broadcast, with a count of 0: copied, sent to, and
+// destroyed a second time when the broadcast lets that copy go.
 TEST(SessionRegistry, ADestructorThatReadsTheIdsDuringTheRegistrysEraseFindsItsOwnGone) {
     expect_its_end_runs_once(at_end::read_ids, false, 0, 0);
 }
@@ -838,18 +842,38 @@ TEST(SessionRegistry, ADestructorThatBroadcastsWhileSessionsErasesItIsRunOnce) {
 
 // The registry destroyed with its sessions: they are let go first, while all a destructor of theirs may reach of the
 // registry lives -- the broadcast's scratch vector was destroyed before the table, and a destructor that broadcast
-// wrote into it.
-TEST(SessionRegistry, ADestructorThatBroadcastsWhileItsServerIsDestroyedIsRunOnce) {
-    for (bool sparse : {false, true}) {
-        session_registry_test::ledger book;
-        {
+// wrote into it -- and outside its table: a destructor of theirs finds the registry with no session, whatever it asks.
+TEST(SessionRegistry, ADestructorAtItsServersEndFindsNoSessionAndIsRunOnce) {
+    for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
+        for (bool sparse : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "act " << static_cast<int>(act) << (sparse ? ", through the index" : ", the table walked"));
+            session_registry_test::ledger book;
+            {
+                session_registry_test::ending_server server;
+                session_registry_test::three(server, book, sparse);
+                book.armed = act;
+            }
+            EXPECT_EQ(book.destroyed, 3u) << "a session destroyed twice, or not at all";
+            EXPECT_EQ(book.sent, 0u) << "the destructor's broadcast reached a session of a registry that is ending";
+            EXPECT_EQ(book.read, 0u) << "the destructor read a session of a registry that is ending";
+        }
+}
+
+// The registry emptied by clear_sessions(): the same -- its sessions die outside its table, and find it with none.
+TEST(SessionRegistry, ADestructorWhileTheRegistryIsEmptiedFindsNoSessionAndIsRunOnce) {
+    for (const at_end act : {at_end::stream, at_end::stream_if, at_end::copy_sessions, at_end::read_ids, at_end::look_itself_up})
+        for (bool sparse : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "act " << static_cast<int>(act) << (sparse ? ", through the index" : ", the table walked"));
+            session_registry_test::ledger        book;
             session_registry_test::ending_server server;
             session_registry_test::three(server, book, sparse);
-            book.armed = at_end::stream;
+            book.armed = act;
+            server.clear_sessions();
+            EXPECT_EQ(book.destroyed, 3u) << "a session destroyed twice, or not at all";
+            EXPECT_EQ(book.sent, 0u) << "the destructor's broadcast reached a session of a registry being emptied";
+            EXPECT_EQ(book.read, 0u) << "the destructor read a session of a registry being emptied";
+            EXPECT_EQ(server.session_count(), 0u);
         }
-        EXPECT_EQ(book.destroyed, 3u) << (sparse ? "through the index" : "the table walked");
-        EXPECT_EQ(book.sent, 2u) << (sparse ? "through the index" : "the table walked");
-    }
 }
 
 // The registry's erase unlists the session before the table erases it: a destructor that runs there and registers a

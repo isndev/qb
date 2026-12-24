@@ -693,14 +693,21 @@ private:
         return placed;
     }
 
-    /// The registry's own erase: the id unlisted first, then the table's entry -- whose session's destructor may run there.
+    /// The registry's own erase: the id unlisted first, then the session's owner taken out of its entry, and the entry
+    /// erased with nothing in it. The owner dies last, as this returns: when it was the session's last, the destructor
+    /// finds the registry without that session and with the others -- by the registry's own order, whatever the table's
+    /// erase does of a value and its slot -- and may end the registry, of which nothing is read after it. No code of the
+    /// program's runs inside the table's erase.
     void
     erase_session_(uuid const &ident) {
         if (_listed_kept) {
             unlist_(ident);
             trim_listed_();
         }
-        _sessions.erase(ident); // a dying session may destroy this registry
+        if (const auto at = _sessions.find(ident); at != _sessions.end()) {
+            const owner_t leaving(std::move(at->second));
+            _sessions.erase(at);
+        }
     }
 
     void
@@ -709,7 +716,8 @@ private:
             unlist_(at->first);
             trim_listed_();
         }
-        _sessions.erase(at); // the position it returns is not read: a destructor may have changed the table
+        const owner_t leaving(std::move(at->second));
+        _sessions.erase(at); // the position it returns is not read
     }
 
     /// An id listed after the others, unless it is listed already (a session taken out through sessions() under it
@@ -822,14 +830,16 @@ private:
     }
 
     /// The registry's end: its sessions let go while all a destructor of theirs may reach of it lives -- the index is
-    /// declared after the table and died before it, and so did the broadcast's block when it was a member vector --
-    /// and no session registered from then on: one a destructor registered there would outlive the one walk of the table, in a table
-    /// that must not grow under that walk, or die after what it reaches. registerSession() refuses it as past the cap:
-    /// its transport closed, nothing allocated, nullptr.
+    /// declared after the table and died before it, and so did the broadcast's block when it was a member vector --,
+    /// outside its table, as clear_sessions() lets them go: a destructor of theirs finds the registry with no session,
+    /// whatever it asks of it. And no session registered from then on: one a destructor registered there would die
+    /// after what it reaches. registerSession() refuses it as past the cap: its transport closed, nothing allocated,
+    /// nullptr.
     void
     end_() noexcept {
         _ending = true;
-        _sessions.clear();
+        session_map_t leaving;
+        _sessions.swap(leaving);
     }
 
 public:
