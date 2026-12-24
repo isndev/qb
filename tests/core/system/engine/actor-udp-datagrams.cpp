@@ -30,6 +30,7 @@
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <qb/io/protocol/text.h>
+#include <qb/io/transport/udp.h>
 #include <qb/io/udp/socket.h>
 #include <qb/main.h>
 
@@ -77,25 +78,16 @@ reset_counters() {
     g_disconnected    = 0;
 }
 
-class Sender;
-} // namespace actor_udp_datagrams_test
-
-template <>
-struct qb::io::async::detail::write_test_peer<actor_udp_datagrams_test::Sender> {
-    static void
-    count(actor_udp_datagrams_test::Sender &) noexcept {
-        ++actor_udp_datagrams_test::g_writes;
-    }
-};
-
-namespace actor_udp_datagrams_test {
-/// An actor that IS a UDP object (`qb::io::use<Sender>::udp::client`), its destination the case's peer: its `Start`
+/// An actor that IS a UDP object -- `async::io` over `transport::udp`, as `qb::io::use<Sender>::udp::client` composes
+/// them, built on the two directly so that the class is its own component and counts the writes of its loop in a
+/// `write()` of its own --, its destination the case's peer: its `Start`
 /// pushes `kEvents` `Publish` events to itself, which the next pass of its core delivers together; each publishes ONE
 /// message, `*this << message`. It counts the writes the async layer makes and the `event::eos` it is handed, and
 /// records the loop's iteration at each `Publish`.
 class Sender
     : public qb::Actor
-    , public qb::io::use<Sender>::udp::client {
+    , public qb::io::async::io<Sender>
+    , public qb::io::transport::udp {
     std::uint16_t             _port;
     std::vector<unsigned int> _iterations;
 
@@ -103,14 +95,25 @@ public:
     /// A protocol, as an object that reads has: an io object with none is ended once its queue has drained.
     using Protocol = qb::protocol::text::command<Sender>;
 
+    using qb::io::async::io<Sender>::publish;
+
     explicit Sender(std::uint16_t port)
-        : _port(port) {}
+        : _port(port) {
+        this->switch_protocol<Protocol>(*this);
+    }
+    ~Sender() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
 
     void
     on(Protocol::message &&) {}
 
-    // A program member, never the loop's transport operation.
-    int write = 0;
+    /// Counts the writes its loop makes: the class is its own component, so this is the `write()` the loop calls.
+    int
+    write() noexcept {
+        ++g_writes;
+        return qb::io::transport::udp::write();
+    }
 
     qb::io::async::task<bool>
     onInit() override {
