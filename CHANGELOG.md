@@ -4600,11 +4600,13 @@ policy.
   `qb-io-test-system-tls-close-notify`
   (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesTheOldestEntryAndEmptiesTheQueue`).
 
-- **`ec_sign()` and `rsa_sign()` return a signature or throw when OpenSSL is refused an allocation (Huly QB-1284).**
-  With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length of 4294967295, at the
-  call that asks the signature's length and at the one that signs (OpenSSL 3.5 and 4.x): `ec_sign()` returned that
-  many octets, or 72 that verify nothing, as in 3.3.0. The length OpenSSL answers is now held to the key's own bound
-  and to the room given for the signature; past either, the call throws. Witnessed in
+- **`ec_sign()`, `rsa_sign()` and `ed25519_sign()` return a signature or throw when OpenSSL is refused an allocation
+  (Huly QB-1284).** With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length of
+  4294967295, at the call that asks the signature's length and at the one that signs (OpenSSL 3.5 and 4.x):
+  `ec_sign()` returned that many octets, or 72 that verify nothing, as in 3.3.0, and so did `ed25519_sign()` handed
+  the PEM of an EC key, which signs with the key its PEM holds. The length OpenSSL answers is now held to the key's
+  own bound -- before the room for it is asked of the program: 4 GiB otherwise -- and to the room given for the
+  signature; past either, the call throws. Witnessed in
   `qb-io-test-unit-crypto-refused-allocation`, where each allocation is refused in turn
   (`ASignatureIsARealOneOrAnException`; `ACallOpenSslRefusesForWantOfMemoryLeavesNothing` and
   `AFailureWhoseTextCannotBeBuiltLeavesNeitherEntryNorMark` hold the queue of the entry above through the same
