@@ -572,6 +572,114 @@ TEST(QuicAdapterEndpoint, TheClosesASetBackendTakesOutUnderACloseAreToldBeforeTh
     EXPECT_EQ(server.log, " +7 -5 -6 -7 reap reap") << "something was left for a later drain";
 }
 
+namespace quic_adapter_kept_close_test {
+/// An endpoint that logs every event it is told, whatever its kind; `under` runs in the handler of a stream's data.
+struct EveryEvent : endpoint {
+    using endpoint::endpoint;
+    std::string           log;
+    std::function<void()> under;
+
+    void
+    dispatch(qb::io::async::quic::event::connected const &event) override {
+        log += " +" + std::to_string(event.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &event) override {
+        log += " -" + std::to_string(event.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_started const &) override {
+        log += " started";
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        log += " data";
+        if (under)
+            std::exchange(under, nullptr)();
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data_acked const &) override {
+        log += " acked";
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_closed const &) override {
+        log += " ended";
+    }
+    void
+    dispatch(qb::io::async::quic::event::datagram const &) override {
+        log += " datagram";
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_limit_raised const &) override {
+        log += " limit";
+    }
+    void
+    dispatch(qb::io::async::quic::event::peer_stop_sending const &) override {
+        log += " stopped";
+    }
+};
+} // namespace quic_adapter_kept_close_test
+
+/**
+ * @test A batch fetched once the endpoint's own close() closed it tells the closes it carries, and nothing else
+ * @brief Huly QB-1284: a handler closes a server, or a client, its transport sound; the backend's next batch carries an
+ *        event of each other kind before the closes. It is told by the drain on the stack, or by the timer when that
+ *        drain fails: the closes alone, as in the batch the close() was made under. Nor is a batch without a close,
+ *        fetched by a later poll(), told to anyone.
+ */
+TEST(QuicAdapterEndpoint, ABatchFetchedOnceTheEndpointsOwnCloseClosedItTellsItsClosesAlone) {
+    namespace t = quic_adapter_kept_close_test;
+    using kind  = t::backend_event::kind;
+    for (const bool serves : {true, false})
+        for (const bool retried : {false, true}) {
+            SCOPED_TRACE(std::string(serves ? "a server" : "a client") + (retried ? ", by the timer" : ", by the drain on the stack"));
+            FakeQuicBackend *raw = nullptr;
+            t::EveryEvent    ep{make_fake(raw)};
+            ASSERT_TRUE(serves ? ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "") : ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            const std::uint64_t peer = serves ? 5 : 0;
+            if (serves)
+                tell_connected(ep, *raw, {5, 6});
+            else
+                tell_connected(ep, *raw, {0});
+            const auto queue_one_of_each = [&] {
+                for (const auto type :
+                     {kind::stream_started, kind::stream_data, kind::stream_data_acked, kind::stream_closed, kind::datagram,
+                      kind::stream_limit_raised, kind::peer_stop_sending})
+                    raw->queued_events.push_back({type, peer, 4, 0, "", {}});
+                raw->queued_events.push_back({kind::connected, peer + 8, 0, 0, "h3", {}});
+            };
+            queue_one_of_each();
+            ep.log.clear();
+            ep.poll();
+            ASSERT_EQ(ep.log, " started data acked ended datagram limit stopped +" + std::to_string(peer + 8)) << "the case proves nothing";
+
+            ep.log.clear();
+            ep.under = [&] {
+                ep.close();
+                queue_one_of_each();
+                if (serves)
+                    for (const std::uint64_t id : {5, 6, 13})
+                        raw->queued_events.push_back({kind::connection_closed, id, 0, 0, "closed", {}});
+                raw->queued_events.push_back({kind::connection_closed, 0, 0, 0, "closed", {}});
+                raw->throw_on_next_event_drain = retried;
+            };
+            raw->queued_events.push_back({kind::stream_data, peer, 4, 0, "", {}});
+            if (retried)
+                EXPECT_THROW(ep.poll(), std::runtime_error);
+            else
+                ep.poll();
+            EXPECT_EQ(ep.log == " data", retried) << ep.log;
+            EXPECT_TRUE(qb::io::test::pump_until([&] { return raw->queued_events.empty(); }));
+            const std::string told = serves ? " data -5 -6 -13 -0" : " data -0";
+            EXPECT_EQ(ep.log, told);
+            queue_one_of_each();
+            ep.poll();
+            EXPECT_TRUE(raw->queued_events.empty()) << "the later poll() fetched nothing: the case proves nothing";
+            EXPECT_EQ(ep.log, told) << "a batch without a close was told on a closed endpoint";
+            EXPECT_EQ(ep.current_state(), qb::io::async::quic::endpoint::state::closed);
+        }
+}
+
 /**
  * @test A kept batch is told before the backend is asked for more, and once
  * @brief A drain that follows one whose listing failed tells the events it kept, in order, before any event the
