@@ -26,6 +26,7 @@
 #ifndef QB_UNORDERED_MAP_H
 #define QB_UNORDERED_MAP_H
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -284,26 +285,128 @@ struct string_hash {
     }
 };
 
-/// Specialize for the unqualified trait before first use. Both shortcuts, if present,
-/// must agree with convert. A specialization never opts a derived type in.
-template <typename Trait>
-inline constexpr bool icase_trait_owns_folds = false;
-
-template <>
-inline constexpr bool icase_trait_owns_folds<string_to_lower> = true;
-
 namespace detail {
 
+/// The class a trait's `folds_as` names; `string_to_lower` when it names none the map can see. Asked by an overload:
+/// in a constraint cl sees a private name, and clang refuses the program for a protected one.
 template <typename Trait>
-inline constexpr bool icase_opted_in = icase_trait_owns_folds<std::remove_cv_t<Trait>>;
+std::type_identity<typename Trait::folds_as> icase_find_owner(int);
+template <typename Trait>
+std::type_identity<string_to_lower> icase_find_owner(...);
+template <typename Trait>
+using icase_named_owner_t = typename decltype(icase_find_owner<Trait>(0))::type;
 
+/// Whether a trait says that its `fold()`, and its `fold_in_place()` when it has one, are its own and do what its
+/// `convert()` does: `using folds_as = <the trait itself>;`. A trait derived from it inherits the name, which then says
+/// whose folds it has, and never that they are its own.
 template <typename Trait>
-concept icase_legacy = requires { sizeof(Trait); } && !std::is_base_of_v<string_to_lower, Trait> && !icase_opted_in<Trait>;
+concept icase_names_itself = std::is_same_v<Trait, string_to_lower> || std::is_same_v<icase_named_owner_t<Trait>, Trait>;
+
+/// A trait and its base `Owner`, reached by a second path: a name is found in both at once only when they are one
+/// declaration, so when the trait redeclares it nowhere above `Owner`.
+template <typename Owner>
+struct icase_second_path : Owner {};
+template <typename Trait, typename Owner>
+struct icase_two_paths
+    : Trait
+    , icase_second_path<Owner> {};
+
+/// A function, as a type. There is none for an overloaded name, nor for a template.
+template <auto Function>
+struct icase_function;
+
+/**
+ * @brief What a trait keeps of its base `Owner`: the functions of these names that it does not redeclare.
+ *
+ * THE RULE: a `fold()` agrees with the `convert()` it was written beside. A trait that keeps its base's `fold()` and
+ * redeclares `convert()` has parted the two, and `convert()` serves every key. Any other trait is served by its `fold()`,
+ * as in 3.3.0.
+ *
+ * The question is asked by looking the name up, never by choosing among the trait's overloads: that would instantiate a
+ * generic one, on keys it was not written for. A trait nothing can derive from, or on a virtual base, which leaves no
+ * second path, is asked for the addresses instead. clang then instantiates, for a `std::string`, the body of a generic
+ * converter whose return type is deduced: one that takes no string is refused there, unless it is constrained, its
+ * return type is written, or the trait names itself (`folds_as`).
+ */
+template <typename Trait, typename Owner>
+class icase_kept {
+    static constexpr bool two_paths =
+        !std::is_final_v<Trait> && (!std::is_convertible_v<Trait *, Owner *> || requires(Owner *base) { static_cast<Trait *>(base); });
+
+    template <typename Function>
+    static constexpr bool same_convert =
+        requires { requires static_cast<Function>(&Trait::convert) == static_cast<Function>(&Owner::convert); };
+    template <typename Function>
+    static constexpr bool same_fold = requires { requires static_cast<Function>(&Trait::fold) == static_cast<Function>(&Owner::fold); };
+
+    static consteval bool
+    keeps_convert() {
+        if constexpr (two_paths) {
+            using paths = icase_two_paths<Trait, Owner>;
+            return requires(const std::string_view key) { paths::convert(key); } || requires(const std::string key) { paths::convert(key); };
+        } else
+            return same_convert<std::string (*)(const std::string &)> && same_convert<std::string (*)(const std::string_view &)>;
+    }
+    static consteval bool
+    keeps_fold() {
+        // `using Owner::fold;` alone redeclares nothing, which g++ does not see by the lookup.
+        if constexpr (requires { requires std::is_same_v<icase_function<&Trait::fold>, icase_function<&Owner::fold>>; })
+            return true;
+        else if constexpr (two_paths)
+            return requires(const char *s, char *d, std::size_t n) { icase_two_paths<Trait, Owner>::fold(s, d, n); };
+        else
+            return same_fold<void (*)(const char *, char *, std::size_t)>;
+    }
+    static consteval bool
+    keeps_fold_in_place() {
+        if constexpr (two_paths)
+            return requires(char *text, std::size_t size) { icase_two_paths<Trait, Owner>::fold_in_place(text, size); };
+        else
+            return false;
+    }
+
+public:
+    // Functions, each asked where its answer is needed: cl evaluates every constant of a class with the class.
+    static consteval bool
+    parted() {
+        if constexpr (std::is_base_of_v<Owner, Trait>)
+            return keeps_fold() && !keeps_convert();
+        else
+            return false;
+    }
+    static consteval bool
+    both() {
+        if constexpr (std::is_base_of_v<Owner, Trait>)
+            return keeps_fold() && keeps_convert();
+        else
+            return false;
+    }
+    static consteval bool
+    all() {
+        if constexpr (both())
+            return keeps_fold_in_place();
+        else
+            return false;
+    }
+};
+
+/// Whether `fold()` and `convert()` of a trait are known to agree: it says so, or keeps both of a base.
+template <typename Trait>
+concept icase_known_to_agree =
+    icase_names_itself<Trait> || icase_kept<Trait, string_to_lower>::both() || icase_kept<Trait, icase_named_owner_t<Trait>>::both();
+
+/// Whether a short lookup key is folded by the trait's `fold()`: the rule, of `string_to_lower` and of the owner named.
+template <typename Trait>
+concept icase_folds_lookups = requires {
+    sizeof(Trait);
+} && (icase_names_itself<Trait> || !(icase_kept<Trait, string_to_lower>::parted() || icase_kept<Trait, icase_named_owner_t<Trait>>::parted()));
 
 template <typename Trait, typename Key>
-concept icase_in_place = std::is_same_v<Key, std::string> && icase_opted_in<Trait>
-                         && (std::is_same_v<std::remove_cv_t<Trait>, string_to_lower>
-                             || requires(std::string &key) { static_cast<void>(Trait::fold_in_place(key.data(), key.size())); });
+concept icase_in_place =
+    std::is_same_v<Key, std::string>
+    && (icase_names_itself<std::remove_cv_t<Trait>> || icase_kept<std::remove_cv_t<Trait>, icase_named_owner_t<std::remove_cv_t<Trait>>>::all())
+    && (std::is_same_v<std::remove_cv_t<Trait>, string_to_lower>
+        || requires(std::string &key) { static_cast<void>(Trait::fold_in_place(key.data(), key.size())); });
 
 template <typename Trait>
 [[nodiscard]] std::string &&
@@ -329,7 +432,7 @@ inline constexpr bool icase_array =
  * the caller's argument. The default map instead folds a non-const `std::string` rvalue
  * where the caller holds it and moves it on insertion, saving a second allocation for a
  * long key (Huly QB-1216). An already lowercase key needs no stores during this fold
- * (Huly QB-1248). An opted-in trait can supply its own `fold_in_place(char *, std::size_t)`.
+ * (Huly QB-1248). A trait that names itself can supply its own `fold_in_place(char *, std::size_t)`.
  *
  * On this in-place path a duplicate leaves the caller's string folded and unmoved for
  * `try_emplace` and `operator[]`. Duplicate `emplace` follows the base map's rules.
@@ -338,7 +441,7 @@ inline constexpr bool icase_array =
  *
  * With view lookup and an eligible `fold()`, a lookup (`find`, `at`, `has`, `erase(key)`)
  * folds a viewable key of up to `lookup_fold_capacity` bytes inclusive into a stack buffer.
- * Longer keys go to `convert` as a named const view. A derivative without opt-in uses
+ * Longer keys go to `convert` as a named const view. A trait whose `fold()` serves no lookup uses
  * that view at every length where 3.3.0 selects this path. Other converting lookups
  * forward the caller's key, so a custom converter can consume an rvalue.
  *
@@ -349,12 +452,13 @@ inline constexpr bool icase_array =
  * `has` and `at`.
  *
  * @tparam _Map The underlying map type.
- * @tparam _Trait The string conversion trait (defaults to string_to_lower). Its shortcuts
- *         must agree with `convert()`. A derivative of `string_to_lower` uses conversion
- *         on every path so an inherited fold cannot miss its keys (Huly QB-1284).
- *         To restore matching shortcuts, specialize for the unqualified type before first use with
- *         `template <> inline constexpr bool qb::icase_trait_owns_folds<MyTrait> = true;`
- *         Independent traits keep the 3.3.0 buffer fold and need opt-in only for in-place insertion.
+ * @tparam _Trait The string conversion trait (defaults to string_to_lower). What its `fold()` writes must be
+ *         what its `convert()` returns: a build with assertions checks it at each lookup, unless the trait
+ *         says so itself. A trait built on another, and on `string_to_lower` first of all, that redefines
+ *         `convert()` and inherits `fold()` has its keys converted on every path: the fold of its base
+ *         would miss them (Huly QB-1284). A trait says that its folds are its own by a member,
+ *         `using folds_as = <the trait itself>;`, which also gives the map its `fold_in_place()`. A
+ *         trait derived from it inherits the name, not the statement.
  */
 template <typename _Map, typename _Trait = string_to_lower>
 class icase_basic_map : _Map {
@@ -369,7 +473,7 @@ class icase_basic_map : _Map {
     // Keep the 3.3.0 capacity probe in the map's access context. Only an actual
     // view lookup needs overload resolution on the array and two prvalues.
     static constexpr bool trait_folds = requires(const char *s, char *d, std::size_t n) {
-        requires detail::icase_opted_in<_Trait> || detail::icase_legacy<_Trait>;
+        requires detail::icase_folds_lookups<std::remove_cv_t<_Trait>>;
         _Trait::fold(s, d, n);
     };
 
@@ -390,6 +494,20 @@ class icase_basic_map : _Map {
     template <typename T>
     static constexpr bool viewable_key = requires(const T &key) { key_view(key); };
 
+    /// Asked by an assertion alone, of a trait not known to agree: whether `folded` is the key `convert()` gives.
+    static bool
+    is_what_convert_returns(const std::string_view raw, const std::string_view folded) {
+        if constexpr (!detail::icase_known_to_agree<std::remove_cv_t<_Trait>> && requires { std::string_view{_Trait::convert(raw)}; }) {
+            try {
+                const auto key = _Trait::convert(raw);
+                return std::string_view{key} == folded;
+            } catch (...) { // a key it refuses, which the lookup does not find: as without assertions
+                return true;
+            }
+        } else
+            return true;
+    }
+
     template <typename T, typename Op>
     static decltype(auto)
     with_folded_key(T &&key, Op &&op) {
@@ -408,6 +526,8 @@ class icase_basic_map : _Map {
                 if (raw.size() <= inline_fold_capacity) {
                     char folded[inline_fold_capacity];
                     static_cast<void>(_Trait::fold(raw.data(), folded, raw.size()));
+                    assert(is_what_convert_returns(raw, std::string_view(folded, raw.size()))
+                           && "qb::icase_basic_map: the trait's fold() and convert() disagree on this key");
                     return op(std::string_view{folded, raw.size()});
                 }
             }

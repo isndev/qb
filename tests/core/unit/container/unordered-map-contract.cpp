@@ -946,6 +946,8 @@ namespace {
 /// `string_to_lower` with counters: how many keys were converted (a std::string built) and how many
 /// were folded in place.
 struct counting_fold_trait {
+    using folds_as = counting_fold_trait; // else a build with assertions converts each key it folds, to compare
+
     inline static int converts = 0;
     inline static int folds    = 0;
 
@@ -1340,6 +1342,8 @@ namespace unordered_map_contract_test {
 
 /// Count conversion and in-place insertion separately.
 struct counting_in_place_trait {
+    using folds_as = counting_in_place_trait;
+
     inline static int converts = 0;
     inline static int in_place = 0;
 
@@ -1380,9 +1384,6 @@ struct counting_in_place_trait {
 };
 
 } // namespace unordered_map_contract_test
-
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<unordered_map_contract_test::counting_in_place_trait> = true;
 
 template <typename Map>
 class IcaseMapGivenUpKey : public ::testing::Test {};

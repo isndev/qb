@@ -13,8 +13,9 @@
  *
  * Cross 19 ways to put a key with 64 ways to reach it, for both aliases and two lengths.
  * In 3.3.0 a derived converter can disagree with the inherited lookup fold on short keys.
- * Derivatives of string_to_lower now have to opt in separately for either shortcut.
- * Independent traits keep the release buffer fold. Counters distinguish the paths.
+ * A fold agrees with the convert() it was written beside: a trait that keeps its base's fold() and redeclares
+ * convert() is converted on every path. Every other trait keeps the release buffer fold, and one that names itself
+ * (`folds_as`) gives its fold_in_place() too. Counters distinguish the paths.
  */
 
 #include <cstddef>
@@ -378,8 +379,10 @@ struct upper_convert_only : qb::string_to_lower {
     }
 };
 
-/// An opted-in derivative with two matching shortcuts.
+/// A derivative that names itself, with two matching shortcuts.
 struct upper_named : qb::string_to_lower {
+    using folds_as = upper_named;
+
     template <std::size_t N>
     static std::string
     convert(const char (&text)[N]) {
@@ -415,7 +418,7 @@ struct upper_named : qb::string_to_lower {
     }
 };
 
-/// A second level of inheritance does not carry the specialization along.
+/// It inherits the name, which says whose folds these are: its base's.
 struct lower_convert_over_named : upper_named {
     template <std::size_t N>
     static std::string
@@ -440,8 +443,10 @@ struct lower_convert_over_named : upper_named {
     }
 };
 
-/// An opt-in with a buffer fold and a deleted in-place overload.
+/// It names itself, with a buffer fold and a deleted in-place overload.
 struct upper_named_without_in_place : qb::string_to_lower {
+    using folds_as = upper_named_without_in_place;
+
     template <std::size_t N>
     static std::string
     convert(const char (&text)[N]) {
@@ -537,15 +542,6 @@ struct about<upper_unnamed> {
     static constexpr const char *name        = "unnamed";
     static constexpr bool        upper_cases = true;
 };
-
-} // namespace icase_map_trait_test
-
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_map_trait_test::upper_named> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_map_trait_test::upper_named_without_in_place> = true;
-
-namespace icase_map_trait_test {
 
 // --- the maps --------------------------------------------------------------------------------------------------------
 
@@ -648,12 +644,12 @@ TYPED_TEST(IcaseMapTrait, EveryPutOfALongKeyIsFoundByEveryLookup) {
     cross_every_way_in_with_every_way_to_reach<TypeParam, long_key>();
 }
 
-TEST(IcaseMapTraitPaths, OnlyExplicitSpecializationsOptIn) {
-    EXPECT_TRUE(qb::icase_trait_owns_folds<qb::string_to_lower>);
-    EXPECT_FALSE(qb::icase_trait_owns_folds<upper_convert_only>);
-    EXPECT_TRUE(qb::icase_trait_owns_folds<upper_named>);
-    EXPECT_FALSE(qb::icase_trait_owns_folds<lower_convert_over_named>);
-    EXPECT_FALSE(qb::icase_trait_owns_folds<upper_unnamed>);
+TEST(IcaseMapTraitPaths, OnlyATraitThatNamesItselfSaysItsFoldsAreItsOwn) {
+    EXPECT_TRUE(qb::detail::icase_names_itself<qb::string_to_lower>);
+    EXPECT_FALSE(qb::detail::icase_names_itself<upper_convert_only>);
+    EXPECT_TRUE(qb::detail::icase_names_itself<upper_named>);
+    EXPECT_FALSE(qb::detail::icase_names_itself<lower_convert_over_named>);
+    EXPECT_FALSE(qb::detail::icase_names_itself<upper_unnamed>);
     EXPECT_EQ(qb::icase_unordered_map<int>::lookup_fold_capacity, 128u);
     EXPECT_EQ(qb::icase_map<int>::lookup_fold_capacity, 128u);
 }
@@ -734,7 +730,7 @@ TEST(IcaseMapTraitPaths, ATraitThatOptsInIsServedByItsOwnFolds) {
 // its deleted overload leaves conversion in charge of insertion.
 TEST(IcaseMapTraitPaths, ATraitThatOptsInAndDeletesFoldInPlaceHasAStringGivenUpConverted) {
     using trait = upper_named_without_in_place;
-    EXPECT_TRUE(qb::icase_trait_owns_folds<trait>);
+    EXPECT_TRUE(qb::detail::icase_names_itself<trait>);
     on_both_kinds<trait>([](auto &map) {
         using Map = std::remove_reference_t<decltype(map)>;
         EXPECT_EQ(Map::lookup_fold_capacity, 128u);
@@ -796,8 +792,167 @@ TEST(IcaseMapTraitPaths, ATraitWithoutOptInKeepsItsFoldAndIsNotAskedForFoldInPla
         EXPECT_EQ(map.at(std::string("content-length")), 2);
         EXPECT_EQ(map.erase(std::string_view("accept")), 1u);
         EXPECT_EQ(calls<trait>::fold, 3u) << "one stack fold a short lookup, as in 3.3.0";
+#ifdef NDEBUG
         EXPECT_EQ(calls<trait>::convert, 0u);
+#else
+        EXPECT_EQ(calls<trait>::convert, 3u) << "an assertion a lookup compares the two";
+#endif
     });
+}
+
+// --- which fold a lookup trusts ----------------------------------------------------------------------------------------
+
+/// Two functions that agree, to UPPER case.
+#define QB_TEST_UPPER_CONVERT                           \
+    static std::string convert(std::string_view text) { \
+        return upper_cased(std::string(text));          \
+    }
+#define QB_TEST_UPPER_FOLD                                                 \
+    static void fold(const char *src, char *dst, std::size_t n) noexcept { \
+        for (std::size_t i = 0; i < n; ++i)                                \
+            dst[i] = upper_of(src[i]);                                     \
+    }
+
+struct keeps_all : qb::string_to_lower {};
+struct keeps_all_final final : qb::string_to_lower {};
+struct keeps_all_virtually : virtual qb::string_to_lower {};
+struct keeps_all_twice
+    : keeps_all
+    , keeps_all_virtually {};
+struct redeclares_convert_final final : qb::string_to_lower {
+    QB_TEST_UPPER_CONVERT
+};
+struct redeclares_convert_virtually : virtual qb::string_to_lower {
+    QB_TEST_UPPER_CONVERT
+};
+struct redeclares_convert_privately : private qb::string_to_lower {
+    using qb::string_to_lower::fold;
+    QB_TEST_UPPER_CONVERT
+};
+struct imports_fold_and_redeclares_convert : qb::string_to_lower {
+    using qb::string_to_lower::fold;
+    QB_TEST_UPPER_CONVERT
+};
+struct redeclares_both : qb::string_to_lower {
+    QB_TEST_UPPER_CONVERT
+    QB_TEST_UPPER_FOLD
+};
+struct redeclares_both_final final : qb::string_to_lower {
+    QB_TEST_UPPER_CONVERT
+    QB_TEST_UPPER_FOLD
+};
+struct redeclares_fold_over_convert : imports_fold_and_redeclares_convert {
+    QB_TEST_UPPER_FOLD
+};
+struct redeclares_convert_over_named_final final : upper_named {
+    static std::string
+    convert(std::string_view text) {
+        return lower_cased(std::string(text));
+    }
+};
+#undef QB_TEST_UPPER_FOLD
+#undef QB_TEST_UPPER_CONVERT
+
+template <typename Trait>
+void
+expect_every_short_key_found(std::size_t capacity) {
+    on_both_kinds<Trait>([capacity](auto &map) {
+        EXPECT_EQ(std::remove_reference_t<decltype(map)>::lookup_fold_capacity, capacity);
+        map[std::string("Content-Type")] = 1;
+        EXPECT_TRUE(map.has("cONTENT-tYPE"));
+        EXPECT_TRUE(map.has(std::string("CONTENT-TYPE")));
+        EXPECT_EQ(map.erase(std::string_view("content-type")), 1u);
+    });
+}
+
+// A fold() agrees with the convert() it was written beside: a trait that redeclares neither, or both, has its short keys
+// folded with no string built, as in 3.3.0.
+TEST(IcaseMapTraitPaths, AFoldServesTheConvertItWasWrittenBeside) {
+    expect_every_short_key_found<keeps_all>(128u);
+    expect_every_short_key_found<keeps_all_final>(128u);
+    expect_every_short_key_found<keeps_all_virtually>(128u);
+    expect_every_short_key_found<keeps_all_twice>(128u);
+    expect_every_short_key_found<redeclares_both>(128u);
+    expect_every_short_key_found<redeclares_both_final>(128u);
+    expect_every_short_key_found<redeclares_fold_over_convert>(128u);
+}
+
+// One that keeps its base's fold() under a convert() of its own has parted them, however it is built on the base.
+TEST(IcaseMapTraitPaths, AFoldKeptUnderAnotherConvertServesNoLookup) {
+    expect_every_short_key_found<redeclares_convert_final>(0u);
+    expect_every_short_key_found<redeclares_convert_virtually>(0u);
+    expect_every_short_key_found<redeclares_convert_privately>(0u);
+    expect_every_short_key_found<imports_fold_and_redeclares_convert>(0u);
+    expect_every_short_key_found<redeclares_convert_over_named_final>(0u);
+}
+
+struct account {
+    std::string name;
+};
+/// Three final traits that take an `account` too, by a generic converter no string has the member for.
+struct converts_accounts_named final : qb::string_to_lower {
+    using folds_as = converts_accounts_named;
+    using qb::string_to_lower::convert;
+    template <typename Key>
+    static auto
+    convert(const Key &key) {
+        return qb::string_to_lower::convert(key.name);
+    }
+};
+struct converts_accounts_written final : qb::string_to_lower {
+    using qb::string_to_lower::convert;
+    template <typename Key>
+    static std::string
+    convert(const Key &key) {
+        return qb::string_to_lower::convert(key.name);
+    }
+};
+struct converts_accounts_constrained final : qb::string_to_lower {
+    using qb::string_to_lower::convert;
+    template <typename Key>
+    requires requires(const Key &key) { key.name; }
+    static auto
+    convert(const Key &key) {
+        return qb::string_to_lower::convert(key.name);
+    }
+};
+
+// Asked for the address of a final trait's convert(), clang instantiates a generic one whose return type is deduced:
+// each of the three ways to write it is served by the fold, and takes the key it was written for.
+TEST(IcaseMapTraitPaths, AFinalTraitWithAGenericConverterIsServedByItsFold) {
+    const auto check = [](auto &map) {
+        EXPECT_EQ(std::remove_reference_t<decltype(map)>::lookup_fold_capacity, 128u);
+        map[account{"Alice"}] = 1;
+        EXPECT_EQ(map.begin()->first, "alice");
+        EXPECT_TRUE(map.has("ALICE"));
+        EXPECT_EQ(map.erase(std::string("aLICE")), 1u);
+    };
+    on_both_kinds<converts_accounts_named>(check);
+    on_both_kinds<converts_accounts_written>(check);
+    on_both_kinds<converts_accounts_constrained>(check);
+}
+
+/// It keeps the fold() of a trait that does not name itself: nothing says that the two were not written to agree.
+struct lower_convert_over_unnamed : upper_unnamed {
+    static std::string
+    convert(std::string_view text) {
+        return lower_cased(std::string(text));
+    }
+};
+
+// Its short keys are missed, as in 3.3.0: a build with assertions stops at the first lookup and says why.
+TEST(IcaseMapTraitPathsDeathTest, AFoldThatDisagreesWithConvertStopsABuildWithAssertions) {
+    const auto look_up = [] {
+        hashed<lower_convert_over_unnamed> map;
+        map[std::string("Content-Type")] = 1;
+        EXPECT_FALSE(map.has("Content-Type"));
+    };
+#ifdef NDEBUG
+    look_up();
+#else
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_DEATH(look_up(), "disagree");
+#endif
 }
 
 } // namespace icase_map_trait_test

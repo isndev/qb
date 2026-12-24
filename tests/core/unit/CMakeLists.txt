@@ -68,8 +68,8 @@ qb_add_test(MODULE qb-core TIER unit NAME growable-ring SOURCES system/growable-
 # replacement before it evicts the oldest element (a throwing constructor leaves it untouched, push_back(front()) is
 # valid — Huly QB-278), the evict-first fallback for a move that may throw, Overwrite=false, the wrap, clear().
 qb_add_test(MODULE qb-core TIER unit NAME ring-buffer SOURCES container/ring-buffer.cpp DEPENDS ${PROJECT_NAME})
-# Cross every insert and lookup form on both icase aliases (Huly QB-1284). Derivatives of string_to_lower convert
-# on every path unless they specialize qb::icase_trait_owns_folds. Independent traits keep the 3.3.0 buffer fold.
+# Cross every insert and lookup form on both icase aliases (Huly QB-1284). A trait that keeps its base's fold() and
+# redeclares convert() converts on every path. Every other trait keeps the 3.3.0 buffer fold.
 qb_add_test(MODULE qb-core TIER unit NAME icase-map-trait SOURCES container/icase-map-trait.cpp DEPENDS ${PROJECT_NAME})
 # Check release overload selection, array bounds and iterator erase, including templates with deduced return types.
 qb_add_test(MODULE qb-core TIER unit NAME icase-map-compat SOURCES container/icase-map-compat.cpp DEPENDS ${PROJECT_NAME})

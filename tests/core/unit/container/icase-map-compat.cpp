@@ -237,14 +237,15 @@ TEST(IcaseCompatibility, LegacyTemplateStaysUninstantiated) {
     EXPECT_EQ(map.at("x"), 2);
 }
 
-// R accepts insertion alone. A lookup or explicit instantiation in R diagnoses
-// the body of the hidden fold. The disabled capacity probe needs neither body.
-TEST(IcaseCompatibility, DisabledFoldStaysUninstantiated) {
+// R accepts insertion alone. A lookup, the capacity or an explicit instantiation diagnoses the body of the hidden
+// fold, as in R. cl reads the capacity with the class, and refuses the insertion too, as in R.
+#if !defined(_MSC_VER) || defined(__clang__)
+TEST(IcaseCompatibility, InsertionLeavesTheFoldUninstantiated) {
     Hashed<HiddenFold> map;
     map["X"] = 1;
     EXPECT_EQ(map.begin()->first, "x");
-    EXPECT_EQ(map.lookup_fold_capacity, 0u);
 }
+#endif
 
 struct Imports : Lower {
     using Lower::convert;
@@ -461,19 +462,19 @@ TEST(IcaseCompatibility, FoldDoesNotRequireViewConversionForEveryKey) {
 struct OtherName : Legacy {
     using folds_as = int;
 };
-struct AccidentalSelf : Legacy {
-    using folds_as = AccidentalSelf;
+struct WithFoldInPlace : Legacy {
     static void
     fold_in_place(char *d, std::size_t) {
         *d = 'z';
     }
 };
 
-// R ignores both pre-existing aliases and leaves the duplicate unchanged.
+// R knows neither name: a `folds_as` that names another type, and a `fold_in_place` of a trait that does not name
+// itself, are the program's own. A duplicate stays unchanged.
 TEST(IcaseCompatibility, UnrelatedMemberTypesRemainInert) {
     EXPECT_EQ(Hashed<OtherName>::lookup_fold_capacity, 128u);
-    EXPECT_EQ(Hashed<AccidentalSelf>::lookup_fold_capacity, 128u);
-    Hashed<AccidentalSelf> map;
+    EXPECT_EQ(Hashed<WithFoldInPlace>::lookup_fold_capacity, 128u);
+    Hashed<WithFoldInPlace> map;
     map[String("A")] = 1;
     EXPECT_TRUE(map.has("a"));
     String k = "A";
@@ -602,14 +603,17 @@ TEST(IcaseCompatibility, CapacityDoesNotInstantiateTheBufferCall) {
 }
 
 struct InPlaceRefs : ViewOnly {
+    using folds_as = InPlaceRefs;
     static void
     fold_in_place(char *&, std::size_t &) {}
 };
 struct SizeRef : ViewOnly {
+    using folds_as = SizeRef;
     static void
     fold_in_place(char *, std::size_t &) {}
 };
 struct Result : ViewOnly {
+    using folds_as = Result;
     template <class T>
     [[nodiscard]] static bool
     fold_in_place(T p, std::size_t n) {
@@ -709,6 +713,7 @@ TEST(IcaseCompatibility, NoFoldDoesNotEnableUnrelatedInPlace) {
 }
 
 struct Boundary : ViewOnly {
+    using folds_as          = Boundary;
     inline static int folds = 0;
     template <class T>
     static void
@@ -718,6 +723,7 @@ struct Boundary : ViewOnly {
     }
 };
 struct InPlaceOnly : ViewOnly {
+    using folds_as          = InPlaceOnly;
     inline static int calls = 0;
     static void
     fold_in_place(char *d, std::size_t n) {
@@ -726,6 +732,7 @@ struct InPlaceOnly : ViewOnly {
     }
 };
 struct Independent : Boundary {
+    using folds_as          = Independent;
     inline static int calls = 0;
     static void
     fold_in_place(char *d, std::size_t n) noexcept {
@@ -735,6 +742,7 @@ struct Independent : Boundary {
 };
 struct Descendant : Independent {};
 struct Allocating : Lower {
+    using folds_as          = Allocating;
     inline static int calls = 0;
     static void
     fold(const char *s, char *d, std::size_t n) {
@@ -772,30 +780,14 @@ struct GenericFold : Lower {
     }
 };
 
-struct OptedFold : GenericFold {};
+struct OptedFold : GenericFold {
+    using folds_as = OptedFold;
+};
 } // namespace icase_compat_test
 
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::InPlaceRefs> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::SizeRef> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::Result> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::Boundary> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::InPlaceOnly> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::Independent> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::Allocating> = true;
-template <>
-inline constexpr bool qb::icase_trait_owns_folds<icase_compat_test::OptedFold> = true;
-
 // R instantiates the unrelated in-place template's enclosing class without inspecting it.
-// Its buffer probe diagnoses HiddenFold. SizeRef is harmless.
+// SizeRef is harmless.
 template class qb::icase_basic_map<std::map<std::string, int, std::less<>>, icase_compat_test::UnrelatedTemplate>;
-template class qb::icase_basic_map<std::map<std::string, int, std::less<>>, icase_compat_test::HiddenFold>;
 template class qb::icase_basic_map<std::map<std::string, int, std::less<>>, icase_compat_test::SizeRef>;
 
 namespace icase_compat_test {
@@ -841,14 +833,14 @@ TEST(IcaseCompatibility, InPlaceDoesNotDependOnBufferLookupOrNoexcept) {
     EXPECT_TRUE(opaque.has("x"));
 }
 
-// R uses the independent buffer fold. Specializations do not pass to descendants.
-TEST(IcaseCompatibility, IndependentOptInDoesNotPropagate) {
+// R converts on insertion. A descendant that redeclares nothing has its base's three functions, and is served by them.
+TEST(IcaseCompatibility, ADescendantThatRedeclaresNothingIsServedAsItsBase) {
     Hashed<Descendant> map;
     Independent::calls = Boundary::folds = 0;
     map[String("X")]                     = 1;
     EXPECT_TRUE(map.has("x"));
     EXPECT_EQ(map.lookup_fold_capacity, 128u);
-    EXPECT_EQ(Independent::calls, 0);
+    EXPECT_EQ(Independent::calls, 1);
     EXPECT_EQ(Boundary::folds, 1);
 }
 
@@ -864,7 +856,7 @@ TEST(IcaseCompatibility, CapacityOnlyDescribesTheWrapperBuffer) {
     EXPECT_EQ(Allocating::calls, 2);
 }
 
-// R copies on duplicates. A non-opted derivative keeps this behavior. A user converter can consume a duplicate.
+// R copies on duplicates. A derivative of the default trait keeps this behavior. A user converter can consume a duplicate.
 TEST(IcaseCompatibility, DuplicateStateFollowsTheConversionPath) {
     struct Empty : Lower {};
     Hashed<Empty> map;
@@ -1048,7 +1040,7 @@ check_imported_overloads() {
 }
 
 // R imports the three string conversions and never deduces convert<String> or convert<View>.
-// The unopted derivative keeps the results with capacity zero instead of R's 128.
+// It redeclares convert() and keeps the fold: the results are R's, with capacity zero instead of R's 128.
 TEST(IcaseCompatibility, GenericConverterLeavesImportedOverloadsAlone) {
     EXPECT_EQ(Ordered<GenericConverter>::lookup_fold_capacity, 0u);
     check_imported_overloads<Ordered<GenericConverter>>();
@@ -1059,7 +1051,7 @@ TEST(IcaseCompatibility, GenericConverterLeavesImportedOverloadsAlone) {
 
 // R selects the inherited non-template fold. An address probe would deduce fold<const char *>.
 TEST(IcaseCompatibility, GenericFoldLeavesImportedOverloadsAlone) {
-    EXPECT_EQ(Hashed<GenericFold>::lookup_fold_capacity, 0u);
+    EXPECT_EQ(Hashed<GenericFold>::lookup_fold_capacity, 128u);
     check_imported_overloads<Ordered<GenericFold>>();
     check_imported_overloads<Hashed<GenericFold>>();
     EXPECT_EQ(Ordered<OptedFold>::lookup_fold_capacity, 128u);
