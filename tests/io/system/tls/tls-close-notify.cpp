@@ -6296,16 +6296,23 @@ TEST_F(TlsCloseNotify, ATlsSetupASettingRefusesIsRecordedWithItsReason) {
 // call queued --, and OpenSSL's queue is left as that call left it, for the application to read back after the -1:
 // an SNI name past its bound, under a blocking and a non-blocking connect (Huly QB-1284). The refusal recorded the
 // queue's last entry, of any library, and emptied the queue: the application read nothing back, and
-// `get_last_ssl_error_string()` said "No SSL error in queue".
+// `get_last_ssl_error_string()` said "No SSL error in queue". The case sets the queue itself, whatever the case before
+// it left there: empty, then one entry of the program's, which the refused setup leaves first, its own above it.
 TEST_F(TlsCloseNotify, ATlsSetupOpenSslRefusesLeavesTheQueueAsTheRefusingCallLeftIt) {
     ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained after each row
-    const std::string name(300, 'a');             // past TLSEXT_MAXLEN_host_name (255): OpenSSL refuses it
-    for (const bool blocking : {true, false}) {
-        SCOPED_TRACE(blocking ? "connect()" : "n_connect()");
+    const std::string   name(300, 'a');           // past TLSEXT_MAXLEN_host_name (255): OpenSSL refuses it
+    const unsigned long the_programs = ERR_PACK(ERR_LIB_USER, 0, 77);
+    for (const int row : {0, 1, 2, 3}) {
+        const bool blocking = row < 2, planted = row % 2 == 1;
+        SCOPED_TRACE(std::string(blocking ? "connect()" : "n_connect()")
+                     + (planted ? ", over an entry of the program's" : ", over an empty queue"));
         qb::io::tcp::ssl::socket client;
         client.set_insecure();
         const qb::io::endpoint here{"127.0.0.1", port};
-        const int              ret = blocking ? client.connect(here, name) : client.n_connect(here, name);
+        ERR_clear_error();
+        if (planted)
+            ERR_raise(ERR_LIB_USER, 77);
+        const int ret = blocking ? client.connect(here, name) : client.n_connect(here, name);
         ASSERT_EQ(ret, -1);
         ASSERT_EQ(&client.tls_failure().category(), &qb::io::ssl::openssl_category()) << recorded(client);
         const auto                 told = static_cast<unsigned long>(static_cast<unsigned int>(client.tls_failure().value()));
@@ -6313,12 +6320,18 @@ TEST_F(TlsCloseNotify, ATlsSetupOpenSslRefusesLeavesTheQueueAsTheRefusingCallLef
         std::vector<unsigned long> queue;
         for (unsigned long e = ERR_get_error(); e != 0; e = ERR_get_error())
             queue.push_back(e);
+        if (planted) {
+            ASSERT_FALSE(queue.empty());
+            EXPECT_EQ(queue.front(), the_programs) << "the program's entry is not the queue's first after the refused setup";
+            queue.erase(queue.begin());
+        }
         std::string read_back;
         for (const unsigned long e : queue)
             read_back += (read_back.empty() ? "" : " -> ") + std::to_string(ERR_GET_LIB(e)) + "/" + std::to_string(ERR_GET_REASON(e));
-        std::cout << "[  SETUP   ] an SNI name of 300 octets, " << (blocking ? "connect()" : "n_connect()") << ": " << recorded(client)
-                  << "; the queue read back (lib/reason): " << (read_back.empty() ? "empty" : read_back) << "; get_last_ssl_error_string(): \""
-                  << said << "\"\n";
+        std::cout << "[  SETUP   ] an SNI name of 300 octets, " << (blocking ? "connect()" : "n_connect()")
+                  << (planted ? ", over an entry of the program's: " : ", over an empty queue: ") << recorded(client)
+                  << "; the setup's entries read back (lib/reason): " << (read_back.empty() ? "none" : read_back)
+                  << "; get_last_ssl_error_string(): \"" << said << "\"\n";
         EXPECT_EQ(ERR_GET_LIB(told), ERR_LIB_SSL) << recorded(client);
         EXPECT_NE(said, "No SSL error in queue") << "the refused setup's entries are gone from the queue";
         const char *const reason = ERR_reason_error_string(told);
@@ -6604,17 +6617,26 @@ TEST_F(TlsCloseNotify, AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCr
 
 // The server's side: an accepted connection whose TLS session is refused --
 // here a listener with no context, so `SSL_new()` refuses -- is aborted: the accepted descriptor closed (its peer reads
-// the end), ECONNABORTED told as a value after the close whatever the thread held, OpenSSL's queue left empty, and the
-// listener goes on -- its next connection, the context in place, is served. Both forms of `accept()`.
+// the end), ECONNABORTED told as a value after the close whatever the thread held, OpenSSL's queue left as the thread
+// had it -- empty when it was, an entry of the program's and nothing else when it held one: the case sets the queue
+// itself, whatever the case before it left there --, and the listener goes on -- its next connection, the context in
+// place, is served. Both forms of `accept()`.
 TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn) {
     qb::io::tcp::ssl::listener server; // no context: every session is refused
     ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
-    const auto server_port = server.local_endpoint().port();
+    const auto          server_port   = server.local_endpoint().port();
+    const unsigned long the_programs  = ERR_PACK(ERR_LIB_USER, 0, 77);
+    int                 the_iteration = 0;
     for (const bool socket_form : {false, true}) {
-        for (const int before : {ETIMEDOUT, ECONNRESET}) {
-            SCOPED_TRACE(std::string(socket_form ? "accept()" : "accept(ssock)") + ", the thread's error before " + spelled(before));
+        for (const int before : {ETIMEDOUT, ECONNRESET, ETIMEDOUT, ECONNRESET}) {
+            const bool planted = the_iteration++ % 4 >= 2; // each form: an empty queue twice, then the program's entry twice
+            SCOPED_TRACE(std::string(socket_form ? "accept()" : "accept(ssock)") + ", the thread's error before " + spelled(before)
+                         + (planted ? ", over an entry of the program's" : ", over an empty queue"));
             qb::io::tcp::socket client;
             ASSERT_EQ(client.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
+            ERR_clear_error();
+            if (planted)
+                ERR_raise(ERR_LIB_USER, 77);
             qb::io::socket::set_last_errno(before);
             int  ret = 0, error = 0;
             bool open = true;
@@ -6631,7 +6653,11 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
             }
             EXPECT_EQ(error, ECONNABORTED) << "told " << spelled(error);
             EXPECT_FALSE(open);
+            if (planted) {
+                EXPECT_EQ(ERR_get_error(), the_programs) << "the program's entry is gone, or OpenSSL's reason stands before it";
+            }
             EXPECT_EQ(ERR_peek_error(), 0ul) << "OpenSSL's reason left queued for the next connection's failure";
+            ERR_clear_error();
             ASSERT_EQ(client.set_nonblocking(false), 0);
             char octet = 0;
             EXPECT_EQ(client.read(&octet, 1), -1) << "the peer did not read the end";

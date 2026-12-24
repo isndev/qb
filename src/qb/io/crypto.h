@@ -1171,8 +1171,9 @@ namespace detail {
  * an AEAD tag that does not verify -- `decrypt()`'s empty result and what is built on it, `verify_token()`,
  * `decrypt_with_metadata()`, `ecies_decrypt()` --, which a peer sends at will, and an ECDSA signature that is not DER
  * (`ec_verify()`). Read on OpenSSL 3.5.7, 3.6.3 and 4.0.3: none queues an entry for either; OpenSSL 4.1 queues one
- * for the tag, which `refused_tag()` takes away alone. So is a refusal qb decides without asking OpenSSL -- a token
- * whose shape is wrong, a key of the wrong length: the queue is not touched.
+ * for the tag, which `refused_tag()` takes away alone -- in a build against OpenSSL 4 the tag's site looks at the
+ * queue's newest entry for it, one call. So is a refusal qb decides without asking OpenSSL -- a token whose shape is
+ * wrong, a key of the wrong length: the queue is not touched.
  *
  * What neither rule reaches, in 3.3.0 as now: a call OpenSSL SERVES can leave an entry of OpenSSL's when an
  * allocation was refused inside it and OpenSSL went on without it (`hmac()`, `hkdf()`, a key pair, a signature, a
@@ -1204,8 +1205,10 @@ public:
     /// OpenSSL from 4.1 queues one entry for an AEAD tag that does not verify, "Provider routines::bad decrypt" (read
     /// on 4.1.1; 3.5.7, 3.5.10, 3.6.3 and 4.0.3 queue none). The queue's NEWEST entry is taken away when it is that
     /// one -- that library, that reason -- and only then: a provider that queues nothing, or a library older than the
-    /// headers, costs the program no entry of its own. Called by the tag's site on OpenSSL 4.1 and later alone;
-    /// compiled wherever OpenSSL can take one entry off the queue (ERR_pop(), 3.3), so that its case runs there.
+    /// headers, costs the program no entry of its own, but one that says the very same and is the queue's newest:
+    /// nothing tells it from OpenSSL's. Called by the tag's site in every build against OpenSSL 4 --
+    /// one built against 4.0 runs on a 4.1 library --, never in a build against 3; compiled wherever OpenSSL can take
+    /// one entry off the queue (ERR_pop(), 3.3), so that its case runs there.
     void refused_tag() const noexcept;
 #endif
     /// failed(), then `what`, `name` and `then` followed by OpenSSL's text for the entry ("Failed to parse PEM key:

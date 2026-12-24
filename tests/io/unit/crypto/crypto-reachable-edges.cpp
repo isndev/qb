@@ -634,6 +634,60 @@ TEST(CryptoOpensslErrorQueue, ARefusedTagsOwnEntryIsTakenAwayAndNoOther) {
 }
 #endif
 
+// The tag's site. A build against OpenSSL 4 looks at the queue's newest entry after a refused tag -- it may run on a
+// 4.1 library, which queues one --; a build against OpenSSL 3, whose library never queues it, makes no call into the
+// queue. Whether the library this runs on queues that entry is asked of OpenSSL itself, with no call of qb's. Then a
+// refused tag over an entry of the program's and, above it, one that says the very same as OpenSSL's: where the
+// library queues its own, that one goes and the program's two stay; where a build against OpenSSL 4 runs on a library
+// that queues none, the look takes the program's identical entry -- nothing tells it from OpenSSL's --; a build against
+// OpenSSL 3 leaves both.
+TEST(CryptoOpensslErrorQueue, ARefusedTagLooksAtTheNewestEntryInABuildAgainstOpenSsl4AndNowhereElse) {
+    const unsigned long tags                   = ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT);
+    bool                the_library_queues_one = false;
+    {
+        const unsigned char   key[32] = {}, nonce[12] = {}, tag[16] = {};
+        unsigned char         out[16];
+        int                   length  = 0;
+        EVP_CIPHER_CTX *const context = EVP_CIPHER_CTX_new();
+        ASSERT_NE(context, nullptr);
+        ASSERT_EQ(EVP_DecryptInit_ex(context, EVP_aes_256_gcm(), nullptr, key, nonce), 1);
+        ASSERT_EQ(EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_AEAD_SET_TAG, 16, const_cast<unsigned char *>(tag)), 1);
+        ERR_clear_error();
+        ASSERT_NE(EVP_DecryptFinal_ex(context, out, &length), 1) << "a tag of zeros verified";
+        the_library_queues_one = ERR_peek_error() != 0;
+        if (the_library_queues_one) {
+            EXPECT_EQ(ERR_GET_LIB(ERR_peek_last_error()), ERR_LIB_PROV) << openssl_text(ERR_peek_last_error());
+            EXPECT_EQ(ERR_GET_REASON(ERR_peek_last_error()), PROV_R_BAD_DECRYPT) << openssl_text(ERR_peek_last_error());
+        }
+        ERR_clear_error();
+        EVP_CIPHER_CTX_free(context);
+    }
+    std::cout << "[  TAG     ] " << OpenSSL_version(OPENSSL_VERSION) << ", built against " << OPENSSL_VERSION_TEXT << ": the library queues "
+              << (the_library_queues_one ? "one entry" : "nothing") << " for a tag that does not verify\n";
+#if OPENSSL_VERSION_NUMBER < 0x40000000L
+    EXPECT_FALSE(the_library_queues_one) << "an OpenSSL 3 queues an entry for a refused tag: the tag's site makes no look in this build";
+#endif
+    const std::vector<unsigned char> key(32, 0x11), nonce(12, 0x22), data{'q', 'b'};
+    for (const auto algorithm : {qb::crypto::SymmetricAlgorithm::AES_256_GCM, qb::crypto::SymmetricAlgorithm::CHACHA20_POLY1305}) {
+        SCOPED_TRACE(algorithm == qb::crypto::SymmetricAlgorithm::AES_256_GCM ? "AES-256-GCM" : "ChaCha20-Poly1305");
+        std::vector<unsigned char> forged = qb::crypto::encrypt(data, key, nonce, algorithm);
+        forged.back() ^= 0x01;
+        ERR_clear_error();
+        ERR_raise(ERR_LIB_USER, 41);
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
+        EXPECT_TRUE(qb::crypto::decrypt(forged, key, nonce, algorithm).empty());
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+        if (!the_library_queues_one) {
+            EXPECT_EQ(take_the_queue(), std::vector<unsigned long>{the_applications_entry})
+                << "the refused tag made no look at the queue's newest entry";
+            continue;
+        }
+#endif
+        EXPECT_EQ(take_the_queue(), (std::vector<unsigned long>{the_applications_entry, tags}))
+            << "the refused tag left OpenSSL's entry, or took one of the program's";
+    }
+}
+
 // A key operation of qb::crypto (crypto_asymmetric.cpp: PEM conversion, key pairs, Ed25519, X25519, RSA and EC
 // signatures) is paid for each message as a cipher is: one that OpenSSL refuses names the queue's first entry -- from
 // an empty queue the first entry its own call queued, the words 3.3.0 gave, where the call's last entry says less

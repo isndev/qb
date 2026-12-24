@@ -48,6 +48,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -73,14 +74,19 @@ using qb::io::test::ssl_resource_path;
 long refuse_after    = -1; ///< the allocations still granted before one is refused; -1: none is refused
 bool one_was_refused = false;
 bool refusal_lasts   = false; ///< every allocation after the refused one is refused too, until refuse_after is set again
+/// Where OpenSSL asked for the block last refused: the file and line it gives its allocator ("?" when it gives none).
+const char *refused_in_file = "?";
+int         refused_at_line = 0;
 
 bool
-granted() noexcept {
+granted(const char *const file, int const line) noexcept {
     if (refuse_after < 0)
         return true;
     if (refuse_after-- != 0)
         return true;
     one_was_refused = true;
+    refused_in_file = file != nullptr ? file : "?";
+    refused_at_line = line;
     if (refusal_lasts)
         refuse_after = 0; // the next one too
     return false;
@@ -88,17 +94,17 @@ granted() noexcept {
 
 // As OpenSSL's own allocator answers: nothing for 0 octets, which is no refusal and is not counted.
 void *
-openssl_malloc(std::size_t size, const char *, int) {
-    return size != 0 && granted() ? std::malloc(size) : nullptr;
+openssl_malloc(std::size_t size, const char *file, int line) {
+    return size != 0 && granted(file, line) ? std::malloc(size) : nullptr;
 }
 
 void *
-openssl_realloc(void *block, std::size_t size, const char *, int) {
+openssl_realloc(void *block, std::size_t size, const char *file, int line) {
     if (size == 0) {
         std::free(block);
         return nullptr;
     }
-    return granted() ? std::realloc(block, size) : nullptr;
+    return granted(file, line) ? std::realloc(block, size) : nullptr;
 }
 
 void
@@ -874,6 +880,21 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
     qb::io::ssl::free_session(saved);
 }
 
+/// How many allocations SSL_CTX_new() makes, with every one granted -- counted on a second context: the first one a
+/// process makes also pays for what OpenSSL sets up once.
+long
+allocations_of_ssl_ctx_new(bool const server) {
+    const SSL_METHOD *const method = server ? TLS_server_method() : TLS_client_method();
+    SSL_CTX_free(SSL_CTX_new(method));
+    refuse_after           = 1000000;
+    SSL_CTX *const counted = SSL_CTX_new(method);
+    const long     made    = 1000000 - refuse_after;
+    refuse_after           = -1;
+    SSL_CTX_free(counted);
+    ERR_clear_error();
+    return counted != nullptr ? made : 0;
+}
+
 // Context::client() and Context::server() make an SSL_CTX first, and OpenSSL may refuse it. The context is then empty,
 // and it says why: error() names the call and OpenSSL's reason, and the thread's queue is as it was found -- an empty
 // context with no error left OpenSSL's entry there, as in 3.3.0. Each allocation SSL_CTX_new() makes is refused in
@@ -886,13 +907,7 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
     for (const bool server : {false, true}) {
         SCOPED_TRACE(server ? "Context::server()" : "Context::client()");
         // How many allocations SSL_CTX_new() makes, with every one granted.
-        refuse_after               = 1000000;
-        SSL_CTX *const counted     = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
-        const long     of_the_call = 1000000 - refuse_after;
-        refuse_after               = -1;
-        ASSERT_NE(counted, nullptr);
-        SSL_CTX_free(counted);
-        ERR_clear_error();
+        const long of_the_call = allocations_of_ssl_ctx_new(server);
         ASSERT_GT(of_the_call, 0);
         long places = 0, refused = 0;
         for (long n = 0; n < of_the_call; ++n) {
@@ -916,6 +931,83 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
         std::cout << "[  ALLOC   ] " << (server ? "Context::server()" : "Context::client()") << ": the " << places
                   << " allocations of SSL_CTX_new() refused in turn, " << refused << " of them an empty context that says why\n";
         EXPECT_GT(refused, 0) << "no refused allocation refused SSL_CTX_new(): the case proves nothing";
+    }
+}
+
+// The state that carries a context's role -- server or client -- is attached right after SSL_CTX_new(), and OpenSSL may
+// refuse to attach it. A server's context came out ok() without it, and the first setting that needed a state made one
+// with the client's role: alpn() offered the server's protocols as a client does, and the server selected none. Each
+// allocation of Context::server() past SSL_CTX_new()'s own is refused in turn: the context says why and is not ok(), or
+// it is ok(), takes alpn(), and a handshake selects the protocol the client offers. The client's factory the same, for
+// the allocations that follow its SSL_CTX_new() (its role is the one a state has by default).
+TEST(TlsAcceptQueue, AContextMadeWithAnAllocationRefusedKeepsItsRoleOrSaysWhy) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const std::vector<std::string> protocols{"qb-test"};
+    for (const bool server : {true, false}) {
+        SCOPED_TRACE(server ? "Context::server()" : "Context::client()");
+        const long of_the_call = allocations_of_ssl_ctx_new(server);
+        ASSERT_GT(of_the_call, 0);
+        Context untouched = server ? Context::client() : Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"));
+        untouched.alpn(protocols);
+        ASSERT_TRUE(untouched.ok()) << untouched.error();
+        long places = 0, refused = 0, shaken = 0, failed = 0;
+        // The server's factory to its end; the client's for the allocations right after SSL_CTX_new(), where its state
+        // is attached (it loads the system's authorities after that, at every call).
+        for (long n = of_the_call; server || n < of_the_call + 32; ++n) {
+            ERR_clear_error();
+            one_was_refused = false;
+            refuse_after    = n;
+            Context made    = server ? Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")) : Context::client();
+            refuse_after    = -1;
+            if (!one_was_refused)
+                break; // every allocation of the factory was refused once
+            const std::string where = std::string(refused_in_file) + ":" + std::to_string(refused_at_line);
+            ++places;
+            if (!made.ok()) {
+                ++refused;
+                EXPECT_FALSE(made.error().empty()) << "allocation " << n << ": a context that is not ok() and does not say why";
+                continue;
+            }
+            made.alpn(protocols);
+            ASSERT_TRUE(made.ok()) << "allocation " << n << ": " << made.error();
+            listening listener(server ? made : untouched);
+            ASSERT_EQ(listener.listener.set_nonblocking(true), 0);
+            connection both;
+            both.client = server ? qb::io::tcp::ssl::socket(untouched) : qb::io::tcp::ssl::socket(made);
+            both.client.set_insecure();
+            const int connecting = both.client.n_connect(listener.at, "localhost");
+            ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno())) << "allocation " << n;
+            ASSERT_EQ(both.client.set_nonblocking(true), 0);
+            int        answer = -1;
+            const auto until  = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while ((answer = listener.listener.accept(both.server)) != 0 && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ASSERT_EQ(answer, 0) << "allocation " << n;
+            ASSERT_EQ(both.server.set_nonblocking(true), 0);
+            // A context OpenSSL made without a block it was refused may be one whose handshake fails: an ordinary failed
+            // connection, and no wrong role. A handshake that completes selected the protocol.
+            if (shake_hands(both) != std::make_pair(1, 1)) {
+                ++failed;
+                std::cout << "[  ALLOC   ] allocation " << n << ", refused at " << where
+                          << ": the context is ok() and its handshake fails -- the server: " << both.server.tls_failure().message() << '\n';
+                ERR_clear_error();
+                continue;
+            }
+            ++shaken;
+            EXPECT_EQ(both.server.get_alpn_selected_protocol(), "qb-test")
+                << "allocation " << n << ": the " << (server ? "server made with it refused selected" : "server selected") << " no protocol";
+            EXPECT_EQ(both.client.get_alpn_selected_protocol(), "qb-test") << "allocation " << n;
+            ASSERT_LT(n, 100000) << "the sweep does not end";
+        }
+        std::cout << "[  ALLOC   ] " << (server ? "Context::server()" : "Context::client()") << ", past SSL_CTX_new(): " << places
+                  << " allocations refused in turn, " << refused << " contexts that say why, " << shaken << " that select the protocol, "
+                  << failed << " whose handshake fails\n";
+        EXPECT_GT(places, 0) << "no allocation past SSL_CTX_new() was met: the case proves nothing";
+        EXPECT_GT(shaken, 0) << "no context made with an allocation refused shook hands: the case proves nothing";
+        if (server) {
+            EXPECT_GT(refused, 0) << "no refused allocation refused the context: the case proves nothing";
+        }
     }
 }
 
