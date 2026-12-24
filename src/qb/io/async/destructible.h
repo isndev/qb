@@ -54,11 +54,15 @@ struct handler_frame_record {
     handler_frame_record *outer     = nullptr;
 };
 
-/// The lifetime of a session registry (`io_handler`) or of an acceptor, as the functions of qb that run the program's
-/// code for one read it: a session's handler, hook or destructor may end its server. Such a function holds a `frame`
-/// across that code -- a record on its own stack that the lifetime points at, as an object destructible in its
-/// handlers points at its frames (`handler_destructible`) -- and reads `destroyed()` before it reads the registry
-/// again: the registry's destructor marked the record of every frame it was under.
+/// The lifetime of a session registry (`io_handler`) or of an acceptor, as the functions OF THAT REGISTRY OR ACCEPTOR
+/// that run the program's code read it: a hook, a session's destructor, the handler of an accepted socket or of the
+/// listening socket's end may end the server. Such a function holds a `frame` across that code -- a record on its own
+/// stack that the lifetime points at, as an object destructible in its handlers points at its frames
+/// (`handler_destructible`) -- and reads `destroyed()` before it reads the registry again: the registry's destructor
+/// marked the record of every frame it was under. A frame is made by a function that runs ON a registry that lives:
+/// the registry's own (`extractSession()`, the registration hook, `clear_sessions()`, the assignment, a broadcast made
+/// under another) and the acceptor's (its dispatch, its `dispose()`). A SESSION makes none: it cannot know that its
+/// server lives, and is told of its end instead (`server_end_access`).
 ///
 /// A registry and an acceptor each hold one as a PRIVATE MEMBER, reached through `registry_lifetime_access`. Neither
 /// has it as a base, nor a member function that returns it: the program's server derives from both, and whatever they
@@ -67,21 +71,28 @@ struct handler_frame_record {
 /// one of them no longer compiled where it used it (Huly QB-1284).
 class registry_lifetime {
 public:
+    /// An automatic object of the function that runs the program's code, as `handler_destructible::frame` is: never
+    /// kept, never moved, never allocated, so that frames end in the reverse of the order they were made in -- which a
+    /// build that keeps assertions checks at each end.
     class frame {
     public:
-        /// A frame of `owner`; of nothing when it is null -- a session whose server is no registry of qb's.
         explicit frame(registry_lifetime *owner) noexcept
             : _owner(owner) {
-            if (_owner) {
-                _record.outer  = _owner->_frame;
-                _owner->_frame = &_record;
-            }
+            _record.outer  = _owner->_frame;
+            _owner->_frame = &_record;
         }
-        frame(frame const &)            = delete;
-        frame &operator=(frame const &) = delete;
+        frame(frame const &)                     = delete;
+        frame(frame &&)                          = delete;
+        frame       &operator=(frame const &)    = delete;
+        frame       &operator=(frame &&)         = delete;
+        static void *operator new(std::size_t)   = delete; // one call's scope: never kept
+        static void *operator new[](std::size_t) = delete;
         ~frame() noexcept {
-            if (_owner && !_record.destroyed)
+            if (!_record.destroyed) {
+                // A frame still above this one would lose the mark of a later destruction and restore a dead record.
+                assert(_owner->_frame == &_record && "a frame of a registry or an acceptor outlived the frame it was made under");
                 _owner->_frame = _record.outer;
+            }
         }
         [[nodiscard]] bool
         destroyed() const noexcept {
@@ -134,8 +145,9 @@ template <typename D, typename P>
 inline constexpr bool is_acceptor<tcp::acceptor<D, P>> = true;
 
 /// The frame qb holds around a handler an acceptor runs -- the program's on(socket), and through qb's server the
-/// registration and its on(Session&) hook, which may release the server. For any other type a constant, `0`, as
-/// `frame_for()` gives: nothing, and the same instructions as without it.
+/// registration and its on(Session&) hook, and its `on(event::disconnected&&)`, the end of its listening socket --,
+/// each of which may release the server. For any other type a constant, `0`, as `frame_for()` gives: nothing, and
+/// the same instructions as without it.
 template <typename T>
 [[nodiscard]] auto
 acceptor_frame_for(T &object) noexcept {
@@ -145,45 +157,66 @@ acceptor_frame_for(T &object) noexcept {
         return 0;
 }
 
-/// Declared only: from a pointer to a server's class, its base `io_handler<D, Session>` -- the one registry of its
-/// bases that names the session class `Session`.
-template <typename Session>
-struct registry_naming {
-    template <typename D>
-    static io_handler<D, Session> *of(const volatile io_handler<D, Session> *);
+/// What the byte each of qb's io bases keeps for its end holds (`_is_disposed`): nothing for an object that lives, one
+/// for an object `dispose()` ended, and this for a session whose SERVER ended while somebody else still owned it -- the
+/// dispatch it is under, a broadcast, the program. Such a session is over, for good: `start()` and `reset_io_state()`
+/// leave the value in place.
+inline constexpr unsigned char ended_with_its_server = 2;
+
+/// What `start()` and `reset_io_state()` make of that byte: nothing is left of an end -- but of its server's, for a
+/// session (`HasServer`), which no start undoes.
+template <bool HasServer>
+[[nodiscard]] constexpr unsigned char
+started_again(unsigned char ended) noexcept {
+    return HasServer ? static_cast<unsigned char>(ended & ended_with_its_server) : static_cast<unsigned char>(0);
+}
+
+/// How a registry that ends tells a session its table held and somebody else still owns (`io_handler::end_()`): the
+/// session ends WITH its server. `input<>`, `output<>` and `io<>` befriend this struct; nothing of it is a name in the
+/// program's classes.
+///
+/// What a session so told is, in ONE place:
+///  - its byte says so (`ended_with_its_server`): a `dispose()` under way reads it as its handler returns and tells no
+///    server, one still to come returns at once -- `on(event::disconnected&&)` is NOT called, as for the sessions that
+///    die with their server, and nothing of the server is read;
+///  - it has a reason (the one it had, else `user_initiated`): the read pass it is under ends with the message being
+///    handled, and no other handler of the session is called;
+///  - its watcher is stopped, and from here on serves nothing: whatever starts or feeds it again -- `disconnect()`,
+///    `start()` on another transport -- reaches a function that stops it, never the session's dispatch, which asks the
+///    server for the session's owner;
+///  - a lingering close is over, and its transport is closed as the session's destructor closes it: outright, a TLS
+///    stream with output still queued without its `close_notify`. Its buffers stay as they are -- the handler that
+///    ended the server may still be reading the message it was given.
+/// Its inactivity timer is the registry's to stop (`io_handler`), which knows how a session names it.
+struct server_end_access {
+    /// What the watcher of a session whose server ended calls: it stops.
+    template <typename Watcher>
+    static void
+    serves_nothing(Watcher &watcher, int) {
+        watcher.stop();
+    }
+
+    template <template <typename> class Base, typename D>
+    requires requires(Base<D> &io) {
+        io._is_disposed = ended_with_its_server;
+        io._reason      = 0;
+    }
+    QB_NOINLINE QB_COLD static void
+    tell(Base<D> &io) noexcept {
+        io._is_disposed = ended_with_its_server;
+        if (io._reason == 0)
+            io._reason = static_cast<int>(event::disconnect_reason::user_initiated);
+        io._async_event.stop();
+        io._async_event.template set<&server_end_access::serves_nothing<typename std::remove_reference_t<decltype(io._async_event)>::ev_t>>();
+        if constexpr (requires { io.end_linger(); })
+            io.end_linger();
+        auto &component = component_of(static_cast<D &>(io));
+        bool  complete  = true;
+        if constexpr (requires { component.pendingWrite(); })
+            complete = component.pendingWrite() == 0;
+        end_transport(component.transport(), true, complete, qb::duration::zero());
+    }
 };
-
-/// The lifetime of the registry a session of class `Session` belongs to, found among the BASES of its server's class
-/// and never by a name looked up in that class, which is the program's (Huly QB-1284):
-///  - a server on one registry: its `io_handler<...>` base, as `qb::detail::part` finds it -- whatever session class
-///    that registry names, so that a session class derived from the one it names is covered;
-///  - a server on several registries: `qb::detail::part` cannot tell two specializations of one template from none
-///    (the deduction fails for both, and the class comes back as itself), but a session knows the one it belongs to
-///    by its own class -- the registry that names `Session`, deduced with that argument fixed;
-///  - a server class that is no registry of qb's, or names this session's class in none: null, and no frame is held.
-template <typename Session, typename Server>
-[[nodiscard]] registry_lifetime *
-registry_of(Server &server) noexcept {
-    auto &asked = qb::detail::part<io_handler>(server);
-    if constexpr (requires { registry_lifetime_access::of_registry(asked); })
-        return &registry_lifetime_access::of_registry(asked);
-    else if constexpr (requires { registry_naming<Session>::of(static_cast<Server *>(nullptr)); })
-        return &registry_lifetime_access::of_registry(
-            static_cast<std::remove_pointer_t<decltype(registry_naming<Session>::of(static_cast<Server *>(nullptr)))> &>(server));
-    else
-        return nullptr;
-}
-
-/// The lifetime of the registry `session` belongs to, the class named to its io base being `D`; null for an object
-/// that has no server. The server is asked of the component (`component_of`), as every name of qb's is.
-template <typename D>
-[[nodiscard]] registry_lifetime *
-registry_of_session(D &session) noexcept {
-    if constexpr (component_t<D>::has_server)
-        return registry_of<D>(component_of(session).server());
-    else
-        return nullptr;
-}
 
 /**
  * @brief What `destructible_in_handlers<T>` holds and does, whatever `T`: the object's pointer to the record of its
@@ -367,7 +400,10 @@ opt_in_of() noexcept {
  *          The refusals, each a `static_assert` of this base's destructor, read where `T` is complete:
  *          - the base is private, protected or ambiguous (`class T : ..., destructible_in_handlers<T>` is private);
  *          - `T` is no io object this covers: an `input<>` (an acceptor), an `output<>`, a `buffered_io<>` (a QUIC
- *            stream session), a file or directory watcher, a mixin -- those must not be destroyed inside their handlers;
+ *            stream session), a file or directory watcher, a mixin -- those must not be destroyed inside their handlers.
+ *            qb's TCP acceptor needs no opt-in for what it is covered for: a server may be released in the handler of
+ *            an accepted socket, in its registration hook, in its own `on(event::disconnected&&)` -- the end of its
+ *            listening socket -- and in any handler, hook or destructor of its sessions (`detail::registry_lifetime`);
  *          - `T` is derived from the class named to qb's io template (`class Leaf : public Client,
  *            public destructible_in_handlers<Leaf>`): qb calls `Client`'s handlers, and `Client` is the class to derive;
  *          - `T` is a server's session (`has_server`): it is shared-owned, and its io dispatch holds a reference to it.

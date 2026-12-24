@@ -1265,3 +1265,443 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassReadsAPeerStillSe
     }
     EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A session ends with its server (Huly QB-1284). Once a registry has ended, no function of qb run for a session its
+// table held reads anything of the server, whatever ended it and whoever still holds the session: the registry told
+// each session somebody else owned -- the dispatch it was under, the program, a destructor run at that very end --
+// that its server ended. Such a session is over: its watcher serves nothing, its inactivity timer is stopped, its
+// transport is closed, no handler of it is called again -- on(event::disconnected&&) no more than for the sessions
+// that died with the server --, and what the program still asks of it is answered from the session alone.
+// Each server of these cases gives its block to qb::test::bury(): a read of it after its end is a sanitizer's report,
+// or a pattern no table survives; a write is what buried_intact() answers.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace session_close_after_peer_test {
+
+struct EndBook {
+    std::function<void()> act;                ///< what the door's handler runs, once
+    std::string           door;               ///< the handler that runs it: "message", "disconnected", "destructor", "timer", "end"
+    void                 *under    = nullptr; ///< the session whose handler of a message is running
+    int                   messages = 0, disconnected = 0, eof = 0, pending_read = 0, eos = 0, timeouts = 0, destroyed = 0, told = 0;
+
+    void
+    at(std::string_view here) {
+        if (door == here)
+            if (auto run = std::exchange(act, {}))
+                run();
+    }
+};
+EndBook *g_end = nullptr;
+
+/// A session of `ServerT` whose every handler counts itself, and runs the case's act when it is the door.
+template <typename ServerT>
+class EndingSession : public qb::io::async::tcp::client<EndingSession<ServerT>, qb::io::transport::tcp, ServerT> {
+    using client_t = qb::io::async::tcp::client<EndingSession<ServerT>, qb::io::transport::tcp, ServerT>;
+
+public:
+    using Protocol = qb::protocol::text::command<EndingSession>;
+    explicit EndingSession(ServerT &server)
+        : client_t(server) {}
+    ~EndingSession() {
+        ++g_end->destroyed;
+        g_end->at("destructor");
+    }
+    void
+    on(typename Protocol::message &&) {
+        ++g_end->messages;
+        g_end->under = this;
+        g_end->at("message");
+    }
+    void
+    on(qb::io::async::event::eof &&) {
+        ++g_end->eof;
+    }
+    void
+    on(qb::io::async::event::pending_read &&) {
+        ++g_end->pending_read;
+    }
+    void
+    on(qb::io::async::event::eos &&) {
+        ++g_end->eos;
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++g_end->disconnected;
+        g_end->at("disconnected");
+    }
+    /// What a session class that reuses its object calls before its next connection.
+    void
+    reset() noexcept {
+        this->reset_io_state();
+    }
+};
+
+class EndingServer : public qb::io::async::tcp::server<EndingServer, EndingSession<EndingServer>, qb::io::transport::accept> {
+public:
+    void
+    on(qb::io::async::event::disconnected &&) { // its listening socket ended
+        ++g_end->told;
+        g_end->at("end");
+    }
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A session with an inactivity timer.
+class TimedEndingServer;
+class TimedEndingSession
+    : public qb::io::use<TimedEndingSession>::tcp::client<TimedEndingServer>
+    , public qb::io::use<TimedEndingSession>::timeout {
+public:
+    using Protocol = qb::protocol::text::command<TimedEndingSession>;
+    explicit TimedEndingSession(TimedEndingServer &server)
+        : client(server) {
+        setTimeout(60ms);
+    }
+    ~TimedEndingSession() {
+        ++g_end->destroyed;
+    }
+    void
+    on(Protocol::message &&) {
+        ++g_end->messages;
+        updateTimeout();
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++g_end->disconnected;
+    }
+    void
+    on(qb::io::async::event::timer const &) {
+        ++g_end->timeouts;
+        disconnect();
+    }
+};
+class TimedEndingServer : public qb::io::use<TimedEndingServer>::tcp::server<TimedEndingSession> {
+public:
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A server on two registries whose session classes are both built on ONE class named to qb's client template: the
+/// class of a session does not say which registry holds it, and no lookup among the server's bases can.
+class ServerOfTwoLeaves;
+using LeafBase = EndingSession<ServerOfTwoLeaves>;
+class PlayerLeaf : public LeafBase {
+public:
+    using LeafBase::LeafBase;
+};
+class AdminLeaf : public LeafBase {
+public:
+    using LeafBase::LeafBase;
+};
+class ServerOfTwoLeaves
+    : public qb::io::async::io_handler<ServerOfTwoLeaves, PlayerLeaf>
+    , public qb::io::async::io_handler<ServerOfTwoLeaves, AdminLeaf> {
+public:
+    using players = qb::io::async::io_handler<ServerOfTwoLeaves, PlayerLeaf>;
+    using admins  = qb::io::async::io_handler<ServerOfTwoLeaves, AdminLeaf>;
+    [[nodiscard]] std::shared_ptr<void>
+    session(qb::uuid const &id) {
+        if (auto found = players::session(id))
+            return found;
+        return admins::session(id);
+    }
+    void
+    disconnected(qb::uuid const &id) {
+        ++g_end->told;
+        players::disconnected(id);
+        admins::disconnected(id);
+    }
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A bare registry, which a program may copy: the copy holds the sessions of its source.
+class CopiedRegistry;
+using CopiedSession = EndingSession<CopiedRegistry>;
+class CopiedRegistry : public qb::io::async::io_handler<CopiedRegistry, CopiedSession> {
+public:
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+class ASessionEndsWithItsServer : public LoopCensus {
+protected:
+    EndBook                          book;
+    std::vector<qb::io::tcp::socket> peers;
+
+    void
+    SetUp() override {
+        LoopCensus::SetUp();
+        g_end = &book;
+    }
+    void
+    TearDown() override {
+        for (auto &peer : peers)
+            peer.close();
+        qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_TRUE(qb::test::buried_intact()) << "a server that had ended was written";
+        LoopCensus::TearDown();
+        g_end = nullptr;
+    }
+
+    /// A server of qb's that listens, `count` peers connected and their sessions registered.
+    template <typename ServerT>
+    ServerT *
+    serving(std::size_t count) {
+        auto *server = new ServerT;
+        EXPECT_EQ(server->transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        const auto port = server->transport().local_endpoint().port();
+        server->start();
+        for (std::size_t n = 0; n < count; ++n)
+            EXPECT_EQ(peers.emplace_back().connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return server->session_count() == count; })) << "the sessions were never registered";
+        return server;
+    }
+
+    /// A connected pair: the accepted side for a registry to take, its peer kept by the case.
+    qb::io::tcp::socket
+    accepted() {
+        qb::io::tcp::listener listener;
+        qb::io::tcp::socket   taken;
+        EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        EXPECT_EQ(peers.emplace_back().connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+        EXPECT_EQ(listener.accept(taken), qb::io::SocketStatus::Done);
+        return taken;
+    }
+
+    /// Whether `peer` reads the end of its connection: an end of stream, or a reset.
+    static bool
+    reads_its_end(qb::io::tcp::socket &peer) {
+        peer.set_nonblocking(true);
+        char byte = 0;
+        return qb::io::test::pump_until([&] {
+            const int got = peer.read(&byte, 1);
+            return got == 0 || (got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()));
+        });
+    }
+};
+
+} // namespace session_close_after_peer_test
+
+// The program holds a session, the server ends from outside every handler: the session ends with it -- its connection
+// closed at once, not when the program lets go --, and everything the program then asks of it is answered from the
+// session alone. Red before: the next dispatch asked the freed registry for the session's owner (tcp/client.h).
+TEST_F(ASessionEndsWithItsServer, ASessionTheProgramHoldsEndsWithItsServerAndReadsNothingOfItAfter) {
+    auto *server = serving<EndingServer>(2);
+    auto  held   = server->sessions().begin()->second;
+    delete server;
+    EXPECT_EQ(book.destroyed, 1) << "the session nobody held died with its server";
+    EXPECT_FALSE(held->is_connected());
+    EXPECT_FALSE(held->transport().is_open()) << "the session's connection outlived its server";
+    for (auto &peer : peers)
+        EXPECT_TRUE(reads_its_end(peer)) << "a peer of a server that ended did not read its end";
+
+    // What the program asks of it: each call returns, none reads the server, no handler follows.
+    held->disconnect();
+    *held << "late" << EndingSession<EndingServer>::Protocol::end;
+    held->publish("late", 4);
+    EXPECT_EQ(held->out().size(), 0u) << "a session that is over took output";
+    held->close_after_deliver();
+    held->pause_reading();
+    held->resume_reading();
+    held->ready_to_read();
+    held->ready_to_write();
+    held->start();
+    for (int pass = 0; pass < 50; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_FALSE(held->is_connected());
+    EXPECT_EQ(book.disconnected, 0) << "a session that ended with its server was told it disconnected";
+    EXPECT_EQ(book.messages + book.eof + book.pending_read + book.eos, 0);
+
+    // Given another transport and started again, it is not served: its server is gone for good.
+    held->reset();
+    EXPECT_FALSE(held->is_connected()) << "a reset brought back a session whose server had ended";
+    held->transport() = accepted();
+    held->start();
+    EXPECT_FALSE(held->is_connected()) << "a start brought back a session whose server had ended";
+    ASSERT_EQ(peers.back().write("again\n", 6), 6);
+    for (int pass = 0; pass < 50; ++pass) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(book.messages, 0) << "a session whose server had ended was dispatched";
+    held->disconnect();
+    for (int pass = 0; pass < 20; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_EQ(book.disconnected, 0);
+    held.reset();
+    EXPECT_EQ(book.destroyed, 2);
+}
+
+// The handler of a message ends the server: it is the last handler of its session, whatever follows the message in
+// the same read and whatever the handler did after -- a second line, its own disconnect(), output left in the raw
+// queue, a protocol it invalidated, a message past the size guard. Red before: dispose() built its frame in the freed
+// registry (four of five), and the second line's handler ran after the server's end (the first).
+TEST_F(ASessionEndsWithItsServer, AMessageHandlerThatEndsItsServerIsTheLastHandlerOfItsSession) {
+    for (const std::string_view then : {"two lines", "disconnects", "queues output", "invalidates its protocol", "an oversize message"}) {
+        book         = EndBook{};
+        auto *server = serving<EndingServer>(2);
+        for (auto &[id, session] : server->sessions())
+            session->set_max_message_size(64);
+        book.door = "message";
+        book.act  = [&] {
+            auto *const session = static_cast<EndingSession<EndingServer> *>(book.under); // the dispatch it is under owns it
+            delete server;
+            if (then == "disconnects")
+                session->disconnect();
+            else if (then == "queues output")
+                session->out() << "bye\n";
+            else if (then == "invalidates its protocol")
+                session->protocol()->not_ok();
+        };
+        const std::string wire = then == "an oversize message" ? "one\n" + std::string(200, 'x') + "\n" : std::string("one\ntwo\n");
+        for (auto &peer : peers) // whichever peer the session is of: both write, one session is left
+            ASSERT_EQ(peer.write(wire.data(), wire.size()), static_cast<int>(wire.size()));
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return book.destroyed == 2; })) << then;
+        pump(20ms);
+        EXPECT_EQ(book.messages, 1) << then << ": a handler ran after its server's end";
+        EXPECT_EQ(book.disconnected + book.eof + book.pending_read + book.eos, 0) << then;
+        for (auto &peer : peers)
+            peer.close();
+        peers.clear();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// The inactivity timer of a session the program holds stops with its server: its handler would run for a session that
+// is over, and its disconnect() asked the freed registry for the session's owner.
+TEST_F(ASessionEndsWithItsServer, TheInactivityTimerOfASessionTheProgramHoldsStopsWithItsServer) {
+    auto *server = serving<TimedEndingServer>(2);
+    auto  held   = server->sessions().begin()->second;
+    delete server;
+    EXPECT_EQ(held->getTimeout(), qb::duration::zero());
+    pump(150ms); // more than twice its timeout
+    EXPECT_EQ(book.timeouts, 0) << "the timer of a session whose server had ended ran its handler";
+    EXPECT_EQ(book.disconnected, 0);
+    held.reset();
+    EXPECT_EQ(book.destroyed, 2);
+}
+
+// A server on two registries whose session classes are built on one class: the class of a session says nothing of the
+// registry that holds it. Each registry tells its own sessions, so the handler of a session of either may release the
+// server. Red before: no frame was found, and the registry's erase read the freed table.
+TEST_F(ASessionEndsWithItsServer, AServerOnTwoRegistriesOfClassesBuiltOnOneMayBeReleasedInTheDisconnectHandler) {
+    for (const bool the_admin_leaves : {false, true}) {
+        book         = EndBook{};
+        auto *server = new ServerOfTwoLeaves;
+        ASSERT_NE(static_cast<ServerOfTwoLeaves::players &>(*server).registerSession(accepted()), nullptr);
+        ASSERT_NE(static_cast<ServerOfTwoLeaves::admins &>(*server).registerSession(accepted()), nullptr);
+        book.door = "disconnected";
+        book.act  = [&] {
+            delete server;
+        };
+        peers[the_admin_leaves ? 1 : 0].close();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return book.destroyed == 2; })) << "the admin leaves: " << the_admin_leaves;
+        EXPECT_EQ(book.disconnected, 1);
+        EXPECT_EQ(book.told, 0) << "a server its session's handler had released was told of that session's end";
+        for (auto &peer : peers)
+            peer.close();
+        peers.clear();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// A registry that was copied holds the sessions of its source: its end tells them nothing -- they go on being served
+// --, and the source's end ends those the copy still holds.
+TEST_F(ASessionEndsWithItsServer, ARegistryThatWasCopiedTellsNothingOfItsSourcesSessions) {
+    auto *source = new CopiedRegistry;
+    ASSERT_NE(source->registerSession(accepted()), nullptr);
+    ASSERT_NE(source->registerSession(accepted()), nullptr);
+    auto *copy = new CopiedRegistry(*source);
+    ASSERT_EQ(copy->session_count(), 2u);
+    delete copy;
+    EXPECT_EQ(book.destroyed, 0);
+    ASSERT_EQ(peers[0].write("one\n", 4), 4);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return book.messages == 1; })) << "the end of a copy ended a session of its source";
+
+    copy = new CopiedRegistry(*source);
+    delete source;
+    EXPECT_EQ(book.destroyed, 0) << "the copy holds them";
+    for (auto &peer : peers)
+        EXPECT_TRUE(reads_its_end(peer)) << "a session a copy held outlived its server";
+    for (auto &[id, session] : copy->sessions())
+        EXPECT_FALSE(session->is_connected());
+    delete copy;
+    EXPECT_EQ(book.destroyed, 2);
+    EXPECT_EQ(book.disconnected, 0);
+}
+
+// The server's own on(event::disconnected&&) -- its listening socket ended -- may release it. Red before:
+// input<acceptor>::dispose() wrote the acceptor after the handler.
+TEST_F(ASessionEndsWithItsServer, AServersOwnDisconnectHandlerMayReleaseIt) {
+    auto *server = serving<EndingServer>(2);
+    book.door    = "end";
+    book.act     = [&] {
+        delete server;
+    };
+    server->disconnect();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return book.destroyed == 2; }));
+    pump(20ms);
+    EXPECT_EQ(book.told, 1);
+    EXPECT_EQ(book.disconnected, 0);
+}
+
+// A destructor run at the server's end takes an owner of a session still to come: that session is counted as its turn
+// comes, never before, and ends with the server like one the program held from the start.
+TEST_F(ASessionEndsWithItsServer, ASessionADestructorTakesAnOwnerOfAtItsServersEndEndsWithIt) {
+    auto                                                   *server = serving<EndingServer>(3);
+    std::vector<std::weak_ptr<EndingSession<EndingServer>>> all;
+    for (auto &[id, session] : server->sessions())
+        all.push_back(session);
+    std::vector<std::shared_ptr<EndingSession<EndingServer>>> taken;
+    book.door = "destructor";
+    book.act  = [&] { // the first session to die takes an owner of each one still alive
+        for (auto &other : all)
+            if (auto owner = other.lock())
+                taken.push_back(std::move(owner));
+    };
+    delete server;
+    EXPECT_EQ(book.destroyed, 1);
+    ASSERT_EQ(taken.size(), 2u);
+    for (auto &session : taken) {
+        EXPECT_FALSE(session->is_connected());
+        EXPECT_FALSE(session->transport().is_open());
+    }
+    for (auto &peer : peers)
+        peer.close();
+    pump(20ms);
+    EXPECT_EQ(book.disconnected, 0);
+    taken.clear();
+    EXPECT_EQ(book.destroyed, 3);
+}
+
+// A session in a lingering close that the program holds: its linger ends with its server -- its bound released, its
+// connection closed at once --, never at the bound, on a session that is over.
+TEST_F(ASessionEndsWithItsServer, ALingeringSessionTheProgramHoldsEndsWithItsServer) {
+    auto *server = serving<EndingServer>(1);
+    auto  held   = server->sessions().begin()->second;
+    held->set_linger(5s);
+    book.door = "message";
+    book.act  = [&] {
+        *held << "bye" << EndingSession<EndingServer>::Protocol::end;
+        held->close_after_deliver();
+    };
+    ASSERT_EQ(peers[0].write("quit\n", 5), 5);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return held->lingering(); })) << "the session never lingered";
+    delete server;
+    EXPECT_FALSE(held->lingering()) << "the linger of a session whose server had ended went on";
+    EXPECT_FALSE(held->transport().is_open());
+    EXPECT_TRUE(reads_its_end(peers[0]));
+    EXPECT_EQ(book.disconnected, 0);
+    held.reset();
+    EXPECT_EQ(book.destroyed, 1);
+}

@@ -1366,3 +1366,70 @@ TEST(SessionRegistry, ARegistrationAndAnEraseAllocateWhatTheyDidUntilABroadcastL
     EXPECT_LE(listed[0], dense[0] + kCycles) << "a registration with the sessions listed: one place in the index at most";
     EXPECT_EQ(listed[1], dense[1]) << "an erase with the sessions listed allocates";
 }
+
+// The registry's end lets its sessions go one at a time, to tell each one somebody else still owns (Huly QB-1284): they
+// die in the order the table's own clear() destroys them, which is the order they died in when the table was destroyed
+// in place.
+namespace session_registry_test {
+struct dying_server;
+struct dying_session {
+    using base_io_t = dying_session;
+    struct transport_io_type {
+        void
+        close() noexcept {}
+    };
+    dying_session(dying_server &, std::vector<std::uint32_t> &order, std::uint32_t n)
+        : _order(order)
+        , _n(n) {}
+    ~dying_session() {
+        _order.push_back(_n);
+    }
+    transport_io_type &
+    transport() noexcept {
+        return _transport;
+    }
+    void
+    start() noexcept {}
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return chosen(_n);
+    }
+    void
+    disconnect() noexcept {}
+
+private:
+    std::vector<std::uint32_t> &_order;
+    std::uint32_t               _n;
+    transport_io_type           _transport;
+};
+struct dying_server : public qb::io::async::io_handler<dying_server, dying_session> {};
+} // namespace session_registry_test
+
+TEST(SessionRegistry, TheSessionsOfARegistryThatEndsDieInTheOrderItsTableClearsThem) {
+    using namespace session_registry_test;
+    for (const std::uint32_t count : {1u, 2u, 3u, 16u, 300u}) {
+        std::vector<std::uint32_t> at_the_end, at_a_clear;
+        {
+            dying_server ending;
+            for (std::uint32_t n = 1; n <= count; ++n)
+                ASSERT_NE(ending.registerSession(dying_session::transport_io_type{}, at_the_end, n), nullptr);
+        }
+        {
+            dying_server cleared;
+            for (std::uint32_t n = 1; n <= count; ++n)
+                ASSERT_NE(cleared.registerSession(dying_session::transport_io_type{}, at_a_clear, n), nullptr);
+            cleared.sessions().clear();
+        }
+        ASSERT_EQ(at_the_end.size(), count);
+        EXPECT_EQ(at_the_end, at_a_clear) << count << " sessions";
+    }
+}
+
+// A frame of a registry's lifetime is an automatic object of one call: never copied, moved or allocated, so that
+// frames end in the reverse of the order they were made in.
+static_assert(!std::is_copy_constructible_v<qb::io::async::detail::registry_lifetime::frame>);
+static_assert(!std::is_move_constructible_v<qb::io::async::detail::registry_lifetime::frame>);
+static_assert(!std::is_move_assignable_v<qb::io::async::detail::registry_lifetime::frame>);
+template <typename Frame>
+concept allocated_with_new = requires(qb::io::async::detail::registry_lifetime *owner) { new Frame(owner); };
+static_assert(!allocated_with_new<qb::io::async::detail::registry_lifetime::frame>);
