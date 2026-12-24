@@ -2958,8 +2958,10 @@ policy.
   three operators. One takes a `pipe<C> const &` with `C` DEDUCED, and `char`: a `pipe<char>`, exactly, or a class
   derived from it, by a derived-to-base conversion. One takes what converts to a pipe it holds -- `std::ref(pipe)`,
   `std::cref(pipe)`, a class's own conversion function -- through a `pipe<char> const volatile &`, a reference no
-  conversion that BUILDS a pipe reaches. One takes a class whose conversion does build a pipe (`operator pipe<char>()
-  const`), through a class it converts to and a `nlohmann::basic_json` does not. Each operand ranks as it did: every
+  conversion that BUILDS a pipe reaches. One takes a class whose conversion does build a pipe (`operator
+  pipe<char>()`): through the pipe itself, by a reference only a temporary binds to -- the conversion 3.3.0 asked --,
+  and with MSVC's own compiler, the one that holds a `qb::json` convertible to a pipe, through a class of pipe.h's
+  that such a class converts to and a `nlohmann::basic_json` does not. Each operand ranks as it did: every
   such call reads as before, a program's own `operator<<` for its class, or for a base of it, is preferred as before,
   and one for a class that is incomplete where it is used compiles as before. And none of the three
   takes an async io object (one whose class is built on an async base of qb's, read

@@ -29,6 +29,7 @@
  * any regression to a narrowing accessor fails loudly here instead of silently on the wire.
  */
 
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -490,6 +491,28 @@ union builds_as_a_union {
     }
 };
 
+/// A class that converts to ANYTHING it is asked for, by a conversion function that is a template with no constraint
+/// and fills what it is asked for.
+struct converts_to_anything {
+    template <typename Asked>
+    operator Asked() const {
+        Asked asked;
+        asked << "anything";
+        return asked;
+    }
+};
+
+/// A stream of a program's that takes a std::string_view and nothing that converts to one.
+struct takes_a_string_view_alone {
+    std::string got;
+    template <std::same_as<std::string_view> View>
+    takes_a_string_view_alone &
+    operator<<(View octets) {
+        got += octets;
+        return *this;
+    }
+};
+
 /// A stream of a program's whose operator<< is its own member: called by its name, `operator<<(stream, x)`, only
 /// pipe.h's operators are found.
 struct stream_with_a_member {
@@ -552,6 +575,16 @@ static_assert(sent_by_pipe_h<outlet, builds_as_a_union &>);
 static_assert(sent_by_pipe_h<outlet, builds_as_a_union const &>);
 // an empty braced list, the operator called by its name: an empty pipe, as the parameter of 3.3.0 made one
 static_assert(requires(outlet &stream) { ::operator<<(stream, {}); });
+// a class that converts to anything is asked for a pipe, by a name and as a temporary -- and by a CONST name with
+// every compiler but cl, whose operand is a class of pipe.h's (qb::allocator::detail::built_operand): a const object
+// converts to that class by its own function as well as by the class's constructor, and cl finds no operator
+static_assert(sent_by_pipe_h<outlet, converts_to_anything &>);
+static_assert(sent_by_pipe_h<outlet, converts_to_anything>);
+#if defined(_MSC_VER) && !defined(__clang__)
+static_assert(!sent_by_pipe_h<outlet, converts_to_anything const &>);
+#else
+static_assert(sent_by_pipe_h<outlet, converts_to_anything const &>);
+#endif
 // a qb::json is no pipe, whatever MSVC takes it to convert to; nor is a class that is not defined: it is asked nothing
 static_assert(!sent_by_pipe_h<outlet, qb::json const &>);
 static_assert(!sent_by_pipe_h<outlet, qb::json &>);
@@ -644,11 +677,12 @@ TEST(JsonPipe, WhatConvertsToAPipeItHoldsIsSentIntoAStreamAsItsOctets) {
 /**
  * @test A class whose conversion BUILDS a pipe -- `operator pipe<char>() const` -- is sent into a stream as the pipe it
  *       builds, as in 3.3.0: by a name, by a const name, as a temporary.
- * @brief The third operator takes a `qb::allocator::detail::built_pipe`, which such a class converts to and a
- *        `qb::json` does not: MSVC takes a `qb::json` for convertible to a pipe by the same kind of conversion, and it
- *        is told apart by the members every `nlohmann::basic_json` has (the static_asserts above hold with cl too).
- *        The class is asked as the operand is written -- a name, a const name, a temporary --, so a conversion function
- *        that is not const, or that a temporary alone has, answers as it did in 3.3.0; so does a union's.
+ * @brief The third operator takes the pipe such a class builds, by a reference only a temporary binds to
+ *        (`qb::allocator::detail::built_operand`): the conversion 3.3.0 asked, so the class is asked as the operand is
+ *        written -- a name, a const name, a temporary -- and a conversion function that is not const, or that a
+ *        temporary alone has, answers as it did in 3.3.0; so does a union's. cl takes a `qb::json` for convertible to
+ *        a pipe by the same kind of conversion: there, and there only, the operand is a class of pipe.h's that a json
+ *        does not convert to (the static_asserts above hold with cl too).
  */
 TEST(JsonPipe, AClassThatBuildsAPipeIsSentIntoAStreamAsThePipeItBuilds) {
     json_pipe_test::builds_a_pipe built;
@@ -681,6 +715,28 @@ TEST(JsonPipe, AClassThatBuildsAPipeIsSentIntoAStreamAsThePipeItBuilds) {
     json_pipe_test::stream_with_a_member stream;
     operator<<(operator<<(stream, {}), built);
     EXPECT_EQ(stream.got, "built");
+}
+
+/**
+ * @test A class that converts to anything it is asked for -- a conversion function that is a template with no
+ *       constraint -- is asked for a `pipe<char>` and sent as that pipe, as in 3.3.0: by a name, as a temporary, and by
+ *       a const name.
+ * @brief With the pipe itself as the operand nothing of qb's stands between the class and the pipe. With cl the operand
+ *        is a class of pipe.h's: a const object converts to it by its own function as well as by that class's
+ *        constructor, neither is the better one, and that one writing does not compile there (the static_assert above).
+ */
+TEST(JsonPipe, AClassThatConvertsToAnythingIsAskedForAPipe) {
+    json_pipe_test::converts_to_anything      anything;
+    json_pipe_test::takes_a_string_view_alone by_name, as_a_temporary;
+    by_name << anything;
+    as_a_temporary << json_pipe_test::converts_to_anything{};
+    EXPECT_EQ(by_name.got, "anything");
+    EXPECT_EQ(as_a_temporary.got, "anything");
+#if !defined(_MSC_VER) || defined(__clang__)
+    json_pipe_test::takes_a_string_view_alone by_const_name;
+    by_const_name << std::as_const(anything);
+    EXPECT_EQ(by_const_name.got, "anything");
+#endif
 }
 
 /**
