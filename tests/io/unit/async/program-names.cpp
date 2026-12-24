@@ -1747,6 +1747,36 @@ TEST(ProgramNames, ForwardingTheTwoIdsForgetsOnlyTheSessionThatCalled) {
     EXPECT_EQ(registry.session_count(), 0u);
 }
 
+/// A server of a 3.3.0 program: the id forms of its registry, and a one-argument `disconnected()` of its own, which its
+/// handlers call to end a user's session.
+struct own_disconnect_server;
+struct own_disconnect_session : quic::client<own_disconnect_session, own_disconnect_server> {
+    using client::client;
+};
+struct own_disconnect_server : quic::io_handler<own_disconnect_server, own_disconnect_session> {
+    using io_handler::disconnected; // the two id forms
+    int own = 0;
+    void
+    disconnected(own_disconnect_session &) {
+        ++own;
+    }
+};
+
+/**
+ * @test A QUIC server whose class declares a one-argument `disconnected()` of its own still forgets a session disposed
+ *       of, and its own function is not called
+ * @brief Huly QB-1284: dispose() asked the program's server class for the registry's object form: the program's own
+ *        one-argument function was called in its place, and the registry kept the session for good (3.3.0 called the id
+ *        forms: the registry held none, the program's own was called none).
+ */
+TEST(ProgramNames, AQuicServerWithADisconnectedOfItsOwnStillForgetsASessionDisposedOf) {
+    own_disconnect_server server;
+    ASSERT_NE(server.registerSession(1, 4), nullptr);
+    server.session_handle(1, 4)->dispose();
+    EXPECT_EQ(server.session_count(), 0u) << "the registry kept a session disposed of";
+    EXPECT_EQ(server.own, 0) << "the program's own disconnected() was called by qb";
+}
+
 TEST(ProgramNames, NestedDisposalRestoresTheOuterCaller) {
     owner registry;
     ASSERT_NE(registry.registerSession(5, 4), nullptr);

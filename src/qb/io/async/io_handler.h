@@ -43,32 +43,6 @@ template <typename _Derived>
 class with_timeout; // io.h: the inactivity timer a session may have (`use<T>::timeout`)
 
 namespace inactivity_name_ {
-/// Whether a session has a member NAMED `inactivity_timer_t`, whatever its access or kind (Huly QB-1248):
-/// lookup of the name in a class deriving from the session and from a fallback that declares it
-/// is ambiguous exactly when the session has one -- lookup precedes access checking. A final session cannot be
-/// derived from: the name is looked up in it directly, and only a public member type of that name is seen there --
-/// refused unless it names a usable public base; any other member of that name is ignored.
-/// A session whose destructor is `final` is declared `final` itself (its destructor's `final` is then
-/// redundant): the probe derives from it.
-struct fallback {
-    struct inactivity_timer_t {};
-};
-template <typename _Session>
-struct probe
-    : _Session
-    , fallback {};
-// A function template's deduction, not a requires-expression: MSVC 19.51 makes the ambiguity a hard error there (C2385).
-template <typename _Probe>
-std::false_type test(typename _Probe::inactivity_timer_t *); // found once: the fallback's alone
-template <typename _Probe>
-std::true_type test(...); // ambiguous: the session has one too
-/// A final session's: the name looked up in it, a public member type alone seen.
-template <typename _Session>
-concept names_it_publicly = requires { typename _Session::inactivity_timer_t; };
-template <typename _Session, bool = std::is_final_v<_Session>>
-struct declared : decltype(test<probe<_Session>>(nullptr)) {};
-template <typename _Session>
-struct declared<_Session, true> : std::bool_constant<names_it_publicly<_Session>> {};
 /// The `with_timeout` a named type is, or has as its one base, found by deduction: the timer the extraction stops,
 /// through that base -- never a `setTimeout()` the named type declares of its own, which may reach another timer, or
 /// none.
@@ -93,6 +67,15 @@ concept usable =
 /// refused it.
 template <typename _Session>
 struct usable_t : std::bool_constant<usable<_Session>> {};
+/// qb's mark (Huly QB-1248): a PUBLIC member type `inactivity_timer_t` that names a `with_timeout` -- one, or a class
+/// that has exactly one as a base, a reference to one too. Any other member of that name -- a type of the program's
+/// own, a data member, a name it keeps private -- is the program's, as in 3.3.0, and is left alone.
+template <typename _Session>
+concept names_a_timer = requires {
+    typename _Session::inactivity_timer_t;
+} && requires(std::remove_reference_t<typename _Session::inactivity_timer_t> &named) { inactivity_name_::as_timer(named); };
+template <typename _Session>
+struct names_a_timer_t : std::bool_constant<names_a_timer<_Session>> {};
 } // namespace inactivity_name_
 
 namespace detail {
@@ -444,9 +427,9 @@ public:
      * descriptor before it gives it away, and its inactivity timer stops -- the one it names (a public type
      * `inactivity_timer_t` naming a public base that is a `with_timeout`, or has exactly one as a base, stopped through
      * that `with_timeout`: a base a pointer to the session converts to -- one naming the session itself, or a type it
-     * only converts to, does not compile --; any other member of that name does not compile either, but in a final
-     * session, where only a public member type of that name is seen; a session whose destructor is `final` is declared
-     * `final`), else its public `use<T>::timeout` base, else a base template's; `getTimeout()` reads 0 after: one that
+     * only converts to, does not compile --; any other member of that name -- one that names no `with_timeout`, a data
+     * member, a private one -- is the program's, as in 3.3.0, and is left alone), else its public `use<T>::timeout`
+     * base, else a base template's; `getTimeout()` reads 0 after: one that
      * is still held somewhere is never dispatched for it again, nor timed out (its own `disconnect()` still ends it).
      * What it had read and not consumed stays in its buffer -- only the IO object leaves.
      *
@@ -524,13 +507,11 @@ private:
         // that a `use<S>::timeout` a session type keeps of its own is not taken for it), then the
         // `use<T>::timeout` base by its type, then the one a base template has, by deduction. Any other `with_timeout`
         // the session keeps, for something of its own, is left alone; a private one is out of reach, and stays armed.
-        // Any other member of that name -- a private alias, a data member, a name inherited twice -- is a compile error:
-        // ignored, it let another timer be stopped, or none. So is a name for the session
-        // itself, or for a type it only converts to: no base, a conversion reached another timer; and a
-        // base that is no `with_timeout` and has none: its own `setTimeout()` reached another timer, or none
-        // -- the named one is stopped through its `with_timeout`. A final session is out of the probe's
-        // reach: there a public member type alone is seen.
-        if constexpr (inactivity_name_::declared<_Session>::value) {
+        // The name is the mark only when it is public and names a `with_timeout` (`inactivity_name_::names_a_timer`):
+        // any other member of that name is the program's, as in 3.3.0, and the base-by-type rules below apply. A named
+        // `with_timeout` that is the session itself, or a type the session only converts to, is a compile error: no
+        // base, a conversion reached another timer -- the named one is stopped through its `with_timeout`.
+        if constexpr (inactivity_name_::names_a_timer_t<_Session>::value) {
             static_assert(inactivity_name_::usable_t<_Session>::value,
                           "inactivity_timer_t must name a public base of the session that is a with_timeout, or has exactly one: "
                           "the timer io_handler::extractSession() stops");
