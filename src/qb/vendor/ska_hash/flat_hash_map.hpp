@@ -341,7 +341,7 @@ struct AssignIfTrue<T, false> {
 };
 
 // qb local modification (Huly QB-1284): counted from the leading zeros, not smeared down bit by bit. Past the greatest
-// power of two the answer is 0, as upstream's: the Fibonacci policy makes two slots of it.
+// power of two the answer is 0, as upstream's; no policy asks it that.
 inline constexpr size_t greatest_power_of_two = ~(~size_t(0) >> 1);
 inline size_t
 next_power_of_two(size_t i) {
@@ -2217,8 +2217,11 @@ struct fibonacci_hash_policy {
 
     int8_t
     next_size_over(size_t &size) const {
-        size = std::max(size_t(2), detailv3::next_power_of_two(size));
-        return static_cast<int8_t>(64 - std::countr_zero(size)); // qb: a power of two: its log2 is read, not looked up (Huly QB-1284)
+        // qb local modification (Huly QB-1284): the power of two and its log2 from one count of leading zeros, where
+        // upstream smeared the bits down and looked the log2 up. Two slots at least, and past 2^63, as upstream's.
+        const int bits = size > detailv3::greatest_power_of_two ? 1 : static_cast<int>(std::bit_width(std::max(size, size_t(2)) - 1));
+        size           = size_t(1) << bits;
+        return static_cast<int8_t>(64 - bits);
     }
     void
     commit(int8_t val) {
