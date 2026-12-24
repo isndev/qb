@@ -805,9 +805,10 @@ public:
         }
     }
 
-    // qb local modification (Huly QB-1284): a range of the whole table goes as clear() lets it. Of any other, the values
-    // whose destructor may run code of the program's leave one by one, as in erase(): that destructor may search the table
-    // and walk it, it must not change it -- the range is slots.
+    // qb local modification (Huly QB-1284): a range of the whole table goes as clear() lets it. The values of any other,
+    // when their destructor may run code of the program's, leave the table together before the first of them dies: that
+    // destructor may search the table and walk it, it must not change it -- the range is slots. Values whose destructor may
+    // throw leave one by one, as in erase(); those whose move may throw die in their slots, as in 3.3.0.
     iterator
     erase(const_iterator begin_it, const_iterator end_it) {
         if (begin_it == end_it)
@@ -817,18 +818,13 @@ public:
                 clear();
                 return end();
             }
-            size_t       count = 0;
-            EntryPointer it    = begin_it.current;
-            for (EntryPointer at = it; at != end_it.current; ++at)
-                count += at->has_value();
-            for (; count; --count) {
-                while (it->is_empty())
-                    ++it;
-                erase(const_iterator(it));
-            }
-            while (it->is_empty())
-                ++it;
-            return {it};
+        }
+        if constexpr (!std::is_nothrow_destructible_v<T>) {
+            for (auto count = std::distance(begin_it, end_it); count; --count)
+                begin_it = iterator(erase(begin_it));
+            return {begin_it.current};
+        } else if constexpr (!qb::detail::dies_quietly_v<T> && std::is_nothrow_swappable_v<T>) {
+            return let_part_go(begin_it.current, end_it.current);
         } else {
             for (EntryPointer it = begin_it.current, end = end_it.current; it != end; ++it) {
                 if (it->has_value()) {
@@ -1061,6 +1057,45 @@ private:
                     it->value.~T();
             }
         } while (++it != end);
+    }
+
+    // The values of the slots [first, end), a part of the table, whose destructor may run code of the program's. The
+    // entries behind them take their final slots, each by a swap with the value that stands there -- marked with its rank,
+    // farther than any entry stands --; then the part leaves the table; then its values die, in the table's order.
+    iterator
+    let_part_go(EntryPointer first, EntryPointer end) {
+        using std::swap;
+        constexpr int8_t   out = -2, ranked = 64;
+        const int8_t       room = static_cast<int8_t>(std::min<ptrdiff_t>(end->distance_from_desired, end - first));
+        const EntryPointer back = end - room;
+        for (int8_t i = 0; i != room; ++i)
+            back[i].distance_from_desired = static_cast<int8_t>(ranked + i);
+        for (int8_t by = room; !end->is_at_desired_position(); ++end) {
+            by = std::min(by, end->distance_from_desired);
+            end->distance_from_desired -= by;
+            swap(end->distance_from_desired, (end - by)->distance_from_desired);
+            swap(end->value, (end - by)->value);
+        }
+        size_t count = 0;
+        for (EntryPointer it = first; it != back; ++count) {
+            it->distance_from_desired = out;
+            while ((++it)->is_empty()) {}
+        }
+        for (EntryPointer it = back; it != end; ++it)
+            it->distance_from_desired *= it->distance_from_desired < ranked ? 1 : -1;
+        num_elements -= count + room;
+        const auto die = [](EntryPointer it, int mark) {
+            while (it->distance_from_desired != mark)
+                ++it;
+            it->distance_from_desired = -1;
+            it->value.~T();
+            return it + 1;
+        };
+        for (; count; --count)
+            first = die(first, out);
+        for (int rank = 0; rank != room; ++rank)
+            die(back, -ranked - rank);
+        return {back};
     }
 
     // The slots of a table, out of it.
