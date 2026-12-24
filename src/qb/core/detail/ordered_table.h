@@ -37,16 +37,17 @@ struct no_value {};
 
 /**
  * @brief Entries in the order they came, each found by its key (Huly QB-1284).
- * @details The keys, and their values beside them, are vectors in insertion order; a hash map holds each live key's
- *          position. A lookup, an insertion and a removal read O(1) expected. A removal moves no other entry, so their
- *          order stays: the last entry leaves with the empty slots before it, the first one leaves its slot behind the
- *          walks, another a hole between the others. Once the holes outnumber the live entries the table is packed:
- *          every live entry moved down in order, its position recorded again. A pack of s slots follows at least
- *          (s + 1) / 2 removals since the last, so a removal pays O(1) amortized, and a walk visits at most twice as
- *          many slots as entries. The slots left behind are taken back when the table empties, and by a pack in place
- *          of a growth once they are half the vectors. `erase_if()` walks every entry once and packs as it goes. A walk
- *          (`for_each()`, `drain()`) visits the live entries in the order they came -- every slot with no test while
- *          none is empty, else one test a slot -- and packs nothing.
+ * @details The keys, and their values beside them, are vectors in insertion order. Up to `Scanned` of them, a lookup
+ *          compares them one after the other, which costs less than a hash; one more, and a hash map holds each live
+ *          key's position until the table empties. A lookup, an insertion and a removal read O(1) expected either way.
+ *          A removal moves no other entry, so their order stays: the last entry leaves with the empty slots before it,
+ *          the first one leaves its slot behind the walks, another a hole between the others. Once the holes outnumber
+ *          the live entries the table is packed: every live entry moved down in order, its position recorded again. A
+ *          pack of s slots follows at least (s + 1) / 2 removals since the last, so a removal pays O(1) amortized, and
+ *          a walk visits at most twice as many slots as entries. The slots left behind are taken back when the table
+ *          empties, and by a pack in place of a growth once they are half the vectors. `erase_if()` walks every entry
+ *          once and packs as it goes. A walk (`for_each()`, `drain()`) visits the live entries in the order they came --
+ *          every slot with no test while none is empty, else one test a slot -- and packs nothing.
  *
  *          `Key` is hashed by `std::hash` and compared by `==`; a test instantiates the table with keys that count what
  *          they read. A pack, a removal and `erase_if()` move and look up entries in steps that cannot fail: the
@@ -55,16 +56,57 @@ struct no_value {};
  *          whole again: its destructor may call the table back, and a moved-from value's does nothing. `erase_if()`,
  *          which drops values as it walks, takes only values with no destructor to run.
  */
-template <typename Key, typename Value>
+template <typename Key, typename Value, std::size_t Scanned = 8>
 requires(std::is_nothrow_move_constructible_v<Key> && std::is_nothrow_move_assignable_v<Key> && std::is_nothrow_move_constructible_v<Value>
          && std::is_nothrow_move_assignable_v<Value> && std::is_nothrow_invocable_v<std::hash<Key> const &, Key const &>
          && noexcept(std::declval<Key const &>() == std::declval<Key const &>()))
 class ordered_table {
     std::vector<Key>                    _keys;      ///< insertion order; a hole keeps its slot until a pack
     std::vector<std::optional<Value>>   _values;    ///< beside `_keys`, slot for slot; empty in a hole
-    qb::unordered_map<Key, std::size_t> _at;        ///< each live key's slot
+    qb::unordered_map<Key, std::size_t> _at;        ///< each live key's slot; empty while a lookup compares the keys
+    std::size_t                         _live  = 0; ///< the entries
     std::size_t                         _first = 0; ///< the first live entry's slot: those before it are left behind
     std::size_t                         _gaps  = 0; ///< the slots that hold no entry: those left behind, and the holes
+
+    static constexpr std::size_t kNowhere = ~std::size_t{0};
+
+    // Whether the hash map holds the entries' slots: always in a table that compares none.
+    [[nodiscard]] bool
+    indexed() const noexcept {
+        return Scanned == 0 || !_at.empty();
+    }
+    // The slot of `key` in a table with no index, or `kNowhere`.
+    [[nodiscard]] std::size_t
+    scan(Key const &key) const noexcept {
+        for (std::size_t slot = _first; slot < _keys.size(); ++slot)
+            if (_keys[slot] == key && _values[slot]) // a hole keeps the key it had
+                return slot;
+        return kNowhere;
+    }
+    [[nodiscard]] std::size_t
+    slot_of(Key const &key) const noexcept {
+        if (!indexed())
+            return scan(key);
+        const auto it = _at.find(key);
+        return it == _at.end() ? kNowhere : it->second;
+    }
+
+    // Every slot a lookup may compare is taken: the empty ones are taken back or, with none between the entries, the index
+    // is made, all of it or nothing.
+    QB_NOINLINE void
+    outgrow() {
+        if (_gaps != 0)
+            pack();
+        if (_keys.size() < Scanned)
+            return;
+        try {
+            for (std::size_t slot = 0; slot < _keys.size(); ++slot)
+                _at.try_emplace(_keys[slot], slot);
+        } catch (...) {
+            _at.clear();
+            throw;
+        }
+    }
 
     // The slots from `n` on dropped (no default construction asked of `Key`).
     void
@@ -100,7 +142,7 @@ class ordered_table {
     void
     release(std::size_t const at) noexcept {
         _values[at].reset();
-        if (_at.empty()) {
+        if (--_live == 0) {
             shrink(0);
             _first = 0;
             _gaps  = 0;
@@ -118,8 +160,29 @@ class ordered_table {
                 --_gaps;
             } while (!_values.back());
         }
-        if (_gaps - _first > _at.size())
+        if (_gaps - _first > _live)
             pack();
+    }
+
+    // A slot of its own at the end for `key`, which the index, if there is one, holds already.
+    template <typename... Args>
+    void
+    push(Key const &key, Args &&...args) {
+        if (_keys.size() == _keys.capacity() && _first * 2 >= _keys.size()) [[unlikely]] {
+            pack(); // half the slots are left behind: their room taken back rather than more
+            if (const auto it = _at.find(key); it != _at.end())
+                it->second = _keys.size();
+        }
+        const std::size_t slot = _keys.size();
+        try {
+            _keys.push_back(key);
+            _values.emplace_back(std::in_place, std::forward<Args>(args)...);
+        } catch (...) {
+            shrink(slot);
+            _at.erase(key);
+            throw;
+        }
+        ++_live;
     }
 
     // The walk of a table with empty slots. Out of line: the walk of one without holds no register for it.
@@ -156,11 +219,11 @@ public:
     /// The live entries.
     [[nodiscard]] std::size_t
     size() const noexcept {
-        return _at.size();
+        return _live;
     }
     [[nodiscard]] bool
     empty() const noexcept {
-        return _at.empty();
+        return _live == 0;
     }
     /// The slots a walk visits, the holes included: at most twice the live entries.
     [[nodiscard]] std::size_t
@@ -169,13 +232,13 @@ public:
     }
     [[nodiscard]] bool
     contains(Key const &key) const noexcept {
-        return _at.find(key) != _at.end();
+        return slot_of(key) != kNowhere;
     }
     /// The value of @p key, or null.
     [[nodiscard]] Value *
     find(Key const &key) noexcept {
-        const auto it = _at.find(key);
-        return it == _at.end() ? nullptr : std::addressof(*_values[it->second]);
+        const std::size_t slot = slot_of(key);
+        return slot == kNowhere ? nullptr : std::addressof(*_values[slot]);
     }
     /// Appends @p key with @p value unless the table holds @p key: false then, and nothing changes.
     bool
@@ -186,22 +249,26 @@ public:
     template <typename... Args>
     bool
     emplace(Key const &key, Args &&...args) {
-        const auto [it, fresh] = _at.try_emplace(key, _keys.size());
-        if (!fresh)
+        if (!indexed()) {
+            if (scan(key) != kNowhere)
+                return false;
+            if (slots() == Scanned) [[unlikely]]
+                outgrow();
+        }
+        if (indexed() && !_at.try_emplace(key, _keys.size()).second)
             return false;
-        if (_keys.size() == _keys.capacity() && _first * 2 >= _keys.size()) [[unlikely]] {
-            pack(); // half the slots are left behind: their room taken back rather than more
-            it->second = _keys.size();
-        }
-        try {
-            _keys.push_back(key);
-            _values.emplace_back(std::in_place, std::forward<Args>(args)...);
-        } catch (...) {
-            shrink(it->second);
-            _at.erase(it);
-            throw;
-        }
+        push(key, std::forward<Args>(args)...);
         return true;
+    }
+    /// Appends @p key, which the table does not hold: its caller has looked (`contains()`).
+    template <typename... Args>
+    void
+    append(Key const &key, Args &&...args) {
+        if (!indexed() && slots() == Scanned) [[unlikely]]
+            outgrow();
+        if (indexed())
+            _at.try_emplace(key, _keys.size());
+        push(key, std::forward<Args>(args)...);
     }
     /// Appends @p key with @p value, or replaces the value of the entry that holds @p key where it stands.
     void
@@ -220,12 +287,19 @@ public:
     [[nodiscard]] std::optional<Value>
     take(Key const &key) noexcept {
         std::optional<Value> taken;
-        const auto           it = _at.find(key);
-        if (it == _at.end())
-            return taken;
-        const std::size_t at = it->second;
-        taken.emplace(std::move(*_values[at]));
-        _at.erase(it);
+        std::size_t          at;
+        if (!indexed()) {
+            if (at = scan(key); at == kNowhere)
+                return taken;
+            taken.emplace(std::move(*_values[at]));
+        } else {
+            const auto it = _at.find(key);
+            if (it == _at.end())
+                return taken;
+            at = it->second;
+            taken.emplace(std::move(*_values[at]));
+            _at.erase(it);
+        }
         release(at);
         return taken;
     }
@@ -252,6 +326,7 @@ public:
             ++to;
         }
         shrink(to);
+        _live  = to;
         _first = 0;
         _gaps  = 0;
         return removed;
@@ -321,6 +396,7 @@ public:
         _keys.swap(other._keys);
         _values.swap(other._values);
         _at.swap(other._at);
+        std::swap(_live, other._live);
         std::swap(_first, other._first);
         std::swap(_gaps, other._gaps);
     }
