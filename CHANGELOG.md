@@ -2380,6 +2380,21 @@ policy.
   backend now tells nothing: a stop of a stream that has closed; a stop of a stream `reset_stream()` reset; a stop of an
   id that was never opened. A stop of an open stream is told at the call and the whole close after it, as before.
   Witnessed in `qb-io-test-system-quic-handshake` (`AStopIsToldBeforeTheWholeCloseNeverAfterIt`).
+- **A QUIC start whose TLS session OpenSSL could not set up is refused (Huly QB-1284).** The set-up read what some of
+  its calls answered and not the others, in 3.3.0 as well: when an allocation of one of those failed, the start went
+  on with a session set up in part. A client connected without sending its server name, so a server of several names
+  could answer for another; the name a certificate is checked against was not lost, and a client that verifies its
+  peer took no other's. A client was told that ALPN had failed, when it had offered no protocol; one left without the
+  name to check was told a failed handshake. A server closed on the client, or held a connection that never came up
+  until both sides' handshake timeout, 10 s. Now `connect()` throws, as when OpenSSL cannot make the session; the
+  error names the call, and a native backend whose start was refused can be started again. A server keeps nothing of
+  the connection, and the client's next packet makes it. A client given a server name longer than 255 octets, which
+  TLS cannot carry, connected without it: now `connect()` throws. A trust store that does not load still refuses no
+  start: the handshake refuses the peers it cannot verify, as before. A refused start leaves no entry of its own in
+  the thread's OpenSSL error queue. Witnessed in `qb-io-test-system-quic-native-alloc-failure`
+  (`ACallOpensslRefusesRefusesTheStartAndLeavesNothing`, one case a call,
+  `WhatTheProgramGaveWrongIsRefusedAndLeavesNoOpensslEntryOfItsOwn`, and
+  `ATrustStoreAnAllocationRefusedRefusesNoStartAndEveryPeerItCannotVerify`).
 - **A QUIC `reset_stream()` or `stop_stream()` that an allocation refuses leaves the stream as it was (Huly QB-1284).**
   Both calls acted, then made the event that tells the stream's close, in 3.3.0 as well: when that allocation failed the
   call threw with the stream already reset, or no longer read, and the close it should have told was not. The native

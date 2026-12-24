@@ -72,6 +72,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <thread>
 #include <string>
@@ -133,6 +134,48 @@ require_ssl_files() {
 ssl_files_available() {
     return require_ssl_files();
 }
+
+// SSL_CERT_FILE for the guard's lifetime; the previous value, or its absence, is restored after.
+class scoped_ssl_cert_file {
+public:
+    explicit scoped_ssl_cert_file(std::string const &file) {
+#ifdef _WIN32
+        char       *previous = nullptr; // _dupenv_s, not getenv: MSVC deprecates the latter (C4996)
+        std::size_t length   = 0;
+        if (_dupenv_s(&previous, &length, "SSL_CERT_FILE") == 0 && previous) {
+            _had_previous = true;
+            _previous     = previous;
+        }
+        std::free(previous);
+#else
+        if (char const *previous = std::getenv("SSL_CERT_FILE")) {
+            _had_previous = true;
+            _previous     = previous;
+        }
+#endif
+        assign(file.c_str());
+    }
+    ~scoped_ssl_cert_file() {
+        assign(_had_previous ? _previous.c_str() : nullptr);
+    }
+    scoped_ssl_cert_file(scoped_ssl_cert_file const &)            = delete;
+    scoped_ssl_cert_file &operator=(scoped_ssl_cert_file const &) = delete;
+
+private:
+    static void
+    assign(char const *value) {
+#ifdef _WIN32
+        _putenv_s("SSL_CERT_FILE", value ? value : "");
+#else
+        if (value)
+            ::setenv("SSL_CERT_FILE", value, 1);
+        else
+            ::unsetenv("SSL_CERT_FILE");
+#endif
+    }
+    bool        _had_previous = false;
+    std::string _previous;
+};
 
 // ---------------------------------------------------------------------------
 // teardown_rendezvous — order the END of a client/server socket pair across
