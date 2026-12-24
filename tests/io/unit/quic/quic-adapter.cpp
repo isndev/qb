@@ -13368,6 +13368,75 @@ TEST(QuicAdapterServer, TheClosesAServerMakesWhenItListensAgainComeInTheOrderOfT
                           }));
 }
 
+namespace quic_adapter_refresh_test {
+
+/// A class written against 3.3.0 that makes the first step of a start itself, by the name 3.3.0 gave it, before it
+/// starts again; it writes the connections it is told connected and closed.
+struct StartsAgainItself : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    std::string told;
+
+    void
+    again() {
+        refresh_native_backend_after_close();
+    }
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told += " +" + std::to_string(ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told += " -" + std::to_string(ev.connection_id);
+    }
+};
+
+} // namespace quic_adapter_refresh_test
+
+/**
+ * @test A class that calls refresh_native_backend_after_close(), 3.3.0's name, before it starts again still compiles,
+ *       and starts again
+ * @brief Huly QB-1284: the endpoint's protected `refresh_native_backend_after_close()` of 3.3.0 was gone, and a class
+ *        derived from the endpoint that called it no longer compiled. The name is back and makes the first step of a
+ *        start on a closed endpoint as it is today: a server whose listener's close came without its peers' is told
+ *        each peer's close as the call ends, in the order of their ids, the epoch moves, and the listen() that follows
+ *        tells none of them again. Not closed, the call does nothing.
+ */
+TEST(QuicAdapterServer, AClassThatRefreshesItsBackendAfterACloseBy330sNameStartsAgain) {
+    namespace t              = quic_adapter_refresh_test;
+    FakeQuicBackend     *raw = nullptr;
+    t::StartsAgainItself server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const auto listening = server.transport_epoch();
+    server.again(); // not closed: nothing
+    EXPECT_EQ(server.transport_epoch(), listening) << "the call moved the epoch of an endpoint that is not closed";
+
+    raw->queued_events.push_back(quic_adapter_lifetime_test::connected(6));
+    raw->queued_events.push_back(quic_adapter_lifetime_test::connected(5));
+    raw->stats.active_connections = 2;
+    server.poll();
+    raw->queued_events.push_back(
+        {qb::io::quic::backend_event::kind::connection_closed,
+         0,
+         0,
+         7,
+         "listener closed",
+         {},
+         qb::io::quic::disconnect_reason::application_close}); // the listener's close, without its peers'
+    server.poll();
+    ASSERT_EQ(server.told, " +6 +5 -0");
+
+    const auto closed = server.transport_epoch();
+    EXPECT_NO_THROW(server.again());
+    EXPECT_EQ(server.told, " +6 +5 -0 -5 -6") << "the closes the step keeps were not told as it ended";
+    EXPECT_NE(server.transport_epoch(), closed) << "the epoch did not move";
+
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.poll();
+    EXPECT_EQ(server.told, " +6 +5 -0 -5 -6") << "the start that followed told a close again";
+}
+
 namespace quic_adapter_index_test {
 
 /// A session of one's own that knows its stream id only: the registry keys it by the connection it was registered under.
