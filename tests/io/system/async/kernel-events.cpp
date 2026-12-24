@@ -807,8 +807,9 @@ TEST(KernelEvents, AWatchedNameIsToldOrRefused) {
 #endif
         // file_watcher's start(), whose handlers read the file: a line appended to it arrives.
         for (char16_t const *name : {u"caf\u00e9.txt", u"\u0141ukasz.txt"}) {
-            auto const file = at / name;
-            SCOPED_TRACE(::testing::PrintToString(file.u8string()));
+            auto const file      = at / name;
+            auto const file_name = file.u8string(); // printed as octets: a GoogleTest built before C++20 has no char8_t
+            SCOPED_TRACE(std::string(file_name.begin(), file_name.end()));
             {
                 std::ofstream seed(file, std::ios::binary);
             }
