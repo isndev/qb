@@ -4152,6 +4152,148 @@ TEST_F(AsyncIoBaseTest, InputWhoseMessageHandlerThrowsEndsWithHandlerError) {
     EXPECT_EQ(dispatched_over(10), 0u) << "the ended input is still dispatched";
 }
 
+namespace async_bases_framing_test {
+
+/// The first, a middle and the last of the sixteen messages one read of 64 octets brings: those before it were served,
+/// it is consumed, those after it stay in the input, and what the socket still holds is not read.
+template <typename Protocol, typename Probe>
+void
+the_message_that_throws_ends_its_read_wherever_it_stands() {
+    for (const std::size_t place : {0u, 7u, 15u}) {
+        SCOPED_TRACE("message " + std::to_string(place) + " of 16 throws");
+        auto  pair = make_stream_pair();
+        Probe probe{pair.probe};
+        ASSERT_NE(probe.base().template switch_protocol<Protocol>(probe), nullptr);
+        probe.throw_in = throws_in::message;
+        std::string text;
+        for (std::size_t i = 0; i < 16; ++i)
+            text += i == place ? "boom" : "okay";
+
+        probe.base().start();
+        ASSERT_TRUE(deliver(pair, text + "more"));
+        run_nowait_iterations();
+
+        ASSERT_EQ(probe.messages.size(), place + 1) << "a message after the one that threw was dispatched, or one before it was not";
+        EXPECT_EQ(probe.messages.back(), "boom");
+        EXPECT_EQ(probe.base().messages_processed(), place);
+        EXPECT_EQ(probe.pendingRead(), text.size() - 4u * (place + 1)) << "the message that threw was not consumed alone";
+        EXPECT_EQ(probe.base().bytes_read(), text.size()) << "the ended object read again";
+        EXPECT_EQ(probe.disconnected_events, 1u);
+        EXPECT_EQ(probe.last_disconnect_reason, kHandlerError);
+    }
+}
+
+} // namespace async_bases_framing_test
+
+TEST_F(AsyncIoBaseTest, InputWhoseMessageHandlerThrowsEndsItsReadWhereverTheMessageStands) {
+    the_message_that_throws_ends_its_read_wherever_it_stands<FourByteInputProtocol, PipeInputProbe>();
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseMessageHandlerThrowsEndsItsReadWhereverTheMessageStands) {
+    the_message_that_throws_ends_its_read_wherever_it_stands<FourByteDuplexProtocol, PipeDuplexProbe>();
+}
+
+namespace async_bases_framing_test {
+
+/// Consumes its messages itself (`should_flush()` false), before its handler; "boom" throws.
+template <typename Probe>
+class SelfConsumingProtocol : public qb::io::async::AProtocol<Probe> {
+public:
+    explicit SelfConsumingProtocol(Probe &io) noexcept
+        : qb::io::async::AProtocol<Probe>(io) {
+        this->set_should_flush(false);
+    }
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.pendingRead() >= 4u ? 4u : 0u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.messages.emplace_back(this->_io.in().begin(), size);
+        this->_io.flush(size);
+        if (this->_io.messages.back() == "boom")
+            throw probe_threw("self-consuming: on(message) threw");
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// Its one message hands the input over to a `SelfConsumingProtocol`; it is consumed after it, by the read pass.
+template <typename Probe>
+class HandingOverProtocol : public qb::io::async::AProtocol<Probe> {
+public:
+    explicit HandingOverProtocol(Probe &io) noexcept
+        : qb::io::async::AProtocol<Probe>(io) {}
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.pendingRead() >= 4u ? 4u : 0u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        Probe &io = this->_io;
+        io.messages.emplace_back(io.in().begin(), size);
+        EXPECT_NE(io.base().template switch_protocol<SelfConsumingProtocol<Probe>>(io), nullptr);
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// The read pass consumes a message by the rule of the protocol that framed it, the messages of one read framed by two
+/// protocols of opposite rules; and a message its protocol consumed is not consumed again when its handler throws.
+template <typename Probe>
+void
+each_message_is_consumed_by_the_rule_of_its_own_protocol() {
+    auto  pair = make_stream_pair();
+    Probe probe{pair.probe};
+    ASSERT_NE(probe.base().template switch_protocol<HandingOverProtocol<Probe>>(probe), nullptr);
+
+    probe.base().start();
+    ASSERT_TRUE(deliver(pair, "handtwo.thr.boomleft"));
+    run_nowait_iterations();
+
+    EXPECT_EQ(probe.messages, (std::vector<std::string>{"hand", "two.", "thr.", "boom"}));
+    EXPECT_EQ(probe.pendingRead(), 4u);
+    EXPECT_EQ(probe.base().messages_processed(), 3u);
+    EXPECT_EQ(probe.last_disconnect_reason, kHandlerError);
+}
+
+/// The message that ends its protocol is the last of its read: those after it are not dispatched.
+template <typename Protocol, typename Probe>
+void
+the_message_that_ends_its_protocol_ends_its_read(std::size_t const left_in_the_input) {
+    auto  pair = make_stream_pair();
+    Probe probe{pair.probe};
+    ASSERT_NE(probe.base().template switch_protocol<Protocol>(probe, true), nullptr);
+
+    probe.base().start();
+    ASSERT_TRUE(deliver(pair, "lastlostmore"));
+    run_nowait_iterations();
+
+    EXPECT_EQ(probe.messages, (std::vector<std::string>{"last"}));
+    EXPECT_EQ(probe.pendingRead(), left_in_the_input);
+    EXPECT_EQ(probe.disconnected_events, 1u);
+    EXPECT_EQ(probe.last_disconnect_reason, -1);
+}
+
+} // namespace async_bases_framing_test
+
+TEST_F(AsyncIoBaseTest, InputConsumesEachMessageByTheRuleOfItsOwnProtocol) {
+    each_message_is_consumed_by_the_rule_of_its_own_protocol<PipeInputProbe>();
+}
+
+TEST_F(AsyncIoBaseTest, DuplexConsumesEachMessageByTheRuleOfItsOwnProtocol) {
+    each_message_is_consumed_by_the_rule_of_its_own_protocol<PipeDuplexProbe>();
+}
+
+// input<> leaves the message that ended its protocol in the input; io<> consumes it.
+TEST_F(AsyncIoBaseTest, InputWhoseMessageEndsItsProtocolDispatchesNoMessageAfterIt) {
+    the_message_that_ends_its_protocol_ends_its_read<FourByteInputProtocol, PipeInputProbe>(12u);
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseMessageEndsItsProtocolDispatchesNoMessageAfterIt) {
+    the_message_that_ends_its_protocol_ends_its_read<FourByteDuplexProtocol, PipeDuplexProbe>(8u);
+}
+
 TEST_F(AsyncIoBaseTest, InputWhosePendingReadOrEofHandlerThrowsEndsWithHandlerError) {
     for (const auto which : {throws_in::pending_read, throws_in::eof}) {
         SCOPED_TRACE(which == throws_in::pending_read ? "on(pending_read)" : "on(eof)");

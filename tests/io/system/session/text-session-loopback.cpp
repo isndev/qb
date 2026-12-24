@@ -56,10 +56,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -973,6 +975,130 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     EXPECT_EQ(udp_throw.eofs, eofs_before) << "the server its handler ended was told on(eof), as one that goes on";
     async::listener::current.clear();
 }
+
+namespace text_session_udp_throw_test {
+
+/// A datagram object on `input<>` alone: the other base that reads, with a read pass of its own.
+template <typename Derived>
+class DatagramInput
+    : public async::input<Derived>
+    , public qb::io::transport::udp {
+public:
+    DatagramInput() {
+        static_cast<void>(this->template switch_protocol<typename Derived::Protocol>(static_cast<Derived &>(*this)));
+    }
+    ~DatagramInput() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
+    }
+};
+
+/// Takes lines on `Base`; a frame "boom" makes its handler throw, a frame "quit" makes it disconnect() the object first.
+template <template <typename> class Base>
+class ThrowingLines : public Base<ThrowingLines<Base>> {
+public:
+    using Protocol = CountedDatagramLines<ThrowingLines>;
+
+    void
+    on(typename Protocol::message &&msg) {
+        udp_throw.texts.emplace_back(msg.text);
+        if (msg.text == "quit")
+            this->disconnect();
+        if (msg.text == "quit" || msg.text == "boom")
+            throw std::runtime_error("datagram object: on(message) threw");
+    }
+    void
+    on(async::event::pending_read &&) {
+        ++udp_throw.pending;
+    }
+    void
+    on(async::event::eof &&) {
+        ++udp_throw.eofs;
+    }
+    void
+    on(async::event::disconnected &&evt) {
+        udp_throw.reasons.push_back(evt.reason);
+    }
+};
+
+template <typename Object>
+class ADatagramWhoseHandlerThrows : public ::testing::Test {
+protected:
+    std::unique_ptr<Object> object;
+    qb::io::udp::socket     peer;
+    qb::io::endpoint        to;
+
+    void
+    SetUp() override {
+        async::init();
+        udp_throw = {};
+        object    = std::make_unique<Object>();
+        ASSERT_EQ(object->transport().bind_v4(0, "127.0.0.1"), 0);
+        to = endpoint().as_in("127.0.0.1", object->transport().local_endpoint().port());
+        object->start();
+        ASSERT_TRUE(peer.init());
+        ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+    }
+    void
+    TearDown() override {
+        object.reset();
+        async::listener::current.clear();
+    }
+    void
+    send(std::string const &datagram) {
+        ASSERT_EQ(peer.write(datagram.data(), datagram.size(), to), static_cast<int>(datagram.size()));
+    }
+};
+
+struct BaseName {
+    template <typename Object>
+    static std::string
+    GetName(int) {
+        return std::is_same_v<Object, ThrowingLines<DatagramInput>> ? "input" : "io";
+    }
+};
+using Objects = ::testing::Types<ThrowingLines<async::udp::server>, ThrowingLines<DatagramInput>>;
+TYPED_TEST_SUITE(ADatagramWhoseHandlerThrows, Objects, BaseName);
+
+// The first, the middle or the last message of a datagram: those before it were served, nothing of the datagram is left
+// in the input, and the next datagram is read from its own start.
+TYPED_TEST(ADatagramWhoseHandlerThrows, IsDroppedFromTheMessageThatThrewWhereverItStands) {
+    for (std::size_t place = 0; place < 3; ++place) {
+        SCOPED_TRACE("message " + std::to_string(place) + " of 3 throws");
+        std::vector<std::string> frames{"one", "two", "end"};
+        frames[place]     = "boom";
+        udp_throw         = {};
+        const auto served = this->object->messages_processed();
+
+        ASSERT_NO_FATAL_FAILURE(this->send(frames[0] + '\n' + frames[1] + '\n' + frames[2] + '\n'));
+        ASSERT_TRUE(pump_until([] { return udp_throw.eofs == 1; }, std::chrono::seconds(2))) << "the read never came to its end";
+        frames.resize(place + 1);
+        EXPECT_EQ(udp_throw.texts, frames);
+        EXPECT_EQ(this->object->messages_processed() - served, place) << "the message that threw was counted as processed";
+        EXPECT_EQ(this->object->pendingRead(), 0u) << "the rest of the datagram was left in the input";
+        EXPECT_EQ(udp_throw.resets, 1u) << "the protocol the handler left part-way was not reset, once";
+        EXPECT_EQ(udp_throw.pending, 0u) << "the rest that was dropped was reported as an incomplete frame";
+
+        ASSERT_NO_FATAL_FAILURE(this->send("next\nlast\n"));
+        ASSERT_TRUE(pump_until([] { return udp_throw.eofs == 2; }, std::chrono::seconds(2))) << "the next datagram was not read";
+        frames.insert(frames.end(), {"next", "last"});
+        EXPECT_EQ(udp_throw.texts, frames);
+        EXPECT_EQ(this->object->messages_processed() - served, place + 2);
+        EXPECT_EQ(udp_throw.resets, 1u);
+        EXPECT_TRUE(udp_throw.reasons.empty()) << "the datagram object was ended";
+    }
+}
+
+// A handler that ended its object before it threw: that end stands, with its own reason.
+TYPED_TEST(ADatagramWhoseHandlerThrows, EndsTheObjectItsHandlerDisconnected) {
+    ASSERT_NO_FATAL_FAILURE(this->send("one\nquit\nlost\n"));
+    ASSERT_TRUE(pump_until([] { return !udp_throw.reasons.empty(); }, std::chrono::seconds(2))) << "the object went on";
+    EXPECT_EQ(udp_throw.reasons, (std::vector<int>{static_cast<int>(async::event::disconnect_reason::user_initiated)}));
+    EXPECT_EQ(udp_throw.texts, (std::vector<std::string>{"one", "quit"}));
+    EXPECT_EQ(udp_throw.resets, 0u) << "the datagram was dropped as if the object went on";
+    EXPECT_EQ(udp_throw.eofs, 0u);
+}
+
+} // namespace text_session_udp_throw_test
 
 namespace text_session_udp_timer_test {
 
