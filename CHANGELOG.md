@@ -655,7 +655,8 @@ policy.
   reads its own entries before it calls `qb::crypto`. Where OpenSSL queues nothing -- an AEAD tag that does not verify
   (`decrypt()`, `verify_token()`, `decrypt_with_metadata()`, `ecies_decrypt()`), an ECDSA signature that is not DER
   (`ec_verify()`); read on OpenSSL 3.5.7, 3.6.3 and 4.0.3 -- no call is made into the queue, which is as it was, as
-  in 3.3.0. A call that succeeds touches nothing (see Fixed).
+  in 3.3.0; where OpenSSL queues one entry for a refused tag (4.1), that entry alone is taken away. A call that
+  succeeds touches nothing (see Fixed).
 
 - **A digest OpenSSL refuses is an empty string, for `md5()`, `sha1()`, `sha256()` and `sha512()` of a string as of a
   stream (Huly QB-1284).** An empty string means the digest was not computed: a program that compares two digests
@@ -4582,8 +4583,9 @@ policy.
     `hmac()` given an empty key.
   - An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`,
     `ecies_decrypt()`), which a peer sends at will, and an ECDSA signature that is not DER run 3.3.0's code: OpenSSL
-    queues nothing for them (3.5.7, 3.6.3, 4.0.3), no call is made into the queue, and what the program held there
-    stays, marks included.
+    queues nothing for them (3.5.7, 3.5.10, 3.6.3, 4.0.3), no call is made into the queue, and what the program held
+    there stays, marks included. OpenSSL from 4.1 queues one entry for such a tag ("Provider routines::bad decrypt",
+    read on 4.1.1): there the queue's newest entry is taken away when it is that one, and only then.
   - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
     mark.
   - Not reached, in 3.3.0 as now: a call OpenSSL serves can leave an entry of OpenSSL's when an allocation was refused
@@ -4592,7 +4594,7 @@ policy.
 
   Witnessed in `qb-io-test-unit-crypto-reachable-edges` (`CryptoOpensslErrorQueue`:
   `ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty`,
-  `ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItWas`,
+  `ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItWas`, `ARefusedTagsOwnEntryIsTakenAwayAndNoOther`,
   `AKeyOperationNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusalThatNamesNoReasonLeavesNothingEither`,
   `NoCallThatSucceedsLeavesAnEntryOrTakesOne`; `CryptoReachableEdgesTest`: `AnIteratedDigestIsTheDigestOfTheDigest`,
   `AStreamDigestOnePartOfWhichIsRefusedIsEmpty`), `qb-io-test-unit-crypto-primitives`

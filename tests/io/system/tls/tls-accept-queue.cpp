@@ -818,6 +818,7 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
     qb::io::ssl::free_session(saved);
 }
 
+} // namespace tls_accept_queue_test
 // Context::client() and Context::server() make an SSL_CTX first, and OpenSSL may refuse it. The context is then empty,
 // and it says why: error() names the call and OpenSSL's reason, and the thread's queue is as it was found -- an empty
 // context with no error left OpenSSL's entry there, as in 3.3.0. Each allocation SSL_CTX_new() makes is refused in
@@ -862,5 +863,3 @@ TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFou
         EXPECT_GT(refused, 0) << "no refused allocation refused SSL_CTX_new(): the case proves nothing";
     }
 }
-
-} // namespace tls_accept_queue_test

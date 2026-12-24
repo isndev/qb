@@ -1170,8 +1170,9 @@ namespace detail {
  * A refusal for which OpenSSL queues nothing leaves the thread's queue as it was, with no call into it, as in 3.3.0:
  * an AEAD tag that does not verify -- `decrypt()`'s empty result and what is built on it, `verify_token()`,
  * `decrypt_with_metadata()`, `ecies_decrypt()` --, which a peer sends at will, and an ECDSA signature that is not DER
- * (`ec_verify()`). Read on OpenSSL 3.5.7, 3.6.3 and 4.0.3: none queues an entry for either. So is a refusal qb decides
- * without asking OpenSSL -- a token whose shape is wrong, a key of the wrong length: the queue is not touched.
+ * (`ec_verify()`). Read on OpenSSL 3.5.7, 3.6.3 and 4.0.3: none queues an entry for either; OpenSSL 4.1 queues one
+ * for the tag, which `refused_tag()` takes away alone. So is a refusal qb decides without asking OpenSSL -- a token
+ * whose shape is wrong, a key of the wrong length: the queue is not touched.
  *
  * What neither rule reaches, in 3.3.0 as now: a call OpenSSL SERVES can leave an entry of OpenSSL's when an
  * allocation was refused inside it and OpenSSL went on without it (`hmac()`, `hkdf()`, a key pair, a signature, a
@@ -1199,6 +1200,14 @@ public:
         failed();
         return what;
     }
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+    /// OpenSSL from 4.1 queues one entry for an AEAD tag that does not verify, "Provider routines::bad decrypt" (read
+    /// on 4.1.1; 3.5.7, 3.5.10, 3.6.3 and 4.0.3 queue none). The queue's NEWEST entry is taken away when it is that
+    /// one -- that library, that reason -- and only then: a provider that queues nothing, or a library older than the
+    /// headers, costs the program no entry of its own. Called by the tag's site on OpenSSL 4.1 and later alone;
+    /// compiled wherever OpenSSL can take one entry off the queue (ERR_pop(), 3.3), so that its case runs there.
+    void refused_tag() const noexcept;
+#endif
     /// failed(), then `what`, `name` and `then` followed by OpenSSL's text for the entry ("Failed to parse PEM key:
     /// error:1E08010C:DECODER routines::unsupported"). The queue is emptied before the text is built: an allocation
     /// that fails here leaves neither an entry nor a mark. The parts are C strings, a word each: the call, made on a
