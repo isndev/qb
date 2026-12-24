@@ -90,6 +90,8 @@ class ordered_table {
     slot_of(Key const &key) const noexcept {
         if (!indexed())
             return scan(key);
+        if (_live == 0) // always indexed: an empty table hashes nothing
+            return kNowhere;
         const auto it = _at.find(key);
         return it == _at.end() ? kNowhere : it->second;
     }
