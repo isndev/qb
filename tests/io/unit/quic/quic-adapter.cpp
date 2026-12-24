@@ -12725,10 +12725,41 @@ struct TellsFromItsOwnCode : DoomedByOneKind {
         endpoint::dispatch(qb::io::async::quic::event::connected{0, "h3"});
     }
 
+    /// Each of the endpoint's events, built in place and dispatched from the class's own code.
+    void
+    tell_now(qb::io::quic::backend_event::kind const which) {
+        namespace event = qb::io::async::quic::event;
+        using kinds     = qb::io::quic::backend_event::kind; // `kind` is the member that says which one runs the step
+        switch (which) {
+            case kinds::connected:
+                return endpoint::dispatch(event::connected{0, "h3"});
+            case kinds::connection_closed:
+                return endpoint::dispatch(event::connection_closed{});
+            case kinds::stream_started:
+                return endpoint::dispatch(event::stream_started{});
+            case kinds::stream_data:
+                return endpoint::dispatch(event::stream_data{});
+            case kinds::stream_data_acked:
+                return endpoint::dispatch(event::stream_data_acked{});
+            case kinds::stream_closed:
+                return endpoint::dispatch(event::stream_closed{});
+            case kinds::datagram:
+                return endpoint::dispatch(event::datagram{});
+            case kinds::stream_limit_raised:
+                return endpoint::dispatch(event::stream_limit_raised{});
+            case kinds::peer_stop_sending:
+                return endpoint::dispatch(event::peer_stop_sending{});
+        }
+    }
+
 protected:
     void
     after_dispatch_events() override {
         run_once(at_reap);
+    }
+    void
+    dispatch(qb::io::async::quic::event::peer_stop_sending const &) override {
+        told(qb::io::quic::backend_event::kind::peer_stop_sending);
     }
 };
 
@@ -12906,6 +12937,35 @@ TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromANamedEventsHandlerOrI
     EXPECT_DEATH(destroyed(from::a_named_event), t::refused_cleanly()) << "an event told by name";
     EXPECT_DEATH(destroyed(from::its_classes_own_dispatch), t::refused_cleanly()) << "a derived class's own dispatch";
     EXPECT_DEATH(destroyed(from::its_reap), t::refused_cleanly()) << "after_dispatch_events()";
+}
+
+/**
+ * @test Each of the endpoint's nine events a derived class dispatches from its own code runs under a frame
+ * @brief Huly QB-1284: the wrapper the endpoint gives a derived class (`endpoint::dispatch(event{...})`, a member
+ *        template) takes the endpoint's own events alone -- a type of the program's is left to the program's own
+ *        `dispatch` --, and it takes each of the nine: a kind it did not take would reach the endpoint's own empty
+ *        handler, called by its qualified name, and the class's handler would not run. One statement a kind: the
+ *        class's handler destroys the endpoint, and the wrapper's frame refuses it.
+ */
+TEST(QuicAdapterLifetimeDeathTest, EachEventADerivedClassDispatchesFromItsOwnCodeRunsUnderAFrame) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    namespace t          = quic_adapter_own_frame_test;
+    using kind           = qb::io::quic::backend_event::kind;
+    const auto destroyed = [](kind which) {
+        FakeQuicBackend *raw = nullptr;
+        auto             ep  = std::make_unique<t::TellsFromItsOwnCode>(make_fake(raw));
+        t::require(ep->connect(qb::io::uri{"quic://127.0.0.1:4433"}), "the endpoint connects");
+        ep->kind       = which;
+        ep->at_handler = [&ep] {
+            ep.reset();
+        };
+        ep->tell_now(which);
+        t::require(false, "the class's handler was not told, or the destruction did not stop the process");
+    };
+    for (const auto which :
+         {kind::connected, kind::connection_closed, kind::stream_started, kind::stream_data, kind::stream_data_acked, kind::stream_closed,
+          kind::datagram, kind::stream_limit_raised, kind::peer_stop_sending})
+        EXPECT_DEATH(destroyed(which), t::refused_cleanly()) << "kind " << static_cast<int>(which);
 }
 
 /**

@@ -3140,6 +3140,57 @@ suspend(async::detail::borrowed_task_awaiter<borrowed> &awaiter, std::coroutine_
 
 namespace program_names_test::detail {
 
+/// What a program dispatches for itself, beside the endpoint's events.
+struct tick {
+    int n = 0;
+};
+
+/// A class written against 3.3.0: a handler of the endpoint's it overrides, a `dispatch` of its own for a type of its
+/// own, and `using endpoint::dispatch;` so that both are in reach of its calls.
+class ticking : public quic::endpoint {
+public:
+    int connected = 0;
+    int ticks     = 0;
+
+    void
+    dispatch(tick const &told) {
+        ticks += told.n;
+    }
+    using quic::endpoint::dispatch;
+
+    void
+    run() {
+        dispatch(tick{2});                  // a temporary of its own type: its own function
+        dispatch(quic::event::connected{}); // an event of the endpoint's, built in place: its handler
+    }
+
+protected:
+    void
+    dispatch(quic::event::connected const &) override {
+        ++connected;
+    }
+};
+
+} // namespace program_names_test::detail
+
+/**
+ * @test A `dispatch` of the program's for a type of its own, beside the endpoint's, is the program's function
+ * @brief Huly QB-1284: the endpoint gained a member template `dispatch(Event &&)` -- the frame a derived class's own
+ *        dispatch of an event built in place runs under. It took every type: in a class that writes
+ *        `using endpoint::dispatch;` beside a `dispatch` of its own for a type of its own, a temporary of that type bound
+ *        to the template before the class's `const &` overload, and the class -- which compiled against 3.3.0 -- was
+ *        refused inside qb's header. The template takes the endpoint's own events alone: this file does not compile
+ *        without that.
+ */
+TEST(ProgramNames, ADispatchOfTheProgramsOwnTypeBesideTheEndpointsIsTheProgramsFunction) {
+    program_names_test::detail::ticking peer;
+    peer.run();
+    EXPECT_EQ(peer.ticks, 2) << "the program's own dispatch was not the function called";
+    EXPECT_EQ(peer.connected, 1) << "the endpoint's event did not reach its handler";
+}
+
+namespace program_names_test::detail {
+
 struct reading_file : async::file<reading_file> {
     int in = 0, transport = 0;
 };
