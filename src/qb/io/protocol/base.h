@@ -37,7 +37,7 @@
 #include <qb/system/allocator/pipe.h>
 #include "../config.h"
 #include "../async/protocol.h"
-// detail::octet_blocks compares blocks of octets with the vectors every processor of the architecture has.
+// qb::detail::octet_blocks compares blocks of octets with the vectors every processor of the architecture has.
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #define QB_OCTET_BLOCKS_SSE2 1
@@ -50,9 +50,7 @@
 #define QB_OCTET_BLOCKS_NEON 1
 #endif
 
-namespace qb::protocol::base {
-
-namespace detail {
+namespace qb::detail {
 
 /**
  * @brief Blocks of eight, sixteen and sixty-four octets compared with one value, on any architecture.
@@ -168,7 +166,9 @@ struct octet_blocks {
 using octet_blocks = portable_octet_blocks;
 #endif
 
-} // namespace detail
+} // namespace qb::detail
+
+namespace qb::protocol::base {
 
 /**
  * @class byte_terminated
@@ -241,7 +241,7 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
      * What `getMessageSize()` leaves: a read of up to 64 octets with no delimiter in the first 16, or a longer one with none
      * in the octets it looked at -- 4 where steps of 64 are compared here, 16 elsewhere. A block that would pass the last
      * octet is replaced by the sixteen that end the read: some octets are compared twice, none past the read is touched.
-     * @tparam Blocks `detail::octet_blocks`, named so that units built with vectors and without do not share this function.
+     * @tparam Blocks `qb::detail::octet_blocks`, named so that units built with vectors and without do not share this function.
      */
     template <typename Blocks>
     QB_NOINLINE static std::size_t
@@ -333,7 +333,7 @@ public:
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
             if (_offset != 0)
                 return __resume__(buffer);
-            using blocks           = detail::octet_blocks;
+            using blocks           = qb::detail::octet_blocks;
             const std::size_t size = buffer.size();
             if (size == 0)
                 return 0;

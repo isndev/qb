@@ -607,6 +607,6 @@ compare_blocks() {
  *       build's architecture and with the arithmetic any other one uses.
  */
 TEST(ProtocolBaseFraming, ABlockCompareAnswersForEachOfItsOctets) {
-    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::protocol::base::detail::octet_blocks>());
-    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::protocol::base::detail::portable_octet_blocks>());
+    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::detail::octet_blocks>());
+    ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::detail::portable_octet_blocks>());
 }
