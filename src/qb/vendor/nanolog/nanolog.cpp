@@ -824,12 +824,12 @@ struct SystemFile {
         int file = -1;
         return ::_wsopen_s(&file, name.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE) == 0 ? file : -1;
 #else
-        int file;
 #if defined(__BIONIC__) && defined(_LIBCPP_VERSION)
         constexpr int on_exec = O_CLOEXEC; // Android, where libc++ closes its files in such a child; no other library does
 #else
         constexpr int on_exec = 0;
 #endif
+        int file;
         do
             file = ::open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC | on_exec, 0666);
         while (file < 0 && errno == EINTR);
@@ -1017,7 +1017,7 @@ public:
         return m_file.is_open();
     }
 
-    // qb fork (Huly QB-1284): a line the file does not take -- the disk or a quota full, a size limit reached -- is
+    // qb fork (Huly QB-1284): a line the file does not take -- the disk or a quota full; leave_file() has the others -- is
     // dropped and counted, and so is each one after it until the file takes the count, which is all a line tries then: one
     // record formatted, one write. Until 3.4 a failed write was counted as bytes, under 0, which read as unsigned is past
     // every roll size: each line opened a next file, or, where that file could not be opened, ended the log.
@@ -1067,10 +1067,11 @@ private:
         return failure == 0;
     }
 
-    // qb fork (Huly QB-1284): after a write that failed, the next file, when the trouble is the current file's own -- at
-    // its size limit (`ulimit -f`), its descriptor closed by the program, its server gone --, not its disk's or its
-    // quota's, which the next file would share. Never from a file that took no line, so files are not made in a row where
-    // none can be written; nor from a pipe or a device, whose reader may come back.
+    // qb fork (Huly QB-1284): after a write that failed, the next file, when the trouble is the current file's own -- its
+    // descriptor closed by the program, its server gone, or its size limit (`ulimit -f`) in a program that ignores or
+    // handles SIGXFSZ, whose default ends the process at that write --, not its disk's or its quota's, which the next file
+    // would share. Never from a file that took no line, so files are not made in a row where none can be written; nor from
+    // a pipe or a device, whose reader may come back.
     bool
     leave_file() noexcept {
         if (!m_holds_a_line || !m_file.on_disk() || m_failure == ENOSPC)

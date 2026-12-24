@@ -317,7 +317,7 @@ struct NonGuaranteedLogger {
  * again 64 KiB further, until it can be: it ended the log, or the program. qb fork (Huly QB-1284), for either queue: a
  * line the log file does not take -- its disk or its quota full -- is dropped and counted, at one attempt to write a line,
  * and the file, once it takes a line again, first says how many, at CRIT, where they are missing: after the end of the
- * one it took in part, marked [cut]. A file that fails for a reason of its own (a size limit reached) is left for the
+ * one it took in part, marked [cut]. A file that fails for a reason of its own (its descriptor closed) is left for the
  * next one, which the line goes to -- once: the next is left only after it took a line. When the logger stops it tries a
  * last time to say how many. It made a next file for each line, or ended the log.
  */

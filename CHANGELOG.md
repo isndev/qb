@@ -2342,8 +2342,9 @@ policy.
   a quota, the process's file size limit -- was counted as bytes, below zero, which read as past every roll size: each
   later line opened a next file, empty, or, where that one could not be opened, ended the log for good. The line is
   dropped and counted now, each one after it costs one attempt, no file is made, and the log says how many are missing,
-  at CRIT, where they are, once it writes again -- by itself, or at a last attempt when the logger stops. A file at its
-  size limit, or whose descriptor the program closed, is left for the next one, and the line goes there. The logger
+  at CRIT, where they are, once it writes again -- by itself, or at a last attempt when the logger stops. A file whose
+  descriptor the program closed is left for the next one, and the line goes there; so is one at the size limit of a
+  process that ignores or handles `SIGXFSZ`, the signal that otherwise ends it at that write. The logger
   writes on a descriptor of its own instead of a `std::ofstream`. Witnessed in
   `qb-io-test-unit-guaranteed-logger-buffer`.
 
