@@ -1029,7 +1029,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **TLS is secure-by-default; prefer the value-semantic `qb::io::ssl::Context`.** `Context::client()` /
   `Context::server(cert,key).alpn({...})` — copy = share one `SSL_CTX`, **no user `SSL_CTX_free`**,
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
-  auto-creates a secure client one). The auto/Context client verifies the chain + hostname; `set_insecure()`
+  auto-creates a secure client one). The auto/Context client verifies the chain + hostname, against the system's
+  authorities -- since 3.4, on Windows, those Windows trusts (`trust(file)` adds one of yours, and answers first);
+  `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
   free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:546-580, :85, :97)_
   `socket::set_insecure()` is declared at `ssl/socket.h:1204`.

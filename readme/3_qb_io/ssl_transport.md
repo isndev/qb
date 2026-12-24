@@ -115,7 +115,8 @@ footguns of hand-rolled OpenSSL ownership are structurally impossible.
 <!-- src: qb/src/qb/io/tcp/ssl/context.h:157 -->
 
 It is **secure by default** and **fails closed**: `Context::client()` pins TLS 1.2+, loads the
-system trust store, and verifies the peer; a construction or configuration error (a missing cert, a
+system trust store ([on Windows, the authorities Windows trusts](#the-systems-authorities-and-windows)), and
+verifies the peer; a construction or configuration error (a missing cert, a
 bad cipher list) yields a falsy Context whose `error()` explains why — it never silently degrades to
 an insecure context.
 
@@ -503,6 +504,50 @@ int rc = c.connect_v4("127.0.0.1", 64388);
 To keep an `init(SSL*)` handle unverified — the shape every SSL test in the suite uses for a self-signed fixture — call `set_insecure()` before connecting. To keep *your own* verification policy, build a `qb::io::ssl::Context` and pass that instead: the `Context` path is honoured as written.
 
 <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1087 (apply_client_verification_ is unconditional), :807-826 (the branch is keyed on _ctx.native() == nullptr), :657-658 (SSL_VERIFY_PEER + hostname on the auto path), :1088 (connect state); qb/src/qb/io/tcp/ssl/socket.h:587-594 (init takes ownership of the SSL) -->
+
+#### The system's authorities, and Windows
+
+The system trust store is what OpenSSL's default locations hold: a file and a directory under its prefix, or the ones
+`SSL_CERT_FILE` and `SSL_CERT_DIR` name. On Windows nothing fills them. Until 3.4 a client there refused every public
+server with code 20, `unable to get local issuer certificate`, unless the program named a CA file.
+
+Since 3.4 qb also asks Windows, in four places: `Context::client()`, `Context::trust_system()`, a client socket given
+no context, and a QUIC client that verifies its server. The rule is one sentence: **qb trusts no authority that Windows
+would refuse for that role at that date.** When the peer's chain leads to no authority the context holds, Windows judges
+it, for a server or for a client as the connection has it. OpenSSL is then given the root that chain ends at, out of
+Windows' store `ROOT`, and verifies as it does everywhere. The limits Windows keeps beside a root -- its uses, the names
+it may sign for, the date it stops -- are applied by Windows.
+
+- **Your own authorities answer first.** A chain that leads to one of them is verified as before, and Windows is not
+  asked. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, what it names is trusted and nothing else.
+- **`trust(file)` adds.** `Context::client().trust("ca.pem")` trusts that file and the system. To trust your authorities
+  alone, do not load the system's: `Context::server(cert, key).trust("clients.pem")` does not, nor does
+  `Context::adopt(SSL_CTX_new(TLS_client_method()))` with `min_version()`, `verify()` and `trust()`.
+- **A server that calls `trust_system()` and asks its clients for a certificate** now accepts, on Windows, a client that
+  Windows trusts for client authentication. Until 3.4 it accepted none. Name your own authority instead if you mean your
+  own clients.
+- **Nothing is downloaded, and no revocation is checked.** Windows fetches some authorities only when one of its own
+  programs first needs them. A server whose authority is not in `ROOT` yet is refused with code 20: name a CA file for
+  it.
+- **The errors are OpenSSL's, unchanged:** 62 for a wrong name, 10 for an expired certificate, 20 for an authority nobody
+  trusts. If a call to Windows fails, nothing is added, the peer is refused with code 20, and the next connection asks
+  again.
+- **`ROOT` is followed.** An authority an administrator adds, removes or limits while the program runs counts for the
+  verifications that follow, a moment later: Windows tells the process of the change, in milliseconds as a rule.
+- **Not tested here:** an authority in Windows' `Disallowed` store, or one a group policy distrusts, is refused by Windows
+  as its documentation says. qb's tests do not write in those places.
+
+What it costs, as orders of magnitude on one machine: about a millisecond more for a connection that Windows has to
+judge, and some tens of milliseconds once, for the first of the process. A session resumed with `resume()` verifies
+nothing again, and your own authorities cost what they did.
+
+A hostile peer can make Windows work longer: with a chain of certificates that names one of Windows' authorities, about
+0.2 s of the thread for the largest chain, where OpenSSL alone took up to 0.06 s. The largest is what the connection
+takes, `SSL_get_max_cert_list()`: 100 kB by default; a QUIC client takes 64 kB. A client that verifies with the system's
+authorities is exposed, and a server only when it called `trust_system()` and asks its clients for a certificate.
+`SSL_CTX_set_max_cert_list(ctx.native(), n)` lowers it: an ordinary chain is under 10 kB.
+
+<!-- src: qb/src/qb/io/tcp/ssl/windows_trust.cpp -->
 
 #### Pre-handshake configuration
 
