@@ -464,6 +464,32 @@ TEST(ProtocolBaseFraming, AByteTerminatorIsFoundWhereverTheReadsCutALongerMessag
         }
 }
 
+/**
+ * @test An octet searched once is not searched again: a search with no delimiter in the octets received resumes after them.
+ * @brief A message that comes in many short reads is searched in a time proportional to its length: searched from its first
+ *        octet at each read, it takes the square. The answers are the same either way, and nothing else shows it: a delimiter is
+ *        written here over an octet already searched, and must not be seen.
+ */
+TEST(ProtocolBaseFraming, AByteTerminatorIsSearchedInTheOctetsReceivedSinceTheLastSearch) {
+    for (const std::size_t held :
+         {std::size_t{1}, std::size_t{7}, std::size_t{8}, std::size_t{16}, std::size_t{40}, std::size_t{64}, std::size_t{65}, std::size_t{100},
+          std::size_t{5000}})
+        for (const std::size_t more : {std::size_t{0}, std::size_t{3}, std::size_t{15}, std::size_t{16}, std::size_t{100}, std::size_t{5000}}) {
+            ProtocolProbe          probe;
+            LineTerminatedProtocol line{probe};
+            probe.append(std::string(held, 'x'));
+            ASSERT_EQ(line.getMessageSize(), 0u);
+            probe.in().begin()[held / 2] = '\n';
+            ASSERT_EQ(line.getMessageSize(), 0u) << "the " << held << " octets held were searched again";
+            probe.append(std::string(more, 'y'));
+            ASSERT_EQ(line.getMessageSize(), 0u) << "the " << held << " octets held were searched with the " << more << " behind them";
+            probe.in().begin()[held + more - 1] = '\n';
+            ASSERT_EQ(line.getMessageSize(), 0u) << "the " << more << " octets received second were searched again";
+            probe.append("zz\n");
+            ASSERT_EQ(line.getMessageSize(), held + more + 3) << held << " octets, " << more << ", then a message's last";
+        }
+}
+
 namespace {
 
 // Each octet of a block of `N` against `end`, one octet at a time, and the mask `Blocks` answers for the same octets. The
