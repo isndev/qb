@@ -95,6 +95,27 @@ template <typename _Session>
 struct usable_t : std::bool_constant<usable<_Session>> {};
 } // namespace inactivity_name_
 
+namespace detail {
+
+/// The sessions of a registry that ends, let go outside its table (`io_handler::end_()`): the table is taken out for
+/// two sessions or more; the one session of a table leaves it as in an erase -- its owner out of its entry, the entry
+/// erased, the owner last. Out of line: a registry that ends with no session pays a test, and its destructor stays
+/// small enough to be inlined where it was.
+template <typename Table>
+QB_NOINLINE void
+let_sessions_go(Table &sessions) noexcept {
+    if (sessions.size() > 1) {
+        Table leaving;
+        sessions.swap(leaving);
+    } else {
+        const auto only = sessions.begin();
+        const auto leaving(std::move(only->second));
+        sessions.erase(only);
+    }
+}
+
+} // namespace detail
+
 /**
  * @class io_handler
  * @ingroup Async
@@ -857,11 +878,13 @@ private:
     /// whatever it asks of it. And no session registered from then on: one a destructor registered there would die
     /// after what it reaches. registerSession() refuses it as past the cap: its transport closed, nothing allocated,
     /// nullptr.
+    /// A registry with no session lets none go: its destructor keeps that one test, and the rest is out of line
+    /// (`detail::let_sessions_go`).
     void
     end_() noexcept {
         _ending = true;
-        session_map_t leaving;
-        _sessions.swap(leaving);
+        if (!_sessions.empty())
+            detail::let_sessions_go(_sessions);
     }
 
 public:
