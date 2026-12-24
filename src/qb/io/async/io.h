@@ -1110,6 +1110,7 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
     /// ([except.ctor]): the datagram is cut and sealed, as for one an expression unwinds.
     template <typename... T>
+    QB_GNU_ALWAYS_INLINE
     type(operands_t, Base &object, T &&...operands)
         : type(object) {
         if constexpr (ByTheObject)
@@ -1173,7 +1174,7 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     }
 
     template <typename... T>
-    static type
+    QB_GNU_ALWAYS_INLINE static type
     of(Base &object, T &&...operands) {
         if constexpr (sizeof...(T) == 0)
             return type(begin_t{}, object);
@@ -3978,8 +3979,8 @@ public:
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
-    detail::datagram_builder<output, _Derived, true>
-    operator<<(T &&data) {
+    QB_GNU_ALWAYS_INLINE detail::datagram_builder<output, _Derived, true>
+                         operator<<(T &&data) {
         return detail::datagram_builder<output, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
@@ -5745,8 +5746,8 @@ public:
      */
     template <typename T>
     requires detail::answers_what_it_took<_Derived>
-    detail::datagram_builder<io, _Derived, true>
-    operator<<(T &&data) {
+    QB_GNU_ALWAYS_INLINE detail::datagram_builder<io, _Derived, true>
+                         operator<<(T &&data) {
         return detail::datagram_builder<io, _Derived, true>::of(*this, std::forward<T>(data));
     }
 
