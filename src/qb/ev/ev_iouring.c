@@ -88,6 +88,15 @@
 #define ECANCELED 125 /* Linux asm-generic/errno.h */
 #endif
 
+/* Two functions of this backend are written once and compiled twice, the non-blocking pass's copy apart from the
+ * blocking pass's (iouring_enter_submit_inline(), iouring_cq_drain_inline()). Forced, as ev_epoll.c forces its wait:
+ * left to the compiler, one function with several callers stays one copy, out of line. */
+#if ECB_GCC_VERSION(3, 1) || ECB_CLANG_VERSION(2, 8)
+#define EV_IOURING_INLINE static inline __attribute__((__always_inline__))
+#else
+#define EV_IOURING_INLINE static inline
+#endif
+
 /* Map a uring region; retry without MAP_POPULATE when populate fails (memory pressure, LXC, old kernels). */
 static void *
 iouring_mmap_region(int uring_fd, off_t off, size_t len) {
@@ -171,8 +180,12 @@ iouring_account_consumed(EV_P_ unsigned consumed) {
         iouring_to_submit -= consumed;
 }
 
-static int
-iouring_enter_submit(EV_P_ unsigned to_submit, const char *context) {
+/* One io_uring_enter that submits, compiled twice: in line in the non-blocking pass (iouring_poll()), which makes it
+ * once a pass as soon as one descriptor is ready -- its one-shot poll submitted again --, and out of line below for
+ * every other caller. Compiled once, its three callers kept it out of line, and that pass paid the call and the
+ * registers it saves: 22 instructions a pass over a ready descriptor (g++ 14, x86-64). */
+EV_IOURING_INLINE int
+iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context) {
     for (;;) {
         int r;
 
@@ -195,6 +208,12 @@ iouring_enter_submit(EV_P_ unsigned to_submit, const char *context) {
         ECB_MEMORY_FENCE_ACQUIRE;
         return r;
     }
+}
+
+/* the copy of a full submission ring's flush and of the blocking pass */
+ecb_noinline static int
+iouring_enter_submit(EV_P_ unsigned to_submit, const char *context) {
+    return iouring_enter_submit_inline(EV_A_ to_submit, context);
 }
 
 /* Peek one SQE slot; does not flush. Caller must ensure kernel has consumed SQEs if full. */
@@ -258,7 +277,7 @@ iouring_tfd_cb(EV_P_ ev_io *w, int revents) {
         break;
     }
     /* qev (qb Huly QB-1283): the timerfd names no deadline once an expiry was read -- it is one-shot,
-     * disarmed from then on. A read that found none is the callback of a completion iouring_poll answered by arming
+     * disarmed from then on. A read that found none is the callback of a completion iouring_poll_wait answered by arming
      * the timerfd again (timerfd_settime resets the count): it is armed for iouring_tfd_to, which stays. Reset there
      * too, the next pass with that same deadline -- the usual one: the timer still pending -- armed it once more. */
     if (n == (ssize_t) sizeof(val))
@@ -302,10 +321,13 @@ iouring_modify(EV_P_ int fd, int oev, int nev) {
  * (the one a POLL_REMOVE cancelled), change nothing (Huly QB-1283).
  * The loop's own timerfd is not counted there: its expiry is fed and re-armed like any
  * descriptor's, and noted in *tfd_fired -- told apart by its descriptor, the one thing a
- * completion carries. It says a deadline passed, not which pass's: iouring_poll reads the
- * clock against its own (qb Huly QB-1283). */
-static unsigned
-iouring_cq_drain(EV_P_ int *tfd_fired) {
+ * completion carries. It says a deadline passed, not which pass's: iouring_poll_wait reads the
+ * clock against its own (qb Huly QB-1283).
+ * Compiled twice (qb Huly QB-1284): the blocking pass's copy counts and notes, iouring_cq_drain(); the non-blocking
+ * pass reads neither answer, and its copy, iouring_cq_drain_quiet(), counts nothing and compares no descriptor with the
+ * timerfd's. */
+EV_IOURING_INLINE unsigned
+iouring_cq_drain_inline(EV_P_ int *tfd_fired) {
     ECB_MEMORY_FENCE_ACQUIRE;
     unsigned head    = *iouring_cq_head;
     unsigned mask    = *iouring_cq_ring_mask;
@@ -390,6 +412,38 @@ iouring_cq_drain(EV_P_ int *tfd_fired) {
     return told;
 }
 
+static unsigned
+iouring_cq_drain(EV_P_ int *tfd_fired) {
+    return iouring_cq_drain_inline(EV_A_ tfd_fired);
+}
+
+ecb_noinline static void
+iouring_cq_drain_quiet(EV_P) {
+    int tfd_fired; /* written, never read: the store and the test before it are not compiled */
+
+    (void) iouring_cq_drain_inline(EV_A_ & tfd_fired);
+}
+
+/* Brings into the ring what the kernel holds back from it: the completions that found it full (IORING_SQ_CQ_OVERFLOW:
+ * a kernel with IORING_FEAT_NODROP keeps them aside), and those that wait for this task to enter the kernel
+ * (IORING_SQ_TASKRUN, under COOP_TASKRUN -- qev QB-81). The loop wakes through poll(2) on the ring and never enters for
+ * completions, so without this an overflow would leave descriptors untold, and a loop that spins in user space would
+ * see a ready descriptor only at the scheduler's tick. One io_uring_enter(GETEVENTS), the loop's lock released around
+ * it as around every other; the caller drains again. */
+ecb_noinline static void
+iouring_enter_getevents(EV_P) {
+    for (;;) {
+        int r;
+
+        EV_RELEASE_CB;
+        r = sys_io_uring_enter(iouring_fd, 0, 0, IORING_ENTER_GETEVENTS, 0, 0);
+        EV_ACQUIRE_CB;
+        if (r < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+}
+
 /* Whether the deadline timerfd runs on the loop's clock (qb Huly QB-1283). It is created on
  * EV_MONOTONIC_CLOCK and armed ABSOLUTE with the loop's time, which is that clock's only when the loop has it -- built
  * with EV_USE_MONOTONIC and clock_gettime() answering. Without it the loop's clock is the wall clock, a deadline of
@@ -404,8 +458,10 @@ iouring_tfd_on_loop_clock(void) {
 #endif
 }
 
-static void
-iouring_poll(EV_P_ ev_tstamp timeout) {
+/* The pass that waits: a timeout above none, or none at all (below 0). iouring_poll() makes the non-blocking pass
+ * itself. */
+ecb_noinline static void
+iouring_poll_wait(EV_P_ ev_tstamp timeout) {
     /* qev (Huly QB-81): arm the timerfd ONLY when this poll will sleep. The timerfd is the
      * wake-up source of a BLOCKING wait (poll(2) on the ring fd, aligned with the earliest
      * deadline); libev's own timers are judged on mn_now every pass and never depend on it.
@@ -446,9 +502,6 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
         }
     }
 
-    /* Must sleep until a CQ event (POLL_ADD one-shots, timerfd, other fds). */
-    int blocking = (timeout < 0.) || (timeout > 0.);
-
     int      ret = 0;
     unsigned told;
 
@@ -460,82 +513,59 @@ iouring_poll(EV_P_ ev_tstamp timeout) {
      * the time it has left. Every watcher stopped or changed before a pass submits such a remove: that pass's wait
      * ended at once, with nothing to tell, its timer unfired -- where epoll, poll, select and kqueue wait. */
 again:
-    /* Wait for completion traffic on the ring fd (avoids GETEVENTS with min_complete
-     * when nothing is in flight, which can misbehave). Skip sleep if CQ already has work. */
-    if (blocking) {
-        ECB_MEMORY_FENCE_ACQUIRE;
-        if (*iouring_cq_head == *iouring_cq_tail) {
-            struct pollfd pfd;
-            int           pms;
-            double        msd;
+    /* Sleep until a CQ event (POLL_ADD one-shots, timerfd, other fds): wait for completion traffic on the ring fd
+     * (avoids GETEVENTS with min_complete when nothing is in flight, which can misbehave). Skip sleep if CQ already
+     * has work. */
+    ECB_MEMORY_FENCE_ACQUIRE;
+    if (*iouring_cq_head == *iouring_cq_tail) {
+        struct pollfd pfd;
+        int           pms;
+        double        msd;
 
-            pfd.fd      = iouring_fd;
-            pfd.events  = (short) (POLLIN | POLLERR | POLLHUP);
-            pfd.revents = 0;
-            if (timeout < 0.)
-                pms = -1;
-            else if (tfd_to > now) {
-                /* The time left to this pass's own deadline, in milliseconds rounded UP: the backstop of the
-                 * timerfd, which is armed for that deadline or an earlier one and wakes this poll, through the ring,
-                 * at its own resolution. */
-                msd = (tfd_to - now) * 1000. + 0.9999;
-                if (msd >= (double) INT_MAX)
-                    pms = INT_MAX;
-                else
-                    pms = (int) msd;
-            } else
-                pms = 0; /* the deadline already passed: poll once without sleeping */
-            for (;;) {
-                EV_RELEASE_CB;
-                ret = poll(&pfd, 1, pms);
-                EV_ACQUIRE_CB;
-                if (ret < 0 && errno == EINTR) {
-                    return;
-                }
-                if (ret < 0) {
-                    ev_syserr("(libev) poll (io_uring fd)");
-                }
-                if (ecb_expect_false(pfd.revents & (POLLERR | POLLNVAL | POLLHUP))) {
-                    ev_syserr("(libev) io_uring fd poll error");
-                }
-                break;
+        pfd.fd      = iouring_fd;
+        pfd.events  = (short) (POLLIN | POLLERR | POLLHUP);
+        pfd.revents = 0;
+        if (timeout < 0.)
+            pms = -1;
+        else if (tfd_to > now) {
+            /* The time left to this pass's own deadline, in milliseconds rounded UP: the backstop of the
+             * timerfd, which is armed for that deadline or an earlier one and wakes this poll, through the ring,
+             * at its own resolution. */
+            msd = (tfd_to - now) * 1000. + 0.9999;
+            if (msd >= (double) INT_MAX)
+                pms = INT_MAX;
+            else
+                pms = (int) msd;
+        } else
+            pms = 0; /* the deadline already passed: poll once without sleeping */
+        for (;;) {
+            EV_RELEASE_CB;
+            ret = poll(&pfd, 1, pms);
+            EV_ACQUIRE_CB;
+            if (ret < 0 && errno == EINTR) {
+                return;
             }
-            /* none ready at its timeout -- one capped at INT_MAX ms is not the deadline's, and one of -1 never ends:
-               the wait is over, no time left. Written into `timeout`, where the block after the drains
-               finds none and ends the pass; the test that enters that block needs no change, so a non-blocking pass
-               runs no more code. A flag of its own, `blocking` cleared here, or that test reading `timeout` each
-               made clang 19's NOWAIT pass slower. */
-            if (ret == 0 && pms >= 0 && pms < INT_MAX)
-                timeout = EV_TS_CONST(0.);
+            if (ret < 0) {
+                ev_syserr("(libev) poll (io_uring fd)");
+            }
+            if (ecb_expect_false(pfd.revents & (POLLERR | POLLNVAL | POLLHUP))) {
+                ev_syserr("(libev) io_uring fd poll error");
+            }
+            break;
         }
+        /* none ready at its timeout -- one capped at INT_MAX ms is not the deadline's, and one of -1 never ends:
+           the wait is over, no time left. Written into `timeout`, where the block after the drains
+           finds none and ends the pass. */
+        if (ret == 0 && pms >= 0 && pms < INT_MAX)
+            timeout = EV_TS_CONST(0.);
     }
 
     told = iouring_cq_drain(EV_A_ & tfd_fired);
 
-    /* If the CQ ring overflowed (more completions than ring slots — easy to hit
-     * with many ready fds), modern kernels (IORING_FEAT_NODROP) park the surplus
-     * in a kernel-side backlog and raise IORING_SQ_CQ_OVERFLOW. That backlog is
-     * only migrated into the visible ring by an io_uring_enter(GETEVENTS); our
-     * normal wakeup uses poll(2) on the ring fd and never enters for completions,
-     * so without this flush an overflow could silently stall fds.
-     * IORING_SQ_TASKRUN (qev QB-81) is the other reason to enter: under COOP_TASKRUN the
-     * completions of a loop spinning in user space sit in the kernel's task work until this
-     * task enters the kernel, and this flag says some do. One GETEVENTS posts them into the ring
-     * and the drain below picks them up in this same pass. */
+    /* what the kernel holds back from the ring (iouring_enter_getevents()), picked up in this same pass */
     ECB_MEMORY_FENCE_ACQUIRE;
     if (ecb_expect_false(*iouring_sq_flags & (IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN))) {
-        for (;;) {
-            int r;
-            /* release the loop lock around the syscall, like every other
-             * io_uring_enter in this backend (release_cb/acquire_cb contract). */
-            EV_RELEASE_CB;
-            r = sys_io_uring_enter(iouring_fd, 0, 0, IORING_ENTER_GETEVENTS, 0, 0);
-            EV_ACQUIRE_CB;
-            if (r < 0 && errno == EINTR)
-                continue;
-            break;
-        }
-
+        iouring_enter_getevents(EV_A);
         told += iouring_cq_drain(EV_A_ & tfd_fired);
     }
 
@@ -545,7 +575,7 @@ again:
        monotonic loop clock the time left there is none anyway. Without one the loop's clock is the wall clock -- the
        timerfd is not armed, and poll(2)'s timeout is the wake --, and one stepped back under the wait read as a whole
        wait more: the pass doubled. */
-    if (blocking && told == 0) {
+    if (told == 0) {
         /* woken by what changes nothing -- the CQ held it before the sleep, or it ended the sleep --, by the timerfd,
            or by poll(2)'s timeout, which left `timeout` none and so no time: the time left to this pass's own deadline
            decides. The timerfd's expiry leaves none when it was armed for that deadline; armed for an earlier pass's,
@@ -583,6 +613,37 @@ again:
             }
             goto again;
         }
+    }
+}
+
+/* qev (qb Huly QB-1284): the non-blocking pass -- EVRUN_NOWAIT, and every pass that has something to invoke already --
+ * is made here, and it is what it was before a blocking pass learnt to wait for its own deadline (QB-1283): what is
+ * pending is submitted, what completed is drained, what the kernel holds back is asked for. Nothing in it waits, so it
+ * has no deadline, counts nothing of what its completions told and does not tell the timerfd's apart: written in the
+ * one function that also waits, it set up that function's deadline, clock and counters, handed the drain a place for
+ * the timerfd's expiry and tested twice more whether it was to wait -- 24 instructions a pass over a quiet descriptor
+ * (g++ 14, x86-64), 46 over a ready one with the io_uring_enter that pass makes, and one per completion drained. A
+ * quiet pass is now a test of its timeout and three reads of the rings: it calls nothing. */
+static void
+iouring_poll(EV_P_ ev_tstamp timeout) {
+    if (ecb_expect_false(timeout != EV_TS_CONST(0.))) {
+        iouring_poll_wait(EV_A_ timeout);
+        return;
+    }
+
+    if (iouring_to_submit > 0)
+        do
+            (void) iouring_enter_submit_inline(EV_A_ iouring_to_submit, "(libev) io_uring_enter (submit)");
+        while (ecb_expect_false(iouring_to_submit > 0));
+
+    ECB_MEMORY_FENCE_ACQUIRE;
+    if (*iouring_cq_head != *iouring_cq_tail)
+        iouring_cq_drain_quiet(EV_A);
+
+    ECB_MEMORY_FENCE_ACQUIRE;
+    if (ecb_expect_false(*iouring_sq_flags & (IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN))) {
+        iouring_enter_getevents(EV_A);
+        iouring_cq_drain_quiet(EV_A);
     }
 }
 

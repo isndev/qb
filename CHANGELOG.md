@@ -655,6 +655,16 @@ policy.
 
 ### Changed
 
+- **A non-blocking pass of the event loop on io_uring costs less than in 3.3.0 (Huly QB-1284).** With
+  `QB_EV_BACKEND=iouring`, the loop makes its non-blocking pass -- what a core that polls every pass runs -- and its
+  blocking pass in two functions: the non-blocking one submits what is pending, drains what completed and asks for what
+  the kernel holds back, and carries nothing of the deadline a blocking pass waits for (under Fixed: the two io_uring
+  entries of Huly QB-1283, which had put that on every pass). Over a quiet ring it calls nothing. Instructions per
+  `listener::run(EVRUN_NOWAIT)`, 3.3.0 then now, g++ 14 on x86-64, counted with callgrind: one quiet descriptor 344
+  then 313; one ready descriptor 650 then 645; eight ready 2435 then 2388; a timer due beside a quiet descriptor 490
+  then 455. No allocation in any of them, as in 3.3.0. The epoll passes are unchanged by this entry (397, 533, 1429 and
+  539 for the same four, each under 3.3.0's 400, 541, 1472 and 546). The loop's own cases are in qev's suite.
+
 - **QUIC reads and flow-control credits share a deadline sample with the next write (Huly QB-1284).**
   When a read or a credit already requires a write, the listener can wait for that write to sample the deadline.
   An earlier timer pass or `next_timeout()` query refreshes just the pending connections. The drain still attempts
