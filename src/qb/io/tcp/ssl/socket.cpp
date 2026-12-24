@@ -835,6 +835,15 @@ namespace {
 // Written by `handCheck()` right before it answers, read by its caller right after.
 thread_local int handshake_kept_error = 0;
 
+/// Empties the thread's OpenSSL error queue, before a call SSL_get_error() judges by it. An empty one is left alone:
+/// emptying visits each of its slots. ERR_set_mark() answers 0 on an empty queue, and marks another, which goes with its
+/// entries. ERR_peek_error() would not say it: a slot taken and given no code answers 0, and hides what is behind it.
+void
+empty_error_queue() noexcept {
+    if (ERR_set_mark() != 0) [[unlikely]]
+        ERR_clear_error();
+}
+
 /// Whether a handshake step refused with ENOTCONN or EPIPE, nothing exchanged before it, met a TCP connect still under
 /// way, which Linux answers with a would-block and Windows with ENOTCONN (so does macOS, where OpenSSL takes it for a
 /// would-block by itself): the system gave the socket its local address, and holds no error for it. The connect's end is
@@ -869,10 +878,8 @@ socket::handCheck() noexcept {
     // OpenSSL requires an EMPTY thread error queue before an SSL I/O call for SSL_get_error() to be reliable: a stale
     // entry left by an unrelated op on this VirtualCore thread (many TLS sessions share one thread) can turn a benign
     // WANT_READ/WANT_WRITE into SSL_ERROR_SSL and tear down a healthy handshake. Clear it first -- and the system error,
-    // as write() does: what the SYSCALL arm reads is the call's own, or none (a step made again, Huly QB-1284). An empty
-    // queue is left alone: asking it, as SSL_get_error() does, costs a small part of emptying it.
-    if (ERR_peek_error() != 0) [[unlikely]]
-        ERR_clear_error();
+    // as write() does: what the SYSCALL arm reads is the call's own, or none (a step made again, Huly QB-1284).
+    empty_error_queue();
     qb::io::socket::set_last_errno(0);
     _handshake_retry  = false;
     _read_wants_write = write_first::no;
@@ -1387,7 +1394,7 @@ socket::read(void *data, std::size_t size) noexcept {
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
     if (ret == 1) {
-        ERR_clear_error();                 // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        empty_error_queue();               // so that SSL_get_error() is reliable (see handCheck)
         qb::io::socket::set_last_errno(0); // and the system error: what an arm reads is this read's own (Huly QB-1284)
         ret = SSL_read(ssl_handle(), data, static_cast<int>(size));
         // Whatever this read answers, data included: set again below when it must write first -- a component whose reading
@@ -1484,7 +1491,7 @@ socket::write(const void *data, std::size_t size) noexcept {
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
     if (ret == 1) {
-        ERR_clear_error(); // empty the thread error queue so SSL_get_error is reliable (see handCheck)
+        empty_error_queue(); // so that SSL_get_error() is reliable (see handCheck)
         qb::io::socket::set_last_errno(0);
         ret = SSL_write(ssl_handle(), data, static_cast<int>(size));
         // The system error cleared before it: what is read after the write is its own, or none.
