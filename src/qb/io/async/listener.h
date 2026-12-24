@@ -1440,9 +1440,9 @@ public:
         }
         // A drain of this listener still on the stack: one of its callbacks is destroying it. When the process is
         // ending under that callback (`exit()`) nothing returns there; when the callback returns, its drain reads
-        // this mark, on its own frame, and stops on a line that says so (`_drain_queued`).
+        // this mark, on its own frame, and stops on a line that says so (`_drain_queued`); `clear()` left it nothing.
         for (DrainFrame *frame = _drain_top; frame != nullptr; frame = frame->outer)
-            frame->left = 0, frame->listener_gone = true;
+            frame->listener_gone = true;
         if (detail::thread_loop_t &state = detail::thread_loop(); state.owner == this) {
             // From here the thread's loop is gone: what this listener owned was destroyed above, while it lived.
             // `owner` stays in the record, to be compared; nothing else of it names this listener any more.
