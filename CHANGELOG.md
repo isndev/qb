@@ -566,8 +566,8 @@ policy.
   lines it printed. The same unit, the control definition set, is the target of the entry's name: built and linked
   with the suite, so that the contract's unit is otherwise sound, compiled without coverage instrumentation, and
   listed in the global property `QB_BUILD_CONTRACT_TARGETS`, which the coverage targets build -- never in
-  `QB_TEST_TARGETS`. qb-io's five contracts hold `io_handler::extractSession()`'s refusals of a member
-  `inactivity_timer_t` it cannot use (under Changed). The verdict itself is held by
+  `QB_TEST_TARGETS`. qb-io's two contracts hold `io_handler::extractSession()`'s refusals of a member
+  `inactivity_timer_t` that names a timer it cannot use (under Changed). The verdict itself is held by
   `qb-io-test-unit-build-contract-verdict`, which judges planted outputs, nothing compiled: it fails when the verdict
   refuses the one error -- in GCC's form, coloured or not, MSVC's, beside a note and a source excerpt -- or accepts a
   unit that builds, a second error, another reason, a failure that printed no error line, a warning, or a severity
@@ -835,8 +835,8 @@ policy.
   allocates its place in it. A registry copied carries its sessions and its cap and no index -- the index's places name
   one another, and copied they named the source's --: the destination lists its sessions at its first broadcast that
   walks a sparse table. `io_handler` declares its two copy operations and no move: a move copies, as in 3.3.0, whose
-  declared destructor left none -- the source keeps its sessions, whose `server()` names it, and its index. `io_handler` is 56 bytes larger than in 3.3.0 (128 bytes on Linux
-  x86-64 with libstdc++).
+  declared destructor left none -- the source keeps its sessions, whose `server()` names it, and its index.
+  `io_handler` is 64 bytes larger than in 3.3.0 (136 bytes on Linux x86-64 with libstdc++).
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing,
   and is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the
   low one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the
@@ -1037,18 +1037,16 @@ policy.
   waits for that socket to read, or for the object's next read: name the peer, and the datagram is written without
   waiting for a writability.
 
-- **`io_handler::extractSession()` refuses at compile time a session whose member `inactivity_timer_t` names no timer it
-  can stop (Huly QB-1248).** `extractSession()` now stops the inactivity timer of the session it extracts (under Fixed:
+- **`io_handler::extractSession()` refuses at compile time a session whose member `inactivity_timer_t` names a timer it
+  cannot stop (Huly QB-1248).** `extractSession()` now stops the inactivity timer of the session it extracts (under Fixed:
   "A session whose transport was extracted is no longer dispatched, nor timed out"), and `inactivity_timer_t` is the
   name it reads first to find it: a public member type naming a public base of the session that is a `with_timeout`
   (`use<T>::timeout`) or has exactly one as a base, stopped through that `with_timeout`; an alias of a reference to the
-  base counts as the base. Any other member of that name -- a private alias, a data member, a function, an alias
-  template, a name inherited from two bases, a private one hiding a public one, one naming the session itself, a type
-  the session only converts to, a base that is no `with_timeout` and has none -- no longer compiles where the session
-  is extracted, the `static_assert`'s message its only error; in 3.3.0 the name meant nothing to qb. A final session
-  cannot be probed: only a public member type of that name is seen there (refused unless it names a usable public
-  base), and any other member of that name is ignored. A session whose destructor is `final` is declared `final` itself
-  to be extracted (its destructor's `final` is then redundant): the probe derives from it.
+  base counts as the base. A public one that names a `with_timeout` no public base of the session's is -- the session
+  itself, a type the session only converts to -- no longer compiles where the session is extracted, the
+  `static_assert`'s message its only error; in 3.3.0 the name meant nothing to qb. Any other member of that name -- a
+  type that is no `with_timeout` and has none, a data member, a function, a name the session keeps private -- is the
+  program's, as in 3.3.0, and is left alone: the session's timer is then found by its type.
 
 - **A TLS connection this side ends sends `close_notify` before the FIN, and never waits for the peer's: an OpenSSL
   peer reads a clean end of stream where it read an unexpected EOF (Huly QB-1270).** TLS has its own end of stream,
@@ -1886,6 +1884,26 @@ policy.
   out a session acts on the table the registry holds. A copy that throws leaves the registry as it was. The copy
   constructor and a registry never assigned do what they did. Witnessed in `qb-io-test-unit-session-registry`
   (`ARegistryAssignedLetsItsOldSessionsGoOutsideItsTable`).
+- **A TCP session ends with its server, and code of the program's that ends the server is the last qb runs on it (Huly
+  QB-1284).** A session outlives its server when somebody else owns it: the program (`server.session(id)` is a
+  `shared_ptr`), the dispatch it is under, a broadcast. In 3.3.0 it then read the freed server at its next dispatch --
+  the peer's close or its next octets, its own `disconnect()`, its inactivity timer --, whether it was still in
+  `sessions()` or had been erased, extracted, moved to another server's map or started again on a new socket. The
+  server's end now tells each session it registered, and each one put in its map that somebody else holds: its watcher
+  and its inactivity timer are stopped, its transport is closed, its `start()` starts nothing more, and
+  `on(event::disconnected&&)` is not called, as for the sessions that die with the server. A session in another
+  server's map ends with the server it names. The code that may end the server is any the server runs: a message
+  handler, `on(event::disconnected&&)` of the session or of the server itself, the `on(Session&)` and
+  `on(event::extracted&&)` hooks, a session's destructor, its constructor or its protocol's -- `registerSession()` then
+  returns `nullptr`, calls no hook, and leaves the transport it was given as it is --, and the `operator<<` or the
+  predicate a broadcast runs: the session being served gets the rest of its operands, no other gets anything. In 3.3.0
+  most of these went on to read or write the freed server (AddressSanitizer: heap-use-after-free). A session on
+  `tcp::client<Server>` is 24 bytes larger (280 on Linux x86-64 with libstdc++), a `tcp::server` 80 (264). What the
+  registry needs is held under reserved names (`__registry__`): a server, a session, a client or an acceptor of a
+  program that declares a `frame`, a `place` or an `owner_t` of its own, and uses it by its plain name, compiles as in
+  3.3.0. Witnessed in `qb-io-test-system-session-close-after-peer` (`ASessionEndsWithItsServer`),
+  `qb-io-test-unit-session-registry` and `qb-io-test-unit-program-names`
+  (`ATcpServerAndItsSessionUseTheNamesOfTheirProgram`).
 
 - **A QUIC client that starts again from each close is told the close of a start whose transport failed under that
   close's handler at a later pass of the loop (Huly QB-1284).** A `connect()` made from the handler of a close the
@@ -3062,9 +3080,9 @@ policy.
   disconnected, the server told of a session it no longer had. `extractSession()` now stops the session's watcher
   before the transport leaves, through the base's own `stop()` -- a `stop()` the session declares for something else
   is not called --, and its inactivity timer: the one the session names, a public member type `inactivity_timer_t`
-  naming a public base that is a `with_timeout` or has exactly one as a base (any other member of that name is refused
-  at compile time: see Changed), else its `use<T>::timeout` base, found by its type, else the one `with_timeout` a base
-  template has, found by deduction -- two found, neither is stopped: a session that keeps two names its inactivity
+  naming a public base that is a `with_timeout` or has exactly one as a base (one that names a `with_timeout` which is no
+  such base is refused at compile time, see Changed; any other member of that name is the program's), else its
+  `use<T>::timeout` base, found by its type, else the one `with_timeout` a base template has, found by deduction -- two found, neither is stopped: a session that keeps two names its inactivity
   timer. Any other `with_timeout` the session keeps is left to tick; a private one is out of reach and stays armed.
   Stopped, the timer's duration is gone: `getTimeout()` reads 0, and a holder that restarts the session sets it again.
   A session that stopped its watcher itself in `on(event::extracted&&)` loses nothing: the second stop is a no-op; one
