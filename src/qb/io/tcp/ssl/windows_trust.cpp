@@ -79,11 +79,11 @@ append(STACK_OF(X509) * to, X509 *certificate) noexcept {
 /// first verification that needs it -- the call takes longer than a handshake -- and kept for the process, never closed:
 /// a connection may still verify its peer while the process ends.
 ///
-/// A program runs for months, and an administrator changes ROOT meanwhile. The store is told to follow (AUTO_RESYNC): the
-/// search after a removal does not find what was removed. So is Windows' engine, which judges the limits of an authority:
-/// an engine sees no change of its stores before its first CertResyncCertificateChainEngine(), and each one after. Without
-/// both, what is no longer trusted could be trusted until the process ends: the opening has then failed. A failed one is
-/// tried again by the next verification.
+/// A program runs for months, and an administrator changes ROOT meanwhile. The store is told to follow (AUTO_RESYNC): its
+/// searches see a change once Windows has told this process of it, milliseconds later, more on a machine whose cores are all
+/// taken. So is Windows' engine, which judges the limits of an authority: an engine sees no change of its stores before its
+/// first CertResyncCertificateChainEngine(), and each one after. Without both, what is no longer trusted could be trusted
+/// until the process ends: the opening has then failed. A failed one is tried again by the next verification.
 HCERTSTORE
 root_store() noexcept {
     static std::atomic<HCERTSTORE> opened{nullptr};
@@ -115,11 +115,17 @@ root_names_the_issuer(HCERTSTORE roots, X509 *certificate) noexcept {
 }
 
 /// The issuer of `of` that the context holds, or null; `ends` is set when OpenSSL ends a chain there: an authority the
-/// context trusts, or a search that failed.
+/// context trusts, or a search that failed. What the search queues goes with it, not with those after: OpenSSL's queue
+/// keeps fifteen entries and drops the oldest, which is the handshake's and the one SSL_get_error() reads. OpenSSL 3.0
+/// queues four a search for default locations that are not there.
 owned<X509>
 held_issuer(X509_STORE_CTX *ctx, X509 *of, bool of_a_client, bool &ends) noexcept {
-    X509       *found  = nullptr;
-    int const   answer = X509_STORE_CTX_get1_issuer(&found, ctx, of);
+    X509 *found  = nullptr;
+    int   answer = 0;
+    {
+        qb::detail::openssl_error_scope const errors;
+        answer = X509_STORE_CTX_get1_issuer(&found, ctx, of);
+    }
     owned<X509> issuer{answer > 0 ? found : nullptr};
     ends = answer < 0
            || (issuer
