@@ -2364,6 +2364,12 @@ policy.
   callback, and remembers the streams a call of ours reset until ngtcp2 closes them. Witnessed in
   `qb-io-test-system-quic-handshake` (`OurOwnStopIsToldOnceAndNothingFollowsTheWholeCloseOfOurReset`, and
   `QuicStreamResetTest`, which holds that the side that reset tells its whole close once).
+- **A QUIC `reset_stream()` or `stop_stream()` that an allocation refuses leaves the stream as it was (Huly QB-1284).**
+  Both calls acted, then made the event that tells the stream's close, in 3.3.0 as well: when that allocation failed the
+  call threw with the stream already reset, or no longer read, and the close it should have told was not. The native
+  backend now makes the event and its room first. A call that throws changed nothing, on this side or on the wire, and
+  can be made again. Witnessed in `qb-io-test-system-quic-native-alloc-failure`
+  (`AResetOrAStopThatAnAllocationRefusedLeavesTheStreamAsItWas`), every allocation of both calls failed in turn.
 
 - **A QUIC server's stream open names its connection: an id it holds no connection for throws, and the stream is
   opened on no other connection (Huly QB-1284).** On a server, `open_bidirectional_stream(id)` and
