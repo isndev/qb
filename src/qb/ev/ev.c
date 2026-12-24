@@ -3888,8 +3888,13 @@ timerfd_armed(EV_P) {
     {
         ev_tstamp moved = rtmn_diff - (ev_rt_now - get_clock());
 
-        if (ecb_expect_false(time_jumped(moved)))
+        /* The offset moves with the jump (qb Huly QB-1284): time_update() reads the wall clock every MIN_TIMEJUMP/2
+         * and adds this offset to the monotonic one in between, so a clock set within that time of a read was undone
+         * by the next pass, and a periodic it made due was told at the end of the wait. */
+        if (ecb_expect_false(time_jumped(moved))) {
+            rtmn_diff -= moved;
             periodics_reschedule(EV_A);
+        }
     }
 #endif
 }
@@ -4258,8 +4263,16 @@ loop_init(EV_P_ unsigned int flags) EV_NOEXCEPT {
             backend = iouring_init(EV_A_ flags);
 #endif
 #if EV_USE_LINUXAIO
-        if (!backend && (flags & EVBACKEND_LINUXAIO))
+        if (!backend && (flags & EVBACKEND_LINUXAIO)) {
             backend = linuxaio_init(EV_A_ flags);
+#if EV_USE_SIGNALFD
+            /* qev (qb Huly QB-1284): the kernel's aio poll asks a signalfd from a thread of its own, where no signal of
+             * the program's is pending: it never completes, and a signal was never told. The pipe serves here, as
+             * where signalfd() is refused. */
+            if (backend)
+                sigfd = -1;
+#endif
+        }
 #endif
 #if EV_USE_EPOLL
         if (!backend && (flags & EVBACKEND_EPOLL))

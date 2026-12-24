@@ -1918,7 +1918,9 @@ policy.
   one had left: on io_uring and linux aio a count of active watchers one short, so that its run ended at once with the
   timers unfired, and everywhere a pending fork and the count of iterations. It starts from zeroes now, but for its user
   data and its release and acquire callbacks, which stay until they are set again. qb's own listeners make loops of
-  their own (`ev_loop_new()`) and never had this. See qev's CHANGELOG.
+  their own (`ev_loop_new()`) and never had this. With it: a wall clock set less than half a second after the loop read
+  it is the loop's at once where the realtime timerfd is built in (`QB_EV_USE_TIMERFD`, off by default), and a signal is
+  told on a linux aio loop made with `EVFLAG_SIGNALFD`. See qev's CHANGELOG.
 
 - **On io_uring, a refused entry for the kernel's backlog no longer loses watchers and burns a processor (Huly
   QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the
