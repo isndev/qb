@@ -5393,3 +5393,324 @@ TEST(UnorderedMapContract, ADestructorThatThrowsWhileTheFlatTableGrowsLeavesItWh
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The table changes hands while clear(), its end or the erase of all it holds lets its values go (Huly QB-1284)
+// ---------------------------------------------------------------------------
+//
+// Each way a table's array or its content passes to or from another table, taken by a value's destructor while clear()
+// walks that array: the entries still to die stay with the walk, each dies once and is freed by the allocator it was
+// taken from, and both tables are whole and at rest. The same while erase(begin(), end()) lets go the range it took out,
+// and while the table ends: what it is given then dies too. In 3.3.0 the other table received entries clear() was freeing.
+namespace unordered_map_hands_test {
+
+struct arena { ///< what an allocator takes its blocks from
+    long blocks  = 0;
+    bool refuses = false; ///< the next block asked for is refused
+};
+inline long wrong_arena = 0; ///< blocks given back to an arena they were not taken from
+
+/// `Goes`: the allocator goes along with a copy assignment, a move assignment and a swap.
+template <typename T, bool Goes>
+struct arena_alloc {
+    using value_type                             = T;
+    using is_always_equal                        = std::false_type;
+    using propagate_on_container_copy_assignment = std::bool_constant<Goes>;
+    using propagate_on_container_move_assignment = std::bool_constant<Goes>;
+    using propagate_on_container_swap            = std::bool_constant<Goes>;
+    template <typename U>
+    struct rebind {
+        using other = arena_alloc<U, Goes>;
+    };
+    struct alignas(std::max_align_t) label { ///< before each block: the arena it was taken from
+        arena *from;
+    };
+
+    arena *of;
+    explicit arena_alloc(arena &a) noexcept
+        : of(&a) {}
+    template <typename U>
+    arena_alloc(arena_alloc<U, Goes> const &other) noexcept
+        : of(other.of) {}
+    T *
+    allocate(std::size_t n) {
+        if (std::exchange(of->refuses, false))
+            throw std::bad_alloc();
+        auto *const block = static_cast<label *>(::operator new(sizeof(label) + n * sizeof(T)));
+        block->from       = of;
+        ++of->blocks;
+        return reinterpret_cast<T *>(block + 1);
+    }
+    void
+    deallocate(T *p, std::size_t) noexcept {
+        auto *const block = reinterpret_cast<label *>(p) - 1;
+        wrong_arena += block->from != of;
+        --block->from->blocks;
+        ::operator delete(block);
+    }
+    friend bool
+    operator==(arena_alloc const &a, arena_alloc const &b) noexcept {
+        return a.of == b.of;
+    }
+    friend bool
+    operator!=(arena_alloc const &a, arena_alloc const &b) noexcept {
+        return a.of != b.of;
+    }
+};
+
+inline std::map<int, int> died;              ///< the deaths of each value built with a number, copies apart
+inline long               living_ones   = 0; ///< values built and not destroyed
+inline int                until_the_act = 0; ///< the act is taken by the death that brings this to 0
+inline void (*act_taken)()              = nullptr;
+
+struct mortal {
+    int  number;
+    bool copy = false;
+    explicit mortal(int n)
+        : number(n) {
+        ++living_ones;
+    }
+    mortal(mortal const &other)
+        : number(other.number)
+        , copy(true) {
+        ++living_ones;
+    }
+    mortal(mortal &&other) noexcept
+        : number(std::exchange(other.number, -1))
+        , copy(other.copy) {
+        ++living_ones;
+    }
+    mortal &
+    operator=(mortal &&other) noexcept { // the flat table's: it exchanges the entries an insertion displaces
+        number = std::exchange(other.number, -1);
+        copy   = other.copy;
+        return *this;
+    }
+    ~mortal() {
+        --living_ones;
+        if (number < 0 || copy)
+            return;
+        ++died[number];
+        if (until_the_act && --until_the_act == 0)
+            act_taken();
+    }
+};
+
+template <bool Goes>
+struct in_nodes {
+    static constexpr bool  goes   = Goes;
+    static constexpr float factor = 1.0f;
+    using map = qb::unordered_map<int, mortal, std::hash<int>, std::equal_to<int>, arena_alloc<std::pair<int, mortal>, Goes>>;
+};
+template <bool Goes>
+struct in_slots {
+    static constexpr bool  goes   = Goes;
+    static constexpr float factor = 0.5f;
+    using map = qb::unordered_flat_map<int, mortal, std::hash<int>, std::equal_to<int>, arena_alloc<std::pair<int, mortal>, Goes>>;
+};
+
+/// What the dying value does with the table being cleared and the one kept beside it.
+enum class hand { take, give, trade, traded, build, build_there, copy, copy_there, copy_in, copy_out, refused };
+constexpr hand every_hand[] = {hand::take, hand::give,       hand::trade,   hand::traded,   hand::build,  hand::build_there,
+                               hand::copy, hand::copy_there, hand::copy_in, hand::copy_out, hand::refused};
+
+template <typename Table>
+struct world {
+    using map                       = typename Table::map;
+    using allocator                 = arena_alloc<std::pair<int, mortal>, Table::goes>;
+    static inline map        *table = nullptr;
+    static inline map        *kept  = nullptr;
+    static inline arena      *there = nullptr; ///< the arena of `kept`
+    static inline hand        way   = hand::take;
+    static inline std::size_t rest  = 0; ///< the entries still to die when the act began
+
+    static std::unique_ptr<map>
+    table_in(arena &a) {
+        return std::make_unique<map>(0, std::hash<int>{}, std::equal_to<int>{}, allocator(a));
+    }
+    template <typename... Args>
+    static void
+    kept_is(Args &&...args) {
+        map *const fresh = new map(std::forward<Args>(args)...);
+        delete std::exchange(kept, fresh);
+    }
+    static void
+    act() {
+        rest = table->size();
+        switch (way) {
+            case hand::take:
+                *kept = std::move(*table);
+                break;
+            case hand::give:
+                *table = std::move(*kept);
+                break;
+            case hand::trade:
+                kept->swap(*table);
+                break;
+            case hand::traded:
+                table->swap(*kept);
+                break;
+            case hand::build:
+                kept_is(std::move(*table));
+                break;
+            case hand::build_there:
+                kept_is(std::move(*table), allocator(*there));
+                break;
+            case hand::copy:
+                kept_is(*table);
+                break;
+            case hand::copy_there:
+                kept_is(*table, allocator(*there));
+                break;
+            case hand::copy_in:
+                *kept = *table;
+                break;
+            case hand::copy_out:
+                *table = *kept;
+                break;
+            case hand::refused: {
+                table->get_allocator().of->refuses = true;
+                EXPECT_THROW(table->try_emplace(5000, 5000), std::bad_alloc);
+                EXPECT_EQ(table->size(), rest) << "a refused insertion parted the table from its entries";
+                break;
+            }
+        }
+    }
+};
+
+/// The keys a table holds, each found, each value its key's; the table at rest.
+template <typename Table>
+std::vector<int>
+keys_of(typename Table::map const &table) {
+    std::vector<int> keys;
+    for (auto const &entry : table) {
+        keys.push_back(entry.first);
+        EXPECT_EQ(entry.second.number, entry.first);
+        EXPECT_EQ(table.count(entry.first), 1u);
+        if (keys.size() > table.size())
+            break;
+    }
+    EXPECT_EQ(keys.size(), table.size());
+    EXPECT_EQ(table.max_load_factor(), Table::factor);
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+/// How a table of 12 lets its values go.
+enum class leave { by_clear, by_range, by_its_end };
+
+/// A table of 12 lets its values go, and the `at`-th to die takes `way`; `holds` entries in the table kept beside it.
+template <typename Table>
+void
+hands_change(hand way, int at, int holds, bool one_arena, leave how) {
+    using w          = world<Table>;
+    using map        = typename w::map;
+    const int number = 12;
+    arena     here, other;
+    died.clear();
+    wrong_arena = 0;
+    static arena     nowhere;
+    static map const empty{typename w::allocator(nowhere)}; // on the array every empty table of the type shares
+    const auto       end_of_the_empty = empty.end();
+    {
+        w::there   = one_arena ? &here : &other;
+        w::way     = way;
+        auto table = w::table_in(here);
+        auto kept  = w::table_in(*w::there);
+        for (int k = 0; k < number; ++k)
+            table->try_emplace(k, k);
+        for (int k = 1000; k < 1000 + holds; ++k)
+            kept->try_emplace(k, k);
+        w::table      = table.get();
+        w::kept       = kept.release();
+        act_taken     = &w::act;
+        until_the_act = at;
+        switch (how) {
+            case leave::by_clear:
+                table->clear();
+                break;
+            case leave::by_range:
+                table->erase(table->begin(), table->end());
+                break;
+            case leave::by_its_end:
+                table.reset();
+                break;
+        }
+        kept.reset(w::kept);
+        ASSERT_EQ(until_the_act, 0);
+
+        for (int k = 0; k < number; ++k)
+            EXPECT_EQ(died[k], 1) << "the value " << k << " of the table that was cleared";
+        // the entries still to die are the walk's: the other table has none of them, or a copy of each
+        std::vector<int> theirs;
+        for (int k = 1000; k < 1000 + holds; ++k)
+            theirs.push_back(k);
+        const bool copied    = way == hand::copy || way == hand::copy_there || way == hand::copy_in;
+        const bool exchanged = way == hand::take && !Table::goes && one_arena; // as two tables whose allocators stay and are equal do
+        const bool given     = way == hand::give || way == hand::trade || way == hand::traded || way == hand::copy_out || exchanged;
+        const bool left      = way == hand::copy_out || way == hand::refused;
+        if (table) {
+            EXPECT_EQ(keys_of<Table>(*table), given ? theirs : std::vector<int>{});
+        }
+        if (copied) {
+            const auto keys = keys_of<Table>(*kept);
+            EXPECT_EQ(keys.size(), w::rest);
+            EXPECT_TRUE(keys.empty() || keys.back() < number) << "a copy of an entry the table did not hold";
+        } else {
+            EXPECT_EQ(keys_of<Table>(*kept), left ? theirs : std::vector<int>{});
+        }
+        EXPECT_EQ(living_ones, static_cast<long>((table ? table->size() : 0) + kept->size()));
+        EXPECT_TRUE(empty.end() == end_of_the_empty && empty.empty()) << "the array every empty table shares was written";
+
+        for (map *m : {table.get(), kept.get()}) { // both go on
+            if (!m)
+                continue;
+            const auto had = m->size();
+            for (int k = 2000; k < 2040; ++k)
+                m->try_emplace(k, k);
+            EXPECT_EQ(m->size(), had + 40);
+            EXPECT_EQ(keys_of<Table>(*m).size(), had + 40);
+            EXPECT_EQ(m->erase(2000), 1u);
+        }
+        if (table) {
+            table->clear();
+            EXPECT_TRUE(table->empty());
+            table->try_emplace(7, 7);
+            EXPECT_EQ(keys_of<Table>(*table), std::vector<int>{7});
+        }
+    }
+    for (int k = 1000; k < 1000 + holds; ++k)
+        EXPECT_EQ(died[k], 1) << "the value " << k << " of the table kept";
+    EXPECT_EQ(living_ones, 0);
+    EXPECT_EQ(here.blocks, 0);
+    EXPECT_EQ(other.blocks, 0);
+    EXPECT_EQ(wrong_arena, 0) << "blocks given back to another arena";
+}
+
+template <typename Table>
+class TableHands : public ::testing::Test {};
+using tables = ::testing::Types<in_nodes<true>, in_nodes<false>, in_slots<true>, in_slots<false>>;
+
+} // namespace unordered_map_hands_test
+
+using unordered_map_hands_test::TableHands;
+TYPED_TEST_SUITE(TableHands, unordered_map_hands_test::tables);
+
+TYPED_TEST(TableHands, ATableMayChangeHandsWhileItsValuesDie) {
+    using namespace unordered_map_hands_test;
+    for (const hand way : every_hand)
+        for (const int at : {1, 6, 11, 12})
+            for (const int holds : {0, 4})
+                for (const bool one_arena : {true, false}) {
+                    if (!TypeParam::goes && !one_arena && (way == hand::trade || way == hand::traded))
+                        continue; // two allocators that stay and differ do not swap
+                    for (const leave how : {leave::by_clear, leave::by_range, leave::by_its_end}) {
+                        SCOPED_TRACE(::testing::Message()
+                                     << "left " << static_cast<int>(how) << ", " << "way " << static_cast<int>(way) << ", taken at the death "
+                                     << at << ", " << holds << " entries kept, " << (one_arena ? "one arena" : "two arenas"));
+                        hands_change<TypeParam>(way, at, holds, one_arena, how);
+                        if (this->HasFailure())
+                            return;
+                    }
+                }
+}
