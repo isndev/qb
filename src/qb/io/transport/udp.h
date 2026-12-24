@@ -805,6 +805,43 @@ private:
     }
 #endif
 
+#ifndef _WIN32
+    /// The send of the head, refused with what a CONNECTED IP socket answers for an EARLIER send -- an ICMP port
+    /// unreachable (ECONNREFUSED), a host or network unreachable or down, a path's MTU, the other hard reports
+    /// (`a_datagrams_own_read_error()`): the system delivers such a report to the socket's next call, a send as well as
+    /// a read, and that call consumes it and sends nothing. The report is the earlier datagram's -- written, returned
+    /// as written, and lost --; the head was refused nothing, and ONE more send carries it (Huly QB-1284: the head was
+    /// retired for it, so a peer back on its port lost the first datagram written to it). The report is counted, in
+    /// `dropped_writes()`: one datagram of this socket was dropped, the earlier one.
+    ///
+    /// One more send and no other, so nothing spins for a peer gone for good: each send there is answered by the
+    /// report of the one before, and sent once more -- two system calls a datagram, one count each. Refused again for
+    /// itself (its own size, a destination no route reaches: the same errno, twice), the head is dropped, as before,
+    /// and counted once; refused for the socket -- its buffer full --, it is kept as any head is, the report counted.
+    /// A socket that is not connected gets no report: what it answers is the head's own, dropped as before, and the
+    /// question costs it one getpeername(). Nor an AF_UNIX one, whose ECONNREFUSED is its peer gone, now.
+    QB_NOINLINE QB_COLD int
+    written_past_a_late_report(pushed_message const &msg, char const *payload) noexcept {
+        const int         refused = qb::io::socket::get_last_errno();
+        const auto        peer    = transport().peer_endpoint();
+        const bool        reports = peer.len() != 0 && peer.af() != AF_UNIX;
+        const int         again   = reports ? transport().write(payload, msg.size, msg.ident) : -1;
+        const std::size_t storage = msg.storage_size;
+        if (!reports)
+            qb::io::socket::set_last_errno(refused); // getpeername() moved it: the refusal reported is the send's
+        ++_dropped_writes;
+        if (again >= 0) {
+            retire_head(storage); // the head has left; what is counted is the earlier datagram
+            return again;
+        }
+        if (!reports || a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno())) {
+            retire_head(storage);
+            return ErrDatagramDropped;
+        }
+        return again; // the socket's own refusal: the head is kept
+    }
+#endif
+
     /// A datagram read whole, of `size` octets (already in the input buffer): its sender becomes the source and the reply
     /// target, and the datagram under construction is sealed -- the answer to this one begins a datagram of its own,
     /// never appended to one begun before the read, even for the same peer (Huly QB-1284: a head kept for
@@ -1000,6 +1037,8 @@ public:
      *          A RAW build the transport refused (`out() << x` past `MaxDatagramSize` or the write-buffer cap) is
      *          counted here too, once: when `write()` retires its mark, or at the refusal when the queue had no room
      *          for a mark.
+     *          So is, on POSIX, the report of an EARLIER send that a send on a socket connected over IP met: the
+     *          datagram that met it is sent once more and may well leave, what is counted is the earlier one.
      */
     [[nodiscard]] std::size_t
     dropped_writes() const noexcept {
@@ -1200,9 +1239,16 @@ public:
      *
      *          A refusal of ONE datagram is not the socket's: its size, its destination -- unreachable, down, an address
      *          this socket cannot use or of another family, refused by a policy, an AF_UNIX peer that shut its receiving
-     *          side --, the network it goes through, an ICMP report of an earlier datagram. That datagram is retired and
+     *          side --, the network it goes through. That datagram is retired and
      *          dropped, as a network drops one, and the queue goes on (Huly QB-1284: one unreachable peer ended the
-     *          object that serves every peer). A socket shut down for sending (EPIPE, WSAESHUTDOWN) ends the object, as
+     *          object that serves every peer). On POSIX a refusal of that kind answered to a socket CONNECTED over IP
+     *          may be the report of an EARLIER send -- a port unreachable for a datagram already gone, which the system
+     *          hands to the next call and clears --: the datagram at the head is sent once more in the same call
+     *          (`written_past_a_late_report()`). It leaves when nothing refuses it, its octets returned; it is retired
+     *          and dropped when that send is refused for it too; it is kept when the socket itself refuses. The report
+     *          is counted (`dropped_writes()`) once, whatever follows, and a peer gone for good costs one call a
+     *          datagram. A socket that is not connected pays one `getpeername()` at such a refusal. Not on Windows,
+     *          whose reports come at a read. A socket shut down for sending (EPIPE, WSAESHUTDOWN) ends the object, as
      *          in 3.3 -- but on Linux for a datagram named to an AF_UNIX destination other than the socket's peer, which
      *          answers EPIPE when it shut its receiving side: dropped --, and so do, on macOS, an AF_UNIX peer that shut
      *          its receiving side (EINVAL) and, on Linux, a peer gone (ECONNREFUSED through the association): see
@@ -1303,6 +1349,11 @@ public:
         }
 
         if (a_datagrams_own_refusal(msg, qb::io::socket::get_last_errno())) [[unlikely]] {
+#ifndef _WIN32
+            // A connected IP socket's report of an EARLIER send refused this one, which nothing refuses: sent again.
+            if (a_datagrams_own_read_error(qb::io::socket::get_last_errno()))
+                return written_past_a_late_report(msg, begin);
+#endif
             retire_head(msg.storage_size); // that datagram's refusal, not the socket's: dropped, the queue goes on
             ++_dropped_writes;
             return ErrDatagramDropped;

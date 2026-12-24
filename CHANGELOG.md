@@ -2170,10 +2170,16 @@ policy.
     `WSAEMSGSIZE`, `WSAECONNRESET`, `WSAENETRESET`; on POSIX a connected socket's reports of an earlier send,
     `ECONNREFUSED` and its kin -- are taken off the socket and dropped, the read answering `qb::io::ErrDatagramDropped`
     (new, `-3`), and the async components read on. A send the system refuses for its datagram -- its size, its
-    destination, the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and
+    destination, the network -- retires that datagram, `write()` answering `ErrDatagramDropped`, and
     the queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full (see Changed).
+    A refusal answered to a socket CONNECTED over IP may be the report of an EARLIER send, a port unreachable for a
+    datagram already gone: on POSIX it is counted and the datagram that met it is sent once more in the same call --
+    it leaves when the peer is back, is dropped when that send is refused for it too, and a peer gone for good costs
+    one `write()` a datagram, never a retry (in 3.3.0 the bare transport kept that datagram for its caller's next
+    `write()`; a socket that is not connected pays one `getpeername()` at such a refusal; Windows reports at a read,
+    unchanged).
     `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way; `dropped_writes()`
-    counts a raw build the transport refused too (below). A write pass of
+    counts a late report and a raw build the transport refused too (below). A write pass of
     an async object writes what is queued, 64 datagrams at most, whatever their destinations (see "The pace of a
     datagram object", below). A queue's head named to an AF_UNIX destination is written without waiting for a
     writability (`transport::udp::head_writes_on()`, new), a pass asked of the loop at its next iteration for what a

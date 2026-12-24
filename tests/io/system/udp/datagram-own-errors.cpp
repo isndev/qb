@@ -8096,6 +8096,82 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectRetiresTheMarkOfARawBuildItsHandlerCut
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
 
+#ifndef _WIN32
+// A late report costs no datagram that one more send carries. A CONNECTED socket -- one converted from a generic
+// socket -- is answered the ICMP port unreachable of an EARLIER datagram at its next send (ECONNREFUSED), and that
+// send takes nothing: the report is the earlier datagram's. "1" arrives; the peer closes; "2" is written to its closed
+// port and the report comes back; the peer is back on its port; "3" is refused by the report of "2" -- and sent once
+// more, at once: it arrives, and "4" after it. The report is counted (`dropped_writes()`: one, "2"). Red before: "3" was
+// retired for the report and only "4" arrived. With the destination named before each message and with none (the
+// peer the socket is connected to).
+TEST(UdpDatagramOwnErrors, AConnectedSocketsLateReportCostsNoDatagramOneMoreSendCarries) {
+    for (const bool named : {false, true}) {
+        SCOPED_TRACE(named ? "the destination named" : "no destination: the connected peer");
+        qb::io::transport::udp first;
+        ASSERT_NO_FATAL_FAILURE(open_receiver(first));
+        const qb::io::endpoint to   = loopback_of(first);
+        const auto             port = first.transport().local_endpoint().port();
+        qb::io::socket         generic;
+        ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+        ASSERT_EQ(generic.connect(to), 0) << "errno " << errno;
+        qb::io::transport::udp sender;
+        sender.transport() = qb::io::udp::socket(std::move(generic));
+        ASSERT_EQ(sender.transport().set_nonblocking(true), 0);
+        const auto write_one = [&](char const *text) {
+            if (named)
+                sender.setDestination(to);
+            sender.out() << std::string_view(text);
+            return sender.write();
+        };
+        EXPECT_EQ(write_one("1"), 1);
+        EXPECT_EQ(datagram_within(first, 1000ms), "1");
+        first.close();
+        EXPECT_EQ(write_one("2"), 1) << "a send to a closed port is taken: its report comes later";
+        if (qb::io::socket::handle_read_ready(sender.transport().native_handle(), 2000ms) <= 0)
+            GTEST_SKIP() << "no port unreachable came back for a closed loopback port: the case proves nothing here";
+        qb::io::transport::udp back;
+        ASSERT_TRUE(back.transport().init());
+        ASSERT_EQ(back.transport().bind_v4(port, "127.0.0.1"), 0) << "the port the peer left was taken meanwhile, errno " << errno;
+        EXPECT_EQ(write_one("3"), 1) << "the report of the datagram before it cost this one, error " << qb::io::socket::get_last_errno();
+        EXPECT_EQ(sender.pendingWrite(), 0u);
+        EXPECT_EQ(sender.dropped_writes(), 1u) << "the report of the datagram that was lost is not counted, or counted twice";
+        EXPECT_EQ(datagram_within(back, 1000ms), "3") << "the datagram a late report answered never left";
+        EXPECT_EQ(write_one("4"), 1);
+        EXPECT_EQ(datagram_within(back, 1000ms), "4");
+        EXPECT_EQ(sender.dropped_writes(), 1u);
+    }
+}
+
+// Nothing spins when the peer is gone for good: a datagram written to its closed port may be answered the report of
+// one before it, and is then sent once more -- ONE `write()` a datagram empties the queue and answers its octets, and
+// each report a send met is counted: at least as many as were seen pending before a send, at most one a send after
+// the first. How many reports come back is the system's (measured, macOS 27: none for the datagram sent right after a
+// report was consumed, so one send in two meets one; Linux reports each).
+TEST(UdpDatagramOwnErrors, AConnectedSocketWhosePeerIsGoneForGoodWritesEachDatagramInOneCall) {
+    const auto closed = closed_port_v4();
+    ASSERT_NE(closed, 0);
+    qb::io::socket generic;
+    ASSERT_TRUE(generic.open(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_EQ(generic.connect(qb::io::endpoint().as_in("127.0.0.1", closed)), 0) << "errno " << errno;
+    qb::io::transport::udp sender;
+    sender.transport() = qb::io::udp::socket(std::move(generic));
+    ASSERT_EQ(sender.transport().set_nonblocking(true), 0);
+    constexpr std::size_t datagrams = 8;
+    std::size_t           met       = 0; // the sends made with a report seen pending
+    for (std::size_t i = 0; i < datagrams; ++i) {
+        if (i != 0 && qb::io::socket::handle_read_ready(sender.transport().native_handle(), 300ms) > 0)
+            ++met;
+        sender.out() << std::string_view("x");
+        EXPECT_EQ(sender.write(), 1) << "the datagram was not sent, error " << qb::io::socket::get_last_errno();
+        ASSERT_EQ(sender.pendingWrite(), 0u) << "a datagram stayed queued for a peer that is gone: the caller's loop would spin on it";
+    }
+    if (met == 0)
+        GTEST_SKIP() << "no port unreachable came back for a closed loopback port: the case proves nothing here";
+    EXPECT_GE(sender.dropped_writes(), met) << "a report a send met is not counted";
+    EXPECT_LE(sender.dropped_writes(), datagrams - 1) << "a report was counted more than once";
+}
+#endif
+
 // A read that delivers a datagram seals the datagram under construction: the answer to it begins one of its own, even
 // to the same peer -- the second answer went into the first's record, both sent as one datagram (through the raw
 // transport: red with no seal, on Linux and on Windows; a mutant holds it).
