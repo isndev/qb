@@ -92,10 +92,12 @@ enum class thread_loop_phase : unsigned char {
 /// Where a core keeps what it counts as it runs the program's code: registered in its thread's record once, when the core
 /// starts, and read by `current_run()`.
 struct core_runs_t {
-    std::uint64_t const *events;   ///< the events it received: one more once an event's handlers have returned
-    std::uint64_t const *passes;   ///< the passes of its loop
-    std::uint64_t const *replays;  ///< the events it replayed to actors that became active, which the first does not count again
-    void const *const   *callback; ///< the entry of the tick callback it runs or ran last; null once the pass destroys actors
+    std::uint64_t const *events; ///< the events it received: one more once an event's handlers have returned
+    std::uint64_t const *passes; ///< the passes of its loop
+    std::uint64_t const
+                      *others; ///< what neither counts: an actor it builds as it starts, ends the activation of, replays an event to, destroys
+    void const *const *callback; ///< the entry of the tick callback it runs or ran last
+    std::size_t const *handler;  ///< of a broadcast event, the place of the handler it runs or ran last
 };
 
 /**
@@ -134,18 +136,18 @@ thread_loop() noexcept {
 }
 
 /**
- * @brief Names the run of the program's code a core is in: equal all through one event's handling, one tick callback, one
- *        event replayed to an actor that became active, and never equal in two of them (Huly QB-1284).
+ * @brief Names the run of the program's code a core is in: equal all through one handler's handling of an event, one tick
+ *        callback, one actor's first part of `onInit()`, one actor's destruction, and never equal in two (Huly QB-1284).
  * @details A module that owes what it finds inside a call to what is chained on that call takes the mark there and compares
- *          it later: the same mark, the same run. It reads what the core counts for itself, so a run pays nothing for it.
- *          What it does not tell apart: what runs in the core's turn of its loop -- a watcher, a deferred callback, a
- *          coroutine --, which the listener counts (`total_events_processed()`); and, of two ACTORS, their handlers of one
- *          broadcast event, their constructors or their `onInit()` before the core's first pass, and their destructors in
- *          one reap. Off a core every mark is equal.
+ *          it later: the same mark, the same run. It reads what the core keeps for itself, or writes on a path that is
+ *          cold: an event to one actor, a tick callback and a pass pay nothing for it. What it does not tell apart is what
+ *          runs in the core's turn of its loop -- a watcher, a deferred callback, a coroutine --, which the listener counts
+ *          (`total_events_processed()`). Off a core every mark is equal: the thread runs none to tell one run from the next.
  */
 struct run_mark {
-    std::uint64_t count    = 0;       ///< the events, the passes and the replays, each of which only grows
+    std::uint64_t count    = 0;       ///< the events, the passes and the others, each of which only grows
     void const   *callback = nullptr; ///< tells apart the callbacks of one tick phase, which counts nothing
+    std::size_t   handler  = 0;       ///< tells apart the handlers of one broadcast event, which is counted once
     std::uint64_t init     = 0;       ///< tells an `onInit()` from another, and from what adds its actor
     unsigned      resumes  = 0;       ///< tells a coroutine resumed by hand, a reply's, from what resumes it
     friend bool   operator==(run_mark const &, run_mark const &) = default;
@@ -157,7 +159,7 @@ current_run() noexcept {
     if (thread.core_runs == nullptr)
         return {};
     core_runs_t const &runs = *thread.core_runs;
-    return {*runs.events + *runs.passes + *runs.replays, *runs.callback, thread.init_running, thread.inline_resumes};
+    return {*runs.events + *runs.passes + *runs.others, *runs.callback, *runs.handler, thread.init_running, thread.inline_resumes};
 }
 
 /// The thread's `listener::current` is destroyed: nothing will pump this thread again.

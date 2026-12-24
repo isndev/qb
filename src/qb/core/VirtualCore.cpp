@@ -118,8 +118,10 @@ VirtualCore::~VirtualCore() noexcept {
     // which stays in its slot until the walk is there, and no actor is added any more.
     for (auto *bank : {&_service_actors, &_actors})
         for (std::size_t slot = 0; slot < bank->size(); ++slot)
-            if (Actor const *const actor = (*bank)[slot].get())
+            if (Actor const *const actor = (*bank)[slot].get()) {
+                ++_others;
                 removeActor(actor->id(), DownReason::core_stopped);
+            }
     assert(_actor_count == 0 && _activating.empty());
 
     // Pipes contain placement-constructed events. Freeing their segments alone
@@ -850,6 +852,7 @@ VirtualCore::__pump_activations__() {
             actor->_activated = true;
         // Free the onInit frame now that it has fully unwound (no awaiter references it).
         act.init = qb::io::async::task<bool>{};
+        ++_others; // what its parameters' destructors ran is a run of its own (`detail::current_run()`)
 
         if (failed) {
             // Killed during init, failed init (its stash overflowed included), or already gone → complete teardown now
@@ -877,6 +880,7 @@ VirtualCore::__pump_activations__() {
             // Whoever awaited this activation learns now that it will never happen (QB-62),
             // where the poll it replaced only ever learned it from its own timeout.
             __fire_activation_waiters__(act, false);
+            ++_others; // and so is what died with the actor
             continue;
         }
         // Success: replay the stashed inbound unicast FIFO.
@@ -896,7 +900,7 @@ VirtualCore::__pump_activations__() {
                 __fire_activation_waiters__(act, true); // it is active: what the core does next is not its init's outcome
                 throw;
             }
-            ++_replays;
+            ++_others;
         }
         // After the replay: a `ready_async` waiter resumes (next pass, through the scheduler)
         // to an actor that has already seen everything queued for it while it was Activating.
@@ -1440,7 +1444,7 @@ VirtualCore::isActorAlive(ActorId const id) const noexcept {
 void
 VirtualCore::killActor(ActorId const id) noexcept {
     _actor_to_remove.push_back(id);
-    _ticks_end = nullptr; // a tick phase in progress asks from now on (`__tick__`)
+    _ticks_end = _callback_snapshot.data(); // a tick phase in progress asks from now on (`__tick__`)
 }
 void
 VirtualCore::__unregisterCallback(ActorId const id) noexcept {
@@ -2225,7 +2229,7 @@ VirtualCore::__tick__() {
         _ticking = entry;
         entry->cb->on(loop_ev);
     }
-    if (likely(_ticks_end != nullptr))
+    if (likely(entry == _ticks_end)) // else past it: a kill set it back to the first one
         return false;
     for (CallbackEntry const *const end = _callback_snapshot.data() + _callback_snapshot.size(); entry != end; ++entry)
         if (entry->actor->is_alive()) {
@@ -2246,12 +2250,13 @@ VirtualCore::__tick__() {
 // destroys nothing ends it. Pinned by `KillDuringReap.ActorKilledFromAnotherDestructorIsStillReaped`.
 bool
 VirtualCore::__reap__() noexcept {
-    _ticking = nullptr; // a destructor is no tick callback's code
     while (!_actor_to_remove.empty()) {
         _actor_remove_batch.clear();
         _actor_remove_batch.swap(_actor_to_remove);
-        for (auto const actor : _actor_remove_batch)
+        for (auto const actor : _actor_remove_batch) {
+            ++_others; // each destructor is a run of its own (`detail::current_run()`)
             removeActor(actor);
+        }
     }
     _actor_remove_batch.clear(); // drop the last batch's ids (capacity is kept for reuse)
     return _actor_count == 0;

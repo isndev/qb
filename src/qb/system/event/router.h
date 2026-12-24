@@ -124,11 +124,23 @@ struct snapshot_stack {
     qb::allocator::region_vector<T> slots;
     std::size_t                     end = 0;
 
+    /// Pushes what `walk` hands to the function it is called with, in that order. Where the next one goes is asked of
+    /// memory once, not once a value: `walk` pushes nothing else here.
+    template <typename Walk>
     void
-    push(T const &value) {
-        if (end == slots.size()) [[unlikely]]
-            grow();
-        slots[end++] = value;
+    push_all(Walk &&walk) {
+        T *next = slots.data() + end;
+        T *last = slots.data() + slots.size();
+        walk([&](T const &value) {
+            if (next == last) [[unlikely]] {
+                end = slots.size();
+                grow();
+                next = slots.data() + end;
+                last = slots.data() + slots.size();
+            }
+            *next++ = value;
+        });
+        end = static_cast<std::size_t>(next - slots.data());
     }
 
     QB_NOINLINE void
@@ -499,6 +511,17 @@ concept scopes_broadcast = requires(_Event &event) {
 };
 
 /**
+ * @brief An event type that keeps the place of the handler a broadcast has reached (Huly QB-1284).
+ * @details `qb::Event` declares `static thread_local std::size_t __reached__`: the broadcast walk writes in it,
+ *          before each handler, a number no other handler of that broadcast has. Any other event type routes exactly as it
+ *          compiled before, and so does a unicast.
+ */
+template <typename _Event>
+concept places_handlers = requires {
+    { _Event::__reached__ } -> std::same_as<std::size_t &>;
+};
+
+/**
  * @brief Raise `alive` on an event about to be destroyed, so that no later walk destroys it again.
  * @details The flag already means "do not destroy these bytes" -- `reply()`/`forward()` raise it on an
  *          original whose bytes moved on. Raised on every disposed event, it lets a core that stops on a
@@ -699,10 +722,14 @@ private:
                         entries.end = base;
                     }
                 } restore{bcast_snapshot, base};
-                _subscribed_handlers.for_each([](auto const &, _Handler *const handler) { bcast_snapshot.push(handler); });
+                bcast_snapshot.push_all(
+                    [this](auto push) { _subscribed_handlers.for_each([&push](auto const &, _Handler *const handler) { push(handler); }); });
                 const std::size_t end = bcast_snapshot.end;
-                for (std::size_t i = base; i < end; ++i)
+                for (std::size_t i = base; i < end; ++i) {
+                    if constexpr (internal::places_handlers<_RawEvent>)
+                        _RawEvent::__reached__ = i;
                     invoke(*bcast_snapshot.slots[i], event);
+                }
                 return;
             }
         }
@@ -938,12 +965,15 @@ public:
                 entries.end = base;
             }
         } restore{bcast_snapshot, base};
-        _subscribed_handlers.for_each([](auto const &, Entry const &entry) { bcast_snapshot.push(entry); });
+        bcast_snapshot.push_all(
+            [this](auto push) { _subscribed_handlers.for_each([&push](auto const &, Entry const &entry) { push(entry); }); });
         const std::size_t end = bcast_snapshot.end;
         for (std::size_t i = base; i < end; ++i) {
             // `subscribe()` always sets both fields atomically, so the function pointer is
             // never null for a live entry (C++23 `[[assume]]`); load into
             // locals so the predicate is side-effect-free.
+            if constexpr (internal::places_handlers<_RawEvent>)
+                _RawEvent::__reached__ = i;
             const auto  dispatch = bcast_snapshot.slots[i].dispatch;
             auto *const target   = bcast_snapshot.slots[i].handler;
             QB_ASSUME(dispatch != nullptr);
