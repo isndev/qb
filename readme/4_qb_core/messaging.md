@@ -306,9 +306,9 @@ Three consequences:
 A broadcast event can be neither replied to nor forwarded: `Actor::reply` and `Actor::forward` test `event.dest.is_broadcast()`, log a warning and return without sending (`src/qb/core/Actor.cpp:852-858`, `:861-869`). After either call the event is consumed — do not read or modify it.
 
 The heterogeneous router stores the full key, handler pointer and typed dispatch pointer in each dense
-slot. Only this private entry type uses `dispatch != nullptr` for occupancy: subscription always installs
-a non-null trampoline, and erase resets the entry. Generic key tables keep a separate occupancy bit,
-so a zero value or null pointer can still be present. The ordinary and service banks retain full-ID
+slot. This private entry type uses `dispatch != nullptr` for occupancy: subscription always installs
+a non-null trampoline, and erase resets the entry. The table of the event types does the same with the resolver it
+owns for each. Every other key table keeps a separate occupancy bit, so a zero value or null pointer can still be present. The ordinary and service banks retain full-ID
 comparison; neither lookup nor erase allocates. Broadcast snapshots copy handler/dispatch pairs and
 restore their own range on nested dispatch (`src/qb/system/event/router.h:142-165`, `:772-797`,
 `:917-942`). On the measured x64 builds the heterogeneous slot is 24 bytes instead of 32; allocator

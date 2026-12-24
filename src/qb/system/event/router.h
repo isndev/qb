@@ -175,6 +175,29 @@ struct explicit_key_occupancy {
     };
 };
 
+// For values that are pointers, never null in a present entry: the value itself says whether there is one. A lookup reads
+// the key and the pointer it hands over, and no flag beside them.
+struct non_null_occupancy {
+    template <typename Key, typename Value>
+    struct Slot {
+        Key   key{};
+        Value value{};
+
+        bool
+        occupied() const noexcept {
+            return value != nullptr;
+        }
+        void
+        mark_used() const noexcept {
+            assert(value != nullptr);
+        }
+        void
+        mark_unused() const noexcept {
+            assert(value == nullptr);
+        }
+    };
+};
+
 /**
  * @brief The router's key → value table: a vector indexed by `dense_index<Key>::of()` when
  *        the key has a dense form, a `qb::unordered_map` otherwise. Same four operations
@@ -1207,7 +1230,7 @@ private:
         }
     };
 
-    internal::key_table<_EventId, std::unique_ptr<IEventResolver>> _registered_events;
+    internal::key_table<_EventId, std::unique_ptr<IEventResolver>, internal::non_null_occupancy> _registered_events;
 
 public:
     memh()           = default;
@@ -1497,7 +1520,7 @@ private:
         }
     };
 
-    internal::key_table<_EventId, std::unique_ptr<IEventResolver>> _registered_events;
+    internal::key_table<_EventId, std::unique_ptr<IEventResolver>, internal::non_null_occupancy> _registered_events;
 
     /**
      * @brief The resolvers that hold handlers — every `EventResolver<_Event>` this router created,
