@@ -4332,11 +4332,12 @@ policy.
   every such object, and stopped there under `-fno-sanitize-recover`. clang's `undefined` group holds `vptr` through
   clang 20; from clang 21 the check is asked for by name (`-fsanitize=undefined,vptr`). Those seven functions --
   six constructors and the QUIC stream session's `attach_protocol_if_declared()`, which its three constructors call --
-  now carry `QB_NO_SANITIZE_VPTR`, a new macro of `qb/utility/branch_hints.h`: clang's `no_sanitize("vptr")`, nothing
-  on any other compiler. It takes the vptr check out of those functions alone; every other check runs in them, every
-  other function keeps its vptr checks, and no signature or behaviour changes. g++ 14 puts no vptr check on a
-  reference downcast and reported nothing; clang-cl refuses `-fsanitize=vptr` for its target. Witnessed in
-  `qb-io-test-unit-constructor-names-derived`, one case a constructor, each derived class polymorphic behind a
+  now carry `QB_NO_SANITIZE_VPTR`, a new macro of `qb/utility/branch_hints.h`: clang's `no_sanitize("vptr",
+  "cfi-derived-cast")`, nothing on any other compiler. The second check asks the same question of the same cast in a
+  program built with `-fsanitize=cfi`, and stopped it there. The macro takes the two out of those functions alone; every
+  other check runs in them, every other function keeps the two, and no signature or behaviour changes. g++ 14 puts no
+  vptr check on a reference downcast and reported nothing; clang-cl refuses `-fsanitize=vptr` for its target. Witnessed
+  in `qb-io-test-unit-constructor-names-derived`, one case a constructor, each derived class polymorphic behind a
   polymorphic first base: every case aborted before under clang 19 with the `sanitize` preset, as
   `qb-core-test-system-actor-close-after-peer` and `qb-core-test-system-actor-udp-datagrams` did, whose actors are
   clients; with no sanitizer the cases hold that the protocol keeps the complete object's address and is attached

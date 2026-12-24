@@ -155,8 +155,8 @@ unlikely(bool expr) noexcept {
 
 /**
  * @def QB_NO_SANITIZE_VPTR
- * @brief On the constructor of a CRTP base that names its derived object and hands the reference on: clang's
- *        `-fsanitize=vptr` does not check that function.
+ * @brief On the constructor of a CRTP base that names its derived object and hands the reference on: clang's two checks
+ *        of a cast to a derived class, `-fsanitize=vptr` and `-fsanitize=cfi-derived-cast`, leave that function out.
  *
  * `tcp::client<_Derived, ...>`'s constructor attaches the protocol `_Derived` declares --
  * `switch_protocol<typename _Derived::Protocol>(static_cast<_Derived &>(*this))` -- while the base is constructed, before
@@ -171,17 +171,20 @@ unlikely(bool expr) noexcept {
  * constructed before it (`qb::Actor`, for an actor that is a client), or nothing yet. A program of the canonical shape
  * -- `class C : public qb::Actor, public qb::io::use<C>::tcp::client<> { using Protocol = ...; };` -- was reported in
  * qb's header for it by every clang whose `-fsanitize=undefined` includes `vptr`: through clang 20; clang 21 took it
- * out of the group, where `-fsanitize=undefined,vptr` asks for it again. The attribute takes the vptr check out of THAT
- * function alone: every other check of the group still runs in it, and every other function keeps its vptr checks -- a
- * member function of the base that names its derived object once constructed is checked as before.
+ * out of the group, where `-fsanitize=undefined,vptr` asks for it again. `cfi-derived-cast`, which a program built with
+ * `-fsanitize=cfi` has, asks the same question of the same cast, and stops the program there: it traps by default. The
+ * attribute takes the two checks out of THAT function alone: every other check still runs in it, and every other
+ * function keeps the two -- a member function of the base that names its derived object once constructed is checked as
+ * before.
  *
  * Only for a constructor or a destructor (or a function they alone call) of a base whose derived object is, there,
  * not yet or no longer what its vptr says, and that does nothing with the reference but hand it on. Clang only, and
  * nothing on any other compiler: g++ puts no vptr check on a reference downcast (g++ 14 reports neither this one nor a
- * wrong one of a complete object), MSVC has no such check, and clang-cl refuses `-fsanitize=vptr` for its target.
+ * wrong one of a complete object), MSVC has no such check, and clang-cl refuses `-fsanitize=vptr` for its target; every
+ * clang qb supports, clang-cl among them, knows the two names.
  */
 #if defined(__clang__)
-#define QB_NO_SANITIZE_VPTR __attribute__((no_sanitize("vptr")))
+#define QB_NO_SANITIZE_VPTR __attribute__((no_sanitize("vptr", "cfi-derived-cast")))
 #else
 #define QB_NO_SANITIZE_VPTR
 #endif

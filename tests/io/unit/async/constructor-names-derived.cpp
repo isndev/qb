@@ -24,7 +24,8 @@
  *     clang's `-fsanitize=vptr` reads the vptr at such a cast and reported every one of these constructors
  *     ("downcast of address ... which does not point to an object of type ..."): under a build that carries the
  *     check -- the `sanitize` preset with clang, where qb asks for `vptr` by name beside `undefined` -- a case whose
- *     constructor is reported aborts. `QB_NO_SANITIZE_VPTR` (qb/utility/branch_hints.h) keeps the check out of them.
+ *     constructor is reported aborts. `-fsanitize=cfi-derived-cast`, with `-flto -fvisibility=hidden`, asks the same
+ *     of the same cast. `QB_NO_SANITIZE_VPTR` (qb/utility/branch_hints.h) keeps the two out of them.
  *
  * No socket is opened and no file is watched: the objects are constructed and destroyed.
  */
