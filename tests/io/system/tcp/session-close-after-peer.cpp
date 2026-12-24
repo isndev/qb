@@ -291,6 +291,20 @@ protected:
         qb::io::async::run(EVRUN_NOWAIT);
     }
 
+    /// What the first pass of the loop that dispatches something dispatches, a millisecond between passes, 1000 at most.
+    /// Bounded in passes: the backend reports what was asked for at a pass of its choosing -- the first one under epoll,
+    /// the second on Windows --, and a host that stops this thread leaves one pass, or none, to any span of time.
+    static std::size_t
+    first_events() {
+        std::size_t events = 0;
+        for (int pass = 0; pass < 1000 && events == 0; ++pass) {
+            if (pass)
+                std::this_thread::sleep_for(1ms);
+            events = events_in(1);
+        }
+        return events;
+    }
+
     /// Whether the session under test is lingering through close_after_deliver().
     bool
     session_lingering() {
@@ -816,18 +830,37 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
 // A lingering session asked once for a write pass with nothing queued is dispatched NO more until its peer or its bound:
 // readability alone again, its peer silent -- not a write pass at every pass of its loop (without this case, the
 // branch without its `set(EV_READ)` passed every case). Then it ends at its peer's close, or at its bound, as it would
-// have unasked.
+// have unasked. The asked write pass is waited for, then the passes that must dispatch nothing are counted, the bound a
+// minute away; with a bound of 300 ms, which may fall between any two passes, all that is dispatched to the end is.
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerOrItsBound) {
-    for (const bool by_peer : {true, false}) {
-        SCOPED_TRACE(by_peer ? "ended by its peer" : "ended by its bound");
-        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &session) { session.ready_to_write(); }, false, by_peer ? 20s : 300ms, false));
-        pump(20ms); // the asked write pass, and whatever it leaves
-        ASSERT_EQ(state.destroyed, 0) << "the session's end came before its peer's or its bound";
+    const auto ask = [](auto &session) {
+        session.ready_to_write();
+    };
+    {
+        SCOPED_TRACE("ended by its peer");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(ask, false, 60s, false));
+        ASSERT_EQ(first_events(), 1u) << "the asked write pass, and nothing with it";
+        ASSERT_EQ(state.destroyed, 0) << "the session's end came before its peer's";
         EXPECT_EQ(events_in(100), 0u) << "the lingering session was dispatched with nothing to read and nothing to write";
-        if (by_peer)
-            peer.close();
-        EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms))
-            << (by_peer ? "the lingering session outlived its peer's close" : "the lingering session outlived its bound");
+        peer.close();
+        EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; })) << "the lingering session outlived its peer's close";
+        EXPECT_EQ(told(), (Told{1, 1, 0, 0, 1})) << "disconnected " << state.disconnected << ", eos " << state.eos;
+        next_shape();
+    }
+    {
+        SCOPED_TRACE("ended by its bound");
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(ask, false, 300ms, false));
+        std::size_t events = 0;
+        int         passes = 0;
+        for (; passes < 5000 && state.destroyed == 0; ++passes) {
+            events += events_in(1);
+            std::this_thread::sleep_for(1ms);
+        }
+        std::cout << "[ LINGER   ] bound 300 ms, asked once: ended after " << state.destroyed_ms << " ms, " << events << " events in " << passes
+                  << " passes\n";
+        EXPECT_EQ(state.destroyed, 1) << "the lingering session outlived its bound";
+        EXPECT_LE(events, 3u) << "more than the asked write pass, the bound and the session's end";
+        EXPECT_GE(state.destroyed_ms, 250.) << "the linger ended before its bound";
         EXPECT_EQ(told(), (Told{1, 1, 0, 0, 1})) << "disconnected " << state.disconnected << ", eos " << state.eos;
         next_shape();
     }
@@ -1362,7 +1395,7 @@ public:
     using Protocol = qb::protocol::text::command<TimedEndingSession>;
     explicit TimedEndingSession(TimedEndingServer &server)
         : client(server) {
-        setTimeout(60ms);
+        setTimeout(60s); // the case shortens it once its sessions are there
     }
     ~TimedEndingSession() {
         ++g_end->destroyed;
@@ -1801,7 +1834,9 @@ TEST_F(ASessionEndsWithItsServer, AMessageHandlerThatEndsItsServerIsTheLastHandl
 // is over, and its disconnect() asked the freed registry for the session's owner.
 TEST_F(ASessionEndsWithItsServer, TheInactivityTimerOfASessionTheProgramHoldsStopsWithItsServer) {
     auto *server = serving<TimedEndingServer>(2);
-    auto  held   = server->sessions().begin()->second;
+    ASSERT_EQ(server->session_count(), 2u);
+    auto held = server->sessions().begin()->second;
+    held->setTimeout(60ms); // here, and not as it is made: a host that stops this thread would let it end the session first
     delete server;
     EXPECT_EQ(held->getTimeout(), qb::duration::zero());
     pump(150ms); // more than twice its timeout
