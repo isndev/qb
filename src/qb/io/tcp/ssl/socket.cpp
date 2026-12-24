@@ -1073,7 +1073,9 @@ int
 socket::setup_client_ssl(std::string const &hostname) noexcept {
     // What OpenSSL queues from here is this setup's reason: the queue is emptied first, as each handshake step, read and
     // write of the connection empties it -- and as 3.3.0's own client set-up lost it, in the store its context loads.
-    ERR_clear_error();
+    // It is asked first, a call that finds nothing on a thread whose queue is empty: emptying visits every slot.
+    if (ERR_peek_last_error() != 0)
+        ERR_clear_error();
     if (!ensure_client_ssl_())
         return setup_refused_(_ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused);
     const auto h_ssl = ssl_handle();
@@ -1095,7 +1097,7 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     // session whose next use reads a null pointer inside libssl -- such a session is let go of, the set-up refused. What
     // the queue holds after the call must be the call's: this set-up emptied it at its start, and a step served since
     // may have left an entry (an allocation OpenSSL was refused and did without), which may carry the very code a
-    // refused state does. It is emptied again only then: a call that finds nothing, where emptying visits every slot.
+    // refused state does. It is emptied again only then, asked first as at the start.
     if (ERR_peek_last_error() != 0)
         ERR_clear_error();
     SSL_set_connect_state(h_ssl);
