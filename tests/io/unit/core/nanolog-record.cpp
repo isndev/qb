@@ -328,6 +328,24 @@ private:
     std::filesystem::path _path;
 };
 
+// The working directory of a case that logs through the logger; and no logger once it ends: the case that opens the default
+// log needs that none is published, whatever ran before it.
+class InDirectory {
+public:
+    explicit InDirectory(std::filesystem::path const &directory)
+        : _before(std::filesystem::current_path()) {
+        std::filesystem::current_path(directory);
+    }
+    ~InDirectory() {
+        if (nanolog::NanoLogger *const logger = nanolog::atomic_nanologger.exchange(nullptr))
+            logger->stop();
+        std::filesystem::current_path(_before);
+    }
+
+private:
+    std::filesystem::path const _before;
+};
+
 } // namespace nanolog_record_test
 
 // =============================================================================
@@ -958,23 +976,6 @@ TEST(NanoLogRecord, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
         }
 }
 namespace nanolog_record_test {
-// The working directory of a case that opens the default log, whose name is relative; and no logger once it ends.
-class InDirectory {
-public:
-    explicit InDirectory(std::filesystem::path const &directory)
-        : _before(std::filesystem::current_path()) {
-        std::filesystem::current_path(directory);
-    }
-    ~InDirectory() {
-        if (nanolog::NanoLogger *const logger = nanolog::atomic_nanologger.exchange(nullptr))
-            logger->stop();
-        std::filesystem::current_path(_before);
-    }
-
-private:
-    std::filesystem::path const _before;
-};
-
 // Reads `file`, a pipe opened not to wait, until it gave `end`.
 std::string
 read_until(int const file, std::string_view const end) {
@@ -1086,17 +1087,17 @@ log_line(char const *const text, Field const &field) {
 } // namespace nanolog_record_test
 
 /**
- * @test A line whose field throws what is no std::exception is not logged, and the next one is (Huly QB-1284). After the
- *       cases of the default log, which has to be the process's first.
+ * @test A line whose field throws what is no std::exception is not logged, and the next one is (Huly QB-1284).
  */
 TEST(NanoLogStatement, ALineItsFieldLeftIsNotLogged) {
     using namespace nanolog_record_test;
-    ScratchDir const dir;
-    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "log", 1);
+    ScratchDir const  dir;
+    InDirectory const in(dir.path());
+    nanolog::initialize(nanolog::GuaranteedLogger(), "log", 1);
     EXPECT_THROW(log_line("left ", ThrowsAnother{ThrowsAnother::number}), int);
     log_line("the next ", "one");
-    nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // stops the first
-    std::ifstream     file(dir.path() / "log.1.log");
+    nanolog::initialize(nanolog::GuaranteedLogger(), "after", 1); // stops the first
+    std::ifstream     file("log.1.log");
     std::string const text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     EXPECT_EQ(text.find("left"), std::string::npos) << text;
     EXPECT_NE(text.find("the next one"), std::string::npos) << text;
