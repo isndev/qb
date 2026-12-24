@@ -1490,6 +1490,7 @@ constexpr int kNumClients = 3;
 // where it actually happens.
 std::atomic<int> g_clients_got_hello{0};   // clients that read "hello_all" back off the wire
 std::atomic<int> g_conns_at_broadcast{-1}; // sessions registered when the trigger was handled
+std::atomic<int> g_registered{0};          // sessions registered so far: the trigger waits for all of them
 
 class BroadcastServer;
 
@@ -1513,6 +1514,7 @@ public:
     void
     on(IOSession &) {
         ++connection_count;
+        g_registered.store(connection_count);
     }
 
     void
@@ -1556,6 +1558,7 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
     using namespace bc;
     g_clients_got_hello.store(0);
     g_conns_at_broadcast.store(-1);
+    g_registered.store(0);
 
     BroadcastServer server;
     ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
@@ -1569,9 +1572,15 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
         clients.emplace_back([c, port]() {
             qb::io::tcp::socket sock;
             ASSERT_EQ(sock.connect_v4("127.0.0.1", port), SocketStatus::Done);
-            if (c == 0) {
-                std::this_thread::sleep_for(100ms); // let the other two register first
-                sock.write("broadcast_trigger\n", 18);
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            if (c == 0) { // the trigger leaves once every client is registered
+                while (g_registered.load() < kNumClients && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(1ms);
+                if (g_registered.load() == kNumClients)
+                    sock.write("broadcast_trigger\n", 18);
+                else
+                    ADD_FAILURE() << "only " << g_registered.load() << " of " << kNumClients
+                                  << " sessions were registered within 5 s: the trigger was not sent";
             }
             // Deadline-bounded, and it stops on the payload it came for. A blocking read() returns
             // on ANY byte and never returns at all when the broadcast is not sent — which made
@@ -1579,8 +1588,7 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
             // already reported it. Same wire traffic, but a client that is never served now ends.
             sock.set_nonblocking(true);
             char        buffer[512]{};
-            std::size_t total    = 0;
-            const auto  deadline = std::chrono::steady_clock::now() + 5s;
+            std::size_t total = 0;
             while (total < sizeof(buffer) && std::chrono::steady_clock::now() < deadline) {
                 const auto n = sock.read(buffer + total, sizeof(buffer) - total);
                 if (n > 0) {
@@ -1609,9 +1617,8 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
         t.join();
 
     EXPECT_EQ(server.connection_count, num_clients);
-    // The 100 ms sleep above only makes the intended interleaving LIKELY; this is what makes it
-    // checked. On the inverted timing the trigger is handled with fewer sessions registered, the
-    // broadcast reaches fewer clients, and the case used to pass regardless.
+    // The trigger waits for every registration; this is what checks it. Handled with fewer sessions
+    // registered, the broadcast would reach fewer clients.
     EXPECT_EQ(g_conns_at_broadcast.load(), num_clients)
         << "the trigger was handled before every peer had registered — the broadcast could not have reached them all";
     EXPECT_EQ(server.broadcast_fanout, num_clients) << "stream() fanned out to fewer than every live session";
