@@ -489,17 +489,24 @@ public:
             }
             return;
         }
-        if (!_conn && _server && !accept_server_connection(datagram))
-            return;
-        if (!_conn)
-            return;
+        if (_conn)
+            take_what_the_read_told(read(datagram), datagram);
+    }
+
+    /// `datagram`, given to the library: its answer.
+    QB_GNU_ALWAYS_INLINE int
+    read(packet_view datagram) {
         ngtcp2_path_storage ps;
         ngtcp2_path_storage_init(&ps, reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.local.sa_), datagram.local.len(),
                                  reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_), datagram.remote.len(), nullptr);
         ngtcp2_pkt_info pi{};
         const auto      now = timestamp(std::chrono::steady_clock::now());
-        auto rv = ngtcp2_conn_read_pkt(connection_for_update(), &ps.path, &pi, reinterpret_cast<const uint8_t *>(datagram.payload.data()),
-                                       datagram.payload.size(), now);
+        return ngtcp2_conn_read_pkt(connection_for_update(), &ps.path, &pi, reinterpret_cast<const uint8_t *>(datagram.payload.data()),
+                                    datagram.payload.size(), now);
+    }
+
+    QB_GNU_ALWAYS_INLINE void
+    take_what_the_read_told(int rv, packet_view datagram) {
         if (rv == 0) {
             ++_stats.packets_received;
             _stats.bytes_received += datagram.payload.size();
@@ -691,28 +698,15 @@ public:
             // expiring every idle timer in the same turn).
             //
             // The child's key set is exactly complete: `_server_cid_index` is written in only
-            // three places — `reconcile_server_cids` (which keeps `_indexed_scid_keys` mirroring
-            // precisely what it emplaced) and the accept path's `_local_cid_key` /
-            // `_original_dcid_key`. The `it->second == id` guard is kept so a CID that happens to
+            // two places — `reconcile_server_cids` (which keeps `_indexed_scid_keys` mirroring
+            // precisely what it emplaced) and the accept path: `_local_cid_key`, `_original_dcid_key` and
+            // the first key a child may keep. The `it->second == id` guard is kept so a CID that happens to
             // collide with another connection's entry is left alone, exactly as before.
             for (auto id : _server_closed_connections) {
                 auto conn_it = _server_connections.find(id);
                 if (conn_it == _server_connections.end()) [[unlikely]]
                     continue; // never: the list names a held, marked child once (its gather; the oracle holds it) -- skipped all the same
-                auto      *child = conn_it->second.get();
-                const auto drop  = [&](std::string const &key) {
-                    if (key.empty())
-                        return;
-                    if (auto it = _server_cid_index.find(key); it != _server_cid_index.end() && it->second == id)
-                        _server_cid_index.erase(it);
-                };
-                for (auto const &key : child->_indexed_scid_keys)
-                    drop(key);
-                drop(child->_local_cid_key);
-                drop(child->_original_dcid_key);
-                _children_wanting -= child->_counted_wants ? 1 : 0;
-                ready_unlink(*child); // a close's last packet drained or not, it goes with the connection, as before
-                _server_connections.erase(conn_it);
+                erase_listed(conn_it);
             }
             _server_closed_connections.clear();
 
@@ -1159,9 +1153,12 @@ private:
     // listener's own packet vector. NO connection state is created — the client must re-send its
     // Initial carrying the token, proving it can receive at its claimed address, before we spend a
     // full handshake (ngtcp2_conn + SSL) on it. This is the anti-spoofed-Initial-flood defense.
-    // Precondition: ensure_retry_secret() succeeded (its one caller drops the Initial otherwise).
+    // Without the secret no token can be minted or verified: the Initial is dropped (fail closed) rather
+    // than admitted unvalidated; the client's retransmission retries.
     void
     send_retry(packet_view datagram, ngtcp2_pkt_hd const &hd) {
+        if (!ensure_retry_secret())
+            return;
         std::uint8_t scidbuf[NGTCP2_MIN_INITIAL_DCIDLEN];
         if (!fill_random(scidbuf, sizeof(scidbuf)))
             return;
@@ -1296,6 +1293,50 @@ private:
         return nullptr; // its accept read the datagram
     }
 
+    /// A connection whose close is listed, its statistics and its deadline let go as it settled, erased with the keys that route to it.
+    void
+    erase_listed(decltype(_server_connections)::iterator at) {
+        const auto id    = at->first;
+        auto      &child = *at->second;
+        const auto drop  = [&](std::string const &key) {
+            if (key.empty())
+                return;
+            if (auto it = _server_cid_index.find(key); it != _server_cid_index.end() && it->second == id)
+                _server_cid_index.erase(it);
+        };
+        for (auto const &key : child._indexed_scid_keys)
+            drop(key);
+        drop(child._local_cid_key);
+        drop(child._original_dcid_key);
+        if (child.keeps_its_first_key())
+            drop(cid_key(child._retry_odcid));
+        _children_wanting -= child._counted_wants ? 1 : 0;
+        ready_unlink(child); // a close's last packet drained or not, it goes with the connection, as before
+        _server_connections.erase(at);
+    }
+
+    /// A child's: its client came back from the Retry that a listener without Retry answered its first flight with. The first flight's
+    /// connection id routes to it too, as long as it lives: a datagram of that flight, later still, would be one more connection's.
+    bool
+    keeps_its_first_key() const noexcept {
+        return _has_retry_context && !_config.enable_stateless_retry;
+    }
+
+    /// The client of a Retry's token, checked, comes from `from` and began at `original`. The connection its first datagram, late, made there
+    /// goes, untold: nobody was told of it, its client is gone, and its handshake's timeout would tell its close.
+    void
+    let_the_first_attempt_go(ngtcp2_cid const &original, qb::io::endpoint const &from) {
+        const auto key = _server_cid_index.find(cid_key(original));
+        const auto at  = key == _server_cid_index.end() ? _server_connections.end() : _server_connections.find(key->second);
+        if (at == _server_connections.end() || at->second->_close_listed || !std::operator==(at->second->_remote, from)
+            || ngtcp2_conn_get_handshake_completed(at->second->_conn))
+            return;
+        forget_expiry(*at->second);
+        at->second->_close_listed = true;
+        settle(*at->second);
+        erase_listed(at);
+    }
+
     // Keep admission, Retry and TLS setup off the established-connection lookup path.
     QB_NOINLINE QB_COLD void
     accept_new_server_connection(packet_view datagram) {
@@ -1304,7 +1345,10 @@ private:
             return;
         }
 
-        if (_config.max_connections > 0 && _server_connections.size() >= _config.max_connections) {
+        const auto full = [this] {
+            return _config.max_connections > 0 && _server_connections.size() >= _config.max_connections;
+        };
+        if (full() && (_config.enable_stateless_retry || !_retry_secret_ready)) {
             // At the connection cap: silently drop this new-connection datagram.
             // Do NOT queue_close_event() on the parent listener here — it pushes
             // a connection_closed event carrying the parent's sentinel
@@ -1322,36 +1366,41 @@ private:
         // Address validation via Retry (RFC 9000 §8.1): before spending a full handshake (ngtcp2_conn
         // + SSL) on a new Initial, make the client prove it can receive at its claimed source address.
         // An off-path attacker spoofing source addresses can never complete this round-trip, so it
-        // cannot make us allocate connection state. Gated on the (previously inert) enable_stateless_retry.
+        // cannot make us allocate connection state. Gated on the (previously inert) enable_stateless_retry. With it off,
+        // a token is still checked once this listener has a secret: a first datagram the library could not start from was
+        // answered with a Retry (below), whose client comes back with it.
         bool       retry_validated      = false;
         ngtcp2_cid validated_odcid      = {};
         ngtcp2_cid validated_retry_scid = {};
-        if (_config.enable_stateless_retry) {
+        if (_config.enable_stateless_retry || _retry_secret_ready) {
             ngtcp2_pkt_hd hd = {};
             if (ngtcp2_accept(&hd, reinterpret_cast<const uint8_t *>(datagram.payload.data()), datagram.payload.size()) == 0) {
-                // Without the secret no token can be minted or verified: drop the Initial (fail
-                // closed) rather than admit it unvalidated; the client's retransmission retries.
-                if (!ensure_retry_secret())
-                    return;
-                if (hd.tokenlen == 0) {
-                    // First contact: answer with a Retry challenge and create no state.
-                    send_retry(datagram, hd);
+                if (hd.tokenlen != 0 && _retry_secret_ready) {
+                    // The re-sent Initial carries a token: verify it proves this exact (client address,
+                    // retry SCID) pair received our Retry.
+                    const ngtcp2_duration token_ttl = 10 * NGTCP2_SECONDS;
+                    const auto            now       = timestamp(std::chrono::steady_clock::now());
+                    retry_validated =
+                        ngtcp2_crypto_verify_retry_token(&validated_odcid, hd.token, hd.tokenlen, _retry_secret.data(), _retry_secret.size(),
+                                                         hd.version, reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_),
+                                                         datagram.remote.len(), &hd.dcid, token_ttl, now)
+                        == 0;
+                    validated_retry_scid = hd.dcid; // the SCID we issued in the Retry, now the client's DCID
+                    if (retry_validated && !_config.enable_stateless_retry)
+                        let_the_first_attempt_go(validated_odcid, datagram.remote);
+                }
+                if (_config.enable_stateless_retry && !retry_validated) {
+                    // First contact: answer with a Retry challenge and create no state. An invalid, expired or replayed
+                    // token: drop -- with Retry off, it proves nothing and the client is any other.
+                    if (hd.tokenlen == 0)
+                        send_retry(datagram, hd);
                     return;
                 }
-                // The re-sent Initial carries a token: verify it proves this exact (client address,
-                // retry SCID) pair received our Retry. Invalid / expired / replayed -> drop.
-                const ngtcp2_duration token_ttl = 10 * NGTCP2_SECONDS;
-                const auto            now       = timestamp(std::chrono::steady_clock::now());
-                if (ngtcp2_crypto_verify_retry_token(&validated_odcid, hd.token, hd.tokenlen, _retry_secret.data(), _retry_secret.size(),
-                                                     hd.version, reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_),
-                                                     datagram.remote.len(), &hd.dcid, token_ttl, now)
-                    != 0) {
-                    return;
-                }
-                retry_validated      = true;
-                validated_retry_scid = hd.dcid; // the SCID we issued in the Retry, now the client's DCID
             }
         }
+
+        if (full()) // asked again where a token may have given a place back
+            return;
 
         auto child = std::make_unique<native_backend>();
         child->configure(_config);
@@ -1361,34 +1410,51 @@ private:
             child->_retry_odcid       = validated_odcid;
             child->_retry_scid        = validated_retry_scid;
         }
-        child->on_udp_datagram(datagram);
-        if (!child->_conn)
+        if (!child->accept_server_connection(datagram))
             return;
+        const auto told = child->read(datagram);
+        if (told == NGTCP2_ERR_RETRY || told == NGTCP2_ERR_DROP_CONN) [[unlikely]] {
+            // The library's answers to a first datagram it cannot start from, and to no other: the connection made for it goes
+            // here with all it holds, nothing told, no CONNECTION_CLOSE sent (ngtcp2.h, ngtcp2_conn_read_pkt()). RETRY: a later
+            // part of a ClientHello came first, from an address no token proves; the Retry has the client send it whole again, at
+            // once. Closed as any other failure is, it told the program the close of a connection never told, and its client
+            // waited a second, its probe (Huly QB-1284).
+            ngtcp2_pkt_hd hd = {};
+            if (told == NGTCP2_ERR_RETRY
+                && ngtcp2_accept(&hd, reinterpret_cast<const uint8_t *>(datagram.payload.data()), datagram.payload.size()) == 0)
+                send_retry(datagram, hd);
+            return;
+        }
+        child->take_what_the_read_told(told, datagram);
 
         // Its slots' room first -- settle() allocates nothing --, then its keys and the table: a key or the table that
         // cannot take it (an allocation) takes back the keys entered, so its next Initial is accepted as a first one, never
         // routed to an id the table does not hold (Huly QB-1284).
         make_room(_rtt_heap, 1);
         make_room(_deadline_heap, 1);
-        const auto id = _next_connection_id++;
+        const auto first_key = child->keeps_its_first_key() ? cid_key(child->_retry_odcid) : std::string{};
+        const auto id        = _next_connection_id++;
         struct keys_taken_back {
             native_backend       &listener;
             native_backend const &child;
+            std::string const    &first_key;
             std::uint64_t         id;
             bool                  kept = false;
             ~keys_taken_back() {
                 if (kept)
                     return;
-                for (auto const *key : {&child._local_cid_key, &child._original_dcid_key})
+                for (auto const *key : {&child._local_cid_key, &child._original_dcid_key, &first_key})
                     if (auto at = listener._server_cid_index.find(*key);
                         !key->empty() && at != listener._server_cid_index.end() && at->second == id)
                         listener._server_cid_index.erase(at);
             }
-        } keys{*this, *child, id};
+        } keys{*this, *child, first_key, id};
         if (!child->_local_cid_key.empty())
             _server_cid_index.emplace(child->_local_cid_key, id);
         if (!child->_original_dcid_key.empty())
             _server_cid_index.emplace(child->_original_dcid_key, id);
+        if (!first_key.empty())
+            _server_cid_index.emplace(first_key, id);
         auto [it, inserted] = _server_connections.emplace(id, std::move(child));
         (void) inserted;
         keys.kept = true;
@@ -2937,6 +3003,7 @@ public:
     }
 
     /// A listener's kept state held against the walks it replaced, after each of its public calls (checked_native_backend):
+    /// every connection id that routes names a held connection;
     /// the list of the closes listed names held and marked connections, each once, and every marked connection; the
     /// list of the connections that have work is linked both ways, from its head to its tail, and holds exactly those
     /// whose has_work() is true; after a drain, every connection due at its time got its write attempt; each
@@ -2962,6 +3029,9 @@ public:
             if (std::exchange(it->second->_oracle_seen, true))
                 broken("the list of the closes holds an id twice", id);
         }
+        for (auto const &[key, id] : _server_cid_index)
+            if (_server_connections.find(id) == _server_connections.end())
+                broken("a connection id routes to no connection the listener holds", id);
         // The ready list: linked both ways, each node a connection the listener holds, marked as linked.
         if (!_ready_head && _ready_tail)
             broken("the list of the connections that have work is empty and has a tail", _ready_tail->_connection_id);

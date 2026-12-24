@@ -316,57 +316,74 @@ TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNext
     if (kStlAllocatesInNoexcept)
         GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
     ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
-    std::size_t refused = 0;
-    std::size_t n       = 1;
-    for (; n < kBound; ++n) {
-        quic_native_alloc_failure_test::Pair pair;
-        qb::io::quic::settings               no_retry;
-        no_retry.enable_stateless_retry = false;
-        pair.server->configure(no_retry);
-        const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433};
-        const qb::io::endpoint   client_endpoint{"127.0.0.1", 54321};
-        qb::io::quic::tls_config server_tls;
-        server_tls.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
-        server_tls.private_key_file = qb::io::test::ssl_resource_path("key.pem");
-        pair.server->start_server(server_endpoint, {"h3"}, server_tls);
-        qb::io::quic::tls_config client_tls;
-        client_tls.server_name = "localhost";
-        client_tls.verify_peer = false;
-        pair.client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
-        const auto flight    = pair.client->drain_packets();
-        const auto hand_over = [&] {
-            for (auto const &packet : flight)
-                pair.server->on_udp_datagram(
-                    {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
-        };
-        arm(n);
-        bool threw = false;
-        try {
-            hand_over();
-        } catch (std::bad_alloc const &) {
-            threw = true;
+    for (const bool from_a_retry : {false, true}) {
+        SCOPED_TRACE(from_a_retry ? "come back from a Retry" : "its first flight");
+        std::size_t refused = 0;
+        std::size_t n       = 1;
+        for (; n < kBound; ++n) {
+            quic_native_alloc_failure_test::Pair pair;
+            qb::io::quic::settings               no_retry;
+            no_retry.enable_stateless_retry = false;
+            pair.server->configure(no_retry);
+            const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433};
+            const qb::io::endpoint   client_endpoint{"127.0.0.1", 54321};
+            qb::io::quic::tls_config server_tls;
+            server_tls.certificate_file = qb::io::test::ssl_resource_path("cert.pem");
+            server_tls.private_key_file = qb::io::test::ssl_resource_path("key.pem");
+            pair.server->start_server(server_endpoint, {"h3"}, server_tls);
+            qb::io::quic::tls_config client_tls;
+            client_tls.server_name = "localhost";
+            client_tls.verify_peer = false;
+            std::vector<std::string> offer{"h3"};
+            if (from_a_retry) // names enough for two datagrams, whatever key shares the library sends
+                for (char const c : {'a', 'b', 'c', 'd', 'e'})
+                    offer.emplace_back(240, c);
+            pair.client->start_client(client_endpoint, server_endpoint, offer, client_tls);
+            auto       flight    = pair.client->drain_packets();
+            const auto hand_over = [&] {
+                for (auto const &packet : flight)
+                    pair.server->on_udp_datagram(
+                        {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+            };
+            if (from_a_retry) { // the last datagram first: a Retry, though Retry is off; then the others make a connection the token's lets go
+                ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: no Retry";
+                std::rotate(flight.begin(), flight.end() - 1, flight.end());
+                hand_over();
+                ASSERT_EQ(pair.server->current_stats().active_connections, 1u);
+                for (auto const &packet : pair.server->drain_packets())
+                    pair.client->on_udp_datagram(
+                        {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                flight = pair.client->drain_packets();
+            }
+            arm(n);
+            bool threw = false;
+            try {
+                hand_over();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            const bool reached = disarm(); // false: the hand-over made no n-th allocation, the sweep's last iteration
+            refused += threw ? 1 : 0;
+            hand_over(); // the client's next Initial: the same ids
+            bool       client_connected = false, server_connected = false;
+            const auto deadline = std::chrono::steady_clock::now() + kHang;
+            while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
+                pair.exchange();
+                for (auto const &event : pair.client->drain_events())
+                    client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+                for (auto const &event : pair.server->drain_events())
+                    server_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+            }
+            EXPECT_TRUE(client_connected && server_connected)
+                << "allocation " << n << (threw ? ": after an accept that failed" : "") << ", the client's next Initial was not accepted";
+            EXPECT_EQ(pair.server->current_stats().active_connections, 1u) << "allocation " << n;
+            if (HasFailure() || !reached)
+                break;
         }
-        const bool reached = disarm(); // false: the hand-over made no n-th allocation, the sweep's last iteration
-        refused += threw ? 1 : 0;
-        hand_over(); // the client's next Initial: the same ids
-        bool       client_connected = false, server_connected = false;
-        const auto deadline = std::chrono::steady_clock::now() + kHang;
-        while ((!client_connected || !server_connected) && std::chrono::steady_clock::now() < deadline) {
-            pair.exchange();
-            for (auto const &event : pair.client->drain_events())
-                client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
-            for (auto const &event : pair.server->drain_events())
-                server_connected |= event.type == qb::io::quic::backend_event::kind::connected;
-        }
-        EXPECT_TRUE(client_connected && server_connected)
-            << "allocation " << n << (threw ? ": after an accept that failed" : "") << ", the client's next Initial was not accepted";
-        EXPECT_EQ(pair.server->current_stats().active_connections, 1u) << "allocation " << n;
-        if (HasFailure() || !reached)
-            break;
+        std::cout << "[  SWEEP   ] the hand-over's allocations swept: " << n << ", the hand-over refused " << refused << " times\n";
+        ASSERT_LT(n, kBound) << "the sweep never reached the hand-over's last allocation";
+        EXPECT_GE(refused, 1u) << "no allocation of the hand-over failed it: the sweep proves nothing";
     }
-    std::cout << "[  SWEEP   ] the hand-over's allocations swept: " << n << ", the hand-over refused " << refused << " times\n";
-    ASSERT_LT(n, kBound) << "the sweep never reached the hand-over's last allocation";
-    EXPECT_GE(refused, 1u) << "no allocation of the hand-over failed it: the sweep proves nothing";
 }
 
 /**
