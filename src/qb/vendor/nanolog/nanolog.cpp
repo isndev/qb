@@ -814,9 +814,9 @@ ring_buffer_items(uint32_t ring_buffer_size_mb) {
 // the program called chdir() (qb's own log has a relative name), changed its user, or has no descriptor left. A
 // descriptor stays what it is: the write after the one that failed is like any other.
 struct SystemFile {
-    // `name`, emptied, open for writing -- with the mode, the sharing and the text translation std::ofstream gave it --,
-    // or -1. Not noexcept, nor what calls it: a thread cancelled inside initialize() is ended in open(), by an unwinding of
-    // its stack on glibc.
+    // `name`, emptied, open for writing -- with the mode, the sharing and the text translation std::ofstream gave it, and
+    // left as it left it to a child that execs --, or -1. Not noexcept, nor what calls it: a thread cancelled inside
+    // initialize() is ended in open(), by an unwinding of its stack on glibc.
     static int
     open(std::filesystem::path const &name) {
 #ifdef _WIN32
@@ -824,8 +824,13 @@ struct SystemFile {
         return ::_wsopen_s(&file, name.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE) == 0 ? file : -1;
 #else
         int file;
+#if defined(__BIONIC__) && defined(_LIBCPP_VERSION)
+        constexpr int on_exec = O_CLOEXEC; // Android, where libc++ closes its files in such a child; no other library does
+#else
+        constexpr int on_exec = 0;
+#endif
         do
-            file = ::open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            file = ::open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC | on_exec, 0666);
         while (file < 0 && errno == EINTR);
         return file;
 #endif
