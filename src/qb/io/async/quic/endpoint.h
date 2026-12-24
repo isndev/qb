@@ -715,16 +715,6 @@ private:
         drain_backend_events();
     }
 
-    /// The closes left to tell, told in order and in place -- with nothing of the endpoint's state moved: that state is
-    /// the new generation's -- so that a backend start under one of their handlers removes the own ones still untold,
-    /// and a close queued meanwhile follows the rest (Huly QB-1283). The outermost drain's
-    /// only.
-    void
-    tell_pending_closes() {
-        own_frame frame{*this}; // the drain tells them under its call's frame: this one is a class's own call
-        tell_pending_closes_under(frame.frame);
-    }
-
     /// A `connection_closed` told, under `_closes_being_told` (a start its handler makes, refused at once, is told at a
     /// later pass): out of line, where the batch's other events are told in line.
     QB_NOINLINE void
@@ -733,7 +723,10 @@ private:
         tell(frame, ev);
     }
 
-    /// `tell_pending_closes()`, under the frame of the function that tells them.
+    /// The closes left to tell, told in order and in place, under the frame of the drain that tells them -- with nothing
+    /// of the endpoint's state moved: that state is the new generation's -- so that a backend start under one of their
+    /// handlers removes the own ones still untold, and a close queued meanwhile follows the rest (Huly QB-1283). The
+    /// outermost drain's only.
     void
     tell_pending_closes_under(const detail::endpoint_own_mark frame) {
         while (closes_pending()) {
@@ -1551,13 +1544,6 @@ private:
         return packets_drained;
     }
 
-    /// One backend event: the endpoint's state updated, then the event dispatched (`drain_backend_events()`).
-    void
-    dispatch_backend_event(qb::io::quic::backend_event const &event) {
-        own_frame frame{*this}; // the drain tells its batch under its call's frame: this one is a class's own call
-        tell_backend_event(frame.frame, event);
-    }
-
     /// A handler can start another generation. The drain then ends this batch, including any interrupted prefix.
     /// Keep a handler's exception and continue. If registering a peer fails, no handler has run for that event:
     /// retry it and its suffix before fetching any more events. The drain arms its usual retry on the way out.
@@ -1626,18 +1612,6 @@ private:
     end_the_row() noexcept {
         if (_telling)
             _telling->until = _telling->batch->data();
-    }
-
-    /// `dispatch_backend_event()`, under the frame of the function that tells the event.
-    void
-    tell_backend_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event) {
-        if (told_after_an_end(event)) [[likely]] {
-            // A direct call borrows its event. Copy the text before any state change and keep the payload borrowed.
-            using kind           = qb::io::quic::backend_event::kind;
-            auto text            = event.type == kind::connected || event.type == kind::connection_closed ? event.text : std::string{};
-            bool peer_not_listed = false; // its failure goes on to the class that called
-            tell_event(frame, event, text, peer_not_listed);
-        }
     }
 
     /// Whether an event is told after an end: a failed transport told its close (fail_transport()), and what the backend
@@ -2890,8 +2864,7 @@ private:
     }
 
     /// An event told last in its function: its handler runs, and nothing of the endpoint is read after it before the
-    /// frame's mark is -- by the batch's loop before its next event, at its end or in its catch (`tell_batch()`), by
-    /// the end of a class's own call (`dispatch_backend_event()`, as it returns or as what the handler threw leaves it).
+    /// frame's mark is -- by the batch's loop before its next event, at its end or in its catch (`tell_batch()`).
     template <typename Event>
     QB_GNU_ALWAYS_INLINE void
     tell_last(Event const &event) {
