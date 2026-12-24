@@ -2354,15 +2354,16 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// Every session of the registry let go, the streams it remembers as ended and the sessions taken out of it forgotten.
     /// The table leaves the registry whole first, as at its end (`end_()`), then each session is released under a frame
     /// of its own: a destructor -- the program's code -- finds a registry with no session, nothing it does to it reaches
-    /// the table that is walked, and a session it admits outlives the call. Nothing is allocated, and nothing of the
-    /// registry is read after a release but for the next one's frame.
+    /// the table that is walked, and a session it admits outlives the call. Nothing is allocated. Nothing of the registry
+    /// is read after a release but for the next one's frame -- and, on qb's endpoint, whose frame refuses its destruction,
+    /// to give the registry its table's room back: the next session finds it, as after a table's own clear().
     static void
     let_go_every_session(io_handler &self) noexcept {
         if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
             for (auto const &[key, session] : self._sessions)
                 if (owned_elsewhere(self, session))
                     may_outlive(self, *session);
-        self.qb_registry_._keys_of     = {};
+        self.qb_registry_._keys_of.clear();
         self.qb_registry_._indexed     = 0;
         self.qb_registry_._index_whole = true;
         self.qb_registry_._ended_streams.clear();
@@ -2372,6 +2373,11 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         session_map_t leaving{std::move(self._sessions)};
         for (auto &[key, session] : leaving)
             release_under_a_frame(self, std::move(session));
+        if constexpr (detail::on_qbs_endpoint<Derived>)
+            if (self._sessions.empty()) {
+                leaving.clear();
+                self._sessions.swap(leaving);
+            }
     }
 
     /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.
