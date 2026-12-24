@@ -36,6 +36,7 @@
 #include <bit>
 #include <cstdint>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <gtest/gtest.h>
 #include <qb/actor.h>
@@ -1262,3 +1263,186 @@ TEST(DeadlineOrder, AnArmWithFourOfTheListsDeadlinesAfterItReadsTheSameAt16AsAt1
 }
 
 } // namespace deadline_order_test
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A deadline outlives its core (Huly QB-1284). A program may hold the task of a wait itself: it then outlives the actor
+// and the engine it waited in, armed, and dies when the program drops it -- between two engines, or while another runs
+// on the same thread. A core that ends takes every deadline out of its order, so that none names another's memory: a
+// frame that dies later reads and writes its own node alone.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace deadline_after_core_test {
+
+enum class Wait { ready_async, ask };
+
+struct Run {
+    Wait                                     wait;
+    std::size_t                              waits; ///< one, or two linked to each other
+    std::array<qb::io::async::task<void>, 2> held{};
+    int                                      armed_as_first_ended = -1;
+    int                                      armed_before = -1, armed_after = -1; ///< in the second core, around the old wait's death
+    bool                                     timed_out = false;
+    std::chrono::steady_clock::time_point    since{};
+};
+Run *g_run = nullptr;
+
+struct Question : qb::Request<int> {};
+
+class Starting final : public qb::Actor { // its onInit() ends when it is killed
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        co_await context().until_cancelled();
+        co_return true;
+    }
+};
+
+class Silent final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Question>(*this);
+        co_return true;
+    }
+    void
+    on(Question const &) {}
+};
+
+qb::io::async::task<void>
+wait_ready(qb::ActorHandle<Starting> const target, qb::ScopedCoroContext const ctx) {
+    (void) co_await target.ready_async(ctx, 600s);
+}
+
+qb::io::async::task<void>
+wait_answer(qb::ActorId const target, qb::ScopedCoroContext const ctx) {
+    (void) co_await qb::ask(ctx, target, Question{}, 600s);
+}
+
+/// Begins the waits, keeps their frames in the run, and ends its engine, as a handler that throws does.
+class First final
+    : public qb::Actor
+    , public qb::ICallback {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        unregisterCallback();
+        const qb::ScopedCoroContext ctx(this, qb::io::async::cancellation_token{}); // of the program: no actor's end cancels it
+        for (std::size_t i = 0; i < g_run->waits; ++i) {
+            g_run->held[i] =
+                g_run->wait == Wait::ready_async ? wait_ready(addRefActor<Starting>(), ctx) : wait_answer(addRefActor<Silent>().id(), ctx);
+            g_run->held[i].handle().resume(); // to its wait
+        }
+        g_run->armed_as_first_ended = qb::detail::deadlines_armed() ? 1 : 0;
+        throw std::runtime_error("the core ends here, the waits armed"); // no pass after this one answers them
+    }
+};
+
+/// Drops an old wait while a deadline of its own is armed, which then ends its `ask`.
+class Second final
+    : public qb::Actor
+    , public qb::ICallback {
+    int _ticks = 0;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_ticks == 1) {
+            spawn([target = addRefActor<Silent>().id()](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                try {
+                    (void) co_await qb::ask(ctx, target, Question{}, 20ms);
+                } catch (qb::io::async::timeout_error const &) {
+                    g_run->timed_out = true;
+                }
+            });
+            g_run->since = std::chrono::steady_clock::now();
+        } else if (g_run->armed_before != 1) {
+            g_run->armed_before = qb::detail::deadlines_armed() ? 1 : 0;
+            if (g_run->armed_before != 1 && !g_run->timed_out)
+                return; // its ask has not begun
+            g_run->held[g_run->waits - 1] = {};
+            g_run->armed_after            = qb::detail::deadlines_armed() ? 1 : 0;
+        } else if (g_run->timed_out || std::chrono::steady_clock::now() - g_run->since > 60s) { // the second: a deadline lost
+            qb::Main::stop();
+        }
+    }
+};
+
+void
+outlive_their_core(Wait const wait, std::size_t const waits) {
+    Run run{.wait = wait, .waits = waits};
+    g_run = &run;
+    {
+        qb::Main main;
+        main.addActor<First>(0);
+        main.start(false);
+        main.join();
+        EXPECT_TRUE(main.hasError());
+    }
+    EXPECT_EQ(run.armed_as_first_ended, 1) << "the case must end the first engine with the waits armed";
+    if (waits == 2)
+        run.held[0] = {}; // between the two engines
+    {
+        qb::Main main;
+        main.addActor<Second>(0);
+        main.start(false); // on the same thread
+        main.join();
+    }
+    EXPECT_EQ(run.armed_before, 1);
+    EXPECT_EQ(run.armed_after, 1) << "a wait of an ended core took the running core's deadline with it";
+    EXPECT_TRUE(run.timed_out) << "the second engine's ask never timed out";
+    g_run = nullptr;
+}
+
+TEST(DeadlineAfterItsCore, AHeldReadyAsyncDropsUnderAnotherEngine) {
+    outlive_their_core(Wait::ready_async, 1);
+}
+
+TEST(DeadlineAfterItsCore, TwoHeldReadyAsyncDropBetweenTwoEnginesAndUnderAnother) {
+    outlive_their_core(Wait::ready_async, 2);
+}
+
+TEST(DeadlineAfterItsCore, AHeldAskDropsUnderAnotherEngine) {
+    outlive_their_core(Wait::ask, 1);
+}
+
+TEST(DeadlineAfterItsCore, TwoHeldAsksDropBetweenTwoEnginesAndUnderAnother) {
+    outlive_their_core(Wait::ask, 2);
+}
+
+// The nodes themselves, of the list and of the tree, in memory the case keeps: the core's end unlinks each, fires none.
+TEST(DeadlineAfterItsCore, TheEndOfACoreUnlinksEveryDeadlineAndFiresNone) {
+    static std::array<qb::detail::request_deadline, 40> nodes;
+    static int                                          fired = 0;
+    nodes.fill({});
+    fired = 0;
+    class Arms final : public qb::Actor {
+    public:
+        qb::io::async::task<bool>
+        onInit() override {
+            for (std::size_t i = 0; i < nodes.size(); ++i) // later and later, then earlier and earlier
+                qb::detail::deadline_arm(nodes[i], 600s + (i < 10 ? 1s * i : -1s * i), [](void *) noexcept { ++fired; }, nullptr);
+            qb::Main::stop();
+            co_return true;
+        }
+    };
+    qb::Main main;
+    main.addActor<Arms>(0);
+    main.start(false);
+    main.join();
+    int linked = 0;
+    for (auto const &node : nodes)
+        linked += node.armed() || node.prev != nullptr || node.next != nullptr || node.up != nullptr ? 1 : 0;
+    EXPECT_EQ(linked, 0) << "deadlines still linked to one another once their core is gone";
+    EXPECT_EQ(fired, 0);
+}
+
+} // namespace deadline_after_core_test
