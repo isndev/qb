@@ -1207,3 +1207,105 @@ TEST(TlsTextRoundtrip, AnExtractedStreamIsMarkedCutByTheTransportsQueueWhateverT
     }
     async::listener::current.clear();
 }
+
+// ---- An object that writes only, over a TLS transport in its handshake ---------------------------------------------
+//
+// What is built on `output<>` alone reads nothing for its application, and its transport still has a handshake to end:
+// on the server's side it answers the ClientHello, and with TLS 1.2 the client's key exchange, before it has anything
+// to publish -- a server may publish only once its client is there. Asked by version and by whether the ClientHello is
+// there when `start()` is made. 3.3.0 ended the handshake in the first of the four alone: `start()` made one write pass
+// with nothing queued, and that empty write stepped the handshake once. A stream that gives its transport no empty
+// write (Huly QB-1176) steps it in none.
+
+namespace tls_text_roundtrip_test {
+
+class WriteOnly
+    : public async::output<WriteOnly>
+    , public ostream<tcp::ssl::socket> {
+public:
+    int disconnected = 0;
+
+    void
+    on(async::event::disconnected &&) noexcept {
+        ++disconnected;
+    }
+    /// Whether an octet of its peer waits in the socket.
+    [[nodiscard]] bool
+    readable() noexcept {
+        char octet = 0;
+        return ::recv(this->transport().native_handle(), &octet, 1, MSG_PEEK) == 1;
+    }
+};
+
+struct WriteOnlyCell {
+    const char *name;
+    int         version;
+    bool        hello_first; ///< The ClientHello is there when start() is made.
+};
+
+class AWriteOnlyTlsObject : public ::testing::TestWithParam<WriteOnlyCell> {};
+
+} // namespace tls_text_roundtrip_test
+
+using tls_text_roundtrip_test::AWriteOnlyTlsObject;
+
+TEST_P(AWriteOnlyTlsObject, StartedWithNothingToSendEndsItsHandshake) {
+    using namespace tls_text_roundtrip_test;
+    const auto cell = GetParam();
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+
+    async::init();
+    tcp::ssl::listener listener;
+    SSL_CTX           *context = ssl::create_server_context(TLS_server_method(), ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"));
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(SSL_CTX_set_min_proto_version(context, cell.version), 1);
+    ASSERT_EQ(SSL_CTX_set_max_proto_version(context, cell.version), 1);
+    listener.init(context);
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure(); // self-signed local cert
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    {
+        WriteOnly output;
+        output.transport() = std::move(pair.server);
+        ASSERT_FALSE(output.readable()) << "the case proves nothing: the ClientHello is there already";
+        if (cell.hello_first) {
+            ASSERT_TRUE(pump_until([&] { return pair.client.handshake_status() == 0 && output.readable(); }, 5s))
+                << "the case proves nothing: the ClientHello never came";
+        }
+        output.start(); // nothing is queued
+        if (!cell.hello_first)
+            static_cast<void>(pump_until([] { return false; }, 30ms)); // the passes start() asks for find nothing to read
+
+        int theirs = 0;
+        EXPECT_TRUE(pump_until([&] { return (theirs = pair.client.handshake_status()) != 0; }, 3s))
+            << "the client's handshake waits for its server's first publication";
+        EXPECT_EQ(theirs, 1);
+        EXPECT_EQ(output.disconnected, 0);
+
+        // What it publishes is read: the control, which holds where the handshake waited for it too.
+        ASSERT_NE(static_cast<ostream<tcp::ssl::socket> &>(output).publish("hello", 5u), nullptr);
+        output.ready_to_write();
+        std::string received;
+        EXPECT_TRUE(pump_until(
+            [&] {
+                char      octets[16];
+                const int n = pair.client.handshake_status() == 1 ? pair.client.read(octets, sizeof(octets)) : 0;
+                if (n > 0)
+                    received.append(octets, static_cast<std::size_t>(n));
+                return received.size() >= 5u;
+            },
+            5s));
+        EXPECT_EQ(received, "hello");
+        EXPECT_EQ(output.disconnected, 0);
+    }
+    static_cast<void>(pair.client.disconnect());
+    async::listener::current.clear();
+}
+
+INSTANTIATE_TEST_SUITE_P(TlsTextRoundtrip, AWriteOnlyTlsObject,
+                         ::testing::Values(tls_text_roundtrip_test::WriteOnlyCell{"Tls13HelloBeforeStart", TLS1_3_VERSION, true},
+                                           tls_text_roundtrip_test::WriteOnlyCell{"Tls13HelloAfterStart", TLS1_3_VERSION, false},
+                                           tls_text_roundtrip_test::WriteOnlyCell{"Tls12HelloBeforeStart", TLS1_2_VERSION, true},
+                                           tls_text_roundtrip_test::WriteOnlyCell{"Tls12HelloAfterStart", TLS1_2_VERSION, false}),
+                         [](const auto &info) { return std::string(info.param.name); });

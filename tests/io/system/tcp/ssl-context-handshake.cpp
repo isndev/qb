@@ -36,8 +36,10 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 #if !defined(_WIN32)
 #include <poll.h>
 #endif
@@ -47,6 +49,8 @@
 
 #include <gtest/gtest.h>
 
+#include <qb/io/async.h>
+#include <qb/io/async/tcp/connector.h>
 #include <qb/io/tcp/ssl/context.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
@@ -644,6 +648,114 @@ TEST(SslFirstStep, ADescriptorConnectedGaveIsGivenOnce) {
     EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), given);
     ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
     EXPECT_EQ(SSL_get_wbio(pair.client.ssl_handle()), given);
+    static_cast<void>(pair.client.disconnect());
+}
+
+// ===========================================================================
+// begins_handshake(): this side opened the connection and has sent nothing. What an io object asks when it is started.
+// ===========================================================================
+TEST(SslBeginsHandshake, OnlyAConnectionThisSideOpenedAndHasNotSteppedSaysSo) {
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure();
+    EXPECT_FALSE(pair.client.begins_handshake()) << "a socket with no TLS session";
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    EXPECT_TRUE(pair.client.begins_handshake());
+    EXPECT_FALSE(pair.server.begins_handshake()) << "an accepted connection: its peer speaks first";
+    ASSERT_EQ(pair.client.handshake_status(), 0);
+    EXPECT_FALSE(pair.client.begins_handshake()) << "its ClientHello has left";
+    ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+    EXPECT_FALSE(pair.client.begins_handshake());
+    EXPECT_FALSE(pair.server.begins_handshake());
+    static_cast<void>(pair.client.disconnect());
+    EXPECT_FALSE(pair.client.begins_handshake()) << "a connection that ended";
+}
+
+TEST(SslBeginsHandshake, ASocketAConnectorHandsOverHasNoneToBegin) {
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::async::init();
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::tcp::ssl::socket client, server, connected;
+    client.set_insecure();
+    int told = 0;
+    qb::io::async::tcp::connect(
+        std::move(client), std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", listener.local_endpoint().port()}}, "localhost",
+        [&](qb::io::tcp::ssl::socket &&got, std::error_code const &) {
+            ++told;
+            connected = std::move(got);
+        },
+        5s, /*verify_peer*/ false);
+    ASSERT_EQ(listener.accept(server), 0);
+    server.set_nonblocking(true);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (told == 0 && std::chrono::steady_clock::now() < deadline) {
+        ASSERT_GE(server.handshake_status(), 0);
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(told, 1);
+    ASSERT_TRUE(connected.handshake_complete());
+    EXPECT_FALSE(connected.begins_handshake());
+    static_cast<void>(connected.disconnect());
+    qb::io::async::listener::current.clear();
+}
+
+TEST(SslBeginsHandshake, AResumedSessionHasNoneToBeginOnceItsHandshakeIsOver) {
+    ASSERT_TRUE(require_ssl_files());
+    SSL_CTX *const context =
+        qb::io::ssl::create_server_context(TLS_server_method(), ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"));
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(SSL_CTX_set_max_proto_version(context, TLS1_2_VERSION), 1); // its session is the client's as the handshake ends
+    qb::io::tcp::ssl::listener listener;
+    listener.init(context);
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    const auto   port    = listener.local_endpoint().port();
+    SSL_SESSION *session = nullptr;
+    for (const bool resumed : {false, true}) {
+        qb::io::test::tls_pair pair;
+        pair.client.set_insecure();
+        ASSERT_TRUE(qb::io::test::open_tls_connection(listener, port, pair));
+        if (resumed) {
+            ASSERT_EQ(SSL_set_session(pair.client.ssl_handle(), session), 1);
+        }
+        EXPECT_TRUE(pair.client.begins_handshake()) << "a resumption is a handshake this side begins";
+        ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+        ASSERT_EQ(SSL_session_reused(pair.client.ssl_handle()), resumed ? 1 : 0) << "the case proves nothing";
+        EXPECT_FALSE(pair.client.begins_handshake());
+        if (!resumed)
+            session = SSL_get1_session(pair.client.ssl_handle());
+        ASSERT_TRUE(qb::io::test::tls_round_trip(pair, "ping", "pong"));
+        static_cast<void>(pair.client.disconnect());
+    }
+    SSL_SESSION_free(session);
+}
+
+TEST(SslBeginsHandshake, ARefusedHandshakeLeavesNoneToBeginUntilTheNextConnect) {
+    ASSERT_TRUE(require_ssl_files());
+    qb::io::tcp::ssl::listener listener{Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair; // the client verifies: the self-signed certificate is refused
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    ASSERT_TRUE(pair.client.begins_handshake());
+    int        ours     = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (ours == 0 && std::chrono::steady_clock::now() < deadline) {
+        ours = pair.client.handshake_status();
+        static_cast<void>(pair.server.handshake_status());
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(ours, -1) << "the case proves nothing: the certificate was accepted";
+    EXPECT_FALSE(pair.client.begins_handshake());
+    pair.client.close();
+    EXPECT_FALSE(pair.client.begins_handshake());
+    pair.server.close();
+    pair.client.set_insecure();
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    EXPECT_TRUE(pair.client.begins_handshake()) << "a new connection";
+    ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
     static_cast<void>(pair.client.disconnect());
 }
 

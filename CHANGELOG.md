@@ -4229,9 +4229,10 @@ policy.
   held last -- a would-block re-armed the write on every turn and `eos` never came, any other value disposed a healthy
   connection. Both now return 0 without calling the transport when nothing is pending, the TCP outcome on every
   transport. Nothing relied on the call: an empty `send()` or file write does nothing but report a connection already
-  dead, which the read path reports as well, and a TLS handshake still in progress is driven by the session's reads,
-  never by an empty write. Witnessed in `qb-io-test-system-tls-text-roundtrip`: a TLS session that arms an empty write
-  hears `eos` once, stays connected and answers the next line, the TCP twin the control.
+  dead, which the read path reports as well. A TLS handshake still in progress is driven by the session's reads, and by
+  an `output<>`'s own steps (the entry on the handshake of a started object, below). Witnessed in
+  `qb-io-test-system-tls-text-roundtrip`: a TLS session that arms an empty write hears `eos` once, stays connected and
+  answers the next line, the TCP twin the control.
 
 - **A TLS client's first `read()` or `write()` after `n_connect()` begins the handshake (Huly QB-1284).** OpenSSL was
   given the socket's descriptor by `handshake_status()` and `connected()` alone: a first `read()` or `write()` answered
@@ -4240,6 +4241,18 @@ policy.
   it is now a "try again", as on the other systems, and `handshake_wants_write()` says to wait for the socket's
   writability. A connect that failed tells its own error. Cases: `SslFirstStep`
   (`qb-io-test-system-ssl-context-handshake`).
+
+- **An object started on a TLS transport ends the handshake that transport is in, whichever half and whichever side it is
+  (Huly QB-1284).** Before anything was published, an `output<>` on the server's side left the ClientHello unanswered: its
+  client waited for a first publication, and a server that publishes once its client is there waited for the client.
+  3.3.0 answered it in one case, a TLS 1.3 client whose ClientHello was there before `start()`. An `input<>` or an `io<>`
+  started on a connection `n_connect()` opened never sent its ClientHello, in 3.3.0 too, unless the program stepped the
+  handshake itself. All three now drive it with TLS 1.2 and 1.3, under `pause_reading()` as well. A handshake that fails
+  ends the object once, with its error. An `output<>` hears `eos` for its `start()` at once, as before; when the
+  socket has no room for its first flight, `eos` comes once that flight has left. A transport of the program's own that
+  declares neither `begins_handshake()` nor `handshake_status()` keeps the earlier behaviour. `ssl::socket` gains
+  `begins_handshake()`: this side opened the connection and has sent nothing yet. Cases: `TlsHandshakeDrive`
+  (`qb-io-test-system-tls-read-wants-write`), `AWriteOnlyTlsObject` (`qb-io-test-system-tls-text-roundtrip`).
 
 - **On macOS a `sleep` or an `async::callback` no longer ends before its delay measured on `qb::mono_now()` (Huly
   QB-1181).** The event loop arms and fires every timer on its own clock, and in 3.3.0 on macOS that clock was

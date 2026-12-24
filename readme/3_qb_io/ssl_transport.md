@@ -762,6 +762,7 @@ first -- keeps readability watched until it completes, and a read made under a s
 BEGINS one (a renegotiation the peer had asked for starts at OpenSSL's next read) watches it
 again. A read that must write first watches writability alone, which is also what a suspended
 component watches for an empty write arm: the io layer tells the two apart by
+`begins_handshake()` -- the first message of a handshake this side begins has not left -- and
 `read_wants_write()`, which since 3.4 is lowered by the next `read()` whatever that read
 answers -- a read that brought data used to leave it raised, and it was meaningful right
 after a -1 only (3.4, Huly QB-1270).
@@ -933,7 +934,10 @@ void run_server(const std::filesystem::path &cert_path,
 ```
 
 The server-side handshake is driven by the async machinery as each connection is accepted;
-you never call `SSL_accept` directly. For listeners that need mTLS, protocol pinning, or
+you never call `SSL_accept` directly. The same holds for an object you start yourself on a TLS socket whose
+handshake is not over, `io<>`, `input<>` or `output<>`, accepted or opened with `n_connect()`: it ends the
+handshake before anything is published. An `output<>` hears `eos` for its `start()` at once; when the socket
+has no room for the handshake flight it sends, `eos` comes once that flight has left. For listeners that need mTLS, protocol pinning, or
 specific cipher policy, configure the context (or the listener's forwarding methods) before
 `listen()`.
 
