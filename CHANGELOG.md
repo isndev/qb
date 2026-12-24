@@ -1777,9 +1777,10 @@ policy.
   `ENAMETOOLONG` (`WSAENAMETOOLONG` on Windows: `qb::io::socket_error_name_too_long`), before the system is asked. A
   send refuses it on a connected socket too, whose peer an EMPTY endpoint names, and a datagram object drops and counts
   that datagram as any its destination refuses. A program whose server and clients all gave the same long path, and met
-  at the cut one, now has both refused: shorten the path. A path of 107 octets is served as before. An endpoint made of a
-  `sockaddr_un` whose path fills `sun_path`, with no NUL, holds it whole: it was read past the structure, then cut.
-  `udp::socket::bind()` on a socket of another family now tells `EAFNOSUPPORT`, as `tcp::socket`'s calls do.
+  at the cut one, now has both refused: shorten the path. A path of 107 octets is served as before. An endpoint made of
+  a `sockaddr_un` whose path fills `sun_path`, with no NUL, holds it whole: it was read past the structure, then cut. On
+  macOS and the BSDs, where an address says its own length, one is read no further than that. `udp::socket::bind()` on a
+  socket of another family now tells `EAFNOSUPPORT`, as `tcp::socket`'s calls do.
 - **`listen_un()` and `listen("unix://...")` work on Windows (Huly QB-1284).** In 3.3.0 every one failed there: the
   listener set `SO_EXCLUSIVEADDRUSE`, an option about a port, on a socket that has none; Winsock takes it, then
   answers that socket's `bind()` `WSAEOPNOTSUPP`. The options of a port are now asked of IPv4 and IPv6 sockets alone,
