@@ -203,6 +203,7 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
     const bytes       rsa_signed         = crypto::rsa_sign(data, rsa.first);
     const std::string sha256_of_qb       = crypto::sha256("qb"); // refused, the call answers a hash that is not this one
     const std::string sha512_of_qb_twice = crypto::sha512("qb", 2);
+    const std::string md5_of_qb_twice    = crypto::md5("qb", 2);
     // Each answers true when the call was served, false when it was refused by value; a refusal may also throw.
     const std::pair<const char *, std::function<bool()>> rows[] = {
         {"decrypt(), CBC", [&] { return crypto::decrypt(cbc, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC) == data; }},
@@ -219,6 +220,16 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
          [&] {
              std::istringstream stream("qb");
              return crypto::sha512(stream, 2) == sha512_of_qb_twice;
+         }},
+        // md5()'s stream form iterates with OpenSSL's one-shot, which is served when the stream's own digest was refused:
+        // the empty string that digest left is not iterated, and stays an empty string -- a whole digest was written where
+        // it starts, its terminator with it.
+        {"md5(), a stream, 2 iterations",
+         [&] {
+             std::istringstream stream("qb");
+             const std::string  made = crypto::md5(stream, 2);
+             EXPECT_TRUE(!made.empty() || made.c_str()[0] == '\0') << "an empty digest was written over";
+             return made == md5_of_qb_twice;
          }},
         {"base64_decode()", [&] { return crypto::base64_decode("cWI=").size() == 2; }},
         {"rsa_verify()", [&] { return crypto::rsa_verify(data, rsa_signed, rsa.second); }},
