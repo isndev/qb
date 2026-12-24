@@ -25,6 +25,7 @@
 
 #ifndef QB_IO_PROT_NETSTRING_H_
 #define QB_IO_PROT_NETSTRING_H_
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -248,11 +249,16 @@ public:
     }
 
     /**
-     * @brief Write a whole netstring -- prefix, payload, comma -- into `out`.
+     * @brief Write a whole netstring -- prefix, payload, comma -- into `out`, in one growth of it. `payload` may be a view
+     *        of `out` itself.
      */
     static void
     put(qb::allocator::pipe<char> &out, std::string_view payload) {
-        out << Header(payload.size()).view() << payload << end;
+        const header prefix                      = Header(payload.size());
+        const char  *source                      = payload.data(); // read where it is once the room is made: `out` may have moved it
+        char        *at                          = out.allocate_back_from(prefix.size + payload.size() + 1u, source);
+        at                                       = std::copy_n(prefix.data(), prefix.size, at);
+        *std::copy_n(source, payload.size(), at) = end;
     }
 };
 

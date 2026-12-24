@@ -646,6 +646,15 @@ TEST(NetstringFraming, HeaderAndPutRoundTripThroughTheFramer) {
     EXPECT_EQ(probe.delivered[1], "");
 }
 
+// The payload is written after its length: a length that moves the buffer moves the payload with it (Huly QB-1284).
+TEST(NetstringFraming, PutTakesAPayloadOfItsOwnOutput) {
+    qb::allocator::pipe<char> out;
+    const std::string         held(out.capacity(), 'h');
+    out << held;
+    Netstrings::put(out, std::string_view(out.begin(), 100));
+    EXPECT_EQ(std::string(out.begin(), out.size()), held + "100:" + std::string(100, 'h') + ",");
+}
+
 TEST(NetstringFraming, TheViewFormIsZeroCopy) {
     FramingProbe   probe;
     NetstringViews protocol{probe};
