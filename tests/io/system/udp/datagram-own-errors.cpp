@@ -196,8 +196,8 @@ namespace datagram_own_errors_test {
 /// `transport::udp`, its protocol switched in at construction, its watcher stopped before the transport closes --,
 /// built on the two DIRECTLY. Such a class is its own component: the `write()` it declares is the one its loop calls,
 /// so a fixture counts every write its loop attempts -- one that meets a full buffer, each retry in a pass -- beside
-/// the ones a case makes by hand, refuses one, or takes nothing, with no hook in the library. (A class built on the
-/// stock `udp::server` or `udp::client` is written through that base: a `write()` it declares is its own alone.)
+/// the ones a case makes by hand, refuses one, or takes nothing, with no hook in the library. On the stock
+/// `udp::server` or `udp::client` too, the loop calls the class's own `write()` when its io base can use it.
 template <typename Derived>
 class its_own_component
     : public qb::io::async::io<Derived>
