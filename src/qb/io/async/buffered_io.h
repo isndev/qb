@@ -56,10 +56,10 @@ private:
 public:
     disposal(Registry &owner, void const *object, std::uint64_t connection, std::uint64_t stream) noexcept
         : registry(std::addressof(owner))
-        , previous(owner._disposing)
+        , previous(owner.qb_registry_._disposing)
         , connection_id(connection)
         , stream_id(stream)
-        , keep(owner.owner_of(connection, stream)) {
+        , keep(Registry::qb_registry_::owner_of(owner, connection, stream)) {
         // Pin a matching entry so its address cannot be recycled during the callback.
         if (keep.get() != object)
             keep.reset();
@@ -69,7 +69,7 @@ public:
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
 #endif
-        owner._disposing = this;
+        owner.qb_registry_._disposing = this;
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
@@ -83,8 +83,8 @@ public:
     ~disposal() {
         if (!registry)
             return;
-        assert(registry->_disposing == this && "a disposal's frame ended out of its turn: it is a local of the call it frames");
-        registry->_disposing = previous;
+        assert(registry->qb_registry_._disposing == this && "a disposal's frame ended out of its turn: it is a local of the call it frames");
+        registry->qb_registry_._disposing = previous;
     }
 };
 
@@ -129,15 +129,18 @@ template <typename _Derived>
 class buffered_io {
     IProtocol            *_protocol = no_protocol(); // never null: NoProtocol sentinel until switch_protocol()
     detail::protocol_list _protocol_list;            // a clear during a dispatch retires, the dispatch's end destroys (QB-1278)
-    bool                  _on_message         = false;
-    bool                  _is_disposed        = false;
-    bool                  _input_returned     = false; // QUIC credit claimed by a read or hand-over on disposal
-    int                   _reason             = 0;
-    int                   _system_error       = 0;
-    std::size_t           _max_message_size   = QB_MAX_MESSAGE_SIZE;
-    std::size_t           _bytes_read         = 0;
-    std::size_t           _bytes_written      = 0;
-    std::size_t           _messages_processed = 0;
+    bool                  _on_message  = false;
+    bool                  _is_disposed = false;
+    /// What this class declares since 3.3.0 for qb alone, behind one name: a private name takes part in the name lookup of
+    /// a program's session class as any other. `qb_buffered_io_` is reserved for qb.
+    struct qb_buffered_io_;
+    struct qb_buffered_io_ qb_buffered_io_;
+    int                    _reason             = 0;
+    int                    _system_error       = 0;
+    std::size_t            _max_message_size   = QB_MAX_MESSAGE_SIZE;
+    std::size_t            _bytes_read         = 0;
+    std::size_t            _bytes_written      = 0;
+    std::size_t            _messages_processed = 0;
 
     template <typename, typename>
     friend class quic::io_handler;
@@ -462,11 +465,11 @@ public:
         if (_is_disposed)
             return;
         _is_disposed = true;
-        if (outlived_its_server()) [[unlikely]]
+        if (qb_buffered_io_::outlived_its_server(*this)) [[unlikely]]
             return;
 
         if constexpr (qb::has_on<_Derived, event::disconnected>) {
-            [[maybe_unused]] const auto frame = frame_of_its_server(); // its handler alone (Huly QB-1284)
+            [[maybe_unused]] const auto frame = qb_buffered_io_::frame_of_its_server(*this); // its handler alone (Huly QB-1284)
             detail::run_teardown_hook("on(event::disconnected)", [this] {
                 if (_system_error != 0) {
                     auto evt = event::disconnected::with_error(_reason, _system_error);
@@ -483,7 +486,7 @@ public:
                 auto &session = qb::detail::part<quic::client>(derived());
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283).
-                [[maybe_unused]] const auto frame = frame_of_its_server(); // its server told, alone (Huly QB-1284)
+                [[maybe_unused]] const auto frame = qb_buffered_io_::frame_of_its_server(*this); // its server told, alone (Huly QB-1284)
                 // A form the server's class declares in place of its registry's is a member of the program's class.
                 // Once the registry lets its last sessions go that class is destroyed: the registry forgets the
                 // session by its own form -- the two ids, the object that asks named -- and the class is told nothing.
@@ -493,8 +496,9 @@ public:
                         auto &registry      = qb::detail::part<quic::io_handler>(server);
                         using server_type   = std::remove_reference_t<decltype(server)>;
                         using registry_type = std::remove_reference_t<decltype(registry)>;
-                        if constexpr (!std::is_same_v<registry_type, server_type> && hides_the_registrys_form<server_type, registry_type>) {
-                            if (registry._ending) [[unlikely]] {
+                        if constexpr (!std::is_same_v<registry_type, server_type>
+                                      && qb_buffered_io_::template hides_the_registrys_form<server_type, registry_type>) {
+                            if (registry.qb_registry_._ending) [[unlikely]] {
                                 const auto                            connection = session.connection_id();
                                 const auto                            stream     = session.id();
                                 quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
@@ -513,7 +517,7 @@ public:
                         const auto                            connection = session.connection_id();
                         const auto                            stream     = session.id();
                         quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
-                        if (registry._ending) [[unlikely]]
+                        if (registry.qb_registry_._ending) [[unlikely]]
                             registry.disconnected(connection, stream); // the registry's own form
                         else
                             server.disconnected(connection, stream);
@@ -548,23 +552,28 @@ protected:
     reset_buffered_io_state() noexcept {
         // Not the dispatch flag: it is process_input()'s own, and a handler that resets its component is still
         // under it (Huly QB-1278).
-        _is_disposed    = false;
-        _input_returned = false;
-        _reason         = 0;
-        _system_error   = 0;
+        _is_disposed                    = false;
+        qb_buffered_io_._input_returned = false;
+        _reason                         = 0;
+        _system_error                   = 0;
     }
+};
 
-private:
+/// What `buffered_io` keeps and asks for qb alone (`buffered_io::qb_buffered_io_`).
+template <typename _Derived>
+struct buffered_io<_Derived>::qb_buffered_io_ {
+    bool _input_returned = false; // QUIC credit claimed by a read or hand-over on disposal
+
     /// Whether this is a QUIC server's session whose server let it go -- unregistered, its stream closed, its
     /// connection's sessions cleared -- while someone else owned it, and was destroyed since (Huly QB-1284).
-    [[nodiscard]] bool
-    outlived_its_server() noexcept {
+    [[nodiscard]] static bool
+    outlived_its_server(buffered_io &self) noexcept {
         using session_type = qb::detail::part_t<_Derived, quic::client>;
         if constexpr (requires { requires session_type::has_server; }) {
-            using server_type   = std::remove_cvref_t<decltype(qb::detail::part<quic::client>(derived()).server())>;
+            using server_type   = std::remove_cvref_t<decltype(qb::detail::part<quic::client>(self.derived()).server())>;
             using registry_type = qb::detail::part_t<server_type, quic::io_handler>;
             if constexpr (!std::is_same_v<registry_type, server_type>)
-                return registry_type::outlived(qb::detail::part<quic::client>(derived()));
+                return registry_type::qb_registry_::outlived(qb::detail::part<quic::client>(self.derived()));
         }
         return false;
     }
@@ -582,13 +591,13 @@ private:
     /// endpoint's, or did not compile). And the server is the one its session's base has: a `server()` of the program's
     /// own in the session's class answered in its place, and its session's end ran under no frame.
     /// An incomplete server here is refused at compile time. Skipping its frame would leave the handler unguarded.
-    [[nodiscard]] auto
-    frame_of_its_server() noexcept {
+    [[nodiscard]] static auto
+    frame_of_its_server(buffered_io &self) noexcept {
         using session_type = qb::detail::part_t<_Derived, quic::client>;
         if constexpr (requires(session_type &s) {
                           requires qb::detail::derives_from<quic::endpoint, std::remove_cvref_t<decltype(s.server())>>;
                       }) {
-            auto &endpoint = qb::detail::class_part<quic::endpoint>(qb::detail::part<quic::client>(derived()).server());
+            auto &endpoint = qb::detail::class_part<quic::endpoint>(qb::detail::part<quic::client>(self.derived()).server());
             return typename std::remove_reference_t<decltype(endpoint)>::handler_frame{endpoint};
         } else
             return no_frame{};

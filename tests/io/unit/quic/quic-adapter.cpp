@@ -12546,18 +12546,18 @@ struct io_handler_test_peer<quic_adapter_index_test::Registry> {
     /// The stream ids a connection's close reads.
     static std::size_t
     listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h._keys_of.find(connection_id);
-        return it == h._keys_of.end() ? 0 : it->second.first.size();
+        const auto it = h.qb_registry_._keys_of.find(connection_id);
+        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
     }
     /// Whether the index's count of the sessions it was told of is the table's size.
     static bool
     counted(handler const &h) {
-        return h._indexed == h._sessions.size();
+        return h.qb_registry_._indexed == h._sessions.size();
     }
     /// Whether every key the tables took in is listed.
     static bool
     whole(handler const &h) {
-        return h._index_whole;
+        return h.qb_registry_._index_whole;
     }
     /// A session admitted as a registration admits it -- in the table, counted -- whose listing failed: the index short
     /// of its key, as the listing's catch leaves it.
@@ -12565,8 +12565,8 @@ struct io_handler_test_peer<quic_adapter_index_test::Registry> {
     admit_unlisted(handler &h, std::uint64_t connection_id, std::uint64_t stream_id) {
         h._sessions.emplace(qb::io::async::quic::stream_key{connection_id, stream_id},
                             std::make_shared<quic_adapter_index_test::StreamOnly>(stream_id));
-        ++h._indexed;
-        h.index_lost_();
+        ++h.qb_registry_._indexed;
+        std::remove_cvref_t<decltype(h)>::qb_registry_::index_lost_(h);
     }
 };
 } // namespace qb::io::async::quic
@@ -12709,12 +12709,12 @@ struct io_handler_test_peer<quic_adapter_close_test::Registry> {
     /// Whether the index holds a list for the connection, and its ids.
     static bool
     lists(handler const &h, std::uint64_t connection_id) {
-        return h._keys_of.find(connection_id) != h._keys_of.end();
+        return h.qb_registry_._keys_of.find(connection_id) != h.qb_registry_._keys_of.end();
     }
     static std::size_t
     listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h._keys_of.find(connection_id);
-        return it == h._keys_of.end() ? 0 : it->second.first.size();
+        const auto it = h.qb_registry_._keys_of.find(connection_id);
+        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
     }
 };
 } // namespace qb::io::async::quic
@@ -12918,8 +12918,8 @@ struct io_handler_test_peer<quic_adapter_end_test::Registry> {
     /// The stream ids a connection's close reads.
     static std::size_t
     listed(handler const &h, std::uint64_t connection_id) {
-        const auto it = h._keys_of.find(connection_id);
-        return it == h._keys_of.end() ? 0 : it->second.first.size();
+        const auto it = h.qb_registry_._keys_of.find(connection_id);
+        return it == h.qb_registry_._keys_of.end() ? 0 : it->second.first.size();
     }
 };
 } // namespace qb::io::async::quic
@@ -13030,13 +13030,13 @@ struct Session : public qb::io::async::quic::client<Session, Registry> {
 
 /// A registry with an endpoint type of its own -- its call's scope and its frame --, each frame it takes counted.
 struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
-    struct call_scope {
-        explicit call_scope(Registry &) noexcept {}
+    struct qb_call_scope {
+        explicit qb_call_scope(Registry &) noexcept {}
         void
         finish() noexcept {}
     };
-    struct handler_frame {
-        explicit handler_frame(Registry &) noexcept {
+    struct qb_handler_frame {
+        explicit qb_handler_frame(Registry &) noexcept {
             ++frames;
         }
     };
