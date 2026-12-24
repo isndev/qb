@@ -181,6 +181,7 @@ iouring_account_consumed(EV_P_ unsigned consumed) {
 }
 
 static unsigned iouring_submit_busy(EV_P); /* below, with the drain it makes */
+static void     iouring_poll(EV_P_ ev_tstamp timeout); /* the backend's poll, until a refusal replaces it */
 
 #if EV_USE_EPOLL
 /* qev (qb Huly QB-1284): one of the backend's two calls -- io_uring_enter, and the timerfd_settime of its timerfd --
@@ -519,7 +520,14 @@ iouring_enter_getevents(EV_P) {
         r = sys_io_uring_enter(iouring_fd, 0, 0, IORING_ENTER_GETEVENTS, 0, 0);
         EV_ACQUIRE_CB;
         if (r < 0 && errno == EINTR)
-            continue;
+            continue; /* a signal: asked again at once */
+        /* qev (qb Huly QB-1284): the answer is read. A refusal -- an errno the call does not have -- is noted here as
+         * anywhere (iouring_refused()), and the caller's wait ends: unread, with handlers that stop their watchers so
+         * that nothing is submitted again, the backlog stayed in the kernel, the ring stayed readable and the blocking
+         * pass went round until its deadline. An errno the call does have is left as it was: nothing was brought in,
+         * and the pass goes on with what the ring holds (EBUSY is not an answer of this form: it submits nothing). */
+        if (r < 0)
+            (void) iouring_refused(EV_A_ 1);
         break;
     }
 }
@@ -686,6 +694,8 @@ again:
     ECB_MEMORY_FENCE_ACQUIRE;
     if (ecb_expect_false(*iouring_sq_flags & (IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN))) {
         iouring_enter_getevents(EV_A);
+        if (ecb_expect_false(backend_poll != iouring_poll))
+            return; /* refused, and noted: no wait on a ring that stays readable; the next pass is the change */
         told += iouring_cq_drain(EV_A_ & tfd_fired);
     }
 
