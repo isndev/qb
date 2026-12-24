@@ -159,6 +159,12 @@ using backend_event = qb::io::quic::backend_event;
 struct kept_batch {
     using type = std::vector<backend_event> endpoint::*;
 };
+struct kept_from {
+    using type = std::size_t endpoint::*;
+};
+struct event_drain_streak {
+    using type = std::uint32_t endpoint::*;
+};
 
 struct Server : endpoint {
     using endpoint::endpoint;
@@ -175,6 +181,9 @@ struct Server : endpoint {
 };
 } // namespace quic_close_kept_test
 template struct qb::io::test::private_member_door<quic_close_kept_test::kept_batch, &qb::io::async::quic::endpoint::_batch>;
+template struct qb::io::test::private_member_door<quic_close_kept_test::kept_from, &qb::io::async::quic::endpoint::_batch_at>;
+template struct qb::io::test::private_member_door<quic_close_kept_test::event_drain_streak,
+                                                  &qb::io::async::quic::endpoint::_event_drain_failures>;
 
 TEST(QuicCloseAlloc, PersistentPeerRegistrationFailureDoesNotHideTheListenersClose) {
     namespace t = quic_close_kept_test;
@@ -185,8 +194,12 @@ TEST(QuicCloseAlloc, PersistentPeerRegistrationFailureDoesNotHideTheListenersClo
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     server.connected.reserve(2);
     server.closed.reserve(2);
+    // What a drain whose listing of 7 failed left: the batch it kept, told from its first event, and its streak of
+    // failed event drains.
     auto &kept = server.*qb::io::test::private_member<t::kept_batch>::pointer;
     kept.push_back({t::backend_event::kind::connected, 7, 0, 0, "h3", {}});
+    server.*qb::io::test::private_member<t::kept_from>::pointer          = 0;
+    server.*qb::io::test::private_member<t::event_drain_streak>::pointer = 1;
     raw->queued_events.push_back({t::backend_event::kind::connection_closed, 0, 0, 0, {}, {}});
 
     quic_close_alloc_test::injection::fired = false;

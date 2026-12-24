@@ -77,14 +77,31 @@ private:
         front() const noexcept {
             return current[next];
         }
-        void
+        /// The backend's packets, taken behind what waits; returns whether datagrams wait now. Nothing waits at nearly
+        /// every drain, and many find nothing: those two tests are in line -- out of line, each drain paid a call and a
+        /// frame for them --, a batch's adoption and a backlog's own steps are not. The way that found a batch answers
+        /// with what its adoption returned: answered from the batch's bounds, clang kept both across the batch's
+        /// destructor and compared them again; and with the adoption in line the two ways out shared that destructor,
+        /// which a drain that found nothing then ran whole.
+        QB_GNU_ALWAYS_INLINE bool
         take(qb::io::quic::backend &source) {
-            if (empty()) {
-                auto packets = source.drain_packets();
-                if (!packets.empty())
-                    current = std::move(packets);
-                return;
+            if (!empty()) [[unlikely]] {
+                take_behind_a_backlog(source);
+                return true;
             }
+            auto packets = source.drain_packets();
+            if (packets.empty())
+                return false;
+            return adopt(packets);
+        }
+        /// The batch the backend handed over becomes the queue's, whole: nothing waited. True: datagrams wait.
+        QB_NOINLINE bool
+        adopt(batch &packets) noexcept {
+            current = std::move(packets);
+            return true;
+        }
+        QB_NOINLINE QB_COLD void
+        take_behind_a_backlog(qb::io::quic::backend &source) {
             if (spare == 0) {
                 waiting.emplace_back();
             } else {
@@ -286,9 +303,10 @@ private:
                 owner._started_under_a_close = 0;
         }
     };
-    // The ordinary batch stays in its drain's frame. A nested close or start finds its suffix through _active_batch.
-    // On a failed peer insertion the endpoint takes that batch into _batch for the next drain to retry. Advance before
-    // invoking a handler: a start inside it takes pending closes from the suffix.
+    // The ordinary batch stays in its drain's frame. A nested close or start finds its suffix through _active_batch,
+    // named while that batch's handlers run and no longer, and _batch_at, the event after the one being told. On a
+    // failed peer insertion the endpoint takes that batch into _batch for the next drain to retry, from _batch_at:
+    // _batch holds events only then, and the event drains are failing (`_event_drain_failures`) for as long as it does.
     std::vector<qb::io::quic::backend_event>  _batch;
     std::size_t                               _batch_at            = 0;
     std::vector<qb::io::quic::backend_event> *_active_batch        = nullptr;
@@ -562,10 +580,11 @@ protected:
             kept[peer] = true;
             _pending_closes.push_back(pending_close{std::move(event), false});
         };
-        if (_active_batch) {
-            for (auto i = _batch_at; i < _active_batch->size(); ++i)
-                take((*_active_batch)[i]);
-        }
+        // The batch a drain is telling, from the event after the one whose handler runs; with none, the batch a failed
+        // registration kept, from the event that failed.
+        auto &rest = _active_batch ? *_active_batch : _batch;
+        for (auto i = _batch_at; i < rest.size(); ++i)
+            take(rest[i]);
         for (auto &event : held)
             take(event);
         for (std::size_t i = 0; i < peers.size(); ++i) {
@@ -682,16 +701,12 @@ protected:
         _packet_drain_failures = 0;     // a new backend's first failure is a first
         _client_close_told     = false; // nor is it the backend whose close was told
         _timer_failures        = 0;
-        if (_active_batch == &_batch) {
-            _batch_at = _batch.size(); // a handler may still be reading its event
-            if (!_draining_events) {
-                _batch.clear();
-                _active_batch = nullptr;
-                _batch_at     = 0;
-            }
-        } else {
-            _batch_at = _active_batch ? _active_batch->size() : 0; // the current drain stops after this event
-        }
+        // The batch being told ends with the event whose handler runs -- that handler may still read its event --, and
+        // one kept for a later drain is of the generation that ended: dropped, unannounced.
+        if (_active_batch)
+            _batch_at = _active_batch->size();
+        if (_active_batch != &_batch)
+            _batch.clear();
         _event_drain_failures = 0;
         tell_backend_replaced();
     }
@@ -1040,17 +1055,22 @@ private:
         // Any ordinary send/close drain also flushes credits queued by the current handler.
         // Consume before calling out: a synchronous transport failure may enqueue new credit.
         _credit_packets_pending = false;
-        _pending_udp_packets.take(*_backend);
         // Nothing waits to be written: nothing to flush, no failure of the transport under it, no handler that could
-        // have taken the backend away -- a drain that found no packet goes straight on.
-        if (!_pending_udp_packets.empty()) {
+        // have taken the backend away -- a drain that found no packet goes straight on, and reads the queue no more:
+        // nothing below adds to it. Each way asks the watcher for itself (`watch_the_socket()`): with one answer
+        // carried over the two, a drain that found nothing tested once more, past the socket, whether it had.
+        bool open;
+        if (_pending_udp_packets.take(*_backend)) {
             flush_udp_packets();
             if (!_backend) {
                 credit_guard.completed = true; // every return sets it; unread here: the backend is not the one attached
                 return;
             }
+            open = watch_the_socket(!_pending_udp_packets.empty());
+        } else {
+            open = watch_the_socket(false);
         }
-        if (!_socket.is_open()) {
+        if (!open) {
             // The flush failed the transport, or a handler under it closed the endpoint (a close() from the close's own
             // handler): its watchers stay stopped and its timer unarmed, and nothing is left to credit. Re-armed, the
             // backend's next timeout -- a PTO probe -- wrote on the closed socket, failed the transport again and told
@@ -1058,12 +1078,22 @@ private:
             credit_guard.completed = true;
             return;
         }
-        if ((!_pending_udp_packets.empty() || _backend->wants_write()) && _io_event)
+        arm_timer();
+        credit_guard.completed = true;
+    }
+
+    /// What a packet drain asks of the socket's watcher once its datagrams are written, or none was found: the writable
+    /// event while datagrams wait or the backend wants to write, the readable one alone otherwise. False, and nothing
+    /// asked: the socket is closed.
+    QB_GNU_ALWAYS_INLINE bool
+    watch_the_socket(const bool datagrams_wait) {
+        if (!_socket.is_open())
+            return false;
+        if ((datagrams_wait || _backend->wants_write()) && _io_event)
             _io_event->set(_io_event->events | EV_WRITE);
         else if (_io_event)
             _io_event->set(EV_READ);
-        arm_timer();
-        credit_guard.completed = true;
+        return true;
     }
 
 protected:
@@ -1132,7 +1162,7 @@ private:
             _drain_events_again = true;
             return;
         }
-        const event_drain_guard drain_guard{*this, frame};
+        event_drain_guard drain_guard{*this, frame}; // not const: g++ keeps in memory a const object a constructor wrote
         // What an event's handler throws -- the derived class's `on(...)`; a stream session's own handlers are
         // contained before (Huly QB-1283) -- is held (`hold()`), and the drain goes on: every event of the batch is
         // delivered and the reap below runs. Unwound at once, it dropped every event after it (a stream or a connection
@@ -1159,21 +1189,21 @@ private:
                     }
                     tell_pending_closes_under(frame);
                     told = true;
+                    if (!_backend)
+                        break; // a start that threw dropped it: the reap below still runs
                 }
-                if (!_backend)
-                    break; // a start that threw dropped it: the reap below still runs
+                // A backend is in place: every pass begins with one, or with closes left to tell -- the drain's first
+                // test, the loop's own and the test after the hooks say so --, and only a handler takes it away.
                 try {
-                    if (_active_batch) [[unlikely]] {
-                        told = true;
-                        tell_batch(frame, *_active_batch);
+                    if (_event_drain_failures != 0) [[unlikely]] {
+                        told |= tell_after_a_failed_drain(frame); // a kept batch first; the streak ends as it returns
                     } else {
                         auto batch = _backend->drain_events();
                         if (!batch.empty()) {
                             told = true;
-                            tell_batch(frame, batch);
+                            tell_batch(frame, batch, 0);
                         }
                     }
-                    _event_drain_failures = 0;
                 } catch (...) {
                     hold("a QUIC endpoint's event drain or peer registration");
                     // What it gave back is drained again no later than a backoff.
@@ -1184,8 +1214,9 @@ private:
                     } catch (...) {
                         rearm_after_unread_deadline(); // its deadline could not be read
                     }
-                    // The packets a read owes are still drained, out of line: the pass ends there.
-                    drain_packets_after_a_failed_event_drain(frame, told, packets_failed);
+                    // The packets a read owes are still drained, out of line: the pass ends there. A batch kept is a
+                    // batch this pass was telling: what its handlers left the backend to write leaves too.
+                    drain_packets_after_a_failed_event_drain(frame, told || !_batch.empty(), packets_failed);
                     break;
                 }
                 // ONE packet drain after what this pass told, whether or not a handler sent; the packets owed -- a
@@ -1233,6 +1264,28 @@ private:
             if (!closes_pending())
                 break;
         }
+    }
+
+    /// What a pass tells after an event drain that failed (`_event_drain_failures`), out of line: the batch a failed
+    /// peer registration kept, from the event that failed -- nothing is asked of the backend before it is told --, else
+    /// the backend's events as any pass tells them. The streak ends as it returns; an ordinary pass reads the streak
+    /// and writes nothing -- it read a pointer to the kept batch at every drain. Returns whether it told a batch.
+    QB_NOINLINE QB_COLD bool
+    tell_after_a_failed_drain(detail::endpoint_own_frame &frame) {
+        bool told = false;
+        if (!_batch.empty()) {
+            tell_batch(frame, _batch, _batch_at);
+            _batch.clear();
+            told = true;
+        } else {
+            auto batch = _backend->drain_events();
+            if (!batch.empty()) {
+                tell_batch(frame, batch, 0);
+                told = true;
+            }
+        }
+        _event_drain_failures = 0;
+        return told;
     }
 
     /// The pass's packet drain after the backend's drain of events failed (`drain_events_under()`), out of line: the
@@ -1396,15 +1449,19 @@ private:
     /// Keep a handler's exception and continue. If registering a peer fails, no handler has run for that event:
     /// retry it and its suffix before fetching any more events. The drain arms its usual retry on the way out.
     /// During close(), an unlisted peer cannot be retried after the backend ends: omit its connected event so the
-    /// already-announced peers' closes and the listener's close can still be told.
-    void
-    tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch) {
-        const auto epoch = _transport_epoch;
-        const auto count = batch.size();
-        _active_batch    = &batch;
-        _dispatch_moved  = _transport_failed || _state == state::closed;
-        while (_batch_at < count) {
-            auto &event = batch[_batch_at++];
+    /// already-announced peers' closes and the listener's close can still be told. Out of line, and held there: in
+    /// line in the drain, a pass that told nothing ran the whole destructor of the batch it did not get, and g++ put it
+    /// in line or not from one edit of this file to the next.
+    QB_NOINLINE void
+    tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch, std::size_t at) {
+        const auto  epoch  = _transport_epoch;
+        auto *const events = batch.data(); // no handler adds to a batch: its events and their count are read once
+        const auto  count  = batch.size();
+        _active_batch      = &batch;
+        _dispatch_moved    = _transport_failed || _state == state::closed;
+        while (at < count) {
+            auto &event = events[at];
+            _batch_at   = ++at; // before its handler: a start inside it takes the closes it keeps from the events after
             if (_dispatch_moved) [[unlikely]] {
                 if (_transport_epoch != epoch)
                     break;
@@ -1421,19 +1478,16 @@ private:
                     // carry on to those closes, as the pre-retained-batch close did.
                     if (_closing_depth != 0)
                         continue;
-                    --_batch_at;
+                    --_batch_at; // this event again, then the events after it: no handler ran for it
                     if (&batch != &_batch)
                         _batch = std::move(batch);
-                    _active_batch = &_batch;
+                    _active_batch = nullptr;
                     throw;
                 }
                 hold("a QUIC endpoint's event handler");
             }
         }
         _active_batch = nullptr;
-        if (&batch == &_batch)
-            _batch.clear();
-        _batch_at = 0;
     }
 
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
