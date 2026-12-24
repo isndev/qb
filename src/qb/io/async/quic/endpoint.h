@@ -663,14 +663,14 @@ private:
     /// A `connection_closed` told, under `_closes_being_told` (a start its handler makes, refused at once, is told at a
     /// later pass): out of line, where the batch's other events are told in line.
     QB_NOINLINE void
-    tell_a_close(detail::endpoint_own_frame &frame, qb::io::async::quic::event::connection_closed const &ev) {
+    tell_a_close(const detail::endpoint_own_mark frame, qb::io::async::quic::event::connection_closed const &ev) {
         const telling_a_close telling{*this};
         tell(frame, ev);
     }
 
     /// `tell_pending_closes()`, under the frame of the function that tells them.
     void
-    tell_pending_closes_under(detail::endpoint_own_frame &frame) {
+    tell_pending_closes_under(const detail::endpoint_own_mark frame) {
         while (closes_pending()) {
             auto close = std::move(_pending_closes[_pending_told].event);
             ++_pending_told;
@@ -923,7 +923,8 @@ protected:
         _connected_peers.clear();
         // Held, as every dispatch (Huly QB-1283): reached from the packet drain that leads every call, it
         // unwound before that call's event drain and reap, and nothing drained the events queued after the close.
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         if (!listener_told) {
             // Its own close follows what waits -- closes of the generation before, then its peers' --, told by whoever tells
             // them, as the endpoint's own -- superseded by a backend start that returns first (Huly QB-1283:
@@ -1033,11 +1034,11 @@ private:
     /// over are settled -- once the mark of the frame it runs under is read (Huly QB-1284). A drain that completed
     /// ends its streak, in line; one an exception left is settled out of line (`a_packet_drain_failed()`).
     struct packet_drain_guard {
-        endpoint                   &owner;
-        detail::endpoint_own_frame &frame; // the draining function's: its mark read first at the guard's end
-        qb::io::quic::backend      *attached;
-        const bool                  pending;           // the credit it took over: a drain that fails keeps it
-        bool                        completed = false; // set by each return of the drain: unset, the drain threw
+        endpoint                       &owner;
+        const detail::endpoint_own_mark frame; // the draining function's: its mark read first at the guard's end
+        qb::io::quic::backend          *attached;
+        const bool                      pending;           // the credit it took over: a drain that fails keeps it
+        bool                            completed = false; // set by each return of the drain: unset, the drain threw
         QB_GNU_ALWAYS_INLINE ~packet_drain_guard() noexcept {
             frame.returned(); // the endpoint destroyed under the handlers its packets ran: refused before it is read
             if (owner._backend.get() != attached)
@@ -1087,7 +1088,7 @@ private:
 
     /// `drain_backend_packets()`, under the frame of the function that drains.
     void
-    drain_packets_under(detail::endpoint_own_frame &frame) {
+    drain_packets_under(const detail::endpoint_own_mark frame) {
         if (!_backend)
             return;
         packet_drain_guard credit_guard{*this, frame, _backend.get(), _credit_packets_pending};
@@ -1151,9 +1152,9 @@ private:
     /// server for every connection. Mirrors the guards in `listener::_drain_deferred` and
     /// `CoroutineScheduler::run_ready`. At its end the mark of the frame it runs under is read first (Huly QB-1284).
     struct event_drain_guard {
-        endpoint                   &owner;
-        detail::endpoint_own_frame &frame; // the draining function's: its mark read first at the guard's end
-        event_drain_guard(endpoint &ep, detail::endpoint_own_frame &under) noexcept
+        endpoint                       &owner;
+        const detail::endpoint_own_mark frame; // the draining function's: its mark read first at the guard's end
+        event_drain_guard(endpoint &ep, const detail::endpoint_own_mark under) noexcept
             : owner(ep)
             , frame(under) {
             ++owner._drain_depth;
@@ -1188,7 +1189,7 @@ private:
     /// ask for the events again as a credit's do. Not under close(), which writes what it left itself: a backend a
     /// close's handler put in place holds nothing of the socket being closed.
     void
-    drain_events_under(detail::endpoint_own_frame &frame) {
+    drain_events_under(const detail::endpoint_own_mark frame) {
         if (!_backend && !closes_pending())
             return;
         // Non-reentrant event dispatch. A user handler reached from a dispatch() below may
@@ -1312,7 +1313,7 @@ private:
     /// the backend's events as any pass tells them. The streak ends as it returns; an ordinary pass reads the streak
     /// and writes nothing -- it read a pointer to the kept batch at every drain. Returns whether it told a batch.
     QB_NOINLINE QB_COLD bool
-    tell_after_a_failed_drain(detail::endpoint_own_frame &frame) {
+    tell_after_a_failed_drain(const detail::endpoint_own_mark frame) {
         bool told = false;
         if (!_batch.empty()) {
             tell_batch(frame, _batch, _batch_at);
@@ -1333,7 +1334,7 @@ private:
     /// same packet drain as after a pass that told, which asks for the events no more -- the pass ends --, so the one
     /// pass more a call's told passes may ask for (`once_more`) is left to a later pass of the call that tells.
     QB_NOINLINE QB_COLD void
-    drain_packets_after_a_failed_event_drain(detail::endpoint_own_frame &frame, bool told, bool &packets_failed) noexcept {
+    drain_packets_after_a_failed_event_drain(const detail::endpoint_own_mark frame, bool told, bool &packets_failed) noexcept {
         if (((told && _closing_depth == 0) || _credit_packets_pending) && _backend && !packets_failed) {
             try {
                 drain_packets_under(frame);
@@ -1350,7 +1351,8 @@ protected:
     /// (Huly QB-1283). A public call drains under its own scope, and opens no other.
     void
     drain_backend_events() {
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         drain_events_under(call.frame());
         call.finish();
     }
@@ -1465,7 +1467,7 @@ private:
 
     /// `drain_backend()` for a call of the endpoint, under that call's scope and frame: no scope of its own.
     bool
-    drain_under(detail::endpoint_own_frame &frame) {
+    drain_under(const detail::endpoint_own_mark frame) {
         bool packets_drained = true;
         try {
             drain_packets_under(frame);
@@ -1494,7 +1496,7 @@ private:
     /// line in the drain, a pass that told nothing ran the whole destructor of the batch it did not get, and g++ put it
     /// in line or not from one edit of this file to the next.
     QB_NOINLINE void
-    tell_batch(detail::endpoint_own_frame &frame, std::vector<qb::io::quic::backend_event> &batch, std::size_t at) {
+    tell_batch(const detail::endpoint_own_mark frame, std::vector<qb::io::quic::backend_event> &batch, std::size_t at) {
         const auto  epoch  = _transport_epoch;
         auto *const events = batch.data(); // no handler adds to a batch: its events and their count are read once
         const auto  count  = batch.size();
@@ -1533,7 +1535,7 @@ private:
 
     /// `dispatch_backend_event()`, under the frame of the function that tells the event.
     void
-    tell_backend_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event) {
+    tell_backend_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event) {
         if (told_after_an_end(event)) [[likely]] {
             // A direct call borrows its event. Copy the text before any state change and keep the payload borrowed.
             using kind            = qb::io::quic::backend_event::kind;
@@ -1556,7 +1558,7 @@ private:
 
     /// An event told, its filters read (`told_after_an_end()`): its kind's case, one jump.
     QB_GNU_ALWAYS_INLINE void
-    tell_event(detail::endpoint_own_frame &frame, qb::io::quic::backend_event const &event, std::string &text, bool &registering_peer) {
+    tell_event(const detail::endpoint_own_mark frame, qb::io::quic::backend_event const &event, std::string &text, bool &registering_peer) {
         using kind = qb::io::quic::backend_event::kind;
         switch (event.type) {
             case kind::connected: {
@@ -1790,7 +1792,8 @@ public:
 
     void
     poll() {
-        own_call call{*this}; // what a dispatch under it throws goes on once both drains are done (Huly QB-1283)
+        bool        ended = false;      // the mark of this call
+        marked_call call{*this, ended}; // what a dispatch under it throws goes on once both drains are done (Huly QB-1283)
         drain_under(call.frame());
         call.finish();
     }
@@ -1802,8 +1805,9 @@ public:
             return false; // Retry after the enclosing close or start returns.
         // The call's own scope, first: what a handler told during the start throws goes on once the start is done,
         // never from its middle -- the owned backend not replaced, the socket not bound (Huly QB-1283).
-        own_call call{*this};
-        bool     started = false;
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
+        bool        started = false;
         try {
             const starting guard{_starting};
             restart_after_close(); // a native backend whose creation throws: what the take-out kept is told all the same
@@ -1848,8 +1852,9 @@ public:
         if (_closing_depth > 0 || _starting) [[unlikely]]
             return false; // Retry after the enclosing close or start returns.
         // The call's own scope, first: its first flush may fail the transport too.
-        own_call call{*this};
-        bool     started = false;
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
+        bool        started = false;
         try {
             const starting guard{_starting};
             restart_after_close();
@@ -1903,8 +1908,9 @@ public:
     void
     send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin = false) {
         if (!_backend || !_backend_started) [[unlikely]]
-            return; // no start returned: no connection to act on, and no backend made for it
-        own_call call{*this};
+            return;                // no start returned: no connection to act on, and no backend made for it
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         act_on_backend([&] { _backend->send_stream_data(connection_for(connection_id), stream_id, data, fin); });
         // The backend took the data: what fails after it -- its packets' drain, an allocation -- is held
         // (drain_backend()), never thrown as this send's refusal: it goes on from the outermost call -- this send at
@@ -1944,10 +1950,19 @@ public:
             _drain_events_again     = true;
             return;
         }
+        credit_outside_a_dispatch(connection_id, stream_id, bytes);
+    }
+
+private:
+    /// extend_stream_credit() outside every dispatch, out of line: a call of its own, whose frame the credit made under
+    /// a dispatch -- the registry's, after each event it fed -- does not pay.
+    QB_NOINLINE void
+    credit_outside_a_dispatch(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
         // Its scope first, as every call's: at the top level the drain of act_on_backend()'s catch opened the outermost
         // one, whose end let a handler's held exception go on in place of the backend's refusal (Huly
         // QB-1283).
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         act_on_backend([&] { _backend->extend_stream_credit(connection_for(connection_id), stream_id, bytes); });
         _credit_packets_pending = true;
         // Outside a dispatch the credit flushes at once.
@@ -1955,6 +1970,7 @@ public:
         call.finish();
     }
 
+public:
     void
     reset_stream(std::uint64_t stream_id, std::uint64_t application_error_code = 0) {
         reset_stream(0, stream_id, application_error_code);
@@ -1963,8 +1979,9 @@ public:
     void
     reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
         if (!_backend || !_backend_started) [[unlikely]]
-            return; // no start returned: no connection to act on, and no backend made for it
-        own_call call{*this};
+            return;                // no start returned: no connection to act on, and no backend made for it
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         act_on_backend([&] { _backend->reset_stream(connection_for(connection_id), stream_id, application_error_code); });
         drain_under(call.frame());
         call.finish();
@@ -1978,8 +1995,9 @@ public:
     void
     stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
         if (!_backend || !_backend_started) [[unlikely]]
-            return; // no start returned: no connection to act on, and no backend made for it
-        own_call call{*this};
+            return;                // no start returned: no connection to act on, and no backend made for it
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         act_on_backend([&] { _backend->stop_stream(connection_for(connection_id), stream_id, application_error_code); });
         drain_under(call.frame());
         call.finish();
@@ -1993,8 +2011,9 @@ public:
     void
     send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) {
         if (!_backend || !_backend_started) [[unlikely]]
-            return; // no start returned: no connection to act on, and no backend made for it
-        own_call call{*this};
+            return;                // no start returned: no connection to act on, and no backend made for it
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         act_on_backend([&] { _backend->send_datagram(connection_for(connection_id), data); });
         // Taken, as a stream's chunk: what fails after it is held (drain_backend()), never this send's
         // refusal (Huly QB-1283).
@@ -2018,7 +2037,8 @@ public:
         // which reported the close of a connection that never was (Huly QB-1283).
         if (!_backend || !_backend_started)
             return;
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         write_what_the_backend_owes();
         try {
             _backend->close_connection(connection_for(connection_id), application_error_code, reason);
@@ -2055,8 +2075,9 @@ public:
      */
     void
     close(std::uint64_t application_error_code = 0, std::string_view reason = {}) {
-        let_deferred_closes_go(); // a close left to a later pass: this close tells it
-        own_call call{*this};
+        let_deferred_closes_go();  // a close left to a later pass: this close tells it
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         ++_closing_depth; // end_close() takes it back, on every way out
         {
             struct close_tail {
@@ -2128,7 +2149,8 @@ public:
     on(qb::io::async::event::io const &event) {
         if (!_backend || !_socket.is_open())
             return;
-        own_call call{*this}; // the listener contains what goes on from here (listener::on)
+        bool        ended = false;      // the mark of this call
+        marked_call call{*this, ended}; // the listener contains what goes on from here (listener::on)
         handle_io(call.frame(), event);
         call.finish();
     }
@@ -2141,7 +2163,8 @@ public:
         }
         if (!_backend || !_socket.is_open()) // closed, or its transport failed: no timeout of it is left to serve
             return;
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         try {
             _backend->on_timeout(std::chrono::steady_clock::now());
         } catch (...) {
@@ -2178,7 +2201,8 @@ private:
         let_deferred_closes_go();
         if (_backend && _socket.is_open())
             return false;
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         drain_events_under(call.frame());
         call.finish();
         return true;
@@ -2374,7 +2398,7 @@ private:
 
     /// The readable / writable event of the socket (`on(event::io)`).
     void
-    handle_io(detail::endpoint_own_frame &frame, qb::io::async::event::io const &event) {
+    handle_io(const detail::endpoint_own_mark frame, qb::io::async::event::io const &event) {
         if (::qb::io::async::detail::killed_by_its_loop(event._revents)) [[unlikely]]
             return fail_on_the_loops_kill();
         int        read_error = 0; // a client's hard read error: its transport fails once what came before it is drained
@@ -2572,7 +2596,8 @@ private:
     /// frame ends with it, before the destructor marks the frames it is destroyed under.
     void
     close_as_it_is_destroyed() {
-        own_call call{*this};
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
         close();
     }
 
@@ -2612,7 +2637,7 @@ private:
     /// The program's code, run under a frame of the endpoint's own: as it returns, or throws, the frame's mark is read
     /// before anything of the endpoint (Huly QB-1284).
     struct programs_code {
-        detail::endpoint_own_frame &frame;
+        const detail::endpoint_own_mark frame;
         ~programs_code() noexcept {
             frame.returned();
         }
@@ -2622,28 +2647,35 @@ private:
     /// transport's tell, the destructor's close --: `call_scope`'s rule for what a dispatch under it throws, with a frame
     /// of the endpoint's own in place of a node (`detail::endpoint_own_frame`). Never kept across a suspension: an
     /// automatic object of a function of the endpoint.
-    class own_call {
+    class marked_call {
     public:
         /// A call made under another of the endpoint's is that call's: it counts nothing, holds nothing and reads
         /// nothing at its end -- the outermost call does, once for both (a flush and its send are one operation).
-        explicit own_call(endpoint &owner) noexcept
+        /// `ended`: the mark of the call's frame when it is the outermost of its stack, a local of the function that
+        /// makes the call, beside it. The endpoint keeps its address, so it lives in memory; the call, which nothing
+        /// names, does not: what it read of the endpoint as it began stays in registers.
+        QB_GNU_ALWAYS_INLINE
+        marked_call(endpoint &owner, bool &ended) noexcept
             : _owner(owner)
             , _outermost(owner._call_depth == 0)
-            , _frame(owner._own_frames) {
+            , _first(owner._own_frames == nullptr)
+            , _mark(_first ? &ended : owner._own_frames) {
+            if (_first)
+                detail::name_own_mark(owner._own_frames, ended);
             if (_outermost)
                 ++owner._call_depth;
         }
-        own_call(own_call const &)            = delete;
-        own_call &operator=(own_call const &) = delete;
+        marked_call(marked_call const &)            = delete;
+        marked_call &operator=(marked_call const &) = delete;
 
-        ~own_call() noexcept {
+        QB_GNU_ALWAYS_INLINE ~marked_call() noexcept {
             if (!_open)
                 return;
             if (!_outermost) {
-                _frame.leave_under_a_call();
+                leave_under_a_call();
                 return;
             }
-            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
+            leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             --_owner._call_depth;
             if (_owner._held) [[unlikely]]
                 _owner.drop_held("logged: the call it was held for ended without it");
@@ -2657,10 +2689,10 @@ private:
                 return;
             _open = false;
             if (!_outermost) {
-                _frame.leave_under_a_call();
+                leave_under_a_call();
                 return;
             }
-            _frame.leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
+            leave(); // the stop, if the endpoint was destroyed under this call: before anything of it is touched
             --_owner._call_depth;
             if (_owner._held) [[unlikely]]
                 _owner.let_go_on_what_a_call_held();
@@ -2672,16 +2704,61 @@ private:
         }
 
         /// The call's frame: what the call runs of the program's code runs under it.
-        [[nodiscard]] detail::endpoint_own_frame &
-        frame() noexcept {
-            return _frame;
+        [[nodiscard]] detail::endpoint_own_mark
+        frame() const noexcept {
+            return detail::endpoint_own_mark{_mark};
         }
 
     private:
-        endpoint                  &_owner;
-        const bool                 _outermost;
-        detail::endpoint_own_frame _frame; ///< its mark is read first at the call's end
-        bool                       _open = true;
+        /// The mark read first, then the endpoint's pointer to it cleared when this call set it.
+        QB_GNU_ALWAYS_INLINE void
+        leave() noexcept {
+            frame().returned();
+            if (_first)
+                _owner._own_frames = nullptr;
+        }
+        /// Under another call of the endpoint: nothing read (`detail::endpoint_own_frame::leave_under_a_call()`).
+        QB_GNU_ALWAYS_INLINE void
+        leave_under_a_call() noexcept {
+            if (_first)
+                leave();
+        }
+
+        endpoint   &_owner;
+        const bool  _outermost;
+        const bool  _first; ///< no own frame of the endpoint was on the stack: the endpoint points to this call's mark
+        bool *const _mark;
+        bool        _open = true;
+    };
+
+    /// A `marked_call` with its mark in it, for a call that is handed from one function to another (the registry's,
+    /// io_handler.h). Its end out of line: the registry opens one only where no call of the endpoint is open, and in
+    /// line every function that may open one kept the call's fields in registers it saved and restored at each event
+    /// it was told.
+    class own_call {
+    public:
+        explicit own_call(endpoint &owner) noexcept
+            : _call(owner, _ended) {}
+        own_call(own_call const &)            = delete;
+        own_call &operator=(own_call const &) = delete;
+        QB_NOINLINE ~own_call() noexcept {}
+
+        QB_NOINLINE void
+        finish() {
+            _call.finish();
+        }
+        [[nodiscard]] bool
+        outermost() const noexcept {
+            return _call.outermost();
+        }
+        [[nodiscard]] detail::endpoint_own_mark
+        frame() const noexcept {
+            return _call.frame();
+        }
+
+    private:
+        bool        _ended = false;
+        marked_call _call;
     };
 
     /// The outermost call is done, and a dispatch under it threw: that exception goes on from here -- or is logged,
@@ -2702,19 +2779,19 @@ private:
     /// site had named would bind the handler bare, around the frame.
     template <typename Event>
     QB_GNU_ALWAYS_INLINE void
-    tell(detail::endpoint_own_frame &frame, Event const &event) {
+    tell(const detail::endpoint_own_mark frame, Event const &event) {
         const programs_code under{frame};
         dispatch(event); // a named event: the handler itself
     }
 
     /// The hooks a drain runs, and the one a replaced backend tells: the frame's mark read as each returns (Huly QB-1284).
     void
-    tell_after_dispatch_events(detail::endpoint_own_frame &frame) {
+    tell_after_dispatch_events(const detail::endpoint_own_mark frame) {
         const programs_code under{frame};
         after_dispatch_events();
     }
     void
-    tell_drained(detail::endpoint_own_frame &frame) {
+    tell_drained(const detail::endpoint_own_mark frame) {
         const programs_code under{frame};
         drained();
     }
@@ -2807,7 +2884,7 @@ private:
 
     /// A failed transport's own close, told now -- its allocation failed: connection 0's alone (Huly QB-1284).
     void
-    dispatch_a_failed_transports_close(detail::endpoint_own_frame &frame, std::uint64_t error_code, std::string_view reason,
+    dispatch_a_failed_transports_close(const detail::endpoint_own_mark frame, std::uint64_t error_code, std::string_view reason,
                                        qb::io::quic::close_code_space space) {
         try {
             tell_a_close(frame, qb::io::async::quic::event::connection_closed{
