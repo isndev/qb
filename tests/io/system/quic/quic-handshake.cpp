@@ -1263,7 +1263,7 @@ TEST(QuicHandshakeNativeBackend, OurOwnStopIsToldOnceAndNothingFollowsTheWholeCl
  * @brief Huly QB-1284: a stream a call of ours reset is told nothing more until ngtcp2 closes it -- which it does only
  *        for a stream it holds. The backend asks ngtcp2 whether it holds the id by writing the stream's user data
  *        again: qb-io gives none, so writing null changes nothing and answers NOT_FOUND for any other id, in every
- *        ngtcp2 version. The server resets the client's next unidirectional id before the client opens it; the client
+ *        ngtcp2 version. The server resets the client's next unidirectional id before the client opens it, told nothing; the client
  *        then opens it, sends one byte and FIN: the server is told its data and its whole close, `finished`.
  */
 TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothing) {
@@ -1280,7 +1280,7 @@ TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothin
     })) << "the client's first stream did not end";
     const auto next = first + 4;
     p.server->reset_stream(p.connection, next, 0x9); // no stream of that id yet: ngtcp2 holds none
-    static_cast<void>(p.server->drain_events());
+    EXPECT_TRUE(p.server->drain_events().empty()) << "a close was told of a stream that does not exist";
     ASSERT_EQ(p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional), next);
     p.client->send_stream_data(0, next, t::bytes("b"), true);
     std::vector<std::string> told;
@@ -5135,6 +5135,243 @@ TEST(QuicNativeDrainOrder, TheStepCostsOnePassAndASortOfTheCloses) {
     const auto [moves, comparisons] = qb::io::quic::test::order_drain_list_cost(list);
     EXPECT_EQ(moves, 0u) << "a list in order was moved";
     EXPECT_LE(comparisons, 2u * 1001u) << "a list in order cost more than a comparison or two a close";
+}
+
+namespace quic_handshake_told_once_test {
+namespace stop = quic_handshake_stop_test;
+
+template <typename Done>
+bool
+exchange_until(stop::pair &p, Done const &done) {
+    return ::exchange_until(*p.client, *p.server, done);
+}
+
+/// A stream the client opens after, sent and finished, told closed by the server: what the library still had to tell of the
+/// streams before it is told by then. `told` takes what `stream` was told meanwhile.
+bool
+another_stream_ends(stop::pair &p, std::uint64_t stream, std::vector<std::string> &told) {
+    const auto after = p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional);
+    p.client->send_stream_data(0, after, stop::bytes("after"), true);
+    bool ended = false;
+    return exchange_until(p, [&] {
+        for (auto const &event : p.server->drain_events()) {
+            if (event.type != qb::io::quic::backend_event::kind::stream_closed)
+                continue;
+            ended = ended || event.stream_id == after;
+            if (event.stream_id == stream)
+                told.push_back("close:" + std::to_string(static_cast<int>(event.stream_reason)) + ":" + (event.one_half ? "half" : "whole"));
+        }
+        return ended;
+    });
+}
+
+/// A stream the client opened, its last bytes and its end read by the server in one datagram: the library has closed it, the
+/// server's events hold the bytes and the whole close, not drained. Bidirectional: the server had finished its half before.
+/// The client's word for it, told the close once the server acknowledged the end; none if it never came.
+std::optional<std::uint64_t>
+closed_in_the_read_of_its_last_data(stop::pair &p, qb::io::quic::stream_direction direction) {
+    const auto stream = p.client->open_stream(0, direction);
+    if (direction == qb::io::quic::stream_direction::bidirectional) {
+        p.client->send_stream_data(0, stream, stop::bytes("first"), false);
+        std::vector<std::string> at_server;
+        if (!exchange_until(p, [&] {
+                stop::collect(*p.server, stream, at_server);
+                return !at_server.empty();
+            }))
+            return std::nullopt;
+        p.server->send_stream_data(p.connection, stream, {}, true);
+        // Its end read by the client, then acknowledged: the end of the client's half is from there the end of the whole stream.
+        bool ended = false;
+        if (!exchange_until(p, [&] {
+                for (auto const &event : p.client->drain_events())
+                    ended =
+                        ended
+                        || (event.type == qb::io::quic::backend_event::kind::stream_data && event.stream_id == stream && event.error_code == 1);
+                return ended && p.server->current_stats().bytes_in_flight == 0;
+            }))
+            return std::nullopt;
+        static_cast<void>(p.server->drain_events());
+    }
+    p.client->send_stream_data(0, stream, stop::bytes("last"), true);
+    std::vector<std::string> at_client;
+    if (!exchange_until(p, [&] {
+            stop::collect(*p.client, stream, at_client);
+            return std::find(at_client.begin(), at_client.end(), std::string("close:1:whole")) != at_client.end();
+        }))
+        return std::nullopt;
+    return stream;
+}
+
+/// A stream session that ends on its first message: it disconnects, or throws.
+class EndingSession : public qb::io::use<EndingSession>::quic::session {
+public:
+    using Base = qb::io::use<EndingSession>::quic::session;
+    using Base::Base;
+    bool throws = false;
+};
+
+class EndingProtocol : public qb::io::async::AProtocol<EndingSession> {
+public:
+    explicit EndingProtocol(EndingSession &session) noexcept
+        : AProtocol(session) {}
+    std::size_t
+    getMessageSize() noexcept final {
+        return _io.pendingRead() >= 4 ? 4 : 0;
+    }
+    void
+    onMessage(std::size_t) final {
+        if (_io.throws)
+            throw std::runtime_error("the session's own failure");
+        _io.disconnect(3);
+    }
+    void
+    reset() noexcept final {}
+};
+
+/// The server of those sessions: every close told of each stream.
+class EndingServer : public qb::io::async::quic::server<EndingServer, EndingSession> {
+public:
+    using server::server;
+    bool                                                                    throws = false;
+    std::map<std::uint64_t, std::vector<qb::io::quic::stream_close_reason>> closes;
+
+    void
+    on(EndingSession &session) {
+        session.throws = throws;
+        session.switch_protocol<EndingProtocol>(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        closes[ev.id].push_back(ev.reason);
+    }
+};
+
+} // namespace quic_handshake_told_once_test
+
+/**
+ * @test A reset made after a stream's whole close tells nothing more of it
+ * @brief Huly QB-1284: a reset told a whole close whether or not the library still held the stream. One that closed in the
+ *        read of its last data -- its close still among the events, or drained already -- was told it twice, `finished`,
+ *        then `reset`, as in 3.3.0. A unidirectional stream of the client and a bidirectional one whose server's half had
+ *        ended, the reset made before the server's events are drained and after: told its bytes and one whole close,
+ *        `finished`, whatever ends after it.
+ */
+TEST(QuicHandshakeNativeBackend, AResetOfAStreamThatHasClosedTellsNothingMoreOfIt) {
+    namespace t = quic_handshake_told_once_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const auto direction : {qb::io::quic::stream_direction::unidirectional, qb::io::quic::stream_direction::bidirectional})
+        for (const bool drained : {false, true}) {
+            SCOPED_TRACE(std::string(direction == qb::io::quic::stream_direction::bidirectional ? "bidirectional" : "unidirectional")
+                         + (drained ? ", its close drained before the reset" : ", its close not drained yet"));
+            t::stop::pair p;
+            ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+            const auto stream = t::closed_in_the_read_of_its_last_data(p, direction);
+            ASSERT_TRUE(stream) << "the stream did not close";
+            std::vector<std::string> told;
+            if (drained)
+                t::stop::collect(*p.server, *stream, told);
+            p.server->reset_stream(p.connection, *stream, 0x9);
+            t::stop::collect(*p.server, *stream, told);
+            EXPECT_TRUE(t::another_stream_ends(p, *stream, told)) << "a stream after it did not end";
+            EXPECT_EQ(told, (std::vector<std::string>{"data:4", "close:1:whole"})) << t::stop::spelled(told);
+        }
+}
+
+/**
+ * @test A reset of a stream that has closed, or that was reset already, still drops what was sent there since
+ * @brief Huly QB-1284: it tells nothing, and what the program queued on the stream goes, as in 3.3.0. The server's window is
+ *        full of another stream's bytes, so that what it sends on the ended stream waits behind them: counted by the hooks,
+ *        gone after the reset.
+ */
+TEST(QuicHandshakeNativeBackend, AResetThatTellsNothingStillDropsWhatWasSentThere) {
+    namespace t = quic_handshake_told_once_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool closed : {true, false}) {
+        SCOPED_TRACE(closed ? "a stream that closed" : "a stream reset already");
+        t::stop::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        std::uint64_t ended = 0;
+        if (closed) {
+            const auto stream = t::closed_in_the_read_of_its_last_data(p, qb::io::quic::stream_direction::bidirectional);
+            ASSERT_TRUE(stream) << "the stream did not close";
+            ended = *stream;
+        } else {
+            ended = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+            p.server->reset_stream(p.connection, ended, 0x7);
+        }
+        const auto full = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+        p.server->send_stream_data(p.connection, full, t::stop::bytes(std::string(200000, 'f')), false);
+        const auto queued = [&] {
+            return qb::io::quic::test::queued_stream(*p.server, p.connection).value();
+        };
+        const auto before = queued();
+        p.server->send_stream_data(p.connection, ended, t::stop::bytes("late"), false);
+        ASSERT_EQ(queued(), (std::pair{before.first + 1, before.second + 4})) << "nothing waits: the case proves nothing";
+        p.server->reset_stream(p.connection, ended, 0x9);
+        EXPECT_EQ(queued(), before);
+    }
+}
+
+/**
+ * @test A stream reset twice is told one whole close, and its peer one reset, the first
+ * @brief Huly QB-1284: each reset told a whole close of the stream, as in 3.3.0, though the library sends one RESET_STREAM.
+ */
+TEST(QuicHandshakeNativeBackend, AStreamResetTwiceIsToldOneClose) {
+    namespace t = quic_handshake_told_once_test;
+    ASSERT_TRUE(require_ssl_files());
+    t::stop::pair p;
+    ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+    const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
+    p.server->send_stream_data(p.connection, stream, t::stop::bytes("first"), false);
+    p.server->reset_stream(p.connection, stream, 0x7);
+    p.server->reset_stream(p.connection, stream, 0x8);
+    std::vector<std::string> told;
+    t::stop::collect(*p.server, stream, told);
+    p.server->reset_stream(p.connection, stream, 0x9);
+    t::stop::collect(*p.server, stream, told);
+    std::vector<std::uint64_t> heard; // the codes the peer was told
+    EXPECT_TRUE(t::exchange_until(p, [&] {
+        for (auto const &event : p.client->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::stream_closed && event.stream_id == stream)
+                heard.push_back(event.error_code);
+        return !heard.empty();
+    })) << "the peer was told no reset";
+    EXPECT_TRUE(t::another_stream_ends(p, stream, told)) << "a stream after it did not end";
+    EXPECT_EQ(told, std::vector<std::string>{"close:-1:whole"}) << t::stop::spelled(told);
+    EXPECT_EQ(heard, std::vector<std::uint64_t>(heard.size(), 0x7));
+}
+
+/**
+ * @test A stream that closes in the read its session ends on is told closed once
+ * @brief Huly QB-1284: over real sockets, a client's unidirectional stream whose message and end come in one datagram. Its
+ *        session disconnects on the message, or throws: the server resets the stream, which has closed already, and the
+ *        program was told `finished` and then `reset` -- a program that frees or counts at the close did it twice. Then a
+ *        second stream, the same: one close each.
+ */
+TEST(QuicHandshakeLoopback, AStreamThatClosesInTheReadItsSessionEndsOnIsToldClosedOnce) {
+    namespace t = quic_handshake_told_once_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    qb::io::async::init();
+    for (const bool throws : {false, true}) {
+        SCOPED_TRACE(throws ? "the session throws" : "the session disconnects");
+        t::EndingServer server;
+        server.throws = throws;
+        qb::io::async::quic::endpoint client;
+        establish_loopback(server, client);
+        for (int i = 0; i < 2; ++i) {
+            const auto stream = client.open_unidirectional_stream();
+            client.send_stream_data(stream.id(), "boom", true);
+            ASSERT_TRUE(pump_until([&] { return !server.closes[stream.id()].empty(); }, std::chrono::seconds(10)))
+                << "the server was told no close";
+        }
+        for (auto const &[id, reasons] : server.closes) {
+            EXPECT_EQ(reasons.size(), 1u) << "stream " << id;
+            EXPECT_EQ(reasons.front(), qb::io::quic::stream_close_reason::finished) << "stream " << id;
+        }
+        client.close();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
 }
 
 // A hook of these cases alone, defined with the others (quic_test_doubles.h) in qb-io's hooks variant (Huly QB-1284).
