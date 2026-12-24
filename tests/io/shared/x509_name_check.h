@@ -31,6 +31,7 @@
 #include <memory>
 #include <string>
 
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
@@ -64,6 +65,13 @@ name_check_error(X509 *leaf, X509 *anchor, const std::string &name, name_kind ki
         return X509_V_OK;
     const int error = X509_STORE_CTX_get_error(ctx.get());
     return error == X509_V_OK ? -1 : error;
+}
+
+// Why `ssl` refused its peer's certificate: X509_V_OK when it refused none, -1 with no SSL object. A connect that failed
+// before it saw a certificate -- nobody listening -- answers one of those two.
+[[nodiscard]] inline long
+verify_result(const SSL *ssl) {
+    return ssl ? SSL_get_verify_result(ssl) : -1L;
 }
 
 // A name_check_error() result in words, for a failure message.

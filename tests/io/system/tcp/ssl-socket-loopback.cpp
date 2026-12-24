@@ -463,6 +463,8 @@ TEST(SSLSocketLoopback, SecureByDefaultHandshakeRejectsSelfSignedServer) {
         const int ret = verifying_client.connect_v4("localhost", port);
         EXPECT_NE(ret, 0) << "secure-by-default client accepted a self-signed certificate (MITM hole)";
         EXPECT_FALSE(verifying_client.handshake_complete());
+        EXPECT_EQ(qb::io::test::verify_result(verifying_client.ssl_handle()), X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT)
+            << "refused for another reason";
     }
 
     // 2) A set_insecure() client MUST connect to the very same server.
@@ -1879,6 +1881,8 @@ TEST(SSLSocketLoopback, LiteralIpVerificationBranchRejectsCertWithoutIpSan) {
         const int ret = verifying_client.connect_v4("127.0.0.1", port);
         EXPECT_NE(ret, 0) << "verifying client accepted a self-signed cert its trust store does not hold";
         EXPECT_FALSE(verifying_client.handshake_complete());
+        EXPECT_EQ(qb::io::test::verify_result(verifying_client.ssl_handle()), X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT)
+            << "refused for another reason";
     }
 
     // The same literal-IP target succeeds once verification is opted out.
@@ -2190,6 +2194,8 @@ TEST(SSLSocketLoopback, GetLastSslErrorStringReportsQueuedHandshakeError) {
     const std::string err_str = verifying_client.get_last_ssl_error_string();
 
     EXPECT_NE(ret, 0) << "the verifying handshake against a self-signed cert must fail";
+    EXPECT_EQ(qb::io::test::verify_result(verifying_client.ssl_handle()), X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT)
+        << "refused for another reason";
     EXPECT_NE(err_str, "No SSL handle") << "a socket that owns an SSL handle must not report the no-handle sentinel";
     EXPECT_FALSE(err_str.empty());
 }
