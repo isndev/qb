@@ -641,6 +641,33 @@ TEST(EndpointAddress, ASockaddrWhosePathFillsSunPathIsHeldWhole) {
         EXPECT_EQ(e.to_string(), std::string(sizeof(full->sun_path), 'p'));
     }
 }
+
+/**
+ * @test A Unix address of the length the system reported is read to the NUL of its path and no further; one whose length
+ *       leaves the NUL out is read with that length.
+ * @brief Each in an allocation of exactly that length, so that a sanitizer sees an octet read past it.
+ */
+TEST(EndpointAddress, AUnixAddressIsReadNoFurtherThanItsPath) {
+    constexpr std::size_t head = offsetof(sockaddr_un, sun_path);
+    for (const std::size_t octets : {std::size_t{1}, std::size_t{13}, std::size_t{64}, sizeof(sockaddr_un::sun_path) - 1}) {
+        SCOPED_TRACE(octets);
+        const std::string path(octets, 'p');
+        for (const bool its_nul : {true, false}) {
+            SCOPED_TRACE(its_nul ? "the NUL is counted" : "the NUL is not counted");
+            const std::size_t length = head + octets + (its_nul ? 1 : 0);
+            const auto        held   = std::make_unique<unsigned char[]>(length);
+            sockaddr_un       whole{};
+            whole.sun_family = AF_UNIX;
+            path.copy(whole.sun_path, octets);
+            std::memcpy(held.get(), &whole, length);
+            const auto *const address = reinterpret_cast<const sockaddr *>(held.get());
+            const endpoint    e       = its_nul ? endpoint(address) : endpoint().as_is_raw(address, length);
+            EXPECT_TRUE(static_cast<bool>(e));
+            EXPECT_EQ(static_cast<std::size_t>(e.len()), length);
+            EXPECT_EQ(e.to_string(), path);
+        }
+    }
+}
 #endif
 
 // =============================================================================

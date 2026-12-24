@@ -440,6 +440,12 @@ public:
     as_is(const addrinfo *info) {
         return this->as_is_raw(info->ai_addr, info->ai_addrlen);
     }
+    /**
+     * @brief Names the address in a sockaddr whose length is not given
+     * @param addr An address whole: a `sockaddr_in`, a `sockaddr_in6`, or a `sockaddr_un` read to the NUL that ends its path
+     *             and no further, or to the end of `sun_path` when the path fills it. One cut shorter than that -- a Unix
+     *             path whose NUL the length the system reported leaves out, as XNU may -- is `as_is_raw(addr, length)`'s.
+     */
     endpoint &
     as_is(const sockaddr *addr) {
         // The family is read BEFORE anything is cleared, and every branch tolerates `addr`
