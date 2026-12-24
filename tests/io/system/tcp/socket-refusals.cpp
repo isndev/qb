@@ -15,21 +15,27 @@
  *  - a connect is under way for EINPROGRESS or EINTR on POSIX, never for a would-block: Linux answers one to a
  *    non-blocking connect to a Unix socket whose server's backlog is full, and the socket is not connected;
  *  - a Unix path that does not fit `sun_path` names no address: listen, bind, connect and send refuse it with one error,
- *    nothing is created, and neither the socket at the path cut to what fits nor a connected socket's peer hears of it.
+ *    nothing is created, and neither the socket at the path cut to what fits nor a connected socket's peer hears of it;
+ *  - the timed calls wait for any descriptor: one past FD_SETSIZE, which no fd_set holds, is no refusal of theirs.
  *
  * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
  * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
- * `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread that asks; the system's otherwise.
+ * `getaddrinfo()`, on Linux: for the cases that ask for them, on the thread that asks; the system's otherwise. Its
+ * `poll()` is the system's, and notes what it is asked.
  */
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,8 +50,13 @@
 #endif
 
 #if !defined(_WIN32)
+#include <csignal>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 #endif
 
 #include "../../shared/unix_socket_path.h"
@@ -161,8 +172,10 @@ struct planned_answers {
     planned_answers(planned_answers const &)            = delete;
     planned_answers &operator=(planned_answers const &) = delete;
     ~planned_answers();
-    bool interrupted = false; ///< a connect that the system started is told interrupted
-    int  told        = 0;     ///< how many connects had a planned answer
+    bool             interrupted = false;   ///< a connect that the system started is told interrupted
+    int              told        = 0;       ///< how many connects had a planned answer
+    std::vector<int> polls;                 ///< the timeouts poll() was asked, in milliseconds
+    int              interrupted_polls = 0; ///< how many of the next ones a signal ends, ten milliseconds in
 };
 thread_local planned_answers *plan = nullptr;
 planned_answers::planned_answers() {
@@ -199,6 +212,23 @@ connect(int fd, sockaddr const *address, socklen_t length) {
         errno = EINTR;
     }
     return answer;
+}
+
+// Under another name in this file: a fortified <poll.h> defines `poll` inline.
+extern "C" int system_poll_noted(pollfd *descriptors, nfds_t count, int timeout) __asm__("poll");
+extern "C" int
+system_poll_noted(pollfd *descriptors, nfds_t count, int timeout) {
+    static auto const systems = reinterpret_cast<int (*)(pollfd *, nfds_t, int)>(::dlsym(RTLD_NEXT, "poll"));
+    if (plan != nullptr) {
+        plan->polls.push_back(timeout);
+        if (plan->interrupted_polls > 0) {
+            --plan->interrupted_polls;
+            systems(nullptr, 0, 10);
+            errno = EINTR;
+            return -1;
+        }
+    }
+    return systems(descriptors, count, timeout);
 }
 
 extern "C" int
@@ -559,3 +589,236 @@ TEST(SocketRefusals, ATlsConnectToAFullUnixBacklogIsToldAsItCame) {
 }
 #endif
 #endif // Linux, Windows
+
+#if !defined(_WIN32) // an fd_set holds any socket there
+// ---------------------------------------------------------------------------
+// The timed calls wait for any descriptor
+// ---------------------------------------------------------------------------
+
+namespace socket_refusals_test {
+
+/// The process's soft limit on descriptors raised past FD_SETSIZE, and put back.
+struct room_past_the_sets {
+    room_past_the_sets() {
+        if (::getrlimit(RLIMIT_NOFILE, &before) != 0)
+            return;
+        rlimit raised = before;
+        if (raised.rlim_cur != RLIM_INFINITY && raised.rlim_cur < FD_SETSIZE + 64)
+            raised.rlim_cur = FD_SETSIZE + 64;
+        there = ::setrlimit(RLIMIT_NOFILE, &raised) == 0;
+    }
+    room_past_the_sets(room_past_the_sets const &)            = delete;
+    room_past_the_sets &operator=(room_past_the_sets const &) = delete;
+    ~room_past_the_sets() {
+        ::setrlimit(RLIMIT_NOFILE, &before);
+    }
+    rlimit before{};
+    bool   there = false;
+};
+
+/// An IPv4 socket under a low descriptor, or under one past FD_SETSIZE.
+[[nodiscard]] qb::io::socket
+opened(bool past, int type = SOCK_STREAM) {
+    qb::io::socket low(AF_INET, type, 0);
+    if (!past)
+        return low;
+    qb::io::socket high(::fcntl(low.native_handle(), F_DUPFD, FD_SETSIZE));
+    low.close(QB_SD_NONE); // the descriptor alone: a shutdown would reach the socket the other one shares
+    return high;
+}
+
+} // namespace socket_refusals_test
+
+/**
+ * @test A timed connect on a descriptor past FD_SETSIZE connects, is refused, or meets its deadline, as on any other
+ * @brief It answered EINVAL at once: a process that holds a thousand descriptors made no timed connect.
+ */
+TEST(SocketRefusals, ATimedConnectTakesAnyDescriptor) {
+    room_past_the_sets const room;
+    ASSERT_TRUE(room.there) << "this process may not open a descriptor past FD_SETSIZE";
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::socket closed; // bound, never listening: its port is nobody else's, and a connect to it is refused
+    ASSERT_TRUE(closed.open(AF_INET, SOCK_STREAM, 0));
+    ASSERT_EQ(closed.bind("127.0.0.1", 0), 0);
+    for (bool const past : {false, true}) {
+        SCOPED_TRACE(past ? "a descriptor past FD_SETSIZE" : "a low descriptor");
+        qb::io::socket client = opened(past);
+        ASSERT_EQ(client.native_handle() >= FD_SETSIZE, past);
+        EXPECT_EQ(error_of(client.connect_n(server.local_endpoint(), 5s)), 0);
+        EXPECT_EQ(client.peer_endpoint().to_string(), server.local_endpoint().to_string());
+        EXPECT_EQ(client.test_nonblocking(), 0);
+        qb::io::socket refused = opened(past);
+        EXPECT_EQ(error_of(refused.connect_n(closed.local_endpoint(), 5s)), ECONNREFUSED);
+#if defined(__linux__) // where a listener whose queue is full lets a connect wait
+        qb::io::tcp::listener silent;
+        ASSERT_EQ(silent.listen_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(::listen(silent.native_handle(), 0), 0);
+        qb::io::tcp::socket filler;
+        ASSERT_EQ(filler.connect(silent.local_endpoint()), 0);
+        qb::io::socket waiting = opened(past);
+        auto const     start   = std::chrono::steady_clock::now();
+        EXPECT_EQ(error_of(waiting.connect_n(silent.local_endpoint(), 60ms)), ETIMEDOUT);
+        EXPECT_GE(std::chrono::steady_clock::now() - start, 60ms);
+#endif
+    }
+}
+
+/**
+ * @test The timed transfers and the readiness waits answer the same on a descriptor past FD_SETSIZE as on a low one
+ */
+TEST(SocketRefusals, TheTimedTransfersTakeAnyDescriptor) {
+    room_past_the_sets const room;
+    ASSERT_TRUE(room.there);
+    for (bool const past : {false, true}) {
+        SCOPED_TRACE(past ? "a descriptor past FD_SETSIZE" : "a low descriptor");
+        qb::io::tcp::listener server;
+        ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+        qb::io::socket client = opened(past);
+        ASSERT_EQ(client.connect(server.local_endpoint()), 0);
+        qb::io::tcp::socket peer;
+        ASSERT_EQ(server.accept(peer), 0);
+
+        auto const told = [](int answer) {
+            return std::pair{answer, answer > 0 ? 0 : qb::io::socket::get_last_errno()};
+        };
+        EXPECT_EQ(told(client.handle_read_ready(1ms)), std::pair(0, ETIMEDOUT));
+        EXPECT_EQ(told(client.handle_read_ready(-1s)), std::pair(0, ETIMEDOUT)) << "a time already over";
+        EXPECT_EQ(told(client.handle_write_ready(1ms)), std::pair(1, 0));
+        char buffer[8] = {};
+        EXPECT_EQ(client.recv_n(buffer, 4, 20ms), 0) << "nothing to read";
+        ASSERT_EQ(peer.write("four", 4), 4);
+        EXPECT_EQ(told(client.handle_read_ready(5s)), std::pair(1, 0));
+        EXPECT_EQ(told(client.handle_read_ready(qb::duration::max())), std::pair(1, 0)) << "a wait with no end";
+        EXPECT_EQ(client.recv_n(buffer, 8, 20ms), 4) << "what came before the deadline";
+        EXPECT_EQ(std::string_view(buffer, 4), "four");
+        EXPECT_EQ(client.send_n("five!", 5, 5s), 5);
+
+        // A peer that does not read: the send stops at its deadline with what the system took, less than it was given.
+        std::vector<char> const much(64u << 20u, 'x');
+        int const               sent = client.send_n(much.data(), static_cast<int>(much.size()), 60ms);
+        EXPECT_GT(sent, 0);
+        EXPECT_LT(sent, static_cast<int>(much.size()));
+        EXPECT_EQ(told(client.handle_write_ready(1ms)), std::pair(0, ETIMEDOUT));
+
+        qb::io::udp::socket datagrams(opened(past, SOCK_DGRAM)), sender;
+        ASSERT_EQ(datagrams.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+        ASSERT_TRUE(sender.init());
+        qb::io::endpoint from;
+        EXPECT_EQ(datagrams.read_timeout(buffer, sizeof(buffer), from, 1ms), -ETIMEDOUT);
+        ASSERT_EQ(sender.write("ping", 4, datagrams.local_endpoint()), 4);
+        EXPECT_EQ(datagrams.read_timeout(buffer, sizeof(buffer), from, 5s), 4);
+
+        // A descriptor that is not open, and one that never was.
+        socket_type const gone = client.native_handle();
+        client.close();
+        EXPECT_EQ(told(qb::io::socket::handle_read_ready(gone, 5s)), std::pair(-1, EBADF));
+        EXPECT_EQ(told(qb::io::socket::handle_read_ready(-1, 5s)), std::pair(-1, EINVAL));
+    }
+    // select() hands its caller sets, which hold no such descriptor: refused, and the sets left alone.
+    qb::io::socket const high = opened(true);
+    fd_set               readable;
+    FD_ZERO(&readable);
+    EXPECT_EQ(high.select(&readable, nullptr, nullptr, 1ms), -1);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EINVAL);
+}
+
+/**
+ * @test A signal does not end the wait on a descriptor past FD_SETSIZE, no more than on a low one
+ */
+TEST(SocketRefusals, ASignalDoesNotEndAWaitPastTheSets) {
+    room_past_the_sets const room;
+    ASSERT_TRUE(room.there);
+    static std::atomic<int> signals{0};
+    signals = 0;
+    struct sigaction counts{}, before{};
+    counts.sa_handler = [](int) {
+        ++signals;
+    };
+    ASSERT_EQ(::sigaction(SIGUSR1, &counts, &before), 0); // no SA_RESTART
+    for (bool const past : {false, true}) {
+        SCOPED_TRACE(past ? "a descriptor past FD_SETSIZE" : "a low descriptor");
+        qb::io::udp::socket sender;
+        ASSERT_TRUE(sender.init());
+        qb::io::socket receiver = opened(past, SOCK_DGRAM);
+        ASSERT_EQ(receiver.bind("127.0.0.1", 0), 0);
+        int const         first  = signals;
+        pthread_t const   waiter = ::pthread_self();
+        std::atomic<bool> ended{false};
+        std::thread       other([&] {
+            for (int i = 0; i < 5; ++i) {
+                std::this_thread::sleep_for(20ms);
+                ::pthread_kill(waiter, SIGUSR1);
+            }
+            std::this_thread::sleep_for(20ms);
+            EXPECT_FALSE(ended) << "a signal ended the wait";
+            EXPECT_EQ(sender.write("ping", 4, receiver.local_endpoint()), 4);
+        });
+        EXPECT_EQ(receiver.handle_read_ready(20s), 1);
+        ended = true;
+        other.join();
+        EXPECT_GE(signals - first, 1);
+        // Interrupted until its deadline, the wait ends there.
+        std::atomic<bool> stop{false};
+        std::thread       storm([&] {
+            while (!stop) {
+                ::pthread_kill(waiter, SIGUSR1);
+                std::this_thread::sleep_for(1ms);
+            }
+        });
+        char              octet;
+        EXPECT_EQ(receiver.recv(&octet, 1), 1);
+        auto const start = std::chrono::steady_clock::now();
+        EXPECT_EQ(receiver.handle_read_ready(50ms), 0);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT);
+        EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
+        stop = true;
+        storm.join();
+    }
+    ::sigaction(SIGUSR1, &before, nullptr);
+}
+
+#if defined(__linux__)
+/**
+ * @test A wait past FD_SETSIZE asks the system once, in whole milliseconds rounded up, and never more than it counts
+ */
+TEST(SocketRefusals, AWaitPastTheSetsAsksForWholeMilliseconds) {
+    room_past_the_sets const room;
+    ASSERT_TRUE(room.there);
+    qb::io::socket const quiet = opened(true, SOCK_DGRAM);
+    auto const           asked = [&](qb::duration time, auto const &wait) {
+        planned_answers planned;
+        wait(time);
+        return planned.polls;
+    };
+    auto const reads = [&](qb::duration time) {
+        EXPECT_EQ(quiet.handle_read_ready(time), 0);
+    };
+    auto const writes = [&](qb::duration time) {
+        EXPECT_EQ(quiet.handle_write_ready(time), 1);
+    };
+    EXPECT_EQ(asked(0s, reads), std::vector{0});
+    EXPECT_EQ(asked(-1s, reads), std::vector{0});
+    EXPECT_EQ(asked(100us, reads), std::vector{1});
+    EXPECT_EQ(asked(1ms, reads), std::vector{1});
+    EXPECT_EQ(asked(1001us, reads), std::vector{2});
+    EXPECT_EQ(asked(std::chrono::hours{24 * 365}, writes), std::vector{std::numeric_limits<int>::max()});
+    EXPECT_EQ(asked(qb::duration::max(), writes), std::vector{std::numeric_limits<int>::max()});
+    EXPECT_TRUE(asked(1s,
+                      [&](qb::duration time) {
+                          qb::io::socket const low = opened(false, SOCK_DGRAM);
+                          EXPECT_EQ(low.handle_write_ready(time), 1);
+                      })
+                    .empty())
+        << "select() waits for the others, as before";
+
+    // Interrupted three times, ten milliseconds in: what is asked next is what is left, not the whole again.
+    planned_answers planned;
+    planned.interrupted_polls = 3;
+    EXPECT_EQ(quiet.handle_write_ready(5s), 1);
+    ASSERT_EQ(planned.polls.size(), 4u);
+    for (int i = 0; i < 4; ++i)
+        EXPECT_LE(planned.polls[static_cast<std::size_t>(i)], 5000 - 10 * i) << "wait " << i + 1;
+}
+#endif
+#endif // !_WIN32

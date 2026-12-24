@@ -1422,7 +1422,8 @@ public:
     /**
      * @brief wrapper system select, hide signal EINTR
      * @params:
-     *          s: the socket fd, it's different with system
+     *          s: the socket fd, it's different with system; past FD_SETSIZE on POSIX no fd_set holds it: refused,
+     *             EINVAL -- handle_read_ready(), handle_write_ready() and the other timed calls take any descriptor
      *          see MSDN or man page
      * @returns: If no error occurs, returns >= 0. Otherwise, a value of -1 is
      *          returned
