@@ -474,7 +474,10 @@ enum class ends { never, disconnects, stops };
 /// by the next one's destination --, to its sender or, with `several`, to its sender and to `other` in turn; then it
 /// may end its object (`then`). It keeps the longest queue a handler left (`peak`, in octets), and counts what it is
 /// handed, the writes the async layer makes, and its ends. `refuse` of its next writes, and every write once it has
-/// made `refuse_after`, are answered a would-block, the queue as it stands: a socket that takes nothing.
+/// made `refuse_after`, are answered a would-block, the queue as it stands: a socket that takes nothing. While `idle`
+/// its `write()` answers 0 and sends nothing, the queue as it stands too: a `write()` of an application's that takes
+/// nothing and reports no refusal (`idled` counts those calls). With `cuts_first` its handler begins with a raw build
+/// past `MaxDatagramSize`, which is cut: its mark is queued before the answers.
 class Paced : public qb::io::async::udp::server<Paced> {
 public:
     using Protocol = WholeDatagram<Paced>;
@@ -486,6 +489,9 @@ public:
     ends                             then                = ends::never;
     std::size_t                      refuse              = 0;
     std::size_t                      refuse_after        = static_cast<std::size_t>(-1);
+    bool                             idle                = false;
+    bool                             cuts_first          = false;
+    std::size_t                      idled               = 0;
     std::size_t                      received            = 0;
     std::size_t                      writes              = 0;
     std::size_t                      refused             = 0;
@@ -495,6 +501,10 @@ public:
 
     int
     write() noexcept {
+        if (idle) {
+            ++idled;
+            return 0;
+        }
         if (refuse != 0 || writes >= refuse_after) {
             if (refuse != 0)
                 --refuse;
@@ -519,6 +529,8 @@ public:
         ++received;
         constexpr std::string_view word{"abc"};
         const auto                 sender = this->getSource();
+        if (cuts_first)
+            this->out() << std::string_view("HDR:") << std::string(qb::io::udp::socket::MaxDatagramSize, 'r');
         for (std::size_t i = 0; i < per_request; ++i) {
             auto const &to = several && (i & 1u) != 0 ? other : sender;
             switch (how) {
@@ -7434,6 +7446,107 @@ TEST(UdpDatagramOwnErrors, ADatagramObjectWhoseSocketRefusesGoesOnReading) {
         got += received_of(client, 2 * per_request - got);
         EXPECT_EQ(got, 2 * per_request);
         EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// The same for a `write()` that takes NOTHING and reports no refusal -- one of an application's, which answers 0 and
+// leaves the queue as it stood: a queue no budget left, so nothing waits behind it. With more than a budget queued the
+// object writes before it reads; when its `write()` then takes nothing it reads again -- the request that waited is
+// handed over --, and writability stays watched, as before: the application's `write()` is called at each one. A pass
+// calls it twice at most, never a budget of times. (Red before: the object stayed on writability alone, deaf for as
+// long as its `write()` took nothing, calling it sixty-four times a pass; before the pace, a pass called it once and
+// the object read. Held by a mutant: the pass that met it is read as one that ended on its budget.)
+TEST(UdpDatagramOwnErrors, ADatagramObjectWhoseOwnWriteTakesNothingGoesOnReading) {
+    constexpr std::size_t budget = static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass), per_request = 100;
+    qb::io::async::init();
+    {
+        qb::io::udp::socket client, other;
+        ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+        ASSERT_NO_FATAL_FAILURE(open_sender(other, AF_INET));
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        Paced server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.per_request = per_request;
+        server.start();
+        const auto        server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+        const std::size_t one       = queued_size_of(3);
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(server.received, 1u);
+        ASSERT_EQ(server.writes, budget);
+        ASSERT_FALSE(server.is_reading()) << "the object reads again with more than a pass's budget queued: the case proves nothing";
+
+        server.idle = true; // its write() takes nothing from here on, and says no refusal
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        std::size_t passes = 0;
+        for (; passes < 20 && server.received < 2; ++passes)
+            qb::io::async::run(EVRUN_NOWAIT);
+        EXPECT_EQ(server.received, 2u) << "the object is deaf while its write() takes nothing";
+        EXPECT_GT(server.idled, 0u) << "no write took nothing: the case proves nothing";
+        EXPECT_LE(server.idled, 2 * passes) << "a pass called a write() that takes nothing more than twice";
+        EXPECT_EQ(server.writes, budget) << "a datagram left while write() took nothing";
+        EXPECT_EQ(server.pendingWrite(), (2 * per_request - budget) * one);
+        EXPECT_TRUE(server.is_reading());
+        EXPECT_TRUE(server.is_writing()) << "nothing asks for the write() that took nothing";
+        EXPECT_EQ(server.disconnected_events, 0u);
+
+        server.idle     = false; // and writes again
+        std::size_t got = 0;
+        for (int pass = 0; pass < 200 && server.pendingWrite() != 0; ++pass) {
+            got += take_all(client);
+            qb::io::async::run(EVRUN_NOWAIT);
+        }
+        EXPECT_EQ(server.pendingWrite(), 0u);
+        EXPECT_EQ(server.writes, 2 * per_request) << "one write a datagram queued";
+        EXPECT_TRUE(server.is_reading());
+        EXPECT_FALSE(server.is_writing());
+        got += received_of(client, 2 * per_request - got);
+        EXPECT_EQ(got, 2 * per_request);
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    }
+    qb::io::async::listener::current.clear();
+
+    // Met in the write half of a dispatch, for datagrams that asked nothing of the loop (`publish_to()`): nothing
+    // watched writability for them, and the pass that met the `write()` taking nothing does, as the pass of one
+    // write did before the pace -- or they waited for the object's next read. (Held by a mutant: it watches nothing.)
+    qb::io::async::init();
+    {
+        qb::io::udp::socket client;
+        ASSERT_NO_FATAL_FAILURE(open_sender(client, AF_INET));
+        ASSERT_EQ(client.set_nonblocking(true), 0);
+        Paced server;
+        ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
+        server.per_request = 3;
+        server.how         = queued::publish_to;
+        server.idle        = true;
+        server.start();
+        const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
+        ASSERT_EQ(client.write("ask", 3, server_at), 3);
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 5000ms), 0);
+        qb::io::async::run(EVRUN_NOWAIT);
+        ASSERT_EQ(server.received, 1u);
+        EXPECT_EQ(server.idled, 2u) << "the write half of a dispatch calls a write() that takes nothing twice, no more";
+        EXPECT_EQ(server.writes, 0u);
+        EXPECT_EQ(server.pendingWrite(), 3 * queued_size_of(3));
+        EXPECT_TRUE(server.is_reading());
+        EXPECT_TRUE(server.is_writing()) << "nothing asks for what publish_to() queued once write() took nothing";
+
+        server.idle     = false;
+        std::size_t got = 0;
+        for (int pass = 0; pass < 200 && server.pendingWrite() != 0; ++pass) {
+            got += take_all(client);
+            qb::io::async::run(EVRUN_NOWAIT);
+        }
+        EXPECT_EQ(server.pendingWrite(), 0u) << "what publish_to() queued waits for the object's next read";
+        EXPECT_EQ(server.writes, 3u);
+        EXPECT_FALSE(server.is_writing());
+        got += received_of(client, 3 - got);
+        EXPECT_EQ(got, 3u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
     qb::io::async::listener::current.clear();
