@@ -1236,6 +1236,7 @@ public:
 
 private:
     friend void detail::defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
+    friend void detail::defer_spawned_frame_destruction_apart(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
 
     /// A completed frame this scheduler owns -- a task<void>'s: spawn() takes no other -- out of its deferred
     /// destructions, nulled in place (a drain skips a null), when the index its promise kept names it there. O(1).
@@ -1584,16 +1585,23 @@ namespace detail {
 /// destructions in `at` (its promise's), which CoroutineScheduler::cancel_spawned() reads. Declared in task.h.
 inline void
 defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept {
+    auto *const sched = CoroutineScheduler::current_ptr();
+    if (sched == nullptr || sched->frames_to_destroy_.size() == sched->frames_to_destroy_.capacity()) [[unlikely]]
+        return defer_spawned_frame_destruction_apart(handle, at);
+    at = static_cast<std::uint32_t>(sched->frames_to_destroy_.size());
+    sched->frames_to_destroy_.push_back(handle);
+}
+/// No scheduler bound here, or no room left in its list: out of line, so that the end of a spawned coroutine is a leaf.
+QB_NOINLINE inline void
+defer_spawned_frame_destruction_apart(std::coroutine_handle<> handle, std::uint32_t &at) noexcept {
     auto *sched = CoroutineScheduler::current_ptr();
-    if (!sched) [[unlikely]] {
+    if (!sched) {
         if (detail::thread_loop_gone())
             return; // finished after the thread's loop: the frame stays with the scheduler that owns it, which counts it
         sched = &detail::bind_thread_scheduler();
     }
-    if (handle) {
-        at = static_cast<std::uint32_t>(sched->frames_to_destroy_.size());
-        sched->frames_to_destroy_.push_back(handle);
-    }
+    at = static_cast<std::uint32_t>(sched->frames_to_destroy_.size());
+    sched->frames_to_destroy_.push_back(handle);
 }
 } // namespace detail
 
