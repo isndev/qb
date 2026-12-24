@@ -1912,7 +1912,9 @@ policy.
   QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the
   form of `io_uring_enter` that asks for the completions the kernel holds back: the answer was not read, the rest was
   never told, and the blocking pass spun until its deadline; 3.3.0 lost the same watchers. The refusal is noted and
-  the loop goes on as an epoll loop, as for its other entries. The cases are in qev's suite.
+  the loop goes on as an epoll loop, as for its other entries. The same now holds for `poll(2)` on the ring. A refused
+  `epoll_wait`, `epoll_create1`, `epoll_ctl`, `eventfd2` or `pipe2` still ends the process, as in 3.3.0: there is no
+  older path to go to. The cases are in qev's suite.
 
 - **With `QB_EV_USE_TIMERFD=ON`, a forked loop whose child cannot make its realtime timerfd again ends its run
   (Huly QB-1284).** The child's loop kept one active watcher too many for good when `timerfd_create` or its arming

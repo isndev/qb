@@ -639,9 +639,14 @@ linuxaio_init(EV_P_ int flags) {
         int             asked = -1;
 
         if (made && evsys_io_submit(linuxaio_ctx, 0, 0) >= 0)
-            do
-                asked = evsys_io_getevents(linuxaio_ctx, 0, 0, 0, &zero);
-            while (asked < 0 && errno == EINTR);
+            {
+                /* asked again when a signal interrupts it, sixteen times at most: a filter that answers EINTR to the
+                 * call made the creation of a loop go round for ever -- then the backend is not available */
+                int tries = 0;
+                do
+                    asked = evsys_io_getevents(linuxaio_ctx, 0, 0, 0, &zero);
+                while (asked < 0 && errno == EINTR && ++tries < 16);
+            }
 
         if (asked < 0) {
             if (made)
@@ -693,8 +698,14 @@ linuxaio_fork(EV_P) {
 
     linuxaio_iteration = 0; /* we start over in the child */
 
-    while (linuxaio_io_setup(EV_A) < 0)
-        ev_syserr("(libev) linuxaio io_setup");
+    if (linuxaio_io_setup(EV_A) < 0) {
+        /* qev (qb Huly QB-1284): no context for the child -- io_setup refused there by a filter put on since the loop
+         * came up, or the system's quota taken --: it goes on as an epoll loop, as a loop refused one of the backend's
+         * calls in a pass does. It asked again for ever, the error at each turn: the child's process ended. */
+        epoll_fork(EV_A);
+        linuxaio_becomes_epoll(EV_A);
+        return;
+    }
 
     /* forking epoll should also effectively unregister all fds from the backend */
     epoll_fork(EV_A);
