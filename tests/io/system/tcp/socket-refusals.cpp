@@ -16,7 +16,9 @@
  *    non-blocking connect to a Unix socket whose server's backlog is full, and the socket is not connected;
  *  - a Unix path that does not fit `sun_path` names no address: listen, bind, connect and send refuse it with one error,
  *    nothing is created, and neither the socket at the path cut to what fits nor a connected socket's peer hears of it;
- *  - the timed calls wait for any descriptor: one past FD_SETSIZE, which no fd_set holds, is no refusal of theirs.
+ *  - the timed calls wait for any descriptor: one past FD_SETSIZE, which no fd_set holds, is no refusal of theirs;
+ *  - a timed connect that is refused says so when the system knows it: at once on POSIX, after about two seconds on
+ *    Windows, which sends its SYN again -- not at the deadline, as a timeout.
  *
  * The answers are the system's wherever it gives them. The three that no host gives on demand -- a connect interrupted,
  * an IPv4 address refused with a would-block, a name with two addresses -- come from this binary's own `connect()` and
@@ -822,3 +824,30 @@ TEST(SocketRefusals, AWaitPastTheSetsAsksForWholeMilliseconds) {
 }
 #endif
 #endif // !_WIN32
+
+// ---------------------------------------------------------------------------
+// A timed connect that is refused
+// ---------------------------------------------------------------------------
+
+/**
+ * @test A timed connect to a port nobody listens on is told refused, when the system knows it, and a list goes on to the next
+ * @brief Winsock tells a failed connect in the except set of select() alone, which the wait did not ask: it lasted its whole
+ *        time and told WSAETIMEDOUT.
+ */
+TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
+    qb::io::socket closed; // bound, never listening: its port is nobody else's, and a connect to it is refused
+    ASSERT_TRUE(closed.open(AF_INET, SOCK_STREAM, 0));
+    ASSERT_EQ(closed.bind("127.0.0.1", 0), 0);
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+
+    auto const          start = std::chrono::steady_clock::now();
+    qb::io::tcp::socket client;
+    EXPECT_EQ(error_of(client.connect(closed.local_endpoint(), 20s)), ECONNREFUSED);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 10s) << "told by the deadline, not by the refusal";
+
+    qb::io::tcp::socket next;
+    EXPECT_EQ(error_of(next.connect(std::vector{closed.local_endpoint(), server.local_endpoint()}, 40s)), 0);
+    EXPECT_EQ(next.peer_endpoint().to_string(), server.local_endpoint().to_string());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 20s) << "the refused address kept its share of the deadline";
+}

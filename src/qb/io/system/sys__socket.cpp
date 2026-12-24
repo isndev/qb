@@ -166,8 +166,8 @@ held_address_length(const endpoint &ep, socklen_t reported) noexcept {
     return kAddressNotHeld;
 }
 
-/// What a timed call waits for.
-enum class readiness { read, write, either };
+/// What a timed call waits for; `connected`: the end of a connect, made or refused.
+enum class readiness { read, write, connected };
 
 #if !defined(_WIN32)
 /// The wait of a timed call on a descriptor past FD_SETSIZE, for which an fd_set has no bit: poll(), with select()'s
@@ -206,9 +206,16 @@ wait_ready(socket_type s, readiness wanted, qb::duration timeout) {
     if (s >= FD_SETSIZE) [[unlikely]]
         return poll_ready(s, wanted, timeout);
 #endif
-    fd_set readfds, writefds;
-    return socket::select(s, wanted != readiness::write ? &readfds : nullptr, wanted != readiness::read ? &writefds : nullptr, nullptr,
-                          timeout);
+    fd_set  readfds, writefds;
+    fd_set *failed = nullptr;
+#if defined(_WIN32)
+    // Winsock tells a refused connect in the except set, and in no other: without it the wait lasted its whole time and
+    // answered a timeout (Huly QB-1284). SO_ERROR then says which refusal.
+    fd_set exceptfds;
+    if (wanted == readiness::connected)
+        failed = &exceptfds;
+#endif
+    return socket::select(s, wanted != readiness::write ? &readfds : nullptr, wanted != readiness::read ? &writefds : nullptr, failed, timeout);
 }
 
 // The answer of a call given an endpoint whose Unix path does not fit (`endpoint::path_too_long()`).
@@ -900,7 +907,7 @@ socket::connect_n(socket_type s, const endpoint &ep, const qb::duration &wtimeou
 
     auto remaining = qb::duration(std::max<qb::duration::rep>(wtimeout.count(), 0));
 
-    const int sel = wait_ready(s, readiness::either, remaining);
+    const int sel = wait_ready(s, readiness::connected, remaining);
     if (sel <= 0) {
         // The deadline (ETIMEDOUT), or the wait's own failure: kept across set_nonblocking(), which clears the last error
         // on Windows -- a timed connect whose deadline elapsed told 0 there (Huly QB-1284).
