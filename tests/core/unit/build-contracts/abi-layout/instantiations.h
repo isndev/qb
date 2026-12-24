@@ -45,6 +45,7 @@
 #include <qb/system/lockfree/mpsc_unbounded_queue.h>
 #include <qb/system/lockfree/spsc.h>
 #include <qb/testkit.h>
+#include <qb/utility/owned_callable.h>
 #include <qb/utility/type_traits.h>
 #include <tuple>
 #include <utility>
@@ -279,6 +280,8 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::lockfree::mpsc::ringbuffer<int, 4>),
     sizeof(qb::lockfree::mpsc_unbounded_queue<int>),
     sizeof(qb::scope_guard<callable_stub>),
+    sizeof(qb::detail::callable_copy<int>),
+    sizeof(qb::detail::called_as_const<callable_stub>),
     // traits: empty records, laid out all the same
     sizeof(qb::crtp<int>),
     sizeof(qb::actor_factory_param<int>),
@@ -297,6 +300,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::remove_reference_if<int, true>),
     sizeof(qb::io::async::detail::is_task<int>),
     sizeof(qb::io::async::detail::stream_element<int>),
+    sizeof(qb::detail::owns_callable<callable_stub>),
     // the bodies no specialization named above makes: a partial specialization by arguments that select it, a primary
     // template by arguments its partial specializations do not take
     sizeof(qb::is_specialization_of<std::vector, std::vector<int>>),
