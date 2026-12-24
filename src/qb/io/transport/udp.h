@@ -290,7 +290,7 @@ public:
                 m.storage_size            = message_storage_size(0);
             }
 
-            [[maybe_unused]] const auto place = proxy._last_pushed_offset; // what the put below must leave as it is
+            const auto place = proxy._last_pushed_offset; // what the put below must leave as it is
 
             auto      *p                = reinterpret_cast<udp::pushed_message *>(out_buffer.begin() + proxy._last_pushed_offset);
             const auto previous_payload = p->size;
@@ -318,10 +318,16 @@ public:
             const auto max_write   = proxy.max_write_buffer_size();
             const bool too_long    = new_payload > io::udp::socket::MaxDatagramSize;
             if (too_long || (max_write != static_cast<std::size_t>(-1) && out_buffer.size() + new_padding > max_write)) {
-                // The datagram's refusal, or else the queue's: the guard cuts the whole datagram, the record a
-                // refused FIRST append began with it -- never kept to leave as an EMPTY datagram (Huly QB-304).
-                qb::io::socket::set_last_errno(EMSGSIZE);
-                return {false, !too_long};
+                // The cap is on what is queued to LEAVE. The marks cut raw builds left before this record are no
+                // output -- 3.3.0 queued nothing for a refused build --: an operand that fits without them is taken
+                // (a mark took its 128 octets of the cap, and an answer that fitted ended its object). They are
+                // counted here alone, where an append is about to be refused, never on the way of one that fits.
+                if (too_long || out_buffer.size() + new_padding - proxy.marks_before(place) > max_write) {
+                    // The datagram's refusal, or else the queue's: the guard cuts the whole datagram, the record a
+                    // refused FIRST append began with it -- never kept to leave as an EMPTY datagram (Huly QB-304).
+                    qb::io::socket::set_last_errno(EMSGSIZE);
+                    return {false, !too_long};
+                }
             }
 
             if (new_padding)
@@ -1384,6 +1390,21 @@ private:
         retire_head(msg.storage_size);
         ++_dropped_writes;
         return ErrDatagramDropped;
+    }
+
+    /// The octets the marks of cut raw builds take in the queue before the record at `end`: nothing of theirs leaves,
+    /// and the write cap is on what does (`ProxyOut::append()`). A walk of the queue's records, made where an append is
+    /// about to be refused for the cap and nowhere else.
+    [[nodiscard]] QB_NOINLINE QB_COLD auto
+    marks_before(std::size_t const end) const noexcept -> std::size_t {
+        std::size_t marks = 0;
+        for (std::size_t at = 0; at < end;) {
+            auto const &record = *reinterpret_cast<pushed_message const *>(_out_buffer.begin() + at);
+            if (record.size == kCutDatagram)
+                marks += record.storage_size;
+            at += record.storage_size;
+        }
+        return marks;
     }
 
     /// The send of the head was refused: whose refusal it is, and what becomes of the head (`write()`'s doc).
