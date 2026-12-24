@@ -141,6 +141,37 @@ public:
     }
 };
 
+/// An address of this host whose connect every system answers with a reset: its port was free a moment ago. One that a
+/// socket holds without listening will not do: macOS answers nothing there, and the connect meets its deadline.
+[[nodiscard]] qb::io::endpoint
+nobody_listens() {
+    qb::io::socket once;
+    EXPECT_TRUE(once.open(AF_INET, SOCK_STREAM, 0));
+    EXPECT_EQ(once.bind("127.0.0.1", 0), 0);
+    return once.local_endpoint();
+}
+
+/// What a connect of a socket to its own address is told: qb's refusal, or that of macOS, which makes no such connection
+/// over IPv4.
+[[nodiscard]] int
+refused_itself([[maybe_unused]] qb::io::endpoint const &itself) {
+#if defined(__APPLE__)
+    if (itself.af() == AF_INET)
+        return EINVAL;
+#endif
+    return ECONNREFUSED;
+}
+
+/// The loopback addresses this host has.
+[[nodiscard]] std::vector<char const *>
+loopbacks() {
+    std::vector<char const *> there{"127.0.0.1"};
+    qb::io::tcp::socket       probe;
+    if (probe.bind(qb::io::endpoint("::1", 0)) == 0)
+        there.push_back("::1");
+    return there;
+}
+
 /// The error of a call that answered -1; 0 for one that succeeded.
 [[maybe_unused]] int
 error_of(int answer) noexcept {
@@ -619,6 +650,8 @@ TEST(SocketRefusals, AConnectToAFullUnixBacklogIsToldAsItCame) {
     EXPECT_NE(admitted.peer_endpoint().len(), 0);
 }
 
+#endif // Linux, Windows
+
 /**
  * @test A Unix socket is where its path says, and a client reaches it there, in any alphabet
  */
@@ -629,8 +662,9 @@ TEST(SocketRefusals, AUnixPathIsNamedInAnyAlphabet) {
         return answer == 0 || qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno());
     };
     for (char16_t const *name : {u"caf\u00e9", u"\u0141ukasz", u"\u65e5\u672c", u"\uff21"}) { // the last: an A for a best fit
-        auto const file = std::filesystem::path(at.path) / std::filesystem::path(name);
-        SCOPED_TRACE(::testing::PrintToString(file.u8string()));
+        auto const file      = std::filesystem::path(at.path) / std::filesystem::path(name);
+        auto const file_name = file.u8string(); // printed as octets: a GoogleTest built before C++20 has no char8_t
+        SCOPED_TRACE(std::string(file_name.begin(), file_name.end()));
         qb::io::tcp::listener server;
         ASSERT_EQ(error_of(server.listen_un(file)), 0);
         ASSERT_EQ(server.set_nonblocking(true), 0);
@@ -691,7 +725,7 @@ TEST(SocketRefusals, AUnixPathNoAddressCanHoldIsRefused) {
 }
 #endif
 
-#ifdef QB_HAS_SSL
+#if defined(QB_HAS_SSL) && (defined(__linux__) || defined(_WIN32))
 /**
  * @test The TLS socket's connects tell the same refusal, and mint no TLS session on a socket that is not connected
  */
@@ -713,7 +747,6 @@ TEST(SocketRefusals, ATlsConnectToAFullUnixBacklogIsToldAsItCame) {
     refused("n_connect(endpoint, host)", [&](auto &client) { return client.n_connect(at, ""); });
 }
 #endif
-#endif // Linux, Windows
 
 #if !defined(_WIN32) // an fd_set holds any socket there
 // ---------------------------------------------------------------------------
@@ -763,9 +796,7 @@ TEST(SocketRefusals, ATimedConnectTakesAnyDescriptor) {
     ASSERT_TRUE(room.there) << "this process may not open a descriptor past FD_SETSIZE";
     qb::io::tcp::listener server;
     ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
-    qb::io::socket closed; // bound, never listening: its port is nobody else's, and a connect to it is refused
-    ASSERT_TRUE(closed.open(AF_INET, SOCK_STREAM, 0));
-    ASSERT_EQ(closed.bind("127.0.0.1", 0), 0);
+    qb::io::endpoint const nobody = nobody_listens();
     for (bool const past : {false, true}) {
         SCOPED_TRACE(past ? "a descriptor past FD_SETSIZE" : "a low descriptor");
         qb::io::socket client = opened(past);
@@ -774,7 +805,7 @@ TEST(SocketRefusals, ATimedConnectTakesAnyDescriptor) {
         EXPECT_EQ(client.peer_endpoint().to_string(), server.local_endpoint().to_string());
         EXPECT_EQ(client.test_nonblocking(), 0);
         qb::io::socket refused = opened(past);
-        EXPECT_EQ(error_of(refused.connect_n(closed.local_endpoint(), 5s)), ECONNREFUSED);
+        EXPECT_EQ(error_of(refused.connect_n(nobody, 5s)), ECONNREFUSED);
 #if defined(__linux__) // where a listener whose queue is full lets a connect wait
         qb::io::tcp::listener silent;
         ASSERT_EQ(silent.listen_v4(0, "127.0.0.1"), 0);
@@ -989,19 +1020,17 @@ TEST(SocketRefusals, AWaitLongerThanSelectTakesIsMadeOfSeveral) {
  *        time and told WSAETIMEDOUT.
  */
 TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
-    qb::io::socket closed; // bound, never listening: its port is nobody else's, and a connect to it is refused
-    ASSERT_TRUE(closed.open(AF_INET, SOCK_STREAM, 0));
-    ASSERT_EQ(closed.bind("127.0.0.1", 0), 0);
-    qb::io::tcp::listener server;
+    qb::io::endpoint const nobody = nobody_listens();
+    qb::io::tcp::listener  server;
     ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
 
     auto const          start = std::chrono::steady_clock::now();
     qb::io::tcp::socket client;
-    EXPECT_EQ(error_of(client.connect(closed.local_endpoint(), 20s)), ECONNREFUSED);
+    EXPECT_EQ(error_of(client.connect(nobody, 20s)), ECONNREFUSED);
     EXPECT_LT(std::chrono::steady_clock::now() - start, 10s) << "told by the deadline, not by the refusal";
 
     qb::io::tcp::socket next;
-    EXPECT_EQ(error_of(next.connect(std::vector{closed.local_endpoint(), server.local_endpoint()}, 40s)), 0);
+    EXPECT_EQ(error_of(next.connect(std::vector{nobody, server.local_endpoint()}, 40s)), 0);
     EXPECT_EQ(next.peer_endpoint().to_string(), server.local_endpoint().to_string());
     EXPECT_LT(std::chrono::steady_clock::now() - start, 20s) << "the refused address kept its share of the deadline";
 }
@@ -1017,13 +1046,8 @@ TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
  *        not start again. The port is bound here, so that the first connect meets it.
  */
 TEST(SocketRefusals, ATcpSocketIsNeverConnectedToItself) {
-    for (char const *const address : {"127.0.0.1", "::1"}) {
+    for (char const *const address : loopbacks()) {
         SCOPED_TRACE(address);
-        {
-            qb::io::tcp::socket probe;
-            if (probe.bind(qb::io::endpoint(address, 0)) != 0)
-                continue; // no IPv6 loopback here
-        }
         auto const refused = [&](char const *what, auto &&socket, auto const &connects) {
             SCOPED_TRACE(what);
             if constexpr (std::is_same_v<std::remove_cvref_t<decltype(socket)>, qb::io::socket>) {
@@ -1031,8 +1055,13 @@ TEST(SocketRefusals, ATcpSocketIsNeverConnectedToItself) {
             }
             ASSERT_EQ(socket.bind(qb::io::endpoint(address, 0)), 0);
             auto const itself = socket.local_endpoint();
-            EXPECT_EQ(error_of(connects(socket, itself)), ECONNREFUSED);
+            EXPECT_EQ(error_of(connects(socket, itself)), refused_itself(itself));
             EXPECT_EQ(socket.peer_endpoint().len(), 0) << "connected to itself";
+#if defined(__linux__)
+            EXPECT_TRUE(socket.is_open());
+#else
+            EXPECT_EQ(socket.is_open(), refused_itself(itself) != ECONNREFUSED) << "open after the system's refusal alone";
+#endif
 #if defined(__linux__) // where the descriptor serves another connect, which asks for its error
             int left = -1;
             EXPECT_EQ(qb::io::socket::get_optval(socket.native_handle(), SOL_SOCKET, SO_ERROR, left), 0);
@@ -1050,16 +1079,16 @@ TEST(SocketRefusals, ATcpSocketIsNeverConnectedToItself) {
         refused("connect(endpoint, deadline)", tcp{}, [](auto &s, auto const &at) { return s.connect(at, 5s); });
         refused("connect(endpoints, deadline)", tcp{}, [](auto &s, auto const &at) { return s.connect(std::vector{at}, 5s); });
         refused("n_connect(endpoint), its end asked", tcp{}, [](auto &s, auto const &at) {
-            if (s.n_connect(at) != 0) {
-                EXPECT_TRUE(qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()));
-                EXPECT_EQ(qb::io::socket::handle_write_ready(s.native_handle(), 5s), 1);
-                EXPECT_TRUE(qb::io::socket::refuse_self_connection(s.native_handle(), at.port()));
-                auto const told = qb::io::socket::get_last_errno();
+            int const answer = s.n_connect(at);
+            if (answer == 0 || !qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()))
+                return answer; // the system's own refusal, where it has one
+            EXPECT_EQ(qb::io::socket::handle_write_ready(s.native_handle(), 5s), 1);
+            EXPECT_TRUE(qb::io::socket::refuse_self_connection(s.native_handle(), at.port()));
+            auto const told = qb::io::socket::get_last_errno();
 #if !defined(__linux__)
-                s.close(QB_SD_NONE); // what makes it a reset
+            s.close(QB_SD_NONE); // what makes it a reset
 #endif
-                qb::io::socket::set_last_errno(told);
-            }
+            qb::io::socket::set_last_errno(told);
             return -1;
         });
 #ifdef QB_HAS_SSL
@@ -1284,18 +1313,23 @@ TYPED_TEST_SUITE(LoopConnects, loop_doors, door_name);
  * @test A socket handed over with the address it is to reach as its own is refused, and its port is free in the completion
  */
 TYPED_TEST(LoopConnects, ASocketIsNeverConnectedToItself) {
-    typename TypeParam::socket own;
-    ASSERT_EQ(own.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
-    auto const            itself = own.local_endpoint();
-    qb::io::tcp::listener server;
-    int                   listening = -1;
-    this->in_completion             = [&] {
-        listening = error_of(server.listen(itself));
-    };
-    auto const end = this->begin(std::move(own), qb::io::uri("tcp://" + itself.to_string()));
-    this->wait_for(end);
-    this->expect_refused(*end, ECONNREFUSED);
-    EXPECT_EQ(listening, 0) << "the port is still taken";
+    for (char const *const address : loopbacks()) {
+        SCOPED_TRACE(address);
+        typename TypeParam::socket own;
+        ASSERT_EQ(own.bind(qb::io::endpoint(address, 0)), 0);
+        auto const            itself = own.local_endpoint();
+        qb::io::tcp::listener server;
+        int                   listening = -1;
+        this->in_completion             = [&] {
+            listening = error_of(server.listen(itself));
+        };
+        auto const end = this->begin(std::move(own), qb::io::uri("tcp://" + itself.to_string()));
+        this->wait_for(end);
+        this->expect_refused(*end, refused_itself(itself));
+        if (refused_itself(itself) != ECONNREFUSED) // the system's refusal: the socket is closed after its completion, as for any
+            listening = error_of(server.listen(itself));
+        EXPECT_EQ(listening, 0) << "the port is still taken";
+    }
 }
 
 #if defined(__linux__) || defined(_WIN32)
