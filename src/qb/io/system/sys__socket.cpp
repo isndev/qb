@@ -1013,10 +1013,18 @@ socket::connect_n(socket_type s, const endpoint &ep) {
 
 bool
 socket::refuse_self_connection(socket_type s, unsigned short port) {
+#if defined(_WIN32)
     const int found = get_last_errno(); // a question that fails leaves its own, and Winsock clears it for one that succeeds
     if (reached_itself(s, port)) [[unlikely]]
         return true;
     set_last_errno(found);
+#else
+    int      &last  = errno; // a question that fails leaves its own; the thread's address for it, asked once
+    const int found = last;
+    if (reached_itself(s, port)) [[unlikely]]
+        return true;
+    last = found;
+#endif
     return false;
 }
 
