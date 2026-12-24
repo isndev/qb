@@ -49,7 +49,7 @@ if (QB_HAS_QUIC)
 endif ()
 # --- protocol (buffered-io / base framing / json depth / json-session-parse / quic state) ---
 qb_add_test(MODULE qb-io TIER unit NAME buffered-io-session      SOURCES protocol/buffered-io-session.cpp      DEPENDS ${PROJECT_NAME})
-qb_add_test(MODULE qb-io TIER unit NAME protocol-base-framing    SOURCES protocol/protocol-base-framing.cpp    DEPENDS ${PROJECT_NAME})
+qb_add_test(MODULE qb-io TIER unit NAME protocol-base-framing    SOURCES protocol/protocol-base-framing.cpp protocol/protocol-base-framing-portable.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME json-depth-guard         SOURCES protocol/json-depth-guard.cpp         DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME json-session-parse       SOURCES protocol/json-session-parse.cpp       DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME quic-protocol-statemachine SOURCES protocol/quic-protocol-statemachine.cpp DEPENDS ${PROJECT_NAME} LABELS ${_qb_quic_label})
