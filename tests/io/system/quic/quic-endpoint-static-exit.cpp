@@ -35,8 +35,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -47,6 +49,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 
+#include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
@@ -134,6 +137,96 @@ class QuicEndpointStaticExitOnceDeathTest : public in_a_child {};
 
 TEST_F(QuicEndpointStaticExitOnceDeathTest, AHandshakeInFlight) {
     EXPECT_EXIT(run_endpoint(state::connecting, site::main), ::testing::ExitedWithCode(0), stderr_is(verdict(-1, 0, 0, 0, 0, 0, 0)));
+}
+
+// ---- A close its handler made, left to the timer (Huly QB-1284) ----------------------------------------------------
+
+/// The tests' door to an endpoint's timer: its private member, read through qb_test_private_member.h's door.
+struct endpoint_timer_event {
+    using type = qb::io::async::event::timer *qb::io::async::quic::endpoint::*;
+};
+
+/// A client closed by the handler of its `connected`; a close it is told is the case's callback.
+class ClosesFromItsHandler : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    qb::io::test::FakeQuicBackend *raw = nullptr;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &) override {
+        raw->close_like_native = true; // close() queues the client's own close
+        this->close(0, "from the handler");
+        raw->throw_on_next_event_drain = true; // the drain on the stack, which would tell it, fails
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++g.calls;
+    }
+};
+
+/// Ends the child with the endpoint closed, its close untold and its timer armed to tell it: half a second away, so that
+/// no pass before the end reaches it.
+[[noreturn]] void
+run_a_close_left_to_the_timer(site const where) {
+    std::atexit(judge);                                         // first: it runs after the destructor of `object`
+    static_cast<void>(qb::io::async::listener::current.size()); // the thread's listener exists: the endpoint goes after it
+    auto                                 backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+    auto *const                          raw     = backend.get();
+    static at_exit<ClosesFromItsHandler> object{std::unique_ptr<qb::io::quic::backend>(std::move(backend))};
+    ClosesFromItsHandler                &client = object.client;
+    client.raw                                  = raw;
+    if (!client.connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+        setup_failed("connect() started nothing");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "", {}});
+    try {
+        client.poll();
+    } catch (std::runtime_error const &) {
+        // the failed drain's, which goes on from the program's call
+    }
+    qb::io::async::event::timer *const timer = client.*qb::io::test::private_member<endpoint_timer_event>::pointer;
+    for (int failures = 1; failures < 10; ++failures) { // the retries that fail too: the tenth waits 512 ms
+        if (!timer || !timer->is_active())
+            setup_failed("no retry is armed");
+        timer->stop(); // its instant come at once, as the loop runs an expired timer
+        timer->feed_event(EV_TIMER);
+        raw->throw_on_next_event_drain = true;
+        static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+    }
+    if (client.current_state() != State::closed || g.calls != 0 || raw->throw_on_next_event_drain || !timer->is_active())
+        setup_failed("the close is not left to the timer");
+    leave(where);
+}
+
+// The endpoint's destructor stops that timer after the loop, and starts none: it drains the backend once more, and what
+// it takes there is told to nobody -- the class whose handler it was is gone.
+TEST_P(QuicEndpointStaticExitDeathTest, ClosedByItsHandlerItsCloseLeftToTheTimer) {
+    EXPECT_EXIT(run_a_close_left_to_the_timer(GetParam()), ::testing::ExitedWithCode(0), stderr_is(verdict(-1, 0, 0, 0, 0, 0, 0)));
+}
+
+/// Ends the child with a client connected over the double, whose drains of events fail from then on: its destructor closes
+/// it, both drains of that close fail, and its closes are left to a timer it must not start -- the loop is gone.
+[[noreturn]] void
+run_a_close_whose_drains_fail_after_the_loop(site const where) {
+    std::atexit(judge);                                         // first: it runs after the destructor of `object`
+    static_cast<void>(qb::io::async::listener::current.size()); // the thread's listener exists: the endpoint goes after it
+    auto                                          backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+    auto *const                                   raw     = backend.get();
+    static at_exit<qb::io::async::quic::endpoint> object{std::unique_ptr<qb::io::quic::backend>(std::move(backend))};
+    if (!object.client.connect(qb::io::uri{"quic://127.0.0.1:4433"}))
+        setup_failed("connect() started nothing");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 0, 0, 0, "", {}});
+    object.client.poll();
+    if (object.client.current_state() != State::connected)
+        setup_failed("the client was not told connected");
+    raw->close_like_native  = true;
+    raw->event_drain_throws = 1000;
+    leave(where);
+}
+
+TEST_P(QuicEndpointStaticExitDeathTest, ConnectedItsClosesDrainsFailing) {
+    EXPECT_EXIT(run_a_close_whose_drains_fail_after_the_loop(GetParam()), ::testing::ExitedWithCode(0),
+                stderr_is(verdict(-1, 0, 0, 0, 0, 0, 0)));
 }
 
 // ---- What the timer held aside must not break ----------------------------------------------------------------------
@@ -305,6 +398,8 @@ exit_case_name(::testing::TestParamInfo<std::tuple<backend_kind, storage>> const
 }
 
 } // namespace quic_endpoint_static_exit_test
+template struct qb::io::test::private_member_door<quic_endpoint_static_exit_test::endpoint_timer_event,
+                                                  &qb::io::async::quic::endpoint::_timer_event>;
 
 using namespace quic_endpoint_static_exit_test;
 

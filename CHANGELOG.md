@@ -3501,6 +3501,8 @@ policy.
   - A server's own close tells the close of every connection it ended, drops what else its batch carries, and leaves
     the endpoint closed; a connection's close after its listener's is told only for a connection that was told
     connected. A client's own `close()` from a handler ends what its batch still carries, as a server's does.
+    The closes a `close()` makes are told even when memory runs out under it, by the endpoint's timer if need be, with
+    no further call of the program; in 3.3.0 one refused allocation there could leave them untold (Huly QB-1284).
   - A `listen()` or `connect()` on a closed endpoint begins another generation. Each connection a server was told
     connected and not told closed keeps its close -- its backend's, or one made then with the listener's close's
     reason and code --, told once the start's outcome is known, before anything of the new generation and never under
