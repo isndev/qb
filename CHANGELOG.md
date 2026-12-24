@@ -1864,6 +1864,21 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **A QUIC client whose first datagram is lost or late connects without waiting for its probe, and a server tells nothing of a
+  connection ngtcp2 asks it to drop (Huly QB-1284).** A client that offers a post-quantum key share, as OpenSSL does by
+  default, sends its first flight in two datagrams. When the second came first, or alone, from an address nothing proved,
+  ngtcp2 asked the server for a Retry and for that connection to be dropped (`NGTCP2_ERR_RETRY`). The server did neither:
+  it told the program `connection_closed` for an id it had never told connected, sent nothing, and the client waited for
+  its probe, a second away -- 1 005 ms to connect over an in-process link in 3.3.0. The server sends that Retry now, 101
+  bytes for 1 200, even with `enable_stateless_retry` off, and keeps nothing of the datagram: connected after 6 ms.
+  It checks the token the client comes back with, which proves its address; a connection that the late first datagram made
+  meanwhile is let go, untold. With Retry on, the token's flight met the same in 3.3.0, 1 008 ms; the token given to
+  ngtcp2 (above) has the server keep the part that came first.
+  A first datagram that no key reads -- altered on the way -- told such a close too: it is dropped (`NGTCP2_ERR_DROP_CONN`),
+  nothing told. A handshake that fails later, or that shares no protocol with the server, tells its close as before.
+  Witnessed in `qb-io-test-system-quic-handshake` (`QuicFirstExchange`, `QuicFirstAnswer`) and
+  `qb-io-test-system-quic-native-alloc-failure`.
+
 - **A QUIC server reads a connection's first datagram once, and gives ngtcp2 the token it checked (Huly QB-1291).** The
   accept is the only read, and `packets_received` and `bytes_received` count the datagram once. With Retry on, the default,
   ngtcp2 takes the address the token proves, and no other, as validated (RFC 9000, section 8.1.2): a chain of 8 or 12
