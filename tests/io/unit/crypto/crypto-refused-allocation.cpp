@@ -31,6 +31,7 @@
 #include <functional>
 #include <iostream>
 #include <new>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -195,12 +196,13 @@ TEST(CryptoRefusedAllocation, ASignatureIsARealOneOrAnException) {
 TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
     const bytes       key(32, 1), iv(16, 2), nonce(12, 2), data(64, 7);
-    const bytes       cbc          = crypto::encrypt(data, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC);
-    const bytes       gcm          = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM);
-    const auto        rsa          = crypto::generate_rsa_keypair(2048);
-    const auto        x            = crypto::generate_x25519_keypair_bytes();
-    const bytes       rsa_signed   = crypto::rsa_sign(data, rsa.first);
-    const std::string sha256_of_qb = crypto::sha256("qb"); // refused, the call answers a hash that is not this one
+    const bytes       cbc                = crypto::encrypt(data, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC);
+    const bytes       gcm                = crypto::encrypt(data, key, nonce, crypto::SymmetricAlgorithm::AES_256_GCM);
+    const auto        rsa                = crypto::generate_rsa_keypair(2048);
+    const auto        x                  = crypto::generate_x25519_keypair_bytes();
+    const bytes       rsa_signed         = crypto::rsa_sign(data, rsa.first);
+    const std::string sha256_of_qb       = crypto::sha256("qb"); // refused, the call answers a hash that is not this one
+    const std::string sha512_of_qb_twice = crypto::sha512("qb", 2);
     // Each answers true when the call was served, false when it was refused by value; a refusal may also throw.
     const std::pair<const char *, std::function<bool()>> rows[] = {
         {"decrypt(), CBC", [&] { return crypto::decrypt(cbc, key, iv, crypto::SymmetricAlgorithm::AES_256_CBC) == data; }},
@@ -211,6 +213,13 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
         {"hmac_sha256()", [&] { return crypto::hmac_sha256(key, "qb").size() == 32; }},
         {"pbkdf2()", [&] { return !crypto::pbkdf2("password", "salt", 2, 20).empty(); }},
         {"sha256(), a string", [&] { return crypto::sha256("qb") == sha256_of_qb; }},
+        // Two iterations: a stream digest OpenSSL refused is empty, and an iteration made on it wrote 64 octets there. The
+        // answer looked at is the last iteration's.
+        {"sha512(), a stream, 2 iterations",
+         [&] {
+             std::istringstream stream("qb");
+             return crypto::sha512(stream, 2) == sha512_of_qb_twice;
+         }},
         {"base64_decode()", [&] { return crypto::base64_decode("cWI=").size() == 2; }},
         {"rsa_verify()", [&] { return crypto::rsa_verify(data, rsa_signed, rsa.second); }},
         {"x25519_key_exchange(), raw", [&] { return crypto::x25519_key_exchange(x.first, x.second).size() == 32; }},

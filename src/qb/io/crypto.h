@@ -1148,9 +1148,9 @@ namespace detail {
  *
  * These calls are paid for each message, so one that succeeds makes no call into the queue: it runs what it ran in
  * 3.3.0, and leaves nothing there, since OpenSSL queues nothing for a call it serves. (The one-shot digests of a
- * string -- `md5()`, `sha1()`, `sha256()`, `sha512()` --, which ignored OpenSSL's answer, look at the last round's
- * once: two to four instructions a call, none a round.) Nothing is read before the call either, so a call OpenSSL
- * refuses cannot tell the entries it queued from entries the thread's queue already held.
+ * string -- `md5()`, `sha1()`, `sha256()`, `sha512()` --, which ignored OpenSSL's answer, look once at its answer for
+ * the last iteration: two to four instructions a call, none an iteration.) Nothing is read before the call either, so
+ * a call OpenSSL refuses cannot tell the entries it queued from entries the thread's queue already held.
  * `failed()` is what such a call does, in one place: it reads the queue's OLDEST entry -- the call's own first when
  * the queue was empty before it, the reason 3.3.0 named: "rsa routines::digest too big for rsa key", where the call's
  * last entry is "Provider routines::RSA lib" -- and leaves the queue EMPTY. After a call OpenSSL refused, whether it
