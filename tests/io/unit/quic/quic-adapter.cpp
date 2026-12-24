@@ -4234,7 +4234,9 @@ std::function<void(OwnQuicStreamSession &)> own_eos_hook;
 /// A stream session of a type of one's own: none of qb's stream-session base, so none of the stream state qb keeps
 /// on a session -- that its stream is gone, that its FIN went out. The io handler goes by its registry for it, as
 /// before (`tracks_stream()` is false), and one FIN per stream is the finishes on the stack's to keep. What the handler
-/// asks of the type: its ids, whether it ended or was disposed of, its output, and `on(event::eos)`.
+/// asks of the type is what 3.3.0's asked: its ids, its input, its output, `dispose()` after a read that says it ends
+/// with nothing left to write, and `on(event::eos)`. What it says of itself under the names of qb's io base is its own --
+/// here a player's: away, out of the game --, and nobody's to ask: every session of the type checks that at its end.
 class OwnQuicStreamSession {
 public:
     explicit OwnQuicStreamSession(std::uint64_t stream_id) noexcept
@@ -4253,23 +4255,42 @@ public:
         _connection_id = connection_id;
         _stream_id     = stream_id;
     }
+    ~OwnQuicStreamSession() {
+        EXPECT_EQ(asked, 0) << "the registry asked the program's own members, found by their names";
+    }
     [[nodiscard]] bool
     is_connected() const noexcept {
-        return !_ended;
+        ++asked;
+        return false;
     }
     [[nodiscard]] bool
     is_disposed() const noexcept {
-        return _disposed;
+        ++asked;
+        return true;
     }
+    void
+    disconnect(int = 0) noexcept {
+        ++asked;
+    }
+    [[nodiscard]] int
+    disconnection_reason() const noexcept {
+        ++asked;
+        return 3;
+    }
+    [[nodiscard]] OwnQuicStreamSession *
+    protocol() noexcept {
+        ++asked;
+        return this;
+    }
+    [[nodiscard]] bool
+    ok() const noexcept {
+        ++asked;
+        return false;
+    }
+    struct base_io_t {};
     void
     dispose() noexcept {
-        _ended    = true;
-        _disposed = true;
-    }
-    /// Ended: its next hand-over disposes of it and resets its stream.
-    void
-    end() noexcept {
-        _ended = true;
+        ++disposed;
     }
     [[nodiscard]] std::size_t
     pendingWrite() const noexcept {
@@ -4289,10 +4310,12 @@ public:
         if (own_eos_hook)
             own_eos_hook(*this);
     }
-    /// Its input, which the io handler feeds: `process()` takes all of it, or throws when asked -- a type of one's own
-    /// owes no `noexcept` there.
+    /// Its input, which the io handler feeds: `process()` takes all of it and answers what the case armed, or throws when
+    /// asked -- a type of one's own owes no `noexcept` there.
     bool
     append(std::string_view data) {
+        if (refuses)
+            return false;
         std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
         return true;
     }
@@ -4301,20 +4324,22 @@ public:
         if (throw_in_process)
             throw std::runtime_error("an own-type session's process() threw");
         _in.reset();
-        return true;
+        return at_read ? at_read(*this) : true;
     }
     [[nodiscard]] std::size_t
     pendingRead() const noexcept {
         return _in.size();
     }
 
-    bool throw_in_process = false;
+    bool                                        throw_in_process = false;
+    bool                                        refuses          = false; ///< its append() takes nothing
+    std::function<bool(OwnQuicStreamSession &)> at_read;                  ///< run by its read: whether the session goes on
+    int                                         disposed = 0;
+    mutable int                                 asked    = 0; ///< the program's own members, called
 
 private:
     std::uint64_t             _connection_id = 0;
     std::uint64_t             _stream_id     = 0;
-    bool                      _ended         = false;
-    bool                      _disposed      = false;
     qb::allocator::pipe<char> _in;
     qb::allocator::pipe<char> _out;
 };
@@ -4324,11 +4349,16 @@ public:
     using server::server;
 
     std::function<void(qb::io::async::quic::event::stream_data_acked const &)> ack_step; ///< a test's own step at an ack
+    int                                                                        told = 0; ///< the data it was told of
 
     void
     on(qb::io::async::quic::event::stream_data_acked const &ev) {
         if (ack_step)
             ack_step(ev);
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        ++told;
     }
 };
 
@@ -4387,31 +4417,141 @@ TEST(QuicAdapterServer, AFlushOfAnOwnTypesSessionAHandlerUnderItsSendUnregisters
 }
 
 /**
- * @test A session of one's own type held past its stream's close leaves no mark when it ends
- * @brief Huly QB-1283: a type of one's own goes by the registry: ended once the registry no
- *        longer holds it -- its stream's close forgot it --, its stream is not remembered as ended; no close would ever
- *        come to erase the mark. Ended, it is reset -- a type of one's own has no protocol to end it with a FIN --, and
- *        the fake reports no close for that reset (`reset_reports_close`): its close would erase the mark and hide it
- *        (qb's native backend reports one for every reset, which erases such a mark at once). A session of qb's own
- *        base is read by its stream (`ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds`).
+ * @test A session of one's own type whose read ends it after its stream's close leaves no mark
+ * @brief Huly QB-1283: a type of one's own goes by the registry: a read that says it ends once the registry no
+ *        longer holds it -- a handler of the read let it go, as its stream's close does --, its stream is not remembered
+ *        as ended nor reset: no close would ever come to erase the mark. It is disposed of, once, as every read that
+ *        ends with nothing left to write. A session of qb's own base is read by its stream
+ *        (`ASessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds`).
  */
-TEST(QuicAdapterServer, AnOwnTypesSessionHeldPastItsStreamsCloseLeavesNoMarkWhenItEnds) {
+TEST(QuicAdapterServer, AnOwnTypesSessionWhoseReadEndsItAfterTheRegistryLetItGoLeavesNoMark) {
     quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
     FakeQuicBackend                        *raw = nullptr;
     quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     ASSERT_NE(server.register_stream_session(5, 0), nullptr);
     const auto held = server.session_handle(5, 0); // the application holds it
     ASSERT_NE(held, nullptr);
-    quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset);
+    held->at_read = [&server](auto &) {
+        server.unregisterSession(5, 0);
+        return false;
+    };
+    raw->reset_reports_close = false;
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "last");
     server.poll();
     ASSERT_EQ(server.stream_session(5, 0), nullptr);
-
-    raw->reset_reports_close = false;
-    held->end();
-    EXPECT_FALSE(server.flush_stream_session(*held));
-    EXPECT_TRUE(held->is_disposed());
+    EXPECT_EQ(held->disposed, 1);
+    EXPECT_EQ(raw->reset_stream_calls, 0) << "a stream that was its own no more was reset";
     EXPECT_FALSE(server.__is_ended_stream__(5, 0)) << "a session past its stream's close left a mark no close will erase";
+    EXPECT_EQ(raw->extended_bytes, 4u) << "what its read took was not given back";
+}
+
+/**
+ * @test A session of one's own type is asked and told what 3.3.0's registry asked and told it, whatever its class says
+ *       of itself under a name of qb's io base
+ * @brief Huly QB-1284: the registry asked such a type `is_connected()`, `is_disposed()`, `disconnect(int)`,
+ *        `disconnection_reason()` and `protocol()` by their names alone. They are the program's: a player that is away lost
+ *        its answer, and its stream was reset. Four reads: one answered -- its answer sent, the server told --; one whose
+ *        `append()` refuses the data -- its stream reset, its `dispose()` not called --; one that says it ends with
+ *        an answer to write -- sent, the session goes on --; one that says it ends with nothing to write -- disposed of,
+ *        once, its stream reset, the credit after it.
+ */
+TEST(QuicAdapterServer, ASessionOfOnesOwnTypeIsServedAsBeforeWhateverItSaysOfItself) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    const auto opens = [&server](std::uint64_t stream_id) {
+        static_cast<void>(server.register_stream_session(5, stream_id));
+        return server.session_handle(5, stream_id);
+    };
+    const auto reads = [&server, raw](std::uint64_t stream_id) {
+        quic_adapter_test::queue_stream_data(*raw, 5, stream_id, "ping");
+        server.poll();
+    };
+    raw->reset_reports_close = false;
+    {
+        const auto session = opens(0);
+        ASSERT_NE(session, nullptr);
+        session->at_read = [](auto &self) {
+            self.publish("pong!");
+            return true;
+        };
+        reads(0);
+        EXPECT_EQ(raw->sent_stream_bytes, 5u) << "its answer was not handed over";
+        EXPECT_EQ(server.told, 1) << "the server was not told the data";
+        session->at_read = [](auto &self) { // an answer, and it says it ends
+            self.publish("bye");
+            return false;
+        };
+        reads(0);
+        EXPECT_EQ(raw->sent_stream_bytes, 8u) << "the answer of a read that ends was not handed over";
+        EXPECT_EQ(session->disposed, 0) << "a session with something to write was disposed of";
+        EXPECT_EQ(raw->reset_stream_calls, 0);
+        EXPECT_EQ(server.stream_session(5, 0), session.get());
+        EXPECT_EQ(raw->extended_bytes, 8u);
+    }
+    {
+        const auto session = opens(4);
+        ASSERT_NE(session, nullptr);
+        session->refuses = true;
+        reads(4);
+        EXPECT_EQ(raw->reset_stream_calls, 1);
+        EXPECT_EQ(session->disposed, 0) << "3.3.0 disposes of no session for data its append() refuses";
+        EXPECT_EQ(raw->extended_bytes, 12u) << "the data it refused was not given back";
+        EXPECT_TRUE(server.__is_ended_stream__(5, 4));
+    }
+    {
+        const auto session = opens(8);
+        ASSERT_NE(session, nullptr);
+        session->at_read = [](auto &) {
+            return false;
+        };
+        const int told = server.told;
+        reads(8);
+        EXPECT_EQ(session->disposed, 1);
+        EXPECT_EQ(raw->reset_stream_calls, 2);
+        EXPECT_EQ(raw->reset_stream_id, 8u);
+        EXPECT_EQ(raw->extended_bytes, 16u);
+        EXPECT_EQ(server.told, told) << "the server was told the data of a stream it reset";
+        reads(8); // what the backend still had of it
+        EXPECT_EQ(session->disposed, 1) << "a stream remembered as ended was fed to its session";
+        EXPECT_EQ(raw->reset_stream_calls, 2) << "it was reset again";
+        EXPECT_EQ(raw->extended_bytes, 20u);
+    }
+}
+
+/**
+ * @test The output of a session of one's own type that a send refused leaves is still its output
+ * @brief Huly QB-1284: the hand-over takes each chunk out of the output before its send. A session of qb's own base ends
+ *        when the backend refuses one; a type of one's own has no end the registry knows of, and its stream goes on: the
+ *        chunk goes back, before what a handler under the send wrote, and the next hand-over sends the whole, as 3.3.0's
+ *        did, whose send read the chunk in place. Lost, the peer read a stream with a hole in it.
+ */
+TEST(QuicAdapterServer, WhatARefusedSendLeavesOfAnOwnTypesOutputIsSentByTheNextHandOver) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish("one, ");
+    raw->throw_on_data_send = true;
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    raw->throw_on_data_send = false;
+    ASSERT_EQ(raw->sent_stream_bytes, 0u) << "the send was not refused: the case proves nothing";
+    EXPECT_EQ(session->pendingWrite(), 5u) << "the chunk a refused send left was lost";
+    session->publish("two");
+    EXPECT_TRUE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 8u);
+    EXPECT_EQ(raw->reset_stream_calls, 0);
+    raw->throw_on_fin_send = true; // nor does a refused FIN end it: `disconnect(int)` is the program's
+    EXPECT_THROW(static_cast<void>(server.finish_stream_session(*session)), std::runtime_error);
+    EXPECT_EQ(raw->fin_calls, 0);
+    EXPECT_EQ(raw->reset_stream_calls, 0);
 }
 
 /**
@@ -4487,21 +4627,13 @@ private:
 /// An io handler of one's own with no endpoint: what a session's `dispose()` tells by `disconnected(session)`.
 class IdOnlyQuicHandler : public qb::io::async::quic::io_handler<IdOnlyQuicHandler, IdOnlyQuicSession> {};
 
-/// An output of one's own whose move copies: the drain moves each chunk out of the output before its send, and goes on
-/// while the output holds something.
-class CopyingQuicOutput {
+/// An output of the program's own, with what 3.3.0 asked of one: read in place, freed from its front. It is neither
+/// copied nor moved, and freed of no more than it holds.
+class OwnQuicOutput {
 public:
-    CopyingQuicOutput()                          = default;
-    CopyingQuicOutput(CopyingQuicOutput const &) = default;
-    CopyingQuicOutput(CopyingQuicOutput &&other) // a move that copies: the shape under test
-        : _bytes(other._bytes) {}
-    CopyingQuicOutput &operator=(CopyingQuicOutput const &) = default;
-    CopyingQuicOutput &
-    operator=(CopyingQuicOutput &&other) {
-        _bytes = other._bytes;
-        return *this;
-    }
-    ~CopyingQuicOutput() = default;
+    OwnQuicOutput()                                 = default;
+    OwnQuicOutput(OwnQuicOutput const &)            = delete;
+    OwnQuicOutput &operator=(OwnQuicOutput const &) = delete;
 
     [[nodiscard]] char const *
     begin() const noexcept {
@@ -4517,30 +4649,31 @@ public:
     }
     void
     reset() noexcept {
+        EXPECT_TRUE(_bytes.empty()) << "an output with something to send was emptied";
         _bytes.clear();
     }
     void
-    append(std::string_view data) {
-        _bytes.append(data);
-    }
-    // The rest of an output's interface, as a pipe has it: what a drain that frees the sent bytes in place calls.
-    void
     free_front(std::size_t size) {
+        ASSERT_LE(size, _bytes.size()) << "more was freed than the output holds";
         _bytes.erase(0, size);
     }
     void
     reorder() noexcept {}
+    void
+    append(std::string_view data) {
+        _bytes.append(data);
+    }
 
 private:
     std::string _bytes;
 };
 
-/// A stream session of one's own type whose output is a `CopyingQuicOutput`. What it has left to send is asked once per
+/// A stream session of one's own type whose output is an `OwnQuicOutput`. What it has left to send is asked once per
 /// pass of the drain; past 16 asks it says nothing is left, so that a drain that never empties the output ends, and the
 /// bytes it sent say what it did.
-class CopyingOutputQuicSession {
+class OwnOutputQuicSession {
 public:
-    explicit CopyingOutputQuicSession(std::uint64_t stream_id) noexcept
+    explicit OwnOutputQuicSession(std::uint64_t stream_id) noexcept
         : _stream_id(stream_id) {}
 
     [[nodiscard]] std::uint64_t
@@ -4556,24 +4689,25 @@ public:
         _connection_id = connection_id;
         _stream_id     = stream_id;
     }
+    void
+    dispose() noexcept {}
+    /// Two of its own, the names of qb's io base: whether the registry reads them.
+    mutable int state_asked = 0;
     [[nodiscard]] bool
     is_connected() const noexcept {
-        return !_ended;
+        ++state_asked;
+        return false;
     }
     [[nodiscard]] bool
     is_disposed() const noexcept {
-        return _disposed;
-    }
-    void
-    dispose() noexcept {
-        _ended    = true;
-        _disposed = true;
+        ++state_asked;
+        return true;
     }
     [[nodiscard]] std::size_t
     pendingWrite() noexcept {
         return ++_asked > 16 ? 0 : _out.size();
     }
-    [[nodiscard]] CopyingQuicOutput &
+    [[nodiscard]] OwnQuicOutput &
     out() noexcept {
         return _out;
     }
@@ -4593,18 +4727,23 @@ public:
     }
 
 private:
-    std::uint64_t     _connection_id = 0;
-    std::uint64_t     _stream_id     = 0;
-    bool              _ended         = false;
-    bool              _disposed      = false;
-    std::size_t       _asked         = 0;
-    std::string       _in;
-    CopyingQuicOutput _out;
+    std::uint64_t _connection_id = 0;
+    std::uint64_t _stream_id     = 0;
+    std::size_t   _asked         = 0;
+    std::string   _in;
+    OwnQuicOutput _out;
 };
 
-class CopyingOutputQuicServer : public qb::io::async::quic::server<CopyingOutputQuicServer, CopyingOutputQuicSession> {
+class OwnOutputQuicServer : public qb::io::async::quic::server<OwnOutputQuicServer, OwnOutputQuicSession> {
 public:
     using server::server;
+
+    std::function<void()> at_ack; ///< run once, by the ack of a send
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        if (at_ack)
+            std::exchange(at_ack, nullptr)();
+    }
 };
 
 } // namespace quic_adapter_test
@@ -4633,23 +4772,66 @@ TEST(QuicAdapterServer, ASessionWithNoConnectionIdIsForgottenByItsOwnFormOfDisco
 }
 
 /**
- * @test An output of one's own whose move copies is sent once
- * @brief Huly QB-1283: the drain moves each chunk out of the session's output before its send
- *        and goes on while the output holds something. An output whose move copies kept its bytes, and the drain
- *        sent them again at every pass, never ending. The output is emptied after the move now.
+ * @test An output of a type of one's own is sent in place, once, and neither copied nor moved
+ * @brief Huly QB-1284: the drain moved the output out of the session before its send: an output that cannot be moved did
+ *        not compile, and one that can was made a second time. It is read where it is, as in 3.3.0.
  */
-TEST(QuicAdapterServer, AnOutputOfOnesOwnWhoseMoveCopiesIsSentOnce) {
+TEST(QuicAdapterServer, AnOutputOfOnesOwnIsSentWhereItIs) {
     quic_adapter_test::reset_quic_witnesses();
-    FakeQuicBackend                           *raw = nullptr;
-    quic_adapter_test::CopyingOutputQuicServer server{make_fake(raw)};
+    FakeQuicBackend                       *raw = nullptr;
+    quic_adapter_test::OwnOutputQuicServer server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     auto *const session = server.register_stream_session(5, 0);
     ASSERT_NE(session, nullptr);
 
     session->out().append("abc");
     EXPECT_TRUE(server.flush_stream_session(*session));
-    EXPECT_EQ(raw->sent_stream_bytes, 3u) << "the bytes a copying move left in the output were sent again";
+    EXPECT_EQ(raw->sent_stream_bytes, 3u);
     EXPECT_TRUE(session->out().empty());
+    EXPECT_TRUE(server.flush_stream_session(*session)); // nothing left: its output alone says it
+
+    session->out().append("defg"); // a send the backend refuses leaves it whole
+    raw->throw_on_data_send = true;
+    EXPECT_THROW(static_cast<void>(server.flush_stream_session(*session)), std::runtime_error);
+    raw->throw_on_data_send = false;
+    EXPECT_EQ(raw->sent_stream_bytes, 3u);
+    EXPECT_EQ(session->out().size(), 4u);
+    EXPECT_TRUE(server.finish_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 7u);
+    EXPECT_EQ(raw->fin_calls, 1);
+    EXPECT_EQ(session->state_asked, 0) << "a member of the program's was read as qb's";
+}
+
+/**
+ * @test A hand-over made under the send of an output read in place gives what follows it, and nothing twice
+ * @brief Huly QB-1284: what that send was given is at the output's front until it returns. A hand-over a handler under it
+ *        makes -- a flush, a finish, one under its own send again -- gives the rest; each byte leaves once, before the
+ *        FIN, and the output is freed of what it held.
+ */
+TEST(QuicAdapterServer, AHandOverUnderTheSendOfAnOutputReadInPlaceGivesWhatFollowsIt) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                       *raw = nullptr;
+    quic_adapter_test::OwnOutputQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    auto *const session = server.register_stream_session(5, 0);
+    ASSERT_NE(session, nullptr);
+    raw->ack_on_send_stream_data = true; // a send's drain delivers its ack, whose handler hands the session over again
+
+    session->out().append("abc");
+    server.at_ack = [&server, session] {
+        EXPECT_EQ(session->out().size(), 3u);
+        static_cast<void>(server.flush_stream_session(*session)); // nothing follows
+        server.at_ack = [&server, session] {
+            session->out().append("ij");
+            static_cast<void>(server.finish_stream_session(*session));
+        };
+        session->out().append("defgh");
+        static_cast<void>(server.flush_stream_session(*session)); // its ack writes two more, and finishes
+    };
+    EXPECT_TRUE(server.flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 10u) << "a byte was sent twice, or not at all";
+    EXPECT_EQ(raw->fin_calls, 1);
+    EXPECT_FALSE(server.at_ack) << "a hand-over was not made: the case proves nothing";
 }
 
 /**
@@ -13175,28 +13357,38 @@ namespace quic_adapter_end_frames_test {
 
 struct Registry;
 
-/// The frames the registry took of its endpoint.
-inline std::size_t frames = 0;
-
 struct Session : public qb::io::async::quic::client<Session, Registry> {
     using Base = qb::io::async::quic::client<Session, Registry>;
     using Base::Base;
+    ~Session() {
+        destroyed += after_the_endpoint;
+    }
+    static inline bool after_the_endpoint = false; ///< the endpoint's destructor has run, its bytes overwritten
+    static inline int  destroyed          = 0;     ///< sessions destroyed after that
 };
 
-/// A registry with an endpoint type of its own -- its call's scope and its frame --, each frame it takes counted.
-struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
-    struct qb_call_scope {
-        explicit qb_call_scope(Registry &) noexcept {}
-        void
-        finish() noexcept {}
-    };
-    struct qb_handler_frame {
-        explicit qb_handler_frame(Registry &) noexcept {
-            ++frames;
-        }
-    };
-    void
-    extend_stream_credit(std::uint64_t, std::uint64_t, std::uint64_t) noexcept {}
+/// Destroyed after the endpoint and before the registry: fills what the endpoint left with bytes that are no pointer and
+/// no count. A frame of it taken from then on reads them, and the process stops.
+struct Overwrites {
+    unsigned char *at   = nullptr;
+    std::size_t    size = 0;
+    ~Overwrites() {
+        for (std::size_t i = 0; i < size; ++i)
+            static_cast<volatile unsigned char *>(at)[i] = 0x5a;
+        Session::after_the_endpoint = true;
+    }
+};
+
+/// A program's facade whose registry is a base declared before its endpoint: destroyed after it.
+struct Registry
+    : public qb::io::async::quic::io_handler<Registry, Session>
+    , public Overwrites
+    , public qb::io::async::quic::endpoint {
+    explicit Registry(std::unique_ptr<qb::io::quic::backend> backend)
+        : endpoint(std::move(backend)) {
+        at   = reinterpret_cast<unsigned char *>(static_cast<endpoint *>(this));
+        size = sizeof(endpoint);
+    }
 };
 
 } // namespace quic_adapter_end_frames_test
@@ -13208,14 +13400,15 @@ struct Registry : public qb::io::async::quic::io_handler<Registry, Session> {
  *        reads nothing of its endpoint, as its defaulted destructor did not.
  */
 TEST(QuicRegistryEnd, ARegistryDestroyedTakesNoFrameOfItsEndpoint) {
-    namespace n   = quic_adapter_end_frames_test;
-    auto registry = std::make_unique<n::Registry>();
+    namespace n                    = quic_adapter_end_frames_test;
+    n::Session::after_the_endpoint = false;
+    n::Session::destroyed          = 0;
+    FakeQuicBackend *raw           = nullptr;
+    auto             registry      = std::make_unique<n::Registry>(make_fake(raw));
     for (std::uint64_t s = 0; s < 8; ++s)
         ASSERT_NE(registry->registerSession(1, 4 * s), nullptr);
-    const std::size_t before = n::frames;
-    ASSERT_GT(before, 0u) << "a registration took no frame: the case proves nothing";
     registry.reset();
-    EXPECT_EQ(n::frames, before) << "the registry's end took a frame of its endpoint, the object being destroyed";
+    EXPECT_EQ(n::Session::destroyed, 8) << "the registry's sessions were not destroyed after its endpoint: the case proves nothing";
 }
 
 // =============================================================================
@@ -14183,8 +14376,8 @@ public:
     on(qb::io::async::quic::event::stream_data const &) {}
 };
 
-/// A stream session of a type of one's own whose state reads may throw: its `is_connected()` is not `noexcept`, and
-/// throws once its read armed it. No `on(event::eos)`: nothing else sends its hand-over the full way.
+/// A stream session of a type of one's own whose reads may throw: its `pendingWrite()` is not `noexcept`, and throws once
+/// its read armed it. No `on(event::eos)`: nothing else sends its hand-over the full way.
 class ReadsThatMayThrow {
 public:
     explicit ReadsThatMayThrow(std::uint64_t stream_id) noexcept
@@ -14203,22 +14396,12 @@ public:
         _connection_id = connection_id;
         _stream_id     = stream_id;
     }
-    [[nodiscard]] bool
-    is_connected() const {
-        if (std::exchange(throw_at_next_read, false))
-            throw std::runtime_error("a session's state read threw");
-        return !_disposed;
-    }
-    [[nodiscard]] bool
-    is_disposed() const noexcept {
-        return _disposed;
-    }
     void
-    dispose() noexcept {
-        _disposed = true;
-    }
+    dispose() noexcept {}
     [[nodiscard]] std::size_t
-    pendingWrite() const noexcept {
+    pendingWrite() const {
+        if (std::exchange(throw_at_next_read, false))
+            throw std::runtime_error("a read of the session's output threw");
         return _out.size();
     }
     [[nodiscard]] qb::allocator::pipe<char> &
@@ -14230,7 +14413,7 @@ public:
         std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
         return true;
     }
-    /// Its read takes all of its input, and arms the throw of its next state read: its hand-over's.
+    /// Its read takes all of its input, and arms the throw of the next read of its output: its hand-over's.
     bool
     process() {
         _in.reset();
@@ -14247,7 +14430,6 @@ public:
 private:
     std::uint64_t             _connection_id = 0;
     std::uint64_t             _stream_id     = 0;
-    bool                      _disposed      = false;
     qb::allocator::pipe<char> _in;
     qb::allocator::pipe<char> _out;
 };
@@ -14320,11 +14502,11 @@ TEST(QuicAdapterConnector, ASessionWithNothingToDeliverIsStillHandedOverWhenItEn
 }
 
 /**
- * @test A session of one's own type whose state reads may throw is handed over the full way: what its read throws
- *       goes on, the process lives
- * @brief Huly QB-1283: the hand-over answered in line reads the session's state in a `noexcept` test; a type of one's
- *        own whose reads are not `noexcept` is handed over the full way, which settles what they throw and lets it go
- *        on, as before. Read in line, the throw ended the process (`std::terminate()`).
+ * @test A session of one's own type whose reads may throw is handed over the full way: what its read throws goes on,
+ *       the process lives
+ * @brief Huly QB-1283: the hand-over answered in line reads whether the session has an output in a `noexcept` test; a
+ *        type of one's own whose `pendingWrite()` is not `noexcept` is handed over the full way, which settles what it
+ *        throws and lets it go on, as before. Read in line, the throw ended the process (`std::terminate()`).
  */
 TEST(QuicAdapterConnector, ASessionOfOnesOwnTypeWhoseReadsMayThrowIsHandedOverTheFullWay) {
     namespace t                              = quic_adapter_hand_over_test;
@@ -14333,8 +14515,8 @@ TEST(QuicAdapterConnector, ASessionOfOnesOwnTypeWhoseReadsMayThrowIsHandedOverTh
     t::OwnTypeConnector client{make_fake(raw)};
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
     quic_adapter_test::queue_stream_data(*raw, 0, 1, "data");
-    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(client), "a session's state read threw")
-        << "what the session's state read threw at its hand-over did not go on";
+    EXPECT_EQ(quic_adapter_held_test::what_poll_throws(client), "a read of the session's output threw")
+        << "what the read of the session's output threw at its hand-over did not go on";
     EXPECT_FALSE(t::ReadsThatMayThrow::throw_at_next_read) << "the session's read was not followed by its hand-over: the case "
                                                               "proves nothing";
     EXPECT_EQ(raw->send_stream_data_calls, 0);
@@ -14553,76 +14735,37 @@ TEST(QuicAdapterEndpoint, WhatABackendQueuesUnderACreditAfterAFailedPacketDrainI
 }
 
 // =============================================================================
-// QB-1283: A SESSION DISPOSED OF IS HANDED OVER THE FULL WAY, WHATEVER ITS is_connected() SAYS
+// QB-1283: A SESSION DISPOSED OF IS HANDED OVER THE FULL WAY, WHATEVER ITS CLASS'S OWN is_connected() SAYS
 // =============================================================================
 
 namespace quic_adapter_disposed_test {
 
 class Connector;
 
-/// A stream session of a type of one's own whose `is_connected()` reads its stream's state, not its disposal: it
-/// still says it is connected once disposed of. Its read, once armed, takes it out of the registry, registers another
-/// session for its stream and disposes of that one at once: after the read, the registry holds a session disposed of
-/// that says it is connected.
-class SaysConnected {
+/// A stream session of qb's own base, whose class has an `is_connected()` and an `is_disposed()` of the program's: the player
+/// is there, whatever becomes of the stream. Its read, once armed, takes it out of the registry and registers another
+/// session for its stream, which is disposed of at once: after the read, the registry holds a session disposed of whose class says it
+/// is connected.
+class SaysConnected : public qb::io::use<SaysConnected>::quic::session {
 public:
-    explicit SaysConnected(std::uint64_t stream_id) noexcept
-        : _stream_id(stream_id) {}
+    using Base = qb::io::use<SaysConnected>::quic::session;
+    explicit SaysConnected(std::uint64_t stream_id)
+        : Base(stream_id) {}
 
-    [[nodiscard]] std::uint64_t
-    id() const noexcept {
-        return _stream_id;
-    }
-    [[nodiscard]] std::uint64_t
-    connection_id() const noexcept {
-        return _connection_id;
-    }
-    void
-    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
-        _connection_id = connection_id;
-        _stream_id     = stream_id;
-    }
     [[nodiscard]] bool
     is_connected() const noexcept {
-        return true; // its stream is never closed here
+        return true;
     }
     [[nodiscard]] bool
     is_disposed() const noexcept {
-        return _disposed;
+        return false;
     }
-    void
-    dispose() noexcept {
-        _disposed = true;
-    }
-    [[nodiscard]] std::size_t
-    pendingWrite() const noexcept {
-        return _out.size();
-    }
-    [[nodiscard]] qb::allocator::pipe<char> &
-    out() noexcept {
-        return _out;
-    }
-    bool
-    append(std::string_view data) {
-        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
-        return true;
-    }
-    bool process();
-    [[nodiscard]] std::size_t
-    pendingRead() const noexcept {
-        return _in.size();
-    }
+    /// What a session with no protocol is told of its input.
+    void on(qb::io::async::event::pending_read &&);
 
     static inline Connector *owner                = nullptr;
     static inline bool       replace_at_next_read = false;
     static inline bool       replaced             = false; ///< a session was registered in its place and disposed of
-
-private:
-    std::uint64_t             _connection_id = 0;
-    std::uint64_t             _stream_id     = 0;
-    bool                      _disposed      = false;
-    qb::allocator::pipe<char> _in;
-    qb::allocator::pipe<char> _out;
 };
 
 class Connector : public qb::io::async::quic::connector<Connector, SaysConnected> {
@@ -14635,18 +14778,16 @@ public:
     }
 };
 
-inline bool
-SaysConnected::process() {
-    _in.reset();
+inline void
+SaysConnected::on(qb::io::async::event::pending_read &&) {
     if (std::exchange(replace_at_next_read, false)) {
-        const auto connection_id = _connection_id, stream_id = _stream_id;
-        owner->unregisterSession(connection_id, stream_id); // this session leaves the registry: the read holds it
-        if (auto *const fresh = owner->registerSession(connection_id, stream_id)) {
-            fresh->dispose(); // another one takes its stream, disposed of at once
-            replaced = fresh->is_disposed();
+        const auto its_connection = connection_id(), its_stream = id();
+        owner->unregisterSession(its_connection, its_stream); // this session leaves the registry: the read holds it
+        if (auto *const fresh = owner->registerSession(its_connection, its_stream)) {
+            fresh->dispose(); // another one has its stream, disposed of at once: with no server, it stays registered
+            replaced = fresh->Base::is_disposed();
         }
     }
-    return true;
 }
 
 } // namespace quic_adapter_disposed_test
@@ -14656,8 +14797,8 @@ SaysConnected::process() {
  *       session says it is connected
  * @brief Huly QB-1283: after each data event the registry hands over the session it holds for the stream -- the one
  *        fed, or one a handler under the read registered in its place. One disposed of is answered `stream_end::gone`
- *        by the full hand-over, and the facade's `on(event::stream_data)` is not told the data. A type of one's own may
- *        still say it is connected once disposed of: answered in line from `is_connected()` alone, it was taken for a
+ *        by the full hand-over, and the facade's `on(event::stream_data)` is not told the data. Whether it is disposed of is
+ *        its io base's to say (Huly QB-1284): answered from the program's `is_connected()`, it was taken for a
  *        session with nothing to hand over, and the facade was told.
  */
 TEST(QuicAdapterConnector, ADataEventWhoseStreamsSessionWasDisposedOfUnderItsReadIsNotToldToTheFacade) {
@@ -14686,68 +14827,30 @@ namespace quic_adapter_disposed_output_test {
 
 class Connector;
 
-/// A stream session of a type of one's own whose `is_connected()` reads its stream's state, not its disposal: it still
-/// says it is connected once disposed of. Its read, once armed, takes it out of the registry, registers another session
-/// for its stream, which writes nine bytes, and disposes of that one at once.
-class SaysConnected {
+/// A stream session of qb's own base, whose class has an `is_connected()` and an `is_disposed()` of the program's: the player
+/// is there, whatever becomes of the stream. Its read, once armed, takes it out of the registry and registers another
+/// session for its stream, which writes nine bytes and is disposed of at once: after the read, the registry holds a session disposed of whose
+/// class says it is connected.
+class SaysConnected : public qb::io::use<SaysConnected>::quic::session {
 public:
-    explicit SaysConnected(std::uint64_t stream_id) noexcept
-        : _stream_id(stream_id) {}
+    using Base = qb::io::use<SaysConnected>::quic::session;
+    explicit SaysConnected(std::uint64_t stream_id)
+        : Base(stream_id) {}
 
-    [[nodiscard]] std::uint64_t
-    id() const noexcept {
-        return _stream_id;
-    }
-    [[nodiscard]] std::uint64_t
-    connection_id() const noexcept {
-        return _connection_id;
-    }
-    void
-    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
-        _connection_id = connection_id;
-        _stream_id     = stream_id;
-    }
     [[nodiscard]] bool
     is_connected() const noexcept {
-        return true; // its stream is never closed here
+        return true;
     }
     [[nodiscard]] bool
     is_disposed() const noexcept {
-        return _disposed;
+        return false;
     }
-    void
-    dispose() noexcept {
-        _disposed = true;
-    }
-    [[nodiscard]] std::size_t
-    pendingWrite() const noexcept {
-        return _out.size();
-    }
-    [[nodiscard]] qb::allocator::pipe<char> &
-    out() noexcept {
-        return _out;
-    }
-    bool
-    append(std::string_view data) {
-        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
-        return true;
-    }
-    bool process();
-    [[nodiscard]] std::size_t
-    pendingRead() const noexcept {
-        return _in.size();
-    }
+    /// What a session with no protocol is told of its input.
+    void on(qb::io::async::event::pending_read &&);
 
     static inline Connector *owner                = nullptr;
     static inline bool       replace_at_next_read = false;
     static inline bool       replaced             = false; ///< a session was registered in its place and disposed of
-
-private:
-    std::uint64_t             _connection_id = 0;
-    std::uint64_t             _stream_id     = 0;
-    bool                      _disposed      = false;
-    qb::allocator::pipe<char> _in;
-    qb::allocator::pipe<char> _out;
 };
 
 class Connector : public qb::io::async::quic::connector<Connector, SaysConnected> {
@@ -14760,20 +14863,17 @@ public:
     }
 };
 
-inline bool
-SaysConnected::process() {
-    _in.reset();
+inline void
+SaysConnected::on(qb::io::async::event::pending_read &&) {
     if (std::exchange(replace_at_next_read, false)) {
-        const auto connection_id = _connection_id, stream_id = _stream_id;
-        owner->unregisterSession(connection_id, stream_id); // this session leaves the registry: the read holds it
-        if (auto *const fresh = owner->registerSession(connection_id, stream_id)) {
-            constexpr std::string_view left = "disposed!"; // what it had written when it ended
-            std::memcpy(fresh->out().allocate_back(left.size()), left.data(), left.size());
-            fresh->dispose();
-            replaced = fresh->is_disposed() && fresh->pendingWrite() == left.size();
+        const auto its_connection = connection_id(), its_stream = id();
+        owner->unregisterSession(its_connection, its_stream); // this session leaves the registry: the read holds it
+        if (auto *const fresh = owner->registerSession(its_connection, its_stream)) {
+            fresh->publish("disposed!", std::size_t{9}); // what it had written when it ended
+            fresh->dispose();                            // another one has its stream, disposed of at once: with no server, it stays registered
+            replaced = fresh->Base::is_disposed() && fresh->pendingWrite() == 9u;
         }
     }
-    return true;
 }
 
 } // namespace quic_adapter_disposed_output_test
@@ -14782,11 +14882,11 @@ SaysConnected::process() {
  * @test The hand-over of a session disposed of that says it is connected sends nothing of its output, and ends its stream
  *       as a disposal outside its end leaves it: forgotten, reset
  * @brief Huly QB-1283: a data event's hand-over sends the session the registry holds for the stream the full way when it
- *        was disposed of. That way read the disposal behind `!is_connected()` alone: a type of one's own that still says
+ *        was disposed of. That way read the disposal behind the `is_connected()` its class said alone: one that still says
  *        it is connected once disposed of had its output written on the stream, answered `gone`, and its stream left
- *        neither reset nor finished -- open on both sides until a datagram more came for it. A session disposed of is
- *        left alone, whatever its `is_connected()` says, and a stream its disposal left unended is ended as the registry
- *        ends every such stream: remembered as ended, the session forgotten, the stream reset with code 1.
+ *        neither reset nor finished -- open on both sides until a datagram more came for it. A session its io base says
+ *        is disposed of is left alone, and a stream its disposal left unended is ended as the registry ends every such
+ *        stream: remembered as ended, the session forgotten, the stream reset with code 1.
  */
 TEST(QuicAdapterConnector, AHandOverOfASessionDisposedOfThatSaysConnectedSendsNothingAndResetsItsStream) {
     namespace t          = quic_adapter_disposed_output_test;
@@ -15531,13 +15631,34 @@ public:
     }
 };
 
-/// The same with a form of its own that takes the session.
+/// A class on one of qb's two facades with a function of its own named `disconnected`, which takes a session: what its
+/// handlers call to end a user's. The registry's forms are there beside it.
 template <template <typename, typename> class Of>
-class ToldBySession
-    : public Of<ToldBySession<Of>, Session<ToldBySession<Of>>>
+class EndsItsUsers
+    : public Of<EndsItsUsers<Of>, Session<EndsItsUsers<Of>>>
     , public own_state {
 public:
-    using Base = Of<ToldBySession<Of>, Session<ToldBySession<Of>>>;
+    using Base = Of<EndsItsUsers<Of>, Session<EndsItsUsers<Of>>>;
+    using Base::Base;
+    using Base::disconnected;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        heard('c');
+    }
+    void
+    disconnected(Session<EndsItsUsers> &) {
+        heard('q');
+    }
+};
+
+/// The same, whose function hides the registry's forms.
+template <template <typename, typename> class Of>
+class EndsItsUsersAlone
+    : public Of<EndsItsUsersAlone<Of>, Session<EndsItsUsersAlone<Of>>>
+    , public own_state {
+public:
+    using Base = Of<EndsItsUsersAlone<Of>, Session<EndsItsUsersAlone<Of>>>;
     using Base::Base;
 
     void
@@ -15545,9 +15666,8 @@ public:
         heard('c');
     }
     void
-    disconnected(Session<ToldBySession> &session) {
+    disconnected(Session<EndsItsUsersAlone> &) {
         heard('q');
-        this->unregisterSession(session.connection_id(), session.id());
     }
 };
 
@@ -15977,6 +16097,30 @@ a_disposal_at_its_end_is_not_told(bool of_itself = false) {
     EXPECT_EQ(the().sessions_made, 3);
 }
 
+/// A facade whose class has a function of its own named `disconnected` that takes a session: a session's disposal is the
+/// registry's to hear, which forgets it, while the facade lives and as it ends.
+template <typename F>
+void
+a_disposal_is_the_registrys_to_hear() {
+    std::unique_ptr<F> facade;
+    const auto         connection_id = start(facade);
+    Session<F> *const  sessions[]    = {facade->register_stream_session(connection_id, 0), facade->register_stream_session(connection_id, 4)};
+    Session<F> *const  third         = facade->register_stream_session(connection_id, 8);
+    ASSERT_TRUE(sessions[0] != nullptr && sessions[1] != nullptr && third != nullptr);
+    third->dispose();
+    EXPECT_EQ(the().told, "") << "the program's own function was called, found by its name";
+    EXPECT_EQ(facade->session(connection_id, 8), nullptr) << "the session disposed of stayed registered";
+    EXPECT_EQ(facade->session_count(), 2u);
+    the().at_destruction = [&sessions] {
+        sessions[the().dying == 0 ? 1 : 0]->dispose();
+    };
+    facade.reset();
+    ASSERT_FALSE(the().at_destruction) << "no session's destructor ran its call: the case proves nothing";
+    EXPECT_EQ(the().told_after, "") << "the facade's class was told once its destructor had run";
+    EXPECT_EQ(the().sessions_destroyed, the().sessions_made) << "a session was destroyed twice, or never";
+    EXPECT_EQ(the().sessions_made, 3);
+}
+
 /// A class whose destructor lets its sessions go itself, destroyed with two sessions registered: the first one
 /// destroyed disposes of itself, and the class's own form is told -- the class lives, its members too.
 template <typename F>
@@ -16205,8 +16349,8 @@ TEST(QuicAdapterFacadeEnd, ADisposalByASessionsDestructorAtTheFacadesEndIsNotTol
 
 /**
  * @test A facade destroyed with sessions registered tells no disposal to a class whose own form hides the registry's
- * @brief Huly QB-1284 (in 3.3.0 too): a class that declares `disconnected()` and hides the registry's forms -- by the
- *        two ids, or with a form of its own that takes the session -- is called by a session's `dispose()` directly.
+ * @brief Huly QB-1284 (in 3.3.0 too): a class that declares `disconnected()` by the two ids and hides the registry's
+ *        forms is called by a session's `dispose()` directly.
  *        A session's destructor that disposed of itself or of another at the facade's end called that member after the
  *        class's destructor. From its end on the registry forgets the session by its own form, the object that asks
  *        named, and the class is told nothing.
@@ -16216,9 +16360,22 @@ TEST(QuicAdapterFacadeEnd, ADisposalAtTheFacadesEndIsNotToldToAClassWhoseOwnForm
     for (const bool of_itself : {false, true}) {
         t::a_disposal_at_its_end_is_not_told<t::ToldByIds<qb::io::async::quic::server>>(of_itself);
         t::a_disposal_at_its_end_is_not_told<t::ToldByIds<qb::io::async::quic::connector>>(of_itself);
-        t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::server>>(of_itself);
-        t::a_disposal_at_its_end_is_not_told<t::ToldBySession<qb::io::async::quic::connector>>(of_itself);
     }
+}
+
+/**
+ * @test A function of the program's facade named `disconnected` that takes a session is told no disposal: the registry is
+ * @brief Huly QB-1284: a session's `dispose()` called the form that takes the session, found by its name in its server's
+ *        class: a program's own function for its handlers, which 3.3.0 never called -- it tells an end by the two ids --,
+ *        and the session stayed registered for good. The registry forgets it, by its own form, beside the program's
+ *        function or hidden by it.
+ */
+TEST(QuicAdapterFacadeEnd, AFunctionOfTheFacadesOwnThatTakesASessionIsToldNoDisposal) {
+    namespace t = quic_adapter_last_owner_test;
+    t::a_disposal_is_the_registrys_to_hear<t::EndsItsUsers<qb::io::async::quic::server>>();
+    t::a_disposal_is_the_registrys_to_hear<t::EndsItsUsers<qb::io::async::quic::connector>>();
+    t::a_disposal_is_the_registrys_to_hear<t::EndsItsUsersAlone<qb::io::async::quic::server>>();
+    t::a_disposal_is_the_registrys_to_hear<t::EndsItsUsersAlone<qb::io::async::quic::connector>>();
 }
 
 /**

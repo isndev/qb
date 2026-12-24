@@ -37,6 +37,22 @@ template <typename Derived, typename StreamSession>
 class io_handler;
 
 namespace detail {
+/// Whether a class the registry serves is carried by qb's endpoint, reached as its public base: read from its BASES,
+/// never from a name looked up in the class. A program's class may have member types of any name -- `own_frame`,
+/// `own_call`, `call_scope`, `handler_frame` among them, public or private --, and a lookup in it finds those before the
+/// endpoint's (Huly QB-1284: the registry built the program's type in place of a frame, or no longer compiled). A
+/// registry on no endpoint of qb's has no frame, no call and no window of an endpoint, as in 3.3.0.
+template <typename T>
+inline constexpr bool on_qbs_endpoint = qb::detail::derives_from<endpoint, T> && std::is_convertible_v<T *, endpoint *>;
+
+/// Whether a session's server is on qb's registry, reached as its public base: one that is not -- a class of the
+/// program's own, or one that keeps the registry to itself -- is told of an end by the ids alone, as in 3.3.0.
+template <typename T>
+inline constexpr bool on_qbs_registry = [] {
+    static_assert(qb::detail::complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
+    return requires { requires !std::is_void_v<qb::detail::found_part<T, io_handler>>; };
+}();
+
 /// A facade can forward its two-id notification after registering a successor. Save the caller for
 /// that synchronous call only. Nested notifications restore the outer caller even on an exception.
 /// The inherited overload needs no such scope: the registry already checked identity on its way in.
@@ -373,7 +389,7 @@ public:
             return true;
 
         std::shared_ptr<void> self_guard;
-        if constexpr (requires { self_guard = derived().shared_from_this(); }) {
+        if constexpr (qb::has_shared_from_this<_Derived> && requires { self_guard = derived().shared_from_this(); }) {
             try {
                 self_guard = derived().shared_from_this();
             } catch (std::bad_weak_ptr const &) {
@@ -504,40 +520,34 @@ public:
                 // The server forgets this object -- not whatever it holds under its ids by then: a reconnected QUIC
                 // connector's stream ids start again (Huly QB-1283).
                 [[maybe_unused]] const auto frame = qb_buffered_io_::frame_of_its_server(*this); // its server told, alone (Huly QB-1284)
-                // A form the server's class declares in place of its registry's is a member of the program's class.
+                // Its server's class is asked what 3.3.0 asked of it, its id forms. The form that takes the session is the
+                // registry's, called on the registry: a `disconnected()` the class declares that takes a session is the
+                // program's own business -- its handlers' way to end a user's --, found by that name in 3.3.0 as now by
+                // nothing here, and the session it was told in place of the registry stayed registered for good.
                 // Once the registry lets its last sessions go that class is destroyed: the registry forgets the
                 // session by its own form -- the two ids, the object that asks named -- and the class is told nothing.
-                if constexpr (requires { session.server().disconnected(derived()); }) {
-                    if constexpr (requires { session.connection_id(); }) {
-                        auto &server        = session.server();
+                if constexpr (requires { session.connection_id(); }) {
+                    auto &server      = session.server();
+                    using server_type = std::remove_reference_t<decltype(server)>;
+                    if constexpr (quic::detail::on_qbs_registry<server_type>) {
                         auto &registry      = qb::detail::part<quic::io_handler>(server);
-                        using server_type   = std::remove_reference_t<decltype(server)>;
                         using registry_type = std::remove_reference_t<decltype(registry)>;
-                        if constexpr (!std::is_same_v<registry_type, server_type>
-                                      && qb_buffered_io_::template hides_the_registrys_form<server_type, registry_type>) {
-                            if (registry.qb_registry_._ending) [[unlikely]] {
-                                const auto                            connection = session.connection_id();
-                                const auto                            stream     = session.id();
-                                quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
-                                registry.disconnected(connection, stream);
+                        using its_session   = typename registry_type::IOSession;
+                        if constexpr (std::is_convertible_v<_Derived *, its_session *>
+                                      && !qb_buffered_io_::template hides_the_registrys_form<server_type, registry_type>)
+                            registry.disconnected(static_cast<its_session &>(derived())); // an override of the id form still runs
+                        else {
+                            const auto                            connection = session.connection_id();
+                            const auto                            stream     = session.id();
+                            quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
+                            if constexpr (requires { server.disconnected(connection, stream); }) {
+                                if (registry.qb_registry_._ending) [[unlikely]]
+                                    registry.disconnected(connection, stream); // the registry's own form
+                                else
+                                    server.disconnected(connection, stream);
                             } else
-                                server.disconnected(derived());
-                        } else
-                            server.disconnected(derived());
-                    } else
-                        session.server().disconnected(derived());
-                } else if constexpr (requires { session.connection_id(); }) {
-                    auto &server        = session.server();
-                    auto &registry      = qb::detail::part<quic::io_handler>(server);
-                    using registry_type = std::remove_reference_t<decltype(registry)>;
-                    if constexpr (!std::is_same_v<registry_type, std::remove_reference_t<decltype(server)>>) {
-                        const auto                            connection = session.connection_id();
-                        const auto                            stream     = session.id();
-                        quic::detail::disposal<registry_type> caller{registry, std::addressof(derived()), connection, stream};
-                        if (registry.qb_registry_._ending) [[unlikely]]
-                            registry.disconnected(connection, stream); // the registry's own form
-                        else
-                            server.disconnected(connection, stream);
+                                registry.disconnected(connection, stream); // the class hides the id forms and has none
+                        }
                     } else
                         server.disconnected(session.connection_id(), session.id());
                 } else
@@ -587,10 +597,10 @@ struct buffered_io<_Derived>::qb_buffered_io_ {
     outlived_its_server(buffered_io &self) noexcept {
         using session_type = qb::detail::part_t<_Derived, quic::client>;
         if constexpr (requires { requires session_type::has_server; }) {
-            using server_type   = std::remove_cvref_t<decltype(qb::detail::part<quic::client>(self.derived()).server())>;
-            using registry_type = qb::detail::part_t<server_type, quic::io_handler>;
-            if constexpr (!std::is_same_v<registry_type, server_type>)
-                return registry_type::qb_registry_::outlived(qb::detail::part<quic::client>(self.derived()));
+            using server_type = std::remove_cvref_t<decltype(qb::detail::part<quic::client>(self.derived()).server())>;
+            if constexpr (qb::detail::has_part<_Derived, quic::client> && quic::detail::on_qbs_registry<server_type>)
+                return qb::detail::part_t<server_type, quic::io_handler>::qb_registry_::outlived(
+                    qb::detail::part<quic::client>(self.derived()));
         }
         return false;
     }
@@ -611,9 +621,9 @@ struct buffered_io<_Derived>::qb_buffered_io_ {
     [[nodiscard]] static auto
     frame_of_its_server(buffered_io &self) noexcept {
         using session_type = qb::detail::part_t<_Derived, quic::client>;
-        if constexpr (requires(session_type &s) {
-                          requires qb::detail::derives_from<quic::endpoint, std::remove_cvref_t<decltype(s.server())>>;
-                      }) {
+        if constexpr (
+            requires { requires session_type::has_server; }
+            && requires(session_type &s) { requires quic::detail::on_qbs_endpoint<std::remove_cvref_t<decltype(s.server())>>; }) {
             auto &endpoint = qb::detail::class_part<quic::endpoint>(qb::detail::part<quic::client>(self.derived()).server());
             return typename std::remove_reference_t<decltype(endpoint)>::handler_frame{endpoint};
         } else
