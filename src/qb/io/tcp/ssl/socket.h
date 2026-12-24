@@ -530,11 +530,13 @@ class QB_API socket : public tcp::socket {
     template <typename Socket_, typename Func_, typename Negotiator_>
     friend class qb::io::async::tcp::connector;
 
-    /// The first step is this side's: its peer sends nothing before it. OpenSSL's own state, whoever made a step of it.
+    /// The step a handshake under way waits for is to write: a message the socket had no room for, or this side's first,
+    /// before which its peer sends nothing. OpenSSL's own state, whoever made the last step -- the program too, on the SSL.
     [[nodiscard]] bool
-    begins_handshake_() const noexcept {
+    handshake_writes_first_() const noexcept {
         const SSL *const ssl = _ssl_handle.get();
-        return ssl && SSL_in_before(ssl) == 1 && SSL_is_server(ssl) == 0;
+        return ssl && SSL_in_init(ssl) == 1
+               && (SSL_want_write(ssl) || (_read_wants_write == write_first::first_step && SSL_in_before(ssl) == 1 && SSL_is_server(ssl) == 0));
     }
     /// An accepted session, its descriptor given: the first step is its peer's, and nothing asks OpenSSL whose it is.
     void
@@ -786,15 +788,18 @@ public:
      *          `read()` that answered -1 so, as `handshake_wants_write()` is by a `handshake_status()` that answered 0,
      *          and lowered by the next `read()`, whatever that one answers -- data included (3.4): the io objects read
      *          it after the -1, watch writability too, and read again when it comes; a component whose reading is
-     *          suspended asks it later, to tell that wait from its suspension. Before the end of the first handshake it
+     *          suspended asks it later, to tell that wait from its suspension. While a handshake is under way it
      *          speaks of the step to make, whichever call makes it: true from a connect until this side's ClientHello,
-     *          false on a server's side, whose peer speaks first, then true after a step the socket refused. An io object
-     *          started there makes its first read when the socket can take a write. A TLS 1.3 KeyUpdate the
-     *          peer requests is answered by this side's next `write()`, never by a read (OpenSSL's choice; measured).
+     *          false on a server's side, whose peer speaks first, then true after a step the socket refused, one the
+     *          program made on the `SSL` object itself included. An io object started there, or whose reading is resumed,
+     *          makes its next read when the socket can take a write. Right after a `read()` that answered -1 it is this
+     *          object's own mark; asked at any other time it reads OpenSSL's state (`SSL_in_init()`, `SSL_want_write()`),
+     *          with no I/O. A TLS 1.3 KeyUpdate the peer requests is answered by this side's next `write()`, never by a
+     *          read (OpenSSL's choice; measured).
      */
     [[nodiscard]] bool
     read_wants_write() const noexcept {
-        return _read_wants_write != write_first::no && (_read_wants_write == write_first::refused || begins_handshake_());
+        return _read_wants_write == write_first::refused || handshake_writes_first_();
     }
 
     /**

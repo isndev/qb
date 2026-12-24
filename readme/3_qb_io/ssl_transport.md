@@ -764,9 +764,9 @@ again. A read that must write first watches writability alone, which is also wha
 component watches for an empty write arm: the io layer tells the two apart by
 `read_wants_write()`, which since 3.4 is lowered by the next `read()` whatever that read
 answers -- a read that brought data used to leave it raised, and it was meaningful right
-after a -1 only (3.4, Huly QB-1270) -- and which says, before the first handshake is over,
+after a -1 only (3.4, Huly QB-1270) -- and which says, while a handshake is under way,
 that its next step is this side's to send: the first message of a connection it opened, or
-one the socket refused (3.4, Huly QB-1284).
+one the socket refused, to the program's own step on `ssl_handle()` too (3.4, Huly QB-1284).
 
 <!-- src: qb/src/qb/io/async/io.h:6091 (async::io: nothing fed under a suspension), :6058-6059 (async::input), :4025-4040 (the resume asks for what was retained), :3993-4000 (the transport's own reads), :4104-4105 (a handshake a suspended read began), :4132-4133 (a read that waits to write, or a suspended component's empty arm); qb/src/qb/io/tcp/ssl/socket.h:803-805 (handshaking); qb/src/qb/io/tcp/ssl/socket.cpp:1278-1283 (read_wants_write lowered by every read) -->
 
@@ -937,8 +937,8 @@ void run_server(const std::filesystem::path &cert_path,
 
 The server-side handshake is driven by the async machinery as each connection is accepted;
 you never call `SSL_accept` directly. The same holds for an object you start yourself on qb's TLS socket whose
-handshake is not over, `io<>`, `input<>` or `output<>`, accepted or opened with `n_connect()`: it ends the
-handshake before anything is published. An `output<>` hears `eos` for its `start()` at once; when the socket
+handshake is not over, `io<>`, `input<>` or `output<>`, accepted or opened with `n_connect()`, whatever steps you
+made of it before: it ends the handshake before anything is published. An `output<>` hears `eos` for its `start()` at once; when the socket
 has no room for the handshake flight it sends, `eos` comes once that flight has left. For listeners that need mTLS, protocol pinning, or
 specific cipher policy, configure the context (or the listener's forwarding methods) before
 `listen()`.

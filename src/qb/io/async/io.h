@@ -3321,12 +3321,12 @@ private:
     QB_NOINLINE QB_COLD void
     resume_read_interest() noexcept {
         if (!(this->_async_event.events & EV_READ)) {
-            bool read_waits_to_write = false; // a TLS read that waits to write reads again once that write leaves
-            if constexpr (detail::tls_io<_Derived>)
-                read_waits_to_write = (this->_async_event.events & EV_WRITE)
-                                      && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write();
-            if (!read_waits_to_write)
-                this->_async_event.set(this->_async_event.events | EV_READ);
+            int awaited = EV_READ; // a TLS read that waits to write reads again once that write leaves
+            if constexpr (detail::tls_io<_Derived>) {
+                if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
+                    awaited = EV_WRITE;
+            }
+            this->_async_event.set(this->_async_event.events | awaited);
         }
         // The handler that suspended resumed before it returned: its read pass goes on by itself. Not a protocol's
         // destructor that resumes while the retired protocols end: the flag is raised around that too, and no
@@ -4824,12 +4824,12 @@ class io : public base<io<_Derived>, event::io> {
     QB_NOINLINE QB_COLD void
     resume_read_interest() noexcept {
         if (!(this->_async_event.events & EV_READ)) {
-            bool read_waits_to_write = false; // a TLS read that waits to write reads again once that write leaves
-            if constexpr (detail::tls_io<_Derived>)
-                read_waits_to_write = (this->_async_event.events & EV_WRITE) && _protocol->ok()
-                                      && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write();
-            if (!read_waits_to_write)
-                this->_async_event.set(this->_async_event.events | EV_READ);
+            int awaited = EV_READ; // a TLS read that waits to write reads again once that write leaves
+            if constexpr (detail::tls_io<_Derived>) {
+                if (_protocol->ok() && qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
+                    awaited = EV_WRITE;
+            }
+            this->_async_event.set(this->_async_event.events | awaited);
         }
         // The handler that suspended resumed before it returned: its read pass goes on by itself. Not a protocol's
         // destructor that resumes while the retired protocols end: the flag is raised around that too, and no
