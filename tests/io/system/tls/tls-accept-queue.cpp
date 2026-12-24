@@ -22,7 +22,8 @@
  *   - a census: no TLS call that succeeds -- the two set-ups, the handshake's steps, a write, a read, the certificate
  *     getters, the two ends -- leaves an entry;
  *   - an entry the program left in the queue, one that says what a refused state says included, makes no sound session
- *     read as refused, at the accept, at the client's set-up or at the attach;
+ *     read as refused, at the accept, at the client's set-up or at the attach; and an entry a served step of the call
+ *     left, saying the same, hides no refused state and fails no served one;
  *   - `SSL_set_accept_state()` and `SSL_set_connect_state()` return nothing: with one of their allocations refused,
  *     OpenSSL leaves a session whose next use reads a null pointer inside libssl. Each allocation of an accept, and of a
  *     client's set-up and first step, is refused in turn: the call refuses the connection or goes on with a session
@@ -96,6 +97,20 @@ openssl_free(void *block, const char *, int) {
 
 /// 1 when OpenSSL took the allocator: asked before main(), before anything allocates through OpenSSL.
 const int allocator_taken = CRYPTO_set_mem_functions(openssl_malloc, openssl_realloc, openssl_free);
+
+/// While not 0, every SSL_new() of the process is served and leaves this entry in the thread's queue: what a step
+/// served before the state call may leave there -- an allocation OpenSSL was refused and did without.
+unsigned long a_served_step_leaves = 0;
+
+/// An ex_data callback of the program's: OpenSSL calls it for each session it makes, inside SSL_new().
+void
+leave_an_entry(void *, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    if (a_served_step_leaves != 0)
+        ERR_raise(ERR_GET_LIB(a_served_step_leaves), ERR_GET_REASON(a_served_step_leaves));
+}
+
+/// Not negative when OpenSSL took the callback.
+const int served_step_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL, 0, nullptr, leave_an_entry, nullptr, nullptr);
 
 /// The program's own entries, as it leaves them: one under its mark, one above.
 void
@@ -424,11 +439,11 @@ TEST(TlsAcceptQueue, AnOldEntryOfTheProgramFailsNoSoundSession) {
     }
 }
 
-// SSL_set_accept_state() returns nothing. With one of its allocations refused, OpenSSL queues an error and leaves a
-// session without its record method, whose next use -- the attach that follows -- reads a null pointer inside libssl.
-// Each allocation of an accept is refused in turn: the accept refuses the connection (-1, ECONNABORTED) or returns a
-// session that shakes hands, the queue is as the thread had it, and the process lives.
-TEST(TlsAcceptQueue, AnAcceptLivesThroughEveryAllocationOpenSslIsRefused) {
+/// Each allocation of an accept refused in turn, `left` (not 0) left in the queue by the accept's own SSL_new(): the
+/// accept refuses the connection (-1, ECONNABORTED) or returns a session whose first step waits, the queue is as the
+/// thread had it, and the process lives.
+void
+accept_through_every_refused_allocation(unsigned long const left) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
     ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
     listening server(Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")));
@@ -440,10 +455,12 @@ TEST(TlsAcceptQueue, AnAcceptLivesThroughEveryAllocationOpenSslIsRefused) {
             ASSERT_EQ(peer.connect(server.at), 0);
             ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
             qb::io::tcp::ssl::socket accepted;
-            one_was_refused  = false;
-            refuse_after     = n;
-            const int answer = accept_by(server.listener, returned, accepted);
-            refuse_after     = -1;
+            one_was_refused      = false;
+            a_served_step_leaves = left;
+            refuse_after         = n;
+            const int answer     = accept_by(server.listener, returned, accepted);
+            refuse_after         = -1;
+            a_served_step_leaves = 0;
             expect_the_programs_entries("the accept");
             if (!one_was_refused) {
                 ASSERT_EQ(answer, 0) << "the accept failed with every allocation granted";
@@ -462,17 +479,26 @@ TEST(TlsAcceptQueue, AnAcceptLivesThroughEveryAllocationOpenSslIsRefused) {
             ERR_clear_error();
             ASSERT_LT(n, 100000) << "the sweep does not end";
         }
-        std::cout << "[  ALLOC   ] " << (returned ? "accept()" : "accept(socket &)") << ": " << places << " allocations refused in turn, "
-                  << aborted << " accepts aborted\n";
+        std::cout << "[  ALLOC   ] " << (returned ? "accept()" : "accept(socket &)")
+                  << (left != 0 ? ", a served step's entry in the queue" : "") << ": " << places << " allocations refused in turn, " << aborted
+                  << " accepts aborted\n";
         EXPECT_GT(places, 0) << "no allocation of OpenSSL's was met: the case proves nothing";
         EXPECT_GT(aborted, 0) << "no refused allocation aborted an accept: the case proves nothing";
     }
 }
 
-// The client's side: SSL_set_connect_state() returns nothing either. Each allocation of a client's set-up and of the
-// first step of its handshake is refused in turn: the connect refuses, or the step fails or waits, and the process
-// lives.
-TEST(TlsAcceptQueue, AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused) {
+// SSL_set_accept_state() returns nothing. With one of its allocations refused, OpenSSL queues an error and leaves a
+// session without its record method, whose next use -- the attach that follows -- reads a null pointer inside libssl.
+// Each allocation of an accept is refused in turn: the accept refuses the connection (-1, ECONNABORTED) or returns a
+// session that shakes hands, the queue is as the thread had it, and the process lives.
+TEST(TlsAcceptQueue, AnAcceptLivesThroughEveryAllocationOpenSslIsRefused) {
+    accept_through_every_refused_allocation(0);
+}
+
+/// Each allocation of a client's set-up and of the first step of its handshake refused in turn, `left` (not 0) left in
+/// the queue by the set-up's own SSL_new(): the connect refuses, or the step fails or waits, and the process lives.
+void
+set_up_through_every_refused_allocation(unsigned long const left) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
     ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
     qb::io::tcp::listener plain;
@@ -484,13 +510,15 @@ TEST(TlsAcceptQueue, AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused) {
     for (long n = 0;; ++n) {
         qb::io::tcp::ssl::socket client(context);
         one_was_refused      = false;
+        a_served_step_leaves = left;
         refuse_after         = n;
         const int connecting = client.n_connect(at, "localhost");
         const int error      = qb::io::socket::get_last_errno();
         int       step       = -2;
         if (connecting == 0 || qb::io::socket_no_error(error))
             step = client.handshake_status();
-        refuse_after = -1;
+        refuse_after         = -1;
+        a_served_step_leaves = 0;
         qb::io::tcp::socket peer;
         ASSERT_EQ(plain.accept(peer), 0); // the TCP connection was made whatever the TLS set-up answered
         if (!one_was_refused) {
@@ -506,10 +534,76 @@ TEST(TlsAcceptQueue, AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused) {
         ERR_clear_error();
         ASSERT_LT(n, 100000) << "the sweep does not end";
     }
-    std::cout << "[  ALLOC   ] a client's set-up and first step: " << places << " allocations refused in turn, " << refused_set_ups
-              << " set-ups refused\n";
+    std::cout << "[  ALLOC   ] a client's set-up and first step" << (left != 0 ? ", a served step's entry in the queue" : "") << ": " << places
+              << " allocations refused in turn, " << refused_set_ups << " set-ups refused\n";
     EXPECT_GT(places, 0) << "no allocation of OpenSSL's was met: the case proves nothing";
     EXPECT_GT(refused_set_ups, 0) << "no refused allocation refused a set-up: the case proves nothing";
+}
+
+// The client's side: SSL_set_connect_state() returns nothing either. Each allocation of a client's set-up and of the
+// first step of its handshake is refused in turn: the connect refuses, or the step fails or waits, and the process
+// lives.
+TEST(TlsAcceptQueue, AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused) {
+    set_up_through_every_refused_allocation(0);
+}
+
+// A step served before the state call may leave an entry in the queue, and that entry may say what a refused state
+// says -- the same library, the same reason. A refusal must not hide behind it (a state judged by the newest code,
+// read before the call and after, takes the two for one entry, and the session is used: a null pointer read inside
+// libssl), and a served state must not be taken for refused because of it. An ex_data callback of the test's makes
+// every SSL_new() leave such an entry, the session made all the same. A served accept and a served set-up: the session
+// shakes hands, and the accept leaves the queue as it found it. Then each allocation of an accept, and of a client's
+// set-up and first step, refused in turn with that entry there: the same answers as without it, and the process lives.
+TEST(TlsAcceptQueue, AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOne) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    ASSERT_GE(served_step_index, 0) << "OpenSSL refused the callback: the case proves nothing";
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const unsigned long refused_accept = the_code_of_a_refused_state(true), refused_connect = the_code_of_a_refused_state(false);
+    ASSERT_NE(refused_accept, 0ul) << "no refusal of the server state could be provoked: the case proves nothing";
+    ASSERT_NE(refused_connect, 0ul) << "no refusal of the client state could be provoked: the case proves nothing";
+    {
+        // the callback does leave the entry, and SSL_new() is served
+        SSL_CTX *const context = SSL_CTX_new(TLS_client_method());
+        ASSERT_NE(context, nullptr);
+        ERR_clear_error();
+        a_served_step_leaves = refused_connect;
+        SSL *const session   = SSL_new(context);
+        a_served_step_leaves = 0;
+        EXPECT_NE(session, nullptr);
+        EXPECT_EQ(ERR_peek_last_error(), refused_connect) << "SSL_new() did not leave the entry: the case proves nothing";
+        ERR_clear_error();
+        SSL_free(session);
+        SSL_CTX_free(context);
+    }
+    {
+        SCOPED_TRACE("a served set-up, a served accept");
+        listening server(Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")));
+        ASSERT_EQ(server.listener.set_nonblocking(true), 0);
+        connection both;
+        both.client.set_insecure();
+        ERR_clear_error();
+        a_served_step_leaves = refused_connect;
+        const int connecting = both.client.n_connect(server.at, "localhost");
+        const int error      = qb::io::socket::get_last_errno();
+        a_served_step_leaves = 0;
+        ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(error)) << "the set-up took a served step's entry for a refused state";
+        EXPECT_FALSE(both.client.tls_failure()) << both.client.tls_failure().message();
+        ASSERT_EQ(both.client.set_nonblocking(true), 0);
+        ERR_clear_error();
+        int        answer    = -1;
+        const auto until     = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        a_served_step_leaves = refused_accept;
+        while ((answer = server.listener.accept(both.server)) != 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        a_served_step_leaves = 0;
+        ASSERT_EQ(answer, 0) << "the accept took a served step's entry for a refused state";
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "the accept left what its served step queued: " << openssl_text(ERR_peek_error());
+        ERR_clear_error();
+        ASSERT_EQ(both.server.set_nonblocking(true), 0);
+        EXPECT_EQ(shake_hands(both), std::make_pair(1, 1)) << "the sessions do not shake hands";
+    }
+    ASSERT_NO_FATAL_FAILURE(accept_through_every_refused_allocation(refused_accept));
+    ASSERT_NO_FATAL_FAILURE(set_up_through_every_refused_allocation(refused_connect));
 }
 
 } // namespace tls_accept_queue_test
