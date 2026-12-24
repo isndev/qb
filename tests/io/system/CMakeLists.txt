@@ -274,6 +274,7 @@ qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES ses
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
 qb_add_test(MODULE qb-io TIER system NAME file-blocking-io SOURCES io/file-blocking-io.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER system NAME logger-fork-exit SOURCES io/logger-fork-exit.cpp DEPENDS ${PROJECT_NAME})
+qb_add_test(MODULE qb-io TIER system NAME descriptor-inheritance SOURCES io/descriptor-inheritance.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 # The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
 # stays registered there and carries the label only where QUIC is built; one with none REQUIRES quic.
 set(_qb_quic_label "")

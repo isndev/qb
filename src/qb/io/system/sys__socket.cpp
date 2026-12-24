@@ -119,6 +119,44 @@ suppress_sigpipe(socket_type s) {
 #endif
 }
 
+// A socket qb opens or accepts is not given to a program this process launches (Huly QB-1284). A child that had them kept,
+// once this process was gone, the port of its listener and the connections of its peers, who did not see their end; on
+// Windows it kept the port of a listener this process had closed, too. A socket the program gives qb stays as it is.
+//
+// Linux and the BSDs take that in the call that makes the descriptor (SOCK_CLOEXEC): no call more, and no moment at which
+// another thread's launch finds it unmarked. Windows does for a socket it opens (WSA_FLAG_NO_HANDLE_INHERIT); one it
+// accepts is marked as its listener was when it was opened, which may be by the program. macOS does for neither. There it
+// is one call after, and a launch between the two still gives the child the socket.
+socket_type
+open_kept_here(int af, int type, int protocol) {
+#if defined(_WIN32)
+    return ::WSASocketW(af, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(SOCK_CLOEXEC)
+    return ::socket(af, type | SOCK_CLOEXEC, protocol);
+#else
+    const socket_type s = ::socket(af, type, protocol);
+    if (s != invalid_socket)
+        ::fcntl(s, F_SETFD, FD_CLOEXEC);
+    return s;
+#endif
+}
+socket_type
+accept_kept_here(socket_type listening) {
+#if defined(SOCK_CLOEXEC)
+    return ::accept4(listening, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+    const socket_type s = ::accept(listening, nullptr, nullptr);
+    if (s != invalid_socket) {
+#if defined(_WIN32)
+        ::SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+#else
+        ::fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
+    }
+    return s;
+#endif
+}
+
 // The native address lists traverse_local_address() walks are owned across the
 // caller's handler (Huly QB-324): a handler that throws must not leak them.
 #if defined(_WIN32)
@@ -700,7 +738,7 @@ bool
 socket::open(int af, int type, int protocol) {
     if (invalid_socket == this->fd) {
         invalidate_peer_ip();
-        this->fd = ::socket(af, type, protocol);
+        this->fd = open_kept_here(af, type, protocol);
 #if defined(_WIN32)
         // A freshly created socket is in blocking mode on Windows.
         this->_nonblocking = 0;
@@ -722,7 +760,7 @@ socket::open_ex(int af, int type, int protocol) {
 #if !defined(WP8)
     if (invalid_socket == this->fd) {
         invalidate_peer_ip();
-        SOCKET sock = ::WSASocket(af, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED);
+        SOCKET sock = open_kept_here(af, type, protocol);
 
         DWORD dwBytes = 0;
         if (nullptr == __accept_ex) {
@@ -869,13 +907,13 @@ socket
 socket::accept() const {
     // The raw descriptor is adopted by socket(socket_type), which applies the
     // SIGPIPE guard — the same one accept_n() applies to its out-parameter.
-    return ::accept(this->fd, nullptr, nullptr);
+    return accept_kept_here(this->fd);
 }
 int
 socket::accept_n(socket_type &new_sock) const {
     for (;;) {
         // Accept the waiting connection.
-        new_sock = ::accept(this->fd, nullptr, nullptr);
+        new_sock = accept_kept_here(this->fd);
 
         // Check if operation succeeded.
         if (new_sock != invalid_socket) {
