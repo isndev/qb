@@ -3380,10 +3380,10 @@ policy.
   the sentinel already active: a destructor's `switch_protocol()` installs a protocol that is kept, and its
   `clear_protocols()` joins the clear under way. `reset_for_reconnect()` stays forbidden from a handler, for its
   buffers: the dispatch frees the message's bytes from the `in()` it empties. The cost is one load and one branch per
-  read pass, nothing per message, and 8 bytes per component (`qb::io::async::detail::protocol_list`); an A/B on an M4
-  (macOS arm64) resolves no slowdown on the `buffered_io` and TCP read loops, an HTTP/1.1 request through the server
-  or the WebSocket decoder. Witnessed in `qb-io-test-system-async-bases-framing` (`io`) and
-  `qb-io-test-unit-buffered-io-session` (`input`, `buffered_io` and `ProtocolList.*`): a handler that clears,
+  read pass, nothing per message, and no octet per component (`qb::io::async::detail::protocol_list`, the 24 octets of
+  the vector it replaces); an A/B on an M4 (macOS arm64) resolves no slowdown on the `buffered_io` and TCP read loops,
+  an HTTP/1.1 request through the server or the WebSocket decoder. Witnessed in `qb-io-test-system-async-bases-framing`
+  (`io`) and `qb-io-test-unit-buffered-io-session` (`input`, `buffered_io` and `ProtocolList.*`): a handler that clears,
   disconnects then clears, or clears then switches.
 
 - **A connection a standalone qb-io object ended itself no longer leaves a peer that keeps writing blocked for ever,

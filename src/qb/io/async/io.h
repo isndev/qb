@@ -35,6 +35,7 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include <vector>
 #if defined(__APPLE__) && __has_include(<__cxxabi_config.h>)
 #include <cxxabi.h> /* abi::__cxa_uncaught_exceptions(): detail::exceptions_in_flight() */
 #endif

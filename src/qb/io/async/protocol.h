@@ -27,11 +27,12 @@
 #ifndef QB_IO_ASYNC_PROTOCOL_H
 #define QB_IO_ASYNC_PROTOCOL_H
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <vector>
+#include <utility>
 #include <qb/utility/abi.h> /* QB_ABI_ANCHOR */
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/part.h>
@@ -421,9 +422,14 @@ namespace detail {
  *          ran what did, ends the ending there, and nothing of the component or of this list is read again.
  */
 class protocol_list {
-    std::vector<std::unique_ptr<IProtocol>> _owned;
-    std::uint32_t                           _ending = 0u; /**< Leading entries of `_owned` a clear ended: retired, or being destroyed. */
-    std::uint32_t                           _passes = 0u; /**< The passes alive: the component's (`pass`), and the ending's own. */
+    // 24 octets, what a vector of them alone takes: its count and its room are read as numbers of 32 bits, and the two
+    // the read pass and the passes need lie where a vector keeps the other half of two pointers. An io object is no
+    // larger for what this list knows.
+    std::unique_ptr<IProtocol *[]> _owned; /**< The protocols owned, each deleted here: the first `_count` of `_room`. */
+    std::uint32_t                  _count  = 0u;
+    std::uint32_t                  _room   = 0u;
+    std::uint32_t                  _ending = 0u; /**< Leading entries of `_owned` a clear ended: retired, or being destroyed. */
+    std::uint32_t                  _passes = 0u; /**< The passes alive: the component's (`pass`), and the ending's own. */
 
     /// What end_retired() leaves in `_passes` while it destroys: the ending is a pass of its own, the last one.
     static constexpr std::uint32_t ending_pass = 0x80000000u;
@@ -435,16 +441,42 @@ class protocol_list {
     /// it and take it off. Such a component destroyed under them is no pass that outlived it: their frames tell them.
     static constexpr std::uint32_t framed = 0x04000000u;
 
+    /// Room for one more. The list is as it was where the memory is refused.
+    QB_NOINLINE void
+    widen() {
+        const std::uint32_t            room = _room == 0u ? 1u : 2u * _room;
+        std::unique_ptr<IProtocol *[]> wider(new IProtocol *[room]);
+        std::copy_n(_owned.get(), _count, wider.get());
+        _owned = std::move(wider);
+        _room  = room;
+    }
+
+    /// The first protocol, out of the list.
+    [[nodiscard]] std::unique_ptr<IProtocol>
+    take_first() noexcept {
+        std::unique_ptr<IProtocol> first(_owned[0]);
+        std::copy(_owned.get() + 1, _owned.get() + _count, _owned.get());
+        --_count;
+        return first;
+    }
+
+    /// Gives the memory of an empty list back.
+    void
+    release_if_empty() noexcept {
+        if (_count == 0u) {
+            _owned.reset();
+            _room = 0u;
+        }
+    }
+
     QB_NOINLINE void
     destroy_ending() noexcept {
         while (_ending != 0u) {
-            std::unique_ptr<IProtocol> first = std::move(_owned.front());
-            _owned.erase(_owned.begin());
+            std::unique_ptr<IProtocol> first = take_first();
             --_ending;
             first.reset(); // may switch_protocol() / clear_protocols() on the component: the list is consistent here
         }
-        if (_owned.empty())
-            _owned.shrink_to_fit();
+        release_if_empty();
     }
 
     /// `destroy_ending()` for a component its protocols' destructors may destroy (`destructible_in_handlers`): `mark` --
@@ -454,15 +486,13 @@ class protocol_list {
     QB_NOINLINE bool
     destroy_ending(Mark const &mark) noexcept {
         while (_ending != 0u) {
-            std::unique_ptr<IProtocol> first = std::move(_owned.front());
-            _owned.erase(_owned.begin());
+            std::unique_ptr<IProtocol> first = take_first();
             --_ending;
             first.reset(); // program code: what it runs -- a loop, a handler -- may destroy the component
             if (mark.destroyed()) [[unlikely]]
                 return false;
         }
-        if (_owned.empty())
-            _owned.shrink_to_fit();
+        release_if_empty();
         return true;
     }
 
@@ -534,14 +564,18 @@ public:
         assert((_passes == 0u || (_passes & framed) != 0u)
                && "a protocol_pass() outlived its component: a pass is one call's scope -- or a protocol's "
                   "destructor destroyed the component that was ending it");
+        for (std::uint32_t i = 0u; i != _count; ++i) // front to back, the order they were switched in
+            delete _owned[i];
     }
-    protocol_list(protocol_list const &)            = delete; // `_ending` counts entries of this very vector: never copied nor moved
+    protocol_list(protocol_list const &)            = delete; // `_ending` counts entries of this very list: never copied nor moved
     protocol_list &operator=(protocol_list const &) = delete;
 
     /// Takes ownership of `protocol`, behind any ending ones.
     void
     push_back(std::unique_ptr<IProtocol> &&protocol) {
-        _owned.push_back(std::move(protocol));
+        if (_count == _room)
+            widen();
+        _owned[_count++] = protocol.release();
     }
 
     /// Ends every protocol owned: before it returns, or -- `in_dispatch` -- once the running dispatch has returned.
@@ -549,7 +583,7 @@ public:
     void
     clear(bool in_dispatch) noexcept {
         const bool joining = _ending != 0u;
-        _ending            = static_cast<std::uint32_t>(_owned.size());
+        _ending            = _count;
         if (in_dispatch || joining || _passes != 0u)
             return;
         destroy_ending();
@@ -561,7 +595,7 @@ public:
     void
     clear(bool in_dispatch, Mark const &mark) noexcept {
         const bool joining = _ending != 0u;
-        _ending            = static_cast<std::uint32_t>(_owned.size());
+        _ending            = _count;
         if (in_dispatch || joining || _passes != 0u)
             return;
         static_cast<void>(destroy_ending(mark));
