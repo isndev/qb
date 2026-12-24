@@ -33,9 +33,9 @@
  *     a slow CI tick cannot land outside the window), and the cancellation-point loop self-signals
  *     once it has made progress, so the kill is triggered by an observed iteration rather than a
  *     bare wall-clock window;
- *   - the `live_frames == baseline` leak check is extended to the `cancellable` and
- *     `child_token`/`cancellable_sleep` paths (which arm a detached timer — the more interesting
- *     reclamation case), not only the no-detached-timer `until_cancelled` path.
+ *   - the `live_frames == baseline` leak check is extended to the `cancellable` path (which arms a
+ *     detached timer — the more interesting reclamation case) and to the `child_token` /
+ *     `cancellable_sleep` one, not only the no-detached-timer `until_cancelled` path.
  *
  * Every in-coroutine effect is mirrored to a file-scope atomic reset before the run and asserted
  * AFTER `join()` (no pass-if-never-run).
@@ -600,14 +600,15 @@ TEST(ActorCoroutineScope, ActiveCountCountsScopedCoroutines) {
 }
 
 // ---------------------------------------------------------------------------
-// 11. Detached-timer reclamation (the real reclamation oracle for the paths
-//     that arm a detached helper). Unlike `until_cancelled()` (no helper),
-//     `ctx.cancellable(task)` and `ctx.child_token()` + `cancellable_sleep`
-//     spawn a DETACHED helper coroutine that parks on the full original
-//     duration. When the scope is cancelled mid-flight, that helper frame must
-//     be reclaimed too — not left parked until its (e.g. 2s) timer fires. Measure
-//     the frame drop inside the kill callback: ~VirtualCore now recycles the
-//     scheduler and would hide a cancellation leak in a post-join count.
+// 11. Detached-timer reclamation (the real reclamation oracle for the path
+//     that arms a detached helper). Unlike `until_cancelled()` (no helper),
+//     `ctx.cancellable(task)` spawns a DETACHED helper coroutine that parks on
+//     the full original duration. When the scope is cancelled mid-flight, that
+//     helper frame must be reclaimed too — not left parked until its (e.g. 2s)
+//     timer fires. Measure the frame drop inside the kill callback: ~VirtualCore
+//     now recycles the scheduler and would hide a cancellation leak in a
+//     post-join count. `cancellable_sleep` parks no helper: its timer stands in
+//     its own frame, which the second case counts.
 //
 //     The measurement is valid because start(false) runs core 0 on THIS thread,
 //     so the test thread's `thread_local live_frames` IS the worker's counter.
@@ -619,6 +620,7 @@ long
 live_frames_now() {
     return qb::io::async::detail::CoroutineFrameAllocator::live_frames;
 }
+std::atomic<long> g_frames_awake{-1};
 std::atomic<long> g_frames_before_kill{-1};
 std::atomic<long> g_frames_after_kill{-1};
 std::atomic<bool> g_helper_started{false};
@@ -680,8 +682,10 @@ public:
         spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             auto child = ctx.child_token();
             try {
+                co_await qb::io::async::sleep(0ms); // the frame of onInit() is gone after it
+                g_frames_awake = live_frames_now();
                 g_helper_started.store(true, std::memory_order_release);
-                co_await qb::io::async::cancellable_sleep(2s, child); // arms a detached timer_task
+                co_await qb::io::async::cancellable_sleep(2s, child); // one coroutine, its timer in its frame
             } catch (const qb::io::async::cancelled_error &) {
             }
         });
@@ -689,8 +693,8 @@ public:
     }
     void
     on(qb::LoopEvent const &) override {
-        // run_ready() finishes before the core's LoopEvent callback, so the timer_task has
-        // been spawned and drained to its sleep before this can observe g_helper_started.
+        // run_ready() finishes before the core's LoopEvent callback, so the coroutine sleeps
+        // before this can observe g_helper_started.
         if (!g_helper_started.load(std::memory_order_acquire))
             return;
         g_frames_before_kill = live_frames_now();
@@ -699,10 +703,10 @@ public:
     }
 };
 
-TEST(ActorCoroutineScope, CancellableSleepDetachedTimerReclaimedNoLeak) {
-    g_frames_before_kill = g_frames_after_kill = -1;
-    g_helper_started                           = false;
-    const long baseline                        = live_frames_now();
+TEST(ActorCoroutineScope, CancellableSleepIsOneFrameAndLeaksNone) {
+    g_frames_awake = g_frames_before_kill = g_frames_after_kill = -1;
+    g_helper_started                                            = false;
+    const long baseline                                         = live_frames_now();
     {
         qb::Main main;
         main.addActor<ChildSleepLeakActor>(0);
@@ -712,8 +716,9 @@ TEST(ActorCoroutineScope, CancellableSleepDetachedTimerReclaimedNoLeak) {
     }
     const long before = g_frames_before_kill.load();
     const long after  = g_frames_after_kill.load();
-    ASSERT_GE(before, baseline + 1) << "the detached timer must be armed before kill";
-    EXPECT_EQ(before - after, 1) << "kill must reclaim the timer frame before core teardown can recycle it";
+    ASSERT_GE(before, baseline + 1) << "the coroutine must sleep before the kill";
+    EXPECT_EQ(before, g_frames_awake.load() + 1) << "the sleep must be one coroutine: its timer stands in its frame";
+    EXPECT_EQ(before - after, 0) << "the kill wakes the sleeper: its frame ends when it resumes, not under the kill";
     EXPECT_EQ(live_frames_now(), baseline) << "no coroutine frame may survive the engine";
 }
 
