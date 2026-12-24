@@ -707,8 +707,8 @@ linked_child_token(const cancellation_token &parent) {
 struct cancellation_awaiter {
     static constexpr char const *qb_suspension_kind = "cancellation"; ///< suspension tracking (coroutine/tracking.h)
 
-    cancellation_token      token;
-    std::coroutine_handle<> _handle;
+    cancellation_token  token;
+    detail::queued_wait wait{};
     // An embedded hook, linked by its address: no `std::function`, no allocation, O(1) both ways. No liveness flag:
     // the destructor unlinks it and `cancel()` detaches a hook before firing it, so it never fires once this awaiter
     // is gone, even when the teardown happens INSIDE `cancel()` (a when_any loser reclaimed by an earlier hook).
@@ -718,7 +718,7 @@ struct cancellation_awaiter {
     // non-aggregate, so the brace-init in check_cancelled() needs a constructor.
     cancellation_awaiter(cancellation_token t, std::coroutine_handle<> h)
         : token(std::move(t))
-        , _handle(h) {}
+        , wait{h} {}
 
     [[nodiscard]] bool
     await_ready() const {
@@ -728,13 +728,16 @@ struct cancellation_awaiter {
     void
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _handle = h;
+        wait.handle = h;
         (void) token.link(_hook);
     }
 
-    void
+    QB_GNU_ALWAYS_INLINE void
     await_resume() {
-        token.throw_if_cancelled();
+        wait.leave();
+        // Keep the throw in the awaiting frame, saving a frame of unwinding on every cancellation.
+        if (token.is_cancelled())
+            throw cancelled_error();
     }
 
     // Neither copyable nor movable (Huly QB-1000): its destructor removes the registration the live wait holds, so a
@@ -773,7 +776,8 @@ check_cancelled(const cancellation_token &token) {
 struct yield_awaiter {
     static constexpr char const *qb_suspension_kind = "yield"; ///< suspension tracking (coroutine/tracking.h)
 
-    cancellation_token token;
+    cancellation_token  token;
+    detail::queued_wait wait{};
 
     [[nodiscard]] bool
     await_ready() const {
@@ -783,11 +787,13 @@ struct yield_awaiter {
     void
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        enqueue_for_later_via_current(h);
+        wait.handle = h;
+        wait.yield();
     }
 
     void
     await_resume() {
+        wait.leave();
         token.throw_if_cancelled();
     }
 };
@@ -816,11 +822,11 @@ yield_or_cancel(const cancellation_token &token) {
 template <typename T>
 class cancellable_operation {
     struct shared_state {
-        task<T>                 inner_task;
-        std::optional<T>        result;
-        std::exception_ptr      error;            ///< inner task exception, propagated on resume
-        bool                    task_done{false}; // single-thread: no atomic needed
-        std::coroutine_handle<> continuation;
+        task<T>             inner_task;
+        std::optional<T>    result;
+        std::exception_ptr  error;            ///< inner task exception, propagated on resume
+        bool                task_done{false}; // single-thread: no atomic needed
+        detail::queued_wait continuation;
         // The detached task_runner driving inner_task. On early cancel we tear it
         // down through this handle (then drop inner_task) so both frames + the
         // inner op's watcher are reclaimed immediately instead of lingering.
@@ -868,12 +874,12 @@ public:
             _hook.unlink();
             // Destroyed while the inner op is still in flight (e.g. a when_any/race loser reclaim
             // with no cancel): the detached task_runner still holds `state` and would later
-            // schedule_via_current(state->continuation) on our freed frame. Tear it down and null
+            // queue the continuation of our freed frame. Tear it down and null
             // the continuation so nothing resumes a dead frame. This mirrors the cancel hook's
             // teardown; the task_done guard makes it a no-op on normal completion / after a cancel.
             if (state && !state->task_done) {
-                state->task_done    = true;
-                state->continuation = {};
+                state->task_done           = true;
+                state->continuation.handle = {};
                 // Destroy the runner FIRST (inner_task's continuation_ points at the runner frame),
                 // scrub the inner frame from the scheduler queues, then drop the inner task — exact
                 // order of the cancel hook.
@@ -890,11 +896,11 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
-        void
+        QB_GNU_ALWAYS_INLINE void
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            state->continuation  = h;
-            state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
+            state->continuation.handle = h;
+            state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
         }
@@ -921,13 +927,14 @@ public:
                 if (auto ih = s->inner_task.handle())
                     detail::cleanup_forget(ih);
                 s->inner_task = task<T>{};
-                if (s->continuation)
-                    schedule_via_current(s->continuation);
+                if (s->continuation.handle)
+                    s->continuation.wake();
             }
         }
 
-        T
+        QB_GNU_ALWAYS_INLINE T
         await_resume() {
+            state->continuation.leave();
             // Cancellation takes priority: if the caller asked for throwing
             // cancellation and a cancel signal raced with completion, we
             // honor the cancellation contract.
@@ -959,8 +966,8 @@ public:
             }
             if (!state->task_done) {
                 state->task_done = true;
-                if (state->continuation)
-                    schedule_via_current(state->continuation);
+                if (state->continuation.handle)
+                    state->continuation.wake();
             }
         }
     };
@@ -975,10 +982,10 @@ public:
 template <>
 class cancellable_operation<void> {
     struct shared_state {
-        task<void>              inner_task;
-        std::exception_ptr      error;            ///< inner task exception, propagated on resume
-        bool                    task_done{false}; // single-thread
-        std::coroutine_handle<> continuation;
+        task<void>          inner_task;
+        std::exception_ptr  error;            ///< inner task exception, propagated on resume
+        bool                task_done{false}; // single-thread
+        detail::queued_wait continuation;
         // See the non-void specialization: the detached task_runner driving
         // inner_task, torn down (with inner_task) on early cancel.
         std::coroutine_handle<> runner_handle{};
@@ -1023,8 +1030,8 @@ public:
             // cancel): tear down the detached runner + inner task and null the continuation so the
             // runner's late completion cannot resume our freed frame. See the non-void overload.
             if (state && !state->task_done) {
-                state->task_done    = true;
-                state->continuation = {};
+                state->task_done           = true;
+                state->continuation.handle = {};
                 if (state->runner_handle)
                     detail::cleanup_cancel_spawned(std::exchange(state->runner_handle, {}));
                 if (auto ih = state->inner_task.handle())
@@ -1038,11 +1045,11 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
-        void
+        QB_GNU_ALWAYS_INLINE void
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            state->continuation  = h;
-            state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
+            state->continuation.handle = h;
+            state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
         }
@@ -1062,13 +1069,14 @@ public:
                 if (auto ih = s->inner_task.handle())
                     detail::cleanup_forget(ih);
                 s->inner_task = task<void>{};
-                if (s->continuation)
-                    schedule_via_current(s->continuation);
+                if (s->continuation.handle)
+                    s->continuation.wake();
             }
         }
 
-        void
+        QB_GNU_ALWAYS_INLINE void
         await_resume() {
+            state->continuation.leave();
             if (token.is_cancelled() && throw_on_cancel)
                 throw cancelled_error();
             // Propagate inner-task exceptions (void overload).
@@ -1087,8 +1095,8 @@ public:
             }
             if (!state->task_done) {
                 state->task_done = true;
-                if (state->continuation)
-                    schedule_via_current(state->continuation);
+                if (state->continuation.handle)
+                    state->continuation.wake();
             }
         }
     };
@@ -1231,9 +1239,9 @@ cancellable_sleep(qb::duration duration, cancellation_token token) {
 
 namespace detail {
 struct with_deadline_timeout_state {
-    bool                    completed{false}; // single-thread
-    int                     result{0};
-    std::coroutine_handle<> handle;
+    bool        completed{false}; // single-thread
+    int         result{0};
+    queued_wait wait{};
     // The detached deadline_timer_task driving the timeout sleep. Torn down the
     // instant this branch is resolved by another path — a cancel, or (the common
     // case) the operation winning the `when_any` race, which destroys this awaiter's
@@ -1292,7 +1300,7 @@ struct with_deadline_timeout_awaiter {
     void
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        state->handle = h;
+        state->wait.handle = h;
         (void) token.link(_hook);
 
         auto now       = std::chrono::steady_clock::now();
@@ -1301,7 +1309,7 @@ struct with_deadline_timeout_awaiter {
             if (!state->completed) {
                 state->completed = true;
                 state->result    = 0;
-                schedule_via_current(h);
+                state->wait.wake();
             }
             return;
         }
@@ -1313,6 +1321,7 @@ struct with_deadline_timeout_awaiter {
 
     int
     await_resume() const {
+        state->wait.leave();
         return state->result;
     }
 
@@ -1327,7 +1336,7 @@ private:
             // leaving it parked on the full remaining-until-deadline sleep.
             if (s->timer_handle)
                 detail::cleanup_cancel_spawned(std::exchange(s->timer_handle, {}));
-            schedule_via_current(s->handle);
+            s->wait.wake();
         }
     }
 
@@ -1341,7 +1350,7 @@ private:
         if (!s->completed) {
             s->completed = true;
             s->result    = 0;
-            schedule_via_current(s->handle);
+            s->wait.wake();
         }
     }
 };
@@ -1427,7 +1436,7 @@ with_deadline(task<T> &&operation, std::chrono::steady_clock::time_point deadlin
 // `cancel()` fired the hook of a `check_cancelled()` wait: queue its coroutine, which resumes into `cancelled_error`.
 inline void
 cancellation_awaiter::on_token_cancelled(void *self) noexcept {
-    schedule_via_current(static_cast<cancellation_awaiter *>(self)->_handle);
+    static_cast<cancellation_awaiter *>(self)->wait.wake();
 }
 
 inline cancellation_token::callback_slots::slot &

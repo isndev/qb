@@ -1425,4 +1425,323 @@ TEST_F(ChannelLoopOps, AQueuedLockReturnedByADestroyedWaiterIsGrantedInOrder) {
     EXPECT_FALSE(m.is_locked());
 }
 
+class AServedWait : public ::testing::TestWithParam<bool> {
+protected:
+    void
+    SetUp() override {
+        qb::io::test::reset_async_context();
+    }
+
+    void
+    TearDown() override {
+        listener::current.clear();
+    }
+
+    template <typename Start, typename Serve>
+    void
+    check(Start start, Serve serve, int expected = 1, bool other_scheduler = false) {
+        CoroutineScheduler &own = coro_scheduler();
+        CoroutineScheduler  other;
+        auto               &queue = other_scheduler ? other : own;
+        two_waits           w;
+        auto                held = w.wait_then_park(
+            [&] {
+                if constexpr (detail::is_task_v<decltype(start())>)
+                    return w.keep_handle(start());
+                else
+                    return start();
+            },
+            GetParam());
+        held.handle().resume();
+        ASSERT_EQ(w.went_on, 0);
+        // A timed operation registers with own. Its destructor already forgets it there. Wake it on
+        // another scheduler, so that forgetting the registration alone cannot make this case pass.
+        CoroutineScheduler::set_current(&queue);
+        serve();
+        CoroutineScheduler::set_current(&own);
+        ASSERT_EQ(w.went_on, 0);
+        ASSERT_EQ(queue.pending_count(), 1u);
+        std::coroutine_handle<> const h = w.leaf ? w.leaf : held.handle();
+        h.resume();
+        EXPECT_EQ(w.went_on, 1);
+        EXPECT_EQ(w.result, expected);
+        EXPECT_EQ(queue.pending_count(), 0u);
+        EXPECT_EQ(own.pending_count(), 0u);
+        if (w.leaf && (queue.has_ready() || own.has_ready())) {
+            // A regression: the temporary task may already have freed this frame.
+            queue.forget(h);
+            own.forget(h);
+        }
+        EXPECT_EQ(queue.run_ready(), 0u);
+        EXPECT_EQ(own.run_ready(), 0u);
+        EXPECT_EQ(w.came_back, 0);
+    }
+};
+
+TEST_P(AServedWait, Receive) {
+    channel<int> ch;
+    check([&] { return ch.recv(); }, [&] { EXPECT_TRUE(ch.try_send(7)); }, 7);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_P(AServedWait, Send) {
+    channel<int> ch(1);
+    ASSERT_TRUE(ch.try_send(3));
+    check([&] { return ch.send(7); }, [&] { EXPECT_EQ(ch.try_recv(), 3); });
+    EXPECT_EQ(ch.try_recv(), 7);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_P(AServedWait, Select) {
+    channel<int> a, b;
+    check([&] { return select(a, b); }, [&] { EXPECT_TRUE(b.try_send(7)); }, 17);
+    EXPECT_FALSE(a.try_send(3));
+    EXPECT_FALSE(b.try_recv());
+}
+
+TEST_P(AServedWait, SelectVector) {
+    channel<int> a, b;
+    check([&] { return select(std::vector<channel<int> *>{&a, &b}); }, [&] { EXPECT_TRUE(b.try_send(7)); }, 17);
+    EXPECT_FALSE(a.try_send(3));
+    EXPECT_FALSE(b.try_recv());
+}
+
+TEST_P(AServedWait, Acquire) {
+    semaphore sem;
+    ASSERT_TRUE(sem.try_acquire());
+    check([&] { return sem.acquire(); }, [&] { sem.release(); });
+    EXPECT_FALSE(sem.try_acquire());
+    sem.release();
+    EXPECT_EQ(sem.available_permits(), 1u);
+}
+
+TEST_P(AServedWait, AcquireThenCancelled) {
+    semaphore          sem;
+    cancellation_token token;
+    ASSERT_TRUE(sem.try_acquire());
+    check([&] { return sem.acquire(token); },
+          [&] {
+              sem.release();
+              token.cancel();
+          });
+    EXPECT_FALSE(sem.try_acquire());
+    sem.release();
+    EXPECT_EQ(sem.available_permits(), 1u);
+}
+
+TEST_P(AServedWait, CancelledBeforeGrant) {
+    semaphore          sem;
+    cancellation_token token;
+    ASSERT_TRUE(sem.try_acquire());
+    check([&] { return sem.acquire(token); }, [&] { token.cancel(); }, -1);
+    sem.release();
+    EXPECT_EQ(sem.available_permits(), 1u);
+}
+
+TEST_P(AServedWait, Mutex) {
+    async_mutex m;
+    ASSERT_TRUE(m.try_lock());
+    check([&] { return m.lock(); }, [&] { m.unlock(); });
+    EXPECT_FALSE(m.try_lock());
+    m.unlock();
+}
+
+TEST_P(AServedWait, ReadLock) {
+    async_rw_lock rw;
+    ASSERT_TRUE(rw.lock_write().await_ready());
+    check([&] { return rw.lock_read(); }, [&] { rw.unlock_write(); });
+    EXPECT_FALSE(rw.lock_write().await_ready());
+    rw.unlock_read();
+    EXPECT_TRUE(rw.lock_write().await_ready());
+    rw.unlock_write();
+}
+
+TEST_P(AServedWait, WriteLock) {
+    async_rw_lock rw;
+    ASSERT_TRUE(rw.lock_read().await_ready());
+    check([&] { return rw.lock_write(); }, [&] { rw.unlock_read(); });
+    EXPECT_FALSE(rw.lock_read().await_ready());
+    rw.unlock_write();
+    EXPECT_TRUE(rw.lock_read().await_ready());
+    rw.unlock_read();
+}
+
+TEST_P(AServedWait, LastArrival) {
+    barrier b(1);
+    check([&] { return b.arrive_and_wait(); }, [] {});
+}
+
+TEST_P(AServedWait, Latch) {
+    async_latch latch(1);
+    check([&] { return latch.wait(); }, [&] { latch.count_down(); });
+}
+
+TEST_P(AServedWait, ManualEvent) {
+    async_event event;
+    check([&] { return event.wait(); }, [&] { event.set(); });
+    EXPECT_TRUE(event.is_set());
+}
+
+TEST_P(AServedWait, AutoEvent) {
+    async_event event(true);
+    check([&] { return event.wait(); }, [&] { event.set(); });
+    EXPECT_FALSE(event.is_set());
+}
+
+TEST_P(AServedWait, Yield) {
+    cancellation_token token;
+    check([&] { return yield_or_cancel(token); }, [] {});
+}
+
+TEST_P(AServedWait, YieldThenCancelled) {
+    cancellation_token token;
+    check([&] { return yield_or_cancel(token); }, [&] { token.cancel(); }, -1);
+}
+
+TEST_P(AServedWait, CheckCancelled) {
+    cancellation_token token;
+    check([&] { return check_cancelled(token); }, [&] { token.cancel(); }, -1);
+}
+
+TEST_P(AServedWait, Closed) {
+    channel<int> ch;
+    check([&] { return ch.recv(); }, [&] { ch.close(); }, 0);
+    channel<int> out;
+    check([&] { return out.send(7); }, [&] { out.close(); }, -2);
+    channel<int> a, b;
+    check([&] { return select(a, b); }, [&] { b.close(); }, 0);
+}
+
+TEST_P(AServedWait, FailedHandOff) {
+    channel<move_may_throw> ch(1);
+    ASSERT_TRUE(ch.try_send(3));
+    check([&] { return ch.send(7); },
+          [&] {
+              move_may_throw::throw_on = 7;
+              EXPECT_TRUE(ch.try_recv());
+              move_may_throw::disarm();
+          },
+          -3);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_P(AServedWait, ReceiveFor) {
+    channel<int> ch;
+    check([&] { return ch.recv_for(3600s); }, [&] { EXPECT_TRUE(ch.try_send(7)); }, 7, true);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_P(AServedWait, SendFor) {
+    channel<int> ch(1);
+    ASSERT_TRUE(ch.try_send(3));
+    check([&] { return ch.send_for(7, 3600s); }, [&] { EXPECT_EQ(ch.try_recv(), 3); }, 1, true);
+    EXPECT_EQ(ch.try_recv(), 7);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+TEST_P(AServedWait, ZeroTimeout) {
+    channel<int> ch;
+    check([&] { return ch.recv_for(0ms); }, [] {}, 0);
+    check([&] { return ch.send_for(7, 0ms); }, [] {}, 0);
+    check([&] { return ch.recv_for(0ms); }, [&] { EXPECT_TRUE(ch.try_send(7)); }, 7);
+}
+
+TEST_P(AServedWait, ZeroTimeoutServedOnAnotherScheduler) {
+    channel<int> ch;
+    check([&] { return ch.recv_for(0ms); }, [&] { EXPECT_TRUE(ch.try_send(7)); }, 7, true);
+    channel<int> full(1);
+    ASSERT_TRUE(full.try_send(3));
+    check([&] { return full.send_for(7, 0ms); }, [&] { EXPECT_EQ(full.try_recv(), 3); }, 1, true);
+    EXPECT_EQ(full.try_recv(), 7);
+    EXPECT_FALSE(full.try_recv());
+}
+
+TEST_P(AServedWait, Watchdog) {
+    channel<int> ch;
+    auto const   expire = [] {
+        ev_run(static_cast<struct ev_loop *>(listener::current.loop()), EVRUN_ONCE);
+    };
+    check([&] { return ch.recv_for(1ms); }, expire, 0, true);
+    check([&] { return ch.send_for(7, 1ms); }, expire, 0, true);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+inline task<int>
+seven() {
+    co_return 7;
+}
+
+inline task<void>
+nothing() {
+    co_return;
+}
+
+TEST_P(AServedWait, CancellableResult) {
+    cancellation_token token;
+    check([&] { return make_cancellable(seven(), token).operator co_await(); }, [] { EXPECT_EQ(coro_scheduler().run_ready(1), 1u); }, 7);
+}
+
+TEST_P(AServedWait, CancellableVoid) {
+    cancellation_token token;
+    check([&] { return make_cancellable(nothing(), token).operator co_await(); }, [&] { token.cancel(); }, -1);
+}
+
+TEST_P(AServedWait, Deadline) {
+    cancellation_token token;
+    check(
+        [&] {
+            return detail::with_deadline_timeout_awaiter{
+                std::make_shared<detail::with_deadline_timeout_state>(), std::chrono::steady_clock::now() + 1h, token
+            };
+        },
+        [&] { token.cancel(); });
+}
+
+TEST_P(AServedWait, ServedBeforeTheWatchdog) {
+    channel<int> ch;
+    check([&] { return ch.recv_for(1ms); },
+          [&] {
+              EXPECT_TRUE(ch.try_send(7));
+              ev_run(static_cast<struct ev_loop *>(listener::current.loop()), EVRUN_ONCE);
+          },
+          7, true);
+}
+
+TEST_P(AServedWait, AnotherScheduler) {
+    async_event event;
+    check([&] { return event.wait(); }, [&] { event.set(); }, 1, true);
+}
+
+TEST_F(ChannelLoopOps, AReceiverResumedByHandLeavesTheNextWakeBehindTheSecondReceiver) {
+    channel<int> ch;
+    auto        &queue = coro_scheduler();
+    two_waits    first, second;
+    auto         recv = [&] {
+        return ch.recv();
+    };
+    auto a = first.wait_then_park(recv, true);
+    auto b = second.wait_then_park(recv, false);
+    a.handle().resume();
+    b.handle().resume();
+    ASSERT_TRUE(ch.try_send(7));
+    queue.schedule_resume(a.handle()); // the only queued handle is already in flight
+    ASSERT_EQ(queue.pending_count(), 1u);
+    ASSERT_TRUE(ch.try_send(8));
+    ASSERT_EQ(queue.pending_count(), 2u);
+    a.handle().resume();
+    EXPECT_EQ(first.result, 7);
+    EXPECT_EQ(queue.pending_count(), 1u);
+    queue.schedule_resume(b.handle()); // already queued, even after the first left
+    EXPECT_EQ(queue.pending_count(), 1u);
+    queue.schedule_resume(a.handle()); // the second suspension now has a wake of its own
+    EXPECT_EQ(queue.run_ready(1), 1u);
+    EXPECT_EQ(second.result, 8);
+    EXPECT_EQ(first.came_back, 0);
+    EXPECT_EQ(queue.run_ready(), 1u);
+    EXPECT_EQ(first.came_back, 1);
+    EXPECT_FALSE(ch.try_recv());
+}
+
+INSTANTIATE_TEST_SUITE_P(Each, AServedWait, ::testing::Bool(), [](auto const &info) { return info.param ? "Named" : "Temporary"; });
+
 } // namespace channel_sync_ops_test

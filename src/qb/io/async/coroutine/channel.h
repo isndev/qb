@@ -80,6 +80,7 @@ struct channel_select_state {
     bool                    closed{false}; ///< true when the winning channel was closed
     std::any                value;
     std::coroutine_handle<> outer{};
+    detail::queued_wait     wait{};
 
     void
     resolve(size_t idx, std::any v, bool ch_closed = false) {
@@ -89,8 +90,14 @@ struct channel_select_state {
             value    = std::move(v);
             closed   = ch_closed;
             if (outer)
-                schedule_via_current(std::exchange(outer, {}));
+                wake(std::exchange(outer, {}));
         }
+    }
+
+    void
+    wake(std::coroutine_handle<> h) noexcept {
+        wait.handle = h;
+        wait.wake_channel();
     }
 };
 
@@ -193,13 +200,13 @@ public:
     };
 
     struct send_waiter_entry : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_slot> {
-        std::coroutine_handle<> handle{};
-        bool                   *guard{nullptr};     // send_for only: the awaiter's own flag, set by the wake, the watchdog, close()
-        T                      *value{nullptr};     // the parked sender's value, handed over by wake_one_sender()
-        bool                   *delivered{nullptr}; // set by wake_one_sender() once `value` is handed over
-        send_waiter_entry      *prev{nullptr};
-        send_waiter_entry      *next{nullptr};
-        bool                    linked{false};
+        detail::queued_wait *wait{nullptr};      // the parked sender keeps the place of its wake
+        bool                *guard{nullptr};     // send_for only: the awaiter's own flag, set by the wake, the watchdog, close()
+        T                   *value{nullptr};     // the parked sender's value, handed over by wake_one_sender()
+        bool                *delivered{nullptr}; // set by wake_one_sender() once `value` is handed over
+        send_waiter_entry   *prev{nullptr};
+        send_waiter_entry   *next{nullptr};
+        bool                 linked{false};
     };
 
     /**
@@ -230,6 +237,7 @@ public:
         channel              &ch;
         T                     value;
         bool                  _completed = false;
+        detail::queued_wait   _wait{};
         send_waiter_entry     _entry{};  ///< our node in ch's list of senders while parked (Huly QB-273)
         std::shared_ptr<bool> _ch_alive; ///< channel liveness; skip ch access when false
 
@@ -281,7 +289,8 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            _entry.handle    = h;
+            _wait.handle     = h;
+            _entry.wait      = &_wait;
             _entry.value     = std::addressof(value);
             _entry.delivered = &_completed;
             if constexpr (!handoff_nothrow)
@@ -291,6 +300,7 @@ public:
 
         QB_GNU_ALWAYS_INLINE void
         await_resume() {
+            _wait.leave();
             // The wake's hand-off of our value threw: ours to know, and no one else's (the room went to the next sender).
             if constexpr (!handoff_nothrow)
                 if (this->_handoff_failure)
@@ -329,14 +339,14 @@ public:
     struct recv_awaiter {
         static constexpr char const *qb_suspension_kind = "channel recv"; ///< suspension tracking (coroutine/tracking.h)
 
-        channel                &ch;
-        std::optional<T>        _result;
-        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        bool                    _parked  = false; ///< in ch's receivers: cleared by the hand-off, close() and retraction
-        std::shared_ptr<bool>   _ch_alive;        ///< channel liveness; skip ch access when false
-        std::coroutine_handle<> _handle{};        ///< while parked: the coroutine the hand-off resumes
-        recv_awaiter           *_prev = nullptr;  ///< ch's receivers: an intrusive FIFO, this awaiter its own node
-        recv_awaiter           *_next = nullptr;
+        channel              &ch;
+        std::optional<T>      _result;
+        bool                  _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
+        bool                  _parked  = false; ///< in ch's receivers: cleared by the hand-off, close() and retraction
+        std::shared_ptr<bool> _ch_alive;        ///< channel liveness; skip ch access when false
+        detail::queued_wait   _wait{};
+        recv_awaiter         *_prev = nullptr; ///< ch's receivers: an intrusive FIFO, this awaiter its own node
+        recv_awaiter         *_next = nullptr;
 
         // Explicit constructor: the deleted copy below (a user-declared constructor) makes this a
         // non-aggregate, so recv() needs a constructor for brace-init.
@@ -396,15 +406,16 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            _wait.handle = h;
             if (!ch._buffer.empty()) {
                 _result = std::move(ch._buffer.front());
                 ch._buffer.pop_front();
                 ch.wake_one_sender();
-                schedule_via_current(h);
+                _wait.wake();
             } else if (ch._closed) {
-                schedule_via_current(h);
+                _wait.wake();
             } else {
-                ch.link_receiver(*this, h); // at the tail: receivers are served in the order they parked
+                ch.link_receiver(*this); // at the tail: receivers are served in the order they parked
                 // Rendezvous (capacity==0) sender-first: if a sender is already parked,
                 // wake one -- the wake hands its value straight to this newly parked receiver.
                 ch.wake_one_sender();
@@ -414,6 +425,7 @@ public:
         QB_GNU_ALWAYS_INLINE
         std::optional<T>
         await_resume() {
+            _wait.leave();
             _resumed = true; // consumed normally → the dtor must not re-buffer the moved-from _result
             // The channel was destroyed while we were parked (close() scheduled this resume, ~channel then freed the
             // channel): return nullopt — the documented "channel closed" result — without touching the freed channel.
@@ -490,9 +502,9 @@ public:
         if (_closed)
             return;
         _closed = true;
-        while (auto *const receiver = _recv_head) {  // each parked receiver, in the order it parked
-            unlink_receiver(*receiver);              // not parked any more: its destructor retracts nothing
-            schedule_via_current(receiver->_handle); // it resumes into nullopt
+        while (auto *const receiver = _recv_head) { // each parked receiver, in the order it parked
+            unlink_receiver(*receiver);             // not parked any more: its destructor retracts nothing
+            receiver->_wait.wake();                 // it resumes into nullopt
         }
         // (the senders' and the select waiters' lists, below, are emptied the same way)
         while (auto *entry = _send_head) {
@@ -501,7 +513,7 @@ public:
                 continue;
             if (entry->guard)
                 *entry->guard = true;
-            schedule_via_current(entry->handle);
+            entry->wait->wake_channel();
         }
         // Notify select waiters with "closed" signal
         while (auto *entry = _select_head) {
@@ -779,7 +791,7 @@ public:
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "channel recv");
                 if (state.resolved) {
-                    schedule_via_current(h);
+                    state.wake(h);
                     return;
                 }
                 state.outer = h;
@@ -794,7 +806,8 @@ public:
                 if (timeout_ms.count() <= 0) {
                     // A zero or negative timeout is one cooperative turn, not a kernel timer (timer_awaiter's
                     // rule): back of the ready queue; still unresolved when we resume = timed out.
-                    enqueue_for_later_via_current(h);
+                    state.wait.handle = h;
+                    state.wait.yield();
                     return;
                 }
                 // Parked on a watcher: in the scheduler's suspended set while armed, as timer_awaiter is -- so
@@ -813,9 +826,11 @@ public:
 
             std::optional<T>
             await_resume() {
+                state.wait.leave();
                 _resumed = true; // consumed normally → the dtor must not re-buffer the value
                 disarm();
                 unregister_suspended();
+                _scheduler = nullptr; // the registration and the wake are both gone, nothing left for the destructor
                 if (!state.resolved) {
                     // The cooperative turn of a zero timeout ended with nobody delivering: a timeout.
                     state.resolved = true;
@@ -849,7 +864,7 @@ public:
                 self->state.winner   = 1;
                 self->unregister();
                 self->unregister_suspended(); // out of the suspended set before the resume is queued (on_event_ready)
-                schedule_via_current(std::exchange(self->state.outer, {}));
+                self->state.wake(std::exchange(self->state.outer, {}));
             }
         };
 
@@ -896,18 +911,18 @@ public:
         // stopped when the wait ends and the node unlinked from the channel's sender list by the timeout or the destructor
         // while the channel lives. No shared flag, no spawned timer coroutine, no allocation.
         struct timed_send_awaiter : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_held> {
-            channel<T>             &ch;
-            T                       val;
-            qb::duration            timeout_ms;
-            ev_timer                watchdog{};
-            ev::loop_ref            loop;                 ///< the loop the watchdog is armed on: `listener::current`'s (Huly QB-197)
-            CoroutineScheduler     *_scheduler = nullptr; ///< where the frame is registered while armed (timer_awaiter's rule)
-            std::coroutine_handle<> _handle{};
-            send_waiter_entry       _entry{};           ///< our node in ch's list of senders while parked
-            bool                    _guard     = false; ///< set by whichever ends the wait; `send_waiter_entry::guard` points here
-            bool                    _delivered = false; ///< set by wake_one_sender() when it hands `val` over
-            bool                    _armed     = false; ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
-            std::shared_ptr<bool>   _ch_alive;          ///< channel liveness; skip ch access when false
+            channel<T>           &ch;
+            T                     val;
+            qb::duration          timeout_ms;
+            ev_timer              watchdog{};
+            ev::loop_ref          loop;                 ///< the loop the watchdog is armed on: `listener::current`'s (Huly QB-197)
+            CoroutineScheduler   *_scheduler = nullptr; ///< where the frame is registered while armed (timer_awaiter's rule)
+            detail::queued_wait   _wait{};
+            send_waiter_entry     _entry{};           ///< our node in ch's list of senders while parked
+            bool                  _guard     = false; ///< set by whichever ends the wait; `send_waiter_entry::guard` points here
+            bool                  _delivered = false; ///< set by wake_one_sender() when it hands `val` over
+            bool                  _armed     = false; ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
+            std::shared_ptr<bool> _ch_alive;          ///< channel liveness; skip ch access when false
 
             timed_send_awaiter(channel<T> &c, T v, qb::duration t)
                 : ch(c)
@@ -930,7 +945,7 @@ public:
 
             ~timed_send_awaiter() {
                 if (_scheduler)
-                    forget_frame_from(_scheduler, _handle); // timer_awaiter's unschedule(): see ~timed_recv_awaiter
+                    forget_frame_from(_scheduler, _wait.handle); // timer_awaiter's unschedule(): see ~timed_recv_awaiter
                 disarm();
                 if (!_guard) {
                     _guard = true;
@@ -951,7 +966,7 @@ public:
             void
             unregister_suspended() noexcept {
                 if (_scheduler)
-                    unregister_suspended_from(_scheduler, _handle);
+                    unregister_suspended_from(_scheduler, _wait.handle);
             }
 
             /// Unlink our node from the channel's list, if it still hangs there and the channel lives.
@@ -969,8 +984,8 @@ public:
             void
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "channel send");
-                _handle          = h;
-                _entry.handle    = h;
+                _wait.handle     = h;
+                _entry.wait      = &_wait;
                 _entry.guard     = &_guard;
                 _entry.value     = std::addressof(val);
                 _entry.delivered = &_delivered;
@@ -980,7 +995,7 @@ public:
                 if (timeout_ms.count() <= 0) {
                     // One cooperative turn, not a kernel timer (timer_awaiter's rule): a wake in that turn still
                     // hands `val` over; still parked when we resume = timed out.
-                    enqueue_for_later_via_current(h);
+                    _wait.yield();
                     return;
                 }
                 _scheduler = CoroutineScheduler::current_ptr(); // registered while armed: see timed_recv_awaiter
@@ -1000,6 +1015,8 @@ public:
             await_resume() noexcept(handoff_nothrow) {
                 disarm();
                 unregister_suspended();
+                _wait.leave();
+                _scheduler = nullptr; // the registration and the wake are both gone, nothing left for the destructor
                 if (!_guard) {
                     // The cooperative turn of a zero timeout ended without a hand-off: a timeout.
                     _guard = true;
@@ -1021,7 +1038,7 @@ public:
                 self->_guard = true;
                 self->unregister();
                 self->unregister_suspended(); // out of the suspended set before the resume is queued (on_event_ready)
-                schedule_via_current(self->_handle);
+                self->_wait.wake();
             }
         };
 
@@ -1118,8 +1135,8 @@ private:
     }
 
     size_t _capacity;
-    void   link_receiver(recv_awaiter &receiver, std::coroutine_handle<> h) noexcept; // the receivers' list, defined at
-    void   unlink_receiver(recv_awaiter &receiver) noexcept;                          // the end of this file: O(1) each
+    void   link_receiver(recv_awaiter &receiver) noexcept;   // the receivers' list, defined at
+    void   unlink_receiver(recv_awaiter &receiver) noexcept; // the end of this file: O(1) each
     /**
      * @brief Hand `value` to whoever can take it NOW: the first waiting receiver, else the first live `select()` /
      *        `recv_for()` waiter, else a free buffer slot.
@@ -1136,7 +1153,7 @@ private:
             // Handed the value BEFORE it is unlinked: a copy or a move that throws leaves it parked, first.
             receiver->_result = std::forward<U>(value);
             unlink_receiver(*receiver); // then its destructor knows it is not parked any more
-            schedule_via_current(receiver->_handle);
+            receiver->_wait.wake();
             return true;
         }
         if (offer_to_select_waiter(std::forward<U>(value)))
@@ -1193,9 +1210,8 @@ private:
             *entry->delivered = true;
             if (entry->guard)
                 *entry->guard = true; // its watchdog must not resume it a second time
-            const auto h = entry->handle;
             unlink_sender(*entry);
-            schedule_via_current(h);
+            entry->wait->wake_channel();
             return;
         }
     }
@@ -1616,15 +1632,16 @@ public:
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_state.resolved) {
-            schedule_via_current(h);
+            _state.wake(h);
             return;
         }
         _state.outer = h;
         register_all(std::make_index_sequence<sizeof...(Ts)>{});
     }
 
-    select_result
+    QB_GNU_ALWAYS_INLINE select_result
     await_resume() {
+        _state.wait.leave();
         return {_state.winner, _state.closed, std::move(_state.value)};
     }
 };
@@ -1717,7 +1734,7 @@ public:
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_state.resolved) {
-            schedule_via_current(h);
+            _state.wake(h);
             return;
         }
         _state.outer = h;
@@ -1729,8 +1746,9 @@ public:
         }
     }
 
-    select_result
+    QB_GNU_ALWAYS_INLINE select_result
     await_resume() {
+        _state.wait.leave();
         return {_state.winner, _state.closed, std::move(_state.value)};
     }
 };
@@ -1767,9 +1785,8 @@ requires(!handoff_nothrow)
             *entry->delivered = true;
         if (entry->guard)
             *entry->guard = true; // its watchdog must not resume it a second time
-        const auto h = entry->handle;
         unlink_sender(*entry);
-        schedule_via_current(h);
+        entry->wait->wake_channel();
         if (handed)
             return;
     }
@@ -1779,8 +1796,7 @@ requires(!handoff_nothrow)
 // allocates nothing and leaving -- a hand-off, close(), a retraction -- unlinks it in O(1) wherever it sits.
 template <typename T>
 void
-channel<T>::link_receiver(recv_awaiter &receiver, std::coroutine_handle<> h) noexcept {
-    receiver._handle                              = h;
+channel<T>::link_receiver(recv_awaiter &receiver) noexcept {
     receiver._prev                                = _recv_tail;
     receiver._next                                = nullptr;
     (_recv_tail ? _recv_tail->_next : _recv_head) = &receiver;

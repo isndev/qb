@@ -87,9 +87,9 @@ public:
      *        cancelled waiter can be retracted (erased) and `release()` can mark it `granted`.
      */
     struct waiter_node {
-        std::coroutine_handle<> h{};
-        bool                    granted   = false; ///< set by release() when it hands this waiter a permit
-        bool                    cancelled = false; ///< set by the cancel callback when it retracts the node
+        detail::queued_wait wait{};
+        bool                granted   = false; ///< set by release() when it hands this waiter a permit
+        bool                cancelled = false; ///< set by the cancel callback when it retracts the node
     };
 
     /**
@@ -161,14 +161,15 @@ public:
         QB_NOINLINE void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            node.h     = h;
-            _sem_alive = sem.park_alive();
-            _parked    = true;
+            node.wait.handle = h;
+            _sem_alive       = sem.park_alive();
+            _parked          = true;
             sem._waiters.push_back(&node);
         }
 
         void
         await_resume() noexcept {
+            node.wait.leave();
             _resumed = true;
         }
     };
@@ -234,9 +235,9 @@ public:
         QB_NOINLINE void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            node.h     = h;
-            _sem_alive = sem.park_alive();
-            _parked    = true;
+            node.wait.handle = h;
+            _sem_alive       = sem.park_alive();
+            _parked          = true;
             sem._waiters.push_back(&node);
             // `cancel()` fires on_token_cancelled: unless a permit came first, it retracts the node so release() will
             // not hand it a permit, and wakes the coroutine, which throws `cancelled_error`.
@@ -245,6 +246,7 @@ public:
 
         void
         await_resume() {
+            node.wait.leave();
             _resumed = true;
             _hook.unlink();
             if (_completed || node.granted)
@@ -311,7 +313,7 @@ public:
             // `granted` tells a cancel-aware waiter it owns the permit (so a
             // racing cancel becomes a no-op rather than leaking it).
             n->granted = true;
-            schedule_via_current(n->h);
+            n->wait.wake();
         } else {
             --_held;
             if (_available < _permits)
@@ -465,10 +467,9 @@ public:
     struct lock_awaiter {
         static constexpr char const *qb_suspension_kind = "mutex"; ///< suspension tracking (coroutine/tracking.h)
 
-        async_mutex            &mtx;
-        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        std::coroutine_handle<> _parked{};        ///< set when queued in _waiters
-        std::shared_ptr<bool>   _mtx_alive;       ///< mutex liveness; skip retract when false
+        async_mutex          &mtx;
+        detail::queued_wait   _parked{};  ///< set when queued in _waiters
+        std::shared_ptr<bool> _mtx_alive; ///< mutex liveness; skip retract when false
 
         // The deleted copy below makes this a non-aggregate → provide the ctor `lock()` uses.
         explicit lock_awaiter(async_mutex &m)
@@ -487,10 +488,10 @@ public:
         lock_awaiter &operator=(lock_awaiter &&)      = delete;
 
         ~lock_awaiter() {
-            if (!_parked || _resumed || !_mtx_alive || !*_mtx_alive)
+            if (!_parked.handle || !_mtx_alive || !*_mtx_alive)
                 return;
-            if (!mtx.remove_parked(_parked)) // not in _waiters ⇒ unlock() already handed us the lock
-                mtx.unlock();                // give the abandoned ownership back to the next waiter
+            if (!mtx.remove_parked(&_parked)) // not in _waiters ⇒ unlock() already handed us the lock
+                mtx.unlock();                 // give the abandoned ownership back to the next waiter
         }
 
         // A free mutex is taken here, synchronously -- the coroutine does not suspend, exactly like a semaphore with a
@@ -508,14 +509,14 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _mtx_alive = mtx.park_alive();
-            _parked    = h;
-            mtx._waiters.push_back(h);
+            _mtx_alive     = mtx.park_alive();
+            _parked.handle = h;
+            mtx._waiters.push_back(&_parked);
         }
 
         void
         await_resume() noexcept {
-            _resumed = true;
+            _parked.leave();
         }
     };
 
@@ -554,9 +555,9 @@ public:
         if (_waiters.empty()) {
             _locked = false;
         } else {
-            auto h = _waiters.front();
+            auto *const waiter = _waiters.front();
             _waiters.pop_front();
-            schedule_via_current(h);
+            waiter->wake();
         }
     }
 
@@ -630,11 +631,11 @@ public:
     }
 
 private:
-    /// Retract a still-queued waiter handle (destroyed before being granted). O(n), tiny queue.
+    /// Retract a still-queued waiter (destroyed before being granted). O(n), tiny queue.
     /// @return true if the handle was found and erased (it was still parked); false if it was not in
     ///         the queue (already woken/handed the lock by unlock(), or already resumed).
     bool
-    remove_parked(std::coroutine_handle<> h) noexcept {
+    remove_parked(detail::queued_wait *h) noexcept {
         for (std::size_t i = 0; i < _waiters.size(); ++i) {
             if (_waiters[i] == h) {
                 _waiters.erase_at(i);
@@ -653,9 +654,9 @@ private:
         return _alive;
     }
 
-    bool                                       _locked = false;
-    qb::growable_ring<std::coroutine_handle<>> _waiters;
-    std::shared_ptr<bool>                      _alive; ///< lazily allocated on first park; set false in dtor
+    bool                                     _locked = false;
+    qb::growable_ring<detail::queued_wait *> _waiters;
+    std::shared_ptr<bool>                    _alive; ///< lazily allocated on first park; set false in dtor
 };
 
 // =============================================================================
@@ -707,10 +708,9 @@ public:
     struct read_lock_awaiter {
         static constexpr char const *qb_suspension_kind = "read lock"; ///< suspension tracking (coroutine/tracking.h)
 
-        async_rw_lock          &rw;
-        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        std::coroutine_handle<> _parked{};        ///< set when queued in _read_waiters
-        std::shared_ptr<bool>   _rw_alive;        ///< lock liveness; skip retract when false
+        async_rw_lock        &rw;
+        detail::queued_wait   _parked{}; ///< set when queued in _read_waiters
+        std::shared_ptr<bool> _rw_alive; ///< lock liveness; skip retract when false
 
         explicit read_lock_awaiter(async_rw_lock &r)
             : rw(r) {}
@@ -728,10 +728,10 @@ public:
         read_lock_awaiter &operator=(read_lock_awaiter &&)      = delete;
 
         ~read_lock_awaiter() {
-            if (!_parked || _resumed || !_rw_alive || !*_rw_alive)
+            if (!_parked.handle || !_rw_alive || !*_rw_alive)
                 return;
-            if (!erase_handle(rw._read_waiters, _parked)) // not parked ⇒ unlock_write() admitted us
-                rw.unlock_read();                         // return the abandoned reader slot
+            if (!erase_handle(rw._read_waiters, &_parked)) // not parked ⇒ unlock_write() admitted us
+                rw.unlock_read();                          // return the abandoned reader slot
         }
 
         // Writer-preferring: a read lock is free when no writer holds it AND none waits; it is then taken here,
@@ -749,24 +749,23 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _rw_alive = rw.park_alive();
-            _parked   = h;
-            rw._read_waiters.push_back(h);
+            _rw_alive      = rw.park_alive();
+            _parked.handle = h;
+            rw._read_waiters.push_back(&_parked);
         }
 
         void
         await_resume() noexcept {
-            _resumed = true;
+            _parked.leave();
         }
     };
 
     struct write_lock_awaiter {
         static constexpr char const *qb_suspension_kind = "write lock"; ///< suspension tracking (coroutine/tracking.h)
 
-        async_rw_lock          &rw;
-        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        std::coroutine_handle<> _parked{};        ///< set when queued in _write_waiters
-        std::shared_ptr<bool>   _rw_alive;        ///< lock liveness; skip retract when false
+        async_rw_lock        &rw;
+        detail::queued_wait   _parked{}; ///< set when queued in _write_waiters
+        std::shared_ptr<bool> _rw_alive; ///< lock liveness; skip retract when false
 
         explicit write_lock_awaiter(async_rw_lock &r)
             : rw(r) {}
@@ -785,9 +784,9 @@ public:
         write_lock_awaiter &operator=(write_lock_awaiter &&)      = delete;
 
         ~write_lock_awaiter() {
-            if (!_parked || _resumed || !_rw_alive || !*_rw_alive)
+            if (!_parked.handle || !_rw_alive || !*_rw_alive)
                 return;
-            if (erase_handle(rw._write_waiters, _parked)) // still parked: retracted
+            if (erase_handle(rw._write_waiters, &_parked)) // still parked: retracted
                 rw.admit_read_waiters_if_no_writer();
             else
                 rw.unlock_write(); // not parked ⇒ we were handed the write lock: give it back
@@ -808,14 +807,14 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _rw_alive = rw.park_alive();
-            _parked   = h;
-            rw._write_waiters.push_back(h);
+            _rw_alive      = rw.park_alive();
+            _parked.handle = h;
+            rw._write_waiters.push_back(&_parked);
         }
 
         void
         await_resume() noexcept {
-            _resumed = true;
+            _parked.leave();
         }
     };
 
@@ -836,10 +835,7 @@ public:
             return; // release build: ignore instead of size_t underflow
         --_readers;
         if (_readers == 0 && !_write_waiters.empty()) {
-            auto h = _write_waiters.front();
-            _write_waiters.pop_front();
-            _write_locked = true;
-            schedule_via_current(h);
+            admit_writer();
         }
     }
 
@@ -851,10 +847,7 @@ public:
         if (!_read_waiters.empty()) {
             admit_read_waiters();
         } else if (!_write_waiters.empty()) {
-            auto h = _write_waiters.front();
-            _write_waiters.pop_front();
-            _write_locked = true;
-            schedule_via_current(h);
+            admit_writer();
         }
     }
 
@@ -948,12 +941,20 @@ public:
     }
 
 private:
+    void
+    admit_writer() {
+        auto *const waiter = _write_waiters.front();
+        _write_waiters.pop_front();
+        _write_locked = true;
+        waiter->wake();
+    }
+
     /// Admit every queued reader at once: each takes a read slot and is resumed in FIFO order.
     void
     admit_read_waiters() {
-        for (auto h : _read_waiters) {
+        for (auto *waiter : _read_waiters) {
             ++_readers;
-            schedule_via_current(h);
+            waiter->wake();
         }
         _read_waiters.clear();
     }
@@ -967,10 +968,10 @@ private:
             admit_read_waiters();
     }
 
-    /// Retract a still-queued waiter handle from one of the wait lists. O(n), tiny queue.
+    /// Retract a still-queued waiter from one of the wait lists. O(n), tiny queue.
     /// @return true if found+erased (still parked); false if absent (already woken/admitted, or resumed).
     static bool
-    erase_handle(qb::growable_ring<std::coroutine_handle<>> &q, std::coroutine_handle<> h) noexcept {
+    erase_handle(qb::growable_ring<detail::queued_wait *> &q, detail::queued_wait *h) noexcept {
         for (std::size_t i = 0; i < q.size(); ++i) {
             if (q[i] == h) {
                 q.erase_at(i);
@@ -989,11 +990,11 @@ private:
         return _alive;
     }
 
-    bool                                       _write_locked = false;
-    size_t                                     _readers      = 0;
-    qb::growable_ring<std::coroutine_handle<>> _read_waiters;
-    qb::growable_ring<std::coroutine_handle<>> _write_waiters;
-    std::shared_ptr<bool>                      _alive; ///< lazily allocated on first park; set false in dtor
+    bool                                     _write_locked = false;
+    size_t                                   _readers      = 0;
+    qb::growable_ring<detail::queued_wait *> _read_waiters;
+    qb::growable_ring<detail::queued_wait *> _write_waiters;
+    std::shared_ptr<bool>                    _alive; ///< lazily allocated on first park; set false in dtor
 };
 
 // =============================================================================
@@ -1033,9 +1034,9 @@ public:
     struct arrive_awaiter {
         static constexpr char const *qb_suspension_kind = "barrier"; ///< suspension tracking (coroutine/tracking.h)
 
-        barrier                &b;
-        std::coroutine_handle<> _parked{}; ///< set when queued in _waiters
-        std::shared_ptr<bool>   _b_alive;  ///< barrier liveness; skip retract when false
+        barrier              &b;
+        detail::queued_wait   _parked{}; ///< set when queued in _waiters
+        std::shared_ptr<bool> _b_alive;  ///< barrier liveness; skip retract when false
 
         explicit arrive_awaiter(barrier &bar)
             : b(bar) {}
@@ -1051,8 +1052,8 @@ public:
         arrive_awaiter &operator=(arrive_awaiter &&)      = delete;
 
         ~arrive_awaiter() {
-            if (_parked && _b_alive && *_b_alive)
-                b.erase_handle(_parked);
+            if (_parked.handle && _b_alive && *_b_alive)
+                b.erase_handle(&_parked);
         }
 
         // Single-thread cooperative: _remaining won't change between
@@ -1069,23 +1070,26 @@ public:
             // between phases — an unexpected await after all arrivals have
             // happened is almost always a missing `reset()`.
             if (b._remaining == 0) {
-                schedule_via_current(h);
+                _parked.handle = h;
+                _parked.wake();
                 return;
             }
 
-            _b_alive = b.park_alive();
-            _parked  = h;
-            b._waiters.push_back(h);
+            _b_alive       = b.park_alive();
+            _parked.handle = h;
+            b._waiters.push_back(&_parked);
 
             if (--b._remaining == 0) {
-                for (auto w : b._waiters)
-                    schedule_via_current(w);
+                for (auto *waiter : b._waiters)
+                    waiter->wake();
                 b._waiters.clear();
             }
         }
 
         void
-        await_resume() noexcept {}
+        await_resume() noexcept {
+            _parked.leave();
+        }
     };
 
     arrive_awaiter
@@ -1103,9 +1107,9 @@ public:
     }
 
 private:
-    /// Retract a still-queued waiter handle (a reclaimed non-final arrival). O(n), tiny queue.
+    /// Retract a still-queued waiter (a reclaimed non-final arrival). O(n), tiny queue.
     void
-    erase_handle(std::coroutine_handle<> h) noexcept {
+    erase_handle(detail::queued_wait *h) noexcept {
         for (std::size_t i = 0; i < _waiters.size(); ++i) {
             if (_waiters[i] == h) {
                 _waiters.erase(_waiters.begin() + static_cast<std::ptrdiff_t>(i));
@@ -1122,10 +1126,10 @@ private:
         return _alive;
     }
 
-    size_t                               _expected;
-    size_t                               _remaining;
-    std::vector<std::coroutine_handle<>> _waiters;
-    std::shared_ptr<bool>                _alive; ///< lazily allocated on first park; set false in dtor
+    size_t                             _expected;
+    size_t                             _remaining;
+    std::vector<detail::queued_wait *> _waiters;
+    std::shared_ptr<bool>              _alive; ///< lazily allocated on first park; set false in dtor
 };
 
 // =============================================================================
@@ -1192,10 +1196,9 @@ public:
     struct wait_awaiter {
         static constexpr char const *qb_suspension_kind = "event"; ///< suspension tracking (coroutine/tracking.h)
 
-        async_event            &_ev;
-        bool                    _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        std::coroutine_handle<> _parked{};        ///< set when queued in _waiters
-        std::shared_ptr<bool>   _ev_alive;        ///< event liveness; skip retract when false
+        async_event          &_ev;
+        detail::queued_wait   _parked{}; ///< set when queued in _waiters
+        std::shared_ptr<bool> _ev_alive; ///< event liveness; skip retract when false
 
         explicit wait_awaiter(async_event &ev)
             : _ev(ev) {}
@@ -1214,10 +1217,10 @@ public:
         wait_awaiter &operator=(wait_awaiter &&)      = delete;
 
         ~wait_awaiter() {
-            if (!_parked || _resumed || !_ev_alive || !*_ev_alive)
+            if (!_parked.handle || !_ev_alive || !*_ev_alive)
                 return;
-            if (!_ev.erase_handle(_parked) && _ev._auto_reset) // not parked ⇒ set() consumed a signal for us
-                _ev.set();                                     // re-deliver the abandoned wake
+            if (!_ev.erase_handle(&_parked) && _ev._auto_reset) // not parked ⇒ set() consumed a signal for us
+                _ev.set();                                      // re-deliver the abandoned wake
         }
 
         [[nodiscard]] bool
@@ -1236,17 +1239,18 @@ public:
             if (_ev._signaled) {
                 if (_ev._auto_reset)
                     _ev._signaled = false;
-                schedule_via_current(h);
+                _parked.handle = h;
+                _parked.wake();
             } else {
-                _ev_alive = _ev.park_alive();
-                _parked   = h;
-                _ev._waiters.push_back(h);
+                _ev_alive      = _ev.park_alive();
+                _parked.handle = h;
+                _ev._waiters.push_back(&_parked);
             }
         }
 
         void
         await_resume() noexcept {
-            _resumed = true;
+            _parked.leave();
         }
     };
 
@@ -1266,17 +1270,18 @@ public:
     set() {
         if (_auto_reset) {
             if (!_waiters.empty()) {
-                auto h = _waiters.front();
+                auto *const waiter = _waiters.front();
                 _waiters.pop_front();
-                schedule_via_current(h);
+                waiter->wake();
             } else {
                 _signaled = true;
             }
         } else {
-            _signaled    = true;
-            auto waiters = std::move(_waiters);
-            for (auto h : waiters)
-                schedule_via_current(h);
+            _signaled = true;
+            // A wake only queues. Nobody can re-enter wait() here, so keep the ring for the next set().
+            for (auto *waiter : _waiters)
+                waiter->wake();
+            _waiters.clear();
         }
     }
 
@@ -1296,10 +1301,10 @@ public:
     }
 
 private:
-    /// Retract a still-queued waiter handle (a reclaimed waiter). O(n), tiny queue.
+    /// Retract a still-queued waiter (a reclaimed waiter). O(n), tiny queue.
     /// @return true if found+erased (still parked); false if absent (already woken by set(), or resumed).
     bool
-    erase_handle(std::coroutine_handle<> h) noexcept {
+    erase_handle(detail::queued_wait *h) noexcept {
         for (std::size_t i = 0; i < _waiters.size(); ++i) {
             if (_waiters[i] == h) {
                 _waiters.erase_at(i);
@@ -1317,10 +1322,10 @@ private:
         return _alive;
     }
 
-    bool                                       _signaled;
-    bool                                       _auto_reset;
-    qb::growable_ring<std::coroutine_handle<>> _waiters;
-    std::shared_ptr<bool>                      _alive; ///< lazily allocated on first park; set false in dtor
+    bool                                     _signaled;
+    bool                                     _auto_reset;
+    qb::growable_ring<detail::queued_wait *> _waiters;
+    std::shared_ptr<bool>                    _alive; ///< lazily allocated on first park; set false in dtor
 };
 
 // =============================================================================
@@ -1378,8 +1383,8 @@ public:
         _count = (n >= _count) ? 0 : _count - n;
         if (_count == 0) {
             auto w = std::move(_waiters);
-            for (auto h : w)
-                schedule_via_current(h);
+            for (auto *waiter : w)
+                waiter->wake();
         }
     }
 
@@ -1395,9 +1400,9 @@ public:
     struct wait_awaiter {
         static constexpr char const *qb_suspension_kind = "latch"; ///< suspension tracking (coroutine/tracking.h)
 
-        async_latch            &_latch;
-        std::coroutine_handle<> _parked{};    ///< set when queued in _waiters
-        std::shared_ptr<bool>   _latch_alive; ///< latch liveness; skip retract when false
+        async_latch          &_latch;
+        detail::queued_wait   _parked{};    ///< set when queued in _waiters
+        std::shared_ptr<bool> _latch_alive; ///< latch liveness; skip retract when false
 
         explicit wait_awaiter(async_latch &l)
             : _latch(l) {}
@@ -1412,8 +1417,8 @@ public:
         wait_awaiter &operator=(wait_awaiter &&)      = delete;
 
         ~wait_awaiter() {
-            if (_parked && _latch_alive && *_latch_alive)
-                _latch.erase_handle(_parked);
+            if (_parked.handle && _latch_alive && *_latch_alive)
+                _latch.erase_handle(&_parked);
         }
 
         [[nodiscard]] bool
@@ -1423,16 +1428,18 @@ public:
         void
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.handle = h;
             if (_latch._count == 0)
-                schedule_via_current(h);
+                _parked.wake();
             else {
                 _latch_alive = _latch.park_alive();
-                _parked      = h;
-                _latch._waiters.push_back(h);
+                _latch._waiters.push_back(&_parked);
             }
         }
         void
-        await_resume() noexcept {}
+        await_resume() noexcept {
+            _parked.leave();
+        }
     };
 
     /** @brief Suspend until the count reaches zero */
@@ -1449,9 +1456,9 @@ public:
     }
 
 private:
-    /// Retract a still-queued waiter handle (a reclaimed waiter). O(n), tiny queue.
+    /// Retract a still-queued waiter (a reclaimed waiter). O(n), tiny queue.
     void
-    erase_handle(std::coroutine_handle<> h) noexcept {
+    erase_handle(detail::queued_wait *h) noexcept {
         for (std::size_t i = 0; i < _waiters.size(); ++i) {
             if (_waiters[i] == h) {
                 _waiters.erase(_waiters.begin() + static_cast<std::ptrdiff_t>(i));
@@ -1468,9 +1475,9 @@ private:
         return _alive;
     }
 
-    size_t                               _count;
-    std::vector<std::coroutine_handle<>> _waiters;
-    std::shared_ptr<bool>                _alive; ///< lazily allocated on first park; set false in dtor
+    size_t                             _count;
+    std::vector<detail::queued_wait *> _waiters;
+    std::shared_ptr<bool>              _alive; ///< lazily allocated on first park; set false in dtor
 };
 
 // =============================================================================
@@ -1572,7 +1579,7 @@ semaphore::cancel_acquire_awaiter::on_token_cancelled(void *self) noexcept {
         return; // already granted, or already retracted
     awaiter.node.cancelled = true;
     awaiter.sem.remove_waiter(&awaiter.node); // retract so release() will not hand us a permit
-    schedule_via_current(awaiter.node.h);
+    awaiter.node.wait.wake();
 }
 
 } // namespace qb::io::async
