@@ -28,6 +28,7 @@
  */
 
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <new>
@@ -111,6 +112,28 @@ openssl_text(unsigned long code) {
     char text[256];
     ERR_error_string_n(code, text, sizeof(text));
     return std::string(text);
+}
+
+/// Calls `digest()`, a call that returns a digest, with the string it returns built where the test can read past it: 64
+/// octets of a known value follow the object. An iteration made on an empty digest writes a whole digest where the empty
+/// string starts -- 64 octets for SHA-512, past the end of the object under every standard library -- and it writes it
+/// inside libcrypto, which no sanitizer instruments: the octets after the string are what tells it. Returns how many of
+/// them were written; with none, `read` is given the digest. A string written past is neither read nor destroyed: its
+/// own fields may have been written too.
+template <typename Digest, typename Read>
+std::size_t
+written_past_the_digest(Digest &&digest, Read &&read) {
+    alignas(std::string) unsigned char room[sizeof(std::string) + 64];
+    std::memset(room, 0xA5, sizeof(room));
+    std::string *const made    = new (room) std::string(digest());
+    std::size_t        written = 0;
+    for (std::size_t i = sizeof(std::string); i < sizeof(room); ++i)
+        written += room[i] != 0xA5 ? 1 : 0;
+    if (written != 0)
+        return written;
+    read(*made);
+    made->~basic_string();
+    return 0;
 }
 
 /// The program's own entries, as it leaves them: one under its mark, one above.
@@ -214,12 +237,16 @@ TEST(CryptoRefusedAllocation, ACallOpenSslRefusesForWantOfMemoryLeavesNothing) {
         {"hmac_sha256()", [&] { return crypto::hmac_sha256(key, "qb").size() == 32; }},
         {"pbkdf2()", [&] { return !crypto::pbkdf2("password", "salt", 2, 20).empty(); }},
         {"sha256(), a string", [&] { return crypto::sha256("qb") == sha256_of_qb; }},
-        // Two iterations: a stream digest OpenSSL refused is empty, and an iteration made on it wrote 64 octets there. The
-        // answer looked at is the last iteration's.
+        // Two iterations: a stream digest OpenSSL refused is empty, and an iteration made on it wrote 64 octets where the
+        // empty string starts, past the end of its object.
         {"sha512(), a stream, 2 iterations",
          [&] {
              std::istringstream stream("qb");
-             return crypto::sha512(stream, 2) == sha512_of_qb_twice;
+             bool               sound   = false;
+             const std::size_t  written = written_past_the_digest([&] { return crypto::sha512(stream, 2); },
+                                                                  [&](const std::string &made) { sound = made == sha512_of_qb_twice; });
+             EXPECT_EQ(written, 0u) << "octets written past the end of the digest's string";
+             return sound;
          }},
         // md5()'s stream form iterates with OpenSSL's one-shot, which is served when the stream's own digest was refused:
         // the empty string that digest left is not iterated, and stays an empty string -- a whole digest was written where
