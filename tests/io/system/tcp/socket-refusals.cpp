@@ -1094,6 +1094,26 @@ TEST(SocketRefusals, AConnectionFromTheSamePortOfAnotherAddressStands) {
     EXPECT_EQ(datagrams.recv(buffer, sizeof(buffer)), 4);
 }
 
+/**
+ * @test Whether a socket is connected to itself, answered no, leaves the last error as it was, whichever question failed
+ */
+TEST(SocketRefusals, ASocketThatIsNotConnectedToItselfKeepsTheLastError) {
+    auto const asked = [](socket_type s, unsigned short port) {
+        qb::io::socket::set_last_errno(ETIMEDOUT);
+        EXPECT_FALSE(qb::io::socket::refuse_self_connection(s, port));
+        return qb::io::socket::get_last_errno();
+    };
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::tcp::socket client;
+    ASSERT_EQ(client.connect(server.local_endpoint()), 0);
+    EXPECT_EQ(asked(client.native_handle(), server.local_endpoint().port()), ETIMEDOUT) << "connected to a server";
+    qb::io::tcp::socket bound;
+    ASSERT_EQ(bound.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+    EXPECT_EQ(asked(bound.native_handle(), bound.local_endpoint().port()), ETIMEDOUT) << "not connected";
+    EXPECT_EQ(asked(qb::io::inet::invalid_socket, 1), ETIMEDOUT) << "no socket";
+}
+
 #if defined(__linux__)
 /**
  * @test On Linux the refused socket is one a refusal leaves: its descriptor connects again, and the port the SYSTEM gave it
