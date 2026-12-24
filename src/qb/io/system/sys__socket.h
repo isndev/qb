@@ -1145,6 +1145,8 @@ public:
     /**
      * @brief nonblock send
      * @params: omit
+     * @details The bound limits the waits, not the work: once it has passed, what there is room for is written, with no more
+     *          wait. In 3.3.0 a thread that was held past it answered a short count with room to write (Huly QB-1284).
      *
      * @returns:
      *         If no error occurs, retval == len,
@@ -1166,6 +1168,8 @@ public:
      * @brief nonblock recv
      * @params:
      *       The timeout is in microseconds
+     * @details The bound limits the waits, not the work: once it has passed, what is there is read, with no more wait. In
+     *          3.3.0 a thread that was held past it answered a short count with octets there to read (Huly QB-1284).
      * @returns:
      *         If no error occurs, retval == len,
      *         Oterwise, If retval < len && not_recv_error(get_last_errno()), should
