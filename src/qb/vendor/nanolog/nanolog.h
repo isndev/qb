@@ -329,8 +329,8 @@ struct GuaranteedLogger {};
  * log_directory - where to create the logs. For example - "/tmp/"
  * log_file_name - root of the file name. For example - "nanolog"
  * This will create log files of the form -
- * /tmp/nanolog.1.txt
- * /tmp/nanolog.2.txt
+ * /tmp/nanolog.1.log
+ * /tmp/nanolog.2.log
  * etc.
  * log_file_roll_size_mb - mega bytes after which we roll to next log file.
  * qb fork (Huly QB-1207): initialize() may be called again, from any thread, while other threads log. It publishes
