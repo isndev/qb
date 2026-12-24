@@ -2059,8 +2059,8 @@ public:
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {
         // ev_stat keeps the path POINTER (it does not copy — see ev++.h), so the watcher
         // must own the narrow path string for as long as it is active.
-        if (const auto refused = qb::io::detail::path_octets(fpath, qb::io::detail::path_reader::watcher, _watched_path);
-            refused != std::errc{}) {
+        const auto refused = qb::detail::path_octets(fpath, qb::detail::path_reader::watcher, _watched_path);
+        if (refused != std::errc{}) {
             this->_async_event.stop(); // the path it held is gone
             QB_LOG_WARN("[qb-io] a path that the system cannot be told is not watched: error " << static_cast<int>(refused));
             errno = static_cast<int>(refused); // after the log, which may set it
@@ -2268,8 +2268,8 @@ public:
     start(const std::filesystem::path &fpath, qb::duration interval = std::chrono::milliseconds(100)) noexcept {
         // ev_stat keeps the path POINTER (it does not copy — see ev++.h), so the watcher
         // must own the narrow path string for as long as it is active.
-        if (const auto refused = qb::io::detail::path_octets(fpath, qb::io::detail::path_reader::watcher, _watched_path);
-            refused != std::errc{}) {
+        const auto refused = qb::detail::path_octets(fpath, qb::detail::path_reader::watcher, _watched_path);
+        if (refused != std::errc{}) {
             this->_async_event.stop(); // the path it held is gone
             QB_LOG_WARN("[qb-io] a path that the system cannot be told is not watched: error " << static_cast<int>(refused));
             errno = static_cast<int>(refused); // after the log, which may set it

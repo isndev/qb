@@ -47,9 +47,7 @@ namespace qb::io::udp {
 class socket;
 }
 
-namespace qb::io {
-
-namespace detail {
+namespace qb::detail {
 
 /// Whether a transport ends as qb's own sockets do: its `disconnect()` is theirs, a `shutdown()` of both directions, and
 /// its `close()` theirs too, which makes that shutdown again before it lets the descriptor go. The members' own types
@@ -84,7 +82,9 @@ end_and_close(Transport &transport) noexcept {
         transport.close();
 }
 
-} // namespace detail
+} // namespace qb::detail
+
+namespace qb::io {
 
 static constexpr int ErrBufferLimitExceeded = -2;
 
@@ -277,7 +277,7 @@ public:
     void
     close() noexcept {
         _in_buffer.reset();
-        detail::end_and_close(_in);
+        qb::detail::end_and_close(_in);
     }
 };
 
@@ -427,7 +427,7 @@ public:
     close() noexcept {
         quiet_if_cut_(); // dropped output: no TLS close_notify (Huly QB-1270)
         _out_buffer.reset();
-        detail::end_and_close(_out);
+        qb::detail::end_and_close(_out);
     }
 
 private:
