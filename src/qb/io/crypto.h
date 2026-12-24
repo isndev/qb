@@ -1154,22 +1154,29 @@ namespace detail {
  * 2 200 instructions fewer, and OpenSSL has nothing left to refuse in the middle. MD5's one-shot neither fetches nor
  * allocates, and stays.) Nothing is read before the call either, so a call OpenSSL refuses cannot tell the entries it
  * queued from entries the thread's queue already held.
- * `failed()` is what such a call does, in one place: it reads the queue's OLDEST entry -- the call's own first when
- * the queue was empty before it, the reason 3.3.0 named: "rsa routines::digest too big for rsa key", where the call's
- * last entry is "Provider routines::RSA lib" -- and leaves the queue EMPTY. After a call OpenSSL refused, whether it
- * throws or answers by value (a signature that does not verify, PBKDF2's empty key), none of its entries is left to
- * turn the next `SSL_get_error()` of a TLS session on the thread into `SSL_ERROR_SSL`. A change of behaviour against
- * 3.3.0, which took the oldest entry off and left the rest: the entries ANOTHER call left in the queue before this one
- * (the program's own, another library's, a failed TLS call's) go with the call's, their marks too, and the oldest of
- * them is the one named. A program reads its own entries before it calls `qb::crypto`. A call that queued nothing
- * names the oldest entry too, OpenSSL's text for no error ("error:00000000:lib(0)::reason(0)") from an empty queue:
- * `hmac()` given an empty key.
+ * `failed()` is what a call does that OpenSSL refuses with a reason in the queue, in one place: it reads the queue's
+ * OLDEST entry -- the call's own first when the queue was empty before it, the reason 3.3.0 named: "rsa routines::
+ * digest too big for rsa key", where the call's last entry is "Provider routines::RSA lib" -- and leaves the queue
+ * EMPTY. After such a call, whether it throws or answers by value (a signature that is well formed and does not
+ * verify, PBKDF2's empty key), none of its entries is left to turn the next `SSL_get_error()` of a TLS session on the
+ * thread into `SSL_ERROR_SSL`. A change of behaviour against 3.3.0, which took the oldest entry off when it threw and
+ * left the rest, and left the queue alone, OpenSSL's entries in it, when it answered by value: the entries ANOTHER
+ * call left in the queue before this one (the program's own, another library's, a failed TLS call's) go with the
+ * call's, their marks too, and the oldest of them is the one named -- the program's when it had left one: the call's
+ * own first cannot be told from it, since nothing is read before the call. A program reads its own entries before it
+ * calls `qb::crypto`. A call that queued nothing and throws names the oldest entry too, OpenSSL's text for no error
+ * ("error:00000000:lib(0)::reason(0)") from an empty queue: `hmac()` given an empty key.
  *
- * An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`) is a
- * refusal a peer sends at will: it runs what it ran in 3.3.0 plus one call into the queue, which finds nothing when
- * the queue was empty and OpenSSL queued nothing for the tag. Where that call finds an entry -- one queued for the
- * tag, or one the program had left -- the queue is emptied as after any other refusal: it is empty after a refused
- * tag too.
+ * A refusal for which OpenSSL queues nothing leaves the thread's queue as it was, with no call into it, as in 3.3.0:
+ * an AEAD tag that does not verify -- `decrypt()`'s empty result and what is built on it, `verify_token()`,
+ * `decrypt_with_metadata()`, `ecies_decrypt()` --, which a peer sends at will, and an ECDSA signature that is not DER
+ * (`ec_verify()`). Read on OpenSSL 3.5.7, 3.6.3 and 4.0.3: none queues an entry for either. So is a refusal qb decides
+ * without asking OpenSSL -- a token whose shape is wrong, a key of the wrong length: the queue is not touched.
+ *
+ * What neither rule reaches, in 3.3.0 as now: a call OpenSSL SERVES can leave an entry of OpenSSL's when an
+ * allocation was refused inside it and OpenSSL went on without it (`hmac()`, `hkdf()`, a key pair, a signature, a
+ * signature's check); taking it off would need a read of the queue on every call that succeeds. An allocation refused
+ * inside a refusal that leaves the queue alone leaves OpenSSL's entry there the same way.
  *
  * Declared first in a member that names OpenSSL's reason. Defined at the end of crypto.cpp.
  */
@@ -1180,7 +1187,7 @@ public:
 
     /// OpenSSL refused the call: the queue's first entry, OpenSSL's packed code (0 from an empty queue), the queue emptied.
     unsigned long failed() const noexcept;
-    /// failed(), for a refusal told by value: `return verified || errors.refused();`.
+    /// failed(), for a refusal told by value that OpenSSL queued a reason for: `return verified || errors.refused();`.
     bool
     refused() const noexcept {
         failed();
@@ -1232,6 +1239,12 @@ public:
     /// OpenSSL's text for code() ("error:0A0000B9:SSL routines::no cipher match"), or its text for no error
     /// ("error:00000000:lib(0)::reason(0)") when none was queued since the scope began.
     [[nodiscard]] std::string reason() const;
+    /// What was queued since the scope began stays in the queue at its end, above what the scope found: the mark alone
+    /// is removed. For a refusal whose entries the program reads back -- a TLS client's set-up.
+    void
+    keep() const noexcept {
+        _kept = true;
+    }
 
 private:
     // The newest entry the scope found, as OpenSSL holds it: read by OpenSSL 3.0 and 3.1 alone, which have no count.
@@ -1239,17 +1252,12 @@ private:
     const char   *_func  = nullptr;
     const char   *_data  = nullptr;
     unsigned long _code  = 0;
-    /// What was queued since the scope began stays in the queue at its end, above what the scope found: the mark alone
-    /// is removed. For a refusal whose entries the program reads back -- a TLS client's set-up.
-    void
-    keep() const noexcept {
-        _kept = true;
-    }
     int           _line  = 0;
     int           _flags = 0;
     // The queue held an entry when the scope began: the newest carries the scope's mark. Cleared by code() when the
     // mark is found gone on OpenSSL 3.0 and 3.1.
     mutable bool _marked = false;
+    mutable bool _kept   = false; // keep() was called
 };
 
 } // namespace detail
@@ -1257,4 +1265,3 @@ private:
 } // namespace qb
 
 #endif // QB_IO_CRYPTO_H
-    mutable bool _kept   = false; // keep() was called

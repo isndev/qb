@@ -645,11 +645,17 @@ policy.
 
 ### Changed
 
-- **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses leaves the thread's OpenSSL error queue empty (Huly
-  QB-1284).** 3.3.0 took the queue's oldest entry off and left the rest. The entries another call had left in the queue
-  before the refused one -- the program's own, another library's, a failed TLS call's -- now go with the call's own,
-  their marks too, and the oldest of them is the one the failure names, as in 3.3.0: a program reads its own entries
-  before it calls `qb::crypto`. A call that succeeds touches nothing (see Fixed).
+- **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
+  empty (Huly QB-1284).** A refusal for which OpenSSL queued nothing leaves the queue as it was; one for which it
+  queued something leaves it empty. In 3.3.0 a refusal that throws took the queue's oldest entry off and left the
+  rest; a refusal told by value -- a signature that does not verify, `pbkdf2()`'s empty key -- touched nothing, and
+  OpenSSL's entries for it stayed on the thread above the program's. Where OpenSSL queued its reason, the entries
+  another call had left in the queue before -- the program's own, another library's, a failed TLS call's -- now go
+  with the call's own, their marks too, and the oldest of them is the one a failure names, as in 3.3.0: a program
+  reads its own entries before it calls `qb::crypto`. Where OpenSSL queues nothing -- an AEAD tag that does not verify
+  (`decrypt()`, `verify_token()`, `decrypt_with_metadata()`, `ecies_decrypt()`), an ECDSA signature that is not DER
+  (`ec_verify()`); read on OpenSSL 3.5.7, 3.6.3 and 4.0.3 -- no call is made into the queue, which is as it was, as
+  in 3.3.0. A call that succeeds touches nothing (see Fixed).
 
 - **A digest OpenSSL refuses is an empty string, for `md5()`, `sha1()`, `sha256()` and `sha512()` of a string as of a
   stream (Huly QB-1284).** An empty string means the digest was not computed: a program that compares two digests
@@ -4566,24 +4572,30 @@ policy.
     stream's digest reads OpenSSL's answer once for each 128 KiB it reads. A stream digest OpenSSL refused -- the empty
     string these calls answer -- is no longer iterated: with `iterations` above 1, each iteration wrote a whole digest
     where that empty string starts, past its end for every digest longer than the string's own buffer.
-  - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
-    key, an empty stream digest -- reads the queue's OLDEST entry and leaves the queue EMPTY (see Changed). From a queue
+  - A call OpenSSL refuses with a reason in the queue -- with an exception, or told by value: a signature that is well
+    formed and does not verify, `pbkdf2()`'s empty key, an empty stream digest -- reads the queue's OLDEST entry and
+    leaves the queue EMPTY (see Changed). From a queue
     that was empty, that entry is the call's own first, and the message is 3.3.0's, word for word: "rsa routines::digest
     too big for rsa key", "DECODER routines::unsupported" for a key whose DER is broken, "Provider routines::bad
     decrypt" for a padding, "wrong final block length" for a short last block -- one exception type for the last two,
     and the same work whatever the plaintext held. A call that queued nothing names OpenSSL's text for no error,
     `hmac()` given an empty key.
-  - An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`), which a
-    peer sends at will, runs what it ran in 3.3.0 plus one call into the queue, which finds nothing (6 038 to 6 265
-    instructions for 64 octets of AES-256-GCM); where it finds an entry -- one queued for the tag, one the program had
-    left -- the queue is emptied as after any other refusal.
+  - An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`,
+    `ecies_decrypt()`), which a peer sends at will, and an ECDSA signature that is not DER run 3.3.0's code: OpenSSL
+    queues nothing for them (3.5.7, 3.6.3, 4.0.3), no call is made into the queue, and what the program held there
+    stays, marks included.
   - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
     mark.
+  - Not reached, in 3.3.0 as now: a call OpenSSL serves can leave an entry of OpenSSL's when an allocation was refused
+    inside it and OpenSSL went on without it (`hmac()`, `hkdf()`, a key pair, a signature, its check), and so can a
+    refusal that leaves the queue alone. Taking it off would need a read of the queue on every call that succeeds.
 
   Witnessed in `qb-io-test-unit-crypto-reachable-edges` (`CryptoOpensslErrorQueue`:
-  `ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusedTagLeavesTheQueueEmpty`,
+  `ARefusedDecryptNamesTheQueuesOldestEntryAndLeavesItEmpty`,
+  `ARefusalOpenSslQueuedNothingForLeavesTheQueueAsItWas`,
   `AKeyOperationNamesTheQueuesOldestEntryAndLeavesItEmpty`, `ARefusalThatNamesNoReasonLeavesNothingEither`,
-  `NoCallThatSucceedsLeavesAnEntryOrTakesOne`), `qb-io-test-unit-crypto-primitives`
+  `NoCallThatSucceedsLeavesAnEntryOrTakesOne`; `CryptoReachableEdgesTest`: `AnIteratedDigestIsTheDigestOfTheDigest`,
+  `AStreamDigestOnePartOfWhichIsRefusedIsEmpty`), `qb-io-test-unit-crypto-primitives`
   (`CbcFailureLeavesTheQueueEmptyAndNamesItsOldestEntry`, `CbcSuccessKeepsTheCallersOpenSSLError`) and
   `qb-io-test-system-tls-close-notify`
   (`ACryptoFailureAfterAFailedTlsCallOnTheThreadNamesTheOldestEntryAndEmptiesTheQueue`).

@@ -369,11 +369,9 @@ crypto::decrypt_authenticated(const std::vector<unsigned char> &ciphertext, cons
     int final_len = 0;
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + total, &final_len) != 1) {
         if (is_aead) {
-            // A tag that does not verify, which the peer sends at will. The test buys an empty queue after it for one
-            // call that finds nothing, on top of what 3.3.0 ran; only where an entry is there -- queued for the tag, or
-            // left by the program before the call -- is the queue emptied, as after any other refusal.
-            if (ERR_peek_error() != 0)
-                errors.failed();
+            // A tag that does not verify, which the peer sends at will: 3.3.0's code, with no call into the thread's
+            // queue. OpenSSL queues nothing for it (read: 3.5.7, 3.6.3, 4.0.3), and the queue is left as it was, the
+            // program's entries where they were (crypto.h, openssl_error_drain).
             return std::nullopt; // authentication failed
         }
         // A block cipher's padding, or its last block's length: one exception, OpenSSL's words for each as in 3.3.0, and

@@ -546,7 +546,11 @@ digest_verify_pem(const std::vector<unsigned char> &data, const std::vector<unsi
         throw std::runtime_error(errors.reason("Failed to update ", name, " verification context: ")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    return EVP_DigestVerifyFinal(md_ctx.get(), signature.data(), signature.size()) == 1 || errors.refused();
+    // 1: the signature verifies. 0: it does not, and OpenSSL queued why: the queue is emptied. Below 0: OpenSSL could
+    // not read it as a signature -- an ECDSA signature that is not DER -- and queued nothing (read: 3.5.7, 3.6.3,
+    // 4.0.3): the thread's queue is left as it was, with no call into it, as in 3.3.0.
+    const int verified = EVP_DigestVerifyFinal(md_ctx.get(), signature.data(), signature.size());
+    return verified == 1 || (verified == 0 && errors.refused());
 }
 
 // Implementation of RSA signature
