@@ -28,6 +28,9 @@
 qb_add_test(MODULE qb-io TIER system NAME async-bases-framing SOURCES async-bases/async-bases-framing.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 # two-io-bases (Huly QB-1284): one object on two io bases -- a file it tails or watches and a socket, an input<> and an output<>.
 qb_add_test(MODULE qb-io TIER system NAME two-io-bases        SOURCES async/two-io-bases.cpp              DEPENDS ${PROJECT_NAME} REQUIRES network)
+# io-base-not-public (Huly QB-1284): one whose io base is private or protected, built with warnings as errors as a program may be.
+qb_add_test(MODULE qb-io TIER system NAME io-base-not-public  SOURCES async/io-base-not-public.cpp        DEPENDS ${PROJECT_NAME} REQUIRES network
+            COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/WX,-Werror>)
 
 # --- async (timers / callbacks / event loop / kernel events / connect timeout) ---
 qb_add_test(MODULE qb-io TIER system NAME timer-timeout          SOURCES async/timer-timeout.cpp          DEPENDS ${PROJECT_NAME})

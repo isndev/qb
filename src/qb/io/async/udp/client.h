@@ -45,6 +45,11 @@ template <typename _Derived>
 class client
     : public io<_Derived>
     , public transport::udp {
+    friend std::type_identity<client>
+    qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
+        return {};
+    }
+
 public:
     constexpr static const bool has_server = false; /**< Flag indicating server association (false for UDP clients) */
 

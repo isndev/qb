@@ -50,6 +50,10 @@ template <typename _Derived, typename _Prot>
 class acceptor
     : public input<acceptor<_Derived, _Prot>>
     , public _Prot {
+    friend std::type_identity<acceptor>
+    qb_part_found(qb::detail::part_tag<acceptor>, const volatile void *) {
+        return {};
+    }
     friend class input<acceptor<_Derived, _Prot>>;
     using base_t   = input<acceptor<_Derived, _Prot>>;
     using Protocol = protocol::accept<acceptor, typename _Prot::socket_type>; /**< Protocol type for accepting

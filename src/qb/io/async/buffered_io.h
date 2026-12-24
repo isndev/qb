@@ -160,6 +160,10 @@ inline constexpr bool forwards_disconnection = [] {
  */
 template <typename _Derived>
 class buffered_io {
+    friend std::type_identity<buffered_io>
+    qb_part_found(qb::detail::part_tag<buffered_io>, const volatile void *) {
+        return {};
+    }
     IProtocol            *_protocol = no_protocol(); // never null: NoProtocol sentinel until switch_protocol()
     detail::protocol_list _protocol_list;            // a clear during a dispatch retires, the dispatch's end destroys (QB-1278)
     bool                  _on_message  = false;
@@ -252,12 +256,13 @@ public:
     [[nodiscard]] bool
     has_pending_read() const noexcept {
         return _protocol->ok()
-               && static_cast<detail::stream_part_t<_Derived> const &>(derived()).pendingRead() > 0; // sentinel ok()==false ⇒ no framed read
+               && qb::detail::reach<detail::stream_part_t<_Derived> const>(derived()).pendingRead()
+                      > 0; // sentinel ok()==false ⇒ no framed read
     }
 
     [[nodiscard]] bool
     has_pending_write() const noexcept {
-        return static_cast<detail::write_part_t<_Derived> const &>(derived()).pendingWrite() > 0;
+        return qb::detail::reach<detail::write_part_t<_Derived> const>(derived()).pendingWrite() > 0;
     }
 
     [[nodiscard]] std::size_t
@@ -306,7 +311,7 @@ public:
     template <typename... _Args>
     auto &
     publish(_Args &&...args) {
-        auto &d = static_cast<detail::write_part_t<_Derived> &>(derived());
+        auto &d = qb::detail::reach<detail::write_part_t<_Derived>>(derived());
         if (unlikely(_is_disposed || _reason))
             return d.out();
 
@@ -370,7 +375,7 @@ public:
             return false;
         if (_protocol == no_protocol()) { // no real protocol (NoProtocol sentinel): raw passthrough
             if constexpr (qb::has_on<_Derived, event::pending_read>) {
-                const auto pending = static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
+                const auto pending = qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).pendingRead();
                 if (pending) {
                     // A throw ends the object (`handler_error`), answered as the message path answers a reason: the
                     // caller reads the result to dispose of it (Huly QB-1283).
@@ -378,7 +383,7 @@ public:
                             auto evt = event::pending_read{pending};
                             derived().on(std::move(evt));
                         }))
-                        return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
+                        return qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0;
                 }
             }
             return true;
@@ -406,8 +411,8 @@ public:
             const auto frame_exceeds_pending = [&]() noexcept {
                 if (!_protocol->should_flush())
                     return false;
-                if constexpr (requires { static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead(); })
-                    return ret > static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
+                if constexpr (requires { qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).pendingRead(); })
+                    return ret > qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).pendingRead();
                 else
                     return false;
             }();
@@ -437,17 +442,17 @@ public:
 
             if (unlikely(_reason)) {
                 if (likely(old_should_flush))
-                    static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
+                    qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
                 qb_buffered_io_::end_dispatch(*this);
-                return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
+                return qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0;
             }
 
             // !ok() — or onMessage() dropped the protocol entirely (clear_protocols() → the
             // NoProtocol sentinel, ok()==false). Caught by ok() alone; no per-message null check.
             if (unlikely(!_protocol->ok())) {
                 if (likely(old_should_flush))
-                    static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
-                if (static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0) {
+                    qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
+                if (qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0) {
                     qb_buffered_io_::end_dispatch(*this);
                     return true;
                 }
@@ -458,7 +463,7 @@ public:
             }
 
             if (likely(old_should_flush))
-                static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
+                qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).flush(ret);
         }
         qb_buffered_io_::end_dispatch(*this);
 
@@ -466,7 +471,7 @@ public:
             // A throw ends the object (`handler_error`), answered as the message path answers a reason: the caller
             // reads the result to dispose of it (Huly QB-1283).
             bool       returned = true;
-            const auto pending  = static_cast<detail::stream_part_t<_Derived> &>(derived()).pendingRead();
+            const auto pending  = qb::detail::reach<detail::stream_part_t<_Derived>>(derived()).pendingRead();
             if (pending) {
                 if constexpr (qb::has_on<_Derived, event::pending_read>) {
                     returned = detail::run_session_handler(*this, "on(event::pending_read)", [this, pending] {
@@ -483,7 +488,7 @@ public:
                 }
             }
             if (unlikely(!returned))
-                return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
+                return qb::detail::reach<detail::write_part_t<_Derived>>(derived()).pendingWrite() > 0;
         }
         return _protocol->ok(); // sentinel ok()==false (loop above only runs for a real protocol)
     }

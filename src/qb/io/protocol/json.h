@@ -435,7 +435,7 @@ public:
     void
     onMessage(std::size_t size) final {
         const auto parsed = this->shiftSize(size);
-        const auto data   = static_cast<qb::io::async::detail::stream_part_t<IO_> &>(this->_io).in().cbegin();
+        const auto data   = qb::detail::reach<qb::io::async::detail::stream_part_t<IO_>>(this->_io).in().cbegin();
         // DoS guard: nlohmann's recursive parser can blow the stack on deeply
         // nested input; reject pathological nesting before parsing.
         if (!detail::json_depth_within(data, parsed, detail::kJsonMaxNestingDepth)) {
@@ -535,7 +535,7 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto       &buffer = static_cast<qb::io::async::detail::stream_part_t<IO_> &>(this->_io).in();
+        const auto       &buffer = qb::detail::reach<qb::io::async::detail::stream_part_t<IO_>>(this->_io).in();
         const std::size_t size   = buffer.size();
         const auto       *data   = reinterpret_cast<const unsigned char *>(buffer.cbegin());
         switch (_scanner.scan(data, size, detail::kJsonMaxNestingDepth)) {
@@ -570,7 +570,7 @@ public:
     void
     onMessage(std::size_t size) final {
         const auto parsed = this->shiftSize(size);
-        const auto data   = static_cast<qb::io::async::detail::stream_part_t<IO_> &>(this->_io).in().cbegin();
+        const auto data   = qb::detail::reach<qb::io::async::detail::stream_part_t<IO_>>(this->_io).in().cbegin();
         // The framing already bounded the nesting (kJsonMaxNestingDepth), so from_msgpack()'s recursive
         // binary reader cannot blow the stack (a try/catch cannot recover a stack overflow).
         // The decode alone under the try: what the HANDLER throws reaches the read loop -- `handler_error`, logged

@@ -53,6 +53,10 @@ template <typename _Derived, typename _Transport, typename _Server = void>
 class client
     : public io<_Derived>
     , _Transport {
+    friend std::type_identity<client>
+    qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
+        return {};
+    }
     using base_t = io<_Derived>;
     friend base_t;
 
@@ -190,6 +194,10 @@ template <typename _Derived, typename _Transport>
 class client<_Derived, _Transport, void>
     : public io<_Derived>
     , _Transport {
+    friend std::type_identity<client>
+    qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
+        return {};
+    }
     using base_t = io<_Derived>;
     friend base_t;
 

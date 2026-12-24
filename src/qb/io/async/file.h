@@ -44,6 +44,10 @@ template <typename _Derived>
 class file
     : public file_watcher<_Derived>
     , qb::io::transport::file {
+    friend std::type_identity<file>
+    qb_part_found(qb::detail::part_tag<file>, const volatile void *) {
+        return {};
+    }
     using base_t = file_watcher<_Derived>;
     friend base_t;
 

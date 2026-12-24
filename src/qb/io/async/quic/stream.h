@@ -82,6 +82,10 @@ namespace detail {
 
 template <typename Derived>
 class session_base : public qb::io::async::buffered_io<Derived> {
+    friend std::type_identity<session_base>
+    qb_part_found(qb::detail::part_tag<session_base>, const volatile void *) {
+        return {};
+    }
     using base_t = qb::io::async::buffered_io<Derived>;
     qb::allocator::pipe<char> _in;
     qb::allocator::pipe<char> _out;
@@ -436,6 +440,10 @@ private:
 
 template <typename Derived, typename Server>
 class client : public detail::session_base<Derived> {
+    friend std::type_identity<client>
+    qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
+        return {};
+    }
     using base_t    = detail::session_base<Derived>;
     Server *_server = nullptr;
 
@@ -471,6 +479,10 @@ public:
 
 template <typename Derived>
 class client<Derived, void> : public detail::session_base<Derived> {
+    friend std::type_identity<client>
+    qb_part_found(qb::detail::part_tag<client>, const volatile void *) {
+        return {};
+    }
     using base_t = detail::session_base<Derived>;
 
 public:

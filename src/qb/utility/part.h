@@ -14,12 +14,16 @@
  * an io type of its own handed to a protocol: it comes back as itself, the names qb asks being its contract.
  *
  * What the language can tell, it tells: a class that has TWO of the bases asked for (`input<>` and `output<>` where
- * its io base is asked), or has the one as a base that is not public, is refused with a message -- which of the two
- * answers, or how to reach it, is not qb's to guess. What the async loop and the framers ask of a class on two io
- * bases, they ask of the class itself (`async::detail::asked_part`). Two specializations of ONE template is the case
- * it cannot tell from none -- the deduction fails for both: the class is then asked itself, where a name the two
- * declare is ambiguous, an error of the compiler's at its use -- unless the class declares that name itself, which
- * then answers.
+ * its io base is asked) is refused with a message -- which of the two answers is not qb's to guess. What the async loop
+ * and the framers ask of a class on two io bases, they ask of the class itself (`async::detail::asked_part`). Two
+ * specializations of ONE template is the case it cannot tell from none -- the deduction fails for both: the class is
+ * then asked itself, where a name the two declare is ambiguous, an error of the compiler's at its use -- unless the
+ * class declares that name itself, which then answers.
+ *
+ * A base that is private or protected answers as a public one does. A class keeps one so to keep its operations from its
+ * own callers, and befriends it, since that base calls the class back; it is qb, and not a caller, that asks here. No
+ * conversion of the language's finds such a base: each of qb's says itself that it is one, by a friend
+ * (`qb_part_found()`), and the object is reached as that base by the one cast that needs no access (`reach()`).
  *
  * The helpers live in `qb::detail` and `qb::io::async::detail` so a using-directive for either enclosing
  * namespace leaves the program's names alone. `part`, `class_part` and `io_base` are function objects.
@@ -94,8 +98,8 @@ struct part_of {
     Base<Args...> *operator()(const volatile Base<Args...> *) const;
 };
 
-/// One of several: the one that applies is chosen as an overload is. None: the ellipsis, `void`. Two, or one the
-/// class does not have as a public base: no call.
+/// One of several: the one that applies is chosen as an overload is. None: the ellipsis, `void`. Two, or one that is not
+/// public: no call.
 template <template <typename...> class... Bases>
 struct part_among : part_of<Bases>... {
     using part_of<Bases>::operator()...;
@@ -103,7 +107,7 @@ struct part_among : part_of<Bases>... {
 };
 
 template <typename T, template <typename...> class... Bases>
-using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr)))>;
+using deduced_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_cast<std::remove_reference_t<T> *>(nullptr)))>;
 
 /// Whether a class is complete where it is asked: the condition of the refusals below, named so that every compiler
 /// reports qb's message. Written in place in the constrained specialization, the requires-expression was evaluated
@@ -113,6 +117,124 @@ using found_part = std::remove_pointer_t<decltype(part_among<Bases...>()(static_
 /// answer everywhere.
 template <typename T>
 concept complete_class = requires { sizeof(T); };
+
+/// One of qb's bases, as the parameter of the hidden friend by which each says that it is one: `qb_part_found()`.
+template <typename Base>
+struct part_tag {};
+
+/// What finds the specialization of `Base` a class is built on where the class does not let qb convert to it: only the
+/// base's own friend takes its tag, and argument-dependent lookup reaches the friends of a base that is not public. The
+/// constraint keeps out the bases of the other classes that lookup reaches. A member of a template, and none itself: a
+/// template's arguments would be classes that lookup reaches.
+template <typename T, template <typename...> class Base>
+struct hidden_part {
+    struct tag {
+        template <typename... Args>
+        requires std::is_base_of_v<Base<Args...>, T>
+        operator part_tag<Base<Args...>>() const;
+    };
+};
+
+/// Whether a class is a template's, of types alone.
+template <typename T>
+inline constexpr bool of_a_template = false;
+template <template <typename...> class Of, typename... Args>
+inline constexpr bool of_a_template<Of<Args...>> = true;
+
+/// The class whose bases are looked into: the one asked. For a template's, one below it that is none, so that the types it
+/// was given are not looked into -- one of them may be an error to instantiate --, unless nothing can be below it. The
+/// destructor is declared: the implicit one is deleted below a virtual base that is not public, and may not override.
+template <typename T>
+struct hidden_place : std::type_identity<T> {};
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4594) // no object of it is made
+#endif
+template <typename T>
+requires(of_a_template<T> && !std::is_final_v<T>)
+struct hidden_place<T> {
+    struct type : T {
+        ~type();
+    };
+};
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+template <typename T, template <typename...> class Base>
+struct found_hidden : std::type_identity<void> {};
+template <typename T, template <typename...> class Base>
+requires requires {
+    typename decltype(qb_part_found(typename hidden_part<T, Base>::tag{}, static_cast<typename hidden_place<T>::type *>(nullptr)))::type;
+}
+struct found_hidden<T, Base>
+    : decltype(qb_part_found(typename hidden_part<T, Base>::tag{}, static_cast<typename hidden_place<T>::type *>(nullptr))){};
+
+template <typename...>
+struct part_list {};
+/// The one of several that is built on every other, as an overload is chosen; none when no one is.
+template <typename All, typename... Found>
+struct most_derived {};
+template <typename... All, typename Found, typename... Rest>
+struct most_derived<part_list<All...>, Found, Rest...>
+    : std::conditional_t<(!std::is_void_v<Found> && ((std::is_void_v<All> || std::is_base_of_v<All, Found>) && ...)), std::type_identity<Found>,
+                         most_derived<part_list<All...>, Rest...>> {};
+
+/// The deduction asked ONCE, its answer or its refusal: clang 19 says that a protected base satisfies a constraint, and
+/// refuses the same conversion where it is written again.
+struct refused_part {};
+template <typename T, template <typename...> class... Bases>
+std::type_identity<deduced_part<T, Bases...>> ask_deduction(int);
+template <typename T, template <typename...> class... Bases>
+refused_part ask_deduction(...);
+
+/// The deduction's answer; the hidden friends' where it is refused, and no `type` when they do not give one.
+template <typename Answer, typename T, template <typename...> class... Bases>
+struct answered_part : Answer {};
+template <typename T, template <typename...> class... Bases>
+struct answered_part<refused_part, T, Bases...>
+    : most_derived<part_list<typename found_hidden<T, Bases>::type...>, typename found_hidden<T, Bases>::type...> {};
+template <typename T, template <typename...> class... Bases>
+struct find_part {
+    static_assert(complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
+    using type = T;
+};
+template <typename T, template <typename...> class... Bases>
+requires complete_class<T>
+struct find_part<T, Bases...> : answered_part<decltype(ask_deduction<T, Bases...>(0)), T, Bases...> {};
+
+template <typename T, template <typename...> class... Bases>
+using found_part = typename find_part<std::remove_cvref_t<T>, Bases...>::type;
+
+/// Whether one of two classes is built on the other, and the conversion between them keeps `const`.
+template <typename To, typename From>
+concept on_one_line =
+    (std::is_same_v<std::remove_cv_t<To>, std::remove_cv_t<From>> || std::is_base_of_v<To, From> || std::is_base_of_v<From, To>)
+    && (std::is_const_v<To> || !std::is_const_v<From>);
+
+/// An object as a base of its class, or as the class built on that base, whether the class lets qb convert or not: the
+/// conversion an explicit cast makes and `static_cast` refuses ([expr.cast]/4). An ambiguous base is an error. Between
+/// two other classes it is `static_cast`, and no call where that is none.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4243) // the base is qb's own, reached through the class the program gave it
+#endif
+template <typename To, typename From>
+requires on_one_line<To, From>
+[[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr To &
+reach(From &object) noexcept {
+    using reference = To &;
+    return reference(object);
+}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+template <typename To, typename From>
+requires(!on_one_line<To, From>) && requires(From &object) { static_cast<To &>(object); }
+[[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr To &
+reach(From &object) noexcept(noexcept(static_cast<To &>(object))) {
+    return static_cast<To &>(object);
+}
 
 /// Guard the trait itself. Its derived class must be complete before is_base_of can inspect it.
 template <typename Base, typename T>
@@ -127,14 +249,20 @@ inline constexpr bool derives_from = [] {
 
 template <typename T, template <typename...> class... Bases>
 struct its_part {
-    static_assert(sizeof(T) == 0, "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public");
+    static_assert(sizeof(T) == 0, "qb::detail::part: the class has more than one of the bases qb asks one of");
     using type = T; // Keep dependent expressions well-formed where possible after the diagnostic.
 };
 
 template <typename T, template <typename...> class... Bases>
-requires requires { typename found_part<T, Bases...>; }
+requires(!complete_class<T>)
 struct its_part<T, Bases...> {
     static_assert(complete_class<T>, "qb::detail::part: a class is asked for its bases where it is complete");
+    using type = T;
+};
+
+template <typename T, template <typename...> class... Bases>
+requires complete_class<T> && requires { typename found_part<T, Bases...>; }
+struct its_part<T, Bases...> {
     using type = std::conditional_t<std::is_void_v<found_part<T, Bases...>>, T,
                                     std::conditional_t<std::is_const_v<T>, const found_part<T, Bases...>, found_part<T, Bases...>>>;
 };
@@ -146,7 +274,7 @@ struct part_fn {
     // The selector is only a cast; keep it in the caller even in unoptimized GNU/Clang builds.
     [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr typename its_part<T, Bases...>::type &
     operator()(T &object) const noexcept {
-        return static_cast<typename its_part<T, Bases...>::type &>(object);
+        return qb::detail::reach<typename its_part<T, Bases...>::type>(object);
     }
 };
 
@@ -157,14 +285,14 @@ struct class_part_fn {
     [[nodiscard]] constexpr auto &
     operator()(T &object) const noexcept {
         if constexpr (derives_from<Base, T>)
-            return static_cast<std::conditional_t<std::is_const_v<T>, const Base, Base> &>(object);
+            return qb::detail::reach<std::conditional_t<std::is_const_v<T>, const Base, Base>>(object);
         else
             return object;
     }
 };
 
-/// Whether a class has one of these templates as a base, including inaccessible or ambiguous bases that
-/// `part_t` rejects. Query only after the class is complete. A variable template specialization is instantiated
+/// Whether a class has one of these templates as a base, public or not, or several, which `part_t` rejects.
+/// Query only after the class is complete. A variable template specialization is instantiated
 /// once, so a first query on an incomplete class keeps its answer even after the definition becomes visible.
 template <typename T, template <typename...> class... Bases>
 inline constexpr bool has_part =
@@ -213,7 +341,7 @@ struct asked_part_fn {
     template <typename T>
     [[nodiscard]] QB_GNU_ALWAYS_INLINE constexpr typename asked_part<T, Bases...>::type &
     operator()(T &object) const noexcept {
-        return static_cast<typename asked_part<T, Bases...>::type &>(object);
+        return qb::detail::reach<typename asked_part<T, Bases...>::type>(object);
     }
 };
 

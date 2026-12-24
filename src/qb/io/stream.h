@@ -32,6 +32,7 @@
 #define QB_IO_STREAM_H_
 #include <qb/io/config.h>
 #include <qb/system/allocator/pipe.h>
+#include <qb/utility/part.h>
 #include <qb/utility/type_traits.h>
 
 namespace qb::io {
@@ -67,6 +68,11 @@ static constexpr int ErrDatagramDropped = -3;
  */
 template <typename _IO_>
 class istream {
+    friend std::type_identity<istream>
+    qb_part_found(qb::detail::part_tag<istream>, const volatile void *) {
+        return {};
+    }
+
 public:
     /** @brief Type of the underlying transport IO */
     using transport_io_type = _IO_;
@@ -433,6 +439,11 @@ private:
  */
 template <typename _IO_>
 class stream : public istream<_IO_> {
+    friend std::type_identity<stream>
+    qb_part_found(qb::detail::part_tag<stream>, const volatile void *) {
+        return {};
+    }
+
 public:
     /** @brief Type of the underlying transport IO */
     using transport_io_type = _IO_;

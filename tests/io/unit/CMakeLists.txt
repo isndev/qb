@@ -704,17 +704,20 @@ qb_io_destructible_contract(destructible-detail-base detail-base "handler_destru
 
 # qb::detail::part (Huly QB-1284; qb/utility/part.h): the part of a program's class that is one of qb's bases, found among its
 # bases -- what qb asks through instead of a name looked up in the class, which is the program's. part pins what it
-# finds for a class built on each of those bases and for a class built on none. The build contracts hold what it
-# refuses, each beside its control (the same unit with a class it finds): a class with two of the bases asked for,
-# one that has the base as a base that is not public, and a class -- or a registry's session class -- asked where it
-# is not complete.
+# finds for a class built on each of those bases and for a class built on none; part-not-public, for one that has the
+# base as a private or a protected one, always with warnings as errors: a program that has one builds without a
+# warning. The build contracts hold what it refuses, each beside its control (the same unit with a class it finds): a
+# class with two of the bases asked for, one with two specializations of ONE of them -- which the compiler refuses, the
+# class being asked itself --, and a class -- or a registry's session class -- asked where it is not complete.
 qb_add_test(MODULE qb-io TIER unit NAME part SOURCES core/part.cpp DEPENDS ${PROJECT_NAME})
+qb_add_test(MODULE qb-io TIER unit NAME part-not-public SOURCES core/part-not-public.cpp DEPENDS ${PROJECT_NAME}
+            COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/WX,-Werror>)
 qb_add_build_contract(MODULE qb-io NAME part-two-bases SOURCE build-contracts/part/two-bases.cpp
                       LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL
-                      MESSAGE "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public")
-qb_add_build_contract(MODULE qb-io NAME part-not-public SOURCE build-contracts/part/not-public.cpp
+                      MESSAGE "qb::detail::part: the class has more than one of the bases qb asks one of")
+qb_add_build_contract(MODULE qb-io NAME part-two-of-one-kind SOURCE build-contracts/part/two-of-one-kind.cpp
                       LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL
-                      MESSAGE "qb::detail::part: the class has more than one of the bases qb asks one of, or one that is not public")
+                      MESSAGE "ambiguous|found in multiple base classes")
 qb_add_build_contract(MODULE qb-io NAME part-incomplete SOURCE build-contracts/part/incomplete.cpp
                       LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL
                       MESSAGE "qb::detail::part: a class is asked for its bases where it is complete")

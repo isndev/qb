@@ -84,7 +84,7 @@ public:
      */
     void
     onMessage(std::size_t size) final {
-        const auto &buffer = static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in();
+        const auto &buffer = qb::detail::reach<qb::io::async::detail::stream_part_t<_IO_>>(this->_io).in();
         const auto  parsed = this->shiftSize(size);
         this->_io.on(message{parsed, buffer.cbegin(), {buffer.cbegin(), parsed}});
     }
@@ -142,7 +142,7 @@ public:
      */
     void
     onMessage(std::size_t size) final {
-        this->_io.on(message{size, static_cast<qb::io::async::detail::stream_part_t<_IO_> &>(this->_io).in().cbegin()});
+        this->_io.on(message{size, qb::detail::reach<qb::io::async::detail::stream_part_t<_IO_>>(this->_io).in().cbegin()});
     }
 };
 

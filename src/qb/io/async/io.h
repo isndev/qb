@@ -117,7 +117,7 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
     cut_datagram_under_construction(component);
 }
 
-/// Whether `Base<...>` is a public base of `T` that ends (`disconnect(int)`).
+/// Whether `Base<...>` is a base of `T` that ends (`disconnect(int)`).
 template <typename T, template <typename...> class Base>
 concept ends_through = requires(qb::detail::found_part<T, Base> &base) { base.disconnect(int{}); };
 
@@ -126,13 +126,13 @@ template <typename T, typename Act>
 void
 each_ending_base(T &object, Act &&act) {
     if constexpr (ends_through<T, input>)
-        act(static_cast<qb::detail::found_part<T, input> &>(object));
+        act(qb::detail::reach<qb::detail::found_part<T, input>>(object));
     if constexpr (ends_through<T, output>)
-        act(static_cast<qb::detail::found_part<T, output> &>(object));
+        act(qb::detail::reach<qb::detail::found_part<T, output>>(object));
     if constexpr (ends_through<T, io>)
-        act(static_cast<qb::detail::found_part<T, io> &>(object));
+        act(qb::detail::reach<qb::detail::found_part<T, io>>(object));
     if constexpr (ends_through<T, buffered_io>)
-        act(static_cast<qb::detail::found_part<T, buffered_io> &>(object));
+        act(qb::detail::reach<qb::detail::found_part<T, buffered_io>>(object));
 }
 
 /// A timer of an object on two io bases, of which one at least ends: a file it tails and an `output<>`, an `input<>`
@@ -151,7 +151,7 @@ template <typename T>
 concept timeout_of_io_object =
     timeout_of_two_io_bases<T>
     || (requires { typename found_io_base_t<T>; } && (!std::is_void_v<found_io_base_t<T>> || requires { typename T::base_io_t; })
-        && requires(T &object) { static_cast<session_io_base_t<T> &>(object).disconnect(int{}); });
+        && requires(T &object) { qb::detail::reach<session_io_base_t<T>>(object).disconnect(int{}); });
 
 /// Whether an object its timer's handler threw in goes on: on two io bases, as long as one of them has not ended.
 template <typename T>
@@ -162,7 +162,7 @@ goes_on_after_its_timer(T &object) noexcept {
         each_ending_base(object, [&connected](auto &base) { connected = connected || !has_ended(base); });
         return connected;
     } else
-        return static_cast<session_io_base_t<T> &>(object).is_connected();
+        return qb::detail::reach<session_io_base_t<T>>(object).is_connected();
 }
 
 /// `end_on_handler_exception()` for the timer of an object on two io bases: one line logged, and each base that had not
@@ -431,7 +431,7 @@ private:
                     detail::end_each_base_on_timer_exception(Derived);
                 }
             } else if constexpr (detail::timeout_of_io_object<_Derived>) {
-                detail::run_session_handler(static_cast<detail::session_io_base_t<_Derived> &>(Derived), "on(event::timer)",
+                detail::run_session_handler(qb::detail::reach<detail::session_io_base_t<_Derived>>(Derived), "on(event::timer)",
                                             [this, &event] { Derived.on(event); });
             } else
                 Derived.on(event);
@@ -730,7 +730,7 @@ class datagram_builder {
 
     [[nodiscard]] auto &
     component() noexcept {
-        return component_of(static_cast<Object &>(_object));
+        return component_of(qb::detail::reach<Object>(_object));
     }
 
     /// Whether the object has ended or is ending: what the admission refuses, and what is asked nothing.
@@ -1595,6 +1595,10 @@ scoped_callback(_Func &&func, std::chrono::duration<Rep, Period> timeout) {
  */
 template <typename _Derived>
 class file_watcher : public base<file_watcher<_Derived>, event::file> {
+    friend std::type_identity<file_watcher>
+    qb_part_found(qb::detail::part_tag<file_watcher>, const volatile void *) {
+        return {};
+    }
     using base_t         = base<file_watcher<_Derived>, event::file>;
     IProtocol *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
     std::vector<std::unique_ptr<IProtocol>> _protocol_list;                          /**< Owned protocol instances (RAII). */
@@ -1848,6 +1852,10 @@ private:
  */
 template <typename _Derived>
 class directory_watcher : public base<directory_watcher<_Derived>, event::file> {
+    friend std::type_identity<directory_watcher>
+    qb_part_found(qb::detail::part_tag<directory_watcher>, const volatile void *) {
+        return {};
+    }
     using base_t = base<directory_watcher<_Derived>, event::file>;
 
 public:
@@ -1930,6 +1938,10 @@ private:
  */
 template <typename _Derived>
 class input : public base<input<_Derived>, event::io> {
+    friend std::type_identity<input>
+    qb_part_found(qb::detail::part_tag<input>, const volatile void *) {
+        return {};
+    }
     using base_t                    = base<input<_Derived>, event::io>;
     IProtocol            *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
     detail::protocol_list _protocol_list;            /**< Owned protocols; one a dispatch cleared ends once it has returned (QB-1278). */
@@ -3049,6 +3061,10 @@ protected:
  */
 template <typename _Derived>
 class output : public base<output<_Derived>, event::io> {
+    friend std::type_identity<output>
+    qb_part_found(qb::detail::part_tag<output>, const volatile void *) {
+        return {};
+    }
     using base_t               = base<output<_Derived>, event::io>;
     bool        _is_disposed   = false; /**< Internal flag to ensure `dispose()` is called only once. */
     bool        _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
@@ -3779,6 +3795,10 @@ protected:
  */
 template <typename _Derived>
 class io : public base<io<_Derived>, event::io> {
+    friend std::type_identity<io>
+    qb_part_found(qb::detail::part_tag<io>, const volatile void *) {
+        return {};
+    }
     using base_t                    = base<io<_Derived>, event::io>;
     IProtocol            *_protocol = no_protocol(); /**< Active protocol; the NoProtocol sentinel (never null) until switch_protocol(). */
     detail::protocol_list _protocol_list;            /**< Owned protocols; one a dispatch cleared ends once it has returned (QB-1278). */
