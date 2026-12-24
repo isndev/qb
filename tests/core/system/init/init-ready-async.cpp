@@ -980,3 +980,155 @@ TEST(InitReadyAsync, ATeardownLeavesNoWaiterNodeLinkedToMemoryItsFrameFreed) {
     EXPECT_TRUE(main.hasError());
     EXPECT_EQ(g_waiting, -1) << "the core was torn down with both activations suspended";
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A wait on an actor that is still being added (Huly QB-1284): begun from its constructor or from the first part of its
+// onInit(), before anything suspends, by a coroutine that runs there -- work that waits for its own actor. The actor is
+// in no bank yet: the wait is told what becomes of it all the same, once, and its timeout runs from its beginning.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace added_actor_wait_test {
+
+using namespace std::chrono_literals;
+
+enum class From { constructor, on_init };
+enum class Becomes {
+    active_at_once,  ///< its onInit() awaits nothing
+    active_later,    ///< the same, after five passes
+    refused_at_once, ///< its onInit() returns false, having awaited nothing
+    refused_later,
+    thrown,   ///< its onInit() throws, having awaited nothing
+    killed,   ///< by itself, in the first part of its onInit()
+    timed_out ///< its onInit() outlives the wait's timeout
+};
+
+struct OneWait { // core 0's thread
+    From                      from;
+    Becomes                   becomes;
+    bool                      at_start;   ///< added before the engine starts, not by an actor at run time
+    int                       told   = 0; ///< how many times the wait ended
+    bool                      answer = false;
+    bool                      ended  = false; ///< the driver saw it
+    qb::io::async::task<void> wait{};         ///< the program's: no actor's end ends it
+};
+OneWait *g_run = nullptr;
+
+class Added final : public qb::Actor {
+    static qb::io::async::task<void>
+    wait_for(qb::ActorHandle<Added> const me, qb::ScopedCoroContext const ctx) {
+        const bool ok = co_await me.ready_async(ctx, g_run->becomes == Becomes::timed_out ? qb::duration(2ms) : qb::duration(600s));
+        ++g_run->told;
+        g_run->answer = ok;
+    }
+    void
+    begin() {
+        g_run->wait = wait_for(qb::ActorHandle<Added>(this), qb::ScopedCoroContext(this, qb::io::async::cancellation_token{}));
+        g_run->wait.handle().resume();
+        EXPECT_EQ(g_run->told, 0) << "told before anything was decided";
+    }
+
+public:
+    Added() {
+        if (g_run->from == From::constructor)
+            begin();
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        if (g_run->from == From::on_init)
+            begin();
+        switch (g_run->becomes) {
+            case Becomes::active_at_once:
+                break;
+            case Becomes::active_later:
+            case Becomes::refused_later:
+                for (int i = 0; i < 5; ++i)
+                    co_await context().cancellation_point();
+                EXPECT_EQ(g_run->told, 0) << "told while the onInit() runs";
+                co_return g_run->becomes == Becomes::active_later;
+            case Becomes::refused_at_once:
+                co_return false;
+            case Becomes::thrown:
+                throw std::runtime_error("refused");
+            case Becomes::killed:
+                kill();
+                break;
+            case Becomes::timed_out:
+                co_await context().until_cancelled();
+                break;
+        }
+        co_return true;
+    }
+};
+
+class Driver final
+    : public qb::Actor
+    , public qb::ICallback {
+    int                                   _passes = 0;
+    std::chrono::steady_clock::time_point _since{};
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1) {
+            _since = std::chrono::steady_clock::now();
+            if (!g_run->at_start)
+                (void) addRefActor<Added>();
+        }
+        g_run->ended = g_run->told != 0;
+        if (g_run->ended ? _passes > 32 : std::chrono::steady_clock::now() - _since > 60s) // the second: never told
+            qb::Main::stop();
+    }
+};
+
+TEST(InitReadyAsync, AWaitBegunWhileItsActorIsBeingAddedIsToldWhatBecomesOfIt) {
+    struct Row {
+        Becomes     becomes;
+        bool        answer;
+        bool        at_start; ///< the engine starts whatever it answers
+        char const *name;
+    };
+    constexpr Row rows[] = {
+        {Becomes::active_at_once, true, true, "active at once"},
+        {Becomes::active_later, true, true, "active later"},
+        {Becomes::refused_at_once, false, false, "refused at once"},
+        {Becomes::refused_later, false, true, "refused later"},
+        {Becomes::thrown, false, false, "thrown"},
+        {Becomes::killed, false, true, "killed"},
+        {Becomes::timed_out, false, true, "timed out"}
+    };
+    struct Way {
+        From        from;
+        bool        at_start;
+        char const *name;
+    };
+    for (Way const &way :
+         {Way{From::constructor, false, ", from its constructor"}, Way{From::on_init, false, ", from its onInit()"},
+          Way{From::constructor, true, ", from its constructor, before the start"}}) // in its onInit() then it is in the core's table
+        for (Row const &row : rows) {
+            if (way.at_start && !row.at_start)
+                continue;
+            SCOPED_TRACE(std::string(row.name) + way.name);
+            OneWait run{.from = way.from, .becomes = row.becomes, .at_start = way.at_start};
+            g_run = &run;
+            {
+                qb::Main main;
+                if (way.at_start)
+                    main.addActor<Added>(0);
+                main.addActor<Driver>(0);
+                main.start(false);
+                main.join();
+                EXPECT_FALSE(main.hasError());
+            }
+            EXPECT_TRUE(run.ended) << "the wait never ended";
+            EXPECT_EQ(run.told, 1);
+            EXPECT_EQ(run.answer, row.answer);
+            run.wait = {};
+            g_run    = nullptr;
+        }
+}
+
+} // namespace added_actor_wait_test
