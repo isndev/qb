@@ -373,6 +373,21 @@ private:
     bool             _ended = false;
 };
 
+/// The endpoint's pointer to the mark of its outermost own frame set to `ended`, a local of that frame's function.
+inline void
+name_own_mark(bool *&outermost, bool &ended) noexcept {
+    // The address of a mark on the stack, stored in its endpoint, as a node's is (`endpoint_frame`): g++'s
+    // -Wdangling-pointer cannot see that leave() takes it back.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+    outermost = &ended;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+}
+
 /**
  * @brief A frame one of the endpoint's own functions holds while the program's code may run under it, and the one mark
  *        the frames of a stack share (Huly QB-1284).
@@ -396,16 +411,7 @@ public:
             return; // under a frame of the endpoint's own: that frame's mark is this one's
         _mark = &_ended;
         _set  = &outermost;
-        // The address of a mark on the stack, stored in its endpoint, as a node's is (`endpoint_frame`): g++'s
-        // -Wdangling-pointer cannot see that leave() takes it back.
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdangling-pointer"
-#endif
-        outermost = &_ended;
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
-#pragma GCC diagnostic pop
-#endif
+        name_own_mark(outermost, _ended);
     }
     endpoint_own_frame(endpoint_own_frame const &)            = delete;
     endpoint_own_frame &operator=(endpoint_own_frame const &) = delete;
@@ -439,9 +445,32 @@ public:
     }
 
 private:
+    friend class endpoint_own_mark;
     bool  *_mark;            ///< the outermost frame's mark: its own when it is the outermost
     bool **_set   = nullptr; ///< the endpoint's pointer, when this frame set it
     bool   _ended = false;   ///< set by the endpoint's destructor, through its pointer
+};
+
+/// The mark an own frame reads, handed by value to the functions that run under the frame (Huly QB-1284): each return
+/// of the program's code reads the mark itself, one load and one branch, where the frame handed by reference had its
+/// pointer to the mark loaded first at each.
+class endpoint_own_mark {
+public:
+    endpoint_own_mark(endpoint_own_frame const &frame) noexcept // implicit: a frame is handed as its mark
+        : _mark(frame._mark) {}
+    explicit endpoint_own_mark(bool const *mark) noexcept
+        : _mark(mark) {}
+
+    /// The program's code returned, or threw: the stop when the endpoint was destroyed under it -- the mark read, the
+    /// endpoint never.
+    void
+    returned() const noexcept {
+        if (*_mark) [[unlikely]]
+            refuse_endpoint_destroyed_under_its_frames(_mark); // on the stack: a handler's line
+    }
+
+private:
+    bool const *_mark;
 };
 
 } // namespace detail
