@@ -91,10 +91,12 @@ class VirtualCore : detail::service_registry_seal {
     /// both, so they cannot disagree.
     static void
     __bind_thread__(VirtualCore *const core) noexcept {
-        _handler                                       = core;
-        Event::__core_scope__                          = core != nullptr ? core->_index : Event::NoCoreScope;
-        Pipe::__pipe_of_core__                         = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
-        qb::io::async::detail::thread_loop().core_runs = core != nullptr ? &core->_runs : nullptr;               // `current_run()`
+        _handler               = core;
+        Event::__core_scope__  = core != nullptr ? core->_index : Event::NoCoreScope;
+        Pipe::__pipe_of_core__ = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
+        // `current_run()`: addresses of the core, which stays where it was built (`service_registry_seal`, its base, is
+        // neither copied nor moved), and of the thread that built it, this one.
+        qb::io::async::detail::thread_loop().core_runs = core != nullptr ? &core->_runs : nullptr;
     }
     /**
      * @brief Process-wide service tags. First-time registration remains frozen while cores live.
@@ -305,13 +307,17 @@ private:
                         entries.end = base;
                     }
                 } restore{snapshot, base};
-                for (auto const *bank : {&_core._service_actors, &_core._actors})
-                    for (auto const &slot : *bank)
-                        if (Actor *const actor = slot.get())
-                            snapshot.push(actor);
+                snapshot.push_all([this](auto push) {
+                    for (auto const *bank : {&_core._service_actors, &_core._actors})
+                        for (auto const &slot : *bank)
+                            if (Actor *const actor = slot.get())
+                                push(actor);
+                });
                 const std::size_t end = snapshot.end;
-                for (std::size_t i = base; i < end; ++i)
+                for (std::size_t i = base; i < end; ++i) {
+                    Event::__reached__ = i;
                     dispatch(*snapshot.slots[i], event);
+                }
             } else if (Actor *const actor = _core.__actor_slot__(dest)) [[likely]] {
                 dispatch(*actor, event);
             } else [[unlikely]] {
@@ -651,9 +657,9 @@ private:
     mutable std::uint64_t                    _mono_sample_pass = ~std::uint64_t{0}; ///< its `_loop_count`; only an asking pass reads them
     allocator::region_vector<ActorId>        _init_done;           ///< the pump's: the activations it completes, no other core of the thread's
     void const                              *_ticking   = nullptr; ///< the entry of `_callback_snapshot` whose callback runs or ran last
-    CallbackEntry const                     *_ticks_end = nullptr; ///< where the tick phase stops; null from a kill on (`killActor()`)
-    std::uint64_t                            _replays   = 0;       ///< the events replayed to actors that became active
-    qb::io::async::detail::core_runs_t const _runs{&_metrics._nb_event_received, &_loop_count, &_replays, &_ticking};
+    CallbackEntry const                     *_ticks_end = nullptr; ///< where the tick phase stops: at its first entry from a kill on
+    std::uint64_t                            _others    = 0;       ///< `core_runs_t::others`
+    qb::io::async::detail::core_runs_t const _runs{&_metrics._nb_event_received, &_loop_count, &_others, &_ticking, &Event::__reached__};
     /// A kill whose actor's cancellation hooks run, on `Actor::kill()`'s stack; it is queued once they have run.
     struct killing {
         ActorId        id;

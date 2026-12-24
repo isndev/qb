@@ -724,7 +724,8 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
                     }
                 } promise{core, core._factory_actor_id, factory->reserved_id()};
                 core._factory_actor_id = promise.reserved;
-                promise.admitted       = core.appendActor(std::unique_ptr<Actor>(factory->create()), promise.reserved);
+                ++core._others; // each constructor is a run of its own (`qb::io::async::detail::current_run()`)
+                promise.admitted = core.appendActor(std::unique_ptr<Actor>(factory->create()), promise.reserved);
                 if (!promise.admitted) {
                     failed = true;
                     break;

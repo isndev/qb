@@ -542,6 +542,15 @@ public:
 
     /**
      * @private
+     * @brief Of the broadcast this thread fans out, or fanned out last, the place of the handler it runs.
+     * @details Written before each handler by the router (`qb::router::internal::places_handlers`) and by the default
+     *          events' resolver, never for a unicast: `qb::io::async::detail::current_run()` tells one handler of the
+     *          event from the next by it (Huly QB-1284).
+     */
+    QB_ABI_ANCHOR static inline thread_local std::size_t __reached__ = 0;
+
+    /**
+     * @private
      * @brief The cold half of `__broadcast_here__`: the broadcast names another core than the one this
      *        thread runs. Reports it to the calling core's dead-letter path as `not_found` (Huly QB-268);
      *        the router disposes it afterwards, as any event. Out of line (VirtualCore.cpp).
