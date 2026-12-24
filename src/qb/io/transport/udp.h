@@ -43,6 +43,14 @@ struct write_pass_access; // async/io.h: how the async layer reaches the request
 struct output_access;     // async/io.h: how its publish() names the output of a component for operands it refused
 } // namespace qb::io::async::detail
 
+namespace qb::io::async {
+// async/io.h: the two bases that ask a datagram transport what it keeps for its loop alone (`head_writes_on()`).
+template <typename _Derived>
+class output;
+template <typename _Derived>
+class io;
+} // namespace qb::io::async
+
 namespace qb::io::transport {
 
 /**
@@ -377,6 +385,7 @@ public:
     /** @brief ProxyOut needs access to private members */
     friend ProxyOut;
 
+private:
 #ifndef _WIN32
     /**
      * @struct write_pass_request
@@ -406,7 +415,6 @@ public:
     };
 #endif
 
-private:
     ProxyOut         _out{*this};         /**< Output proxy for stream-like sending. */
     udp::identity    _remote_source;      /**< Source `udp::identity` of the last datagram delivered. */
     udp::identity    _remote_dest;        /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
@@ -420,6 +428,13 @@ private:
     std::uint8_t _head_tries = 0;
     friend struct qb::io::async::detail::write_pass_access;
 #endif
+    // `head_writes_on()` is the loop's question, asked by the two async bases over a datagram transport and by what
+    // makes their write passes: no member a program's own name can meet (it was public, and a program's own
+    // `head_writes_on()`, called bare in a class built on this one, became this one in silence).
+    template <typename _Derived>
+    friend class qb::io::async::output;
+    template <typename _Derived>
+    friend class qb::io::async::io;
 
     /**
      * @struct pushed_message
@@ -1054,6 +1069,7 @@ public:
         return _dropped_writes;
     }
 
+private:
     /**
      * @brief Whether the datagram at the head of the queue is named to an AF_UNIX destination: the async layer then
      *        writes without waiting for the socket's writability (Huly QB-1284).
@@ -1112,6 +1128,7 @@ public:
 #endif
     }
 
+public:
     /**
      * @brief Get the source `udp::identity` (endpoint) of the last successfully received datagram.
      * @return Constant reference to the source `udp::identity`.

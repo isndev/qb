@@ -2283,13 +2283,21 @@ policy.
     counts a late report and a raw build the transport refused too (below). A write pass of
     an async object writes what is queued, 64 datagrams at most, whatever their destinations (see "The pace of a
     datagram object", below). A queue's head named to an AF_UNIX destination is written without waiting for a
-    writability (`transport::udp::head_writes_on()`, new), a pass asked of the loop at its next iteration for what a
-    pass or a publication outside a dispatch left queued; a head kept for a would-block is tried again later, at a
-    bounded rate (see Changed), and nothing of it is asked of the loop by an object that is not started. For a caller of
+    writability (the transport tells its loop: a question of qb's own, no API), a pass asked of the loop at its next
+    iteration for what a pass or a publication outside a dispatch left queued; a head kept for a would-block is tried
+    again later, at a bounded rate (see Changed), and nothing of it is asked of the loop by an object that is not
+    started. For a caller of
     `transport::udp::read()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no longer
     `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
     `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. `udp::socket::init()` and the
     conversions from `io::socket` turn both Windows reports off.
+  - **Names.** `transport::udp` and `udp::socket` are classes a program builds its own on, and both gain members
+    since 3.3.0. Three are public, new API: `transport::udp::dropped_reads()`, `dropped_writes()` and
+    `udp::socket::MaxReceivedDatagramSize`. Every other one is private (`udp::socket::write_again()`, Linux, is
+    protected). **For an application:** inside a class built on either, a BARE call to a function of the program's own
+    namespace that has one of those names -- or a bare use of such a variable or type -- now meets the member: a
+    private one is a compile error ("is private"), one of the three public ones is taken in silence. Write `::name`
+    there, or the namespace's.
   - **What still ends the object.** A failure of the socket itself, its shutdown for sending among them -- `EPIPE`
     (`WSAESHUTDOWN` on Windows, read in MSDN, not run) --, but on Linux for a datagram NAMED to an AF_UNIX destination
     other than the peer the socket is connected to: such a destination answers `EPIPE` too when it shut its receiving

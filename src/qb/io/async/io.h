@@ -544,6 +544,11 @@ struct write_pass_access {
     }
     template <typename T>
     [[nodiscard]] static auto
+    head_writes_on(T &component) noexcept -> decltype(datagram_transport(component).head_writes_on()) {
+        return datagram_transport(component).head_writes_on();
+    }
+    template <typename T>
+    [[nodiscard]] static auto
     head_tries(T &component) noexcept -> decltype((datagram_transport(component)._head_tries)) {
         return datagram_transport(component)._head_tries;
     }
@@ -1167,7 +1172,7 @@ public:
  */
 template <typename T>
 concept asks_write_passes = requires(component_t<T> &component) {
-    { component.head_writes_on() } -> std::same_as<bool>;
+    { write_pass_access::head_writes_on(component) } -> std::same_as<bool>;
     write_pass_access::of(component);
 };
 
@@ -1301,7 +1306,7 @@ public:
                 _watcher.feed_event(EV_WRITE);
             return;
         }
-        if (!datagram_transport(_component).head_writes_on())
+        if (!write_pass_access::head_writes_on(_component))
             return;
         if (later && !write_pass_access::kept_head_may_leave(_component))
             arm_later(); // still refused whatever its destination: no write, and the next try
@@ -1421,7 +1426,7 @@ write_on(Component &component, event::io &watcher, int written, std::size_t &byt
     if (took_nothing)
         *took_nothing = nothing;
     if constexpr (asks_write_passes<Component>) {
-        if (written >= 0 && detail::datagram_transport(component).head_writes_on())
+        if (written >= 0 && write_pass_access::head_writes_on(component))
             detail::ask_write_pass(component, watcher);
     } else
         static_cast<void>(watcher);
