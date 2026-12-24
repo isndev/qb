@@ -2354,9 +2354,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// Every session of the registry let go, the streams it remembers as ended and the sessions taken out of it forgotten.
     /// The table leaves the registry whole first, as at its end (`end_()`), then each session is released under a frame
     /// of its own: a destructor -- the program's code -- finds a registry with no session, nothing it does to it reaches
-    /// the table that is walked, and a session it admits outlives the call. Nothing is allocated. Nothing of the registry
-    /// is read after a release but for the next one's frame -- and, on qb's endpoint, whose frame refuses its destruction,
-    /// to give the registry its table's room back: the next session finds it, as after a table's own clear().
+    /// the table that is walked, and a session it admits outlives the call. Nothing is allocated. The registry then takes
+    /// its table's room back, if it is still there -- a frame of the clear hears its end -- and holds no session: the next
+    /// one finds the room, as after a table's own clear(), and a clear of `sessions()` this one runs under goes on walking
+    /// the slots it holds.
     static void
     let_go_every_session(io_handler &self) noexcept {
         if (self.qb_registry_._handed_out || owns_itself()) [[unlikely]]
@@ -2370,14 +2371,14 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         self.qb_registry_._taken_out.clear();
         if (self._sessions.empty())
             return; // its slots are kept
-        session_map_t leaving{std::move(self._sessions)};
+        session_map_t                      leaving{std::move(self._sessions)};
+        const detail::disposal<io_handler> clearing{self};
         for (auto &[key, session] : leaving)
             release_under_a_frame(self, std::move(session));
-        if constexpr (detail::on_qbs_endpoint<Derived>)
-            if (self._sessions.empty()) {
-                leaving.clear();
-                self._sessions.swap(leaving);
-            }
+        if (clearing.registry && self._sessions.empty()) {
+            leaving.clear();
+            self._sessions.swap(leaving);
+        }
     }
 
     /// An owner of a session released under a frame of the endpoint: the session's destructor when it was the last.

@@ -63,6 +63,12 @@ public:
         // Pin a matching entry so its address cannot be recycled during the callback.
         if (keep.get() != object)
             keep.reset();
+        chain(owner);
+    }
+
+private:
+    void
+    chain(Registry &owner) noexcept {
         // GCC's dangling-pointer warning is a false positive here. The destructor unlinks this stack
         // frame on every exit, including when the callback throws.
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
@@ -73,6 +79,17 @@ public:
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
+    }
+
+public:
+    /// A whole clear's: it hears the registry's end, and pins no session. Under a disposal, that one's pin goes on answering.
+    explicit disposal(Registry &owner) noexcept
+        : registry(std::addressof(owner))
+        , previous(owner.qb_registry_._disposing)
+        , connection_id(previous ? previous->connection_id : ~std::uint64_t{0}) // no stream's key
+        , stream_id(previous ? previous->stream_id : ~std::uint64_t{0})
+        , keep(previous ? previous->keep : nullptr) {
+        chain(owner);
     }
     disposal(disposal const &)               = delete;
     disposal &operator=(disposal const &)    = delete;
