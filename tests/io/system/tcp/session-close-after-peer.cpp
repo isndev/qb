@@ -1737,7 +1737,8 @@ inline CountingSession::CountingSession(CountingServer &server)
 // session alone. Red before: the next dispatch asked the freed registry for the session's owner (tcp/client.h).
 TEST_F(ASessionEndsWithItsServer, ASessionTheProgramHoldsEndsWithItsServerAndReadsNothingOfItAfter) {
     auto *server = serving<EndingServer>(2);
-    auto  held   = server->sessions().begin()->second;
+    ASSERT_EQ(server->session_count(), 2u);
+    auto held = server->sessions().begin()->second;
     delete server;
     EXPECT_EQ(book.destroyed, 1) << "the session nobody held died with its server";
     EXPECT_FALSE(held->is_connected());
@@ -1945,7 +1946,8 @@ TEST_F(ASessionEndsWithItsServer, ASessionADestructorTakesAnOwnerOfAtItsServersE
 // connection closed at once --, never at the bound, on a session that is over.
 TEST_F(ASessionEndsWithItsServer, ALingeringSessionTheProgramHoldsEndsWithItsServer) {
     auto *server = serving<EndingServer>(1);
-    auto  held   = server->sessions().begin()->second;
+    ASSERT_EQ(server->session_count(), 1u);
+    auto held = server->sessions().begin()->second;
     held->set_linger(5s);
     book.door = "message";
     book.act  = [&] {
@@ -1972,9 +1974,10 @@ TEST_F(ASessionEndsWithItsServer, ASessionOutOfItsServersTableEndsWithItsServerW
     using session_t = EndingSession<EndingServer>;
     for (const std::string_view door : {"erased", "moved", "swapped", "extracted", "ended", "made"}) {
         SCOPED_TRACE(door);
-        book                               = EndBook{};
-        auto                       *server = serving<EndingServer>(2);
-        auto                       &table  = server->sessions();
+        book         = EndBook{};
+        auto *server = serving<EndingServer>(2);
+        ASSERT_EQ(server->session_count(), 2u);
+        auto                       &table = server->sessions();
         EndingServer::session_map_t kept;
         std::shared_ptr<session_t>  held;
         if (door == "erased") {
@@ -2034,10 +2037,12 @@ TEST_F(ASessionEndsWithItsServer, ASessionOutOfItsServersTableEndsWithItsServerW
 // whose table holds it -- that one lets it go and tells it nothing. Red before: A's session, in B's table, was
 // dispatched after A's end and asked the freed A for its owner.
 TEST_F(ASessionEndsWithItsServer, ASessionInAnotherServersTableEndsWithTheServerItNames) {
-    auto *a  = serving<EndingServer>(2);
-    auto *b  = serving<EndingServer>(2);
-    auto  sa = a->sessions().begin()->second;
-    auto  sb = b->sessions().begin()->second;
+    auto *a = serving<EndingServer>(2);
+    auto *b = serving<EndingServer>(2);
+    ASSERT_EQ(a->session_count(), 2u);
+    ASSERT_EQ(b->session_count(), 2u);
+    auto sa = a->sessions().begin()->second;
+    auto sb = b->sessions().begin()->second;
     a->sessions().erase(sa->id());
     b->sessions().erase(sb->id());
     b->sessions().emplace(sa->id(), sa);
