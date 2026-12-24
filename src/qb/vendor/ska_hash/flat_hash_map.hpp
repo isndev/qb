@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits> // qb local modification: the factor's infinity (Huly QB-1284)
 #include <string> // qb local modification: a string dies quietly (Huly QB-1284)
 #include <new> // qb local modification: placement new + std::launder in empty_default_table()
 #include <tuple> // qb local modification: std::forward_as_tuple for try_emplace (Huly QB-369)
@@ -709,6 +710,9 @@ public:
         return emplace_new_key(distance_from_desired, current_entry, std::forward<Key>(key), std::forward<Args>(args)...);
     }
 
+    // qb local modification (Huly QB-1284): a growth whose allocation is refused leaves every value in the table, and what
+    // was given to the caller, but a key or a value given up (std::move) may be lost, as in 3.3.0, in three places: where
+    // an entry pushed on by the new one finds no slot, in a second growth in a row, and in try_emplace().
     std::pair<iterator, bool>
     insert(const value_type &value) {
         return emplace(value);
@@ -745,7 +749,7 @@ public:
 
     void
     rehash(size_t num_buckets) {
-        num_buckets = std::max(num_buckets, static_cast<size_t>(std::ceil(num_elements / static_cast<double>(_max_load_factor))));
+        num_buckets = slots_needed(num_buckets);
         if (num_buckets == 0) {
             reset_to_empty_state();
             return;
@@ -753,26 +757,7 @@ public:
         auto new_prime_index = hash_policy.next_size_over(num_buckets);
         if (num_buckets == bucket_count())
             return;
-        int8_t       new_max_lookups = compute_max_lookups(num_buckets);
-        EntryPointer new_buckets(AllocatorTraits::allocate(*this, num_buckets + new_max_lookups));
-        EntryPointer special_end_item = new_buckets + static_cast<ptrdiff_t>(num_buckets + new_max_lookups - 1);
-        for (EntryPointer it = new_buckets; it != special_end_item; ++it)
-            it->distance_from_desired = -1;
-        special_end_item->distance_from_desired = Entry::special_end_value;
-        std::swap(entries, new_buckets);
-        std::swap(num_slots_minus_one, num_buckets);
-        --num_slots_minus_one;
-        hash_policy.commit(new_prime_index);
-        int8_t old_max_lookups = max_lookups;
-        max_lookups            = new_max_lookups;
-        num_elements           = 0;
-        for (EntryPointer it = new_buckets, end = it + static_cast<ptrdiff_t>(num_buckets + old_max_lookups); it != end; ++it) {
-            if (it->has_value()) {
-                emplace(std::move(it->value));
-                it->destroy_value();
-            }
-        }
-        deallocate_data(new_buckets, num_buckets, old_max_lookups);
+        move_to(new_slots(num_buckets, new_prime_index));
     }
 
     void
@@ -971,19 +956,59 @@ private:
         swap(_max_load_factor, other._max_load_factor);
     }
 
+    // qb local modification (Huly QB-1284): an insertion the table has to grow for. The key and the value given may be
+    // references into this table, whose values a growth moves to other slots: they are read before it. And they may be
+    // the caller's to give up: they are read once the larger slots are there. An allocation refused, or a constructor
+    // that throws, leaves the table as it was.
+    template <typename Key, typename... Args>
+    SKA_NOINLINE(std::pair<iterator, bool>)
+    emplace_and_grow(Key &&key, Args &&...args) {
+        if (num_elements == 0) {
+            grow();
+            return emplace(std::forward<Key>(key), std::forward<Args>(args)...);
+        }
+        const slots_taken larger = larger_slots();
+        struct given_back_unless_taken {
+            sherwood_v3_table &table;
+            slots_taken const *slots;
+            ~given_back_unless_taken() {
+                if (slots)
+                    table.deallocate_data(slots->first, slots->slots_minus_one, slots->lookups);
+            }
+        } held{*this, &larger};
+        value_type to_insert(std::forward<Key>(key), std::forward<Args>(args)...);
+        held.slots = nullptr;
+        return emplace_in_larger(larger, to_insert, given_up<Key, Args...>(key), nullptr, nullptr);
+    }
+    // A whole value given up to the insertion goes back where it was when nothing is inserted: that is how a growth
+    // stopped half-way has all its values again (move_to()).
+    template <typename Key, typename... Args, typename Given>
+    static value_type *
+    given_up(Given &key) {
+        if constexpr (sizeof...(Args) == 0 && std::is_same_v<Key, value_type>)
+            return std::addressof(key);
+        else
+            return nullptr;
+    }
     template <typename Key, typename... Args>
     SKA_NOINLINE(std::pair<iterator, bool>)
     emplace_new_key(int8_t distance_from_desired, EntryPointer current_entry, Key &&key, Args &&...args) {
-        using std::swap;
         if (num_slots_minus_one == 0 || distance_from_desired == max_lookups
-            || num_elements + 1 > (num_slots_minus_one + 1) * static_cast<double>(_max_load_factor)) {
-            grow();
-            return emplace(std::forward<Key>(key), std::forward<Args>(args)...);
-        } else if (current_entry->is_empty()) {
+            || num_elements + 1 > (num_slots_minus_one + 1) * static_cast<double>(_max_load_factor)) [[unlikely]] {
+            return emplace_and_grow(std::forward<Key>(key), std::forward<Args>(args)...);
+        } else if (current_entry->is_empty()) [[likely]] {
             current_entry->emplace(distance_from_desired, std::forward<Key>(key), std::forward<Args>(args)...);
             ++num_elements;
             return {{current_entry}, true};
         }
+        return emplace_and_push(distance_from_desired, current_entry, std::forward<Key>(key), std::forward<Args>(args)...);
+    }
+    // qb local modification (Huly QB-1284): the rest of emplace_new_key(), a function of its own for the insertions that
+    // find an empty slot to cost no more than in 3.3.0: the entry that stands in the new one's slot is pushed on.
+    template <typename Key, typename... Args>
+    SKA_NOINLINE(std::pair<iterator, bool>)
+    emplace_and_push(int8_t distance_from_desired, EntryPointer current_entry, Key &&key, Args &&...args) {
+        using std::swap;
         value_type to_insert(std::forward<Key>(key), std::forward<Args>(args)...);
         swap(distance_from_desired, current_entry->distance_from_desired);
         swap(to_insert, current_entry->value);
@@ -999,18 +1024,24 @@ private:
                 ++distance_from_desired;
             } else {
                 ++distance_from_desired;
-                if (distance_from_desired == max_lookups) {
-                    swap(to_insert, result.current->value);
-                    grow();
-                    return emplace(std::move(to_insert));
-                }
+                if (distance_from_desired == max_lookups) [[unlikely]]
+                    return grow_for_a_pushed_entry(to_insert, result.current, current_entry, given_up<Key, Args...>(key));
             }
         }
     }
 
     void
     grow() {
-        rehash(std::max(size_t(4), 2 * bucket_count()));
+        rehash(slots_to_grow_to());
+    }
+    size_t
+    slots_to_grow_to() const {
+        return std::max(size_t(4), 2 * bucket_count());
+    }
+    // Those asked for, or those the values need under the factor.
+    size_t
+    slots_needed(size_t num_buckets) const {
+        return std::max(num_buckets, static_cast<size_t>(std::ceil(num_elements / static_cast<double>(_max_load_factor))));
     }
 
     // qb local modification (Huly QB-1284): whether erase() moves a value out of its slot to die.
@@ -1125,6 +1156,125 @@ private:
         num_slots_minus_one = taken.slots_minus_one;
         max_lookups         = taken.lookups;
         hash_policy         = taken.policy;
+    }
+    // rehash() in its two halves: `num_buckets` slots, empty, that are no table's yet...
+    template <typename SizeIndex>
+    slots_taken
+    new_slots(size_t num_buckets, SizeIndex size_index) {
+        slots_taken to = {nullptr, num_buckets - 1, compute_max_lookups(num_buckets), hash_policy};
+        to.policy.commit(size_index);
+        to.first               = AllocatorTraits::allocate(*this, num_buckets + to.lookups);
+        const EntryPointer end = to.end();
+        for (EntryPointer it = to.first; it != end; ++it)
+            it->distance_from_desired = -1;
+        end->distance_from_desired = Entry::special_end_value;
+        return to;
+    }
+    slots_taken
+    larger_slots() {
+        size_t     num_buckets = slots_needed(slots_to_grow_to());
+        const auto size_index  = hash_policy.next_size_over(num_buckets);
+        return new_slots(num_buckets, size_index);
+    }
+    // ... and the table's values moved to them, its own slots freed. What stops that half-way -- an allocation refused to
+    // a growth within this one, a hash that throws -- leaves the table as it was. (`first` to `last`: the slots of the
+    // entries an insertion pushed on, the last of those entries in the slot of the value `inserted`.)
+    void
+    move_to(slots_taken const &to, value_type *inserted = nullptr, EntryPointer first = nullptr, EntryPointer last = nullptr) {
+        const slots_taken old = {entries, num_slots_minus_one, max_lookups, hash_policy};
+        put_slots_back(to);
+        if (num_elements == 0) {
+            deallocate_data(old.first, old.slots_minus_one, old.lookups);
+            return;
+        }
+        num_elements    = 0;
+        EntryPointer it = old.first;
+        try {
+            for (const EntryPointer end = old.end(); it != end; ++it) {
+                if (it->has_value()) {
+                    emplace(std::move(it->value));
+                    it->distance_from_desired = -1;
+                    it->value.~T();
+                }
+            }
+        } catch (...) {
+            if (first && it <= first) { // grow_for_a_pushed_entry(): the entries pushed on have not moved yet
+                std::swap(*inserted, first->value);
+                take_back(*inserted, first, last);
+            }
+            move_back(old, it);
+            throw;
+        }
+        deallocate_data(old.first, old.slots_minus_one, old.lookups);
+    }
+    // The values from `it` on have not left the slots of `old`: they close up there, and the others come back. Each finds
+    // a slot in reach, as before, and the factor is not asked: nothing is allocated. One whose hash throws again is let go.
+    SKA_NOINLINE(void)
+    move_back(slots_taken const &old, EntryPointer it) {
+        const slots_taken tried  = {entries, num_slots_minus_one, max_lookups, hash_policy};
+        const float       factor = std::exchange(_max_load_factor, std::numeric_limits<float>::infinity());
+        put_slots_back(old);
+        num_elements = 0;
+        for (EntryPointer at = it; at != old.end(); ++at)
+            num_elements += at->has_value();
+        close_the_gap(it, it - old.first);
+        for (EntryPointer at = tried.first; at != tried.end(); ++at) {
+            if (at->has_value()) {
+                try {
+                    emplace(std::move(at->value));
+                } catch (...) {
+                }
+                at->destroy_value();
+            }
+        }
+        _max_load_factor = factor;
+        deallocate_data(tried.first, tried.slots_minus_one, tried.lookups);
+    }
+    // An insertion that pushed entries on from `first` undone: each goes back to the slot it was pushed from, the first
+    // one of those of the entries of its own slot, and `pushed`, the last of them, takes the value inserted.
+    void
+    take_back(value_type &pushed, EntryPointer first, EntryPointer last) {
+        using std::swap;
+        EntryPointer own = last + 1 - max_lookups; // the slot the entry in `pushed` is searched for from
+        for (EntryPointer it = last;; --it) {
+            const EntryPointer other = it - it->distance_from_desired;
+            if (other == own)
+                continue;
+            swap(pushed, it->value);
+            it->distance_from_desired = static_cast<int8_t>(it - own);
+            if (it == first)
+                return;
+            own = other;
+        }
+    }
+    std::pair<iterator, bool>
+    emplace_in_larger(slots_taken const &larger, value_type &to_insert, value_type *given, EntryPointer first, EntryPointer last) {
+        try {
+            move_to(larger, std::addressof(to_insert), first, last);
+            return emplace(std::move(to_insert));
+        } catch (...) {
+            using std::swap;
+            if (given)
+                swap(*given, to_insert);
+            throw;
+        }
+    }
+    // The same when the value is made and in its slot, `first`, and the last of the entries it pushed on, now in
+    // `pushed`, finds no slot in reach after `last`.
+    SKA_NOINLINE(std::pair<iterator, bool>)
+    grow_for_a_pushed_entry(value_type &pushed, EntryPointer first, EntryPointer last, value_type *given) {
+        using std::swap;
+        slots_taken larger;
+        try {
+            larger = larger_slots();
+        } catch (...) {
+            take_back(pushed, first, last);
+            if (given)
+                swap(*given, pushed);
+            throw;
+        }
+        swap(pushed, first->value);
+        return emplace_in_larger(larger, pushed, given, first, last);
     }
     // Is the table still as take_slots() left it, and its allocator the one the slots came from? No storage has fewer
     // lookups than min_lookups.
