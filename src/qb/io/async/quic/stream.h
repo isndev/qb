@@ -20,6 +20,7 @@
 #include "../event/io.h"
 #include "../protocol.h"
 #include "../../quic/types.h"
+#include "../../stream.h"
 
 namespace qb::io::async::quic {
 
@@ -258,7 +259,12 @@ public:
             this->disconnect(qb::io::async::event::disconnect_reason::buffer_overflow);
             return nullptr;
         }
-        return static_cast<char *>(std::memcpy(_out.allocate_back(size), data, size));
+        char *place = nullptr;
+        if (!_out.take_back_from(size, data, place)) [[unlikely]] {
+            static_cast<void>(qb::detail::refused_growth());
+            return nullptr;
+        }
+        return static_cast<char *>(std::memcpy(place, data, size));
     }
 
     bool

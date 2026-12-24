@@ -4761,6 +4761,13 @@ policy.
   `ostream` and `stream`, over every transport, read them where they are once the room is made. With room nothing changed.
   Witnessed under AddressSanitizer in `qb-io-test-unit-stream-templates` (`StreamTemplatesOwnOutput`).
 
+- **A QUIC session's `publish(data, size)` answers as a stream's (Huly QB-1284).** Given octets its own output holds, it
+  read them where they used to be once the queue had compacted or grown; and with the memory refused it threw
+  `std::bad_alloc` to its caller, in 3.3.0 too. It reads them where they are, and answers `nullptr` with the last error
+  `ENOMEM` (`WSAENOBUFS` on Windows), the queue as it was and the session connected: code that caught `std::bad_alloc`
+  there tests the pointer it gets. `publish(args...)` and `*this << x` throw, as before. Witnessed in
+  `qb-io-test-unit-quic-protocol-statemachine` and `qb-io-test-system-refused-growth`.
+
 - **A pipe whose growth was refused asks for no more memory the next time (Huly QB-1284).** It doubled the size of its
   next growth before it asked for the memory: after six refusals, 20 000 octets took 2 MiB where 32 KiB hold them. A size
   no memory holds -- `reserve(static_cast<std::size_t>(-1) / 2)` -- left it unable to grow again: every later growth threw.
