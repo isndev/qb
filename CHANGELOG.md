@@ -1897,13 +1897,22 @@ policy.
   `on(event::extracted&&)` hooks, a session's destructor, its constructor or its protocol's -- `registerSession()` then
   returns `nullptr`, calls no hook, and leaves the transport it was given as it is --, and the `operator<<` or the
   predicate a broadcast runs: the session being served gets the rest of its operands, no other gets anything. In 3.3.0
-  most of these went on to read or write the freed server (AddressSanitizer: heap-use-after-free). A session on
+  most of these went on to read or write the freed server (AddressSanitizer: heap-use-after-free). A session's
+  destructor that runs at its server's end, or in `clear_sessions()`, finds no session in the registry: what it
+  broadcasts there goes to nobody; at an erase it finds the others. A session on
   `tcp::client<Server>` is 24 bytes larger (280 on Linux x86-64 with libstdc++), a `tcp::server` 80 (264). What the
   registry needs is held under reserved names (`__registry__`): a server, a session, a client or an acceptor of a
   program that declares a `frame`, a `place` or an `owner_t` of its own, and uses it by its plain name, compiles as in
   3.3.0. Witnessed in `qb-io-test-system-session-close-after-peer` (`ASessionEndsWithItsServer`),
   `qb-io-test-unit-session-registry` and `qb-io-test-unit-program-names`
   (`ATcpServerAndItsSessionUseTheNamesOfTheirProgram`).
+
+- **A connect that has ended leaves no timer on the loop (Huly QB-1284).** `async::tcp::connect()` with a timeout armed
+  its deadline, and over several addresses an attempt's share of it, on timers nothing stopped: a connect that succeeded
+  at once left one there until its deadline -- a hundred connects with a timeout of a minute, a hundred timers for that
+  minute --, and a loop run until it has no more work ran that long. The two are now members of the connector, stopped
+  when the connect ends: connected, refused, past its deadline, its loop torn down, its start thrown out of. The
+  completion already finds them gone. Witnessed in `qb-io-test-system-connector-timers`.
 
 - **A QUIC client that starts again from each close is told the close of a start whose transport failed under that
   close's handler at a later pass of the loop (Huly QB-1284).** A `connect()` made from the handler of a close the

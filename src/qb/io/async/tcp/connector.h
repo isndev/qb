@@ -148,7 +148,8 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @brief Handles asynchronous TCP connection establishment
  *
  * Manages non-blocking `n_connect`, completion on `EV_WRITE`, and an optional
- * monotonic deadline (`qb::mono_now()`) via `async::callback` (one already past fails from the loop). The instance is kept alive with
+ * monotonic deadline (`qb::mono_now()`) on a timer of its own, stopped when the
+ * connect ends (one already past fails from the loop). The instance is kept alive with
  * `std::shared_ptr` and `self_hold_` until exactly one completion is delivered to
  * the user callback (so the object is not destroyed while libev still references
  * it) -- by its io watcher's hold while one is armed, by the deferred callback's
@@ -245,6 +246,29 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     IRegisteredKernelEvent    *io_iface_{nullptr};
     std::shared_ptr<connector> self_hold_;
 
+    /// What the deadline's timer runs: the connector is held meanwhile, its completion may let its last owner go.
+    struct deadline_passed {
+        connector *self;
+        void
+        operator()() const {
+            auto const hold = self->shared_from_this();
+            hold->on_deadline();
+        }
+    };
+    /// The same for an attempt's share of the deadline.
+    struct attempt_share_passed {
+        connector    *self;
+        std::uint32_t generation;
+        void
+        operator()() const {
+            auto const hold = self->shared_from_this();
+            hold->on_attempt_deadline(generation);
+        }
+    };
+    /// The connector's own timers: a connect that has ended leaves none on the loop. 3.3.0 left each there until its bound.
+    std::optional<qb::io::async::ScopedTimeout<deadline_passed>>      deadline_timer_;
+    std::optional<qb::io::async::ScopedTimeout<attempt_share_passed>> attempt_timer_;
+
     // STARTTLS / opportunistic-TLS state (only used when Negotiator_::enabled).
     using sphase = qb::io::async::detail::connector_phase;
     sphase      sphase_{sphase::connecting};
@@ -259,7 +283,18 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         if (completed_)
             return false;
         completed_ = true;
+        stop_timers();
         return true;
+    }
+
+    /// Nothing of an ended connect stays armed. The timer whose own function ends the connect is let go as the others:
+    /// nothing of it is read once that function has returned. No attempt has a timer before the deadline has its own.
+    void
+    stop_timers() noexcept {
+        if (!deadline_armed_)
+            return;
+        deadline_timer_.reset();
+        attempt_timer_.reset();
     }
 
     /**
@@ -433,12 +468,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
             error_ = ETIMEDOUT;
             return deliver_failure_deferred();
         }
-        qb::io::async::callback(
-            [w = this->weak_from_this()]() {
-                if (auto self = w.lock())
-                    self->on_deadline();
-            },
-            remain);
+        deadline_timer_.emplace(deadline_passed{this}, remain);
     }
 
     [[nodiscard]] finalize_result
@@ -506,13 +536,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         const qb::duration budget    = qb::io::tcp::connect_attempt_budget(remaining, left);
         if (budget >= remaining)
             return; // the whole deadline is this attempt's anyway
-        std::weak_ptr<connector> w = this->shared_from_this();
-        qb::io::async::callback(
-            [w, generation = attempt_]() {
-                if (auto self = w.lock())
-                    self->on_attempt_deadline(generation);
-            },
-            budget);
+        attempt_timer_.emplace(attempt_share_passed{this, attempt_}, budget);
     }
 
     /**
@@ -713,7 +737,7 @@ public:
         // Keep this object alive while breaking retention and unwinding its IO.
         auto rollback_hold = std::move(self_hold_);
         completed_         = true;
-        ++attempt_; // already-created weak attempt timers must not deliver later
+        stop_timers();
         if (auto *interface = std::exchange(io_iface_, nullptr))
             listener::release(interface);
         // Also clean up after a throwing inline completion. A socket moved to
