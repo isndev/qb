@@ -668,6 +668,48 @@ TEST(EndpointAddress, AUnixAddressIsReadNoFurtherThanItsPath) {
         }
     }
 }
+
+#if QB__HAS_SA_LEN
+/**
+ * @test Where an address says its own length, it is read no further, its NUL counted or not; a length that reaches no path is
+ *       none, and one past sun_path is too long a path
+ * @brief A socket bound without its path's NUL gives such an address, and the system writes nothing after it. Each stands in an
+ *        allocation of exactly the octets it may be read in, the unused ones neither zero nor its path's.
+ */
+TEST(EndpointAddress, AUnixAddressIsReadNoFurtherThanItSays) {
+    constexpr std::size_t head = offsetof(sockaddr_un, sun_path);
+    constexpr std::size_t room = sizeof(sockaddr_un::sun_path);
+    auto const            read = [](std::size_t said, std::size_t octets, std::string const &path, bool its_nul) {
+        auto const held = std::make_unique<unsigned char[]>(octets);
+        std::memset(held.get(), 0xaa, octets);
+        auto *const address = reinterpret_cast<sockaddr *>(held.get());
+        address->sa_family  = AF_UNIX;
+        address->sa_len     = static_cast<std::uint8_t>(said);
+        std::memcpy(held.get() + offsetof(sockaddr_un, sun_path), path.c_str(), path.size() + (its_nul ? 1 : 0));
+        return endpoint(address);
+    };
+    auto const same = [](endpoint const &lhs, endpoint const &rhs) {
+        return lhs.len() == rhs.len() && std::memcmp(&lhs.un_, &rhs.un_, sizeof(sockaddr_un)) == 0;
+    };
+    for (const std::size_t octets : {std::size_t{1}, std::size_t{22}, room - 1}) {
+        SCOPED_TRACE(octets);
+        std::string const path(octets, 'p');
+        endpoint const    named = endpoint().as_un(path.c_str());
+        EXPECT_TRUE(same(read(head + octets, head + octets, path, false), named)) << "its NUL not counted";
+        EXPECT_TRUE(same(read(head + octets + 1, head + octets + 1, path, true), named)) << "its NUL counted";
+        EXPECT_TRUE(same(read(head + octets, sizeof(sockaddr_un), path, false), named)) << "not cleared after its path";
+        for (const std::size_t none : {std::size_t{0}, std::size_t{1}, head})
+            EXPECT_TRUE(same(read(none, head + octets + 1, path, true), named)) << "a length of " << none;
+    }
+    std::string const full(room, 'p');
+    for (const std::size_t said : {std::size_t{0}, sizeof(sockaddr_un)}) {
+        endpoint const whole = read(said, sizeof(sockaddr_un), full, false);
+        EXPECT_EQ(whole.to_string(), full);
+        EXPECT_EQ(static_cast<std::size_t>(whole.len()), sizeof(sockaddr_un));
+    }
+    EXPECT_TRUE(read(sizeof(sockaddr_un) + 40, sizeof(sockaddr_un), full, false).path_too_long());
+}
+#endif
 #endif
 
 // =============================================================================

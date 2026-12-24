@@ -443,8 +443,10 @@ public:
     /**
      * @brief Names the address in a sockaddr whose length is not given
      * @param addr An address whole: a `sockaddr_in`, a `sockaddr_in6`, or a `sockaddr_un` read to the NUL that ends its path
-     *             and no further, or to the end of `sun_path` when the path fills it. One cut shorter than that -- a Unix
-     *             path whose NUL the length the system reported leaves out, as XNU may -- is `as_is_raw(addr, length)`'s.
+     *             and no further, or to the end of `sun_path` when the path fills it. On macOS and the BSDs, where an
+     *             address says its own length, it is read no further than that; a length that reaches no path -- 0, in an
+     *             address a program filled -- is taken for none. Elsewhere one cut before its NUL is
+     *             `as_is_raw(addr, length)`'s.
      */
     endpoint &
     as_is(const sockaddr *addr) {
@@ -460,6 +462,18 @@ public:
                 // A path that fills sun_path has no NUL there: an endpoint holds such an address whole, as recvfrom() and
                 // local_endpoint() report it on Linux. Read as a string, it went on past the sockaddr (Huly QB-1284).
                 const auto &path = reinterpret_cast<const sockaddr_un *>(addr)->sun_path;
+#if QB__HAS_SA_LEN
+                // Where the address says its length, that ends the path if no NUL did: one bound without its NUL has none
+                // counted, and the system writes none after it. Longer than sun_path, it is too long a path.
+                constexpr size_t head = offsetof(struct sockaddr_un, sun_path);
+                if (addr->sa_len > head && addr->sa_len != sizeof(sockaddr_un)) {
+                    const size_t n = std::min<size_t>(addr->sa_len - head, sizeof(path));
+                    char         named[sizeof(path) + 1];
+                    ::memcpy(named, path, n);
+                    named[n] = 0;
+                    return this->as_un(named);
+                }
+#endif
                 if (::memchr(path, 0, sizeof(path)) == nullptr)
                     return this->as_is_raw(addr, sizeof(sockaddr_un));
                 return this->as_un(path);
