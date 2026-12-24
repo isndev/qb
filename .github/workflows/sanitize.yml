@@ -77,110 +77,12 @@ jobs:
       # lane would still pass, just testing nothing. compile_commands.json holds the exact
       # command each TU is compiled with, so this reads the real thing and gates on it.
       #
-      # It reads what clang DOES with a line, not the words the line holds (Huly QB-1284). The vptr
-      # check is named by the configure above (clang 21 took it out of `undefined`, and this lane,
-      # on a clang after that, built without it and said nothing; qb's own list never adds it,
-      # cmake/qbCompiler.cmake says why), and a line that named it with `-fno-sanitize=vptr` after it
-      # was counted, where clang puts no such check in the unit: the last option that names a check
-      # decides it. The link lines are read too, from the build graph, which no build has
-      # to run for. The reading carries its controls: this run's own lines, planted, each read as
-      # planted, or the step fails.
+      # Every line is held, the link lines too (Huly QB-1284): each names the checks the configure
+      # above asks for, `vptr` by its own name (clang 21 took it out of `undefined`, and this lane,
+      # on a clang after that, built without it and said nothing), and none takes a check back, by
+      # any of the sanitizers' other options. The script says which, and carries its controls.
       - name: Prove the sanitizer reaches the compile and link lines
-        run: |
-          set -euo pipefail
-          python3 - "${SANITIZE_BUILD_DIR}" <<'PY'
-          import json, os, shlex, subprocess, sys
-          build = sys.argv[1]
-          LANE = {"address", "undefined", "vptr"}  # what the configure above asks of clang
-          FLOOR = 100  # lines of each kind that must carry it: an empty tree or a handful of lines proves nothing
-
-          def reading(words):
-              """What clang does with a line, not the words it holds. Its sanitizer options are read in order and
-              the last one that names a check decides it: `-fsanitize=vptr -fno-sanitize=vptr` asks for nothing and
-              the unit holds no vptr check, the other order asks for it (clang 22 and 23, read in the IR).
-              `-fno-sanitize-recover=` is another option and takes no check away."""
-              checks = set()
-              for word in words:
-                  if word.startswith("-fsanitize="):
-                      checks |= set(word.split("=", 1)[1].split(","))
-                  elif word.startswith("-fno-sanitize="):
-                      gone = set(word.split("=", 1)[1].split(","))
-                      checks = set() if "all" in gone else checks - gone
-              return checks
-
-          def verdict(lines, kind):
-              """The lines that carry the lane's checks, and what fails the step: a line with -fno-rtti (beside it
-              clang refuses vptr by name), a line that names one of the lane's checks and is left without the whole
-              set, fewer than FLOOR carrying lines."""
-              carrying, errors = [], []
-              for words in lines:
-                  checks = reading(words)
-                  if "-fno-rtti" in words:
-                      errors.append(f"a {kind} line carries -fno-rtti: " + " ".join(words))
-                  elif LANE <= checks:
-                      carrying.append(words)
-                  elif any(w.startswith("-fsanitize=") and LANE & set(w.split("=", 1)[1].split(",")) for w in words):
-                      errors.append(f"a {kind} line names the lane's checks and clang is left with "
-                                    f"{sorted(checks & LANE)} of {sorted(LANE)}: " + " ".join(words))
-              if len(carrying) < FLOOR:
-                  errors.append(f"only {len(carrying)} {kind} line(s) carry {sorted(LANE)}, under the floor of "
-                                f"{FLOOR}: the sanitize lane is not instrumenting the build it claims to instrument.")
-              return carrying, errors
-
-          def split(line):
-              try:
-                  return shlex.split(line)
-              except ValueError:  # a custom command's quoting, no compiler's
-                  return line.split()
-
-          # The compile lines are the database's. The link lines are the build graph's (`ninja -t commands` prints
-          # every command and runs none): the commands whose program is one of the database's compilers and that
-          # compile no unit -- CMake writes a link as `: && <driver> .. && :`.
-          path = os.path.join(build, "compile_commands.json")
-          db = json.load(open(path))
-          compiles = [split(e["command"]) if "command" in e else list(e["arguments"]) for e in db]
-          compilers = {words[0] for words in compiles if words}
-          graph = subprocess.run(["ninja", "-C", build, "-t", "commands"], check=True, capture_output=True, text=True)
-          links = []
-          for line in graph.stdout.splitlines():
-              part = []
-              for word in split(line) + ["&&"]:
-                  if word != "&&":
-                      part.append(word)
-                      continue
-                  if part and part[0] in compilers and "-c" not in part:
-                      links.append(part)
-                  part = []
-          print(f"compile database: {path}")
-          print(f"compile_commands.json entries: {len(compiles)}; link lines of the build graph: {len(links)}")
-          failed = False
-          for kind, lines in (("compile", compiles), ("link", links)):
-              carrying, errors = verdict(lines, kind)
-              print(f"{kind} lines left with {sorted(LANE)} by their own options: {len(carrying)}")
-              if carrying:
-                  print(f"\nfirst instrumented {kind} line (verbatim):\n  " + " ".join(carrying[0]) + "\n")
-              for error in errors[:5]:
-                  print(f"::error::{error[:700]}")
-              failed |= bool(errors)
-              # The reading's controls, on copies of this run's own lines: each plant must be read as planted.
-              last = carrying[-1:] or [[]]
-              plants = (("the vptr check taken back after it", carrying[:-1] + [last[0] + ["-fno-sanitize=vptr"]], True),
-                        ("every check taken back", carrying[:-1] + [last[0] + ["-fno-sanitize=all"]], True),
-                        ("the group taken back", carrying[:-1] + [last[0] + ["-fno-sanitize=undefined"]], True),
-                        ("-fno-rtti on a line", carrying[:-1] + [last[0] + ["-fno-rtti"]], True),
-                        ("taken back, then asked for again",
-                         carrying[:-1] + [last[0] + ["-fno-sanitize=vptr", "-fsanitize=vptr"]], False),
-                        ("the vptr word lost on every line",
-                         [[w.replace(",vptr", "") for w in words] for words in carrying], True),
-                        ("no line at all", [], True))
-              wrong = [label for label, planted, fails in plants if bool(verdict(planted, kind)[1]) != fails]
-              if carrying and wrong:
-                  print(f"::error::{kind} lines: the reading's controls answer otherwise than planted: {wrong}")
-                  failed = True
-              elif carrying:
-                  print(f"{kind} lines: the reading's {len(plants)} controls each answer as planted")
-          sys.exit(1 if failed else 0)
-          PY
+        run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
 
       # A project that builds qb with QB_SANITIZE and links its own programs with the same -fsanitize=
       # must link (Huly QB-1284): a sanitizer qb adds to its targets by itself stops every such program,
