@@ -884,4 +884,75 @@ TEST_F(ProgramOperations, AServersOwnQueueIsTheOneItPublishesTo) {
     EXPECT_EQ(server.server::pendingWrite(), 0u) << "the handler's operands went to the queue the class does not send";
 }
 
+class LineServer;
+
+/// Overloads of the class's own beside qb's members, which it brings in: what a call without arguments finds is qb's.
+class LineSession : public use<LineSession>::tcp::client<LineServer> {
+public:
+    using Protocol = qb::protocol::text::command<LineSession>;
+    using client::client;
+    using client::out;
+    void
+    out(std::string const &line) {
+        out() << line << '\n';
+        ready_to_write();
+    }
+    void
+    on(Protocol::message &&message) {
+        out(std::string(message.text));
+    }
+};
+
+class LineServer : public use<LineServer>::tcp::server<LineSession> {
+public:
+    void
+    on(IOSession &) {}
+};
+
+class BlockDatagramServer : public use<BlockDatagramServer>::udp::server {
+public:
+    using Protocol = WholeDatagram<BlockDatagramServer>;
+    using server::out;
+    using server::pendingRead;
+    using server::pendingWrite;
+    std::size_t blocks = 0;
+
+    void
+    out(std::string const &text) {
+        *this << text << '+';
+    }
+    [[nodiscard]] std::size_t
+    pendingRead(std::size_t block) const noexcept {
+        return (pendingRead() + block - 1) / block;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite(std::size_t block) const noexcept {
+        return (pendingWrite() + block - 1) / block;
+    }
+    void
+    on(Protocol::message &&message) {
+        out(message.text);
+        blocks = pendingWrite(4);
+    }
+};
+
+TEST_F(ProgramOperations, OverloadsBesideQbsMembersLeaveThemQbs) {
+    LineServer server;
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    tcp::socket peer;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), SocketStatus::Done);
+    ASSERT_EQ(peer.write("three\n", 6), 6);
+    EXPECT_EQ(received_by(peer, "three\n"), "three\n");
+
+    BlockDatagramServer datagrams;
+    ASSERT_EQ(datagrams.transport().bind_v4(0, "127.0.0.1"), SocketStatus::Done);
+    datagrams.start();
+    Asker asker{datagrams.transport().local_endpoint()};
+    asker.ask("one");
+    EXPECT_TRUE(pump_until([&] { return asker.received() == "one+"; }, 5s));
+    EXPECT_EQ(asker.answers.size(), 1u);
+    EXPECT_GE(datagrams.blocks, 1u);
+}
+
 } // namespace program_operations_test

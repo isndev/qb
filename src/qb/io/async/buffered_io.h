@@ -30,10 +30,12 @@ class stream;
 
 // Whether the member that a call without arguments finds in a session's class is the one its stream's part gives it, whatever
 // other overloads the class adds. The two are compared: a pointer to an overload that a using-declaration brings has another
-// type for MSVC.
-#define QB_GIVEN_BY_THE_STREAM(name, result, qualifiers)                                                                                       \
-    requires {                                                                                                                                 \
-        requires static_cast<result (T::*)() qualifiers>(&T::name) == static_cast<result (T::*)() qualifiers>(&detail::write_part_t<T>::name); \
+// type for MSVC. `std::bool_constant`: no pointer to a virtual function is compared in a constant expression, and a class that
+// declares one has a member of its own.
+#define QB_GIVEN_BY_THE_STREAM(name, result, qualifiers)                                                                  \
+    requires {                                                                                                            \
+        requires std::bool_constant<(static_cast<result (T::*)() qualifiers>(&T::name)                                    \
+                                     == static_cast<result (T::*)() qualifiers>(&detail::write_part_t<T>::name))>::value; \
     }
 
 namespace qb::io::async {
@@ -667,8 +669,8 @@ protected:
         if constexpr (qb_has_a_stream<T>) {
             constexpr bool append_is_its_streams =
                 !requires(T &session, std::string const &octets) { static_cast<bool>(session.append(octets)); } || requires {
-                    requires static_cast<bool (T::*)(std::string_view)>(&T::append)
-                                 == static_cast<bool (T::*)(std::string_view)>(&detail::write_part_t<T>::append);
+                    requires std::bool_constant<(static_cast<bool (T::*)(std::string_view)>(&T::append)
+                                                 == static_cast<bool (T::*)(std::string_view)>(&detail::write_part_t<T>::append))>::value;
                 };
             constexpr bool process_is_its_streams =
                 !requires(T &session) { static_cast<bool>(session.process()); } || QB_GIVEN_BY_THE_STREAM(process, bool, );
