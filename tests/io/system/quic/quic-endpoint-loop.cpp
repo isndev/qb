@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <algorithm>
 #include <map>
 #include <span>
@@ -2379,4 +2380,138 @@ TEST(QuicEndpointLoop, AStreamWhoseCreationHookClosedItsConnectionOnItsFirstData
         server.close();
     }
     qb::io::async::listener::current.clear();
+}
+
+namespace quic_endpoint_loop_held_test {
+/// How a stream whose session its registry refuses ends, or is left to the refusal.
+enum class ending { hook_resets, hook_finishes, hook_stops, peer_resets_under_the_hooks_send, refusal };
+
+/// A facade whose creation hook runs a test's step, then throws: every session it makes is refused.
+template <template <typename, typename> class Facade>
+class Refusing : public Facade<Refusing<Facade>, qb::io::test::DummyQuicStreamSession> {
+public:
+    std::function<void(std::uint64_t stream_id)>         hook;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> refused; ///< the streams its hook ran for, with their connection
+    std::uint64_t                                        peer = 0;
+    std::set<std::uint64_t>                              closed; ///< the streams told closed, not by one half
+    bool                                                 resets_what_comes = false;
+
+    void
+    on(qb::io::async::quic::event::connected const &ev) {
+        peer = ev.connection_id;
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        if (resets_what_comes)
+            this->reset_stream(ev.connection_id, ev.id, 7);
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        if (ev.reason != qb::io::quic::stream_close_reason::stop_sending)
+            closed.insert(ev.id);
+    }
+    void
+    on(qb::io::test::DummyQuicStreamSession &session) {
+        refused.emplace_back(session.connection_id(), session.id());
+        if (hook)
+            hook(session.id());
+        throw std::runtime_error("the creation hook");
+    }
+    /// What the registry holds: its sessions, the streams it remembers as ended, the sessions taken out it follows.
+    [[nodiscard]] std::size_t
+    held() const {
+        std::size_t marks = 0;
+        for (const auto &[connection, stream] : refused)
+            marks += this->is_ended_stream(connection, stream) ? 1 : 0;
+        return this->session_count() + marks + this->taken_out_count();
+    }
+};
+
+/// What a client's registry holds after it opened `count` streams, each ended that way and refused.
+std::size_t
+held_after(ending how, std::size_t count) {
+    std::size_t held = 0;
+    {
+        Refusing<qb::io::async::quic::server>    server;
+        Refusing<qb::io::async::quic::connector> client;
+        qb::io::quic::settings                   settings;
+        settings.max_streams_bidi = count + 1;
+        server.set_settings(settings);
+        server.resets_what_comes = true;
+        establish_loopback(server, client);
+        client.hook = [&client, how](std::uint64_t stream) {
+            if (how == ending::hook_resets)
+                client.reset_stream(0, stream, 5);
+            if (how == ending::hook_finishes)
+                client.send_stream_data(0, stream, std::string_view{"data"}, true);
+            if (how == ending::hook_stops)
+                client.stop_stream(0, stream, 5);
+            if (how == ending::peer_resets_under_the_hooks_send) {
+                client.send_stream_data(0, stream, std::string_view{"data"}, false);
+                EXPECT_TRUE(pump_until([&] { return client.closed.contains(stream); }, std::chrono::seconds(10)))
+                    << "the peer's reset never came";
+            }
+        };
+        for (std::size_t i = 0; i < count; ++i)
+            EXPECT_EQ(client.open_bidirectional_stream_session(), nullptr);
+        EXPECT_EQ(client.refused.size(), count);
+        EXPECT_EQ(client.closed.size(), count) << "a stream was never told closed";
+        held = client.held();
+        client.close();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+    return held;
+}
+
+/// What a server's registry holds after `count` clients came and it opened a stream to each, its hook closing the
+/// connection of that stream: nothing more is told of one.
+std::size_t
+held_after_connections_closed(std::size_t count) {
+    std::size_t held = 0;
+    {
+        Refusing<qb::io::async::quic::server> server;
+        server.hook = [&server](std::uint64_t) {
+            server.close_connection(server.peer);
+        };
+        EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+        qb::io::quic::tls_config tls;
+        tls.server_name = "localhost";
+        tls.verify_peer = false;
+        const qb::io::uri here{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())};
+        for (std::size_t i = 0; i < count; ++i) {
+            Refusing<qb::io::async::quic::connector> client;
+            server.peer = 0;
+            EXPECT_TRUE(client.connect(here, tls, {"h3"}));
+            EXPECT_TRUE(pump_until([&] { return server.peer != 0 && client.current_state() == State::connected; }, std::chrono::seconds(10)));
+            EXPECT_EQ(server.open_unidirectional_stream_session(server.peer), nullptr);
+            client.close();
+        }
+        EXPECT_EQ(server.refused.size(), count);
+        held = server.held();
+        server.close();
+    }
+    qb::io::async::listener::current.clear();
+    return held;
+}
+} // namespace quic_endpoint_loop_held_test
+
+/**
+ * @test A registry holds nothing for the streams it refused, however each ended and however many there were
+ * @brief Huly QB-1284: a stream whose session is refused is remembered as ended until its whole close, told once. Its
+ *        creation hook resets it, finishes it, stops it, sends on it and hears its peer's reset, ends its connection, or
+ *        leaves it to the refusal's own reset. One mark that no close took away stayed until its connection ended, and
+ *        for good on a connection that was gone: one more for each stream.
+ */
+TEST(QuicEndpointLoop, ARegistryHoldsNothingForTheStreamsItRefusedHoweverTheyEnded) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_endpoint_loop_held_test;
+    qb::io::async::init();
+    for (const std::size_t count : {1u, 1000u})
+        for (const auto how :
+             {t::ending::hook_resets, t::ending::hook_finishes, t::ending::hook_stops, t::ending::peer_resets_under_the_hooks_send,
+              t::ending::refusal})
+            EXPECT_EQ(t::held_after(how, count), 0u) << count << " streams, ending " << static_cast<int>(how);
+    for (const std::size_t count : {1u, 20u}) // each with a handshake of its own
+        EXPECT_EQ(t::held_after_connections_closed(count), 0u) << count << " connections";
 }
