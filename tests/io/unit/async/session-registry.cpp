@@ -62,7 +62,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -76,6 +75,7 @@
 #include <qb/io/async/io_handler.h>
 #include <qb/uuid.h>
 
+#include "qb_test_buried.h"            // a destroyed server's block, overwritten and kept: a read of it stops the case
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below counts each
 
 // This binary's allocations, counted while `counting` is set; the one `fail_in` names fails (0: the next one, -1: none).
@@ -136,42 +136,7 @@ struct io_handler_test_peer {
 };
 } // namespace qb::io::async
 
-// Whether AddressSanitizer reads this binary's memory: g++ and MSVC define __SANITIZE_ADDRESS__, clang answers
-// __has_feature.
-#if defined(__SANITIZE_ADDRESS__)
-#define SESSION_REGISTRY_TEST_ASAN 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define SESSION_REGISTRY_TEST_ASAN 1
-#endif
-#endif
-
 namespace session_registry_test {
-
-/// Where a destroyed server's block goes. Under AddressSanitizer it is freed, and a read of it is reported. In any
-/// other build its bytes are overwritten and the block kept until the process ends: what reads the server after its
-/// end finds no pointer it can follow and no count that is one -- 0xA5 in every byte is no address a process has --,
-/// so that such a read stops the case there instead of finding the bytes the allocator happened to leave.
-inline void
-bury(void *block, std::size_t size) noexcept {
-#ifdef SESSION_REGISTRY_TEST_ASAN
-    static_cast<void>(size);
-    ::operator delete(block);
-#else
-    struct yard {
-        std::array<void *, 64> held{};
-        std::size_t            count = 0;
-        ~yard() {
-            for (std::size_t i = 0; i < count; ++i)
-                ::operator delete(held[i]);
-        }
-    };
-    static yard kept;
-    std::memset(block, 0xA5, size);
-    if (kept.count < kept.held.size())
-        kept.held[kept.count++] = block;
-#endif
-}
 
 /// An id chosen by whoever makes the session -- as a derived session type may choose its own.
 inline qb::uuid
@@ -275,10 +240,10 @@ private:
 };
 
 struct ending_server : public ending_handler {
-    /// A server a case destroys with `delete`: its block is buried (bury()).
+    /// A server a case destroys with `delete`: its block is buried (tests/shared/qb_test_buried.h).
     static void
     operator delete(void *block, std::size_t size) noexcept {
-        bury(block, size);
+        qb::test::bury(block, size);
     }
 };
 

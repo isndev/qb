@@ -57,6 +57,7 @@
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
+#include "qb_test_buried.h" // a destroyed server's block, overwritten and kept: a read of it stops the case
 
 using namespace std::chrono_literals;
 
@@ -160,6 +161,12 @@ public:
         g_state->id     = session.id();
         if (g_state->on_registered)
             g_state->on_registered();
+    }
+
+    /// A server a case releases from one of its sessions' handlers: its block is buried (qb_test_buried.h).
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
     }
 };
 
@@ -302,28 +309,34 @@ struct Registry {
     }
 };
 
-/// A server-side session on `input<>` alone: it owns its socket and frames nothing.
-class InputSession : public qb::io::async::input<InputSession> {
+/// A server-side session on `input<>` alone: it owns its socket and frames nothing. Its owner is `Owner`, told of its
+/// end under an id of type `Id`: the minimal one above, or a registry of qb's (`RegistryOf` below).
+template <typename Owner, typename Id>
+class InputSessionOn : public qb::io::async::input<InputSessionOn<Owner, Id>> {
     qb::io::tcp::socket       _transport;
     qb::allocator::pipe<char> _in;
-    Registry                 &_server;
+    Owner                    &_server;
+    Id                        _id;
 
 public:
     constexpr static const bool has_server = true;
+    using transport_io_type                = qb::io::tcp::socket; ///< what a registry of qb's asks of a session class
 
-    std::size_t disconnected_events = 0;
+    std::size_t           disconnected_events = 0;
+    std::function<void()> on_disconnect; ///< run once, as the session is told it disconnected
 
-    InputSession(Registry &owner, qb::io::tcp::socket &&accepted)
+    InputSessionOn(Owner &owner, qb::io::tcp::socket &&accepted, Id id = Id{1})
         : _transport(std::move(accepted))
-        , _server(owner) {}
+        , _server(owner)
+        , _id(id) {}
 
-    Registry &
+    Owner &
     server() noexcept {
         return _server;
     }
-    [[nodiscard]] int
+    [[nodiscard]] Id
     id() const noexcept {
-        return 1;
+        return _id;
     }
     qb::io::tcp::socket &
     transport() noexcept {
@@ -359,16 +372,20 @@ public:
     }
 
     void
-    on(qb::io::async::event::disconnected &&) noexcept {
+    on(qb::io::async::event::disconnected &&) {
         ++disconnected_events;
+        if (auto act = std::exchange(on_disconnect, {}))
+            act();
     }
 };
+using InputSession = InputSessionOn<Registry, int>;
 
 /// A protocol that never finds a message: the input session reads, keeps, and waits.
-class NoMessage : public qb::io::async::AProtocol<InputSession> {
+template <typename Io>
+class NoMessageOf : public qb::io::async::AProtocol<Io> {
 public:
-    explicit NoMessage(InputSession &io) noexcept
-        : AProtocol(io) {}
+    explicit NoMessageOf(Io &io) noexcept
+        : qb::io::async::AProtocol<Io>(io) {}
 
     std::size_t
     getMessageSize() noexcept final {
@@ -379,29 +396,36 @@ public:
     void
     reset() noexcept final {}
 };
+using NoMessage = NoMessageOf<InputSession>;
 
-/// A server-side session on `output<>` alone: it owns its socket and writes what it is given.
-class OutputSession : public qb::io::async::output<OutputSession> {
+/// A server-side session on `output<>` alone: it owns its socket and writes what it is given. Its owner and its id
+/// as the input session's.
+template <typename Owner, typename Id>
+class OutputSessionOn : public qb::io::async::output<OutputSessionOn<Owner, Id>> {
     qb::io::tcp::socket       _transport;
     qb::allocator::pipe<char> _out;
-    Registry                 &_server;
+    Owner                    &_server;
+    Id                        _id;
 
 public:
     constexpr static const bool has_server = true;
+    using transport_io_type                = qb::io::tcp::socket; ///< what a registry of qb's asks of a session class
 
-    std::size_t disconnected_events = 0;
+    std::size_t           disconnected_events = 0;
+    std::function<void()> on_disconnect; ///< run once, as the session is told it disconnected
 
-    OutputSession(Registry &owner, qb::io::tcp::socket &&accepted)
+    OutputSessionOn(Owner &owner, qb::io::tcp::socket &&accepted, Id id = Id{1})
         : _transport(std::move(accepted))
-        , _server(owner) {}
+        , _server(owner)
+        , _id(id) {}
 
-    Registry &
+    Owner &
     server() noexcept {
         return _server;
     }
-    [[nodiscard]] int
+    [[nodiscard]] Id
     id() const noexcept {
-        return 1;
+        return _id;
     }
     qb::io::tcp::socket &
     transport() noexcept {
@@ -425,8 +449,23 @@ public:
     }
 
     void
-    on(qb::io::async::event::disconnected &&) noexcept {
+    on(qb::io::async::event::disconnected &&) {
         ++disconnected_events;
+        if (auto act = std::exchange(on_disconnect, {}))
+            act();
+    }
+};
+using OutputSession = OutputSessionOn<Registry, int>;
+
+/// A registry of qb's that owns sessions of one of the two classes above, on no acceptor: what a program that builds
+/// its session class on `input<>` or `output<>` alone registers it in.
+template <template <typename, typename> class SessionOn>
+struct RegistryOf : public qb::io::async::io_handler<RegistryOf<SessionOn>, SessionOn<RegistryOf<SessionOn>, qb::uuid>> {
+    using session_t = SessionOn<RegistryOf, qb::uuid>;
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
     }
 };
 
@@ -440,6 +479,170 @@ accept_pair(qb::io::tcp::socket &accepted, qb::io::tcp::socket &peer) {
 }
 
 class HeldBaseSession : public LoopCensus {};
+
+// -----------------------------------------------------------------------------
+// A server's class that has names of its own
+// -----------------------------------------------------------------------------
+
+/// What the sessions of the servers below saw and did.
+struct NamedState {
+    std::function<void()> on_disconnect; ///< run once, by the first session that is told it disconnected
+    int                   disconnected = 0;
+    int                   destroyed    = 0;
+};
+NamedState *g_named = nullptr;
+
+struct as_itself;
+struct as_player;
+struct as_admin;
+
+/// A session of the simplest kind for a server class that varies (`Kind` tells two session classes of one server
+/// apart): it counts its ends, and the first one told that it disconnected runs what the case asks.
+template <typename ServerOf, typename Kind = as_itself>
+class SessionOf : public qb::io::async::tcp::client<SessionOf<ServerOf, Kind>, qb::io::transport::tcp, ServerOf> {
+    using client_t = qb::io::async::tcp::client<SessionOf<ServerOf, Kind>, qb::io::transport::tcp, ServerOf>;
+
+public:
+    using Protocol = qb::protocol::text::command<SessionOf>;
+
+    explicit SessionOf(ServerOf &server)
+        : client_t(server) {}
+    ~SessionOf() {
+        ++g_named->destroyed;
+    }
+
+    void
+    on(typename Protocol::message &&) {}
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++g_named->disconnected;
+        if (auto act = std::exchange(g_named->on_disconnect, {}))
+            act();
+    }
+};
+
+template <typename ServerOf>
+using ServerBaseOf = qb::io::async::tcp::server<ServerOf, SessionOf<ServerOf>, qb::io::transport::accept>;
+
+/// A server that keeps a count of its own under a name qb's registry had given a member function.
+class ServerWithACountNamedAsTheRegistry : public ServerBaseOf<ServerWithACountNamedAsTheRegistry> {
+public:
+    int session_registry = 0;
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A server with a member function of its own under that name.
+class ServerWithAFunctionNamedAsTheRegistry : public ServerBaseOf<ServerWithAFunctionNamedAsTheRegistry> {
+public:
+    void
+    session_registry() noexcept {}
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// A base of the program's own whose members bear the names the lifetime of qb's registry and acceptor bore.
+struct GameLoop {
+    int frame              = 0; ///< the frame the game is at
+    int entities_destroyed = 0;
+    int session_registry   = 0;
+
+    void
+    mark_destroyed() noexcept {
+        ++entities_destroyed;
+    }
+};
+
+/// A server on that base, which uses each of the three names: found in qb's bases too, each was ambiguous there.
+class ServerOnAGameLoop
+    : public GameLoop
+    , public ServerBaseOf<ServerOnAGameLoop> {
+public:
+    void
+    on(IOSession &) {
+        ++frame;
+        mark_destroyed();
+        ++session_registry;
+    }
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+/// One server on two registries, each session class naming it. Where both registries declare a name the server says
+/// which it means, as a program on 3.3.0 does: one disconnected() that tells both.
+class ServerOnTwoRegistries
+    : public qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_player>>
+    , public qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_admin>> {
+public:
+    using players = qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_player>>;
+    using admins  = qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_admin>>;
+
+    [[nodiscard]] std::shared_ptr<void>
+    session(qb::uuid const &id) {
+        if (auto found = players::session(id))
+            return found;
+        return admins::session(id);
+    }
+    void
+    disconnected(qb::uuid const &id) {
+        players::disconnected(id);
+        admins::disconnected(id);
+    }
+
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        qb::test::bury(block, size);
+    }
+};
+
+class ServerWithNamesOfItsOwn : public LoopCensus {
+protected:
+    NamedState          named;
+    qb::io::tcp::socket peer, other_peer;
+
+    void
+    SetUp() override {
+        LoopCensus::SetUp();
+        g_named = &named;
+    }
+
+    void
+    TearDown() override {
+        peer.close();
+        other_peer.close();
+        LoopCensus::TearDown();
+        g_named = nullptr;
+    }
+
+    /// A server of class `ServerOf` listens, the peer connects, its session is registered; the peer closes, and the
+    /// session's disconnected handler releases the server: qb reads nothing of the server after that handler.
+    template <typename ServerOf>
+    void
+    the_disconnect_handler_releases_a() {
+        auto server = std::make_unique<ServerOf>();
+        ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        const auto port = server->transport().local_endpoint().port();
+        server->start();
+        ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return server->session_count() == 1u; })) << "the session was never registered";
+        named.on_disconnect = [&] {
+            delete server.release();
+        };
+        peer.close();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return named.destroyed == 1; }));
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(named.disconnected, 1);
+    }
+};
 
 } // namespace session_close_after_peer_test
 
@@ -705,6 +908,98 @@ TEST_F(SessionCloseAfterPeer, ARegistrationHookCanReleaseItsServer) {
     EXPECT_EQ(state.destroyed, 1);
     peer.close();
     EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(state.handle); }));
+}
+
+// qb finds the registry a session belongs to among the BASES of its server's class, and keeps the registry's lifetime in
+// a member no name of the program's reaches. Asked `server.session_registry()` of the class itself, a server that
+// kept a count under that name answered in the registry's place: no guard was held, and the server its session's
+// handler released was read afterwards.
+TEST_F(ServerWithNamesOfItsOwn, AServerWithACountNamedAsTheRegistryMayBeReleasedInTheDisconnectHandler) {
+    ASSERT_NO_FATAL_FAILURE(the_disconnect_handler_releases_a<ServerWithACountNamedAsTheRegistry>());
+}
+
+// A member function of that name did not compile: qb took the address of what it returned.
+TEST_F(ServerWithNamesOfItsOwn, AServerWithAFunctionNamedAsTheRegistryMayBeReleasedInTheDisconnectHandler) {
+    ASSERT_NO_FATAL_FAILURE(the_disconnect_handler_releases_a<ServerWithAFunctionNamedAsTheRegistry>());
+}
+
+// The lifetime was a base of the registry and of the acceptor: its `frame` and `mark_destroyed`, and the registry's
+// `session_registry`, were names of every server's class, and a server whose own base declares one no longer compiled
+// where it used it. The hook of this one uses the three.
+TEST_F(ServerWithNamesOfItsOwn, AServerWhoseOwnBaseDeclaresTheLifetimesNamesMayBeReleasedInTheDisconnectHandler) {
+    ASSERT_NO_FATAL_FAILURE(the_disconnect_handler_releases_a<ServerOnAGameLoop>());
+}
+
+// A server on two registries: the session's own class says which of them it belongs to, and that one's lifetime is
+// the guard -- for a session of either. The other registry's session dies with the server.
+TEST_F(ServerWithNamesOfItsOwn, AServerOnTwoRegistriesMayBeReleasedInTheDisconnectHandlerOfASessionOfEither) {
+    for (const bool the_admin_leaves : {false, true}) {
+        named       = NamedState{};
+        auto server = std::make_unique<ServerOnTwoRegistries>();
+        {
+            qb::io::tcp::listener listener;
+            ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+            const auto accepted_from = [&](qb::io::tcp::socket &from) {
+                qb::io::tcp::socket accepted;
+                EXPECT_EQ(from.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+                EXPECT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+                return accepted;
+            };
+            ASSERT_NE(static_cast<ServerOnTwoRegistries::players &>(*server).registerSession(accepted_from(peer)), nullptr);
+            ASSERT_NE(static_cast<ServerOnTwoRegistries::admins &>(*server).registerSession(accepted_from(other_peer)), nullptr);
+        }
+        named.on_disconnect = [&] {
+            delete server.release();
+        };
+        (the_admin_leaves ? other_peer : peer).close();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return named.destroyed == 2; })) << "the admin leaves: " << the_admin_leaves;
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(named.disconnected, 1) << "the session that died with its server was told it disconnected";
+        peer.close();
+        other_peer.close();
+        qb::io::async::run(EVRUN_NOWAIT);
+    }
+}
+
+// The same guard for a session class a program builds on `input<>` alone, or on `output<>` alone, and registers in a
+// registry of qb's: each base has its own dispose(), which told the registry of the session's end after a handler that
+// had released it. The case holds the session, as a dispatch of qb's client does: those bases keep no owner of their
+// own across a handler.
+TEST_F(HeldBaseSession, AnInputSessionsDisconnectHandlerMayReleaseItsRegistry) {
+    using registry_t             = RegistryOf<InputSessionOn>;
+    auto                registry = std::make_unique<registry_t>();
+    qb::io::tcp::socket accepted;
+    qb::io::tcp::socket peer;
+    ASSERT_NO_FATAL_FAILURE(accept_pair(accepted, peer));
+    const auto id      = qb::generate_random_uuid();
+    const auto session = std::make_shared<registry_t::session_t>(*registry, std::move(accepted), id);
+    ASSERT_TRUE(registry->sessions().emplace(id, session).second);
+    ASSERT_NE(session->switch_protocol<NoMessageOf<registry_t::session_t>>(*session), nullptr);
+    session->start();
+    session->on_disconnect = [&] {
+        delete registry.release();
+    };
+    peer.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return session->disconnected_events == 1u; })) << "the session never read its peer's EOF";
+    EXPECT_EQ(registry, nullptr);
+}
+
+TEST_F(HeldBaseSession, AnOutputSessionsDisconnectHandlerMayReleaseItsRegistry) {
+    using registry_t             = RegistryOf<OutputSessionOn>;
+    auto                registry = std::make_unique<registry_t>();
+    qb::io::tcp::socket accepted;
+    qb::io::tcp::socket peer;
+    ASSERT_NO_FATAL_FAILURE(accept_pair(accepted, peer));
+    const auto id      = qb::generate_random_uuid();
+    const auto session = std::make_shared<registry_t::session_t>(*registry, std::move(accepted), id);
+    ASSERT_TRUE(registry->sessions().emplace(id, session).second);
+    session->start(); // armed for writing
+    session->on_disconnect = [&] {
+        delete registry.release();
+    };
+    session->disconnect();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return session->disconnected_events == 1u; })) << "the session never ended";
+    EXPECT_EQ(registry, nullptr);
 }
 
 // Somebody holds the session past its own-ended dispose. Its watcher was armed when it ended; a disposed session whose

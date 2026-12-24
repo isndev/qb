@@ -2682,7 +2682,7 @@ private:
     bool
     process_messages() noexcept {
         std::size_t                 ret   = 0u;
-        [[maybe_unused]] const auto frame = detail::registry_frame_for(Derived);
+        [[maybe_unused]] const auto frame = detail::acceptor_frame_for(Derived);
 
         _on_message = true;
         while ((ret = this->_protocol->getMessageSize()) > 0) {
@@ -2722,7 +2722,7 @@ private:
             // unwinding).
             try {
                 protocol->onMessage(ret);
-                if constexpr (std::is_base_of_v<detail::registry_lifetime, _Derived>) {
+                if constexpr (detail::is_acceptor<_Derived>) {
                     if (frame.destroyed()) [[unlikely]]
                         return false;
                 }
@@ -2865,7 +2865,7 @@ private:
     void
     on(event::io const &event) {
         constexpr const auto        invalid_ret = static_cast<std::size_t>(-1);
-        [[maybe_unused]] const auto frame       = detail::registry_frame_for(Derived);
+        [[maybe_unused]] const auto frame       = detail::acceptor_frame_for(Derived);
         // Keep a strong reference to prevent UAF for the entire duration of this handler:
         //   - When process_messages() triggers extractSession() (e.g. WebSocket upgrade), the io_handler drops the last shared_ptr to *this.
         //   - When dispose() invokes Derived.on(event::disconnected) and the
@@ -2949,7 +2949,7 @@ private:
             _bytes_read += ret;
             // Retired protocols end once the dispatch has returned (QB-1278); the dispatch first, in a statement of its own.
             const bool alive = process_messages();
-            if constexpr (std::is_base_of_v<detail::registry_lifetime, _Derived>) {
+            if constexpr (detail::is_acceptor<_Derived>) {
                 if (frame.destroyed()) [[unlikely]]
                     return;
             }
@@ -3158,13 +3158,10 @@ protected:
             return;
         _is_disposed = true;
 
-        detail::registry_lifetime *registry = nullptr;
-        if constexpr (detail::component_t<_Derived>::has_server) {
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { server.session_registry(); })
-                registry = &server.session_registry();
-        }
-        detail::registry_lifetime::frame registry_frame{registry};
+        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
+        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
+        // that has no server --, whose mark is read below before anything of the server is.
+        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
         // Who ended the connection, read before the hooks run: a socket refused for good (an error: its loop's kill), or
         // no reason of this object's and a protocol still ok -- the peer's EOF or a read error.
         [[maybe_unused]] const bool ended_by_peer = _system_error != 0 || (!_reason && this->_protocol->ok());
@@ -3944,13 +3941,10 @@ protected:
             return;
         _is_disposed = true;
 
-        detail::registry_lifetime *registry = nullptr;
-        if constexpr (detail::component_t<_Derived>::has_server) {
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { server.session_registry(); })
-                registry = &server.session_registry();
-        }
-        detail::registry_lifetime::frame registry_frame{registry};
+        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
+        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
+        // that has no server --, whose mark is read below before anything of the server is.
+        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before the end is never glued to what follows it
         // Who ended the connection (no reason of this object's means a write error did, Huly QB-1060; a kill, its socket
@@ -6329,13 +6323,10 @@ protected:
             return;
         _is_disposed = true;
 
-        detail::registry_lifetime *registry = nullptr;
-        if constexpr (detail::component_t<_Derived>::has_server) {
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { server.session_registry(); })
-                registry = &server.session_registry();
-        }
-        detail::registry_lifetime::frame registry_frame{registry};
+        // A session's on(event::disconnected&&) may release its server: a frame of the registry the session belongs
+        // to -- found among the bases of its server's class (`detail::registry_of_session`), of nothing for an object
+        // that has no server --, whose mark is read below before anything of the server is.
+        detail::registry_lifetime::frame registry_frame{detail::registry_of_session(Derived)};
         // An object its handlers may destroy (`destructible_in_handlers`): a frame of it around the hooks below -- its
         // own when nothing of the object is on the stack (`disconnect_now()`), or the one of its stack it is under --,
         // whose mark is read as on(event::disconnected&&) returns. Nothing for any other object.

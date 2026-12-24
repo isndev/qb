@@ -37,6 +37,9 @@ namespace qb::io::async {
 template <typename _Derived>
 class io;
 
+template <typename _Derived, typename _Session>
+class io_handler;
+
 template <typename T>
 class destructible_in_handlers;
 
@@ -51,12 +54,22 @@ struct handler_frame_record {
     handler_frame_record *outer     = nullptr;
 };
 
-/// A registry's end can be called from a session hook. The stack frame remains
-/// readable after that hook has destroyed the registry and its sessions.
+/// The lifetime of a session registry (`io_handler`) or of an acceptor, as the functions of qb that run the program's
+/// code for one read it: a session's handler, hook or destructor may end its server. Such a function holds a `frame`
+/// across that code -- a record on its own stack that the lifetime points at, as an object destructible in its
+/// handlers points at its frames (`handler_destructible`) -- and reads `destroyed()` before it reads the registry
+/// again: the registry's destructor marked the record of every frame it was under.
+///
+/// A registry and an acceptor each hold one as a PRIVATE MEMBER, reached through `registry_lifetime_access`. Neither
+/// has it as a base, nor a member function that returns it: the program's server derives from both, and whatever they
+/// declared for it would be one more name in the program's class -- as a base it gave every server a `frame` and a
+/// `mark_destroyed`, the registry's accessor a `session_registry`, and a server with a base of its own that declares
+/// one of them no longer compiled where it used it (Huly QB-1284).
 class registry_lifetime {
 public:
     class frame {
     public:
+        /// A frame of `owner`; of nothing when it is null -- a session whose server is no registry of qb's.
         explicit frame(registry_lifetime *owner) noexcept
             : _owner(owner) {
             if (_owner) {
@@ -80,16 +93,16 @@ public:
         handler_frame_record _record{};
     };
 
+    registry_lifetime() noexcept                            = default;
     registry_lifetime(registry_lifetime const &)            = delete;
     registry_lifetime &operator=(registry_lifetime const &) = delete;
 
-protected:
-    registry_lifetime() noexcept = default;
+    /// Its holder ends: the record of every frame the holder is under is marked. Those frames belong to functions
+    /// further up the stack, which read their record only once control is back to them -- after the whole of the
+    /// holder's destructor --, so that where in it this member dies changes nothing they read. A frame made meanwhile,
+    /// by a session's destructor that reaches the registry while it lets its sessions go, is made and ended inside
+    /// the holder's destructor: it is not on the chain any more, and it read a registry that was still there.
     ~registry_lifetime() noexcept {
-        mark_destroyed();
-    }
-    void
-    mark_destroyed() noexcept {
         for (auto *record = _frame; record->outer != nullptr; record = record->outer)
             record->destroyed = true;
     }
@@ -99,13 +112,77 @@ private:
     static constexpr handler_frame_record _no_frame{};
 };
 
+/// How qb reaches the lifetime a registry or an acceptor holds: each befriends this struct, and nothing of it is a
+/// name in the program's classes.
+struct registry_lifetime_access {
+    template <typename D, typename S>
+    [[nodiscard]] static registry_lifetime &
+    of_registry(io_handler<D, S> &registry) noexcept {
+        return registry._registry_lifetime;
+    }
+    template <typename D, typename P>
+    [[nodiscard]] static registry_lifetime &
+    of_acceptor(tcp::acceptor<D, P> &acceptor) noexcept {
+        return acceptor._acceptor_lifetime;
+    }
+};
+
+/// Whether a class is qb's TCP acceptor itself: the class its `input<>` base and its accept protocol are named.
+template <typename T>
+inline constexpr bool is_acceptor = false;
+template <typename D, typename P>
+inline constexpr bool is_acceptor<tcp::acceptor<D, P>> = true;
+
+/// The frame qb holds around a handler an acceptor runs -- the program's on(socket), and through qb's server the
+/// registration and its on(Session&) hook, which may release the server. For any other type a constant, `0`, as
+/// `frame_for()` gives: nothing, and the same instructions as without it.
 template <typename T>
 [[nodiscard]] auto
-registry_frame_for(T &object) noexcept {
-    if constexpr (std::is_base_of_v<registry_lifetime, T>)
-        return registry_lifetime::frame{&object};
+acceptor_frame_for(T &object) noexcept {
+    if constexpr (is_acceptor<T>)
+        return registry_lifetime::frame{&registry_lifetime_access::of_acceptor(object)};
     else
         return 0;
+}
+
+/// Declared only: from a pointer to a server's class, its base `io_handler<D, Session>` -- the one registry of its
+/// bases that names the session class `Session`.
+template <typename Session>
+struct registry_naming {
+    template <typename D>
+    static io_handler<D, Session> *of(const volatile io_handler<D, Session> *);
+};
+
+/// The lifetime of the registry a session of class `Session` belongs to, found among the BASES of its server's class
+/// and never by a name looked up in that class, which is the program's (Huly QB-1284):
+///  - a server on one registry: its `io_handler<...>` base, as `qb::detail::part` finds it -- whatever session class
+///    that registry names, so that a session class derived from the one it names is covered;
+///  - a server on several registries: `qb::detail::part` cannot tell two specializations of one template from none
+///    (the deduction fails for both, and the class comes back as itself), but a session knows the one it belongs to
+///    by its own class -- the registry that names `Session`, deduced with that argument fixed;
+///  - a server class that is no registry of qb's, or names this session's class in none: null, and no frame is held.
+template <typename Session, typename Server>
+[[nodiscard]] registry_lifetime *
+registry_of(Server &server) noexcept {
+    auto &asked = qb::detail::part<io_handler>(server);
+    if constexpr (requires { registry_lifetime_access::of_registry(asked); })
+        return &registry_lifetime_access::of_registry(asked);
+    else if constexpr (requires { registry_naming<Session>::of(static_cast<Server *>(nullptr)); })
+        return &registry_lifetime_access::of_registry(
+            static_cast<std::remove_pointer_t<decltype(registry_naming<Session>::of(static_cast<Server *>(nullptr)))> &>(server));
+    else
+        return nullptr;
+}
+
+/// The lifetime of the registry `session` belongs to, the class named to its io base being `D`; null for an object
+/// that has no server. The server is asked of the component (`component_of`), as every name of qb's is.
+template <typename D>
+[[nodiscard]] registry_lifetime *
+registry_of_session(D &session) noexcept {
+    if constexpr (component_t<D>::has_server)
+        return registry_of<D>(component_of(session).server());
+    else
+        return nullptr;
 }
 
 /**
