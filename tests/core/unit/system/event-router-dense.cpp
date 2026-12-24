@@ -601,4 +601,32 @@ TEST(EventRouting, HeterogeneousSemhNestedBroadcastKeepsOuterSnapshotDuringSubsc
     }).join();
 }
 
+template <typename AnyRouter>
+void
+one_broadcast_reaches_each(std::size_t const handlers) {
+    // A thread of its own, for the reason above: its snapshot has no room yet, and grows more than once in one walk.
+    std::thread([handlers] {
+        AnyRouter              router;
+        std::vector<FakeActor> actors;
+        actors.reserve(handlers);
+        for (std::size_t slot = 1; slot <= handlers; ++slot)
+            router.subscribe(actors.emplace_back(static_cast<uint16_t>(slot)));
+        for (std::size_t round = 1; round <= 2; ++round) {
+            HitEvent all;
+            all.dest = DenseId{kBroadcast, 0};
+            router.route(all);
+            for (auto const &actor : actors)
+                ASSERT_EQ(actor.hits, round);
+        }
+    }).join();
+}
+
+TEST(EventRouting, AFirstBroadcastReachesEachOfMoreHandlersThanItsSnapshotFirstHolds) {
+    for (std::size_t const handlers : {1u, 15u, 16u, 17u, 32u, 33u, 200u}) {
+        SCOPED_TRACE(handlers);
+        one_broadcast_reaches_each<qb::router::semh<HitEvent>>(handlers);
+        one_broadcast_reaches_each<qb::router::semh<HitEvent, FakeActor>>(handlers);
+    }
+}
+
 } // namespace event_router_occupancy_reentry_test
