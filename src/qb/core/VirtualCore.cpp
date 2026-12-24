@@ -1828,11 +1828,11 @@ void
 VirtualCore::__watch__(ActorId const watcher, ActorId const target) noexcept {
     if (target == watcher)
         return; // watching oneself would announce a death to the dead
-    if (_watching.holds(watcher, target))
-        return; // open already: its one answer is on its way, or will be (one lookup, Huly QB-1284)
-    const std::uint64_t ticket = ++_watch_tickets;
     // Appended after the watcher's other open watches: the order it opened them is the order kept.
-    _watching.open(watcher, target, ticket);
+    const std::uint64_t ticket = _watch_tickets + 1;
+    if (!_watching.open(watcher, target, ticket))
+        return; // open already: its one answer is on its way, or will be (one lookup, Huly QB-1284)
+    _watch_tickets    = ticket;
     const CoreId core = target.index();
     if (core == _index) {
         __register_watch__(target, watcher, ticket);
