@@ -256,15 +256,32 @@ public:
         _gaps  = 0;
         return removed;
     }
+    /// Whether every slot holds an entry.
+    [[nodiscard]] bool
+    packed() const noexcept {
+        return _gaps == 0;
+    }
+    /// Every slot made to hold an entry now, not once the holes outnumber the entries: O(slots) when one holds none.
+    void
+    close_ranks() noexcept {
+        if (_gaps != 0)
+            pack();
+    }
     /// Visits `f(key, value)` for each live entry, in the order they came: while no slot is empty, every slot, no test;
     /// else one test a slot. The callback changes nothing of the table it walks -- no insert, no erase, no pack:
     /// `drain()` is the walk for a callback that does.
     template <typename F>
     void
     for_each(F f) const {
-        // Both slot arrays stepped together from pointers read once: the callback moves neither.
         if (_gaps != 0) [[unlikely]]
             return for_each_between_gaps(std::move(f));
+        for_each_packed(std::move(f));
+    }
+    /// `for_each()` of a table the caller knows is `packed()`: it asks nothing.
+    template <typename F>
+    void
+    for_each_packed(F f) const {
+        // Both slot arrays stepped together from pointers read once: the callback moves neither.
         Key const                  *key   = _keys.data();
         Key const *const            end   = key + _keys.size();
         std::optional<Value> const *value = _values.data();
