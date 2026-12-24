@@ -645,17 +645,23 @@ policy.
 
 ### Changed
 
-- **TCP session keys come from `tcp::client` (Huly QB-1284).** In 3.3.0 the registry keyed a session by
-  `session->id()`. A session class that hid `id()` could use its own UUID for lookup, extraction and removal.
-  The registry now uses the UUID assigned by the TCP client base throughout. If `Client` names that base,
-  use `static_cast<Client const &>(*session).id()` with `session()`, `extractSession()` and `unregisterSession()`.
-  Applications with stable account IDs can associate each account with its current client UUID at registration.
-- **Component operations use the public qb base (Huly QB-1284).** A class that hid one of the operations listed
-  under Fixed to wrap qb's call no longer receives that call. In particular the registry uses the client's
-  `transport_io_type`, `start()`, `disconnect()` and `cancel_linger()`. A session finds its owner through the
-  registry's `session()`. The loop and the framers use the same component buffers. Keep application callbacks
-  in `on(...)`. The class still supplies `Protocol`, the server's `disconnected(uuid)` hook and opt-ins such as
-  `inactivity_timer_t` and `destructible_in_handlers`.
+- **What qb does with a session, a client, a server or a file it asks of the program's class, as in 3.3.0, and a class
+  that takes a name qb must answer itself is refused (Huly QB-1284).** A class that wraps one of qb's operations by a
+  member of its name has it called, wherever 3.3.0's call compiles on it; a member of that name with another purpose --
+  a data member, other arguments -- is the program's own.
+  Asked: `write()`, `read()`, `flush()`, `eof()`, `in()`, `max_write_buffer_size()` (once an operand),
+  `has_reset_on_pending_read`, `shared()` (held beside the server's reference), a file's `close()` and `do_read`, the
+  `id()`, `start()` and `disconnect()` of a server's session, and a QUIC session's `flush()`, `max_write_buffer_size()`
+  and `shared()`. `pendingWrite()` and `out()` are asked with a `write()` of the class's, `pendingRead()` with a `read()`.
+  Refused at compile time, by name: one of those three alone (rename it, or provide `write()`, or `read()`, with it); a
+  QUIC session's `id()`, `connection_id()`, `pendingWrite()`, `out()`, `pendingRead()`, `append()`, `process()` and
+  `dispose()` (rename it, and count in a handler or in the protocol); a `has_server` of another value than qb's base
+  gives (rename it, and tell a server of its own in `on(event::disconnected&&)`).
+  `transport()`, `server()`, `cancel_linger()`, `transport_io_type` and `base_io_t` are qb's base's, whatever the class
+  declares: a program relays its transport by the `Transport` argument of `tcp::client`.
+  A session leaves its server by the key it was registered under, whatever its `id()` gives since. A class with an `id()`
+  of its own that also reads its base's (`net_t::id()`) reads there, from its registration on, the id it is registered
+  under, and no more the random one its constructor saw.
   In 3.3.0, a private or protected component base could work by granting friendship to internal classes.
   Make the component base public so qb can select it without depending on those friendships.
 
@@ -1809,19 +1815,16 @@ policy.
   that can be instantiated.
   The trivial `part` selector is always inline on GNU/Clang, including `-O0`.
   Asked of the base:
-  - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,
-    `read()`, `write()`, `flush()`, `pendingRead()`, `pendingWrite()`, `max_write_buffer_size()`, `eof()` and
-    `shared()` through the component that supplies them, and `held_input()` and `last_read_filled()` through qb's TLS
-    transport, or a transport that says that it `holds_input`. The file watcher uses the
-    component's `do_read` and `close()`, and `file<>::ident()` uses the file's transport. UDP record boundaries,
-    the write request, its retry counter and `head_writes_on()` belong to the transport. A name in the application
-    could hide buffered input on resume,
-    leave part of a TLS record unread or direct a write to the application's own queue. The component's
-    `has_reset_on_pending_read` and `accepts_connections` determine how the loop treats a datagram and whether
-    a handler exception ends a connection. A timer uses the io base for `disconnection_reason()`, `disconnect(int)`
-    and `is_connected()` even when the class declares its own `base_io_t`. A server session cannot opt into
-    `destructible_in_handlers` by declaring `has_server` false. The component's `has_server`, `server()` and
-    `id()` determine which server receives notice when a TCP session ends.
+  - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()` through the component
+    that supplies it, as it does the operations listed under Changed where the class names none of its own, and
+    `held_input()` and `last_read_filled()` through qb's TLS transport, or a transport that says that it
+    `holds_input`. `file<>::ident()` uses the file's transport. UDP record boundaries, the write request, its retry
+    counter and `head_writes_on()` belong to the transport. A name in the application could hide buffered input on
+    resume, leave part of a TLS record unread or direct a write to the application's own queue. The component's
+    `accepts_connections` determines whether a handler exception ends a connection. A timer uses the io base for
+    `disconnection_reason()`, `disconnect(int)` and `is_connected()` even when the class declares its own `base_io_t`.
+    A server session cannot opt into `destructible_in_handlers` by declaring `has_server` false. The component's
+    `has_server` and `server()` determine which server receives notice when a TCP session ends.
   - **`has_server`, `server()`, `connection_id()` and `id()` of a QUIC session**, of its `quic::client`, when the
     session ends (`buffered_io::dispose()`). In 3.3.0, a session class that declared a `has_server` of its own, false,
     was never told to its server, which kept the session for good; with a `connection_id()` or an `id()` of its own,
@@ -1842,7 +1845,7 @@ policy.
     `max_message_size()` its class declares.
   - **`out()` of a TCP session**, of its `tcp::client`, where `io_handler::extractSession()` reads whether output is
     still queued: the transport's queue, whatever `out()` the session's class declares.
-    The registry uses the TCP client's `id()` as its key and its `transport()` to install and extract the socket.
+    The registry uses the TCP client's `transport()` to install and extract the socket.
   - **`connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`, `append()`, `process()`, `is_connected()`,
     `is_disposed()` and `dispose()` of a QUIC session**, of its `quic::client` or, for a session written directly
     on `detail::session_base`, of that base, where the QUIC registry
