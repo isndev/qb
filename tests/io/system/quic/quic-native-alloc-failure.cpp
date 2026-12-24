@@ -50,6 +50,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <iterator>
@@ -384,6 +385,45 @@ TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNext
         ASSERT_LT(n, kBound) << "the sweep never reached the hand-over's last allocation";
         EXPECT_GE(refused, 1u) << "no allocation of the hand-over failed it: the sweep proves nothing";
     }
+}
+
+/// A server's start loads its files into a context of its own, to refuse them before it changes anything: each allocation of that start
+/// fails in turn, and no context is left (3.3.0 left one where a path was made into a string). Each context is counted as OpenSSL makes
+/// and frees it, so that every build sees one left, and not the leak checker alone.
+TEST(QuicNativeAllocFailure, AStartThatAnAllocationRefusedLeavesNoContext) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    static int made = 0, freed = 0;
+    const int  index = CRYPTO_get_ex_new_index(
+        CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, [](void *, void *, CRYPTO_EX_DATA *, int, long, void *) { ++made; }, nullptr,
+        [](void *, void *, CRYPTO_EX_DATA *, int, long, void *) { ++freed; });
+    ASSERT_GE(index, 0);
+    qb::io::quic::tls_config tls; // paths longer than any string keeps in place
+    tls.certificate_file = std::filesystem::absolute(qb::io::test::ssl_resource_path("cert.pem"));
+    tls.private_key_file = std::filesystem::absolute(qb::io::test::ssl_resource_path("key.pem"));
+    ASSERT_GT(tls.private_key_file.string().size(), 32u);
+    std::size_t refused = 0, n = 1;
+    for (bool reached = true; reached && n < kBound; ++n) {
+        SCOPED_TRACE("allocation " + std::to_string(n));
+        auto       backend     = qb::io::quic::make_native_backend();
+        const auto made_before = made, freed_before = freed;
+        bool       threw = false;
+        arm(n);
+        try {
+            backend->start_server(qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, tls);
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        reached = disarm(); // false: the start made no n-th allocation, the sweep's last turn
+        EXPECT_EQ(threw, reached) << "an allocation failed and the start returned";
+        refused += threw;
+        EXPECT_EQ(made - made_before, freed - freed_before) << "a context was left";
+        EXPECT_TRUE(threw || made - made_before == 1) << "the start that succeeded made no context to load its files into: nothing was counted";
+    }
+    EXPECT_LT(n, kBound);
+    EXPECT_GE(refused, 2u);
+    EXPECT_EQ(CRYPTO_free_ex_index(CRYPTO_EX_INDEX_SSL_CTX, index), 1);
 }
 
 /**
