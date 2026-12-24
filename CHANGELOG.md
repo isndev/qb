@@ -658,7 +658,14 @@ policy.
   `clear()` again, swap, move or assign the table, or end it. An insertion, a reserve or a rehash made there parts the
   table from the entries still to die, which die in `clear()`: `find()` no longer sees them, and a position held to
   one of them is no longer valid, as after any rehash. 3.3.0 destroyed each value in an entry still linked and
-  counted, and freed under its walk what an insertion, a second `clear()` or the table's end let go.
+  counted, and freed under its walk what an insertion, a second `clear()` or the table's end let go. The cost, in
+  instructions counted on x86-64 with g++ 14 and clang 19 against 3.3.0, is paid by tables whose values have a
+  destructor, and buys a `size()`, a `find()` and an `erase()` that are right inside every such destructor: about half
+  an instruction an entry in `clear()` and in the destruction of 1 000 entries (the count is kept an entry at a time),
+  5 to 8 for a `clear()` of one entry and 2 to 11 for the destruction of a table of one, 16 to 22 for a move
+  assignment onto a table of one, 2 or 3 on a move construction and 3 on a swap (a value's destructor can move or swap
+  the table from inside its own `clear()`); an insertion that does not grow costs 1 to 4 fewer, a `clear()` of an
+  emptied table returns at once, and a table whose values have no destructor pays none of it.
 
 - **A call of `qb::crypto` or `qb::jwt` that OpenSSL refuses with a reason leaves the thread's OpenSSL error queue
   empty (Huly QB-1284).** A refusal for which OpenSSL queued nothing leaves the queue as it was; one for which it
