@@ -16100,6 +16100,91 @@ TEST(QuicAdapterFacadeEnd, AClassThatLetsItsSessionsGoInItsDestructorIsToldByThe
 }
 
 // =============================================================================
+// QB-1284: A REGISTRATION ANSWERS THE SESSION IT MADE, WHATEVER IDS ITS TYPE SAYS
+// =============================================================================
+
+namespace quic_adapter_own_ids_test {
+/// A session of a type of one's own that says none of a stream's ids: its server knows it by the address it was given. It
+/// takes its stream's input and has no output.
+class Nameless {
+public:
+    explicit Nameless(std::uint64_t) noexcept {}
+
+    std::string taken;
+
+    bool
+    append(std::string_view data) {
+        taken.append(data);
+        return true;
+    }
+    bool
+    process() noexcept {
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return 0;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return 0;
+    }
+    void
+    dispose() noexcept {}
+};
+class NamelessServer : public qb::io::async::quic::server<NamelessServer, Nameless> {
+public:
+    using server::server;
+};
+/// One whose ids are the program's numbering, not those it is registered under.
+class Renumbered : public quic_adapter_test::OwnQuicStreamSession {
+public:
+    using quic_adapter_test::OwnQuicStreamSession::OwnQuicStreamSession;
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return OwnQuicStreamSession::id() + 100;
+    }
+};
+class RenumberedServer : public qb::io::async::quic::server<RenumberedServer, Renumbered> {
+public:
+    using server::server;
+};
+} // namespace quic_adapter_own_ids_test
+
+/**
+ * @test A server's registration of a session whose type says no ids, or says others, returns that session
+ * @brief Huly QB-1284: the registration returned what the registry held under the ids the session says. It returned
+ *        nullptr, with the session registered, for a type of one's own that says none or numbers its sessions otherwise.
+ */
+TEST(QuicAdapterServer, ARegistrationReturnsTheSessionOfATypeThatSaysNoIdsOrOthers) {
+    namespace t          = quic_adapter_own_ids_test;
+    const auto registers = [](auto &server) {
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        auto *const session = server.register_stream_session(5, 0);
+        ASSERT_NE(session, nullptr);
+        EXPECT_EQ(session, server.session(5, 0));
+        EXPECT_EQ(server.registerSession(5, 0), session) << "the session already registered";
+        EXPECT_EQ(server.session_count(), 1u);
+    };
+    FakeQuicBackend *raw = nullptr;
+    {
+        SCOPED_TRACE("no ids");
+        t::NamelessServer server{make_fake(raw)};
+        registers(server);
+        quic_adapter_test::queue_stream_data(*raw, 5, 0, "data", false);
+        server.poll();
+        ASSERT_NE(server.session(5, 0), nullptr);
+        EXPECT_EQ(server.session(5, 0)->taken, "data") << "its stream's input, with nothing to hand over after it";
+    }
+    {
+        SCOPED_TRACE("other ids");
+        t::RenumberedServer server{make_fake(raw)};
+        registers(server);
+    }
+}
+
+// =============================================================================
 // The mark of a refused stream goes with the stream's close (Huly QB-1284)
 // =============================================================================
 

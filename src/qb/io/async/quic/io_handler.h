@@ -1190,12 +1190,24 @@ private:
             return false;
     }
 
+    /// The ids a session says its stream has. A type of one's own may say none: nothing of it is handed over, reset or
+    /// finished, as `drain_stream_output()` answers for it.
+    [[nodiscard]] static stream_key
+    ids_said_by(StreamSession &session) {
+        if constexpr (requires(StreamSession &s) {
+                          detail::session_part(s).connection_id();
+                          detail::session_part(s).id();
+                      })
+            return {detail::session_part(session).connection_id(), detail::session_part(session).id()};
+        else
+            return {};
+    }
+
     /// `hand_over()` of a session that has something to hand over, or to end.
     template <typename Endpoint>
     stream_end
     hand_over_what_it_holds(Endpoint &ep, StreamSession &session, bool server_role) {
-        const auto connection_id = detail::session_part(session).connection_id();
-        const auto stream_id     = detail::session_part(session).id();
+        const auto [connection_id, stream_id] = ids_said_by(session);
         // Its acts are the connection's it began on: none once a handler under its sends ended the transport -- a
         // session of one's own carries no "stream gone" to stop them.
         const auto epoch = epoch_of(ep);
@@ -2289,10 +2301,14 @@ private:
         shared() const noexcept {
             return _session;
         }
-        /// The session, when the registry still holds it -- else nullptr.
+        /// The session, when the registry still holds it -- else nullptr. A type of one's own owes no credit: nothing of
+        /// the program ran since the admission returned it, and the ids it says, if any, may be others than its key's.
         [[nodiscard]] StreamSession *
         still_registered() const noexcept {
-            return _session && _registry.held(*_session) == _session ? _session.get() : nullptr;
+            if constexpr (tracks_stream())
+                return _session && _registry.held(*_session) == _session ? _session.get() : nullptr;
+            else
+                return _session.get();
         }
 
     private:
