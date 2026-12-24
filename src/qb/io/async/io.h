@@ -1109,6 +1109,8 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
 
     /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
     /// ([except.ctor]): the datagram is cut and sealed, as for one an expression unwinds.
+    /// Inline from the object's operator through the first take to the proxy. Leaving any one forwarder out of
+    /// line gave a single operand the frame of the constructor or of the append again (clang arm64).
     template <typename... T>
     QB_GNU_ALWAYS_INLINE
     type(operands_t, Base &object, T &&...operands)
@@ -1202,8 +1204,11 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
             return false;
         }
         cap = Base::qb_write_cap(qb::detail::reach<Object>(_object));
-        if (unlikely(component().pendingWrite() >= cap))
-            return admitted_after_all(cap);
+        // The marks of cut raw builds occupy space but do not count against this operand's cap.
+        if (unlikely(component().pendingWrite() >= cap && output_access::passes_the_cap(component(), 1, cap))) {
+            refuse(true);
+            return false;
+        }
         return true;
     }
 
@@ -1214,15 +1219,6 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
             return component().pendingWrite() > cap && output_access::passes_the_cap(component(), 0, cap);
         else
             return false;
-    }
-
-    /// The marks of cut raw builds may leave room under the cap already read for this operand.
-    [[nodiscard]] QB_NOINLINE QB_COLD bool
-    admitted_after_all(std::size_t cap) noexcept {
-        if (!output_access::passes_the_cap(component(), 1, cap))
-            return true;
-        refuse(true);
-        return false;
     }
 
     /// The object ends for the write-buffer cap, as a stream object's publish past it does.
