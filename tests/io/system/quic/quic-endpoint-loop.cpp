@@ -84,6 +84,11 @@ using qb::io::test::ssl_resource_path;
 /// Ends a wait that has failed: only a hang reaches it. A loaded host stops a thread for seconds, and a wait that is met costs none of it.
 constexpr std::chrono::seconds kHang{30};
 
+/// The attempts given up in a row because the library's pacing held the flight at `connected`: a case makes the next one, and fails here.
+/// A room, not a proof: chosen three times the longest row seen, 66 on macOS at a load of 61, 12 in 2 183 rows on x86-64. Attempts on a
+/// loaded host are not independent, so no probability is claimed.
+constexpr int kHeldInARow = 200;
+
 using State = qb::io::async::quic::endpoint::state;
 
 namespace {
@@ -1164,7 +1169,7 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
         ASSERT_TRUE(pump_until([&] { return client.held || server.drain_of_peers_close.has_value(); }, kHang))
             << "the server was told no close of its peer";
         if (client.held) { // no attempt: the client did not leave
-            ASSERT_LT(++held, 200) << "the library held the client's flight at every connected";
+            ASSERT_LT(++held, kHeldInARow) << "the library held the client's flight at every connected";
             client.close();
             server.close();
             static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
@@ -1459,7 +1464,7 @@ TEST(QuicEndpointLoop, TheConnectedAReadCompletesIsToldAfterThatReadsPacketDrain
         };
         if (leaver.held) {
             the_drain_ran();
-            ASSERT_LT(++given_up, 200) << "the library held the flight at every connected";
+            ASSERT_LT(++given_up, kHeldInARow) << "the library held the flight at every connected";
             client.close();
             server.close();
             static_cast<void>(pump_until([] { return false; }, std::chrono::milliseconds(20)));
@@ -1764,7 +1769,7 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenUntilItsCloseIsTo
         return left;
     };
     for (int given_up = 0;; ++given_up) {
-        ASSERT_LT(given_up, 200) << "the library held the client's flight at every connected";
+        ASSERT_LT(given_up, kHeldInARow) << "the library held the client's flight at every connected";
         t::OpeningServer        server;
         t::WritingLeavingClient client;
         if (!told_the_close(server, client, [&] {
@@ -1789,7 +1794,7 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceTakesAnOpenUntilItsCloseIsTo
     // The same through a server facade: a session opened at `connected` is cleared by the close that follows, and one
     // opened at `connection_closed` is never made -- the open throws --, so the facade holds no session after the close.
     for (int given_up = 0;; ++given_up) {
-        ASSERT_LT(given_up, 200) << "the library held the client's flight at every connected";
+        ASSERT_LT(given_up, kHeldInARow) << "the library held the client's flight at every connected";
         t::OpeningFacadeServer  facade;
         t::WritingLeavingClient leaving;
         if (!told_the_close(facade, leaving, [&] { return facade.closed; }))
