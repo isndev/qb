@@ -4516,8 +4516,15 @@ ev_loop_new(unsigned int flags) EV_NOEXCEPT {
     memset(EV_A, 0, sizeof(struct ev_loop));
     loop_init(EV_A_ flags);
 
-    if (ev_backend(EV_A))
+    if (ev_backend(EV_A)) {
+        /* qev (qb Huly QB-1284): loop_init read the time before it made the backend, which the kernel can take tens of
+         * milliseconds over: a timer armed as the loop came back fired that much early. The time is read again as the
+         * loop is handed over -- here, and in ev_default_loop. loop_init's own reading stays: an allocator or a
+         * syserr callback of the program that asks the default loop its time while it is made reads that one. A program
+         * that supplies the clock (ev_now_set) sets it once it has the loop: nothing of its own is overwritten. */
+        ev_now_update(EV_A);
         return EV_A;
+    }
 
     ev_free(EV_A);
     return 0;
@@ -4665,6 +4672,7 @@ ev_default_loop(unsigned int flags) EV_NOEXCEPT {
             ev_signal_start(EV_A_ & childev);
             ev_unref(EV_A); /* child watcher should not keep loop alive */
 #endif
+            ev_now_update(EV_A); /* qev: as ev_loop_new */
         } else
             ev_default_loop_ptr = 0;
     }
