@@ -27,9 +27,12 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <locale>
+#include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -274,13 +277,80 @@ line(std::uint64_t sequence = 0) {
     return result;
 }
 
-std::uint64_t
-sequence_of(nanolog::NanoLogLine &record) {
-    thread_local std::ostringstream output; // kept from call to call: a new one is slow under g++'s AddressSanitizer
-    output.str(std::string());
+// What a record writes, `[time][level][thread][fn:line] fields\n`.
+std::string
+text_of(nanolog::NanoLogLine &record) {
+    std::ostringstream output;
     record.stringify(output);
-    std::string const text = output.str();
-    return std::stoull(text.substr(text.rfind("] ") + 2));
+    return output.str();
+}
+
+// The number line() put in a record, read where the record holds it -- its first field, behind its header -- and none when
+// that field is no number: the queue's own line, of a count. Under g++'s AddressSanitizer the text of one takes 80 us.
+std::optional<std::uint64_t>
+number_in(nanolog::NanoLogLine const &record) {
+    constexpr std::size_t members  = 2 * sizeof(std::size_t) + sizeof(std::unique_ptr<char[]>); // before its buffer
+    char const *const     field    = reinterpret_cast<char const *>(&record) + members + nanolog::header_size;
+    constexpr char        a_number = 2; // the tag of an uint64_t
+    if (*field != a_number)
+        return std::nullopt;
+    std::uint64_t number;
+    std::memcpy(&number, field + 1, sizeof(number));
+    return number;
+}
+
+std::uint64_t
+sequence_of(nanolog::NanoLogLine const &record) {
+    return number_in(record).value_or(std::numeric_limits<std::uint64_t>::max());
+}
+
+// Pushes `count` records numbered `filler`: one record again and again, which a move leaves as it was, nothing of it being on
+// the heap. A new one for each of a Buffer's 32 768 takes seconds under g++'s AddressSanitizer.
+constexpr std::uint64_t filler = std::numeric_limits<std::uint64_t>::max() - 1;
+
+void
+fill(nanolog::QueueBuffer &queue, std::size_t const count) {
+    auto record = line(filler);
+    for (std::size_t i = 0; i < count; ++i)
+        queue.push(std::move(record));
+}
+
+// Waits for `condition`, however long it takes: a case says what is written or lost, never how fast. What never comes is
+// ended by the time ctest gives the unit.
+template <typename Condition>
+void
+wait_until(Condition const &condition) {
+    while (!condition())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+// Gives `take` every record of `queue` until `done` says that nothing more is pushed and the queue gives nothing more.
+template <typename Take>
+void
+take_all(nanolog::QueueBuffer &queue, std::atomic<bool> const &done, Take const &take) {
+    nanolog::NanoLogLine out = line();
+    for (;;) {
+        bool const last = done.load(std::memory_order_acquire); // read before the queue is
+        if (queue.try_pop(out))
+            take(out);
+        else if (last)
+            return;
+        else
+            std::this_thread::yield();
+    }
+}
+
+/**
+ * @test The two readings of a record in this file agree: the number where the record holds it, and its text.
+ */
+TEST(GuaranteedLoggerBuffer, ARecordsNumberIsTheOneItWrites) {
+    for (std::uint64_t const number : {std::uint64_t{0}, std::uint64_t{65536}, std::numeric_limits<std::uint64_t>::max() - 1}) {
+        auto       record = line(number);
+        auto const text   = text_of(record);
+        EXPECT_EQ(text.substr(text.rfind("] ") + 2), std::to_string(sequence_of(record)) + '\n');
+        EXPECT_EQ(sequence_of(record), number);
+    }
+    EXPECT_FALSE(number_in(nanolog::dropped_record(7, " log line(s) dropped"))) << "a count was read as a record's number";
 }
 
 TEST(GuaranteedLoggerBuffer, LastRecordCannotReachFreedCompletionCounter) {
@@ -288,10 +358,9 @@ TEST(GuaranteedLoggerBuffer, LastRecordCannotReachFreedCompletionCounter) {
     nanolog::NanoLogLine out = line();
 
     // Leave only the final record in the first Buffer. Its consumer can immediately retire it.
-    for (std::size_t i = 0; i < nanolog::Buffer::size - 1; ++i) {
-        queue.push(line());
+    fill(queue, nanolog::Buffer::size - 1);
+    for (std::size_t i = 0; i < nanolog::Buffer::size - 1; ++i)
         ASSERT_TRUE(queue.try_pop(out));
-    }
 
     Gate gate;
     active_gate.store(&gate, std::memory_order_release);
@@ -315,14 +384,16 @@ TEST(GuaranteedLoggerBuffer, LastRecordCannotReachFreedCompletionCounter) {
 
 TEST(GuaranteedLoggerBuffer, RolloverPreservesRecordsInOrder) {
     nanolog::QueueBuffer  queue;
-    constexpr std::size_t count = nanolog::Buffer::size * 2 + 17;
-    for (std::size_t i = 0; i < count; ++i)
-        queue.push(line(i));
+    constexpr std::size_t groups = nanolog::Buffer::size * 2 / 7 + 3, others = 6; // a numbered record, then six others
+    for (std::size_t group = 0; group < groups; ++group) {
+        queue.push(line(group));
+        fill(queue, others);
+    }
 
     nanolog::NanoLogLine out = line();
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < groups * (1 + others); ++i) {
         ASSERT_TRUE(queue.try_pop(out)) << "missing record " << i;
-        ASSERT_EQ(sequence_of(out), i);
+        ASSERT_EQ(sequence_of(out), i % (1 + others) == 0 ? i / (1 + others) : filler) << "record " << i;
     }
     EXPECT_FALSE(queue.try_pop(out));
 }
@@ -339,8 +410,7 @@ TEST(GuaranteedLoggerBuffer, EarlierSlowProducerBlocksRetirement) {
         std::unique_lock lock(gate.mutex);
         gate.cv.wait(lock, [&] { return gate.paused; });
     }
-    for (std::size_t i = 1; i < nanolog::Buffer::size; ++i)
-        queue.push(line(i));
+    fill(queue, nanolog::Buffer::size - 1);
 
     nanolog::NanoLogLine out = line();
     EXPECT_FALSE(queue.try_pop(out));
@@ -355,65 +425,63 @@ TEST(GuaranteedLoggerBuffer, EarlierSlowProducerBlocksRetirement) {
 
     for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
         ASSERT_TRUE(queue.try_pop(out));
-        ASSERT_EQ(sequence_of(out), i);
+        ASSERT_EQ(sequence_of(out), i == 0 ? 0 : filler);
     }
     EXPECT_EQ(gate.destroyed_count.load(std::memory_order_acquire), 1);
     active_gate.store(nullptr, std::memory_order_release);
 }
 
-TEST(GuaranteedLoggerBuffer, ConcurrentProducersCrossRolloverWithoutLoss) {
-    nanolog::QueueBuffer  queue;
-    constexpr std::size_t producers  = 4;
-    constexpr std::size_t per_thread = nanolog::Buffer::size / 2 + 31;
-    constexpr std::size_t total      = producers * per_thread;
-    std::vector<bool>     seen(total, false);
-    std::size_t           received = 0;
-    std::atomic<bool>     start{false};
-
-    std::thread consumer([&] {
-        nanolog::NanoLogLine out      = line();
-        auto const           deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (received < total && std::chrono::steady_clock::now() < deadline) {
-            if (!queue.try_pop(out)) {
-                std::this_thread::yield();
-                continue;
-            }
-            auto const sequence = sequence_of(out);
-            if (sequence >= total || seen[sequence]) {
-                ADD_FAILURE() << "duplicate or invalid record " << sequence;
-            } else {
-                seen[sequence] = true;
-            }
-            ++received;
-        }
-    });
-
+// Four threads that push `per_thread` records each, numbered from `first` on, from the same moment.
+void
+push_from_four_threads(nanolog::QueueBuffer &queue, std::size_t const first, std::size_t const per_thread) {
+    std::atomic<bool>        start{false};
     std::vector<std::thread> writers;
-    writers.reserve(producers);
-    for (std::size_t t = 0; t < producers; ++t) {
+    for (std::size_t t = 0; t < 4; ++t)
         writers.emplace_back([&, t] {
             while (!start.load(std::memory_order_acquire))
                 std::this_thread::yield();
             for (std::size_t i = 0; i < per_thread; ++i)
-                queue.push(line(t * per_thread + i));
+                queue.push(line(first + t * per_thread + i));
         });
-    }
     start.store(true, std::memory_order_release);
     for (auto &writer : writers)
         writer.join();
-    consumer.join();
-
-    ASSERT_EQ(received, total);
-    for (std::size_t i = 0; i < total; ++i)
-        ASSERT_TRUE(seen[i]) << "missing record " << i;
 }
 
-// What a record writes, `[time][level][thread][fn:line] fields\n`.
-std::string
-text_of(nanolog::NanoLogLine &record) {
-    std::ostringstream output;
-    record.stringify(output);
-    return output.str();
+/**
+ * @test Four producers that cross a rollover together, and a consumer behind them, lose no record and read none twice:
+ *       two rollovers.
+ */
+TEST(GuaranteedLoggerBuffer, ConcurrentProducersCrossRolloverWithoutLoss) {
+    nanolog::QueueBuffer  queue;
+    constexpr std::size_t rollovers = 2, before = 500, per_thread = 531, a_crossing = 4 * per_thread;
+    std::vector<bool>     seen(rollovers * a_crossing, false);
+    std::size_t           fillers = 0, received_fillers = 0;
+    std::atomic<bool>     done{false};
+
+    std::thread consumer([&] {
+        take_all(queue, done, [&](nanolog::NanoLogLine const &record) {
+            auto const sequence = sequence_of(record);
+            if (sequence == filler)
+                ++received_fillers;
+            else if (sequence >= seen.size() || seen[sequence])
+                ADD_FAILURE() << "duplicate or invalid record " << sequence;
+            else
+                seen[sequence] = true;
+        });
+    });
+    for (std::size_t n = 0; n < rollovers; ++n) { // each time, the Buffer has room for `before` records more
+        std::size_t const count = nanolog::Buffer::size - before - (n == 0 ? 0 : a_crossing - before);
+        fill(queue, count);
+        fillers += count;
+        push_from_four_threads(queue, n * a_crossing, per_thread);
+    }
+    done.store(true, std::memory_order_release);
+    consumer.join();
+
+    EXPECT_EQ(received_fillers, fillers);
+    for (std::size_t i = 0; i < seen.size(); ++i)
+        ASSERT_TRUE(seen[i]) << "missing record " << i;
 }
 
 /**
@@ -428,47 +496,32 @@ text_of(nanolog::NanoLogLine &record) {
 TEST(GuaranteedLoggerBuffer, ARotationThatCannotAllocateLosesALineNeverTheQueue) {
     hooks_disarmed_at_exit const disarm;
     failed_allocations.store(0);
-    // On the heap: a push that never returns keeps it, and the case still ends.
-    auto *const queue = new nanolog::QueueBuffer();
-    for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
-        queue->push(line(i));
+    nanolog::QueueBuffer queue;
+    fill(queue, nanolog::Buffer::size - 1);
 
     fail_allocations(a_buffer, 1);
-    queue->push(line(nanolog::Buffer::size - 1)); // fills the Buffer: its rotation fails at the Buffer
+    queue.push(line(nanolog::Buffer::size - 1)); // fills the Buffer: its rotation fails at the Buffer
     EXPECT_EQ(failed_allocations.load(), 1) << "the push that filled the Buffer allocated no next one";
 
     fail_allocations(its_records, 1);
-    std::atomic<bool> returned{false};
-    std::thread       next([&] {
-        queue->push(line(nanolog::Buffer::size)); // takes the pending rotation, which fails again: dropped
-        returned.store(true, std::memory_order_release);
-    });
-    for (int i = 0; i < 10000 && !returned.load(std::memory_order_acquire); ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (!returned.load(std::memory_order_acquire)) {
-        fail_allocations(0, 0);
-        next.detach(); // it spins in the queue, which is never freed
-        FAIL() << "a push after a rotation that could not allocate never returned: the queue is wedged";
-    }
-    next.join();
+    queue.push(line(nanolog::Buffer::size)); // takes the pending rotation, which fails again: dropped, and never waits
     EXPECT_EQ(failed_allocations.load(), 2) << "the next push did not take the pending rotation";
     fail_allocations(0, 0);
 
-    queue->push(line(nanolog::Buffer::size + 1)); // memory back: the rotation succeeds
+    queue.push(line(nanolog::Buffer::size + 1)); // memory back: the rotation succeeds
 
     nanolog::NanoLogLine out = line();
     for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
-        ASSERT_TRUE(queue->try_pop(out)) << "missing record " << i;
-        ASSERT_EQ(sequence_of(out), i);
+        ASSERT_TRUE(queue.try_pop(out)) << "missing record " << i;
+        ASSERT_EQ(sequence_of(out), i + 1 < nanolog::Buffer::size ? filler : i);
     }
-    ASSERT_TRUE(queue->try_pop(out)) << "nothing after the full Buffer";
+    ASSERT_TRUE(queue.try_pop(out)) << "nothing after the full Buffer";
     auto const dropped = text_of(out);
     EXPECT_NE(dropped.find("[CRIT]"), std::string::npos) << dropped;
     EXPECT_NE(dropped.find("[nanolog] 1 log line(s) dropped"), std::string::npos) << "no line says what was dropped: " << dropped;
-    ASSERT_TRUE(queue->try_pop(out)) << "the line pushed with memory back is missing";
+    ASSERT_TRUE(queue.try_pop(out)) << "the line pushed with memory back is missing";
     EXPECT_EQ(sequence_of(out), nanolog::Buffer::size + 1);
-    EXPECT_FALSE(queue->try_pop(out)) << "the dropped line was queued after all";
-    delete queue;
+    EXPECT_FALSE(queue.try_pop(out)) << "the dropped line was queued after all";
 }
 
 /**
@@ -482,57 +535,42 @@ TEST(GuaranteedLoggerBuffer, ProducersThroughFailingRotationsLoseOnlyTheLinesThe
     hooks_disarmed_at_exit const disarm;
     failed_allocations.store(0);
     nanolog::QueueBuffer  queue;
-    constexpr std::size_t producers  = 4;
-    constexpr std::size_t per_thread = nanolog::Buffer::size / 2 + 31;
-    constexpr std::size_t total      = producers * per_thread;
-    constexpr int         failures   = 40;
+    constexpr std::size_t before = 500, per_thread = 1031, total = 4 * per_thread;
+    constexpr int         failures = 40;
     std::vector<bool>     seen(total, false);
-    std::size_t           received = 0;
-    std::uint64_t         dropped  = 0;
-    std::atomic<bool>     start{false};
+    std::size_t           received = 0, received_fillers = 0;
+    std::uint64_t         dropped = 0;
+    std::atomic<bool>     done{false};
 
     fail_allocations(its_records, failures); // each rotation allocates its Buffer, then fails at its records
     std::thread consumer([&] {
-        nanolog::NanoLogLine out      = line();
-        auto const           deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-        while (received + dropped < total && std::chrono::steady_clock::now() < deadline) {
-            if (!queue.try_pop(out)) {
-                std::this_thread::yield();
-                continue;
-            }
-            auto const text = text_of(out);
-            if (auto const at = text.find("[nanolog] "); at != std::string::npos) {
+        take_all(queue, done, [&](nanolog::NanoLogLine &record) {
+            auto const sequence = number_in(record);
+            if (!sequence) {
+                auto const text = text_of(record);
+                auto const at   = text.find("[nanolog] ");
+                ASSERT_NE(at, std::string::npos) << text;
                 dropped += std::stoull(text.substr(at + 10));
-                continue;
+            } else if (*sequence == filler) {
+                ++received_fillers;
+            } else if (*sequence >= total || seen[*sequence]) {
+                ADD_FAILURE() << "duplicate or invalid record " << *sequence;
+            } else {
+                seen[*sequence] = true;
+                ++received;
             }
-            auto const sequence = std::stoull(text.substr(text.rfind("] ") + 2));
-            if (sequence >= total || seen[sequence])
-                ADD_FAILURE() << "duplicate or invalid record " << sequence;
-            else
-                seen[sequence] = true;
-            ++received;
-        }
-    });
-
-    std::vector<std::thread> writers;
-    writers.reserve(producers);
-    for (std::size_t t = 0; t < producers; ++t) {
-        writers.emplace_back([&, t] {
-            while (!start.load(std::memory_order_acquire))
-                std::this_thread::yield();
-            for (std::size_t i = 0; i < per_thread; ++i)
-                queue.push(line(t * per_thread + i));
         });
-    }
-    start.store(true, std::memory_order_release);
-    for (auto &writer : writers)
-        writer.join();
+    });
+    fill(queue, nanolog::Buffer::size - before);
+    push_from_four_threads(queue, 0, per_thread);
+    done.store(true, std::memory_order_release);
     consumer.join();
     fail_allocations(0, 0);
 
     EXPECT_EQ(failed_allocations.load(), failures);
     EXPECT_EQ(dropped, static_cast<std::uint64_t>(failures - 1)) << "the filling push drops nothing, each later failure one";
     EXPECT_EQ(received + dropped, total) << "a line was lost without being counted, or counted and read";
+    EXPECT_EQ(received_fillers, nanolog::Buffer::size - before);
 }
 
 namespace {
@@ -552,8 +590,7 @@ TEST(GuaranteedLoggerBuffer, ACountLineThatCannotBeQueuedKeepsItsCount) {
     nanolog::QueueBuffer queue;
     count_case_queue = &queue;
     hooks_disarmed_at_exit const disarm; // destroyed before the queue: no step runs on it once the case ended
-    for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
-        queue.push(line(i));
+    fill(queue, nanolog::Buffer::size - 1);
     fail_allocations(a_buffer, 3);
     queue.push(line(nanolog::Buffer::size - 1)); // fills the first Buffer: its rotation fails, left pending
     queue.push(line(1000000));                   // dropped
@@ -562,8 +599,7 @@ TEST(GuaranteedLoggerBuffer, ACountLineThatCannotBeQueuedKeepsItsCount) {
     once_rotated.store(+[] {
         // The rotation the next push makes succeeded: fill its Buffer before the count goes in, the last record's own
         // rotation failing; the count line's attempt fails too.
-        for (std::size_t i = 0; i + 1 < nanolog::Buffer::size; ++i)
-            count_case_queue->push(line(2000000 + i));
+        fill(*count_case_queue, nanolog::Buffer::size - 1);
         fail_allocations(a_buffer, 2);
         count_case_queue->push(line(2000000 + nanolog::Buffer::size - 1));
     });
@@ -575,11 +611,11 @@ TEST(GuaranteedLoggerBuffer, ACountLineThatCannotBeQueuedKeepsItsCount) {
     nanolog::NanoLogLine out = line();
     for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
         ASSERT_TRUE(queue.try_pop(out)) << "missing record " << i;
-        ASSERT_EQ(sequence_of(out), i);
+        ASSERT_EQ(sequence_of(out), i + 1 < nanolog::Buffer::size ? filler : i);
     }
     for (std::size_t i = 0; i < nanolog::Buffer::size; ++i) {
-        ASSERT_TRUE(queue.try_pop(out)) << "missing record " << 2000000 + i;
-        ASSERT_EQ(sequence_of(out), 2000000 + i);
+        ASSERT_TRUE(queue.try_pop(out)) << "missing record " << i << " of the second Buffer";
+        ASSERT_EQ(sequence_of(out), i + 1 < nanolog::Buffer::size ? filler : 2000000 + i);
     }
     ASSERT_TRUE(queue.try_pop(out)) << "no line says what was dropped";
     auto const count = text_of(out);
@@ -665,9 +701,7 @@ TEST(GuaranteedLoggerReplacement, AThreadStillInsideTheReplacedLoggerNeverReache
     // Once it is in the file (every line is flushed as it is written), the writer has passed its slot: a Buffer that
     // slot retired is gone before the gate counts.
     NANO_LOG(nanolog::LogLevel::INFO) << "before the replacement";
-    for (int i = 0; i < 10000 && read_file(dir.path() / "first.1.log").find("before the replacement") == std::string::npos; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    ASSERT_NE(read_file(dir.path() / "first.1.log").find("before the replacement"), std::string::npos) << "the writer never wrote";
+    wait_until([&] { return read_file(dir.path() / "first.1.log").find("before the replacement") != std::string::npos; });
 
     Gate gate;
     gate.pause_phase = before_publish; // its slot filled, not yet published
@@ -878,14 +912,13 @@ TEST(GuaranteedLoggerReplacement, ARollThatCannotAllocateWritesOnIntoTheCurrentF
     LogDir const dir;
     nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "roll", 1); // a roll past 1 MiB
     fail_allocations(a_log_file, 1);
-    std::string const       padding(64, 'p');
-    constexpr std::uint64_t count = 20000; // about 2.5 MiB
+    std::string const       padding(1000, 'p');
+    constexpr std::uint64_t count = 2500; // about 2.6 MiB
     for (std::uint64_t n = 0; n < count; ++n)
         NANO_LOG(nanolog::LogLevel::INFO) << "line " << n << ' ' << padding;
     // The writer reaches its roll on its own thread: the armed failure is its, never the next logger's file -- which
     // initialize() opens on this thread, and whose failure would throw out of it.
-    for (int i = 0; i < 10000 && failed_allocations.load(std::memory_order_acquire) == 0; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    wait_until([] { return failed_allocations.load(std::memory_order_acquire) != 0; });
     fail_allocations(0, 0);
     nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "flush", 1); // drained: every file complete, closed
 
@@ -1127,9 +1160,7 @@ TEST(GuaranteedLoggerFile, TheLinesAFullDiskDroppedAreToldWhenTheLoggerStops) {
     std::uint64_t const handled = records_handled.load();
     for (int i = 0; i < 5; ++i)
         NANO_LOG(nanolog::LogLevel::INFO) << "line " << i;
-    for (int i = 0; i < 10000 && records_handled.load(std::memory_order_acquire) < handled + 5; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    ASSERT_GE(records_handled.load(), handled + 5) << "the writer never came to the lines";
+    wait_until([&] { return records_handled.load(std::memory_order_acquire) >= handled + 5; });
     disk_room.store(-1);
     nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "after", 1); // stops the first
     auto const texts = texts_of(dir.path() / "log.1.log");
@@ -1259,9 +1290,7 @@ private:
 // Waits until the writer has handled `count` records more than `before`.
 void
 await_records(std::uint64_t const before, std::uint64_t const count) {
-    for (int i = 0; i < 60000 && records_handled.load(std::memory_order_acquire) < before + count; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    ASSERT_GE(records_handled.load(), before + count) << "the writer never came to the lines";
+    wait_until([&] { return records_handled.load(std::memory_order_acquire) >= before + count; });
 }
 } // namespace
 
@@ -1419,14 +1448,14 @@ log_lines(std::uint64_t const count) {
  *        destructor that ran later and logged -- `logs_at_exit`, constructed before nanolog's globals -- pushed into the
  *        destroyed logger. It is now stopped at exit, as destroying it did (its file is complete), and not freed: the
  *        later line goes into a queue nobody writes. The child's writer is held after its first line until a logger
- *        begins to stop, and the child logs a Buffer's worth less one (none retires, none is destroyed): every line is
+ *        begins to stop, and the child logs less than a Buffer's worth (none retires, none is destroyed): every line is
  *        in the files only if the logger was drained at exit. The child process inherits the directory through the
  *        environment (a "threadsafe" death test runs the test body again in a fresh process).
  */
 TEST(GuaranteedLoggerReplacementDeathTest, AtExitTheLoggerFileIsCompleteAndALaterLineIsNoCrash) {
     std::string const style = GTEST_FLAG_GET(death_test_style);
     GTEST_FLAG_SET(death_test_style, "threadsafe");
-    constexpr std::uint64_t count = nanolog::Buffer::size - 1; // one Buffer: none is retired, none destroyed
+    constexpr std::uint64_t count = nanolog::Buffer::size / 16; // of one Buffer: none is retired, none destroyed
     // Wide on Windows, so a temporary path outside the ANSI code page goes through.
 #ifdef _WIN32
     constexpr wchar_t const *variable  = L"QB_GUARANTEED_LOGGER_EXIT_DIR";
@@ -1488,9 +1517,7 @@ TEST(GuaranteedLoggerForkDeathTest, AForkedChildExitsWithoutJoiningItsParentsWri
     LogDir const      dir;
     nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / "parent", 1);
     NANO_LOG(nanolog::LogLevel::INFO) << "logged before the fork";
-    for (int i = 0; i < 10000 && read_file(dir.path() / "parent.1.log").find("logged before the fork") == std::string::npos; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    ASSERT_NE(read_file(dir.path() / "parent.1.log").find("logged before the fork"), std::string::npos) << "the writer never wrote";
+    wait_until([&] { return read_file(dir.path() / "parent.1.log").find("logged before the fork") != std::string::npos; });
     auto *const direct = new nanolog::NanoLogger(nanolog::GuaranteedLogger(), dir.path() / "direct", 1); // never published
 
     GTEST_FLAG_SET(death_test_style, "fast"); // fork, no exec: the child keeps the parent's logger

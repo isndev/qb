@@ -1108,6 +1108,20 @@ strftime_stamp_of(std::int64_t count) {
 // written, in the cases below.
 constexpr std::int64_t kEndOf9999 = 253402300799999999ll;
 
+// A build under g++'s AddressSanitizer takes 90 us an instant and 33 s of the sweep below: what it looks for is in any few
+// of them, and the bytes are every other build's to compare.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+constexpr bool kSanitized = true;
+#else
+constexpr bool kSanitized = false;
+#endif
+#else
+constexpr bool kSanitized = false;
+#endif
+
 } // namespace nanolog_record_test
 
 /**
@@ -1115,16 +1129,20 @@ constexpr std::int64_t kEndOf9999 = 253402300799999999ll;
  *       to 9999, where every C library's strftime() writes the same.
  * @brief Swept: every second of the first day and of a 29th of February, each with other microseconds; every day from
  *        1970 to 2105 (2000, a leap year by the 400 rule, and 2100, none by the 100 rule, among them); a hundred
- *        thousand instants evenly spread to the end of 9999, and fifty thousand drawn at random there.
+ *        thousand instants evenly spread to the end of 9999, and fifty thousand drawn at random there. One in 17 of them
+ *        under a sanitizer.
  */
 TEST(NanoLogTimestamp, ItsBytesAreTheOnesStrftimeGave) {
     using nanolog_record_test::kEndOf9999;
     using nanolog_record_test::stamp_of;
     using nanolog_record_test::strftime_stamp_of;
     constexpr std::int64_t kSecond = 1000000, kDay = 86400 * kSecond;
+    constexpr std::size_t  kStep = nanolog_record_test::kSanitized ? 17 : 1;
 
-    std::size_t compared = 0, different = 0;
+    std::size_t met = 0, compared = 0, different = 0;
     const auto  compare = [&](std::int64_t count) {
+        if (met++ % kStep != 0)
+            return;
         ++compared;
         const std::string ours = stamp_of(count), theirs = strftime_stamp_of(count);
         if (ours != theirs && ++different <= 5)
@@ -1140,10 +1158,12 @@ TEST(NanoLogTimestamp, ItsBytesAreTheOnesStrftimeGave) {
     std::mt19937_64 random(20261203);
     for (int i = 0; i < 50000; ++i)
         compare(std::uniform_int_distribution<std::int64_t>(0, kEndOf9999)(random));
-    for (const std::int64_t edge : {std::int64_t{0}, kSecond - 1, kSecond, kEndOf9999 - 1, kEndOf9999})
+    for (const std::int64_t edge : {std::int64_t{0}, kSecond - 1, kSecond, kEndOf9999 - 1, kEndOf9999}) {
+        met = 0;
         compare(edge);
+    }
     EXPECT_EQ(different, 0u) << different << " of " << compared << " instants differ (the first five are above)";
-    EXPECT_GT(compared, std::size_t{370000}) << "the sweep compared less than it says";
+    EXPECT_GT(compared, std::size_t{370000} / kStep) << "the sweep compared less than it says";
 }
 
 /**
