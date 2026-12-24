@@ -115,7 +115,7 @@ class Line(NamedTuple):
     number: int
     text: str
     kind: str          # "block", "section", "entry", "text"; "fence" for a code block's, "comment" for a comment's
-    opened: int        # for the last two, the line their block opens on
+    opened: int        # of the last two alone: the line their block opens on
 
 
 class Unclosed(NamedTuple):
@@ -138,7 +138,7 @@ def lines_of(text):
     closes = max((number for number, line in enumerate(lines, 1) if "-->" in line), default=0)
     for number, line in enumerate(lines, 1):
         kind = "text"
-        opens = None if fence or comment else FENCE.match(line)
+        opens = FENCE.match(line)
         if fence:
             kind, closing = "fence", line.strip()
             if closing.startswith(fence) and closing == fence[0] * len(closing):
@@ -160,7 +160,7 @@ def lines_of(text):
             kind = "section"
         elif line.startswith("- "):
             kind = "entry"
-        out.append(Line(number, line, kind, opened if kind in ("fence", "comment") else 0))
+        out.append(Line(number, line, kind, opened))
     return out, Unclosed("fence", opened) if fence else never
 
 
@@ -406,32 +406,30 @@ def check(path):
                                 f"...{tail[-70:]}")
             pending = None
 
-    for number, line, kind, opened in lines:
+    for number, line, kind, _ in lines:
         if kind == "fence":
-            if opened == number:
-                close()
-                follows("fence")
+            close()
+            follows("fence")
             continue
+        if kind == "comment":  # it shows nothing, and ends a paragraph: what stands behind its end is text
+            line = line.partition("-->")[2]
         if not line.strip():
             close()
             continue
         indent, bare = len(line) - len(line.lstrip()), LINE_COMMENT.sub("", line)
-        if kind != "comment" and BULLET.match(line) and not indent and kind != "entry" and not EXEMPT.match(line):
+        if BULLET.match(line) and not indent and kind != "entry" and not EXEMPT.match(line):
             opener = "`-` and a tab" if line.startswith("-\t") else f"`{line[0]}`"
             findings.append(f"{path}:{number}: [Unreleased] an entry opened with {opener}, which the release body does "
                             f"not read as an entry (it opens on `- `)")
-        inside = kind == "comment" and opened != number  # of a comment over several lines: text, whatever it opens on
-        heading = not inside and HEADING.match(line)
-        if inside:
-            pass
-        elif BULLET.match(line) and not indent or not block and listing is not None and indent <= listing and \
+        heading = HEADING.match(line)
+        if BULLET.match(line) and not indent or not block and listing is not None and indent <= listing and \
                 not BULLET.match(line) and not ORDERED.match(line):
             listing = None                               # an entry, or prose at the list's depth: the list is over
         ordered = ORDERED.match(line)
-        item = not inside and BULLET.match(line) or not inside and ordered and (ordered.group(1) == "1" or listing is not None)
-        table = not inside and TABLE.match(line) and not (block and TABLE.match(block[-1][1]))
-        quote = not inside and QUOTE.match(line) and not (block and QUOTE.match(block[-1][1]))
-        comment = not inside and line.lstrip().startswith("<!--")  # interrupts a paragraph, as Markdown reads it
+        item = BULLET.match(line) or ordered and (ordered.group(1) == "1" or listing is not None)
+        table = TABLE.match(line) and not (block and TABLE.match(block[-1][1]))
+        quote = QUOTE.match(line) and not (block and QUOTE.match(block[-1][1]))
+        comment = line.lstrip().startswith("<!--")       # interrupts a paragraph, as Markdown reads it
         if heading or item or table or quote or comment:
             close()
         if comment and not bare.strip():
@@ -518,8 +516,7 @@ def main(argv):
     bad = paragraphs = entries = 0
     for path in paths:
         if listing:
-            text, why = given(path)
-            found = None if why else unreleased(text)
+            found = unreleased(given(path)[0])
             if found is None:
                 print(f"  check-changelog: {path}: nothing to list")
                 return 2

@@ -46,7 +46,7 @@ from bounded import bounded, child
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = "check-changelog-selftest.py"
-FLOOR = 110  # the cases below, at least
+FLOOR = 120  # the cases below, at least
 LIMIT = 60  # seconds a run of the guard may take; it takes a tenth of one
 
 SECTIONS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "Documentation")
@@ -105,7 +105,8 @@ class Control:
             raise RuntimeError(f"the plant did not land: {label}")
         got, out = self.run(*args, self.write("CHANGELOG.md", text))
         flat = out.replace(self.top + os.sep, "")
-        self.verdict(got == rc and all(w in flat for w in words) and flat.count("\n  CHANGELOG.md") <= len(words),
+        self.verdict(got == rc and all(w in flat for w in words) and
+                     ("\n" + flat).count("\n  CHANGELOG.md") <= len(words),
                      "CAUGHT", label, f"exit {got}, {flat.strip()[-500:]!r}")
 
     def passes(self, label: str, text: str, *args: str, words: tuple[str, ...] = ()) -> None:
@@ -157,7 +158,20 @@ def reading(c: Control) -> None:
         c.passes(f"the same, in {label} that is indented", hides.replace(f"{opens}\n## [1]\n{closes}",
                                                                         f"  {opens}\n  ## [1]\n  {closes}"))
     c.case("a code fence that never closes", CLEAN + "\n```\n", ("a code fence opens and never closes",))
-    c.case("a comment that never closes", CLEAN + "\n<!-- more.\n", ("an HTML comment opens a line and closes nowhere",))
+    text = CLEAN + "\n<!-- more.\n"
+    c.case("a comment that never closes", text, (f"CHANGELOG.md:{line_of(text, '<!--')}: an HTML comment opens a line and "
+                                                 f"closes nowhere",))
+    c.case("the same, and another below it", text + "\n<!-- and more.\n", (f"CHANGELOG.md:{line_of(text, '<!--')}: an HTML",))
+    text = CLEAN.replace("### Changed\n", "<!-- one line -->\n\n### Changed\n", 1)
+    c.case("a title again, between two comments of one line", text.replace(
+        "### Deprecated\n", "### Changed\n\n" + entry + "\n<!-->\n\n### Deprecated\n", 1), ("a second section `### Changed`",))
+
+    note = CLEAN.replace(entry_of("Changed", "second"), entry_of("Changed", "second") +
+                         "  <!-- a note that no sentence ends (the\n  * its star\n\n  # its title\n  of: -->\n", 1)
+    c.passes("a comment over lines shows nothing, whatever it holds", note)
+    text = note.replace("of: -->", "of: --> and the text behind it cut (the", 1)
+    c.case("a sentence cut behind its end", text, (f"CHANGELOG.md:{line_of(text, '  of: -->')}: [Unreleased] a paragraph ends "
+                                                   f"before its sentence does",))
 
     print("a heading is written in one way:")
     last = CLEAN.index("## [2.0.0]")
@@ -165,7 +179,8 @@ def reading(c: Control) -> None:
                            ("a block's with a blank before it", " ## [2.1.0]"), ("a block's with two blanks", "##  [2.1.0]"),
                            ("a section's with no title", "###")):
         text = CLEAN[:last] + heading + "\n\n" + entry + "\n" + CLEAN[last:]
-        c.case(label, text, (f"CHANGELOG.md:{text.count(chr(10), 0, last) + 1}: UNREADABLE, a heading written",))
+        c.case(label, text, (f"CHANGELOG.md:{text.count(chr(10), 0, last) + 1}: UNREADABLE, a heading written",
+                             *(["a paragraph ends before its sentence"] if heading == "###" else [])))
     c.passes("a heading of level 2 with no name is text", CLEAN[:last] + "## Notes\n\n" + CLEAN[last:])
     c.passes("`### C` beside `### C#`", CLEAN[:last] + "### C\n\n" + entry + "\n### C#\n\n" + entry.replace("One", "Two") +
              "\n" + CLEAN[last:])
@@ -200,8 +215,26 @@ def each_rule(c: Control) -> None:
             ("a headline twice", entry + entry, "the same headline as at line"),
             ("an entry opened with a star", "* **One more.** Its body.\n" + entry, "an entry opened with `*`")):
         c.case(label, CLEAN.replace(entry, new, 1), (words,))
-    c.case("text before the first entry of a section", CLEAN.replace("### Changed\n\n", "### Changed\n\nA note.\n\n", 1),
-           ("text before the first entry",))
+    text = CLEAN.replace("### Changed\n\n", "### Changed\n\nA note.\nIts second line.\n\n", 1)
+    c.case("text before the first entry of a section", text,
+           (f"CHANGELOG.md:{line_of(text, 'A note.')}: [Unreleased] text before the first entry of its section, which the "
+            f"release body cannot place: A note.",))
+    text = CLEAN.replace("## [2.0.0]", "### Notes\n\nA note.\n\n## [2.0.0]", 1)
+    c.case("text in a section with no entry, the last", text,
+           (f"CHANGELOG.md:{line_of(text, 'A note.')}: [Unreleased] text before the first entry",))
+    alone = "# Changelog\n\n## [Unreleased]\n\nNothing yet.\n\n## [2.0.0]\n\n- **A.** B.\n"
+    c.passes("an [Unreleased] of one sentence, no section and no entry", alone)
+    for label, text in (("a file with no [Unreleased]", alone.replace("## [Unreleased]", "## [2.1.0]")), ("an empty one", "")):
+        rc, out = c.run(c.write("none.md", text))
+        c.verdict(rc == 2 and "no [Unreleased] section" in out and "Traceback" not in out, "CAUGHT", label, f"exit {rc}, {out!r}")
+    path = c.write("listed.md", CLEAN.replace(entry, entry + "- No headline here.\n", 1))
+    rc, out = c.run("--headlines", path)
+    at, listed = line_of(CLEAN, "- **Changed, the second"), [line.split("\t") for line in out.splitlines()]
+    c.verdict(rc == 0 and len(listed) == 15 and [path, str(at), "bold", "Changed, the second entry."] in listed and
+              [path, str(at + 2), "none", ""] in listed, "CONFIRMED", "--headlines lists each entry", f"exit {rc}, {out!r}")
+    rc, out = c.run("--headlines", os.path.join(c.top, "absent.md"))
+    c.verdict(rc == 2 and "nothing to list" in out and "Traceback" not in out, "CAUGHT", "--headlines of a file that is not "
+              "there", f"exit {rc}, {out!r}")
     path = c.write("empty.md", "# Changelog\n\n## [Unreleased]\n\n## [2.0.0]\n\n- **A.** B.\n")
     rc, out = c.run(path)
     c.verdict(rc == 2 and "no paragraph in [Unreleased]" in out, "CAUGHT", "an [Unreleased] that holds nothing",
@@ -368,6 +401,8 @@ def base(c: Control) -> None:
             ("named inside a file's name", (("Fix", A[1]), B), (B,), "see Fix.cpp", ("Fix",)),
             ("named inside the longer headline of another", (("Fix.", A[1]), ("Fix. And more.", B[1])),
              (("Fix. And more.", B[1]),), "Fix. And more. stays", ("Fix.",)),
+            ("two named, the longer one's headline first", (("Fix.", A[1]), ("Fix. And more.", B[1])),
+             (("New.", "Its body."),), "Fix. And more. is gone, and Fix. is.", ()),
             ("named in two messages, a half in each", (("Fix timeout.", A[1]), B), (B,), "Fix\0timeout.", ("Fix timeout.",)),
             ("the same with a blank line between", (("Fix timeout.", A[1]), B), (B,), "Fix\n\ntimeout.", ("Fix timeout.",)),
             ("named in the second message, in bold", (("Fix timeout.", A[1]), B), (B,), "one\n\0**Fix\ntimeout.** went.", ())):
@@ -376,6 +411,10 @@ def base(c: Control) -> None:
             c.case(label, two(*now_), tuple(f": {head}\n" for head in lost_), *args)
         else:
             c.passes(label, two(*now_), *args)
+
+    c.case("two made one: which, is said", two(("New.", long + "one.")),
+           ("is written anew, or made one with another, and which is said by nothing -- `New.` opens on its body", ": Two.\n"),
+           "--base", c.write("two.md", two(A, same)))
 
     print("an entry taken out on purpose is named:")
     text = CLEAN.replace(second, "", 1)
