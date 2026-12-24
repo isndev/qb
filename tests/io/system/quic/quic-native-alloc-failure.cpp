@@ -2647,11 +2647,14 @@ namespace quic_session_set_up_test {
 struct set_up {
     bool                     on         = false; ///< a case below runs: the sessions of the others are not watched
     bool                     of_context = false; ///< the context's set-up is the one watched
+    bool                     of_start   = false; ///< all of the next start is, from its first allocation to its set-up's last call
     SSL_CTX                 *context    = nullptr;
     SSL                     *session    = nullptr;
     std::vector<std::size_t> sizes;       ///< of each allocation, in order
     std::size_t              refuse  = 0; ///< refuses the allocation of this rank, from 1; 0: none
     bool                     refused = false;
+    bool                     early   = false; ///< refused before the session was made: in what its context is given, the key among it
+    bool                     made    = false; ///< the start watched whole ended: its session has its connection
 } watched;
 
 /// Every allocation OpenSSL makes on `counting`, wherever it is made: set by a case that measures one call.
@@ -2661,6 +2664,17 @@ bool
 refuses(std::size_t const size) {
     if (counting)
         ++*counting;
+    if (watched.of_start) {
+        if (watched.made || (watched.session && SSL_get_app_data(watched.session))) {
+            watched.made = true;
+            return false;
+        }
+        watched.sizes.push_back(size);
+        if (watched.sizes.size() != watched.refuse)
+            return false;
+        watched.early          = !watched.session;
+        return watched.refused = true;
+    }
     if (watched.of_context ? !watched.context || watched.session : !watched.session || SSL_get_app_data(watched.session))
         return false;
     watched.sizes.push_back(size);
@@ -2692,7 +2706,7 @@ made(void *session, void *, CRYPTO_EX_DATA *, int, long, void *) {
     if (!watched.on)
         return;
     watched.session = static_cast<SSL *>(session);
-    if (!watched.of_context)
+    if (!watched.of_context && !watched.of_start)
         watched.sizes.clear();
 }
 
@@ -3046,6 +3060,170 @@ INSTANTIATE_TEST_SUITE_P(OpenSSL, QuicSessionSetUp,
                                      return "ServerConnection";
                              }
                          });
+
+namespace quic_session_set_up_test {
+
+/// A server on the loop, and what it was told.
+class Listening final : public qb::io::async::quic::endpoint {
+public:
+    std::vector<std::uint64_t> up, closed;
+    std::string                read; ///< of every stream, in the order told
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        up.push_back(ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        closed.push_back(ev.connection_id);
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        read += ev.payload;
+    }
+};
+
+/// A client the case drives by hand behind a socket of its own: the server reads what the case sent, when it runs its loop.
+struct Remote {
+    std::unique_ptr<qb::io::quic::backend> client = qb::io::quic::make_native_backend();
+    qb::io::udp::socket                    socket;
+    qb::io::endpoint                       here, server;
+    std::vector<qb::io::quic::packet>      flight; ///< its first, kept to be sent again
+    bool                                   up = false;
+    std::string                            closed; ///< the text of the close it was told
+
+    bool
+    start(qb::io::endpoint const &to) {
+        if (!socket.init(AF_INET) || socket.bind_v4(0, "127.0.0.1") != 0 || socket.set_nonblocking(true) != 0)
+            return false;
+        here.as_in("127.0.0.1", socket.local_endpoint().port());
+        server = to;
+        client->start_client(here, server, {protocol}, client_tls(call::server_role, false));
+        flight = client->drain_packets();
+        return !flight.empty();
+    }
+    void
+    send(std::span<const qb::io::quic::packet> packets) const {
+        for (auto const &packet : packets)
+            socket.write(packet.payload.data(), packet.payload.size(), server);
+    }
+    /// What the server sent, read; what is due, done; what this side has to send, sent.
+    void
+    turn() {
+        std::array<std::byte, 65536> buffer;
+        qb::io::endpoint             from;
+        for (int size; (size = socket.read(buffer.data(), buffer.size(), from)) > 0;)
+            client->on_udp_datagram({server, here, std::span<const std::byte>(buffer.data(), static_cast<std::size_t>(size))});
+        if (const auto now = std::chrono::steady_clock::now(); client->next_timeout() <= now)
+            client->on_timeout(now);
+        for (auto const &event : client->drain_events()) {
+            up |= event.type == qb::io::quic::backend_event::kind::connected;
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                closed = event.text;
+        }
+        send(client->drain_packets());
+    }
+};
+
+} // namespace quic_session_set_up_test
+
+/**
+ * @test A server's start that an OpenSSL allocation refuses, whichever it is, ends in the event loop: nothing of it is kept, the
+ *       connections it serves go on, and the client's next datagram makes the connection
+ * @brief Huly QB-1284: the refused start leaves the endpoint's read by an exception, as a refused SSL_new()'s did in 3.3.0; the
+ *        loop contains it. An endpoint listens on the loop, a connection up; another client's first flight comes, that
+ *        connection's data behind it. Every allocation OpenSSL makes for the server's start, its certificate and key read,
+ *        is refused in turn. OpenSSL does without some of them, and answers that it read a key it holds in part: such a
+ *        start goes on, and its client connects, or is told that the handshake failed. Once the session is made, no start
+ *        goes on that its client cannot connect to.
+ */
+TEST(QuicNativeAllocFailure, AServersStartRefusedByOpensslEndsInTheLoopAndTheClientsNextDatagramIsServed) {
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_session_set_up_test;
+    ASSERT_TRUE(t::allocations_are_ours) << "OpenSSL allocated before this binary's functions were given to it";
+    struct stop_watching {
+        ~stop_watching() {
+            t::watched = {};
+            ERR_clear_error();
+        }
+    } const at_end;
+    qb::io::async::init();
+    t::Listening           server;
+    qb::io::quic::settings no_retry; // the client's first flight makes the connection
+    no_retry.enable_stateless_retry = false;
+    server.set_settings(no_retry);
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, qb::io::test::ssl_resource_path("cert.pem"),
+                              qb::io::test::ssl_resource_path("key.pem"), {t::protocol}));
+    qb::io::endpoint at;
+    at.as_in("127.0.0.1", server.local_endpoint().port());
+    std::vector<t::Remote *> remotes;
+    const auto               until = [&](auto const &done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            EXPECT_NO_THROW(static_cast<void>(qb::io::async::run(EVRUN_NOWAIT))) << "an exception left the loop";
+            for (auto *const remote : remotes)
+                remote->turn();
+        }
+        return done();
+    };
+    t::Remote other;
+    ASSERT_TRUE(other.start(at));
+    other.send(other.flight);
+    remotes = {&other};
+    ASSERT_TRUE(until([&] { return other.up && server.up.size() == 1; })) << "the first client did not connect";
+    const auto    stream  = other.client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+    std::uint64_t id      = server.up.back();
+    std::size_t   refused = 0, went_on = 0, failed = 0;
+    for (std::size_t rank = 1; rank < 100'000; ++rank) {
+        SCOPED_TRACE("allocation " + std::to_string(rank));
+        t::Remote next;
+        ASSERT_TRUE(next.start(at));
+        const auto before = server.stats();
+        const auto told   = server.up.size() + server.closed.size();
+        server.read.clear();
+        next.send(std::span(next.flight).first(1)); // a flight of two datagrams: the second alone would make a connection ngtcp2 ends
+        other.client->send_stream_data(0, stream, bytes_of("behind"), false);
+        other.send(other.client->drain_packets());
+        t::refuse(0);
+        t::watched.of_start = true;
+        t::watched.refuse   = rank;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!t::watched.refused && !t::watched.made && std::chrono::steady_clock::now() < deadline) // the server alone moves
+            ASSERT_NO_THROW(static_cast<void>(qb::io::async::run(EVRUN_NOWAIT))) << "an exception left the loop";
+        const bool fired = t::watched.refused, early = t::watched.early;
+        ASSERT_TRUE(fired || t::watched.made) << "the client's flight started nothing";
+        const bool started = server.stats().active_connections != before.active_connections;
+        if (!started) {
+            ++refused;
+            EXPECT_TRUE(!t::watched.session && !t::watched.context) << "a session set up in part is kept";
+            EXPECT_EQ(server.up.size() + server.closed.size(), told) << "something was told of the refused connection";
+        } else
+            went_on += fired;
+        t::watched = {};
+        next.send(next.flight); // the rest of it, and what the client sends again when no answer comes
+        remotes = {&other, &next};
+        ++id; // one connection a client, whatever was refused
+        ASSERT_TRUE(until([&] { return ((next.up && server.up.back() == id) || !next.closed.empty()) && server.read == "behind"; }))
+            << (next.up || !next.closed.empty() ? "the connection served before got nothing more" : "the client was answered nothing");
+        if (next.closed.empty()) {
+            EXPECT_EQ(server.stats().active_connections, 2u);
+            next.client->close(0, "done");
+        } else {
+            EXPECT_TRUE(fired && started && early) << "the client did not connect: " << next.closed;
+            ++failed;
+        }
+        ASSERT_TRUE(until([&] { return server.closed.size() == rank; })) << "the server was not told the client's close";
+        EXPECT_EQ(server.closed.back(), id) << "the refused connection took an id";
+        EXPECT_EQ(server.stats().active_connections, 1u);
+        if (!fired)
+            break; // the start made fewer allocations: every one was refused once
+    }
+    std::cout << "[  ALLOC   ] a server's start: " << refused << " allocation(s) refused it, " << went_on << " it did without, " << failed
+              << " of them to a handshake that failed\n";
+    EXPECT_TRUE(other.closed.empty()) << "the connection served before ended: " << other.closed;
+    EXPECT_GT(refused, 0u) << "no allocation refused the start: the case proves nothing";
+}
 
 /**
  * @test A server's name TLS cannot carry refuses the start; a certificate that is not one refuses the listen; neither leaves an
