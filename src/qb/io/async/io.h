@@ -1260,7 +1260,7 @@ public:
     /// which ends with that statement as any other does.
     [[nodiscard]]
     operator Object &() const noexcept {
-        return static_cast<Object &>(_object);
+        return qb::detail::reach<Object>(_object);
     }
 
     QB_GNU_ALWAYS_INLINE ~type() {
