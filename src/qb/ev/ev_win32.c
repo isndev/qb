@@ -21,13 +21,28 @@
 /* for the crt to do something about it */
 volatile double SIGFPE_REQ = 0.0f;
 
+/* qev (qb Huly QB-1284): the pair a loop wakes itself through is the loop's own. Its sockets were inheritable
+ * handles: a child made with bInheritHandles got both ends, and kept the pair open after its parent's loop had ended.
+ * Each is made not inheritable as it is created where WSASocket can be told so (Windows 7 SP1), right after it
+ * elsewhere; the accepted end right after accept (ev_pipe()). */
+#ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
+#endif
+
 static SOCKET
 ev_tcp_socket(void) {
+    SOCKET s;
 #if EV_USE_WSASOCKET
-    return WSASocket(AF_INET, SOCK_STREAM, 0, 0, 0, 0);
+    s = WSASocket(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s != INVALID_SOCKET)
+        return s;
+    s = WSASocket(AF_INET, SOCK_STREAM, 0, 0, 0, 0); /* a system that does not know the flag */
 #else
-    return socket(AF_INET, SOCK_STREAM, 0);
+    s = socket(AF_INET, SOCK_STREAM, 0);
 #endif
+    if (s != INVALID_SOCKET)
+        SetHandleInformation((HANDLE) s, HANDLE_FLAG_INHERIT, 0);
+    return s;
 }
 
 /* oh, the humanity! */
@@ -65,6 +80,7 @@ ev_pipe(int filedes[2]) {
     sock[1] = accept(listener, 0, 0);
     if (sock[1] == INVALID_SOCKET)
         goto fail;
+    SetHandleInformation((HANDLE) sock[1], HANDLE_FLAG_INHERIT, 0); /* a handle of its own: inheritable as made */
 
     /* windows vista returns fantasy port numbers for sockets:
      * example for two interconnected tcp sockets:
