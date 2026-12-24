@@ -426,6 +426,72 @@ TEST(QuicCloseAlloc, ABatchKeptAfterARefusedListingIsToldWithItsTextsWhole) {
 }
 
 /**
+ * @test A failed transport's own close is told once whatever its allocations do
+ * @brief A transport that fails keeps its close to tell, and tells it at once where that cannot be allocated. The words
+ *        of the close told at once were built in the same try as the telling: a second allocation that failed lost the
+ *        close -- the transport failed, the state closed, nobody told. They are built apart, and where they cannot be
+ *        the close is told without them. Each allocation of the failing call is refused in turn, then all of them: a
+ *        client's and a server's own close is told once.
+ */
+TEST(QuicCloseAlloc, AFailedTransportsOwnCloseIsToldOnceWhateverItsAllocationsDo) {
+    namespace t = quic_close_told_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    const std::string reason(200, 'r');
+    for (const bool server : {false, true}) {
+        int sites = 0;
+        for (int nth = 0;; ++nth) { // nth < 0 after the sweep: every allocation refused
+            SCOPED_TRACE(std::string(server ? "a server" : "a client") + ", allocation " + std::to_string(nth) + " of the call refused");
+            auto   *raw = new qb::io::test::FakeQuicBackend;
+            t::Told ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+            if (server) {
+                ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                raw->queued_events.push_back({t::kind::connected, 5, 0, 0, "h3", {}});
+                raw->stats.active_connections = 1;
+                ep.poll();
+                ASSERT_EQ(ep.times('+', 5), 1u);
+            } else {
+                ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            }
+            const bool met = t::refusing(nth, [&] { ep.fail_now(reason); });
+            ep.poll(); // the allocator answers again
+            ep.poll();
+            EXPECT_EQ(ep.times('-', 0), 1u) << "the transport's own close was told " << ep.times('-', 0) << " times";
+            EXPECT_LE(ep.times('-', 5), 1u);
+            if (!met)
+                break; // the call made no allocation of that rank
+            ++sites;
+            ASSERT_LT(nth, 64) << "the sweep does not end";
+        }
+        {
+            SCOPED_TRACE(std::string(server ? "a server" : "a client") + ", every allocation of the call refused");
+            auto   *raw = new qb::io::test::FakeQuicBackend;
+            t::Told ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+            if (server) {
+                ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            } else {
+                ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            }
+            quic_close_alloc_test::injection::fired = false;
+            quic_close_alloc_test::injection::every = true;
+            try {
+                ep.fail_now(reason);
+            } catch (...) {
+            }
+            quic_close_alloc_test::injection::every = false;
+            EXPECT_TRUE(quic_close_alloc_test::injection::fired) << "the failing transport asked for no allocation";
+            ep.poll();
+            ep.poll();
+            ASSERT_EQ(ep.times('-', 0), 1u) << "two allocations failed in a row and the transport's close was told " << ep.times('-', 0)
+                                            << " times";
+            EXPECT_EQ(ep.first('-', 0)->size, 0u) << "told without the words that could not be built";
+        }
+        std::cout << "[  SWEEP   ] a " << (server ? "server" : "client") << "'s failing transport: " << sites
+                  << " allocation(s) refused in turn, then all of them\n";
+    }
+}
+
+/**
  * @test A registry of few slots asks for the memory of its sessions and of its table, no more
  * @brief Huly QB-1284: 64 connections of 4 streams admitted, one stream taken out of each, then every other connection
  *        closed: the registry asks for memory as many times as a plain table of the same keys, taken in in the same
