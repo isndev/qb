@@ -182,6 +182,62 @@ iouring_account_consumed(EV_P_ unsigned consumed) {
 
 static unsigned iouring_submit_busy(EV_P); /* below, with the drain it makes */
 
+#if EV_USE_EPOLL
+/* qev (qb Huly QB-1284): one of the backend's two calls -- io_uring_enter, and the timerfd_settime of its timerfd --
+ * failed with an errno the call does not have, in a loop both worked for as it came up: a seccomp filter put on the
+ * process since. Taken for fatal, as every failure of theirs, it ended the process at the first submission. The loop
+ * becomes an epoll loop instead, as upstream libev's ring that cannot grow does and as linux aio does here: the ring
+ * and its timerfd released, an epoll set made, every descriptor armed again (fd_rearm_all()).
+ * The refusal is met anywhere a submission is made -- under fd_reify, under a drain's caller --, where the ring cannot
+ * be unmapped under the functions that read it. So it is only noted there (iouring_refused()): the backend's poll
+ * function is replaced, which costs the passing path nothing, and the submission ring is emptied on this side, so
+ * that a reify that goes on gets the entries it asks for -- they are never submitted. The backend's next poll is the
+ * change itself (iouring_poll_refused()): never under a reify nor a drain, and before any wait. A change of the
+ * timerfd's own descriptor is left pending for that pass to be made: a loop embedded in another is run by its
+ * embedder for as long as it has changes to reify (embed_prepare_cb()), and the embedder waits on the ring's
+ * descriptor otherwise.
+ * The call's own errors are still errors: of io_uring_enter (io_uring/io_uring.c, Linux 5.5 to 6.12) EAGAIN, EBADF,
+ * EBADFD, EBADR, EBUSY, EEXIST, EFAULT, EINTR, EINVAL, ENOMEM, ENXIO, EOPNOTSUPP, EOWNERDEAD and ETIME; of
+ * timerfd_settime EBADF, EFAULT and EINVAL (ECANCELED is not asked for here). */
+static void iouring_poll_refused(EV_P_ ev_tstamp timeout);
+
+ecb_noinline ecb_cold static int
+iouring_refused(EV_P_ int enter) {
+    switch (errno) {
+        case EBADF:
+        case EFAULT:
+        case EINVAL:
+            return 0;
+        case EAGAIN:
+        case EBADFD:
+        case EBADR:
+        case EBUSY:
+        case EEXIST:
+        case EINTR:
+        case ENOMEM:
+        case ENXIO:
+        case EOPNOTSUPP:
+        case EOWNERDEAD:
+        case ETIME:
+            if (enter)
+                return 0;
+            break;
+        default:
+            break;
+    }
+
+    backend_poll = iouring_poll_refused;
+    fd_change(EV_A_ iouring_tfd, EV_ANFD_REIFY);
+    ECB_MEMORY_FENCE_ACQUIRE;
+    *iouring_sq_tail = *iouring_sq_head;
+    ECB_MEMORY_FENCE_RELEASE;
+    return 1;
+}
+#else
+/* built without epoll: no older backend to become, and a refusal is the error it was */
+#define iouring_refused(...) 0
+#endif
+
 /* One io_uring_enter that submits, compiled in line in the two passes -- the non-blocking one (iouring_poll()) makes it
  * once a pass as soon as one descriptor is ready, its one-shot poll submitted again -- and out of line below for a full
  * submission ring's flush. Compiled once, its three callers kept it out of line, and the non-blocking pass paid the
@@ -212,8 +268,14 @@ iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context, ev_ts
             /* nothing to read: not the refusal of a full queue, and the error it is (errno says EBUSY again) */
         }
 
-        if (r < 0)
-            ev_syserr(context);
+        if (r < 0) {
+            /* refused: noted, and a blocking pass polls the ring once and ends; what follows leaves nothing to
+             * submit, as it does after an error that is reported */
+            if (!iouring_refused(EV_A_ 1))
+                ev_syserr(context);
+            else if (timeout)
+                *timeout = *deadline = EV_TS_CONST(0.);
+        }
 
         if (ecb_expect_false(r == 0 && to_submit != 0)) {
             errno = EIO;
@@ -550,8 +612,11 @@ iouring_poll_wait(EV_P_ ev_tstamp timeout) {
             iouring_tfd_to = tfd_to;
             EV_TS_SET(its.it_interval, 0.);
             EV_TS_SET(its.it_value, tfd_to);
-            if (ecb_expect_false(timerfd_settime(iouring_tfd, TFD_TIMER_ABSTIME, &its, 0) < 0))
+            if (ecb_expect_false(timerfd_settime(iouring_tfd, TFD_TIMER_ABSTIME, &its, 0) < 0)) {
+                if (iouring_refused(EV_A_ 0))
+                    return; /* no wait: the next pass is an epoll one */
                 ev_syserr("(libev) io_uring timerfd_settime");
+            }
         }
     }
 
@@ -656,8 +721,11 @@ again:
                 iouring_tfd_to = tfd_to;
                 EV_TS_SET(its.it_interval, 0.);
                 EV_TS_SET(its.it_value, tfd_to);
-                if (ecb_expect_false(timerfd_settime(iouring_tfd, TFD_TIMER_ABSTIME, &its, 0) < 0))
+                if (ecb_expect_false(timerfd_settime(iouring_tfd, TFD_TIMER_ABSTIME, &its, 0) < 0)) {
+                    if (iouring_refused(EV_A_ 0))
+                        return;
                     ev_syserr("(libev) io_uring timerfd_settime");
+                }
                 iouring_modify(EV_A_ iouring_tfd, 0, EV_READ);
                 anfds[iouring_tfd].events = EV_READ;
                 while (iouring_to_submit > 0)
@@ -794,7 +862,7 @@ iouring_init(EV_P_ int flags) {
      * submit and nothing to wait for, and timerfd_settime, the timerfd disarmed. Refused, whatever the errno -- a
      * seccomp filter that lets io_uring_setup and timerfd_create through and not these --, the backend is not
      * available and the loop takes the next one it was asked for: a pass that meets the refusal is fatal (ev_syserr).
-     * A call that worked here and fails later is that error still. */
+     * A call that worked here and is refused later makes the loop an epoll one (iouring_refused()). */
     if (iouring_tfd >= 0) {
         struct itimerspec its;
 
@@ -849,15 +917,62 @@ iouring_destroy(EV_P) {
     iouring_tfd = -1;
 }
 
+#if EV_USE_EPOLL
+/* qev (qb Huly QB-1284): the loop goes on as an epoll loop (iouring_refused()). The epoll set is made first, so that
+ * its descriptor is never the ring's number: a loop embedded in another is watched through backend_fd, and its
+ * embedder moves its watcher when that changes (embed_prepare_cb()). Then the timerfd's watcher is stopped with the
+ * reference iouring_init gave up for it taken back, as in iouring_fork(), the ring is released, and every descriptor
+ * is armed again: the next reify adds each to the set, what was ready is told again -- a poll's completion left in the
+ * ring, or held back by the kernel, is of a descriptor that is still ready --, and a descriptor epoll refuses, a
+ * regular file, is told at every pass as epoll tells it. Returns 0 with the loop as it was when no epoll set can be
+ * made (errno says why). */
+ecb_cold static int
+iouring_becomes_epoll(EV_P) {
+    uintptr_t const ring_fd = backend_fd;
+
+    if (!epoll_init(EV_A_ 0)) {
+        backend_fd = ring_fd;
+        return 0;
+    }
+
+    ev_ref(EV_A);
+    iouring_destroy(EV_A);
+    backend = EVBACKEND_EPOLL;
+    fd_rearm_all(EV_A);
+    return 1;
+}
+
+/* The first poll after the refusal: the change, and no wait -- the descriptors enter the epoll set with the next
+ * reify, and the pass after this one waits on them. Without an epoll set to go on with -- a filter that refuses
+ * epoll_create too -- the loop ends as it did: the error, at every pass. */
+ecb_cold static void
+iouring_poll_refused(EV_P_ ev_tstamp timeout) {
+    (void) timeout;
+
+    if (!iouring_becomes_epoll(EV_A))
+        ev_syserr("(libev) io_uring refused, and no epoll set to go on with");
+}
+#endif
+
 ecb_cold static void
 iouring_fork(EV_P) {
     /* qev (qb Huly QB-1284): the reference iouring_init gave up for the timerfd's watcher is taken back before
      * iouring_destroy stops that watcher; iouring_init starts it and gives the reference up again. Without it every
      * fork left the loop's count of active watchers one short: a child's run over one timer ended at once, the timer
-     * unfired. */
+     * unfired.
+     * A child that gets no ring -- under a filter put on since the loop came up, iouring_init's own questions are
+     * refused -- goes on as an epoll loop, as a loop that meets the refusal in a pass does; with no epoll set either,
+     * the error it was. */
     ev_ref(EV_A);
     iouring_destroy(EV_A);
-    while (!iouring_init(EV_A_ 0))
+    while (!iouring_init(EV_A_ 0)) {
+#if EV_USE_EPOLL
+        if (epoll_init(EV_A_ 0)) {
+            backend = EVBACKEND_EPOLL;
+            break;
+        }
+#endif
         ev_syserr("io_uring_setup (fork recovery)");
+    }
     fd_rearm_all(EV_A);
 }

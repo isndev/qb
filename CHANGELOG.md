@@ -1898,7 +1898,23 @@ policy.
   when they are started or re-armed in one pass -- more than the loop's two queues hold -- ended the process, on
   Debian 11's 5.10 for one; in 3.3.0 too. The loop now reads its completion queue and submits again; a refusal with
   nothing to read stays the error it was. A submission that passes costs no instruction more, and Linux 5.13 and later
-  never refuse so. The loop's cases are in qev's suite, which makes the refusal itself at the system call.
+  never refuse so. The loop's cases are in qev's suite, which makes the refusal itself at the system call; no kernel
+  of 5.6 to 5.12 has run them yet.
+
+- **A seccomp filter put on a process once its loops are up no longer ends it (Huly QB-1284).** A process that
+  restricts itself after it has started -- its listeners built, the loop's calls asked and working -- met the refusal
+  at a later pass: an errno the call does not have, which the loop took for fatal (`(libev) epoll_wait: Operation not
+  permitted`, or `(libev) io_uring_enter (submit)`, then `abort()`); in 3.3.0 too. A call the loop chose as it came up
+  and that a filter refuses later now leaves the loop serving its watchers through the oldest path's calls, where the
+  filter lets those through: `epoll_wait` for `epoll_pwait2`, and an epoll loop for an io_uring one
+  (`QB_EV_BACKEND=iouring`) whose `io_uring_enter` or `timerfd_settime` is refused -- every descriptor armed again,
+  `ev_backend()` answering `EVBACKEND_EPOLL` from there on. Where the filter refuses those calls too, the loop ends
+  as it did in 3.3.0. After the fall-back from `epoll_pwait2` a blocking wait is asked for in whole milliseconds
+  rounded up, as on a kernel without the call: a timer under a millisecond away fires up to a millisecond late, never
+  early. An errno the call does have is still the error it was. A pass that is not refused costs no instruction
+  more. With `QB_EV_USE_LINUXAIO=ON` or `QB_EV_USE_TIMERFD=ON` the linux aio backend and the realtime timerfd follow
+  the same rule. Cases: `tests/io/system/async/refused-syscall.cpp` puts a real filter on a process of its own once
+  its listener has served, for `epoll_pwait2` and for `io_uring_enter`; the loop's cases are in qev's suite.
 
 - **On io_uring, a forked child's loop keeps its count of active watchers (Huly QB-1284).** After `ev_loop_fork()` (`ev::loop_ref::post_fork()`) the
   backend is made again, and the reference the loop gives up for its own timerfd watcher was given up once more
@@ -1913,8 +1929,7 @@ policy.
   (`(libev) epoll_wait: Operation not permitted`, then `abort()`). Any program that waits was concerned -- a parked
   core, `qb::io::async::run()` -- since 3.2.0, on Linux with glibc 2.35 or later. The call now serves only if it WORKED
   when the loop asked; refused, whatever the errno, the loop waits through `epoll_wait`, in whole milliseconds, as on a
-  kernel without the call. A call that worked there and fails at a later wait is the error it was: a filter put on a
-  process after its loops came up is not covered.
+  kernel without the call. A filter put on a process after its loops came up is the next entry's.
   The same rule now holds wherever the loop counted on a call it had not seen work: io_uring's `io_uring_enter` and
   the `timerfd_settime` of its timerfd are asked once as the backend comes up, so `QB_EV_BACKEND=iouring` under a
   filter that lets `io_uring_setup` through and refuses those gives the listener its default backend, with the line it
