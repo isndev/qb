@@ -21,7 +21,8 @@
  *    after its end finds no pointer it can follow and no count that is one -- 0xA5 in every byte is no address a
  *    process has on the platforms qb builds for --, and stops the case there.
  * The blocks kept are freed when the process ends, the first 64 of them: a binary that buries more leaves the rest to
- * the system.
+ * the system. A WRITE to a buried object stops nothing by itself: buried_intact() says whether every block kept still
+ * holds what bury() wrote, and a case that destroys an object asks it at its end.
  */
 
 #ifndef QB_TESTS_SHARED_QB_TEST_BURIED_H
@@ -44,6 +45,27 @@
 
 namespace qb::test {
 
+namespace buried_detail {
+/// The blocks kept, with their sizes.
+struct yard {
+    struct plot {
+        void       *block = nullptr;
+        std::size_t size  = 0;
+    };
+    std::array<plot, 64> held{};
+    std::size_t          count = 0;
+    ~yard() {
+        for (std::size_t i = 0; i < count; ++i)
+            ::operator delete(held[i].block);
+    }
+};
+[[nodiscard]] inline yard &
+kept() noexcept {
+    static yard blocks;
+    return blocks;
+}
+} // namespace buried_detail
+
 /// The block of an object a case destroyed: freed under AddressSanitizer, overwritten and kept in any other build.
 inline void
 bury(void *block, std::size_t size) noexcept {
@@ -51,19 +73,27 @@ bury(void *block, std::size_t size) noexcept {
     static_cast<void>(size);
     ::operator delete(block);
 #else
-    struct yard {
-        std::array<void *, 64> held{};
-        std::size_t            count = 0;
-        ~yard() {
-            for (std::size_t i = 0; i < count; ++i)
-                ::operator delete(held[i]);
-        }
-    };
-    static yard kept;
+    auto &yard = buried_detail::kept();
     std::memset(block, 0xA5, size);
-    if (kept.count < kept.held.size())
-        kept.held[kept.count++] = block;
+    if (yard.count < yard.held.size())
+        yard.held[yard.count++] = {block, size};
 #endif
+}
+
+/// Whether every block buried so far still holds what bury() wrote: something that wrote to a destroyed object changed
+/// one. Always true under AddressSanitizer, which reports such a write where it is made.
+[[nodiscard]] inline bool
+buried_intact() noexcept {
+#ifndef QB_TEST_BURIED_UNDER_ASAN
+    const auto &yard = buried_detail::kept();
+    for (std::size_t i = 0; i < yard.count; ++i) {
+        const auto *const bytes = static_cast<const unsigned char *>(yard.held[i].block);
+        for (std::size_t at = 0; at < yard.held[i].size; ++at)
+            if (bytes[at] != 0xA5)
+                return false;
+    }
+#endif
+    return true;
 }
 
 } // namespace qb::test

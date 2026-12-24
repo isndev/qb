@@ -170,17 +170,26 @@ public:
 private:
     session_map_t _sessions;                               /**< Map of active sessions */
     std::size_t   _max_sessions = QB_DEFAULT_MAX_SESSIONS; /**< Maximum number of sessions allowed */
+    using owner_t               = std::shared_ptr<_Session>;
+    /// What a broadcast reads once the code it ran has returned: whether the registry was destroyed under it.
+    struct broadcast_mark {
+        bool destroyed = false;
+    };
     /**
-     * @brief Reusable scratch buffer for `stream()` / `stream_if()` broadcast fan-outs.
+     * @brief The block a broadcast snapshots the sessions' owners into, kept from one broadcast to the next.
      *
-     * Broadcasting must snapshot active sessions (so that a handler that disconnects
-     * *us* during iteration cannot invalidate the map). Keeping the snapshot vector as
-     * a member lets us reuse its backing storage across broadcast calls instead of
-     * reallocating on every fan-out.
+     * A broadcast sends to the sessions registered when it starts, and holds an owner of each while it does: a session
+     * that leaves during it is still sent to. The owners are built in a block of raw storage for `_scratch_room` of
+     * them that the registry keeps by this one pointer; outside a broadcast it holds none. The broadcast under way
+     * leaves the address of its mark in `_broadcast` -- which is also what tells a broadcast made under it to snapshot
+     * into a block of its own -- and lets its owners go from its own copy of the pointer: the last owner of a session
+     * that left runs that session's destructor there, which may end the registry. The registry's destructor then sets
+     * the mark and leaves the block to that broadcast, which frees it and reads nothing of the registry.
      * @note Thread-affine: this handler is single-threaded by design (see class docs).
      */
-    mutable std::vector<std::shared_ptr<_Session>> _broadcast_scratch;
-    mutable bool                                   _broadcast_in_progress = false;
+    mutable owner_t        *_scratch      = nullptr;
+    mutable std::size_t     _scratch_room = 0;
+    mutable broadcast_mark *_broadcast    = nullptr;
 
 public:
     /**
@@ -193,9 +202,15 @@ public:
      */
     io_handler() = default;
 
-    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()).
+    /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()) -- the
+    /// broadcast's block among it: a destructor that broadcasts there takes it when no broadcast is under way. Then the
+    /// block: freed, or left to the broadcast this registry is destroyed under, whose mark says so.
     ~io_handler() {
         end_();
+        if (_broadcast)
+            _broadcast->destroyed = true; // a broadcast is under way: the block is its own from here, and it frees it
+        else if (_scratch)
+            std::allocator<owner_t>().deallocate(_scratch, _scratch_room);
     }
 
     /**
@@ -486,28 +501,81 @@ private:
     }
 
 private:
-    /// Releases the snapshot outside the member vector: a session's destructor may end this registry.
-    /// Reattach the empty allocation only when the registry survived that release.
-    struct broadcast_scope {
-        io_handler                            *owner;
-        detail::registry_lifetime::frame       lifetime;
-        std::vector<std::shared_ptr<_Session>> snapshot;
+    /// The block for `count` owners: the one the registry keeps, made larger first when it holds fewer. An allocation
+    /// that fails throws from here, before anything of the broadcast is in place.
+    [[nodiscard]] owner_t *
+    scratch_for_(std::size_t count) {
+        if (_scratch_room < count) [[unlikely]]
+            grow_scratch_(count);
+        return _scratch;
+    }
 
-        explicit broadcast_scope(io_handler &registry) noexcept
-            : owner(&registry)
-            , lifetime(&registry._registry_lifetime) {
-            snapshot.swap(owner->_broadcast_scratch);
-            owner->_broadcast_in_progress = true;
+    QB_NOINLINE QB_COLD void
+    grow_scratch_(std::size_t count) {
+        std::allocator<owner_t> memory;
+        owner_t *const          fresh = memory.allocate(count);
+        if (_scratch)
+            memory.deallocate(_scratch, _scratch_room);
+        _scratch      = fresh;
+        _scratch_room = count;
+    }
+
+    /// One broadcast that no other is under: the owners of the sessions registered now, in the registry's block, and
+    /// the mark the registry's destructor sets. Its end lets the owners go from its own copy of the block's address --
+    /// a session's destructor may run there and end the registry -- and reads the mark before anything of the registry.
+    struct broadcast_pass {
+        io_handler    *registry;
+        owner_t       *first;
+        owner_t       *last;
+        std::size_t    room;
+        broadcast_mark mark;
+
+        QB_GNU_ALWAYS_INLINE explicit broadcast_pass(io_handler &of)
+            : registry(&of)
+            , first(of.scratch_for_(of._sessions.size()))
+            , room(of._scratch_room) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+            of._broadcast = &mark; // taken back at this pass's end, unless the registry is gone by then
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+            last = of.snapshot_into_(first);
         }
-        broadcast_scope(broadcast_scope const &)            = delete;
-        broadcast_scope &operator=(broadcast_scope const &) = delete;
-        QB_GNU_ALWAYS_INLINE ~broadcast_scope() noexcept {
-            if (lifetime.destroyed())
-                return;
-            owner->_broadcast_in_progress = false;
-            snapshot.clear(); // may destroy owner; no member read before checking the frame
-            if (!lifetime.destroyed())
-                owner->_broadcast_scratch.swap(snapshot);
+        broadcast_pass(broadcast_pass const &)            = delete;
+        broadcast_pass &operator=(broadcast_pass const &) = delete;
+        QB_GNU_ALWAYS_INLINE ~broadcast_pass() noexcept {
+            for (owner_t *at = first; at != last; ++at)
+                at->~owner_t(); // the last owner of a session that left: its destructor runs here
+            if (mark.destroyed) [[unlikely]]
+                std::allocator<owner_t>().deallocate(first, room);
+            else
+                registry->_broadcast = nullptr;
+        }
+    };
+
+    /// A broadcast made under another -- from a session's handler or destructor that the first one ran --: its owners
+    /// in a block of its own, freed at its end. Nothing of the registry is read after the code it runs.
+    struct nested_pass {
+        owner_t          *first = nullptr;
+        owner_t          *last  = nullptr;
+        const std::size_t room;
+
+        explicit nested_pass(io_handler &of)
+            : room(of._sessions.size()) {
+            if (room)
+                first = std::allocator<owner_t>().allocate(room);
+            last = of.snapshot_into_(first);
+        }
+        nested_pass(nested_pass const &)            = delete;
+        nested_pass &operator=(nested_pass const &) = delete;
+        ~nested_pass() noexcept {
+            for (owner_t *at = first; at != last; ++at)
+                at->~owner_t();
+            if (first)
+                std::allocator<owner_t>().deallocate(first, room);
         }
     };
 
@@ -525,18 +593,16 @@ public:
     _Derived &
     stream(_Args &&...args) {
         auto *const self = static_cast<_Derived *>(this);
-        if (_broadcast_in_progress) {
-            std::vector<std::shared_ptr<_Session>> local_snapshot;
-            snapshot_sessions_for_broadcast_(local_snapshot);
-            for (auto &session : local_snapshot)
-                (*session << ... << args);
+        if (_broadcast) [[unlikely]] {
+            nested_pass pass{*this};
+            for (owner_t *at = pass.first; at != pass.last; ++at)
+                (**at << ... << args);
             return *self;
         }
 
-        broadcast_scope scope{*this};
-        snapshot_sessions_for_broadcast_(scope.snapshot);
-        for (auto &session : scope.snapshot)
-            (*session << ... << args);
+        broadcast_pass pass{*this};
+        for (owner_t *at = pass.first; at != pass.last; ++at)
+            (**at << ... << args);
         return *self;
     }
 
@@ -555,35 +621,18 @@ public:
     _Derived &
     stream_if(_Func const &func, _Args &&...args) {
         auto *const self = static_cast<_Derived *>(this);
-        if (_broadcast_in_progress) {
-            detail::registry_lifetime::frame       lifetime{&_registry_lifetime};
-            std::vector<std::shared_ptr<_Session>> local_snapshot;
-            snapshot_sessions_for_broadcast_(local_snapshot);
-            for (auto &session : local_snapshot) {
-                const bool selected = func(*session);
-                if (lifetime.destroyed())
-                    return *self;
-                if (selected) {
-                    (*session << ... << args);
-                    if (lifetime.destroyed())
-                        return *self;
-                }
-            }
+        if (_broadcast) [[unlikely]] {
+            nested_pass pass{*this};
+            for (owner_t *at = pass.first; at != pass.last; ++at)
+                if (func(**at))
+                    (**at << ... << args);
             return *self;
         }
 
-        broadcast_scope scope{*this};
-        snapshot_sessions_for_broadcast_(scope.snapshot);
-        for (auto &session : scope.snapshot) {
-            const bool selected = func(*session);
-            if (scope.lifetime.destroyed())
-                return *self;
-            if (selected) {
-                (*session << ... << args);
-                if (scope.lifetime.destroyed())
-                    return *self;
-            }
-        }
+        broadcast_pass pass{*this};
+        for (owner_t *at = pass.first; at != pass.last; ++at)
+            if (func(**at))
+                (**at << ... << args);
         return *self;
     }
 
@@ -717,18 +766,17 @@ private:
         _listed_kept = false;
     }
 
-    /// Keep the common dense-table walk small enough to inline into a broadcast. The indexed and sparse cases live
-    /// in snapshot_sessions_(), whose larger body stays off this path.
-    QB_GNU_ALWAYS_INLINE void
-    snapshot_sessions_for_broadcast_(std::vector<std::shared_ptr<_Session>> &out) {
-        if (!_listed_kept && !table_sparse_()) {
-            out.clear();
-            out.reserve(_sessions.size());
+    /// The owners of the sessions a broadcast sends to, built from `out` on in storage that holds as many as the table
+    /// has sessions; returns the end. The walk of a table that is neither listed nor sparse is all a broadcast inlines:
+    /// a table of at most 1 024 slots is never sparse, and walked whatever was listed beside it -- the table decides.
+    QB_GNU_ALWAYS_INLINE owner_t *
+    snapshot_into_(owner_t *out) {
+        if (_sessions.bucket_count() <= 1024 || (!_listed_kept && !table_sparse_())) [[likely]] {
             for (auto &[key, session] : _sessions)
-                out.push_back(session);
-        } else {
-            snapshot_sessions_(out);
+                ::new (static_cast<void *>(out++)) owner_t(session);
+            return out;
         }
+        return snapshot_listed_(out);
     }
 
     /// The sessions a broadcast sends to, as they are when it starts: one that leaves during the broadcast is still sent
@@ -736,15 +784,14 @@ private:
     /// met, in that walk's order, then in the order they came --, each looked up, an id the table lacks dropped; as many
     /// found as the table holds is all of them, once each. Fewer, or no index: the table walked, in its order -- the uuid
     /// hash's, the same on every platform of one byte order --, and listed when it is sparse.
-    void
-    snapshot_sessions_(std::vector<std::shared_ptr<_Session>> &out) {
-        out.clear();
+    QB_NOINLINE owner_t *
+    snapshot_listed_(owner_t *const out) {
+        owner_t *last = out;
         if (_listed_kept) {
-            out.reserve(_sessions.size()); // what it finds, at most
             for (place *at = _first; at;) {
                 place *const next = at->next;
                 if (const auto held = _sessions.find(at->id); held != _sessions.end()) {
-                    out.push_back(held->second);
+                    ::new (static_cast<void *>(last++)) owner_t(held->second);
                 } else {
                     const uuid id = at->id;
                     unthread_(*at);
@@ -752,29 +799,25 @@ private:
                 }
                 at = next;
             }
-            if (out.size() == _sessions.size())
-                return;
-            out.clear(); // a session put in through sessions(): the table decides
+            if (static_cast<std::size_t>(last - out) == _sessions.size())
+                return last;
+            while (last != out)
+                (--last)->~owner_t(); // a session put in through sessions(): the table decides; none here is a last owner
             forget_listed_();
         }
-        out.reserve(_sessions.size());
         const bool listing = table_sparse_();
         _listed_kept       = listing;
-        if (!listing) {
-            for (auto &[key, session] : _sessions)
-                out.push_back(session);
-            return;
-        }
         for (auto &[key, session] : _sessions) {
-            out.push_back(session);
+            ::new (static_cast<void *>(last++)) owner_t(session);
             if (_listed_kept)
                 static_cast<void>(listed_(key)); // every id is the table's: nothing to trim
         }
+        return last;
     }
 
-    /// The registry's end: its sessions let go while all a destructor of theirs may reach of it lives -- the
-    /// broadcast's scratch vector and the index are declared after the table, and died before it -- and no session
-    /// registered from then on: one a destructor registered there would outlive the one walk of the table, in a table
+    /// The registry's end: its sessions let go while all a destructor of theirs may reach of it lives -- the index is
+    /// declared after the table and died before it, and so did the broadcast's block when it was a member vector --
+    /// and no session registered from then on: one a destructor registered there would outlive the one walk of the table, in a table
     /// that must not grow under that walk, or die after what it reaches. registerSession() refuses it as past the cap:
     /// its transport closed, nothing allocated, nullptr.
     void
@@ -786,8 +829,8 @@ private:
 public:
     /// A registry copied carries its sessions and its cap, and no index (Huly QB-1284): the index's places name one
     /// another, and copied as they are they named the source's -- freed with it, or changed under the copy. The
-    /// destination lists its sessions again at its first broadcast that walks a sparse table; the broadcast's scratch
-    /// vector is not carried either. No move operation is declared: a move copies, as in 3.3.0, whose declared
+    /// destination lists its sessions again at its first broadcast that walks a sparse table; the broadcast's block is
+    /// not carried either, nor a broadcast under way. No move operation is declared: a move copies, as in 3.3.0, whose declared
     /// destructor left none -- the source keeps its sessions, whose server() names it and whose end it must find, and
     /// its index with them.
     io_handler(io_handler const &other)
