@@ -86,11 +86,11 @@ BM_DedupMap_FillThenClear(benchmark::State &state) {
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(kPut));
 }
 
-} // namespace dedup_map_bench
+BENCHMARK_TEMPLATE(BM_DedupMap_Replace, Said)->Unit(benchmark::kNanosecond);
+BENCHMARK_TEMPLATE(BM_DedupMap_Replace, Unsaid)->Unit(benchmark::kNanosecond);
+BENCHMARK_TEMPLATE(BM_DedupMap_FillThenClear, Said)->Unit(benchmark::kNanosecond);
+BENCHMARK_TEMPLATE(BM_DedupMap_FillThenClear, Unsaid)->Unit(benchmark::kNanosecond);
 
-BENCHMARK_TEMPLATE(dedup_map_bench::BM_DedupMap_Replace, dedup_map_bench::Said)->Unit(benchmark::kNanosecond);
-BENCHMARK_TEMPLATE(dedup_map_bench::BM_DedupMap_Replace, dedup_map_bench::Unsaid)->Unit(benchmark::kNanosecond);
-BENCHMARK_TEMPLATE(dedup_map_bench::BM_DedupMap_FillThenClear, dedup_map_bench::Said)->Unit(benchmark::kNanosecond);
-BENCHMARK_TEMPLATE(dedup_map_bench::BM_DedupMap_FillThenClear, dedup_map_bench::Unsaid)->Unit(benchmark::kNanosecond);
+} // namespace dedup_map_bench
 
 BENCHMARK_MAIN();
