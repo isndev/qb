@@ -73,6 +73,7 @@ using scenario_stub           = qb::io::async::task<void> (*)(qb::ScopedCoroCont
 struct crlf_stub {
     static constexpr char _EndBytes[] = "\r\n";
 };
+struct icase_trait_stub : qb::string_to_lower {};
 
 // ---- the components of qb-io, each through qb::io::use<> as an application writes it
 class tcp_server_stub;
@@ -113,6 +114,10 @@ class timeout_stub : public qb::io::use<timeout_stub>::timeout {};
 class input_stub : public qb::io::use<input_stub>::input<> {};
 class output_stub : public qb::io::use<output_stub>::output<> {};
 class io_stub : public qb::io::use<io_stub>::io<> {};
+struct two_bases_stub
+    : input_stub
+    , output_stub {};
+class final_client_stub final : public qb::io::use<final_client_stub>::udp::client {};
 // The component a protocol is laid out over: a complete one, a TCP client handling every message. A compiler may
 // instantiate a protocol specialization's virtual members with it -- clang 19 does, where 22 does not --, and those
 // call the component's in(), out(), transport() and on(message); over io_stub, which has none of them, the TU did not
@@ -140,6 +145,11 @@ struct handshake_io_stub {
     }
     void
     on(qb::io::async::event::handshake &&) {}
+};
+struct uncapped_transport_stub : handshake_io_stub {
+    using transport_io_type = transport_stub;
+    void in();
+    void out();
 };
 
 // A raw event and a handler for the routers' typed handler (sesh, semh, mesh, memh with a handler type): the
@@ -196,6 +206,9 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::ScopedTimeout<callable_stub>),
     sizeof(qb::io::async::buffered_io<io_stub>),
     sizeof(qb::io::async::destructible_in_handlers<tcp_client_stub>),
+    // A transport without the names a session reaches, and one with those names but no buffer caps.
+    sizeof(qb::io::async::detail::qb_client_transport<handshake_io_stub, qb::io::async::io<tcp_client_stub>>),
+    sizeof(qb::io::async::detail::qb_client_transport<uncapped_transport_stub, qb::io::async::io<tcp_client_stub>>),
     // protocols
     sizeof(qb::protocol::base::byte_terminated<protocol_io_stub, '\n'>),
     sizeof(qb::protocol::base::size_as_header<protocol_io_stub>),
@@ -255,6 +268,10 @@ inline constexpr std::size_t laid_out[] = {
     // containers, lock-free structures, utilities
     sizeof(qb::ring_buffer<int, 4, false>),
     sizeof(qb::detail::ring_buffer_iterator<int, 4, false, false>),
+    // A trait that keeps its base's converters, reached by both paths.
+    sizeof(qb::detail::icase_second_path<qb::string_to_lower>),
+    sizeof(qb::detail::icase_two_paths<icase_trait_stub, qb::string_to_lower>),
+    sizeof(qb::detail::icase_both_converters<icase_trait_stub, qb::string_to_lower>),
     sizeof(qb::lockfree::mpsc::ringbuffer<int, 4>),
     sizeof(qb::lockfree::mpsc_unbounded_queue<int>),
     sizeof(qb::scope_guard<callable_stub>),
@@ -293,6 +310,16 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::nth_type<1, int, char>),
     sizeof(qb::index_builder<1, qb::indexes_tuple<>>),
     sizeof(qb::io::async::detail::is_task<qb::io::async::task<int>>),
+    // A refused deduction asks the hidden friends, or a final class's own component by name.
+    sizeof(qb::detail::hidden_place<final_client_stub>),
+    sizeof(qb::detail::found_hidden<input_stub, qb::io::async::output>),
+    sizeof(qb::detail::found_hidden<input_stub, qb::io::async::input>),
+    sizeof(qb::detail::most_derived<qb::detail::part_list<input_stub>, input_stub>),
+    sizeof(qb::detail::own_component<final_client_stub, qb::detail::own_components<final_client_stub>>),
+    sizeof(qb::detail::own_component<final_client_stub, qb::detail::component_list<qb::io::async::udp::client<final_client_stub>>>),
+    sizeof(qb::detail::answered_part<qb::detail::refused_part, input_stub, qb::io::async::input>),
+    sizeof(qb::detail::answered_part<qb::detail::refused_part, final_client_stub, qb::io::async::udp::client>),
+    sizeof(qb::io::async::detail::asked_part<two_bases_stub, qb::io::async::input, qb::io::async::output>),
     sizeof(qb::lockfree::spsc::ringbuffer<int, 0>),
     sizeof(qb::lockfree::mpsc::ringbuffer<int, 4, 2>),
     sizeof(qb::string<>),
@@ -458,6 +485,7 @@ template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_st
 template struct qb::batcher<int>::state;
 template struct qb::dedup_map<int, int>::unnamed;
 template struct qb::detail::watch_peers<int, int>::entry;
+template struct qb::detail::hidden_place<qb_abi_reach::input_stub>::type;
 template struct qb::io::async::cancellable_operation<int>::shared_state;
 template struct qb::io::async::cancellable_operation<int>::awaiter;
 template struct qb::io::async::channel<int>::handoff_failure_slot;

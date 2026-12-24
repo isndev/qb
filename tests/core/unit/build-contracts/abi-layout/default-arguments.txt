@@ -30,6 +30,8 @@ qb/io/async.h qb::io::use::tcp::ssl::client qb::io::use<qb_abi_reach::tcp_client
 qb/io/async/coroutine/task.h qb::io::async::task qb::io::async::task<>
 qb/io/async/destructible.h qb::io::async::detail::class_named_to_io qb::io::async::detail::class_named_to_io<int>
 qb/io/async/event/signal.h qb::io::async::event::signal qb::io::async::event::signal<>
+qb/io/async/io.h qb::io::async::detail::datagram_builder qb::io::async::detail::datagram_builder<qb::io::async::io<qb_abi_reach::udp_client_stub>,qb_abi_reach::udp_client_stub>
+qb/io/async/io.h qb::io::async::detail::datagram_builder_of qb::io::async::detail::datagram_builder_of<qb::io::async::io<qb_abi_reach::udp_client_stub>,qb_abi_reach::udp_client_stub>
 qb/io/async/quic/client.h qb::io::async::quic::connector qb::io::async::quic::connector<qb_abi_reach::quic_void_connector_stub>
 qb/io/async/quic/stream.h qb::io::async::quic::client qb::io::async::quic::client<qb_abi_reach::quic_void_client_stub>
 qb/io/async/tcp/client.h qb::io::async::tcp::client qb::io::async::tcp::client<qb_abi_reach::tcp_client_stub,qb::io::transport::tcp>
