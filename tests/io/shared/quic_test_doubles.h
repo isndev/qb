@@ -56,6 +56,7 @@
 #ifndef QB_IO_TESTS_SHARED_QUIC_TEST_DOUBLES_H
 #define QB_IO_TESTS_SHARED_QUIC_TEST_DOUBLES_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -732,6 +733,41 @@ inline std::array<std::byte, 4>
 quic_payload() {
     return {std::byte{'q'}, std::byte{'u'}, std::byte{'i'}, std::byte{'c'}};
 }
+
+/// How long the host held a thread off its processor, as that thread sees it: the time between two looks at the clock, where it is more
+/// than `step`, the most a turn of its loop takes on an idle host. A round its idle timeout ended is played again only when the thread
+/// was held for half that timeout or more: the round itself takes a few milliseconds of it, and one lost without a stop is the code's.
+class stop_witness {
+    std::chrono::steady_clock::time_point _last = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::duration   _held{};
+    std::chrono::milliseconds             _step;
+
+public:
+    explicit stop_witness(std::chrono::milliseconds step = std::chrono::milliseconds(1))
+        : _step(step) {}
+
+    void
+    look() noexcept {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - _last > _step)
+            _held += now - _last;
+        _last = now;
+    }
+
+    /// After a sleep the loop asked for, which ended at `due` or later: what passed since `due` alone counts.
+    void
+    slept_until(std::chrono::steady_clock::time_point due) noexcept {
+        _last = std::max(_last, due);
+        look();
+    }
+
+    /// Read on the thread, where the round was lost: what passed since the last look counts too, a stop there being the round's last.
+    [[nodiscard]] std::chrono::steady_clock::duration
+    held() noexcept {
+        look();
+        return _held;
+    }
+};
 
 inline void
 deliver_quic_packets(qb::io::quic::backend &from, qb::io::quic::backend &to) {
