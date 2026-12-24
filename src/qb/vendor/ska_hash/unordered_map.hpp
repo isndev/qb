@@ -215,7 +215,7 @@ public:
         if (this == std::addressof(other))
             return *this;
 
-        clear();
+        empty_out();
         static_assert(AllocatorTraits::propagate_on_container_copy_assignment::value
                           == BucketAllocatorTraits::propagate_on_container_copy_assignment::value,
                       "The allocators have to behave the same way");
@@ -248,7 +248,7 @@ public:
         if (this == std::addressof(other))
             return *this;
         else if (AllocatorTraits::propagate_on_container_move_assignment::value) {
-            clear();
+            empty_out();
             reset_to_empty_state();
             AssignIfTrue<EntryAlloc, AllocatorTraits::propagate_on_container_move_assignment::value>()(*this, std::move(other));
             AssignIfTrue<BucketAllocator, BucketAllocatorTraits::propagate_on_container_move_assignment::value>()(*this, std::move(other));
@@ -257,7 +257,7 @@ public:
                    && static_cast<BucketAllocator &>(*this) == static_cast<BucketAllocator &>(other)) {
             swap_pointers(other);
         } else {
-            clear();
+            empty_out();
             _max_load_factor             = other._max_load_factor;
             static_cast<Hasher &>(*this) = std::move(other);
             static_cast<Equal &>(*this)  = std::move(other);
@@ -271,8 +271,28 @@ public:
         static_cast<Equal &>(*this)  = std::move(other);
         return *this;
     }
+    // qb local modification (Huly QB-1284): a destruction empties the table as clear() does -- the table is empty and
+    // whole while its values die -- in turns, until nothing is left: what a value's destructor inserted dies in the
+    // next turn. A turn leaves the table as one that never held anything -- its slots taken out -- and frees the slots
+    // after the last value, with no write to them: a destruction keeps no capacity, and reads its table again, which a
+    // value's destructor cannot have ended. A value with no destructor runs nobody's code: its entries are freed in
+    // place.
     ~sherwood_v10_table() {
-        clear();
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            if (num_elements)
+                destroy_entries<false>(entries, entries + static_cast<ptrdiff_t>(num_slots_minus_one + 1));
+        } else {
+            while (num_elements) {
+                EntryPointer *const taken       = entries;
+                const size_t        taken_slots = num_slots_minus_one;
+                entries                         = Entry::empty_pointer();
+                num_slots_minus_one             = 0;
+                hash_policy.reset();
+                num_elements = 0;
+                destroy_entries<false>(taken, taken + static_cast<ptrdiff_t>(taken_slots + 1));
+                BucketAllocatorTraits::deallocate(*this, taken - 1, taken_slots + 2);
+            }
+        }
         deallocate_data();
     }
 
@@ -647,21 +667,23 @@ public:
         }
     }
 
-    // qb local modification (Huly QB-1284): each entry leaves the table -- its bucket's head moved past it, counted
-    // out -- before its value is destroyed, and the head is read again after: a destructor that reaches the table finds
-    // it whole and without that entry, and may erase another entry; it must not insert one (a rehash moves the buckets
-    // this loop walks). The destructor (~sherwood_v10_table) clears the same way.
+    // qb local modification (Huly QB-1284): while clear() destroys the values the table is EMPTY and whole. Every entry
+    // leaves it before the first value dies -- threaded into one chain, each slot null, the count 0, the slots kept --
+    // and the values are destroyed from the chain, in 3.3.0's order (the slots ascending, each slot's chain from its
+    // head), with nothing of the table read again. A value's destructor that reaches the table finds none of the
+    // entries it held and may do anything to it: search, walk, erase, insert (what it inserts stays), clear() again,
+    // swap it, move it, assign to it, or end the table itself. The destructor and the assignments empty the table the
+    // same way, until nothing is left. A value with no destructor runs nobody's code: its entries are freed in place
+    // and the count is settled once, as in 3.3.0.
     void
     clear() {
-        if (!num_slots_minus_one || !num_elements) // qb: nothing to destroy, every slot null (Huly QB-1284)
+        if (!num_elements) // qb: nothing to destroy, every slot null (Huly QB-1284)
             return;
-        for (EntryPointer *it = entries, *end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
-            while (EntryPointer const e = *it) {
-                *it = e->next;
-                --num_elements;
-                AllocatorTraits::destroy(*this, std::addressof(e->value));
-                AllocatorTraits::deallocate(*this, e, 1);
-            }
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            destroy_entries<true>(entries, entries + static_cast<ptrdiff_t>(num_slots_minus_one + 1));
+            num_elements = 0;
+        } else {
+            let_entries_go();
         }
     }
 
@@ -846,6 +868,91 @@ private:
         entries             = Entry::empty_pointer();
         num_slots_minus_one = 0;
         hash_policy.reset();
+    }
+
+    // qb local modification (Huly QB-1284): the entries of the slots [it, stop) destroyed and freed where they are, the
+    // slots ascending, each chain from its head -- 3.3.0's order. One entry at least is in them: the walk goes up to the
+    // last slot that holds one, found first from the top, and tests no bound on a slot that holds none. KeepSlots
+    // leaves each slot null, for a table that keeps them; a destruction does not write to slots it frees next.
+    template <bool KeepSlots>
+    SKA_EMPTYING_WALK(void)
+    destroy_entries(EntryPointer *it, EntryPointer *stop) {
+        while (!stop[-1])
+            --stop;
+        for (;;) {
+            EntryPointer e = *it++;
+            if (!e)
+                continue;
+            if constexpr (KeepSlots)
+                it[-1] = nullptr;
+            do {
+                EntryPointer const next = e->next;
+                AllocatorTraits::destroy(*this, std::addressof(e->value));
+                AllocatorTraits::deallocate(*this, e, 1);
+                e = next;
+            } while (e);
+            if (it == stop)
+                return;
+        }
+    }
+
+    // qb local modification (Huly QB-1284): every entry leaves the table, threaded into one chain in the order clear()
+    // destroys them -- the slots ascending, each slot's chain from its head -- each slot left null and the count 0: the
+    // table is empty and whole, with its slots. The chain's head is returned. One entry at least is in the table: the
+    // walk goes up to the last slot that holds one, as destroy_entries() does.
+    EntryPointer
+    detach_entries() {
+        EntryPointer *it   = entries;
+        EntryPointer *stop = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1);
+        while (!stop[-1])
+            --stop;
+        EntryPointer first;
+        do
+            first = *it++;
+        while (!first);
+        it[-1] = nullptr;
+        for (EntryPointer tail = first;;) {
+            while (EntryPointer const next = tail->next)
+                tail = next;
+            if (it == stop)
+                break;
+            EntryPointer e;
+            do
+                e = *it++;
+            while (!e);
+            it[-1]     = nullptr;
+            tail->next = e;
+            tail       = e;
+        }
+        num_elements = 0;
+        return first;
+    }
+
+    // qb local modification (Huly QB-1284): clear()'s body, for a table that holds entries whose values have a
+    // destructor: they die outside the table, through a copy of its allocator -- the first destructor may have ended
+    // the table.
+    SKA_EMPTYING_WALK(void)
+    let_entries_go() {
+        EntryAlloc   memory(static_cast<EntryAlloc &>(*this));
+        EntryPointer e = detach_entries();
+        do {
+            EntryPointer const next = e->next;
+            AllocatorTraits::destroy(memory, std::addressof(e->value));
+            AllocatorTraits::deallocate(memory, e, 1);
+            e = next;
+        } while (e);
+    }
+
+    // qb local modification (Huly QB-1284): clear() until nothing is left -- what a value's destructor inserted while
+    // the table was emptied goes too, its own destructor finding the table empty as well.
+    void
+    empty_out() {
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            clear();
+        } else {
+            while (num_elements)
+                clear();
+        }
     }
 
     template <typename U>

@@ -62,14 +62,22 @@
  *    forms erase positions. qbm-http's `Headers::remove_header` is the caller that reached it.
  *
  * 6. **A value whose destructor reaches its table finds it whole and without its own entry** (Huly QB-1284). The node
- *    map's erase, its clear() and its destructor take an entry out -- counted out, unlinked -- before they destroy its
- *    value; a destructor may erase another entry, and insert during an erase. The fork destroyed the value first, in a
- *    node still linked: `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session
- *    twice when its destructor broadcast. The flat map is not held to this: a value's destructor must not reach it.
+ *    map's erase takes an entry out -- counted out, unlinked -- before it destroys its value; a destructor may erase
+ *    another entry, and insert during an erase. The fork destroyed the value first, in a node still linked:
+ *    `io_handler`'s session registry, whose table holds a session's last owner, destroyed a session twice when its
+ *    destructor broadcast. The flat map is not held to this in an erase: a value's destructor must not reach it there.
  *
  * 7. **The node table's slots, walked as clear() walks them** (Huly QB-1284): the head of a slot's chain, reached through
  *    the table's detail access type (`ska::detailv10::slot_access`, no member of the public table), walked ascending and
  *    taken again after each erase, lets the values go in the order clear() destroys them, allocating nothing.
+ *
+ * 8. **While a table is emptied it is empty** (Huly QB-1284). clear(), the destructor and the assignments of the node
+ *    map take every entry out before the first value dies: a value's destructor finds none of the entries the table
+ *    held -- a search, a walk and an erase included -- and may insert (what it inserts during clear() stays), clear()
+ *    again, swap, move or assign the table, reserve or give back its slots; during clear() it may end the table itself.
+ *    No value is destroyed twice, and clear() keeps the slots. 3.3.0 destroyed each value in a node still linked and
+ *    counted: a destructor found values already destroyed, and an insertion or a second clear() freed what the walk
+ *    read next.
  */
 
 #include <algorithm>
@@ -1643,12 +1651,11 @@ TEST(UnorderedMapContract, AnEmptiedTableBeginsAndClearsWithoutReadingASlot) {
     no_slot_is_read<qb::unordered_flat_map<int, int, std::hash<int>, std::equal_to<int>, Pairs>>("qb::unordered_flat_map", {0}, false);
 }
 
-// A value whose destructor reaches its table (Huly QB-1284). The node map's erase takes the entry out of the table --
-// counted out, unlinked -- before it destroys the value, as std::unordered_map's does, and clear() and the table's own
-// destructor take each entry out the same way and read the bucket's head again after: a destructor meets the table
-// whole and without its own entry, may erase another entry -- during an erase or a clear() -- and may insert during an
-// erase, the table growing. A session registry whose table held a session's last owner met its shared_ptr half
-// destroyed in a node still linked, copied it and destroyed the session twice.
+// A value whose destructor reaches its table during an erase (Huly QB-1284). The node map's erase takes the entry out
+// of the table -- counted out, unlinked -- before it destroys the value, as std::unordered_map's does: a destructor
+// meets the table whole and without its own entry, may erase another entry and may insert, the table growing. A
+// session registry whose table held a session's last owner met its shared_ptr half destroyed in a node still linked,
+// copied it and destroyed the session twice. (clear(), the destructor and the assignments: the next section.)
 namespace unordered_map_reentry_test {
 
 struct reaching;
@@ -1763,44 +1770,6 @@ TEST(UnorderedMapContract, AValuesDestructorMayEraseAnotherEntryOrInsertDuringAn
     EXPECT_EQ(log.size_wrong, 0u);
 }
 
-TEST(UnorderedMapContract, AClearTakesEachEntryOutBeforeItDestroysItsValueAndMayLoseOneMoreToADestructor) {
-    using namespace unordered_map_reentry_test;
-    {
-        seen    log;
-        table_t table;
-        fill(table, log, 64);
-        table.clear();
-        EXPECT_EQ(log.destroyed, 64u);
-        EXPECT_EQ(log.found_itself, 0u) << "a destructor found its own entry in the table";
-        EXPECT_EQ(log.size_wrong, 0u) << "a destructor read a size the table's entries do not have";
-        EXPECT_TRUE(table.empty());
-    }
-    {
-        seen    log;
-        table_t table;
-        fill(table, log, 64);
-        for (int k = 0; k < 64; k += 2)
-            table.find(k)->second.erase_too = k + 1; // whichever of the two -- one chain -- is destroyed first erases the other
-        for (int k = 1; k < 64; k += 2)
-            table.find(k)->second.erase_too = k - 1;
-        table.clear();
-        EXPECT_EQ(log.destroyed, 64u) << "a value destroyed twice, or not at all";
-        EXPECT_EQ(log.found_itself, 0u);
-        EXPECT_EQ(log.size_wrong, 0u);
-        EXPECT_TRUE(table.empty());
-    }
-    {
-        seen log;
-        {
-            table_t table;
-            fill(table, log, 64);
-        } // the table's destructor clears it the same way
-        EXPECT_EQ(log.destroyed, 64u);
-        EXPECT_EQ(log.found_itself, 0u);
-        EXPECT_EQ(log.size_wrong, 0u);
-    }
-}
-
 // The head of a slot's chain (Huly QB-1284), through the table's detail access type: end() for an empty slot, one past
 // the last or an empty table. Walking the slots ascending and taking each slot's head again after each erase lets the values
 // go in the order clear() destroys them -- what a registry that lets its sessions go one at a time does at its end.
@@ -1868,4 +1837,465 @@ TEST(UnorderedMapContract, TheSlotHeadsWalkedAscendingLetTheValuesGoInTheOrderCl
     EXPECT_TRUE(walked.empty());
     EXPECT_GT(slots_seen, 1u);
     EXPECT_EQ(gone, clear_order) << "the walk let the values go in another order than clear()";
+}
+
+// While a table is emptied it is empty (Huly QB-1284). clear(), the table's destructor and its assignments take every
+// entry out of the table before the first value dies; each case fills a table with values whose destructors act on it
+// and reads what they saw and what the table holds afterwards. A value records its own destruction by key, so a
+// second destruction of one value is counted, never hidden.
+namespace unordered_map_emptying_test {
+
+/// Eight consecutive keys to a slot: chains of several entries.
+struct by_eight {
+    std::size_t
+    operator()(int key) const noexcept {
+        return static_cast<std::size_t>(key / 8);
+    }
+};
+
+/// The node table, one entry a slot mostly, and with chains of eight.
+struct node_family {
+    template <typename V>
+    using map = qb::unordered_map<int, V>;
+};
+struct chained_node_family {
+    template <typename V>
+    using map = qb::unordered_map<int, V, by_eight>;
+};
+
+/// What a value's destructor does to the table it was in.
+enum class act {
+    look,         ///< read the size, search its own key and another's, walk
+    insert_one,   ///< insert one entry
+    insert_many,  ///< insert 64 entries: the table grows
+    erase_other,  ///< erase a key the table held when the emptying began
+    clear_again,  ///< clear()
+    swap_out,     ///< swap the table with a local one, which dies in the destructor
+    move_out,     ///< move-construct a local table from it, which dies in the destructor
+    assign_in,    ///< move-assign a table of three entries to it
+    give_back,    ///< rehash(0): give the slots back
+    reserve,      ///< reserve(4096): more slots than the table had
+    insert_throw, ///< insert a value whose constructor throws, caught in the destructor
+    end_table,    ///< the first destructor deletes the table (clear() of a table on the heap)
+};
+
+/// How the table is emptied.
+enum class way { clear, destruction, move_assignment, copy_assignment };
+
+/// What the destructors saw and did.
+struct seen {
+    std::vector<int> destroyed;       ///< by key: how many times each value of the table was destroyed
+    std::size_t      other_size  = 0; ///< destructors that read a size other than what destructors put there so far
+    std::size_t      found       = 0; ///< entries of the emptied table a destructor found, its own or another's
+    std::size_t      walked      = 0; ///< entries a destructor's walk visited beyond what destructors put there
+    std::size_t      erased      = 0; ///< erase(another key) that answered 1
+    std::size_t      acted       = 0;
+    std::size_t      put         = 0; ///< what destructors put in the table and is still there
+    std::size_t      caught      = 0;
+    std::ptrdiff_t   inert_alive = 0; ///< values with no table (inserted by a destructor, or assigned) alive
+    bool             ended       = false;
+};
+
+struct cannot_be_built {};
+
+/// A value that acts on its table when it is destroyed. One built with no log is inert; one built with a log and no
+/// table is counted alive until it dies, and does nothing.
+template <typename Family>
+struct reaching {
+    using table_t = typename Family::template map<reaching>;
+
+    table_t *table = nullptr;
+    seen    *log   = nullptr;
+    int      key   = -1;
+    act      what  = act::look;
+
+    reaching() = default;
+    explicit reaching(seen *l)
+        : log(l) {
+        ++log->inert_alive;
+    }
+    reaching(table_t *t, seen *l, int k, act w)
+        : table(t)
+        , log(l)
+        , key(k)
+        , what(w) {}
+    reaching(seen *, cannot_be_built) {
+        throw std::runtime_error("a value that cannot be built");
+    }
+    reaching(reaching &&other) noexcept
+        : table(std::exchange(other.table, nullptr))
+        , log(std::exchange(other.log, nullptr))
+        , key(other.key)
+        , what(other.what) {}
+    reaching(reaching const &other) // a copy is counted alive and acts on no table
+        : log(other.log) {
+        if (log)
+            ++log->inert_alive;
+    }
+    reaching &operator=(reaching const &) = delete;
+    reaching &operator=(reaching &&)      = delete;
+
+    ~reaching() {
+        if (!log)
+            return;
+        if (!table) {
+            --log->inert_alive;
+            return;
+        }
+        if (++log->destroyed[static_cast<std::size_t>(key)] > 1 || log->ended)
+            return; // a second destruction is counted and acts no more; an ended table is not touched
+        table_t &t = *table;
+        if (t.size() != log->put)
+            ++log->other_size;
+        ++log->acted;
+        const int other = key ^ 1;
+        switch (what) {
+            case act::look: {
+                log->found += t.find(key) != t.end() ? 1 : 0;
+                log->found += t.find(other) != t.end() ? 1 : 0;
+                log->found += t.count(other);
+                std::size_t visited = 0;
+                for ([[maybe_unused]] auto const &entry : t)
+                    ++visited;
+                log->walked += visited > log->put ? visited - log->put : 0;
+                break;
+            }
+            case act::insert_one:
+                log->put += t.try_emplace(100000 + key, log).second ? 1 : 0;
+                break;
+            case act::insert_many:
+                for (int k = 0; k < 64; ++k)
+                    log->put += t.try_emplace(100000 + key * 64 + k, log).second ? 1 : 0;
+                break;
+            case act::erase_other:
+                log->erased += t.erase(other);
+                break;
+            case act::clear_again:
+                t.clear();
+                break;
+            case act::swap_out: {
+                table_t local;
+                t.swap(local);
+                break;
+            }
+            case act::move_out: {
+                table_t local(std::move(t));
+                break;
+            }
+            case act::assign_in: {
+                table_t three;
+                for (int k = 0; k < 3; ++k)
+                    three.try_emplace(200000 + key * 3 + k, log);
+                t        = std::move(three);
+                log->put = 3;
+                break;
+            }
+            case act::give_back:
+                t.rehash(0);
+                break;
+            case act::reserve:
+                t.reserve(4096);
+                break;
+            case act::insert_throw:
+                try {
+                    t.try_emplace(300000 + key, log, cannot_be_built{});
+                } catch (std::runtime_error const &) {
+                    ++log->caught;
+                }
+                break;
+            case act::end_table:
+                log->ended = true;
+                delete table;
+                break;
+        }
+    }
+};
+
+/// What a case reads once the table was emptied.
+struct report {
+    seen        log;
+    std::size_t once = 0, twice = 0, never = 0; ///< values of the table destroyed once, more than once, not at all
+    std::size_t left         = 0;               ///< entries in the table after the emptying
+    std::size_t slots_before = 0, slots_after = 0;
+    bool        whole = true; ///< the table refilled and read back (clear), or holding what was assigned to it
+};
+
+/// A table of `entries` values emptied one way, each value's destructor acting -- or the one of key 0 only.
+template <typename Family>
+report
+emptied(way how, act what, int entries, bool only_one_acts = false) {
+    using value_t = reaching<Family>;
+    using table_t = typename value_t::table_t;
+    report r;
+    r.log.destroyed.assign(static_cast<std::size_t>(entries), 0);
+    const auto fill = [&](table_t &t) {
+        for (int k = 0; k < entries; ++k)
+            t.try_emplace(k, &t, &r.log, k, only_one_acts && k != 0 ? act::look : what);
+    };
+    const auto five = [&](table_t &t) {
+        for (int k = 0; k < 5; ++k)
+            t.try_emplace(500000 + k, &r.log);
+    };
+    const auto holds_the_five = [&](table_t &t) {
+        bool all = t.size() == 5;
+        for (int k = 0; k < 5; ++k)
+            all = all && t.find(500000 + k) != t.end();
+        return all;
+    };
+    switch (how) {
+        case way::clear:
+            if (what == act::end_table) {
+                auto *t = new table_t;
+                fill(*t);
+                t->clear(); // the first value destroyed deletes the table: nothing of it is read after
+                break;
+            }
+            {
+                table_t t;
+                fill(t);
+                r.slots_before = t.bucket_count();
+                t.clear();
+                r.slots_after      = t.bucket_count();
+                r.left             = t.size();
+                std::size_t walked = 0;
+                for ([[maybe_unused]] auto const &entry : t)
+                    ++walked;
+                r.whole = walked == r.left;
+                for (int k = 0; k < 200; ++k)
+                    t.try_emplace(400000 + k);
+                for (int k = 0; k < 200; ++k)
+                    r.whole = r.whole && t.find(400000 + k) != t.end();
+                r.whole = r.whole && t.size() == r.left + 200;
+            }
+            break;
+        case way::destruction: {
+            auto t = std::make_unique<table_t>();
+            fill(*t);
+            r.slots_before = r.slots_after = t->bucket_count();
+            break;
+        }
+        case way::move_assignment: {
+            table_t t, from;
+            fill(t);
+            five(from);
+            t       = std::move(from);
+            r.left  = t.size();
+            r.whole = holds_the_five(t);
+            break;
+        }
+        case way::copy_assignment: {
+            table_t t, from;
+            fill(t);
+            five(from);
+            t       = from;
+            r.left  = t.size();
+            r.whole = holds_the_five(t) && from.size() == 5;
+            break;
+        }
+    }
+    for (int d : r.log.destroyed)
+        (d == 1 ? r.once : d == 0 ? r.never : r.twice) += 1;
+    return r;
+}
+
+/// Every value of the table destroyed once, by destructors that found none of the table's entries.
+inline void
+expect_empty_while_emptied(report const &r, int entries, std::string const &name) {
+    EXPECT_EQ(r.once, static_cast<std::size_t>(entries)) << name << ": values destroyed once";
+    EXPECT_EQ(r.twice, 0u) << name << ": a value destroyed more than once";
+    EXPECT_EQ(r.never, 0u) << name << ": a value never destroyed";
+    EXPECT_EQ(r.log.other_size, 0u) << name << ": a destructor read a size that is not what destructors put there";
+    EXPECT_EQ(r.log.found, 0u) << name << ": a destructor found an entry of the table being emptied";
+    EXPECT_EQ(r.log.walked, 0u) << name << ": a destructor's walk visited entries of the table being emptied";
+    EXPECT_EQ(r.log.erased, 0u) << name << ": a destructor erased an entry of the table being emptied";
+    EXPECT_EQ(r.log.inert_alive, 0) << name << ": a value a destructor put in the table was not destroyed with it, or twice";
+    EXPECT_TRUE(r.whole) << name << ": the table is not whole afterwards";
+}
+
+inline const char *
+name_of(way how) {
+    switch (how) {
+        case way::clear:
+            return "clear()";
+        case way::destruction:
+            return "the destructor";
+        case way::move_assignment:
+            return "the move assignment";
+        case way::copy_assignment:
+            return "the copy assignment";
+    }
+    return "";
+}
+
+constexpr way every_way[] = {way::clear, way::destruction, way::move_assignment, way::copy_assignment};
+
+template <typename Family>
+class TableEmptying : public ::testing::Test {};
+using families = ::testing::Types<node_family, chained_node_family>;
+TYPED_TEST_SUITE(TableEmptying, families);
+
+TYPED_TEST(TableEmptying, AValuesDestructorFindsNoEntryOfTheTableBeingEmptied) {
+    for (const way how : every_way)
+        for (const int entries : {1, 2, 16, 200}) {
+            const auto r = emptied<TypeParam>(how, act::look, entries);
+            expect_empty_while_emptied(r, entries, std::string(name_of(how)) + " of " + std::to_string(entries));
+            EXPECT_EQ(r.log.acted, static_cast<std::size_t>(entries));
+            if (how == way::clear) {
+                EXPECT_EQ(r.left, 0u);
+                EXPECT_EQ(r.slots_after, r.slots_before) << "clear() of " << entries << " did not keep the slots";
+            }
+        }
+}
+
+TYPED_TEST(TableEmptying, WhatADestructorInsertsDuringClearStaysAndDiesWithTheTableOtherwise) {
+    for (const way how : every_way)
+        for (const act what : {act::insert_one, act::insert_many})
+            for (const bool only_one : {false, true}) {
+                const auto        r    = emptied<TypeParam>(how, what, 16, only_one);
+                const std::string name = std::string(name_of(how)) + (what == act::insert_one ? ", one inserted" : ", 64 inserted")
+                                         + (only_one ? " by one destructor" : " by each destructor");
+                expect_empty_while_emptied(r, 16, name);
+                const std::size_t inserted = (only_one ? 1u : 16u) * (what == act::insert_one ? 1u : 64u);
+                EXPECT_EQ(r.log.put, inserted) << name;
+                if (how == way::clear) {
+                    EXPECT_EQ(r.left, inserted) << name << ": what the destructors inserted is not what the table holds";
+                    EXPECT_GE(r.slots_after, r.slots_before) << name << ": the table lost slots";
+                } else if (how != way::destruction) {
+                    EXPECT_EQ(r.left, 5u) << name << ": the table holds more than what was assigned to it";
+                }
+            }
+}
+
+TYPED_TEST(TableEmptying, ADestructorMayEraseClearSwapMoveOrAssignTheTableBeingEmptied) {
+    for (const way how : every_way)
+        for (const act what : {act::erase_other, act::clear_again, act::swap_out, act::move_out, act::assign_in}) {
+            const auto        r    = emptied<TypeParam>(how, what, 16);
+            const std::string name = std::string(name_of(how)) + ", act " + std::to_string(static_cast<int>(what));
+            expect_empty_while_emptied(r, 16, name);
+            EXPECT_EQ(r.log.acted, 16u) << name;
+            if (how == way::clear) {
+                EXPECT_EQ(r.left, what == act::assign_in ? 3u : 0u) << name;
+                if (what == act::erase_other || what == act::clear_again)
+                    EXPECT_EQ(r.slots_after, r.slots_before) << name << ": the slots were not kept";
+            }
+        }
+}
+
+TYPED_TEST(TableEmptying, ADestructorMayReserveOrGiveBackTheSlotsOfTheTableBeingEmptied) {
+    for (const way how : every_way) {
+        const auto more = emptied<TypeParam>(how, act::reserve, 16);
+        expect_empty_while_emptied(more, 16, std::string(name_of(how)) + ", reserve");
+        if (how == way::clear) {
+            EXPECT_GE(more.slots_after, 4096u) << "the slots a destructor reserved during clear() are gone";
+        }
+        const auto fewer = emptied<TypeParam>(how, act::give_back, 16);
+        expect_empty_while_emptied(fewer, 16, std::string(name_of(how)) + ", give back");
+        if (how == way::clear) {
+            EXPECT_EQ(fewer.left, 0u);
+        }
+    }
+}
+
+TYPED_TEST(TableEmptying, AnInsertionThatThrowsWhileTheTableIsEmptiedLeavesItWhole) {
+    for (const way how : every_way) {
+        const auto r = emptied<TypeParam>(how, act::insert_throw, 16);
+        expect_empty_while_emptied(r, 16, std::string(name_of(how)) + ", an insertion that throws");
+        EXPECT_EQ(r.log.caught, 16u) << name_of(how) << ": the destructor did not get its insertion's exception";
+        if (how == way::clear) {
+            EXPECT_EQ(r.left, 0u);
+            EXPECT_EQ(r.slots_after, r.slots_before) << "clear() did not keep the slots";
+        }
+    }
+}
+
+/// clear() of a table on the heap whose first value destroyed deletes it: every value still dies once.
+template <typename Family>
+void
+expect_a_destructor_may_end_the_table(const char *family) {
+    for (const int entries : {1, 2, 16, 200}) {
+        const auto r = emptied<Family>(way::clear, act::end_table, entries);
+        EXPECT_TRUE(r.log.ended) << family << ": no destructor ended the table: the case proves nothing";
+        EXPECT_EQ(r.once, static_cast<std::size_t>(entries)) << family << " of " << entries << ": values destroyed once";
+        EXPECT_EQ(r.twice, 0u) << family;
+        EXPECT_EQ(r.never, 0u) << family << " of " << entries << ": values left behind by a table that was ended";
+        EXPECT_EQ(r.log.acted, 1u) << family;
+    }
+}
+
+/// Built in place only, and destroyed where it is: a value that neither copies nor moves, whose destructor reads its table.
+struct pinned {
+    qb::unordered_map<int, pinned> *table;
+    std::size_t                    *not_empty;
+    pinned(qb::unordered_map<int, pinned> *t, std::size_t *n)
+        : table(t)
+        , not_empty(n) {}
+    pinned(pinned const &)            = delete;
+    pinned &operator=(pinned const &) = delete;
+    ~pinned() {
+        *not_empty += table->empty() && table->begin() == table->end() ? 0 : 1;
+    }
+};
+
+} // namespace unordered_map_emptying_test
+
+// The node table alone: its entries leave it whole, with its slots, and clear() reads nothing of it once a value's
+// destructor has run -- the destructor may end the table (a session's that deletes its server from the registry's
+// clear()). 3.3.0 freed the first entry twice.
+TEST(UnorderedMapContract, ADestructorMayEndTheNodeTableThatClearIsEmptying) {
+    using namespace unordered_map_emptying_test;
+    expect_a_destructor_may_end_the_table<node_family>("one entry a slot");
+    expect_a_destructor_may_end_the_table<chained_node_family>("chains of eight");
+}
+
+// A value with no destructor runs nobody's code: clear() frees the entries where they are -- each slot left empty, the
+// count settled once -- and keeps the slots; the table is whole afterwards, with one entry a slot and with chains.
+template <typename Map>
+void
+expect_plain_values_cleared_in_place(const char *family) {
+    Map table;
+    for (const int entries : {1, 2, 16, 200}) {
+        for (int k = 0; k < entries; ++k)
+            table.emplace(k, k * 3);
+        const auto slots = table.bucket_count();
+        table.clear();
+        EXPECT_TRUE(table.empty()) << family << " of " << entries;
+        EXPECT_EQ(table.size(), 0u) << family << " of " << entries;
+        EXPECT_TRUE(table.begin() == table.end()) << family << " of " << entries;
+        EXPECT_EQ(table.bucket_count(), slots) << family << " of " << entries << ": clear() did not keep the slots";
+        for (int k = 0; k < entries; ++k)
+            EXPECT_TRUE(table.find(k) == table.end()) << family << " of " << entries << ": key " << k << " found after clear()";
+        table.clear(); // of an emptied table
+        EXPECT_EQ(table.bucket_count(), slots) << family << " of " << entries;
+    }
+    for (int k = 0; k < 300; ++k)
+        table.emplace(k, k);
+    EXPECT_EQ(table.size(), 300u) << family;
+    for (int k = 0; k < 300; ++k)
+        ASSERT_TRUE(table.find(k) != table.end()) << family << ": key " << k << " lost after a clear() and a refill";
+}
+
+TEST(UnorderedMapContract, ATableOfValuesWithNoDestructorIsClearedWhereItIsAndKeepsItsSlots) {
+    using namespace unordered_map_emptying_test;
+    expect_plain_values_cleared_in_place<qb::unordered_map<int, int>>("qb::unordered_map");
+    expect_plain_values_cleared_in_place<qb::unordered_map<int, int, by_eight>>("qb::unordered_map, chains of eight");
+}
+
+TEST(UnorderedMapContract, AValueThatOnlyBuildsInPlaceIsClearedAndDestroyedWhereItIs) {
+    using namespace unordered_map_emptying_test;
+    static_assert(!std::is_move_constructible_v<pinned> && !std::is_copy_constructible_v<pinned>);
+    std::size_t not_empty = 0;
+    {
+        qb::unordered_map<int, pinned> table;
+        for (int k = 0; k < 40; ++k)
+            table.try_emplace(k, &table, &not_empty);
+        const auto slots = table.bucket_count();
+        table.clear();
+        EXPECT_TRUE(table.empty());
+        EXPECT_EQ(table.bucket_count(), slots);
+        table.try_emplace(1, &table, &not_empty); // one entry, cleared
+        table.clear();
+        for (int k = 0; k < 40; ++k)
+            table.try_emplace(k, &table, &not_empty);
+    } // destroyed with 40
+    EXPECT_EQ(not_empty, 0u) << "a destructor found its table holding entries while it was emptied";
 }

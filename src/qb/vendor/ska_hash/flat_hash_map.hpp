@@ -36,6 +36,16 @@
 #define SKA_NOINLINE(...) __VA_ARGS__ __attribute__((noinline))
 #endif
 
+// qb local modification (Huly QB-1284): the walk that empties a table is kept out of line under g++, and left to the
+// compiler elsewhere. g++ 14 inlines it into every caller, and a caller that fills a table in a loop and drops it then
+// keeps the loop's variables in registers a call clobbers: 3 instructions more an insertion (counted, x86-64, -O3).
+// Out of line the walk costs its caller one call.
+#if defined(__GNUC__) && !defined(__clang__)
+#define SKA_EMPTYING_WALK(...) __VA_ARGS__ __attribute__((noinline))
+#else
+#define SKA_EMPTYING_WALK(...) __VA_ARGS__
+#endif
+
 namespace ska {
 struct prime_number_hash_policy;
 struct power_of_two_hash_policy;
