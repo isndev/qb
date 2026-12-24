@@ -1108,8 +1108,8 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `static std::string base64url_encode(const std::vector<unsigned char>&)`, `static std::vector<unsigned char> base64url_decode(const std::string&)`.
 
 ### Hashing & MAC
-*   `static std::string evp(std::istream&, const EVP_MD*) noexcept` — streaming digest → hex.
-*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1) noexcept` (+ `std::istream` overloads).
+*   `static std::string evp(std::istream&, const EVP_MD*) noexcept` — streaming digest → the raw digest octets, not hex (`to_hex_string()` encodes them); empty when OpenSSL refused the digest.
+*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1) noexcept` (+ `std::istream` overloads) — the raw digest octets. An empty string means the digest was not computed (OpenSSL refused it): refuse it when comparing two digests.
 *   `static std::vector<unsigned char> sha256(const std::vector<unsigned char>& data)` — raw-bytes overload.
 *   `static std::vector<unsigned char> hash(const std::vector<unsigned char>& data, DigestAlgorithm)` — generic.
 *   `static std::vector<unsigned char> hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, DigestAlgorithm)`
