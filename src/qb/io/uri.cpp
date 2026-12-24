@@ -868,6 +868,21 @@ constexpr auto path_octet = [] {
     return table;
 }();
 
+// What each octet is to an authority, one lookup an octet: 0 where is_authority_character() refuses it, else
+// `held_by_authority`, with the bit of the search that octet makes necessary -- of the '@' that ends a user info, or of a port
+// (':') and the brackets around an IP literal ('['). unit/core/uri-parse holds it to that predicate for every octet.
+constexpr std::uint8_t held_by_authority = 1, asks_for_user_info = 2, asks_for_port = 4;
+
+constexpr auto authority_octet = [] {
+    std::array<std::uint8_t, 256> table{};
+    for (unsigned char const c : std::string_view{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=%@:[]"})
+        table[c] = held_by_authority;
+    table['@'] |= asks_for_user_info;
+    table[':'] |= asks_for_port;
+    table['['] |= asks_for_port;
+    return table;
+}();
+
 // Extract a substring between two pointers as std::string_view
 inline std::string_view
 make_string_view(const char *begin, const char *end) {
@@ -928,9 +943,10 @@ uri::uri(std::string &&str, int af) noexcept
     parse();
 }
 
-// Enhanced parsing implementation
+// Enhanced parsing implementation. Each reading is a function of its own: a reference does not pay for the tests of the others.
+template <uri::reading how>
 bool
-uri::parse(reading const how) noexcept {
+uri::parse() noexcept {
     _valid       = true;
     _scheme      = {};
     _user_info   = {};
@@ -944,9 +960,14 @@ uri::parse(reading const how) noexcept {
     // An origin-form target is an absolute path: it begins with '/'. An authority-form one is a host and a port, an
     // absolute-form one a scheme and an authority: no request target is empty. Only a reference and an absolute-form
     // target are read for a scheme.
-    if ((how != reading::reference && _source.empty()) || (how == reading::origin_form && _source.front() != '/')) {
-        _valid = false;
-        return false;
+    if constexpr (how != reading::reference) {
+        bool refused = _source.empty();
+        if constexpr (how == reading::origin_form)
+            refused = refused || _source.front() != '/';
+        if (refused) {
+            _valid = false;
+            return false;
+        }
     }
 
     if (_source.empty()) {
@@ -980,46 +1001,54 @@ uri::parse(reading const how) noexcept {
     // Scheme must start with a letter
     // Cast to unsigned char: passing a negative `char` (a non-ASCII byte) to
     // isalpha() is UB per the C standard.
-    const bool uri_reading = how == reading::reference || how == reading::absolute_form;
-    if (uri_reading && isalpha(static_cast<unsigned char>(*p2))) {
-        // Check for valid scheme characters (a-z, A-Z, 0-9, +, -, .)
-        const char *potential_scheme_end = p2 + 1;
-        while (potential_scheme_end < p_end && is_scheme_character(*potential_scheme_end)) {
-            potential_scheme_end++;
-        }
+    constexpr bool uri_reading = how == reading::reference || how == reading::absolute_form;
+    if constexpr (uri_reading) {
+        if (isalpha(static_cast<unsigned char>(*p2))) {
+            // Check for valid scheme characters (a-z, A-Z, 0-9, +, -, .)
+            const char *potential_scheme_end = p2 + 1;
+            while (potential_scheme_end < p_end && is_scheme_character(*potential_scheme_end)) {
+                potential_scheme_end++;
+            }
 
-        // If we found a colon after valid scheme chars, we have a scheme
-        if (potential_scheme_end < p_end && *potential_scheme_end == ':') {
-            scheme_begin = p;
-            scheme_end   = potential_scheme_end;
-            p            = potential_scheme_end + 1; // Move past colon
+            // If we found a colon after valid scheme chars, we have a scheme
+            if (potential_scheme_end < p_end && *potential_scheme_end == ':') {
+                scheme_begin = p;
+                scheme_end   = potential_scheme_end;
+                p            = potential_scheme_end + 1; // Move past colon
+            }
         }
     }
 
     // Check for authority (//...). An origin-form target has none: its `//` begins a path whose first segment is
     // empty (RFC 9112 §3.2.1 absolute-path), which a reference reads as a network-path (RFC 3986 §4.2). An
     // authority-form target is one, without the `//`. An absolute-form target is a scheme, then one.
-    const char *authority_begin = nullptr;
-    const char *authority_end   = nullptr;
-    const bool  authority_form  = how == reading::authority_form;
+    const char    *authority_begin = nullptr;
+    const char    *authority_end   = nullptr;
+    constexpr bool authority_form  = how == reading::authority_form;
 
-    if (how == reading::absolute_form && (!scheme_begin || p + 1 >= p_end || p[0] != '/' || p[1] != '/')) {
-        _valid = false;
-        return false;
+    if constexpr (how == reading::absolute_form) {
+        if (!scheme_begin || p + 1 >= p_end || p[0] != '/' || p[1] != '/') {
+            _valid = false;
+            return false;
+        }
     }
 
-    if (authority_form || (uri_reading && p + 1 < p_end && p[0] == '/' && p[1] == '/')) {
-        if (!authority_form)
+    bool has_authority = authority_form;
+    if constexpr (uri_reading)
+        has_authority = p + 1 < p_end && p[0] == '/' && p[1] == '/';
+    if (has_authority) {
+        if constexpr (!authority_form)
             p += 2; // Skip "//"
         authority_begin = p;
 
-        // Authority continues until '/', '?', '#', or end of string
-        while (p < p_end && *p != '/' && *p != '?' && *p != '#') {
-            if (!is_authority_character(*p)) {
-                _valid = false;
-                return false; // Invalid authority character
-            }
-            p++;
+        // Authority continues until '/', '?', '#', or end of string. `held` keeps what its octets ask for: a host alone is
+        // read once.
+        std::uint8_t held = 0;
+        for (std::uint8_t octet; p < p_end && (octet = authority_octet[static_cast<unsigned char>(*p)]) != 0; p++)
+            held |= octet;
+        if (p < p_end && *p != '/' && *p != '?' && *p != '#') {
+            _valid = false;
+            return false; // Invalid authority character
         }
         authority_end = p;
 
@@ -1027,11 +1056,9 @@ uri::parse(reading const how) noexcept {
         if (authority_begin < authority_end) {
             // Scan for user info (ends with @)
             const char *at_sign = nullptr;
-            for (const char *u = authority_begin; u < authority_end; u++) {
-                if (*u == '@') {
-                    at_sign = u;
-                    break;
-                }
+            if (held & asks_for_user_info) {
+                for (at_sign = authority_begin; *at_sign != '@';)
+                    ++at_sign;
             }
 
             if (at_sign) {
@@ -1046,8 +1073,10 @@ uri::parse(reading const how) noexcept {
             // Start from the end of the authority and scan backwards
             const char *colon = nullptr;
 
-            // Handle IPv6 addresses [...]
-            if (host_begin < authority_end && *host_begin == '[') {
+            if (!(held & asks_for_port)) {
+                host_end = authority_end;
+            } else if (host_begin < authority_end && *host_begin == '[') {
+                // Handle IPv6 addresses [...]
                 const char *ipv6_end = nullptr;
 
                 // Find matching ']'
@@ -1125,7 +1154,7 @@ uri::parse(reading const how) noexcept {
     // An authority-form target is `uri-host ":" port` and nothing else (RFC 9112 §3.2.3): no userinfo, a host
     // (an IP literal holds more than its brackets, a reg-name or an IPv4 address no ':'), a port, and no path,
     // query or fragment after them.
-    if (authority_form) {
+    if constexpr (authority_form) {
         const bool bracketed  = host_begin && host_begin < host_end && *host_begin == '[';
         const bool no_host    = !host_begin || host_end - host_begin <= (bracketed ? 2 : 0);
         const bool bare_colon = !no_host && !bracketed && std::find(host_begin, host_end, ':') != host_end;
@@ -1236,7 +1265,7 @@ uri::parse(reading const how) noexcept {
     }
 
     if (fragment_begin) {
-        _fragment = make_string_view(fragment_begin, fragment_end);
+        _fragment = std::string_view(fragment_begin, static_cast<std::size_t>(fragment_end - fragment_begin));
     }
 
     return true;
@@ -1404,7 +1433,7 @@ uri
 uri::origin_form(std::string target) noexcept {
     uri result;
     result._source = std::move(target);
-    result.parse(reading::origin_form);
+    result.parse<reading::origin_form>();
     return result;
 }
 
@@ -1412,7 +1441,7 @@ uri
 uri::absolute_form(std::string target) noexcept {
     uri result;
     result._source = std::move(target);
-    result.parse(reading::absolute_form);
+    result.parse<reading::absolute_form>();
     return result;
 }
 
@@ -1420,7 +1449,7 @@ uri
 uri::authority_form(std::string target) noexcept {
     uri result;
     result._source = std::move(target);
-    result.parse(reading::authority_form);
+    result.parse<reading::authority_form>();
     return result;
 }
 
@@ -1431,7 +1460,7 @@ bool
 uri::read_origin_form(std::string_view target) noexcept try {
     _af = AF_INET;
     _source.assign(target);
-    return parse(reading::origin_form);
+    return parse<reading::origin_form>();
 } catch (...) {
     return reset_invalid(); // the copy of the text could not be allocated (Huly QB-1248)
 }
@@ -1440,7 +1469,7 @@ bool
 uri::read_absolute_form(std::string_view target) noexcept try {
     _af = AF_INET;
     _source.assign(target);
-    return parse(reading::absolute_form);
+    return parse<reading::absolute_form>();
 } catch (...) {
     return reset_invalid(); // the copy of the text could not be allocated (Huly QB-1248)
 }
@@ -1449,7 +1478,7 @@ bool
 uri::read_authority_form(std::string_view target) noexcept try {
     _af = AF_INET;
     _source.assign(target);
-    return parse(reading::authority_form);
+    return parse<reading::authority_form>();
 } catch (...) {
     return reset_invalid(); // the copy of the text could not be allocated (Huly QB-1248)
 }

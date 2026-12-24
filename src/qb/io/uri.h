@@ -213,16 +213,16 @@ class uri {
     //    an IPv4 address */
 
     /// How parse() reads the source: as a URI reference (the constructors), or as one of the HTTP request-target
-    /// forms a server receives (origin_form(), absolute_form(), authority_form()). An enumeration, not a bool: a
-    /// string literal converts to a bool, and the public `parse("...")` would resolve to this private member.
+    /// forms a server receives (origin_form(), absolute_form(), authority_form()).
     enum class reading : std::uint8_t { reference, origin_form, absolute_form, authority_form };
 
     /**
      * @brief Parse the source URI and fill the object fields
-     * @param how The reading: a reference, or the form origin_form(), absolute_form() or authority_form() reads
+     * @tparam how The reading: a reference, or the form origin_form(), absolute_form() or authority_form() reads
      * @return true if parsing succeeded; false otherwise -- a query map it cannot allocate too (reset_invalid())
      */
-    bool parse(reading how = reading::reference) noexcept;
+    template <reading how = reading::reference>
+    bool parse() noexcept;
 
     /**
      * @brief Initialize the URI from a string

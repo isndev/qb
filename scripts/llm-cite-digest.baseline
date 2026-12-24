@@ -210,7 +210,7 @@ llm/qb.llm.api.md	task.h:857-872	f2192a619a48	await_resume() {
 llm/qb.llm.api.md	thread_arena.h:94-216	ea8135f03b7e	class thread_arena {
 llm/qb.llm.api.md	tracking.cpp:330-412	8adad8be0d3f	std::vector<parked_coroutine>
 llm/qb.llm.api.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
-llm/qb.llm.api.md	uri.cpp:1212-1216	55534ab5e7e1	if (port_begin && port_begin < port_end) {
+llm/qb.llm.api.md	uri.cpp:1241-1245	55534ab5e7e1	if (port_begin && port_begin < port_end) {
 llm/qb.llm.api.md	uri.h:632-632	ad1019a20273	has_query() const noexcept {
 llm/qb.llm.md	Actor.cpp:669-674	df9e20a73808	Actor::Actor() noexcept
 llm/qb.llm.md	Actor.cpp:669-684	6e87f36f759e	Actor::Actor() noexcept
@@ -451,9 +451,9 @@ llm/qb.llm.md	time.h:99-99	49cf8beff960	using wall_time = std::chrono::system_cl
 llm/qb.llm.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.md	type_traits.h:744-753	c06907c9bdbd	_qb_detect_own() noexcept {                                          ...
 llm/qb.llm.md	type_traits.h:920-920	d9321c5c623d	inline constexpr bool has_own_on = ::has_method_on<D, void, Evt>::tem...
-llm/qb.llm.md	uri.cpp:1157-1165	7bcfaab8cb54	if (p < p_end && *p == '?') {
-llm/qb.llm.md	uri.cpp:1212-1216	55534ab5e7e1	if (port_begin && port_begin < port_end) {
-llm/qb.llm.md	uri.cpp:1225-1236	86bcc9fddf26	if (query_begin
+llm/qb.llm.md	uri.cpp:1186-1194	7bcfaab8cb54	if (p < p_end && *p == '?') {
+llm/qb.llm.md	uri.cpp:1241-1245	55534ab5e7e1	if (port_begin && port_begin < port_end) {
+llm/qb.llm.md	uri.cpp:1254-1265	86bcc9fddf26	if (query_begin
 llm/qb.llm.md	uri.cpp:825-841	779883d8be2e	static QB_NOINLINE std::string_view
 llm/qb.llm.md	uri.h:599-609	53630c7d95ca	[[nodiscard]] uint16_t
 llm/qb.llm.md	uri.h:632-634	35a2f12f3a9a	has_query() const noexcept {
