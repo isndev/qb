@@ -2378,7 +2378,8 @@ policy.
   the reason `stop_sending` whether or not the stream was still there: a program that had freed the stream at its whole
   close was told one more event of it. In three cases where 3.3.0 told that event with the code of the call, the native
   backend now tells nothing: a stop of a stream that has closed; a stop of a stream `reset_stream()` reset; a stop of an
-  id that was never opened. A stop of an open stream is told at the call and the whole close after it, as before.
+  id that was never opened. A stop of an open stream is told at the call and the whole close after it, as before: a
+  `reset_stream()` made after a `stop_stream()` still tells its own event, the whole close with the reason `reset`.
   Witnessed in `qb-io-test-system-quic-handshake` (`AStopIsToldBeforeTheWholeCloseNeverAfterIt`).
 - **A QUIC start whose TLS session OpenSSL could not set up is refused (Huly QB-1284).** The set-up read what some of
   its calls answered and not the others, in 3.3.0 as well: when an allocation of one of those failed, the start went
