@@ -208,6 +208,22 @@ linuxaio_free_arrays(EV_P) {
     array_free(linuxaio_submit, EMPTY);
 }
 
+/* the poll(2) events a request asks for */
+inline_speed __u64
+linuxaio_events(int ev) {
+    return (ev & EV_READ ? POLLIN | POLLRDHUP : 0) | (ev & EV_WRITE ? POLLOUT : 0);
+}
+
+/* qev (qb Huly QB-1284): the queue outlives an iteration whose pass makes no poll (EVRUN_NOPOLL): linuxaio_poll()
+ * alone submits it. A request therefore knows its place in the queue, one based, in aio_key -- a field of the kernel's
+ * own, which io_submit does not read and writes 0 into as it takes the request --, and is queued only where the queue
+ * says so at that place. The key is 0 in every request that is not queued: the kernel's 0, or the one written where a
+ * request leaves the queue another way -- io_cancel takes a request of that key alone, and is asked only for one the
+ * kernel took. A queued request was never submitted: a change asks it for the new events where it stands,
+ * and a stop takes it out of the queue. It was left there: the poll of a later pass submitted it, its descriptor
+ * closed meanwhile -- "event loop rejected bad fd", the process ended where assertions are compiled in --, or still
+ * open and polled for no event, the file held open behind the program's close(); and changed or started again it stood
+ * there twice, two polls in flight of which a stop cancels one, the file held open as well. */
 static void
 linuxaio_modify(EV_P_ int fd, int oev, int nev) {
     array_needsize(ANIOCBP, linuxaio_iocbps, linuxaio_iocbpmax, fd + 1, linuxaio_array_needsize_iocbp);
@@ -221,9 +237,24 @@ linuxaio_modify(EV_P_ int fd, int oev, int nev) {
         anfd->emask          = 0;
         iocb->io.aio_reqprio = 0;
     } else if (ecb_expect_false(iocb->io.aio_buf)) {
+        unsigned int const place = iocb->io.aio_key - 1U;
+        int                eintr; /* bound EINTR retries so a signal storm cannot wedge us here (cf. kqueue) */
+
+        if (place < (unsigned int) linuxaio_submitcnt && linuxaio_submits[place] == &iocb->io) {
+            /* still queued: nothing in flight to cancel, no event of this generation to come */
+            if (!nev) {
+                struct iocb *last = linuxaio_submits[--linuxaio_submitcnt];
+
+                linuxaio_submits[place] = last;
+                last->aio_key           = place + 1U;
+                iocb->io.aio_key        = 0; /* after the last one's: it may be the last itself */
+            }
+
+            iocb->io.aio_buf = linuxaio_events(nev);
+            return;
+        }
+
         /* iocb active, so cancel it first before resubmit */
-        /* this assumes we only ever get one call per fd per loop iteration */
-        int eintr; /* bound EINTR retries so a signal storm cannot wedge us here (cf. kqueue) */
         for (eintr = 0;; ++eintr) {
             /* on all relevant kernels, io_cancel fails with EINPROGRESS on "success" */
             if (ecb_expect_false(evsys_io_cancel(linuxaio_ctx, &iocb->io, (struct io_event *) 0) == 0))
@@ -249,16 +280,16 @@ linuxaio_modify(EV_P_ int fd, int oev, int nev) {
         ++anfd->egen;
     }
 
-    iocb->io.aio_buf = (nev & EV_READ ? POLLIN | POLLRDHUP : 0) | (nev & EV_WRITE ? POLLOUT : 0);
+    iocb->io.aio_buf = linuxaio_events(nev);
 
     if (nev) {
         iocb->io.aio_data = (uint32_t) fd | ((__u64) (uint32_t) anfd->egen << 32);
 
-        /* queue iocb up for io_submit */
-        /* this assumes we only ever get one call per fd per loop iteration */
+        /* queue iocb up for io_submit; one still queued returned above */
         ++linuxaio_submitcnt;
         array_needsize(struct iocb *, linuxaio_submits, linuxaio_submitmax, linuxaio_submitcnt, array_needsize_noinit);
         linuxaio_submits[linuxaio_submitcnt - 1] = &iocb->io;
+        iocb->io.aio_key                         = (unsigned int) linuxaio_submitcnt;
     }
 }
 
@@ -272,6 +303,20 @@ linuxaio_fd_rearm(EV_P_ int fd) {
     anfds[fd].events                = 0;
     linuxaio_iocbps[fd]->io.aio_buf = 0;
     fd_change(EV_A_ fd, EV_ANFD_REIFY);
+}
+
+/* the context is gone, and every request with it, in flight or queued: each is armed again by the next reify */
+ecb_cold static void
+linuxaio_rearm_all(EV_P) {
+    int fd;
+
+    linuxaio_submitcnt = 0;
+
+    for (fd = 0; fd < linuxaio_iocbpmax; ++fd)
+        if (linuxaio_iocbps[fd]->io.aio_buf) {
+            linuxaio_iocbps[fd]->io.aio_key = 0;
+            linuxaio_fd_rearm(EV_A_ fd);
+        }
 }
 
 /* The backend ends here and the loop goes on as an epoll loop, on the epoll set it embeds: upstream's road for a
@@ -296,15 +341,8 @@ linuxaio_becomes_epoll(EV_P) {
  * the requests in flight: it holds the loop's thread from some tens of milliseconds to seconds, once. */
 ecb_noinline ecb_cold static void
 linuxaio_refused(EV_P) {
-    int fd;
-
     evsys_io_destroy(linuxaio_ctx); /* refused as well, or not: nothing reads the context again */
-    linuxaio_submitcnt = 0;
-
-    for (fd = 0; fd < linuxaio_iocbpmax; ++fd)
-        if (linuxaio_iocbps[fd]->io.aio_buf)
-            linuxaio_fd_rearm(EV_A_ fd);
-
+    linuxaio_rearm_all(EV_A);
     linuxaio_becomes_epoll(EV_A);
 }
 
@@ -551,6 +589,7 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
                 struct iocb *iocb = linuxaio_submits[submitted];
                 epoll_modify(EV_A_ iocb->aio_fildes, 0, anfds[iocb->aio_fildes].events);
                 iocb->aio_reqprio = -1; /* mark iocb as epoll */
+                iocb->aio_key     = 0;  /* out of the queue */
 
                 res = 1; /* skip this iocb - another iocb, another chance */
             } else if (errno == EAGAIN) {
@@ -563,15 +602,7 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
                  * God, how I hate linux not getting its act together. Ever.
                  */
                 evsys_io_destroy(linuxaio_ctx);
-                linuxaio_submitcnt = 0;
-
-                /* rearm all fds with active iocbs */
-                {
-                    int fd;
-                    for (fd = 0; fd < linuxaio_iocbpmax; ++fd)
-                        if (linuxaio_iocbps[fd]->io.aio_buf)
-                            linuxaio_fd_rearm(EV_A_ fd);
-                }
+                linuxaio_rearm_all(EV_A);
 
                 ++linuxaio_iteration;
                 if (linuxaio_io_setup(EV_A) < 0) {
@@ -586,8 +617,11 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
                 /* it's easiest to handle this mess in another iteration */
                 return;
             } else if (errno == EBADF) {
+                struct iocb *iocb = linuxaio_submits[submitted];
                 EV_ASSERT_MSG(errno != EBADF, "libev: event loop rejected bad fd");
-                fd_kill(EV_A_ linuxaio_submits[submitted]->aio_fildes);
+                iocb->aio_key = 0; /* out of the queue, and never the kernel's: nothing to cancel */
+                iocb->aio_buf = 0;
+                fd_kill(EV_A_ iocb->aio_fildes);
 
                 res = 1;               /* skip this iocb */
             } else if (errno == EINTR) /* not seen in reality, not documented */
