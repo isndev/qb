@@ -26,6 +26,7 @@
 #include <qb/io/compression.h>
 
 #include <cstring> // For std::memset
+#include <functional>
 
 #if defined(QB_HAS_COMPRESSION)
 #include <zlib.h>
@@ -830,9 +831,20 @@ grow_pipe_output(qb::allocator::pipe<char> &output, std::size_t out_size, std::s
     return reinterpret_cast<Bytef *>(output.begin() + out_size + produced);
 }
 
+/// The input of a one-shot over `output`: `data`, or a copy of it in `own` when it lies in `output` itself -- zlib keeps
+/// the address of its input from one window to the next, and a window may move the pipe (Huly QB-1284).
+static const char *
+steady_input(qb::allocator::pipe<char> const &output, const char *data, std::size_t size, std::string &own) {
+    if (std::less_equal<const char *>{}(output.begin(), data) && std::less<const char *>{}(data, output.end()))
+        return own.assign(data, size).data();
+    return data;
+}
+
 template <>
 size_t
 compress(qb::allocator::pipe<char> &output, const char *data, std::size_t size, int level, int window_bits) {
+    std::string own;
+    data                       = steady_input(output, data, size, own);
     const std::size_t out_size = output.size();
     try {
         const std::size_t size_compressed =
@@ -856,6 +868,8 @@ uncompress(qb::allocator::pipe<char> &output, const char *data, std::size_t size
     if (size == 0)
         return 0;
 
+    std::string own;
+    data                       = steady_input(output, data, size, own);
     const std::size_t out_size = output.size();
     try {
         const std::size_t size_uncompressed =

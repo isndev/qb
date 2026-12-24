@@ -4768,6 +4768,11 @@ policy.
   there tests the pointer it gets. `publish(args...)` and `*this << x` throw, as before. Witnessed in
   `qb-io-test-unit-quic-protocol-statemachine` and `qb-io-test-system-refused-growth`.
 
+- **A one-shot of `compression.h` over a `pipe<char>` may be given octets of that pipe (Huly QB-1284).** `compress()` and
+  `uncompress()`, `deflate` or `gzip`, and `pipe << to_compress` / `to_uncompress`: each window of the output may move the
+  pipe, and zlib read its input where it used to be, in 3.3.0 too. The input that lies in the pipe is copied first; any
+  other is read where it is. Witnessed in `qb-io-test-unit-compression-codec`.
+
 - **A pipe whose growth was refused asks for no more memory the next time (Huly QB-1284).** It doubled the size of its
   next growth before it asked for the memory: after six refusals, 20 000 octets took 2 MiB where 32 KiB hold them. A size
   no memory holds -- `reserve(static_cast<std::size_t>(-1) / 2)` -- left it unable to grow again: every later growth threw.

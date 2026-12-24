@@ -206,6 +206,27 @@ TEST(Compression, DecompressionBombBoundedByMax) {
     EXPECT_EQ(out_ok.size(), original.size());
 }
 
+// The data may lie in the pipe the one-shot appends to: its windows move the pipe's storage while zlib still reads (Huly
+// QB-1284). Many windows, so that the pipe moves more than once.
+TEST(Compression, APipesOwnOctetsAreCompressedIntoIt) {
+    const std::string         text = qb::crypto::generate_random_string(100000, qb::crypto::range_alpha_numeric_special);
+    qb::allocator::pipe<char> pipe;
+    pipe << text;
+    const auto size = qb::gzip::compress(pipe, pipe.begin(), pipe.size());
+    ASSERT_EQ(pipe.size(), text.size() + size);
+    EXPECT_EQ(std::string(pipe.begin(), text.size()), text);
+    EXPECT_EQ(qb::gzip::uncompress(pipe.begin() + text.size(), size), text);
+}
+
+TEST(Compression, APipesOwnOctetsAreUncompressedIntoIt) {
+    const std::string         text       = qb::crypto::generate_random_string(300000, qb::crypto::range_alpha_numeric_special);
+    const std::string         compressed = qb::gzip::compress(text.data(), text.size());
+    qb::allocator::pipe<char> pipe;
+    pipe << compressed;
+    ASSERT_EQ(qb::gzip::uncompress(pipe, pipe.begin(), pipe.size()), text.size());
+    EXPECT_EQ(std::string(pipe.begin(), pipe.size()), compressed + text);
+}
+
 // Truncated stream must be rejected (no silent partial output).
 TEST(Compression, TruncatedStreamRejected) {
     std::string original   = qb::crypto::generate_random_string(100000, qb::crypto::range_alpha_numeric_special);

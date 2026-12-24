@@ -616,7 +616,7 @@ compress(Output &output, const char *data, std::size_t size, int level, int wind
  * @brief Specialization of compress for pipe allocator
  *
  * @param output Pipe allocator for the compressed data
- * @param data Pointer to the data to compress
+ * @param data Pointer to the data to compress; a copy of it is read, when it lies in `output` itself (Huly QB-1284)
  * @param size Size of the data in bytes
  * @param level Compression level (1-9, where 9 is max compression)
  * @param window_bits Window size bits with encoding format flag
@@ -672,7 +672,7 @@ uncompress(Output &output, const char *data, std::size_t size, std::size_t max, 
  * @brief Specialization of uncompress for pipe allocator
  *
  * @param output Pipe allocator for the uncompressed data
- * @param data Pointer to the compressed data
+ * @param data Pointer to the compressed data; a copy of it is read, when it lies in `output` itself (Huly QB-1284)
  * @param size Size of the compressed data in bytes
  * @param max Maximum allowed output size (0 for unlimited)
  * @param window_bits Window size bits with encoding format flag
