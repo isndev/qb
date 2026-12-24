@@ -70,7 +70,8 @@ make_wire_alpn(std::vector<std::string> const &protocols) {
 std::size_t       failing_random_fills      = 0;
 std::size_t       failing_connection_writes = 0; ///< the next writes of a connection fail as ngtcp2's NGTCP2_ERR_NOMEM
 bool              answer_alpn_with_noack    = false;
-thread_local bool oracle_attempting         = false; ///< the server's oracle is making its own write attempt: no failure is taken
+std::uint64_t     connection_ids_taken = 0; ///< the ids a connection made from now on lets its peer give it at once; 0: the library's default
+thread_local bool oracle_attempting    = false; ///< the server's oracle is making its own write attempt: no failure is taken
 
 bool
 injected_random_failure() noexcept {
@@ -656,12 +657,30 @@ public:
                     packets = access(*child)->drain_packets();
                 }
                 try {
+                    // Index the child's CURRENT SCID set NOW -- the child's drain_transport() above is
+                    // the very call inside which ngtcp2 mints fresh Source Connection IDs and writes the
+                    // NEW_CONNECTION_ID frames announcing them. Reconciliation used to run only after an
+                    // INBOUND datagram routed to the child, so a client that adopted a freshly announced
+                    // CID without first sending one more packet on the old one missed _server_cid_index,
+                    // fell through to the accept path (where ngtcp2_accept rejects anything that is not
+                    // an Initial), and had every subsequent packet silently dropped -- a handshake the
+                    // client had completed and the server no longer recognised. OpenSSL's QUIC client
+                    // (Debian curl) switches exactly that eagerly and is entitled to: RFC 9000 5.1.1
+                    // lets a peer use any active CID the moment it learns it; ngtcp2-based clients keep
+                    // ACKing on the old CID first, which is why macOS never reproduced the ~3% loss.
+                    // Reconciling here, before the datagrams carrying the announcement are taken from the
+                    // child, closes the window structurally: the CID is routable before the peer can have
+                    // learnt it, and an allocation refused in it leaves them to the child, which the next
+                    // drain serves again -- taken first, they left with ids that nothing routed until the
+                    // child had work once more (Huly QB-1284). Cost is nil on the common path -- reconcile
+                    // exits after one vector comparison when nothing rotated.
+                    reconcile_server_cids(child);
                     if (_packets.empty())
                         _packets.swap(packets);
                     else
                         _packets.insert(_packets.end(), std::make_move_iterator(packets.begin()), std::make_move_iterator(packets.end()));
                 } catch (...) {
-                    // Not taken -- the insert's allocation, before any packet moved: a packet's move cannot throw
+                    // Not taken -- the ids' or the insert's allocation, before any packet moved: a packet's move cannot throw
                     // (asserted above) --: given back whole for the next drain, never lost -- a
                     // connection's CONNECTION_CLOSE among them --; the child's list was just moved out, and the move
                     // back allocates nothing (Huly QB-1283). Settled: it has work again.
@@ -669,22 +688,6 @@ public:
                     settle(*child);
                     throw;
                 }
-                // Index the child's CURRENT SCID set NOW -- the child's drain_transport() above is
-                // the very call inside which ngtcp2 mints fresh Source Connection IDs and writes the
-                // NEW_CONNECTION_ID frames announcing them. Reconciliation used to run only after an
-                // INBOUND datagram routed to the child, so a client that adopted a freshly announced
-                // CID without first sending one more packet on the old one missed _server_cid_index,
-                // fell through to the accept path (where ngtcp2_accept rejects anything that is not
-                // an Initial), and had every subsequent packet silently dropped -- a handshake the
-                // client had completed and the server no longer recognised. OpenSSL's QUIC client
-                // (Debian curl) switches exactly that eagerly and is entitled to: RFC 9000 5.1.1
-                // lets a peer use any active CID the moment it learns it; ngtcp2-based clients keep
-                // ACKing on the old CID first, which is why macOS never reproduced the ~3% loss.
-                // Reconciling here, before the datagrams carrying the announcement are even flushed,
-                // closes the window structurally: the CID is routable before the peer can have
-                // learnt it. Cost is nil on the common path -- reconcile exits after one vector
-                // comparison when nothing rotated.
-                reconcile_server_cids(child);
                 child = next;
             }
         }
@@ -1274,6 +1277,22 @@ private:
         for (auto const &cid : _scid_scratch)
             _cid_key_scratch.push_back(cid_key(cid));
 
+        const auto owns = [&](std::string const &key) {
+            return key == child->_local_cid_key || key == child->_original_dcid_key
+                   || std::find(child->_indexed_scid_keys.begin(), child->_indexed_scid_keys.end(), key) != child->_indexed_scid_keys.end();
+        };
+        // The new keys first, all of them or none: one refused memory left the keys before it in the index, unknown to the child, which
+        // gives its own back when it closes (Huly QB-1284). Nothing after them allocates, and the child's record names them once they are in.
+        try {
+            for (auto const &key : _cid_key_scratch)
+                _server_cid_index.emplace(key, child->_connection_id);
+        } catch (...) {
+            for (auto const &key : _cid_key_scratch)
+                if (auto it = _server_cid_index.find(key); it != _server_cid_index.end() && it->second == child->_connection_id && !owns(key))
+                    _server_cid_index.erase(it);
+            throw;
+        }
+
         // Retire the keys this child no longer advertises. `_local_cid_key` and
         // `_original_dcid_key` are installed by the accept path and must survive rotation, so they
         // are never removed here even if ngtcp2 has retired them as SCIDs.
@@ -1285,10 +1304,7 @@ private:
             if (auto it = _server_cid_index.find(old_key); it != _server_cid_index.end() && it->second == child->_connection_id)
                 _server_cid_index.erase(it);
         }
-        for (auto const &key : _cid_key_scratch)
-            _server_cid_index.emplace(key, child->_connection_id);
-
-        child->_indexed_scid_keys = _cid_key_scratch;
+        child->_indexed_scid_keys.swap(_cid_key_scratch); // in the library's order, as the comparison above reads them
     }
 
     native_backend *
@@ -1660,6 +1676,10 @@ private:
     make_transport_params() const {
         ngtcp2_transport_params params;
         ngtcp2_transport_params_default(&params);
+#ifdef QB_IO_QUIC_TEST_HOOKS
+        if (connection_ids_taken != 0)
+            params.active_connection_id_limit = connection_ids_taken;
+#endif
         params.initial_max_stream_data_bidi_local  = _config.max_stream_data_bidi_local;
         params.initial_max_stream_data_bidi_remote = _config.max_stream_data_bidi_remote;
         params.initial_max_stream_data_uni         = _config.max_stream_data_uni;
@@ -3278,6 +3298,20 @@ public:
         return it == _server_connections.end() ? std::nullopt : std::optional<std::uint64_t>{it->second->_expiry_reads};
     }
     std::uint64_t _expiry_reads = 0;
+    // The connection ids the library takes for the child `connection_id`, those it announced to its peer among them, whatever
+    // the listener's index holds; none when it holds no such child (Huly QB-1284).
+    [[nodiscard]] std::vector<std::string>
+    connection_ids_for_test(std::uint64_t connection_id) const {
+        std::vector<std::string> ids;
+        const auto               it = _server_connections.find(connection_id);
+        if (!_server_parent || it == _server_connections.end() || !it->second->_conn)
+            return ids;
+        std::vector<ngtcp2_cid> cids(conn_get_scid(it->second->_conn, nullptr));
+        conn_get_scid(it->second->_conn, cids.data());
+        for (auto const &cid : cids)
+            ids.push_back(cid_key(cid));
+        return ids;
+    }
     // The deadline a listener keeps for its child `connection_id` (the library's reading after the child's last call); no
     // value when it holds no such child, or keeps it in no heap -- its close listed (Huly QB-1284).
     [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
@@ -3589,6 +3623,11 @@ received_close(backend &peer) {
 }
 
 void
+take_connection_ids(std::uint64_t count) {
+    connection_ids_taken = count;
+}
+
+void
 answer_alpn_with_noack_for_server(bool on) {
     answer_alpn_with_noack = on;
 }
@@ -3616,6 +3655,11 @@ write_attempts(backend &peer, std::uint64_t connection_id) {
 std::optional<std::uint64_t>
 expiry_reads(backend &server, std::uint64_t connection_id) {
     return native(server).expiry_reads_for_test(connection_id);
+}
+
+std::vector<std::string>
+connection_ids(backend &server, std::uint64_t connection_id) {
+    return native(server).connection_ids_for_test(connection_id);
 }
 
 void
