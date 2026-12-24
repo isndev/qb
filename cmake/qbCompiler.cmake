@@ -518,7 +518,7 @@ if(QB_SANITIZE)
             qb_status_message("Sanitizers enabled (MSVC): address (build-wide: MSVC cannot link mixed ASan/non-ASan objects)")
 
             # Name what was DROPPED, not only what was kept. The `sanitize` preset asks for
-            # `address,undefined` and MSVC has no UBSan, so half the request disappears here.
+            # `address,undefined,vptr` and MSVC has no UBSan: only the first of the three is left.
             # The status line above says "address", which IMPLIES it -- and an implication is
             # not a report: GUARDRAILS.md tells an agent to "run sanitize (ASan+UBSan)", so a
             # green Windows run was readable as UBSan coverage that never existed. A leg that
@@ -527,8 +527,8 @@ if(QB_SANITIZE)
             string(REPLACE "," ";" _qb_san_requested "${QB_SANITIZE}")
             list(REMOVE_ITEM _qb_san_requested "address")
             if(_qb_san_requested)
-                # ONE argument: qb_warning_message() forwards its ARGN, and CMake joins a
-                # multi-argument call with ';' -- which printed ";was honoured as ADDRESS ONLY".
+                # ONE argument, and no ';' in it: qb_warning_message() forwards its ARGN, which CMake joins with ';'.
+                list(JOIN _qb_san_requested ", " _qb_san_requested)
                 qb_warning_message("MSVC has no ${_qb_san_requested} sanitizer — QB_SANITIZE='${QB_SANITIZE}' was honoured as ADDRESS ONLY. Do not report this build as covering them.")
             endif()
             unset(_qb_san_requested)

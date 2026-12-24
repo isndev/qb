@@ -104,10 +104,10 @@
     {
       "name": "sanitize",
       "displayName": "Sanitizers (ASan + UBSan)",
-      "description": "Standalone qb Debug build with AddressSanitizer and UndefinedBehaviorSanitizer.",
+      "description": "Standalone qb Debug build with AddressSanitizer and UndefinedBehaviorSanitizer. The list the sanitize lane runs: vptr is named because clang 21 took that check out of undefined.",
       "inherits": "debug",
       "cacheVariables": {
-        "QB_SANITIZE": "address,undefined"
+        "QB_SANITIZE": "address,undefined,vptr"
       }
     },
     {
