@@ -669,8 +669,8 @@ policy.
   the kernel holds back, and carries nothing of the deadline a blocking pass waits for (under Fixed: the two io_uring
   entries of Huly QB-1283, which had put that on every pass). Over a quiet ring it calls nothing. Instructions per
   `listener::run(EVRUN_NOWAIT)`, 3.3.0 then now, g++ 14 on x86-64, counted with callgrind: one quiet descriptor 344
-  then 313; one ready descriptor 650 then 645; eight ready 2435 then 2388; a timer due beside a quiet descriptor 490
-  then 455. No allocation in any of them, as in 3.3.0. The epoll passes are the next entry's. The loop's own cases are
+  then 313; one ready descriptor 650 then 643; eight ready 2435 then 2393; a timer due beside a quiet descriptor 490
+  then 454. No allocation in any of them, as in 3.3.0. The epoll passes are the next entry's. The loop's own cases are
   in qev's suite.
 
 - **The epoll pass reads the events of a wait through a pointer (Huly QB-1284).** The events were read by index from
@@ -679,7 +679,7 @@ policy.
   The address is read once and a pointer walks the events, entered only when the wait gave some: 1113 with clang 19.
   Instructions per `listener::run(EVRUN_NOWAIT)`, 3.3.0 then now, g++ 14 on x86-64, counted with callgrind: one quiet
   descriptor 400 then 399; one ready descriptor 541 then 533; eight ready 1472 then 1415; a timer due beside a quiet
-  descriptor 546 then 541; eight timers due 1943 then 1903. No allocation in any of them.
+  descriptor 546 then 540; eight timers due 1943 then 1902. No allocation in any of them.
 
 - **QUIC reads and flow-control credits share a deadline sample with the next write (Huly QB-1284).**
   When a read or a credit already requires a write, the listener can wait for that write to sample the deadline.

@@ -566,8 +566,8 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
     int submitted;
     /* qev (Huly QB-1283): the pass's changes are submitted here, after ev_run sized the wait -- a descriptor refused
      * now (io_submit's EBADF in a build without assertions, or epoll's ENOSPC / ENOMEM in the EINVAL fallback below, in
-     * every build) is killed, its watchers told EV_ERROR, and this pass does not then wait for it */
-    unsigned int const pending_before = timeout > 0. ? ev_pending_count(EV_A) : 0U;
+     * every build) is killed, its watchers told EV_ERROR, and this pass does not then wait for it: the change list,
+     * empty as a pass that waits comes here, holds it (as in ev_run) */
 
     /* first phase: submit new iocbs */
 
@@ -640,7 +640,7 @@ linuxaio_poll(EV_P_ ev_tstamp timeout) {
 
     linuxaio_submitcnt = 0;
 
-    if (timeout > 0. && ev_pending_count(EV_A) != pending_before)
+    if (ecb_expect_false(fdchangecnt))
         timeout = EV_TS_CONST(0.); /* a kill at submission: its EV_ERROR is pending */
 
     /* second phase: fetch and parse events */

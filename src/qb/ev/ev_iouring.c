@@ -546,11 +546,10 @@ iouring_enter_getevents(EV_P) {
  * by fd_event, as always -- that change arms its poll again. A reading can also take the completion of the descriptor
  * whose change is being made, as its POLL_REMOVE asks for an entry: that change and the next reify then arm a poll each,
  * of one generation, and its handler can be called with nothing to read, which libev allows (ev.pod, "spurious"
- * readiness notifications). What was told must not wait behind a blocking pass: ev_run cuts the wait of a pass whose
- * reify left something pending, and a descriptor armed again here, with no event to feed, leaves nothing pending -- so
- * the loop's own timerfd watcher is fed, whose callback reads the timerfd, finds no expiry and leaves the standing
- * deadline alone. A blocking pass refused in its own submission is told through the timeout and the deadline it handed
- * (iouring_enter_submit_inline()). */
+ * readiness notifications). What was told must not wait behind a blocking pass: ev_run lets no pass wait whose reify
+ * left something in the change list, where a reading puts every descriptor it feeds or kills, and every one it asks
+ * to arm again but those this reify has still to arm. A blocking pass refused in its own submission is told through the
+ * timeout and the deadline it handed (iouring_enter_submit_inline()). */
 ecb_noinline ecb_cold static unsigned
 iouring_submit_busy(EV_P) {
     int      tfd_fired = 0;
@@ -566,9 +565,6 @@ iouring_submit_busy(EV_P) {
         errno = EBUSY; /* the caller's error: the entry above answered in between */
         return 0;
     }
-
-    if (told)
-        ev_feed_event(EV_A_ & iouring_tfd_w, EV_CUSTOM);
 
     return told + 1;
 }
