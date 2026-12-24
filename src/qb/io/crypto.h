@@ -1147,8 +1147,10 @@ namespace detail {
  * @brief What a call of `qb::crypto` or `qb::jwt` does with the thread's OpenSSL error queue (Huly QB-1284).
  *
  * These calls are paid for each message, so one that succeeds makes no call into the queue: it runs what it ran in
- * 3.3.0, and leaves nothing there, since OpenSSL queues nothing for a call it serves. Nothing is read before the call
- * either, so a call OpenSSL refuses cannot tell the entries it queued from entries the thread's queue already held.
+ * 3.3.0, and leaves nothing there, since OpenSSL queues nothing for a call it serves. (The one-shot digests of a
+ * string -- `md5()`, `sha1()`, `sha256()`, `sha512()` --, which ignored OpenSSL's answer, look at the last round's
+ * once: two to four instructions a call, none a round.) Nothing is read before the call either, so a call OpenSSL
+ * refuses cannot tell the entries it queued from entries the thread's queue already held.
  * `failed()` is what such a call does, in one place: it reads the queue's OLDEST entry -- the call's own first when
  * the queue was empty before it, the reason 3.3.0 named: "rsa routines::digest too big for rsa key", where the call's
  * last entry is "Provider routines::RSA lib" -- and leaves the queue EMPTY. After a call OpenSSL refused, whether it
@@ -1189,8 +1191,9 @@ public:
     }
     /// failed(), then `what`, `name` and `then` followed by OpenSSL's text for the entry ("Failed to parse PEM key:
     /// error:1E08010C:DECODER routines::unsupported"). The queue is emptied before the text is built: an allocation
-    /// that fails here leaves neither an entry nor a mark.
-    [[nodiscard]] std::string reason(std::string_view what = {}, std::string_view name = {}, std::string_view then = {}) const;
+    /// that fails here leaves neither an entry nor a mark. The parts are C strings, a word each: the call, made on a
+    /// refusal alone, passes them in registers, and puts nothing on the stack of the member that makes it.
+    [[nodiscard]] std::string reason(const char *what = "", const char *name = "", const char *then = "") const;
 };
 
 /**

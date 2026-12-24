@@ -33,23 +33,19 @@ namespace qb {
 // memory BIO. BIO_new_mem_buf and BIO_read take an int length, so text past INT_MAX is decoded chunk by
 // chunk (Huly QB-973); base64 decodes quantum by quantum, so the chunks' outputs concatenate to the decode
 // of the whole, and text up to INT_MAX is one chunk, exactly the former single call.
-// Returns the bytes written (0 when nothing decodes) or -1 on an OpenSSL failure.
+// Returns the bytes written (0 when nothing decodes) or -1 on an OpenSSL failure, whose entries its caller takes off
+// the thread's queue on that branch (detail::openssl_error_drain, crypto.h).
 static int
 base64_decode_chunk(const char *text, int length, unsigned char *out, std::size_t capacity) noexcept {
-    const detail::openssl_error_drain errors; // paid per message: nothing before the call, nothing left after a refusal
-    const detail::openssl_ptr<BIO>    chain{BIO_new(BIO_f_base64())};
-    BIO *const                        source = BIO_new_mem_buf(text, length);
+    const detail::openssl_ptr<BIO> chain{BIO_new(BIO_f_base64())};
+    BIO *const                     source = BIO_new_mem_buf(text, length);
     if (!chain || !source) {
         BIO_free(source); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        errors.failed();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return -1;        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     BIO_set_flags(chain.get(), BIO_FLAGS_BASE64_NO_NL);
     BIO_push(chain.get(), source); // the chain, `source` with it, is owned by its head from here
-    const int read = BIO_read(chain.get(), out, static_cast<int>(capacity < detail::openssl_max_chunk ? capacity : detail::openssl_max_chunk));
-    if (read < 0)
-        errors.failed();
-    return read;
+    return BIO_read(chain.get(), out, static_cast<int>(capacity < detail::openssl_max_chunk ? capacity : detail::openssl_max_chunk));
 }
 
 // Base64-encodes `len` bytes into `out`: exactly (len + 2) / 3 * 4 characters, the standard alphabet, '='
@@ -92,7 +88,7 @@ crypto::base64::decode(const std::string &base64) noexcept {
         const int read =
             base64_decode_chunk(base64.data() + offset, length, reinterpret_cast<unsigned char *>(ascii.data()) + total, ascii.size() - total);
         if (read < 0)
-            return false;
+            return detail::openssl_error_drain{}.refused();
         total += static_cast<std::size_t>(read);
         return true;
     });
@@ -106,7 +102,6 @@ crypto::base64::decode(const std::string &base64) noexcept {
 
 std::string
 crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
-    const detail::openssl_error_drain     errors;
     const detail::openssl_ptr<EVP_MD_CTX> context{EVP_MD_CTX_new()};
     std::string                           hash;
 
@@ -121,21 +116,25 @@ crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
         // uninitialized and hash.resize(hash_len) could request a garbage size.
         // Treat failure as an empty hash (fail-closed, matching the empty
         // result returned when the context/init fails above).
-        if (EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(hash.data()), &hash_len) == 1)
+        if (EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(hash.data()), &hash_len) == 1) {
             hash.resize(hash_len);
-        else
-            hash.clear();
+            return hash;
+        }
+        hash.clear();
     }
-    if (hash.empty())
-        errors.failed(); // OpenSSL refused the digest (a provider that does not serve it, an allocation): nothing of it stays
+    // OpenSSL refused the context, the digest or its end, and nothing of that stays in the thread's queue (Huly
+    // QB-1284). A stream that ends in error is no refusal: what was read is digested, the digest of nothing included.
+    detail::openssl_error_drain{}.failed();
     return hash;
 }
 
-// A one-shot digest answers nullptr when OpenSSL refuses it -- a provider that does not serve the digest, an allocation
-// --: nothing of the refusal stays in the thread's queue (Huly QB-1284). The hash is then what 3.3.0 returned.
+// The one-shot digests below answer nullptr when OpenSSL refuses them -- a provider that does not serve the digest,
+// an allocation. `last` is the answer of the last round: looked at once, after the rounds, so that a round runs what
+// it ran in 3.3.0; nothing of the refusal stays in the thread's queue (Huly QB-1284), and the hash is what 3.3.0
+// returned. A provider refuses every round or none.
 static void
-digested(const unsigned char *done) noexcept {
-    if (!done)
+digested(const unsigned char *last) noexcept {
+    if (!last)
         detail::openssl_error_drain{}.failed();
 }
 
@@ -147,22 +146,26 @@ crypto::md5(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(MD5_DIGEST_LENGTH);
-    digested(MD5(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+    const unsigned char *last =
+        MD5(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(MD5(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = MD5(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
 /// Returns md5 hash value from input stream.
 std::string
 crypto::md5(std::istream &stream, std::size_t iterations) noexcept {
-    std::string hash = evp(stream, EVP_get_digestbyname("MD5"));
+    std::string          hash = evp(stream, EVP_get_digestbyname("MD5"));
+    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(MD5(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = MD5(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 DISABLE_WARNING_POP
@@ -173,22 +176,26 @@ crypto::sha1(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA_DIGEST_LENGTH);
-    digested(SHA1(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+    const unsigned char *last =
+        SHA1(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
 /// Returns sha1 hash value from input stream.
 std::string
 crypto::sha1(std::istream &stream, std::size_t iterations) noexcept {
-    std::string hash = evp(stream, EVP_get_digestbyname("SHA1"));
+    std::string          hash = evp(stream, EVP_get_digestbyname("SHA1"));
+    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA1(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
@@ -198,22 +205,26 @@ crypto::sha256(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA256_DIGEST_LENGTH);
-    digested(SHA256(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+    const unsigned char *last =
+        SHA256(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
 /// Returns sha256 hash value from input stream.
 std::string
 crypto::sha256(std::istream &stream, std::size_t iterations) noexcept {
-    std::string hash = evp(stream, EVP_get_digestbyname("SHA256"));
+    std::string          hash = evp(stream, EVP_get_digestbyname("SHA256"));
+    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA256(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
@@ -223,22 +234,26 @@ crypto::sha512(const std::string &input, std::size_t iterations) noexcept {
     std::string hash;
 
     hash.resize(SHA512_DIGEST_LENGTH);
-    digested(SHA512(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+    const unsigned char *last =
+        SHA512(reinterpret_cast<const unsigned char *>(&input[0]), input.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
 /// Returns sha512 hash value from input stream.
 std::string
 crypto::sha512(std::istream &stream, std::size_t iterations) noexcept {
-    std::string hash = evp(stream, EVP_get_digestbyname("SHA512"));
+    std::string          hash = evp(stream, EVP_get_digestbyname("SHA512"));
+    const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // evp() answered for the stream's own digest
 
     for (std::size_t c = 1; c < iterations; ++c)
-        digested(SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0])));
+        last = SHA512(reinterpret_cast<const unsigned char *>(&hash[0]), hash.size(), reinterpret_cast<unsigned char *>(&hash[0]));
 
+    digested(last);
     return hash;
 }
 
@@ -298,11 +313,11 @@ crypto::base64_decode(const std::string &input) {
     if (!detail::for_each_openssl_chunk(input.size(), [&](std::size_t offset, int length) {
             const int read = base64_decode_chunk(input.data() + offset, length, decoded.data() + total, decoded.size() - total);
             if (read < 0)
-                return false;
+                return detail::openssl_error_drain{}.refused();
             total += static_cast<std::size_t>(read);
             return true;
         })) {
-        throw std::runtime_error("Error reading BIO"); // base64_decode_chunk() emptied the queue
+        throw std::runtime_error("Error reading BIO");
     }
     decoded.resize(total);
     return decoded;
@@ -401,8 +416,7 @@ crypto::generate_secure_random_string(std::size_t len, std::string_view range) {
     return result;
 }
 
-// detail::openssl_error_drain (crypto.h; Huly QB-1284). Defined here, after every other function: a unit that compiles
-// this file alone links them, and adding them moved none of the lines the documentation cites.
+// detail::openssl_error_drain (crypto.h; Huly QB-1284), defined in this file: a unit that compiles it alone links them.
 
 // What a call paid per message does to the thread's queue when OpenSSL refuses it: the ONE place that decides it. The
 // queue's oldest entry is the reason -- 3.3.0's choice --, and the queue is left empty.
@@ -416,13 +430,16 @@ detail::openssl_error_drain::failed() const noexcept {
 // failed() first, which cannot throw and empties the queue: the text is built from the code alone, so an allocation
 // refused below leaves neither an entry nor a mark.
 std::string
-detail::openssl_error_drain::reason(std::string_view what, std::string_view name, std::string_view then) const {
+detail::openssl_error_drain::reason(const char *what, const char *name, const char *then) const {
     const unsigned long oldest = failed();
     char                text[256];
     ERR_error_string_n(oldest, text, sizeof(text));
-    std::string message;
-    message.reserve(what.size() + name.size() + then.size() + std::char_traits<char>::length(text));
-    return message.append(what).append(name).append(then).append(text);
+    const std::string_view parts[] = {what, name, then, text};
+    std::string            message;
+    message.reserve(parts[0].size() + parts[1].size() + parts[2].size() + parts[3].size());
+    for (const auto part : parts)
+        message.append(part);
+    return message;
 }
 
 } // namespace qb

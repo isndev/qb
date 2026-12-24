@@ -4473,7 +4473,10 @@ policy.
   program that only had to wait for its peer read `SSL_ERROR_SSL`, and was closed. Now:
   - A call that succeeds makes no call into the queue, and OpenSSL queues nothing for a call it serves: the queue is
     as the call found it -- what the program or a failed TLS call left there, in order, under its marks. A census case
-    holds it for every call.
+    holds it for every call. It runs what it ran in 3.3.0: counted (callgrind, x86-64, OpenSSL 3.5.7, g++ 14.2 and
+    clang 19.1), a 64-octet AES-256-CBC or ChaCha20-Poly1305 decryption runs the instructions of 3.3.0 one for one
+    (5 406 and 7 770 with g++). The one-shot digests of a string (`md5()`, `sha1()`, `sha256()`, `sha512()`), which
+    ignored OpenSSL's answer, look at the last round's once: two to four instructions a call, none a round.
   - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
     key, an empty stream digest -- reads the queue's OLDEST entry and leaves the queue EMPTY (see Changed). From a queue
     that was empty, that entry is the call's own first, and the message is 3.3.0's, word for word: "rsa routines::digest
@@ -4482,8 +4485,9 @@ policy.
     and the same work whatever the plaintext held. A call that queued nothing names OpenSSL's text for no error,
     `hmac()` given an empty key.
   - An AEAD tag that does not verify (`decrypt()`'s empty result, `verify_token()`, `decrypt_with_metadata()`), which a
-    peer sends at will, runs what it ran in 3.3.0 plus one call into the queue, which finds nothing; where it finds an
-    entry -- one queued for the tag, one the program had left -- the queue is emptied as after any other refusal.
+    peer sends at will, runs what it ran in 3.3.0 plus one call into the queue, which finds nothing (6 038 to 6 265
+    instructions for 64 octets of AES-256-GCM); where it finds an entry -- one queued for the tag, one the program had
+    left -- the queue is emptied as after any other refusal.
   - The queue is emptied before the exception's text is built: an allocation refused there leaves neither an entry nor a
     mark.
 
