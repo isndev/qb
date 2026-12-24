@@ -1700,6 +1700,13 @@ protected:
 
     QB__DECL static void reregister_descriptor(socket_type s, fd_set *fds);
 
+    /// accept_n(), the connection handed over in `accepted`, which holds none. Its descriptor has the SIGPIPE guard from
+    /// there: the constructor that takes a descriptor would ask macOS for it again.
+    int
+    accept_into(socket &accepted) const {
+        return accept_n(accepted.fd);
+    }
+
 private:
     socket_type fd;
 #if defined(_WIN32)

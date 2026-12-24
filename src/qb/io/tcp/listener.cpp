@@ -28,12 +28,25 @@
 
 namespace qb::io::tcp {
 
+listener &
+listener::operator=(listener &&other) noexcept {
+    io::socket::operator=(std::move(other));
+    std::swap(_is_unix, other._is_unix); // known of the socket, it goes with it
+    return *this;
+}
+
 int
 listener::listen(io::endpoint const &ep, listen_options const &opts) noexcept {
-    const auto ret = pserve(ep, opts.reuse_port);
-    if (!ret && ep.af() != AF_UNIX)
-        set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
-    return ret;
+    static constexpr int on = 1;
+    if (const auto failed = pserve(ep, opts.reuse_port))
+        return failed;
+    if (ep.af() == AF_UNIX) {
+        _is_unix = true;
+        return 0;
+    }
+    _is_unix = false;
+    set_optval(IPPROTO_TCP, TCP_NODELAY, on);
+    return 0;
 }
 
 int
@@ -100,20 +113,21 @@ listener::accept() const noexcept {
 
 int
 listener::accept(tcp::socket &sock) const noexcept {
-    socket_type nt_sock = qb::io::inet::invalid_socket;
+    static constexpr int on = 1;
+    io::socket           accepted;
 
-    auto ret = io::socket::accept_n(nt_sock);
+    auto ret = accept_into(accepted);
     // No descriptor left for the connection waiting in the backlog. The sockets this thread's loop is closing after
     // their peer hold some, as a courtesy to those peers: they are closed at once, oldest first, and the accept is
     // made again -- an acceptor that only retried would spin on a readable listener until their bound (Huly QB-1270).
     // Not where the system dropped the refused connection (refused_connection_stays_queued): the error is returned
     // as it came, and the next connection finds the descriptors.
-    if (async::detail::out_of_descriptors(ret) && async::detail::release_closing_sockets() != 0 && refused_connection_stays_queued)
-        ret = io::socket::accept_n(nt_sock);
+    if (ret && async::detail::out_of_descriptors(ret) && async::detail::release_closing_sockets() != 0 && refused_connection_stays_queued)
+        ret = accept_into(accepted);
     if (!ret) {
-        sock = nt_sock;
-        // A Unix connection refuses it, harmlessly: asking its family first would cost every TCP one a system call.
-        sock.set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
+        sock = std::move(accepted);
+        if (!_is_unix)
+            sock.set_optval(IPPROTO_TCP, TCP_NODELAY, on);
     }
     return ret;
 }
