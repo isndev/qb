@@ -232,12 +232,22 @@ chain_of_the_peer(X509_STORE_CTX *ctx, bool of_a_client) noexcept {
     return found;
 }
 
-/// The root of a chain Windows built, ROOT's own copy of it; null when Windows refuses the chain for the role. A date is
-/// no refusal here: OpenSSL reads every date of the chain itself, and says so with its own code.
+/// The root of a chain Windows built, ROOT's own copy of it, or null. Each root given ends a chain that Windows accepts whole
+/// for that role at that date, or one it refuses for the date of the peer's own certificate alone, which OpenSSL refuses by
+/// itself, unless the program told it to read no date.
+///
+/// Proof: OpenSSL may verify another chain than this one, through another certificate of the same issuer. The peer's own is
+/// in each of them, and OpenSSL reads its dates. A date on any other, the root included, is one OpenSSL may never read: no
+/// root is given for it.
 owned<X509>
 root_trusted_by(CERT_CHAIN_CONTEXT const *chain, HCERTSTORE roots, bool of_a_client) noexcept {
-    if ((chain->TrustStatus.dwErrorStatus & ~static_cast<DWORD>(CERT_TRUST_IS_NOT_TIME_VALID)) != 0)
+    if (chain->cChain != 1 || (chain->TrustStatus.dwErrorStatus & ~static_cast<DWORD>(CERT_TRUST_IS_NOT_TIME_VALID)) != 0)
         return nullptr;
+    // From the peer's certificate to the root, one alone being both. A second path would be that of a signed list's signer.
+    CERT_SIMPLE_CHAIN const *const path = chain->rgpChain[0];
+    for (DWORD i = 1; i < path->cElement; ++i)
+        if (path->rgpElement[i]->TrustStatus.dwErrorStatus != 0)
+            return nullptr;
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA tls{}; // with no server name: OpenSSL compares it, with its own code
     tls.cbSize     = sizeof(tls);
     tls.dwAuthType = of_a_client ? AUTHTYPE_CLIENT : AUTHTYPE_SERVER;
@@ -249,7 +259,6 @@ root_trusted_by(CERT_CHAIN_CONTEXT const *chain, HCERTSTORE roots, bool of_a_cli
     answer.cbSize = sizeof(answer);
     if (!::CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &asked, &answer) || answer.dwError != 0)
         return nullptr;
-    CERT_SIMPLE_CHAIN const *const  path = chain->rgpChain[0];
     owned<CERT_CONTEXT const> const root{::CertFindCertificateInStore(roots, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING,
                                                                       path->rgpElement[path->cElement - 1]->pCertContext, nullptr)};
     if (!root)

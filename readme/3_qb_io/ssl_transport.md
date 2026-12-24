@@ -529,13 +529,23 @@ it may sign for, the date it stops -- are applied by Windows.
 - **Nothing is downloaded, and no revocation is checked.** Windows fetches some authorities only when one of its own
   programs first needs them. A server whose authority is not in `ROOT` yet is refused with code 20: name a CA file for
   it.
-- **The errors are OpenSSL's, unchanged:** 62 for a wrong name, 10 for an expired certificate, 20 for an authority nobody
-  trusts. If a call to Windows fails, nothing is added, the peer is refused with code 20, and the next connection asks
-  again.
+- **The errors are OpenSSL's codes.** For a peer that Windows judges:
+
+  | What is wrong | Code |
+  | --- | --- |
+  | The name is not the server's | 62 |
+  | The peer's own certificate has expired, and nothing else is wrong | 10 |
+  | The peer's own certificate is not valid yet, and nothing else is wrong | 9 |
+  | An issuer or the root is out of date, whatever the peer's own date | 20 |
+  | Windows refuses the peer, an issuer or the root for another reason, or nobody trusts the authority | 20 |
+  | A call to Windows failed: nothing is added, and the next connection asks again | 20 |
+
+  Where the table says 20, it is 19 when the peer sent its root too. A chain that leads to an authority of your own keeps
+  the codes it had: 10 for any of its certificates that has expired.
 - **`ROOT` is followed.** An authority an administrator adds, removes or limits while the program runs counts for the
   verifications that follow, a moment later: Windows tells the process of the change, in milliseconds as a rule.
-- **Not tested here:** an authority in Windows' `Disallowed` store, or one a group policy distrusts, is refused by Windows
-  as its documentation says. qb's tests do not write in those places.
+- **What Windows disallows is refused, with code 20:** a peer, an issuer or a root in the store `Disallowed`, where the
+  user, an administrator or a group policy put it. Another certificate of the same issuer does not bring it back.
 
 What it costs, as orders of magnitude on one machine: about a millisecond more for a connection that Windows has to
 judge, and some tens of milliseconds once, for the first of the process. A session resumed with `resume()` verifies

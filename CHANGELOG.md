@@ -1765,7 +1765,8 @@ policy.
   call `trust_system()`.
   What does not change: a chain that leads to an authority of the program's own is verified with the searches of
   3.3.0, and Windows is not asked; `SSL_CERT_FILE` and `SSL_CERT_DIR`, where one is set, are trusted
-  alone; the codes are OpenSSL's -- 62 for a wrong name, 10 for an expired certificate, 20 for an authority nobody trusts;
+  alone; the codes are OpenSSL's -- 62 for a wrong name, 10 when the peer's own certificate has expired, 20 for an
+  authority nobody trusts, and for a chain that Windows refuses because an issuer or its root is out of date;
   a call to Windows that fails adds nothing, and the next connection asks again. Nothing is downloaded and no revocation
   is checked: a server whose authority Windows has not fetched yet is refused with 20. An authority removed from `ROOT`
   while the program runs is refused a moment later, once Windows has told the process.

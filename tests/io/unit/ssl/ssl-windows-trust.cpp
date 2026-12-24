@@ -28,10 +28,12 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <sddl.h>
 #include <wincrypt.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -52,7 +54,7 @@
 #include <qb/io/tcp/ssl/context.h>
 #include <qb/io/tcp/ssl/socket.h>
 
-#pragma comment(lib, "advapi32.lib") // RegLoadAppKeyW
+#pragma comment(lib, "advapi32.lib") // the registry
 
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/tls_pump.h"
@@ -72,23 +74,26 @@ enum class call {
     policy,
     find_root,
     status_refuses,
-    policy_refuses
+    policy_refuses,
+    root_by_a_list
 };
 
 /// What stands for Windows' ROOT, and what was asked of it.
 struct {
-    HCERTSTORE        root   = nullptr; ///< the store of the case
-    HCERTCHAINENGINE  engine = nullptr; ///< trusts `root` alone
-    HCERTSTORE        handle = nullptr; ///< what qb was handed as ROOT, once a process
-    HCERTSTORE        kept   = nullptr; ///< `handle`, once qb keeps it for the process
-    HKEY              key    = nullptr; ///< where that ROOT is kept, for the case that changes it; else it is `root`
-    std::atomic<call> failing{call::none};
-    std::atomic<int>  opened{0};   ///< openings of ROOT
-    std::atomic<int>  searched{0}; ///< searches in ROOT
-    std::atomic<int>  asked{0};    ///< chains Windows was asked for
-    std::atomic<int>  held{0};     ///< stores, certificates and chains handed out and not given back; ROOT, kept, is not one
-    std::atomic<bool> dated{false};
-    FILETIME          date{};
+    HCERTSTORE          root   = nullptr; ///< the store of the case
+    HCERTSTORE          others = nullptr; ///< what stands for Windows' own store of intermediate authorities
+    HCERTCHAINENGINE    engine = nullptr; ///< trusts `root` alone
+    HCERTSTORE          handle = nullptr; ///< what qb was handed as ROOT, once a process
+    HCERTSTORE          kept   = nullptr; ///< `handle`, once qb keeps it for the process
+    HKEY                key    = nullptr; ///< where that ROOT is kept, for the case that changes it; else it is `root`
+    std::atomic<call>   failing{call::none};
+    std::atomic<int>    opened{0};   ///< openings of ROOT
+    std::atomic<int>    searched{0}; ///< searches in ROOT
+    std::atomic<int>    asked{0};    ///< chains Windows was asked for
+    std::atomic<int>    held{0};     ///< stores, certificates and chains handed out and not given back; ROOT, kept, is not one
+    std::atomic<bool>   dated{false};
+    FILETIME            date{};
+    PCERT_SIMPLE_CHAIN *one_path = nullptr; ///< the path of a chain that was made two
 } windows;
 
 thread_local bool chain_of_a_client = false; ///< the role this thread last asked a chain for
@@ -105,6 +110,17 @@ Handle
 handed(Handle handle) {
     windows.held += handle != nullptr ? 1 : 0;
     return handle;
+}
+
+/// Whether Windows' `certificate` is `x`.
+bool
+same(PCCERT_CONTEXT certificate, X509 *x) {
+    unsigned char *der  = nullptr;
+    int const      size = i2d_X509(x, &der);
+    bool const     yes  = size > 0 && certificate->cbCertEncoded == static_cast<DWORD>(size)
+                          && std::memcmp(certificate->pbCertEncoded, der, static_cast<std::size_t>(size)) == 0;
+    OPENSSL_free(der);
+    return yes;
 }
 
 } // namespace ssl_windows_trust_test
@@ -215,12 +231,25 @@ seam_CertGetCertificateChain(HCERTCHAINENGINE engine, PCCERT_CONTEXT peer, LPFIL
         for (DWORD i = 0; i <= (*chain)->cLowerQualityChainContext; ++i)
             const_cast<CERT_CHAIN_CONTEXT *>(i == 0 ? *chain : (*chain)->rgpLowerQualityChainContext[i - 1])->TrustStatus.dwErrorStatus |=
                 CERT_TRUST_IS_EXPLICIT_DISTRUST;
+    if (done && windows.failing == call::root_by_a_list) {
+        // Windows can trust a root by a signed list, whose signer's chain follows the peer's: here the peer's own once more.
+        static PCERT_SIMPLE_CHAIN both[2];
+        EXPECT_EQ((*chain)->cLowerQualityChainContext, 0u);
+        windows.one_path = (*chain)->rgpChain;
+        both[0] = both[1]                                  = windows.one_path[0];
+        const_cast<CERT_CHAIN_CONTEXT *>(*chain)->rgpChain = both;
+        const_cast<CERT_CHAIN_CONTEXT *>(*chain)->cChain   = 2;
+    }
     return done;
 }
 
 void WINAPI
 seam_CertFreeCertificateChain(PCCERT_CHAIN_CONTEXT chain) {
     --windows.held;
+    if (windows.failing == call::root_by_a_list) { // given back as Windows made it
+        const_cast<CERT_CHAIN_CONTEXT *>(chain)->rgpChain = windows.one_path;
+        const_cast<CERT_CHAIN_CONTEXT *>(chain)->cChain   = 1;
+    }
     ::CertFreeCertificateChain(chain);
 }
 
@@ -336,26 +365,40 @@ put(HCERTSTORE store, X509 *x) {
     return added;
 }
 
-/// Windows for one case: a ROOT of this process's memory that holds `roots`, `limited` applied to each. The environment
-/// names no location of OpenSSL's. What was handed out is given back when it goes.
+/// `set`, for `one` alone.
+limit
+only(identity const &one, limit const &set) {
+    return [=](PCCERT_CONTEXT certificate) {
+        if (same(certificate, one.x509.get()))
+            set(certificate);
+    };
+}
+
+/// Windows for one case: a ROOT of this process's memory that holds `roots`, a store of its own that holds `others`,
+/// authorities it knows and does not trust by themselves, and `limited` applied to each. The environment names no location
+/// of OpenSSL's. What was handed out is given back when it goes.
 class a_windows {
 public:
-    explicit a_windows(std::vector<identity> const &roots, limit const &limited = {}) {
+    explicit a_windows(std::vector<identity> const &roots, limit const &limited = {}, std::vector<identity> const &others = {}) {
         for (char const *const name : {X509_get_default_cert_file_env(), X509_get_default_cert_dir_env()}) {
             char const *const value = std::getenv(name);
             _before.emplace_back(name, value ? value : "");
             ::_putenv_s(name, "");
         }
-        windows.root = ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
-        for (auto const &root : roots) {
-            PCCERT_CONTEXT const kept = put(windows.root, root.x509.get());
-            if (limited)
-                limited(kept);
-            ::CertFreeCertificateContext(kept);
+        for (auto const &[store, certificates] : {std::pair{&windows.root, &roots}, std::pair{&windows.others, &others}}) {
+            *store = ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+            for (auto const &one : *certificates) {
+                PCCERT_CONTEXT const kept = put(*store, one.x509.get());
+                if (limited)
+                    limited(kept);
+                ::CertFreeCertificateContext(kept);
+            }
         }
         CERT_CHAIN_ENGINE_CONFIG config{};
-        config.cbSize         = sizeof(config);
-        config.hExclusiveRoot = windows.root;
+        config.cbSize             = sizeof(config);
+        config.hExclusiveRoot     = windows.root;
+        config.cAdditionalStore   = 1;
+        config.rghAdditionalStore = &windows.others;
         EXPECT_TRUE(::CertCreateCertificateChainEngine(&config, &windows.engine));
         windows.failing = call::none;
         windows.opened = windows.searched = windows.asked = 0;
@@ -370,7 +413,9 @@ public:
         windows.failing = call::none;
         ::CertFreeCertificateChainEngine(windows.engine);
         ::CertCloseStore(windows.root, 0);
+        ::CertCloseStore(windows.others, 0);
         windows.root   = nullptr;
+        windows.others = nullptr;
         windows.engine = nullptr;
         for (auto const &[name, value] : _before)
             ::_putenv_s(name.c_str(), value.c_str());
@@ -607,6 +652,10 @@ TEST_P(ALimitOfARoot, IsWindowsAnswer) {
         auto const end = of_a_client ? server_verifies(peer, {pki().issuer}) : client_verifies(peer, {pki().issuer});
         EXPECT_EQ(end, trusts ? accepted : nobody_trusts_it);
         EXPECT_EQ(windows.asked, 1) << "Windows is asked once a verification";
+        // The same peer, expired: a limit is not taken for its date, those that stop the root at a date no more than the others.
+        identity const late     = made("localhost", &pki().issuer, of_a_client ? kind::client : kind::server, -100 * day, -day);
+        auto const     late_end = of_a_client ? server_verifies(late, {pki().issuer}) : client_verifies(late, {pki().issuer});
+        EXPECT_EQ(late_end, trusts ? (ended{false, X509_V_ERR_CERT_HAS_EXPIRED}) : nobody_trusts_it);
     }
 }
 
@@ -742,6 +791,147 @@ TEST(SslWindowsTrust, ThePeersOwnCopiesOfARootDoNotHideWindows) {
     }
     a_windows const here({pki().root});
     EXPECT_EQ(client_verifies(alone, {}), (ended{false, X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT}));
+}
+
+/// A server and a client of one issuer, with the same dates. end() says how each is judged: by Windows, then by the other end.
+struct in_both_roles {
+    identity server, client;
+
+    in_both_roles(identity const &issuer, long from, long to)
+        : server(made("localhost", &issuer, kind::server, from, to))
+        , client(made("a client", &issuer, kind::client, from, to)) {}
+
+    void
+    end(ended const &expected, std::vector<identity> const &sent, bool trusted) const {
+        for (bool const of_a_client : {false, true}) {
+            SCOPED_TRACE(of_a_client ? "a server verifies its client" : "a client verifies its server");
+            EXPECT_EQ(a_windows::trusts(of_a_client ? client : server, sent, of_a_client), trusted) << "what Windows says";
+            EXPECT_EQ(of_a_client ? server_verifies(client, sent) : client_verifies(server, sent), expected);
+        }
+    }
+};
+ended const expired{false, X509_V_ERR_CERT_HAS_EXPIRED};
+
+/// An extension Windows limits the uses of an authority by, and OpenSSL does not read: Microsoft's application policies,
+/// here code signing alone.
+std::pair<int, std::string>
+code_signing_alone() {
+    static char const oid[] = "1.3.6.1.4.1.311.21.10";
+    static int const  known = OBJ_txt2nid(oid), nid = known != NID_undef ? known : OBJ_create(oid, "qbAppPolicies", "application policies");
+    return {nid, "DER:30:0C:30:0A:06:08:2B:06:01:05:05:07:03:03"};
+}
+
+/**
+ * @test An issuer Windows refuses, and an expired certificate of the same issuer, its name and its key: Windows refuses the
+ *       chain through either, one for the issuer and one for a date. OpenSSL goes through the first, whose dates are good:
+ *       it is given no authority for it. Whatever Windows refuses the issuer for, wherever the expired one is, whichever of
+ *       two issuers it is, in both roles. The same peers are accepted where Windows refuses neither
+ */
+TEST(SslWindowsTrust, AnExpiredCopyOfARefusedIssuerDoesNotBringItsAuthority) {
+    enum way { nothing, uses_by_property, uses_by_extension };
+    enum place { sent_last, sent_first, of_windows_alone };
+    for (way const why : {nothing, uses_by_property, uses_by_extension})
+        for (int const issuers : {1, 2})
+            for (int refused_one = 0; refused_one < issuers; ++refused_one) {
+                std::vector<identity> chain, twins; // from the root's side
+                for (int i = 0; i < issuers; ++i) {
+                    identity const by   = i == 0 ? pki().root : chain.back();
+                    std::string    name = "issuer " + std::to_string(i);
+                    chain.push_back(made(name, &by, kind::authority, -900 * day, 900 * day, nullptr,
+                                         why == uses_by_extension && i == refused_one ? std::vector{code_signing_alone()}
+                                                                                      : std::vector<std::pair<int, std::string>>{}));
+                    twins.push_back(made(name, &by, kind::authority, -1800 * day, -day, &chain.back()));
+                }
+                in_both_roles const peer(chain.back(), -100 * day, 200 * day);
+                identity const     &refused = chain[refused_one], &twin = twins[refused_one];
+                for (place const where : {sent_last, sent_first, of_windows_alone}) {
+                    SCOPED_TRACE("refused for " + std::to_string(why) + ", issuer " + std::to_string(refused_one) + " of "
+                                 + std::to_string(issuers) + ", its expired copy at " + std::to_string(where));
+                    std::vector<identity> sent(chain.rbegin(), chain.rend());
+                    if (where != of_windows_alone)
+                        sent.insert(where == sent_last ? sent.end() : sent.begin(), twin);
+                    a_windows const here({pki().root},
+                                         why == uses_by_property ? only(refused, purposes(CERT_ENHKEY_USAGE_PROP_ID, {})) : limit{},
+                                         where == of_windows_alone ? std::vector{refused, twin} : std::vector{refused});
+                    peer.end(why == nothing ? accepted : nobody_trusts_it, sent, why == nothing);
+                }
+            }
+}
+
+/**
+ * @test The same of two roots of one name and one key in ROOT, one that Windows stops, by a use or at a date, and one that
+ *       is expired
+ */
+TEST(SslWindowsTrust, AnExpiredCopyOfAStoppedRootDoesNotBringIt) {
+    identity const      twin = made("qb root", nullptr, kind::authority, -3000 * day, -day, &pki().root);
+    in_both_roles const peer(pki().issuer, -100 * day, 200 * day), late(pki().issuer, -100 * day, -day);
+    struct {
+        char const *name;
+        limit       set;
+        bool        trusted;
+    } const stops[] = {
+        {"nothing", [](PCCERT_CONTEXT) {}, true},
+        {"no use", purposes(CERT_ENHKEY_USAGE_PROP_ID, {}), false},
+        {"disallowed since yesterday", dated(CERT_DISALLOWED_FILETIME_PROP_ID, -day), false},
+        {"what it issued since a year", dated(CERT_NOT_BEFORE_FILETIME_PROP_ID, -365 * day), false},
+    };
+    for (auto const &stop : stops)
+        for (bool const twin_first : {false, true}) {
+            SCOPED_TRACE(std::string("the root in date is stopped by ") + stop.name + (twin_first ? ", the expired first" : ""));
+            a_windows const here(twin_first ? std::vector{twin, pki().root} : std::vector{pki().root, twin}, only(pki().root, stop.set));
+            peer.end(stop.trusted ? accepted : nobody_trusts_it, {pki().issuer}, stop.trusted);
+            late.end(stop.trusted ? expired : nobody_trusts_it, {pki().issuer}, false);
+        }
+}
+
+/**
+ * @test One certificate of the chain is out of date, expired or not valid yet. The peer's own is OpenSSL's to refuse, with
+ *       its code for a date; an issuer or a root leaves the peer an authority nobody trusts, its own date good or not. A
+ *       peer that ROOT holds itself is refused for its date
+ */
+TEST(SslWindowsTrust, EachDateHasItsCode) {
+    enum element { of_the_peer, of_the_issuer, of_the_root };
+    struct {
+        char const *name;
+        long        from, to;
+        long        code;
+    } const outs[] = {
+        {"expired", -100 * day, -day, X509_V_ERR_CERT_HAS_EXPIRED}, {"not valid yet", day, 100 * day, X509_V_ERR_CERT_NOT_YET_VALID}
+    };
+    for (auto const &out : outs)
+        for (element const which : {of_the_peer, of_the_issuer, of_the_root}) {
+            SCOPED_TRACE(std::string(which == of_the_peer     ? "the peer's own is "
+                                     : which == of_the_issuer ? "the issuer is "
+                                                              : "the root is ")
+                         + out.name);
+            auto const from = [&](element one) {
+                return one == which ? out.from : -50 * day;
+            };
+            auto const to = [&](element one) {
+                return one == which ? out.to : 50 * day;
+            };
+            identity const  root   = made("a root", nullptr, kind::authority, from(of_the_root), to(of_the_root));
+            identity const  issuer = made("an issuer", &root, kind::authority, from(of_the_issuer), to(of_the_issuer));
+            a_windows const here({root});
+            in_both_roles(issuer, from(of_the_peer), to(of_the_peer))
+                .end(which == of_the_peer ? ended{false, out.code} : nobody_trusts_it, {issuer}, false);
+            if (which != of_the_peer) {
+                in_both_roles(issuer, out.from, out.to).end(nobody_trusts_it, {issuer}, false);
+                in_both_roles(issuer, -day, day).end({false, X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN}, {issuer, root}, false);
+            }
+            // The same root, an authority of the program's: OpenSSL alone judges, and each date has the code it had.
+            auto const client = qb::io::ssl::Context::client();
+            X509_STORE_add_cert(SSL_CTX_get_cert_store(client.native()), root.x509.get());
+            auto const server = a_server(made("localhost", &issuer, kind::server, from(of_the_peer), to(of_the_peer)), {issuer});
+            windows.asked     = 0;
+            EXPECT_EQ(handshake(client.native(), server.native()).run(), (ended{false, out.code}));
+            EXPECT_EQ(windows.asked, 0);
+        }
+    for (auto const &out : outs) {
+        identity const  alone = made("localhost", nullptr, kind::server, out.from, out.to);
+        a_windows const here({alone});
+        EXPECT_EQ(client_verifies(alone, {}), (ended{false, out.code})) << out.name;
+    }
 }
 
 /// A peer whose issuer has two certificates, one signed by `pki().root`, one by `other`: the order they are sent in and
@@ -1069,19 +1259,22 @@ TEST(SslWindowsTrust, AFailureOfWindowsAddsNothing) {
 }
 
 /**
- * @test Windows refuses by the status of the chain it built or by its policy for TLS: either is enough, the other content
+ * @test Windows refuses by the status of the chain it built or by its policy for TLS: either is enough, the other content.
+ *       A root that Windows trusts by a signed list, and so through a second chain, is not given
  */
 TEST(SslWindowsTrust, EitherAnswerOfWindowsRefuses) {
     a_windows const here({pki().root});
-    for (auto const which : {call::status_refuses, call::policy_refuses})
+    for (auto const which : {call::status_refuses, call::policy_refuses, call::root_by_a_list})
         for (bool const of_a_client : {false, true}) {
-            SCOPED_TRACE(std::string(which == call::status_refuses ? "the status" : "the policy")
+            SCOPED_TRACE(std::string(which == call::status_refuses   ? "the status"
+                                     : which == call::policy_refuses ? "the policy"
+                                                                     : "a list")
                          + (of_a_client ? ", of a client" : ", of a server"));
             windows.failing = which;
             EXPECT_EQ(of_a_client ? server_verifies(pki().client, {pki().issuer}) : client_verifies(pki().server, {pki().issuer}),
                       nobody_trusts_it);
         }
-    EXPECT_EQ(windows.asked, 4);
+    EXPECT_EQ(windows.asked, 6);
     windows.failing = call::none;
 }
 
@@ -1208,6 +1401,15 @@ TEST(SslWindowsTrust, WindowsJudgesAtTheProgramsDate) {
     told.HighPart = windows.date.dwHighDateTime;
     EXPECT_EQ(static_cast<long long>(told.QuadPart / 10000000u) - 11644473600, static_cast<long long>(now) + 30 * day);
     EXPECT_EQ(at(now + 300 * day), X509_V_ERR_CERT_HAS_EXPIRED);
+    // A program that reads no date has a peer whose own certificate is expired: it said so. An issuer's is Windows' to refuse.
+    auto const undated = [&](identity const &peer, identity const &issuer) {
+        verification const one(client.native(), peer, {issuer});
+        X509_VERIFY_PARAM_set_flags(X509_STORE_CTX_get0_param(one.check.get()), X509_V_FLAG_NO_CHECK_TIME);
+        return one.run();
+    };
+    identity const old = made("an old issuer", &pki().root, kind::authority, -100 * day, -day);
+    EXPECT_EQ(undated(made("localhost", &pki().issuer, kind::server, -100 * day, -day), pki().issuer), X509_V_OK);
+    EXPECT_EQ(undated(made("localhost", &old, kind::server, -day, day), old), X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
     windows.asked = 0;
     for (std::time_t const outside : {std::time_t{-11644473601}, std::time_t{253402300800}})
         EXPECT_NE(at(outside), X509_V_OK);
@@ -1383,14 +1585,24 @@ TEST(SslWindowsTrust, AThousandHandshakesGiveEverythingBack) {
     EXPECT_EQ(live, before);
 }
 
+/// Ends such a process, and says what failed in it: GoogleTest prints nothing there, and shows what was written here.
+[[noreturn]] void
+end_of_the_process() {
+    auto const &result = *::testing::UnitTest::GetInstance()->current_test_info()->result();
+    for (int i = 0; i < result.total_part_count(); ++i)
+        if (auto const &part = result.GetTestPartResult(i); part.failed())
+            std::fprintf(stderr, "%s(%d): %s\n", part.file_name(), part.line_number(), part.message());
+    std::exit(result.Failed() ? 1 : 0);
+}
+
 /// `body` in a process of its own, for what a process does once.
-#define IN_A_PROCESS_OF_ITS_OWN(body)                         \
-    GTEST_FLAG_SET(death_test_style, "threadsafe");           \
-    EXPECT_EXIT(                                              \
-        {                                                     \
-            body();                                           \
-            std::exit(::testing::Test::HasFailure() ? 1 : 0); \
-        },                                                    \
+#define IN_A_PROCESS_OF_ITS_OWN(body)               \
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); \
+    EXPECT_EXIT(                                    \
+        {                                           \
+            body();                                 \
+            end_of_the_process();                   \
+        },                                          \
         ::testing::ExitedWithCode(0), "")
 
 /**
@@ -1531,6 +1743,136 @@ TEST(SslWindowsTrust, RootIsFollowedWhileTheProgramRuns) {
         EXPECT_EQ(windows.opened, 1);
         windows.root = first; // ROOT itself is kept for the process
     });
+}
+
+/// What this process reads as the user's registry: a file of its own, where Windows' stores of the user are then read. No
+/// key of the machine is written, and crypt32 writes nothing: a certificate is put there as the value Windows keeps it in.
+/// For a process that has asked nothing of crypt32 yet, which keeps the stores it opened.
+class a_registry_of_its_own {
+public:
+    explicit a_registry_of_its_own(std::wstring const &file) {
+        EXPECT_EQ(::RegLoadAppKeyW(file.c_str(), &_users, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0), ERROR_SUCCESS);
+        HANDLE token = nullptr;
+        EXPECT_TRUE(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token));
+        alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+        DWORD                    size = sizeof(user);
+        LPSTR                    name = nullptr;
+        EXPECT_TRUE(::GetTokenInformation(token, TokenUser, user, size, &size));
+        EXPECT_TRUE(::ConvertSidToStringSidA(reinterpret_cast<TOKEN_USER const *>(user)->User.Sid, &name));
+        _user = key(_users, name);
+        ::LocalFree(name);
+        ::CloseHandle(token);
+    }
+    a_registry_of_its_own(a_registry_of_its_own const &)            = delete;
+    a_registry_of_its_own &operator=(a_registry_of_its_own const &) = delete;
+    ~a_registry_of_its_own() {
+        ::RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        ::RegOverridePredefKey(HKEY_USERS, nullptr);
+        ::RegCloseKey(_user);
+        ::RegCloseKey(_users);
+    }
+    /// `one` in the store `where` names, as Windows keeps it: its properties, here its digest, then its encoding.
+    void
+    hold(std::string const &where, identity const &one) {
+        unsigned char digest[SHA_DIGEST_LENGTH];
+        unsigned int  length = 0;
+        X509_digest(one.x509.get(), EVP_sha1(), digest, &length);
+        unsigned char *der  = nullptr;
+        int const      size = i2d_X509(one.x509.get(), &der);
+        std::string    value, name;
+        auto const     part = [&](DWORD id, unsigned char const *data, DWORD octets) {
+            DWORD const head[] = {id, 1, octets};
+            value.append(reinterpret_cast<char const *>(head), sizeof(head)).append(reinterpret_cast<char const *>(data), octets);
+        };
+        part(CERT_SHA1_HASH_PROP_ID, digest, length);
+        part(32, der, static_cast<DWORD>(size)); // the certificate itself
+        OPENSSL_free(der);
+        for (unsigned char const octet : digest)
+            for (int const half : {octet >> 4, octet & 15})
+                name += "0123456789ABCDEF"[half];
+        HKEY const at = key(_user, where + "\\Certificates\\" + name);
+        EXPECT_EQ(::RegSetValueExA(at, "Blob", 0, REG_BINARY, reinterpret_cast<BYTE const *>(value.data()), static_cast<DWORD>(value.size())),
+                  ERROR_SUCCESS);
+        ::RegCloseKey(at);
+    }
+    /// From here this process reads it. False when what it reads as the user's `store` is not `held`, and nothing else.
+    [[nodiscard]] bool
+    is_read(wchar_t const *store, std::vector<identity> const &held) const {
+        if (::RegOverridePredefKey(HKEY_CURRENT_USER, _user) != ERROR_SUCCESS || ::RegOverridePredefKey(HKEY_USERS, _users) != ERROR_SUCCESS)
+            return false;
+        HCERTSTORE const read =
+            ::CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0, 0,
+                            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG, store);
+        std::size_t ours = 0, all = 0;
+        for (PCCERT_CONTEXT one = nullptr; read != nullptr && (one = ::CertEnumCertificatesInStore(read, one)) != nullptr; ++all)
+            for (auto const &expected : held)
+                ours += same(one, expected.x509.get()) ? 1 : 0;
+        if (read != nullptr)
+            ::CertCloseStore(read, 0);
+        return ours == held.size() && all == held.size();
+    }
+
+private:
+    static HKEY
+    key(HKEY in, std::string const &path) {
+        HKEY made = nullptr;
+        EXPECT_EQ(::RegCreateKeyExA(in, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &made, nullptr), ERROR_SUCCESS) << path;
+        return made;
+    }
+    HKEY _users = nullptr, _user = nullptr;
+};
+
+/**
+ * @test What Windows' store Disallowed holds, or a group policy's, is refused: the peer, its issuer, its root. So is an
+ *       issuer it holds when an expired certificate of the same issuer is sent too, or is known to Windows alone
+ */
+TEST(SslWindowsTrust, WhatWindowsDisallowsIsRefused) {
+    the_file const file;
+    auto const     judged = [&] {
+        /// A chain of its own for each row: one store of Windows' is read by all.
+        struct chain {
+            identity      root   = made("a root", nullptr, kind::authority, -3000 * day, 3000 * day);
+            identity      issuer = made("an issuer", &root, kind::authority, -900 * day, 900 * day);
+            identity      twin   = made("an issuer", &root, kind::authority, -1800 * day, -day, &issuer);
+            in_both_roles peer{issuer, -100 * day, 200 * day};
+        };
+        chain const           nothing, of_the_peer, of_the_issuer, of_the_root, of_the_twin, of_the_held_twin, of_the_policy;
+        std::vector<identity> banned{of_the_peer.peer.server, of_the_peer.peer.client, of_the_issuer.issuer,
+                                     of_the_root.root,        of_the_twin.issuer,      of_the_held_twin.issuer};
+        a_registry_of_its_own ours(file.path());
+        for (auto const &one : banned)
+            ours.hold("Software\\Microsoft\\SystemCertificates\\Disallowed", one);
+        ours.hold("Software\\Policies\\Microsoft\\SystemCertificates\\Disallowed", of_the_policy.issuer);
+        ours.hold("Software\\Microsoft\\SystemCertificates\\CA", of_the_held_twin.twin);
+        if (!ours.is_read(L"Disallowed", banned) || !ours.is_read(L"CA", {of_the_held_twin.twin})) {
+            ADD_FAILURE() << "this process reads other stores than its own: nothing is asked of them";
+            return;
+        }
+        struct {
+            char const           *name;
+            chain const          &of;
+            std::vector<identity> sent;
+            bool                  trusted;
+        } const rows[] = {
+            {"nothing is disallowed", nothing, {nothing.issuer}, true},
+            {"nothing is disallowed, the issuer sent is expired", nothing, {nothing.twin}, false},
+            {"nothing is disallowed, an expired issuer is sent too", nothing, {nothing.issuer, nothing.twin}, true},
+            {"the peer", of_the_peer, {of_the_peer.issuer}, false},
+            {"the issuer", of_the_issuer, {of_the_issuer.issuer}, false},
+            {"the root", of_the_root, {of_the_root.issuer}, false},
+            {"the issuer, an expired one sent after it", of_the_twin, {of_the_twin.issuer, of_the_twin.twin}, false},
+            {"the issuer, an expired one sent before it", of_the_twin, {of_the_twin.twin, of_the_twin.issuer}, false},
+            {"the issuer, an expired one in Windows' store alone", of_the_held_twin, {of_the_held_twin.issuer}, false},
+            {"the issuer, by a policy", of_the_policy, {of_the_policy.issuer}, false},
+            {"the issuer, by a policy, an expired one sent too", of_the_policy, {of_the_policy.issuer, of_the_policy.twin}, false},
+        };
+        for (auto const &row : rows) {
+            SCOPED_TRACE(row.name);
+            a_windows const here({row.of.root});
+            row.of.peer.end(row.trusted ? accepted : nobody_trusts_it, row.sent, row.trusted);
+        }
+    };
+    IN_A_PROCESS_OF_ITS_OWN(judged);
 }
 
 /**
