@@ -91,6 +91,14 @@ log_handler_exception([[maybe_unused]] char const *handler, [[maybe_unused]] cha
     }
 }
 
+/// Whether an io base has ended: disposed of, or given the reason its next dispatch disposes of it with. Its state says
+/// so, never its reason alone: the clean end its peer made leaves that 0 (`peer_closed`), as before any end.
+template <typename Io>
+[[nodiscard]] bool
+has_ended(Io const &io) noexcept {
+    return !io.is_connected();
+}
+
 /**
  * @brief End an io object whose handler threw (Huly QB-1283): the exception logged, the object disconnected with
  *        `disconnect_reason::handler_error`. Called from the `catch (...)` that contains it.

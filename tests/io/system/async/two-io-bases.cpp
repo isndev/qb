@@ -50,6 +50,7 @@
 #include <qb/io/transport/udp.h>
 
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/own_log.h"
 
 using namespace std::chrono_literals;
 namespace async = qb::io::async;
@@ -456,6 +457,43 @@ serve_until_its_timer_ends_it(Duplex<Lines> &object, std::function<void()> act) 
     EXPECT_TRUE(pump_until([&] { return object.reasons.size() >= 2u; }, 5s)) << "told " << object.reasons.size() << " ends";
 }
 
+/// `object`, a half of which at least has ended, its timer's handler told `act`: run until it has thrown and
+/// both halves have told their end, and twenty passes more -- a second end of either would be told there. What was logged
+/// meanwhile.
+[[nodiscard]] inline std::string
+its_timer_once_more(Duplex<Lines> &object, std::function<void()> act) {
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+#endif
+    bool fired      = false;
+    object.on_timer = [&fired, act = std::move(act)] {
+        fired = true;
+        act();
+    };
+    object.setTimeout(10ms);
+    EXPECT_TRUE(pump_until([&] { return fired && object.reasons.size() >= 2u; }, 5s)) << "told " << object.reasons.size() << " ends";
+    for (int pass = 0; pass < 20; ++pass)
+        async::run(EVRUN_NOWAIT);
+#ifdef QB_WITH_LOGGING
+    return log.drained();
+#else
+    return {};
+#endif
+}
+
+/// Whether `logged` says `text`; a build without logging has no line to read.
+[[nodiscard]] inline bool
+says([[maybe_unused]] std::string const &logged, [[maybe_unused]] std::string_view text) {
+#ifdef QB_WITH_LOGGING
+    return logged.find(text) != std::string::npos;
+#else
+    return true;
+#endif
+}
+
+constexpr std::string_view kEnds     = "contained, the object ends (handler_error)";
+constexpr std::string_view kHadEnded = "contained, the object ends: it had ended before its handler threw";
+
 } // namespace two_io_bases_test
 
 // The handler stopped part-way, and the object's timer with it: served on, it had no bound on its inactivity at all.
@@ -479,6 +517,81 @@ TEST_F(TwoIoBases, ATimerHandlerThatEndedOneHalfAndThrowsEndsTheOther) {
     });
     ASSERT_EQ(object.reasons.size(), 2u);
     EXPECT_EQ(object.reasons[0] + object.reasons[1], kItsOwn + kHandlerError);
+}
+
+// A peer's clean end leaves the reason 0 (`peer_closed`): the half it ended HAD ended, and what the handler throws gives it
+// neither another reason nor another end. The half that writes ends for the throw.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsLeavesTheReadingHalfItsPeerEnded) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    auto &in  = static_cast<Duplex<Lines>::in_t &>(object);
+    auto &out = static_cast<Duplex<Lines>::out_t &>(object);
+    peer.close();
+    ASSERT_TRUE(pump_until([&] { return !in.is_connected(); }, 5s)) << "the peer's end was not read";
+    ASSERT_TRUE(out.is_connected()) << "the writing half ended with it";
+    const auto logged = its_timer_once_more(object, [] { throw std::runtime_error("the timer's handler stopped part-way"); });
+    EXPECT_EQ(object.reasons, (std::vector<int>{0, kHandlerError}));
+    EXPECT_EQ(in.disconnection_reason(), 0) << "the end its peer made was rewritten";
+    EXPECT_EQ(out.disconnection_reason(), kHandlerError);
+    EXPECT_TRUE(says(logged, kEnds)) << logged;
+}
+
+// The other way round: the writing half ended by a peer that is gone, the reading one suspended meanwhile.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsLeavesTheWritingHalfItsPeerEnded) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    auto &in  = static_cast<Duplex<Lines>::in_t &>(object);
+    auto &out = static_cast<Duplex<Lines>::out_t &>(object);
+    in.pause_reading();
+    peer.close();
+    ASSERT_TRUE(pump_until(
+        [&] {
+            if (out.is_connected() && !out.has_pending_data())
+                out << "x";
+            return !out.is_connected();
+        },
+        5s))
+        << "no write failed";
+    ASSERT_TRUE(in.is_connected()) << "the reading half ended with it";
+    const auto logged = its_timer_once_more(object, [] { throw std::runtime_error("the timer's handler stopped part-way"); });
+    EXPECT_EQ(object.reasons, (std::vector<int>{0, kHandlerError}));
+    EXPECT_EQ(out.disconnection_reason(), 0) << "the end its peer made was rewritten";
+    EXPECT_EQ(in.disconnection_reason(), kHandlerError);
+    EXPECT_TRUE(says(logged, kEnds)) << logged;
+}
+
+// Both had ended before the throw, one for its peer and one for its handler: nothing is ended, and the line says so.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsAfterBothHalvesEndedEndsNothing) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    auto &in  = static_cast<Duplex<Lines>::in_t &>(object);
+    auto &out = static_cast<Duplex<Lines>::out_t &>(object);
+    peer.close();
+    ASSERT_TRUE(pump_until([&] { return !in.is_connected(); }, 5s)) << "the peer's end was not read";
+    const auto logged = its_timer_once_more(object, [&out] {
+        out.disconnect(kItsOwn);
+        throw std::runtime_error("the timer's handler stopped part-way");
+    });
+    EXPECT_EQ(object.reasons, (std::vector<int>{0, kItsOwn}));
+    EXPECT_EQ(in.disconnection_reason(), 0) << "the end its peer made was rewritten";
+    EXPECT_EQ(out.disconnection_reason(), kItsOwn);
+    EXPECT_TRUE(says(logged, kHadEnded)) << logged;
+}
+
+// The handler threw before, and that ended both: thrown again, it ends nothing more.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsAgainEndsNothingMore) {
+    Duplex<Lines> object;
+    auto          peer       = connected_to(object);
+    const auto    stops_part = [] {
+        throw std::runtime_error("the timer's handler stopped part-way");
+    };
+    serve_until_its_timer_ends_it(object, stops_part);
+    const auto logged = its_timer_once_more(object, stops_part);
+    EXPECT_EQ(object.reasons, (std::vector<int>{kHandlerError, kHandlerError}));
+    EXPECT_TRUE(says(logged, kHadEnded)) << logged;
 }
 
 // An object that serves every peer goes on when its timer's handler throws, and its timer with it, on two bases as on one.
