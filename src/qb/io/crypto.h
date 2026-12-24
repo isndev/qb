@@ -1197,14 +1197,14 @@ public:
 };
 
 /**
- * @brief The thread's OpenSSL error queue around a call paid once a context: what the call queued is told apart from
- *        what it found by a mark (Huly QB-1284).
+ * @brief The thread's OpenSSL error queue around a call paid once a connection or once a context: what the call
+ *        queued is told apart from what it found by a mark (Huly QB-1284).
  *
- * `qb::io::ssl::Context`'s configuration calls (context.cpp) open one. `code()` and `reason()` read the NEWEST entry
- * queued since the scope began -- the entry 3.3.0's `Context` named --, never one the scope found, not even one that
- * says the same from the same line of OpenSSL: what stands above the scope's mark is the call's. The end of the scope
- * removes what was queued since it began, whether the call was served or refused, leaving the entries the scope
- * found, and their marks, as they were.
+ * `qb::io::ssl::Context`'s configuration calls (context.cpp) and the session of a connection a TLS listener accepts
+ * (listener.cpp) open one. `code()` and `reason()` read the NEWEST entry queued since the scope began -- the entry
+ * 3.3.0's `Context` named --, never one the scope found, not even one that says the same from the same line of
+ * OpenSSL: what stands above the scope's mark is the call's. The end of the scope removes what was queued since it
+ * began, whether the call was served or refused, leaving the entries the scope found, and their marks, as they were.
  * OpenSSL may drop those itself: its ring keeps 15 entries and drops the oldest past them, and some of its calls empty
  * the queue whole -- the chain loader `Context::identity()` calls, before it reads (and so `Context::server()`), and
  * the store loader `Context::trust_system()` calls, once it loaded (and so `Context::client()`); what the queue holds

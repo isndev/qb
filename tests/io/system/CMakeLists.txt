@@ -250,6 +250,10 @@ qb_add_test(MODULE qb-io TIER system NAME tls-text-roundtrip    SOURCES tls/tls-
 qb_add_test(MODULE qb-io TIER system NAME tls-peer-verification SOURCES tls/tls-peer-verification.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 qb_add_test(MODULE qb-io TIER system NAME tls-starttls-upgrade  SOURCES tls/tls-starttls-upgrade.cpp  DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 qb_add_test(MODULE qb-io TIER system NAME tls-worker-deadline SOURCES tls/tls-worker-deadline.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+# tls-accept-queue (Huly QB-1284): the thread's OpenSSL error queue around an accept, served or refused; a census of the
+# TLS calls that succeed; an accept, and a client's set-up, with each of OpenSSL's allocations refused in turn. Alone in
+# its binary: OpenSSL is given the binary's allocator before it allocates.
+qb_add_test(MODULE qb-io TIER system NAME tls-accept-queue SOURCES tls/tls-accept-queue.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 
 # --- session (text/binary command loopback / json / text protocol roundtrip) ---
 # Every suite that runs a native QUIC server links qb-io's hooks variant INSTEAD of qb-io (src/qb/io's CMakeLists.txt,
