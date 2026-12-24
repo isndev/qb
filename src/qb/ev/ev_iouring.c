@@ -221,7 +221,7 @@ iouring_refused(EV_P_ int enter) {
         case EOPNOTSUPP:
         case EOWNERDEAD:
         case ETIME:
-            if (enter)
+            if (enter == 1 || (enter == 2 && errno == ENOMEM)) /* io_uring_enter's own; of poll(2)'s, ENOMEM */
                 return 0;
             break;
         default:
@@ -675,6 +675,10 @@ again:
                 return;
             }
             if (ret < 0) {
+                /* poll(2) on the ring refused -- an errno it does not have: its own are EFAULT, EINTR, EINVAL and
+                 * ENOMEM --: noted as a refused entry is, and no wait: the next pass is an epoll one */
+                if (iouring_refused(EV_A_ 2))
+                    return;
                 ev_syserr("(libev) poll (io_uring fd)");
             }
             if (ecb_expect_false(pfd.revents & (POLLERR | POLLNVAL | POLLHUP))) {
