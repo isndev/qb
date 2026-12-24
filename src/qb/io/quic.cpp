@@ -1292,15 +1292,16 @@ private:
         if (decode_rv != 0)
             return nullptr;
 
-        return accept_new_server_connection(datagram);
+        accept_new_server_connection(datagram);
+        return nullptr; // its accept read the datagram
     }
 
     // Keep admission, Retry and TLS setup off the established-connection lookup path.
-    QB_NOINLINE QB_COLD native_backend *
+    QB_NOINLINE QB_COLD void
     accept_new_server_connection(packet_view datagram) {
         if (!_accepting_connections) {
             refuse_initial(datagram);
-            return nullptr;
+            return;
         }
 
         if (_config.max_connections > 0 && _server_connections.size() >= _config.max_connections) {
@@ -1315,7 +1316,7 @@ private:
             // datagram rejects just this one new connection, keeps the server
             // up, and is repeatable; existing connections (matched by DCID
             // above) are unaffected and the client may retry after a timeout.
-            return nullptr;
+            return;
         }
 
         // Address validation via Retry (RFC 9000 §8.1): before spending a full handshake (ngtcp2_conn
@@ -1331,11 +1332,11 @@ private:
                 // Without the secret no token can be minted or verified: drop the Initial (fail
                 // closed) rather than admit it unvalidated; the client's retransmission retries.
                 if (!ensure_retry_secret())
-                    return nullptr;
+                    return;
                 if (hd.tokenlen == 0) {
                     // First contact: answer with a Retry challenge and create no state.
                     send_retry(datagram, hd);
-                    return nullptr;
+                    return;
                 }
                 // The re-sent Initial carries a token: verify it proves this exact (client address,
                 // retry SCID) pair received our Retry. Invalid / expired / replayed -> drop.
@@ -1345,7 +1346,7 @@ private:
                                                      hd.version, reinterpret_cast<const ngtcp2_sockaddr *>(&datagram.remote.sa_),
                                                      datagram.remote.len(), &hd.dcid, token_ttl, now)
                     != 0) {
-                    return nullptr;
+                    return;
                 }
                 retry_validated      = true;
                 validated_retry_scid = hd.dcid; // the SCID we issued in the Retry, now the client's DCID
@@ -1362,7 +1363,7 @@ private:
         }
         child->on_udp_datagram(datagram);
         if (!child->_conn)
-            return nullptr;
+            return;
 
         // Its slots' room first -- settle() allocates nothing --, then its keys and the table: a key or the table that
         // cannot take it (an allocation) takes back the keys entered, so its next Initial is accepted as a first one, never
@@ -1392,7 +1393,7 @@ private:
         (void) inserted;
         keys.kept = true;
         settle(*it->second); // its first datagram's read made a write attempt due (`_transport_pending`)
-        return it->second.get();
+        reconcile_server_cids(it->second.get());
     }
 
     void
@@ -1672,6 +1673,10 @@ private:
             params.original_dcid_present = 1;
             params.retry_scid            = _retry_scid;
             params.retry_scid_present    = 1;
+            // The client echoed our token from its address: validated (RFC 9000 §8.1.2). ngtcp2 copies the token.
+            native_settings.token      = hd.token;
+            native_settings.tokenlen   = hd.tokenlen;
+            native_settings.token_type = NGTCP2_TOKEN_TYPE_RETRY;
         } else {
             params.original_dcid         = hd.dcid;
             params.original_dcid_present = 1;

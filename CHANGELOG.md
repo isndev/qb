@@ -1864,6 +1864,13 @@ policy.
   and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
   compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
   by `scripts/check-awaiter-return.py`.
+- **A QUIC server reads a connection's first datagram once, and gives ngtcp2 the token it checked (Huly QB-1291).** The
+  accept is the only read, and `packets_received` and `bytes_received` count the datagram once. With Retry on, the default,
+  ngtcp2 takes the address the token proves, and no other, as validated (RFC 9000, section 8.1.2): a chain of 8 or 12
+  certificates asks for one round trip less from a client whose first flight is one datagram. With `enable_stateless_retry`
+  off, an answer longer than three times what the client sent waits for its next datagram, one round trip more (section
+  8.1): a certificate chain above about 2 800 bytes, or 5 200 beside a post-quantum key share. A shorter chain, or Retry,
+  avoids it.
 
 - **Replacing a TLS `Context` callback that was the last owner of the object the Context lives in no longer reads the
   Context after it (Huly QB-1284).** `Context::on_keylog()`, `on_verify()`, `on_sni()`, `on_ocsp_staple()` and
