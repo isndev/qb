@@ -27,8 +27,6 @@
  * nothing for the first keys a process makes, stops that second call.
  */
 
-#include <sanitizer/allocator_interface.h>
-
 #include <pthread.h>
 
 #include <cstddef>
@@ -38,6 +36,10 @@
 
 #include <qb/io/async/coroutine/task.h>
 #include "qb_test_private_member.h"
+
+// Both sanitizer runtimes export it; GCC installs no header that declares it (clang's is <sanitizer/allocator_interface.h>).
+extern "C" int __sanitizer_install_malloc_and_free_hooks(void (*on_allocation)(void const volatile *, std::size_t),
+                                                         void (*on_release)(void const volatile *));
 
 namespace unpooled_frames_test {
 
