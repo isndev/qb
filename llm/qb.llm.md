@@ -455,7 +455,7 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   full: dropped at that refusal -- a burst past the queue to a peer that has not read loses the rest, the peer a
   Linux socket is connected to and its own buffer full waited for, the kept datagram tried again at a bounded rate,
   50 ms at most between two tries --, never retried for ever ahead of every other answer; what is queued for an
-  AF_UNIX destination outside a read is written at the loop's next iteration, 64 datagrams a pass), the report of
+  AF_UNIX destination outside a read is written at the loop's next iteration), the report of
   an earlier send (a Windows ICMP report, a connected POSIX socket's), a sender whose address no endpoint holds -- that
   datagram is dropped and counted (`dropped_reads()` / `dropped_writes()`), and the object reads and sends on (since
   3.4, Huly QB-1284). What the socket refuses for good ends it: its own shutdown for sending (`EPIPE`, `WSAESHUTDOWN`)
@@ -495,7 +495,8 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   `buffer_overflow`, whichever operand met it); the loop is asked for what an expression took and is still queued,
   never for a datagram it cut nor for an empty queue (no `eos` for them) nor of an object that is ending.
   `publish_to()`, the transport's `publish(data, size)` and a raw `out()` build ask nothing of an async object's loop:
-  what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, one a pass --, and
+  what a HANDLER queues through them leaves with the write half of its dispatch -- every datagram, 64 a pass at most,
+  what is left written before the object reads again --, and
   outside the dispatch of a message `ready_to_write()` after them sends what they queued (a STREAM object's raw
   `out()` build is the same: its handler's dispatch writes it, and watches writability for what the socket did not
   take; anywhere else, `ready_to_write()`). `operator<<` and `publish()`

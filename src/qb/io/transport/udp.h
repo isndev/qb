@@ -953,10 +953,11 @@ public:
      * @details Linux reports an AF_UNIX datagram socket writable only under a quarter of its send buffer charged --
      *          what its peers have not read yet stays charged to it --, while its sends succeed up to the whole: a
      *          writability that a peer that does not read withholds would never come, and the datagrams queued for the
-     *          others waited for it. So such a head is written on in the same pass, 64 datagrams a pass at most, and a
-     *          pass is asked of the loop at its next iteration (`write_pass_request`) for what a pass left under its
-     *          budget and for what is published outside one -- `publish()`, `ready_to_write()`, `start()`: a
-     *          datagram queued from a timer or another object's handler waited for the object's next read.
+     *          others waited for it. So such a head waits for no writability: a pass writes on, 64 datagrams at most
+     *          -- as it does whatever the destination (`async::detail::write_on()`) --, and a pass is asked of the loop
+     *          at its next iteration (`write_pass_request`) for what a pass left under its budget and for what is
+     *          published outside one -- `publish()`, `ready_to_write()`, `start()`: a datagram queued from a timer or
+     *          another object's handler waited for the object's next read.
      *
      *          A pass that ends on such a head KEPT for a would-block -- on Linux the socket's own buffer full, or the
      *          peer it is connected to -- asks for no pass at the next iteration, which would come back at every one.
@@ -981,14 +982,14 @@ public:
      *          socket is connected to still refuses (`udp::socket::write_again()`). Elsewhere the write is the try.
      *
      *          False for a datagram with NO destination, which goes to the peer the socket is connected to: telling
-     *          an AF_UNIX socket from another there would cost a system call a pass, so it is written one datagram a
-     *          writability, as a stream's, and never tried later. That wait ends, for a peer that reads, when
+     *          an AF_UNIX socket from another there would cost a system call a pass, so what a pass leaves of it
+     *          waits for a writability, as a stream's, and is never tried later. That wait ends, for a peer that reads, when
      *          everything charged to the socket is that peer's: Linux reports the socket writable, and wakes it, once
      *          the peer has read down to a quarter of the buffer. It may not end when the socket also sends to other
      *          sockets, by name: what one of those leaves unread past a quarter of the buffer withholds that
      *          writability, and a datagram with no destination then waits for that socket to read, or for the
      *          object's next read -- name the peer, and the head writes on. False on Windows and for
-     *          every other family: one datagram a pass, as before.
+     *          every other family: what a pass leaves on its budget waits for a writability.
      */
     [[nodiscard]] bool
     head_writes_on() const noexcept {
@@ -1170,7 +1171,7 @@ public:
      *          buffer Linux reports the socket unwritable while its sends still succeed, and wakes it only once its
      *          peers have read down to that quarter: a head named to an AF_UNIX destination is written without waiting
      *          for a writability
-     *          (`head_writes_on()`), 64 datagrams a pass at most, and one that was kept is tried again by the async
+     *          (`head_writes_on()`) -- 64 datagrams a pass at most, as any --, and one that was kept is tried again by the async
      *          object at a bounded rate -- 1 ms later, doubled to 50 ms at most --, so it leaves within 50 ms of the
      *          room its peers make, however little they read. A caller that drives `write()` itself calls it again.
      *
@@ -1283,8 +1284,8 @@ public:
      * @note On an async object (`async::output<>` / `async::io<>` over this transport) it asks NOTHING of the
      *       object's loop -- a member of the transport, it knows none --, as before 3.4: what it queues leaves with the
      *       next write pass. Called by the handler of a message, that is the write half of its dispatch, which sends
-     *       EVERY datagram the handler queued -- the first at once, the others a datagram a pass, writability watched
-     *       for them (Huly QB-1284: they waited for the object's next read). Anywhere else -- a timer,
+     *       EVERY datagram the handler queued -- 64 a pass at most, what is left written before the next read
+     *       (Huly QB-1284: all but the first waited for the object's next read). Anywhere else -- a timer,
      *       another object's handler, an object that only writes -- call `ready_to_write()` after it: an expression
      *       after it asks for what it takes itself, and for nothing when the transport refuses it whole or an operand
      *       throws. On `async::udp::server` / `client` the name `publish` is the async base's: this member's

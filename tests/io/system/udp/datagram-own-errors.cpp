@@ -458,6 +458,126 @@ public:
     }
 };
 
+/// How a handler of `Paced` queues its datagrams.
+enum class queued { statements, publish, publish_to, raw };
+
+/// How a handler of `Paced` ends its object once it has queued its answers.
+enum class ends { never, disconnects, stops };
+
+/// A UDP server whose handler answers every request with `per_request` datagrams of three octets, queued `how` -- a
+/// statement each (`*this << word`), a `publish(word)` each, a `publish_to()` each, or raw `out()` builds, each sealed
+/// by the next one's destination --, to its sender or, with `several`, to its sender and to `other` in turn; then it
+/// may end its object (`then`). It keeps the longest queue a handler left (`peak`, in octets), and counts what it is
+/// handed, the writes the async layer makes, and its ends. `refuse` of its next writes, and every write once it has
+/// made `refuse_after`, are answered a would-block, the queue as it stands: a socket that takes nothing.
+class Paced : public qb::io::async::udp::server<Paced> {
+public:
+    using Protocol = WholeDatagram<Paced>;
+
+    std::size_t                      per_request = 1;
+    queued                           how         = queued::statements;
+    bool                             several     = false;
+    qb::io::transport::udp::identity other;
+    ends                             then                = ends::never;
+    std::size_t                      refuse              = 0;
+    std::size_t                      refuse_after        = static_cast<std::size_t>(-1);
+    std::size_t                      received            = 0;
+    std::size_t                      writes              = 0;
+    std::size_t                      refused             = 0;
+    std::size_t                      peak                = 0;
+    std::size_t                      disconnected_events = 0;
+    int                              disconnect_reason   = 0;
+
+    int
+    write() noexcept {
+        if (refuse != 0 || writes >= refuse_after) {
+            if (refuse != 0)
+                --refuse;
+            ++refused;
+#ifdef _WIN32
+            qb::io::socket::set_last_errno(WSAEWOULDBLOCK);
+#else
+            qb::io::socket::set_last_errno(EAGAIN);
+#endif
+            return -1;
+        }
+        ++writes;
+        return qb::io::transport::udp::write();
+    }
+    /// Whether readability is watched.
+    [[nodiscard]] bool
+    is_reading() const noexcept {
+        return (this->_async_event.events & EV_READ) != 0;
+    }
+    void
+    on(Protocol::message &&) {
+        ++received;
+        constexpr std::string_view word{"abc"};
+        const auto                 sender = this->getSource();
+        for (std::size_t i = 0; i < per_request; ++i) {
+            auto const &to = several && (i & 1u) != 0 ? other : sender;
+            switch (how) {
+                case queued::statements:
+                    this->setDestination(to);
+                    *this << word;
+                    break;
+                case queued::publish:
+                    this->setDestination(to);
+                    this->publish(word);
+                    break;
+                case queued::publish_to:
+                    static_cast<void>(this->publish_to(to, word.data(), word.size()));
+                    break;
+                case queued::raw:
+                    this->setDestination(to); // another destination than the last build's: its seal
+                    this->out() << word;
+                    break;
+            }
+        }
+        peak = std::max(peak, this->pendingWrite());
+        if (then == ends::disconnects)
+            this->disconnect();
+        else if (then == ends::stops)
+            this->stop();
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        ++disconnected_events;
+        disconnect_reason = event.reason;
+    }
+};
+
+/// A second watcher of the thread's loop, served once an iteration -- a timer of no delay, armed again each time it
+/// fires: it counts its turns, and keeps the most writes `server` made between two of them.
+struct counts_its_turns {
+    explicit counts_its_turns(Paced &server)
+        : _server(server)
+        , _seen(server.writes)
+        , _watcher(qb::io::async::listener::current.loop()) {
+        _watcher.set<counts_its_turns, &counts_its_turns::on>(this);
+        _watcher.start(0., 0.);
+    }
+    counts_its_turns(const counts_its_turns &)            = delete;
+    counts_its_turns &operator=(const counts_its_turns &) = delete;
+    ~counts_its_turns() {
+        _watcher.stop();
+    }
+    void
+    on(ev::timer &, int) {
+        ++turns;
+        most_between_two = std::max(most_between_two, _server.writes - _seen);
+        _seen            = _server.writes;
+        _watcher.start(0., 0.);
+    }
+    std::size_t turns            = 0;
+    std::size_t most_between_two = 0;
+
+private:
+    Paced      &_server;
+    std::size_t _seen;
+    ev::timer   _watcher;
+};
+
 /// An async UDP client that records what it is handed and how it ends, and counts the writes the async layer makes.
 class Client : public qb::io::async::udp::client<Client> {
 public:
@@ -1414,7 +1534,7 @@ a_publish_with_no_operand_at_the_caps_edge_ends_the_object(Object &object, qb::i
 /// ONE datagram, its iteration's: the 656th passed `MaxDatagramSize` and cut the 655 before it, the sentinel
 /// refused the 44 after -- the peer read NOTHING, nothing counted, the object connected, and an `event::eos` was handed
 /// for a queue nothing had left (red there). With no seal ONE datagram of 65 500 octets left, messages 1
-/// to 655 glued, the 45 after it refused one by one. The peer reads while the loop writes -- one datagram a pass
+/// to 655 glued, the 45 after it refused one by one. The peer reads while the loop writes -- a pass at a time
 /// --, so that its socket's buffer drops none. `object` is started, its destination `peer`, and it watches writability
 /// no more.
 template <typename Object>
@@ -2392,15 +2512,16 @@ publish_to_asks_nothing_of_the_loop(Object &object, qb::io::transport::udp &peer
     EXPECT_EQ(object.disconnected_events, 0u);
 }
 
-/// Every datagram a handler queues LEAVES, however it queued them. The write half that follows the
-/// dispatch of a message makes ONE write pass, and the transport writes one datagram a call: a handler that queued more
-/// than one through what asks nothing of the loop -- `publish(data, size)`, `publish_to()`, a raw `out()` build -- had
-/// the first written and the others left with no asker, until the server's next read: for ever on a quiet server (red
-/// before QB-1284, at the second datagram). The write half now watches writability for what it
-/// left (held by a mutant): the others leave a datagram a pass, and the drain watches readability alone again. Over the
-/// IPv4 loopback -- an AF_UNIX head named to its destination is written on in the same pass, which is where the two
-/// "three" cases of this file run. `server` is started; `peer` sends `request` and reads `to_peer`, in order; `other`
-/// reads `to_other` ("notify"'s second datagram).
+/// Every datagram a handler queues LEAVES, however it queued them, in the dispatch that handed the request over. The
+/// write half that follows the dispatch of a message makes ONE write pass: it wrote one datagram, so a handler that
+/// queued more than one through what asks nothing of the loop -- `publish(data, size)`, `publish_to()`, a raw `out()`
+/// build -- had the first written and the others left with no asker, until the server's next read: for ever on a quiet
+/// server (red before QB-1284, at the second datagram). That pass then watched writability for what it left, a
+/// datagram a pass: with a request waiting at every pass the queue grew by a datagram a request. A pass now writes
+/// ON, whatever the destination's family (`detail::write_on()`, as it did for an AF_UNIX one): every datagram the
+/// handler queued is written by that dispatch, which leaves readability alone watched (held by a mutant: a pass that
+/// writes one datagram). Over the IPv4 loopback. `server` is started; `peer` sends `request` and reads `to_peer`, in
+/// order; `other` reads `to_other` ("notify"'s second datagram).
 inline void
 every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &peer, qb::io::transport::udp &other, std::string_view request,
                                        std::vector<std::string> const &to_peer, std::vector<std::string> const &to_other) {
@@ -2409,19 +2530,19 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
     ASSERT_TRUE(pump_until([&] { return !server.is_writing(); }, 2000ms)) << "the server watches writability with nothing queued";
     const std::size_t handed = server.received.size(), writes = server.writes, eos = server.eos_events;
     ASSERT_EQ(peer.transport().write(request.data(), request.size(), server_at), static_cast<int>(request.size()));
-    // One pass at a time, up to the dispatch that hands the request over: its write half has written ONE datagram --
-    // an IP object writes one a pass --, and watches writability for the others.
+    // One pass at a time, up to the dispatch that hands the request over: its write half has written EVERY datagram
+    // the handler queued, and nothing is left to watch a writability for.
     for (int pass = 0; pass < 5000 && server.received.size() == handed; ++pass) {
         qb::io::async::run(EVRUN_NOWAIT);
         if (server.received.size() == handed)
             std::this_thread::sleep_for(1ms);
     }
     ASSERT_GT(server.received.size(), handed) << "the server never handled \"" << request << "\"";
-    EXPECT_EQ(server.writes - writes, 1u) << "the write half of the dispatch did not write one datagram";
-    ASSERT_GT(server.pendingWrite(), 0u) << "the handler queued a single datagram: the case proves nothing";
-    EXPECT_TRUE(server.is_writing()) << "the write half left datagrams queued, and nothing watches for them";
-    EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }, 2000ms))
-        << "what the handler queued behind its first datagram stayed queued: nothing asked for it";
+    ASSERT_GT(to_peer.size() + to_other.size(), 1u) << "the handler queues a single datagram: the case proves nothing";
+    EXPECT_EQ(server.writes - writes, to_peer.size() + to_other.size())
+        << "the write half of the dispatch did not write every datagram its handler queued";
+    EXPECT_EQ(server.pendingWrite(), 0u) << "what the handler queued behind its first datagram stayed queued for a later pass";
+    EXPECT_FALSE(server.is_writing()) << "the dispatch left writability watched with nothing queued";
     for (auto const &datagram : to_peer)
         EXPECT_EQ(datagram_within(peer, 1000ms), datagram) << "a datagram the handler queued for its sender never left";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
@@ -2550,8 +2671,10 @@ a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer,
 /// program that mixes NDEBUG leaves --: without the drop their entries fill the table, sixteen of one address, and a
 /// builder made afterwards at ANOTHER address finds it full, is not kept, and is not checked. That one is held across a
 /// pass of the loop -- what the texts forbid --: in a build without NDEBUG its check, at "b", stops the program (a
-/// death test there; a mutant, a construction that drops nothing: nothing stops). In a release build the pass writes
-/// a datagram -- a `write()` seals: "a" is complete --, and "b" is a datagram of its own: twenty-two leave, in order.
+/// death test there; a mutant, a construction that drops nothing: nothing stops). In a release build nothing is
+/// checked, and no write pass runs while it is held -- what the twenty queued has left, and nothing asks for a datagram
+/// under construction --: "b" joins "a", and twenty-one leave, in order. (A pass wrote ONE datagram: the twenty left a
+/// backlog, the pass under `held` wrote its head, and that `write()` sealed "a" -- two datagrams, by what a pass left.)
 /// `writer` is started, its destination `peer`.
 inline void
 a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -2569,13 +2692,15 @@ a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(
         sent.push_back(std::to_string(i));
         qb::io::async::run(EVRUN_NOWAIT); // and never ended: its storage is the next builder's
     }
+    // What the twenty queued leaves first, whatever a pass writes: a write pass under `held` would seal "a" where it
+    // found it, and what a release build sends would be told by the backlog.
+    ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 2000ms)) << "what the twenty builders queued never left";
     auto *held = ::new (static_cast<void *>(storage[1].octets)) auto(static_cast<base &>(writer).publish());
     *held << std::string_view("a");
     qb::io::async::run(EVRUN_NOWAIT); // a pass of the loop with `held` alive
     *held << std::string_view("b");
     std::destroy_at(held);
-    sent.emplace_back("a");
-    sent.emplace_back("b");
+    sent.emplace_back("ab");
     drains_to(writer, peer, sent, "a builder held across a pass where twenty others never ended");
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
@@ -2587,7 +2712,7 @@ a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(
 /// pass of the loop -- what the texts forbid, and what the check stops for a builder it keeps (the death tests) --:
 /// nothing stops it, in a build without NDEBUG as in a release build. The documented limit of a debug aid, pinned: an
 /// unmarked builder's `operator<<` and its end read nothing of the table. What each builder took is complete at the
-/// next seal and leaves, in order; the pass writes one datagram -- a `write()` seals: "a" is complete --, and "b" is a
+/// next seal and leaves, in order; the pass's first `write()` seals -- "a" is complete --, and "b" is a
 /// datagram of its own. `writer` is started, its destination `peer`.
 inline void
 a_builder_made_past_the_sixteenth_alive_is_not_checked(OutputOnly &writer, qb::io::transport::udp &peer) {
@@ -3881,9 +4006,10 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyDatagramObjectGoesOnAfterASendItsDestinat
     qb::io::async::listener::current.clear();
 }
 
-// An IP datagram object still writes one datagram a pass: only a head named to an AF_UNIX destination writes on
-// -- an IP socket's writability comes back at every pass (held by a mutant: every family written on).
-TEST(UdpDatagramOwnErrors, AnIpDatagramObjectStillWritesOneDatagramAPass) {
+// A write-only datagram object writes ON too, whatever its destinations' family -- one rule for the two async
+// bases, the one a head named to an AF_UNIX destination had: three datagrams queued to an IP destination leave in
+// one pass (they left one a pass, an iteration of the loop each; held by a mutant: a pass that writes one datagram).
+TEST(UdpDatagramOwnErrors, AWriteOnlyDatagramObjectWritesOnWhateverTheFamily) {
     qb::io::async::init();
     {
         qb::io::transport::udp client;
@@ -3895,9 +4021,10 @@ TEST(UdpDatagramOwnErrors, AnIpDatagramObjectStillWritesOneDatagramAPass) {
         writer.start();
         for (int pass = 0; pass < 100 && writer.writes == 0u; ++pass)
             qb::io::async::run(EVRUN_NOWAIT);
-        EXPECT_EQ(writer.writes, 1u) << "a pass wrote more than one datagram of an IP object";
-        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
-        EXPECT_EQ(writer.writes, 3u);
+        EXPECT_EQ(writer.writes, 3u) << "the first pass did not write every datagram queued to an IP destination";
+        EXPECT_EQ(writer.pendingWrite(), 0u);
+        for (char const *word : {"one", "two", "six"})
+            EXPECT_EQ(datagram_within(client, 1000ms), word);
         EXPECT_EQ(writer.disconnected_events, 0u);
     }
     qb::io::async::listener::current.clear();
@@ -7015,6 +7142,179 @@ TEST(UdpDatagramOwnErrors, AServerEndedBeforeItsWriteHalfIsAskedNothingForWhatIt
     }
     qb::io::async::listener::current.clear();
 }
+
+// ---- the pace of a datagram object: its queue, its bursts, its reads under a refusal, its end -----------------------
+
+namespace datagram_own_errors_test {
+
+/// Every datagram `s`, not blocking, holds now is read and dropped: how many.
+inline std::size_t
+take_all(qb::io::udp::socket &s) {
+    std::size_t      taken = 0;
+    char             buffer[64];
+    qb::io::endpoint from;
+    while (s.read(buffer, sizeof(buffer), from) >= 0)
+        ++taken;
+    return taken;
+}
+
+/// The PACE of a datagram object (Huly QB-1284). `server` -- started, its `per_request`, `how` and `several` set --
+/// is sent `requests` requests by `client`, ONE ALWAYS WAITING on its socket when the loop runs (the next is sent
+/// before the pass, and the socket read readable), and `client` and `other` read everything they are sent: a socket
+/// that takes every send. The longest queue a handler leaves is what ONE request queues, whatever the number of
+/// requests. A write pass wrote one datagram to an IP destination: with two a request the queue grew by one a
+/// request -- red there before the fix, the queue of the last request `requests` datagrams long, and for every `how`
+/// (3.3.0: for `publish_to()`, its statements being one datagram). Past `datagrams_a_pass` a request, what a pass
+/// leaves is written before the next read. `exact`: a family whose sends are never refused (IP) -- every datagram
+/// is written once and received.
+inline void
+a_queue_stays_under_what_one_request_queues(Paced &server, qb::io::udp::socket &client, qb::io::udp::socket &other,
+                                            qb::io::endpoint const &server_at, std::size_t const requests, bool const exact) {
+    const std::size_t one = queued_size_of(3), per_request = server.per_request;
+    ASSERT_NE(one, 0u);
+    ASSERT_EQ(client.set_nonblocking(true), 0);
+    ASSERT_EQ(other.set_nonblocking(true), 0);
+    const int   fd   = server.transport().native_handle();
+    std::size_t sent = 0, got = 0;
+    // A pass reads one request and writes `datagrams_a_pass` datagrams at most: the passes all the requests take, and
+    // as many again for a host that reports a datagram late.
+    const std::size_t passes = 2 * requests * (2 + per_request / static_cast<std::size_t>(qb::io::async::detail::datagrams_a_pass)) + 64;
+    std::size_t       pass   = 0;
+    for (; pass < passes && (server.received < requests || server.pendingWrite() != 0) && server.disconnected_events == 0; ++pass) {
+        if (sent < requests && sent == server.received) {
+            ASSERT_EQ(client.write("ask", 3, server_at), 3) << "request " << sent;
+            ++sent;
+        }
+        if (sent > server.received) {
+            ASSERT_GT(qb::io::socket::handle_read_ready(fd, 5000ms), 0) << "request " << sent << " never reached the server's socket";
+        }
+        qb::io::async::run(EVRUN_NOWAIT);
+        got += take_all(client) + take_all(other);
+    }
+    EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
+    ASSERT_EQ(server.received, requests) << "after " << pass << " passes";
+    EXPECT_EQ(server.pendingWrite(), 0u) << "after " << pass << " passes";
+    EXPECT_LE(server.peak, per_request * one) << "the queue grew with the requests: " << server.peak / one << " datagrams queued at most, "
+                                              << per_request << " a request, " << requests << " requests";
+    EXPECT_GE(server.peak, one) << "the handler queued nothing: the case proves nothing";
+    if (exact) {
+        EXPECT_EQ(server.writes, requests * per_request) << "one write a datagram queued";
+        EXPECT_EQ(server.dropped_writes(), 0u);
+        for (int more = 0; more < 2000 && got < requests * per_request; ++more) {
+            if (qb::io::socket::handle_read_ready(client.native_handle(), 1ms) > 0
+                || qb::io::socket::handle_read_ready(other.native_handle(), 1ms) > 0)
+                got += take_all(client) + take_all(other);
+        }
+        EXPECT_EQ(got, requests * per_request) << "a datagram the server wrote never arrived";
+    } else
+        EXPECT_GE(server.writes + server.dropped_writes(), requests * per_request);
+}
+
+/// The requests a pace case sends a server that queues `per_request` datagrams a request: enough for a queue that
+/// grows with them to pass what one request queues several times over.
+[[nodiscard]] constexpr std::size_t
+requests_for(std::size_t const per_request) {
+    return per_request >= 1000u ? 4u : per_request >= 64u ? 8u : 48u;
+}
+
+/// `a_queue_stays_under_what_one_request_queues()` over the loopback of `af` (AF_INET, AF_INET6), for every way a
+/// handler queues, to one destination and to two, and from one datagram a request to a thousand: under the budget of
+/// a pass, at it, one past it and far past it.
+inline void
+the_pace_over_the_loopback_of(int const af) {
+    const char *const loopback = af == AF_INET6 ? "::1" : "127.0.0.1";
+    for (const queued how : {queued::statements, queued::publish, queued::publish_to, queued::raw}) {
+        for (const bool several : {false, true}) {
+            if (how == queued::raw && !several)
+                continue; // raw builds to one destination are ONE datagram: nothing seals them apart
+            for (const std::size_t per_request : {1u, 2u, 5u, 64u, 65u, 100u, 1000u}) {
+                SCOPED_TRACE(::testing::Message()
+                             << "queued by " << static_cast<int>(how) << (several ? ", two destinations, " : ", one destination, ")
+                             << per_request << " datagrams a request");
+                qb::io::async::init();
+                {
+                    qb::io::udp::socket client, other;
+                    ASSERT_NO_FATAL_FAILURE(open_sender(client, af));
+                    ASSERT_NO_FATAL_FAILURE(open_sender(other, af));
+                    Paced server;
+                    ASSERT_EQ(af == AF_INET6 ? server.transport().bind_v6(0, loopback) : server.transport().bind_v4(0, loopback), 0);
+                    server.per_request = per_request;
+                    server.how         = how;
+                    server.several     = several;
+                    server.other       = qb::io::endpoint().as_in(loopback, other.local_endpoint().port());
+                    server.start();
+                    const auto server_at = qb::io::endpoint().as_in(loopback, server.transport().local_endpoint().port());
+                    a_queue_stays_under_what_one_request_queues(server, client, other, server_at, requests_for(per_request), true);
+                }
+                qb::io::async::listener::current.clear();
+            }
+        }
+    }
+}
+
+/// What `peer` holds once `expected` datagrams have reached it, or the wait is over: how many.
+inline std::size_t
+received_of(qb::io::udp::socket &peer, std::size_t const expected) {
+    std::size_t got = take_all(peer);
+    for (int more = 0; more < 2000 && got < expected; ++more) {
+        if (qb::io::socket::handle_read_ready(peer.native_handle(), 1ms) > 0)
+            got += take_all(peer);
+    }
+    return got;
+}
+
+} // namespace datagram_own_errors_test
+
+// The queue of a server that answers every request with N datagrams stays under what ONE request queues, a request
+// always waiting on its socket: over the IPv4 loopback, every way a handler queues, one destination and two, N from
+// 1 to 1000 (red before from N = 2: the queue grew by N - 1 datagrams a request; N = 1 is the control).
+TEST(UdpDatagramOwnErrors, AQueueStaysUnderWhatOneRequestQueuesOverIpv4) {
+    the_pace_over_the_loopback_of(AF_INET);
+}
+
+// The same over the IPv6 loopback.
+TEST(UdpDatagramOwnErrors, AQueueStaysUnderWhatOneRequestQueuesOverIpv6) {
+    if (!ipv6_loopback_available())
+        GTEST_SKIP() << "no IPv6 loopback on this host";
+    the_pace_over_the_loopback_of(AF_INET6);
+}
+
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+// The same over AF_UNIX, each answer named to its destination: its pass was written on already, 64 datagrams at
+// most, and read again at once -- past 64 a request the queue grew as an IP object's (red before from N = 65). A
+// peer's queue is short and what it has no room for is dropped and counted, as a network drops it: the queue is what
+// the case reads, not what arrived.
+TEST(UdpDatagramOwnErrors, AQueueStaysUnderWhatOneRequestQueuesOverAfUnix) {
+    for (const queued how : {queued::statements, queued::publish, queued::publish_to, queued::raw}) {
+        for (const bool several : {false, true}) {
+            if (how == queued::raw && !several)
+                continue;
+            for (const std::size_t per_request : {1u, 2u, 5u, 64u, 65u, 100u, 1000u}) {
+                SCOPED_TRACE(::testing::Message()
+                             << "queued by " << static_cast<int>(how) << (several ? ", two destinations, " : ", one destination, ")
+                             << per_request << " datagrams a request");
+                unix_path server_path{"pace-srv"}, client_path{"pace-cli"}, other_path{"pace-oth"};
+                qb::io::async::init();
+                {
+                    qb::io::udp::socket client, other;
+                    ASSERT_EQ(client.bind_un(client_path.path), 0);
+                    ASSERT_EQ(other.bind_un(other_path.path), 0);
+                    Paced server;
+                    ASSERT_EQ(server.transport().bind_un(server_path.path), 0);
+                    server.per_request = per_request;
+                    server.how         = how;
+                    server.several     = several;
+                    server.other       = other_path.endpoint();
+                    server.start();
+                    a_queue_stays_under_what_one_request_queues(server, client, other, server_path.endpoint(), requests_for(per_request),
+                                                                false);
+                }
+                qb::io::async::listener::current.clear();
+            }
+        }
+    }
+}
+#endif
 
 #if defined(__linux__) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // What the write half of a dispatch leaves for its BUDGET, behind a head named to an AF_UNIX destination, has its

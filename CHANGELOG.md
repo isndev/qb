@@ -1951,11 +1951,12 @@ policy.
     (new, `-3`), and the async components read on. A send the system refuses for its datagram -- its size, its
     destination, the network, an ICMP report -- retires that datagram, `write()` answering `ErrDatagramDropped`, and
     the queue goes on; so does, on POSIX, a datagram to an AF_UNIX destination whose queue is full (see Changed).
-    `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way. A queue's head
-    named to an AF_UNIX destination is written without waiting for a writability (`transport::udp::head_writes_on()`,
-    new), 64 datagrams a pass at most, a pass asked of the loop at its next iteration for what a pass or a publication
-    outside a dispatch left queued; a head kept for a would-block is tried again later, at a bounded rate (see
-    Changed), and nothing of it is asked of the loop by an object that is not started. For a caller of
+    `transport::udp::dropped_reads()` and `dropped_writes()` (new) count what was dropped each way. A write pass of
+    an async object writes what is queued, 64 datagrams at most, whatever their destinations (see "The pace of a
+    datagram object", below). A queue's head named to an AF_UNIX destination is written without waiting for a
+    writability (`transport::udp::head_writes_on()`, new), a pass asked of the loop at its next iteration for what a
+    pass or a publication outside a dispatch left queued; a head kept for a would-block is tried again later, at a
+    bounded rate (see Changed), and nothing of it is asked of the loop by an object that is not started. For a caller of
     `transport::udp::read()`: a datagram longer than the room under the cap reads `ErrDatagramDropped`, no longer
     `ErrBufferLimitExceeded`, which a read still answers when the buffer already holds more than the cap;
     `MaxDatagramSize` keeps 65507, the largest datagram `transport::udp` sends. `udp::socket::init()` and the
@@ -2089,10 +2090,9 @@ policy.
     threw is taken back and the exception rethrown, where a stream's peer read a frame cut in the middle.
   - The transport-level calls end nothing: `out() << x`, the transport's `publish(data, size)` and `publish_to()` answer
     `EMSGSIZE` / `nullptr`, and ask nothing of an async object's loop. What a handler queues through them leaves all
-    the same: the write half that follows the dispatch of a message now watches writability for what it left -- one
-    datagram a pass, until the queue is drained --, where a handler that queued two datagrams or more had the first
-    written and the others left until the object's next read, for ever on a server nobody else writes to (3.3.0 the
-    same). Outside the dispatch of a message nothing asks for them: `ready_to_write()` after them sends what they
+    the same: the write half that follows the dispatch of a message writes every datagram it queued, 64 a pass at
+    most, where a handler that queued two datagrams or more had the first written and the others left until the
+    object's next read, for ever on a server nobody else writes to (3.3.0 the same). Outside the dispatch of a message nothing asks for them: `ready_to_write()` after them sends what they
     queued. `transport::udp::close()` withdraws, on POSIX, what the object asked of its loop for its queue's head.
   - A write-only object (`async::output<>`, on every transport) that is stopped writes nothing of what is published to
     it until its `start()`: once an `event::eos` had left its watcher watching nothing, its `publish()` and
@@ -2129,6 +2129,24 @@ policy.
     (two cases changed deliberately: QB-304's contract is the datagram's now), `qb-io-test-system-async-bases-framing`,
     `qb-io-test-unit-json-pipe`, `qb-io-test-system-session-json` and `qb-core-test-system-actor-udp-datagrams` (an
     actor that is a UDP object publishes one datagram an event).
+
+- **The pace of a datagram object: its queue no longer grows with its requests (Huly
+  QB-1284).** A pass of the loop reads one datagram and wrote one. A handler that answers in two statements queues
+  two datagrams since this release (one expression, one datagram), and so does one that calls `publish_to()` twice
+  (3.3.0 the same): while a request waits at every pass the queue grew by a datagram a request, each answer later
+  than the one before, up to `max_write_buffer_size()`, where the object ends for every peer.
+  Now a write pass writes ON: every datagram queued, 64 at most (`async::detail::datagrams_a_pass`), whatever their
+  destinations, for `async::io<>` and `async::output<>` alike -- what a head named to an AF_UNIX destination already
+  had. A handler's answers leave in the dispatch that handed its request over. What a pass leaves on its budget is
+  written BEFORE the object reads again -- writability alone is watched, a pass an iteration, the loop's other watchers
+  served between two; the pass that empties the queue reads again --, so the queue stays under what ONE request
+  queues, whatever the number of requests. Only while the socket takes the writes: one it refuses (a would-block)
+  keeps its head as before and never suspends the reads.
+  - **Witness.** `qb-io-test-system-datagram-loop`: the queue's longest length over IPv4, IPv6 and AF_UNIX, from 1 to
+    1000 datagrams a request, by statements, `publish()`, `publish_to()` and raw `out()` builds, to one destination
+    and to two; a second watcher's turns between two bursts; the reads under a refusal. The cases
+    that pinned one write a pass changed with the rule, the three of `qb-io-test-system-destroyed-in-handler` that end
+    an object in `on(event::pending_write)` among them: their request now asks for more answers than a pass writes.
 
 - **A datagram object that ended itself sends again on the socket it kept (Huly QB-1284).** A UDP object that ends
   itself -- `disconnect()`, a queue past its cap -- keeps its socket: there is no stream to end and no peer to close
