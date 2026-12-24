@@ -62,6 +62,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -135,7 +136,42 @@ struct io_handler_test_peer {
 };
 } // namespace qb::io::async
 
+// Whether AddressSanitizer reads this binary's memory: g++ and MSVC define __SANITIZE_ADDRESS__, clang answers
+// __has_feature.
+#if defined(__SANITIZE_ADDRESS__)
+#define SESSION_REGISTRY_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SESSION_REGISTRY_TEST_ASAN 1
+#endif
+#endif
+
 namespace session_registry_test {
+
+/// Where a destroyed server's block goes. Under AddressSanitizer it is freed, and a read of it is reported. In any
+/// other build its bytes are overwritten and the block kept until the process ends: what reads the server after its
+/// end finds no pointer it can follow and no count that is one -- 0xA5 in every byte is no address a process has --,
+/// so that such a read stops the case there instead of finding the bytes the allocator happened to leave.
+inline void
+bury(void *block, std::size_t size) noexcept {
+#ifdef SESSION_REGISTRY_TEST_ASAN
+    static_cast<void>(size);
+    ::operator delete(block);
+#else
+    struct yard {
+        std::array<void *, 64> held{};
+        std::size_t            count = 0;
+        ~yard() {
+            for (std::size_t i = 0; i < count; ++i)
+                ::operator delete(held[i]);
+        }
+    };
+    static yard kept;
+    std::memset(block, 0xA5, size);
+    if (kept.count < kept.held.size())
+        kept.held[kept.count++] = block;
+#endif
+}
 
 /// An id chosen by whoever makes the session -- as a derived session type may choose its own.
 inline qb::uuid
@@ -169,6 +205,7 @@ struct ledger {
     std::size_t           registrations_per_end = 1;
     std::function<void()> on_send;
     std::function<void()> on_destroy;
+    std::function<void()> on_extracted;
     std::size_t           late_made      = 0;
     std::size_t           late_refused   = 0;
     std::size_t           late_destroyed = 0; ///< late sessions destroyed: each broadcasts as it goes
@@ -209,6 +246,11 @@ struct ending_session {
     disconnect() {
         _handler.disconnected(_id);
     }
+    void
+    on(qb::io::async::event::extracted) {
+        if (auto callback = std::exchange(_book.on_extracted, {}))
+            callback();
+    }
     template <typename T>
     ending_session &
     operator<<(T const &) noexcept {
@@ -232,7 +274,13 @@ private:
     [[nodiscard]] std::size_t received_by_the_others() const;
 };
 
-struct ending_server : public ending_handler {};
+struct ending_server : public ending_handler {
+    /// A server a case destroys with `delete`: its block is buried (bury()).
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        bury(block, size);
+    }
+};
 
 inline ending_session::ending_session(ending_server &server, ledger &book, qb::uuid id, bool is_late)
     : late(is_late)
@@ -504,6 +552,25 @@ TEST(SessionRegistry, ALastBroadcastSnapshotOwnerMayDestroyItsServer) {
     server->stream('x');
     EXPECT_EQ(server, nullptr);
     EXPECT_EQ(book.destroyed, 1u);
+}
+
+// extractSession() runs the session's on(event::extracted) and then looked the session up again in the registry's table:
+// a hook that ends its server left it a destroyed table to read. The extraction reports no transport then -- the
+// registry it was asked of is gone --, and the session, which the extraction alone still holds, dies as it returns.
+TEST(SessionRegistry, AnExtractedHookMayDestroyItsServer) {
+    for (bool sparse : {false, true}) {
+        session_registry_test::ledger book;
+        auto                          server = std::make_unique<session_registry_test::ending_server>();
+        const auto                    ids    = session_registry_test::three(*server, book, sparse);
+        book.on_extracted                    = [&] {
+            delete server.release();
+        };
+
+        const auto taken = server->extractSession(ids[0]);
+        EXPECT_EQ(server, nullptr);
+        EXPECT_FALSE(taken.second) << "a transport extracted from a registry its session's hook ended";
+        EXPECT_EQ(book.destroyed, 3u) << "the two sessions the server held, and the one being extracted";
+    }
 }
 
 TEST(SessionRegistry, AClearedRegistryKeepsSessionsRegisteredByTheOldDestructors) {
