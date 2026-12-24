@@ -478,6 +478,42 @@ TEST(QuicAdapterEndpoint, CloseDrainsBackendClosesAfterAKeptConnectedBatch) {
 }
 
 /**
+ * @test A close gives its backend's failed drain of events one retry, over a kept batch too
+ * @brief close() stops the watchers: what its drains leave in the backend is told by nothing after it, unless the
+ *        program polls a closed endpoint. So the backend's drain of events that fails under a close is made once more
+ *        before the close ends. With a batch kept from an earlier drain, the close's first pass tells that batch and
+ *        asks the backend nothing; the pass after it is the backend's first, and its failure had no retry: close()
+ *        returned with every close untold. Without a kept batch, then with one: the backend's drain fails once under
+ *        the close, and every close is told before close() returns -- its failure going on from the call, once.
+ */
+TEST(QuicAdapterEndpoint, ACloseRetriesItsBackendsFailedDrainOfEventsOverAKeptBatchToo) {
+    namespace t = quic_adapter_kept_close_test;
+    for (const bool kept : {false, true}) {
+        SCOPED_TRACE(kept ? "a batch kept from an earlier drain" : "no batch kept");
+        FakeQuicBackend *raw = nullptr;
+        t::Server        server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        tell_connected(server, *raw, {5, 6});
+        ASSERT_EQ(server.connected, (std::vector<std::uint64_t>{5, 6}));
+        if (kept)
+            t::keep(server, {{t::backend_event::kind::connected, 7, 0, 0, "h3", {}}});
+        raw->queued_events.push_back({t::backend_event::kind::connection_closed, 5, 0, 0, "closed", {}});
+        raw->queued_events.push_back({t::backend_event::kind::connection_closed, 6, 0, 0, "closed", {}});
+        raw->close_like_native         = true; // adds the listener's close when close() reaches the backend
+        raw->throw_on_next_event_drain = true; // the backend's first drain of events under the close fails, once
+
+        EXPECT_THROW(server.close(), std::runtime_error) << "the backend's failure did not go on from the close";
+        EXPECT_FALSE(raw->throw_on_next_event_drain) << "the close never asked the backend for its events";
+        EXPECT_EQ(server.connected, kept ? (std::vector<std::uint64_t>{5, 6, 7}) : (std::vector<std::uint64_t>{5, 6}));
+        EXPECT_EQ(server.closed, (std::vector<std::uint64_t>{5, 6, 0})) << "closes waited for a call after close()";
+        EXPECT_EQ(server.current_state(), State::closed);
+        const auto told = server.closed.size();
+        server.poll(); // a closed endpoint's poll: nothing was left for it
+        EXPECT_EQ(server.closed.size(), told) << "a close was told by a call after close()";
+    }
+}
+
+/**
  * @test A kept batch is told before the backend is asked for more, and once
  * @brief A drain that follows one whose listing failed tells the events it kept, in order, before any event the
  *        backend queued since; and what it told is kept no longer: a later drain that fails, and the one after it,
