@@ -4465,6 +4465,11 @@ loop_fork(EV_P) {
     if (backend == EVBACKEND_KQUEUE)
         kqueue_fork(EV_A);
 #endif
+#if EV_USE_EPOLL
+    /* asked before the two below, which can leave the child an epoll loop: that set is new already */
+    if (backend == EVBACKEND_EPOLL)
+        epoll_fork(EV_A);
+#endif
 #if EV_USE_IOURING
     if (backend == EVBACKEND_IOURING)
         iouring_fork(EV_A);
@@ -4472,10 +4477,6 @@ loop_fork(EV_P) {
 #if EV_USE_LINUXAIO
     if (backend == EVBACKEND_LINUXAIO)
         linuxaio_fork(EV_A);
-#endif
-#if EV_USE_EPOLL
-    if (backend == EVBACKEND_EPOLL)
-        epoll_fork(EV_A);
 #endif
 #if EV_USE_INOTIFY
     infy_fork(EV_A);

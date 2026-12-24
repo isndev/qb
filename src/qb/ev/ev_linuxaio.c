@@ -216,11 +216,12 @@ linuxaio_events(int ev) {
 
 /* qev (qb Huly QB-1284): the queue outlives an iteration whose pass makes no poll (EVRUN_NOPOLL): linuxaio_poll()
  * alone submits it. A request therefore knows its place in the queue, one based, in aio_key -- a field of the kernel's
- * own, which io_submit does not read and writes 0 into as it takes the request --, and is queued only where the queue
- * says so at that place. The key is 0 in every request that is not queued: the kernel's 0, or the one written where a
- * request leaves the queue another way -- io_cancel takes a request of that key alone, and is asked only for one the
- * kernel took. A queued request was never submitted: a change asks it for the new events where it stands,
- * and a stop takes it out of the queue. It was left there: the poll of a later pass submitted it, its descriptor
+ * own, which io_submit does not look at and writes 0, KIOCB_KEY, into as it takes the request (fs/aio.c,
+ * __io_submit_one(), io_submit_one() before it was split) --, and is queued only where the queue says so at that
+ * place. The key is 0 in every request that is not queued: the kernel's 0, or the one written where a request leaves
+ * the queue another way -- io_cancel refuses a request of any other key EINVAL (fs/aio.c, io_cancel()), and is asked
+ * only for one the kernel took. A queued request was never submitted: a change asks it for the new events where it
+ * stands, and a stop takes it out of the queue. It was left there: the poll of a later pass submitted it, its descriptor
  * closed meanwhile -- "event loop rejected bad fd", the process ended where assertions are compiled in --, or still
  * open and polled for no event, the file held open behind the program's close(); and changed or started again it stood
  * there twice, two polls in flight of which a stop cancels one, the file held open as well. */
@@ -665,8 +666,9 @@ linuxaio_init(EV_P_ int flags) {
      * io_submit of nothing, and io_getevents for nothing, at once. The backend serves only if all three WORKED;
      * refused, whatever the errno (a seccomp filter that lets io_setup through and not these), it is not available and
      * the loop takes the next one it was asked for: a pass that meets the refusal is fatal (ev_syserr). A call that
-     * worked here and is refused later makes the loop an epoll one (linuxaio_refused()). EINTR is no refusal: io_getevents answers it when it has no
-     * event to give and a signal is pending, and is asked again. */
+     * worked here and is refused later makes the loop an epoll one (linuxaio_refused()). EINTR is no refusal:
+     * io_getevents answers it when it has no event to give and a signal is pending (fs/aio.c, io_getevents()), and is
+     * asked again. */
     {
         struct timespec zero  = {0, 0};
         int const       made  = linuxaio_io_setup(EV_A) >= 0;

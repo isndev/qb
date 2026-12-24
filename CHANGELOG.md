@@ -1958,14 +1958,15 @@ policy.
   in the handler is not armed again. Nothing runs for it on a fire that does not throw. Cases:
   `tests/io/system/async/timeout-handler.cpp`, under ASan.
 
-- **On io_uring under Linux 5.6 to 5.12, a pass with many descriptors ready no longer ends the process (Huly
+- **On io_uring under Linux 5.5 to 5.12, a pass with many descriptors ready no longer ends the process (Huly
   QB-1284).** Those kernels refuse a submission (`EBUSY`) while completions that found the completion queue full wait
   for room in it, and the loop took the refusal for fatal: with `QB_EV_BACKEND=iouring`, about 190 descriptors ready
   when they are started or re-armed in one pass -- more than the loop's two queues hold -- ended the process, on
   Debian 11's 5.10 for one; in 3.3.0 too. The loop now reads its completion queue and submits again; a refusal with
-  nothing to read stays the error it was. A submission that passes costs no instruction more, and Linux 5.13 and later
-  never refuse so. The loop's cases are in qev's suite, which makes the refusal itself at the system call; no kernel
-  of 5.6 to 5.12 has run them yet.
+  nothing to read stays the error it was. A submission that passes costs no instruction more, a blocking pass 3
+  (g++ 14) or 4 (clang 19), and Linux 5.13 and later never refuse so. The loop's cases are in qev's suite, which makes
+  the refusal itself at the system call; on Debian 11's 5.10.46 the kernel's own refusal was met a hundred times in a
+  run, and recovered from each time.
 
 - **A seccomp filter put on a process once its loops are up no longer ends it (Huly QB-1284).** A process that
   restricts itself after it has started -- its listeners built, the loop's calls asked and working -- met the refusal
