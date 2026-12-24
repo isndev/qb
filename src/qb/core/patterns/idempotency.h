@@ -133,19 +133,35 @@ public:
 
     /**
      * @brief Insert or update `key → value`, evicting the LRU entry if over capacity.
+     * @details Whatever throws -- the hash, a copy of the key, a move of the reply, an allocation -- `key` keeps the
+     *          reply it had, and the map no more entries than its capacity: one put in a full map may have lost its LRU
+     *          entry, as it would have.
      */
     void
     put(const Key &key, Resp value) {
         if (auto it = _index.find(key); it != _index.end()) {
             auto const entry = it->second;
-            _order.splice(_order.end(), _order, entry);
-            [[maybe_unused]] Resp replaced = std::exchange(entry->second, std::move(value)); // dies at the return
+            if constexpr (std::is_nothrow_move_constructible_v<Resp> && std::is_nothrow_move_assignable_v<Resp>) {
+                [[maybe_unused]] Resp replaced = std::exchange(entry->second, std::move(value)); // dies at the return
+                _order.splice(_order.end(), _order, entry);
+            } else { // a move or an assignment that throws would leave the entry empty: another takes its place, whole
+                list_t other;
+                other.emplace_back(key, std::move(value));
+                it->second = other.begin();
+                _order.splice(_order.end(), other);
+                other.splice(other.end(), _order, entry); // dies at the return
+            }
             return;
         }
         if (_order.size() >= _cap)
             return put_over_oldest(key, value);
         _order.emplace_back(key, std::move(value));
-        _index.emplace(key, std::prev(_order.end())); // out of memory here: an entry never found, evicted in its turn
+        try {
+            _index.emplace(key, std::prev(_order.end()));
+        } catch (...) {
+            _order.pop_back();
+            throw;
+        }
     }
 
     /** @brief True if `key` is cached (does not promote it). */
@@ -194,26 +210,26 @@ private:
     /// `put()` of a new key in a full map: the LRU entry's node of the index names the new one, then the LRU entry goes.
     QB_NOINLINE void
     put_over_oldest(const Key &key, Resp &value) {
+        list_t aside; // the new entry until it has a name, then the LRU one: what is here at the return dies, the map whole
+        aside.emplace_back(key, std::move(value));
         auto node = _index.extract(_order.front().first);
-        if (!node.empty() && node.mapped() != _order.begin()) [[unlikely]]
-            _index.insert(std::move(node)); // it names another entry: the LRU one is never found
-        if constexpr (std::is_copy_assignable_v<Key>)
-            if (!node.empty()) [[likely]] {
-                node.key() = key;
-                _order.emplace_back(key, std::move(value));
-                node.mapped() = std::prev(_order.end());
-                _index.insert(std::move(node));
-                _order.pop_front();
-                return;
-            }
-        _order.emplace_back(key, std::move(value));
         try {
-            _index.emplace(key, std::prev(_order.end()));
+            bool named = false;
+            if constexpr (std::is_copy_assignable_v<Key>)
+                if (!node.empty()) [[likely]] { // it is for a key equal to no key, itself included: a NaN
+                    node.key()    = key;
+                    node.mapped() = aside.begin();
+                    _index.insert(std::move(node));
+                    named = true;
+                }
+            if (!named)
+                _index.emplace(key, aside.begin());
         } catch (...) {
-            _order.pop_back();
+            aside.splice(aside.end(), _order, _order.begin()); // it has lost its name
             throw;
         }
-        _order.pop_front();
+        _order.splice(_order.end(), aside);
+        aside.splice(aside.end(), _order, _order.begin());
     }
 
     void
