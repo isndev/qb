@@ -11732,6 +11732,45 @@ a_server_with_two_peers(KilledServer *&made, std::unique_ptr<KilledServer> &owne
 } // namespace quic_adapter_kill_test
 
 /**
+ * @test The socket is asked for writable only while something waits to be written
+ * @brief A drain ends by saying what it wants of the socket: readable, and writable too while datagrams wait or the
+ *        backend wants to write. Asked for with nothing to write, the writable event fires at once and the loop turns
+ *        for nothing; not asked for while datagrams wait, they wait for the next read. Read from the watcher after each
+ *        drain: nothing to write; two datagrams under a budget of one -- the second waits --; the second written;
+ *        nothing again.
+ */
+TEST(QuicAdapterEndpoint, TheSocketIsAskedForWritableOnlyWhileSomethingWaitsToBeWritten) {
+    qb::io::udp::socket receiver;
+    ASSERT_EQ(receiver.bind_v4(0, "127.0.0.1"), 0);
+    FakeQuicBackend       *raw = nullptr;
+    qb::io::quic::settings settings;
+    settings.udp_tx_batch_size = 1;
+    qb::io::async::quic::endpoint ep{make_fake(raw), settings};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(receiver.local_endpoint().port())}));
+    const auto asked = [&ep] {
+        auto *const watcher = quic_adapter_kill_test::door::watcher(ep);
+        return watcher ? watcher->events & (EV_READ | EV_WRITE) : 0;
+    };
+
+    ep.poll();
+    EXPECT_EQ(asked(), EV_READ) << "nothing waits to be written";
+
+    qb::io::quic::packet first;
+    first.remote = raw->last_remote;
+    first.local  = raw->last_local;
+    first.payload.assign(1, std::byte{'a'});
+    qb::io::quic::packet second = first;
+    raw->queued_packets.push_back(std::move(first));
+    raw->queued_packets.push_back(std::move(second));
+    ep.poll(); // the budget writes one: the other waits
+    EXPECT_EQ(asked(), EV_READ | EV_WRITE) << "a datagram waits and the writable event is not asked for";
+    ep.poll(); // the second is written: nothing waits
+    EXPECT_EQ(asked(), EV_READ) << "the writable event is still asked for once everything was written";
+    ep.poll();
+    EXPECT_EQ(asked(), EV_READ) << "nothing waits to be written";
+}
+
+/**
  * @test A client whose watcher the loop killed fails its transport once, its sessions cleared before it is told
  * @brief Huly QB-1284: the loop's kill -- the watcher stopped, then EV_ERROR, EV_READ and EV_WRITE -- was read as
  *        readiness: nothing to read, and the watcher never started again: the endpoint heard nothing more, nobody told.
