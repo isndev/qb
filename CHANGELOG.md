@@ -2304,12 +2304,18 @@ policy.
   queues an error and leaves a session without its record method, and the session's next use -- the attach, a handshake
   step -- read a null pointer inside libssl (3.5 and 4.x): the accepting call, or the client's first step, killed the
   process, as in 3.3.0. The state is now judged by the queue: the accept aborts the connection (`ECONNABORTED`), the
-  client's set-up is refused and told (`tls_failure()`), the session is let go of. A client's set-up still empties
-  the queue first, as each handshake step, read and write of its connection does; 3.3.0's lost it in the store its
-  context loads. The raw helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
+  client's set-up is refused and told (`tls_failure()`), the session is let go of. It is judged by what the call
+  itself queued -- above a mark of its own at the accept, on a queue found or made empty at the client's set-up --, so
+  that an entry the program left fails no sound session, and one a served step left, saying what a refused state
+  says, hides no refused one. A client's set-up still empties the queue first, when it holds something, as each
+  handshake step, read and write of its connection does; 3.3.0's lost it in the store its context loads. The raw
+  helpers of `qb::io::ssl` that answer a bool (`set_cipher_list()`, `load_ca_certificates()`,
   `configure_client_certificate()`, ...) are unchanged: their reason is in the queue, for the caller to read.
+  Counted (callgrind, x86-64, g++ 14.2, OpenSSL 3.5.7): an accept runs some 400 instructions more than in 3.3.0 on
+  an empty queue (40 789 to 41 187), a client's set-up some 640 (39 093 to 39 734), three calls that find nothing.
   Witnessed in `qb-io-test-system-tls-accept-queue` (`AnAcceptedConnectionLeavesTheQueueAsItFoundIt`,
-  `AnAttachLeavesNothingInTheQueue`, `ARefusedSessionLeavesTheQueueAsItFoundIt`, `NoTlsCallThatSucceedsLeavesAnEntry`;
+  `AnAttachLeavesNothingInTheQueue`, `ARefusedSessionLeavesTheQueueAsItFoundIt`, `NoTlsCallThatSucceedsLeavesAnEntry`,
+  `AnOldEntryOfTheProgramFailsNoSoundSession`, `AnEntryAServedStepLeftHidesNoRefusedStateAndFailsNoServedOne`;
   `AnAcceptLivesThroughEveryAllocationOpenSslIsRefused` and `AClientSetUpLivesThroughEveryAllocationOpenSslIsRefused`,
   where each allocation OpenSSL makes is refused in turn).
 - **A connect to a name that resolves to no address tells an error of its own (Huly QB-1284).** In 3.3.0 the async
@@ -4543,9 +4549,10 @@ policy.
     (5 406 and 7 770 with g++). `md5()`, `sha1()`, `sha256()` and `sha512()` of a string, which ignored OpenSSL's
     answer, read it: four instructions a call. With more than one iteration the three SHA digests, of a string or a
     stream, run on one context: 3.3.0 called a one-shot for each iteration, which fetched the digest and allocated a
-    context every time. SHA-256 at 2, 16 and 10 000 iterations runs 9 818, 47 589 and 26 984 427 instructions where
-    it ran 12 120, 80 978 and 49 176 056, and OpenSSL has nothing left to refuse in the middle. MD5's one-shot neither
-    fetches nor allocates (964 instructions an iteration), and stays. A stream digest OpenSSL refused -- the empty
+    context every time. SHA-256 at 2, 16 and 10 000 iterations runs some 9.8 thousand, 47.6 thousand and 27.0
+    million instructions where it ran 12.1 thousand, 81 thousand and 49.2 million, and OpenSSL has nothing left to
+    refuse in the middle. MD5's one-shot neither fetches nor allocates (964 instructions an iteration), and stays; a
+    stream's digest reads OpenSSL's answer once for each 128 KiB it reads. A stream digest OpenSSL refused -- the empty
     string these calls answer -- is no longer iterated: with `iterations` above 1, each iteration wrote a whole digest
     where that empty string starts, past its end for every digest longer than the string's own buffer.
   - A call OpenSSL refuses -- with an exception, or told by value: a signature that does not verify, `pbkdf2()`'s empty
