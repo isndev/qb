@@ -51,6 +51,7 @@
 #include <iostream>
 #include <memory>
 #include <new>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <string>
@@ -175,8 +176,9 @@ bytes_of(std::string const &text) noexcept {
 struct Pair {
     std::unique_ptr<qb::io::quic::backend> client = qb::io::quic::make_native_backend();
     std::unique_ptr<qb::io::quic::backend> server = qb::io::quic::make_native_backend();
-    std::string                            received;  ///< every byte the server was given
-    std::vector<std::string>               datagrams; ///< every DATAGRAM the server was given
+    std::string                            received;   ///< every byte the server was given
+    std::vector<std::string>               datagrams;  ///< every DATAGRAM the server was given
+    std::uint64_t                          id     = 0; ///< the server's connection, told connected
     bool                                   closed = false;
 
     /// DATAGRAMs on: both sides, before their start.
@@ -209,7 +211,10 @@ struct Pair {
             for (auto const &event : client->drain_events())
                 client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
             for (auto const &event : server->drain_events())
-                server_connected |= event.type == qb::io::quic::backend_event::kind::connected;
+                if (event.type == qb::io::quic::backend_event::kind::connected) {
+                    server_connected = true;
+                    id               = event.connection_id;
+                }
         }
         return client_connected && server_connected;
     }
@@ -1806,6 +1811,169 @@ TEST(QuicNativeAllocFailure, AServersTimeoutThatFailsAtOneConnectionServesTheOth
     }
     ASSERT_LT(n, kBound) << "the sweep never reached the pass's last allocation";
     EXPECT_GE(refused, 1u) << "no allocation of the pass failed it: the sweep proves nothing";
+}
+
+namespace quic_native_alloc_failure_test {
+
+/// `text`, sent by `client` on a stream it opens, read by `server`, whose events alone are drained: it writes nothing, so
+/// its acknowledgement stays owed. A send the library holds back for its pacing leaves at the client's own next deadline,
+/// where its timer is served. Returns the connection and the stream as the server told them, or none past ten seconds.
+inline std::optional<std::pair<std::uint64_t, std::uint64_t>>
+read_and_not_answered(qb::io::quic::backend &client, qb::io::quic::backend &server, std::string const &text) {
+    const auto stream  = client.open_stream(0, qb::io::quic::stream_direction::bidirectional);
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    client.send_stream_data(0, stream, bytes_of(text), false);
+    for (;;) {
+        qb::io::test::deliver_quic_packets(client, server);
+        for (auto const &event : server.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::stream_data && event.payload.size() == text.size())
+                return std::pair{event.connection_id, event.stream_id};
+        if (std::chrono::steady_clock::now() >= give_up)
+            return std::nullopt;
+        std::this_thread::sleep_until(std::min(client.next_timeout(), give_up));
+        client.on_timeout(std::chrono::steady_clock::now());
+    }
+}
+
+/// The packets `client` writes for `text` on `stream`, made now and given to nobody. Held back for the pacing, they leave at
+/// the client's own next deadline.
+inline std::vector<qb::io::quic::packet>
+written_by(qb::io::quic::backend &client, std::uint64_t stream, std::string const &text) {
+    client.send_stream_data(0, stream, bytes_of(text), false);
+    auto packets = client.drain_packets();
+    for (int passes = 0; packets.empty() && passes < 100; ++passes) {
+        std::this_thread::sleep_until(client.next_timeout());
+        client.on_timeout(std::chrono::steady_clock::now());
+        packets = client.drain_packets();
+    }
+    return packets;
+}
+
+} // namespace quic_native_alloc_failure_test
+
+/**
+ * @test A read or a credit on a connection whose close is kept without its event leaves that close due at once
+ * @brief Huly QB-1284: a read and a credit make a write due and leave the connection's deadline to that write. Not on a
+ *        connection whose close is kept: its deadline is the close's own, at once. A server's connection is left alone until
+ *        its idle timeout, every allocation of its timer passes failing: its close has no event and is kept, no
+ *        CONNECTION_CLOSE is written. Then the server reads a packet the client made before, or gives the stream a credit:
+ *        the listener stays due at once, the library's expiry is not asked, and the next drain of events tells the close
+ *        once, as the idle timeout.
+ */
+TEST(QuicNativeAllocFailure, AReadOrACreditOnAConnectionWhoseCloseIsKeptLeavesThatCloseDueAtOnce) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_native_alloc_failure_test;
+    namespace h = qb::io::quic::test;
+    for (const bool read : {true, false}) {
+        SCOPED_TRACE(read ? "a read" : "a credit");
+        std::unique_ptr<t::Pair>                               pair;
+        std::optional<std::pair<std::uint64_t, std::uint64_t>> told; // the connection and the stream, at the server
+        for (int made = 0; !told; ++made) { // a host that stalls longer than the idle timeout ends the handshake: made again
+            ASSERT_LT(made, 10) << "the connection never outlived its handshake";
+            pair = std::make_unique<t::Pair>();
+            qb::io::quic::settings settings;
+            settings.idle_timeout = std::chrono::milliseconds(300);
+            pair->server->configure(settings);
+            if (pair->connect())
+                told = t::read_and_not_answered(*pair->client, *pair->server, "hello");
+        }
+        auto &server                 = *pair->server;
+        const auto [id, stream]      = *told;
+        auto       late              = t::written_by(*pair->client, stream, "read once the close is kept");
+        const auto the_close_is_kept = [&] { // a live connection has credit to open streams, one whose close is kept none
+            return server.local_streams_left(id, qb::io::quic::stream_direction::bidirectional) == std::optional<std::uint64_t>{0};
+        };
+        ASSERT_FALSE(the_close_is_kept()) << "no credit on a live connection: the case cannot tell";
+        ASSERT_FALSE(late.empty()) << "the client's send left no packet";
+        for (int passes = 0; !the_close_is_kept(); ++passes) {
+            ASSERT_LT(passes, 1000) << "the connection never reached its idle timeout";
+            static_cast<void>(server.drain_packets()); // what another timer than the idle one left to write, lost
+            std::this_thread::sleep_until(server.next_timeout());
+            t::arm_lasting(1);
+            try {
+                server.on_timeout(std::chrono::steady_clock::now());
+            } catch (std::bad_alloc const &) {
+                // the close's event, or another timer's write
+            }
+            static_cast<void>(disarm());
+        }
+        const auto samples = h::expiry_reads(server, id);
+        if (read)
+            t::give(late, server);
+        else
+            server.extend_stream_credit(id, stream, 1);
+        EXPECT_LE(server.next_timeout(), std::chrono::steady_clock::now()) << "the kept close is no longer due at once";
+        EXPECT_EQ(h::expiry_reads(server, id), samples) << "the library's expiry was asked for a connection told closed";
+        const auto closes = t::closes_in(server.drain_events());
+        EXPECT_EQ(closes.count, 1u) << "the kept close is told once, by the next drain";
+        EXPECT_EQ(closes.last.connection_reason, qb::io::quic::disconnect_reason::idle_timeout);
+        EXPECT_EQ(closes.last.text, "QUIC idle timeout");
+        EXPECT_EQ(server.next_timeout(), std::chrono::steady_clock::time_point::max()) << "once told, the closed connection kept a deadline";
+    }
+}
+
+/**
+ * @test A timer pass whose write an allocation refused before the library was called still knows the library's new deadline
+ * @brief Huly QB-1284: a timer pass has the library handle its expiry, which moves its deadline, then writes. The record of
+ *        what a write takes is made before the write (Huly QB-1283), and that allocation can fail. A read owes its
+ *        acknowledgement; the server's DATAGRAM is taken, but an allocation of its own write fails, each in turn: where
+ *        that one is the DATAGRAM's record, the DATAGRAM is still queued. Then the acknowledgement's deadline is reached
+ *        and the pass's first allocation fails, the same record's: nothing was written, the deadline has moved all the
+ *        same, and the listener has to know it. The oracle checks the kept deadline as the call unwinds, the case asks it.
+ *        Then the DATAGRAM arrives, once.
+ */
+TEST(QuicNativeAllocFailure, ATimerPassWhoseWriteAnAllocationRefusedKnowsTheDeadlineTheLibraryMovedTo) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    ASSERT_TRUE(qb::io::test::require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t        = quic_native_alloc_failure_test;
+    std::size_t staged = 0;
+    std::size_t n      = 1;
+    for (; n < kBound; ++n) {
+        t::Pair pair;
+        pair.with_datagrams();
+        ASSERT_TRUE(pair.connect()) << "the in-memory handshake did not complete";
+        ASSERT_TRUE(t::read_and_not_answered(*pair.client, *pair.server, "hello")) << "the server did not read the client's bytes";
+        const std::string token = "datagram-" + std::to_string(n);
+        arm(n);
+        bool refused = false;
+        try {
+            pair.server->send_datagram(pair.id, bytes_of(token));
+        } catch (std::bad_alloc const &) {
+            refused = true;
+        }
+        if (!disarm())
+            break; // the send made no n-th allocation
+        if (refused || pair.server->current_stats().datagrams_sent != 0)
+            continue; // not taken, or the library has it: no record to make at the next write
+        const auto due = pair.server->next_timeout();
+        std::this_thread::sleep_until(due);
+        arm(1);
+        bool threw = false;
+        try {
+            pair.server->on_timeout(std::chrono::steady_clock::now());
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        ASSERT_TRUE(disarm() && threw) << "send allocation " << n << ": the timer pass did not fail at its first allocation";
+        ++staged;
+        EXPECT_EQ(pair.server->current_stats().datagrams_sent, 0u) << "send allocation " << n << ": the pass wrote the DATAGRAM";
+        EXPECT_GT(pair.server->next_timeout(), due) << "send allocation " << n << ": the listener still gives the deadline handled";
+        EXPECT_TRUE(pair.server->wants_write()) << "send allocation " << n << ": the refused write is no longer due";
+        std::size_t given   = 0;
+        const auto  give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (given == 0 && std::chrono::steady_clock::now() < give_up) {
+            pair.exchange();
+            static_cast<void>(pair.server->drain_events());
+            for (auto const &event : pair.client->drain_events())
+                given += event.type == qb::io::quic::backend_event::kind::datagram ? 1 : 0;
+        }
+        EXPECT_EQ(given, 1u) << "send allocation " << n << ": the DATAGRAM";
+    }
+    ASSERT_LT(n, kBound) << "the sweep never reached the send's last allocation";
+    EXPECT_GE(staged, 1u) << "no failure left the DATAGRAM queued with its record to make: the sweep proves nothing";
 }
 
 /**

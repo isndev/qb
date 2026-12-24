@@ -534,8 +534,8 @@ public:
         }
         if (!_conn)
             return;
-        // The timer either queues a close (including on failure), or reaches the writer below.
-        // The close has its own deadline. The writer marks once before any allocation or packet.
+        // Not marked here. A timeout or a failure queues or keeps a close, whose deadline is qb's own. Else the writer below
+        // marks first. It returns before its mark only once a close is queued: settle() refreshes that one all the same.
         auto rv = ngtcp2_conn_handle_expiry(_conn, timestamp(now));
         if (rv == NGTCP2_ERR_IDLE_CLOSE) {
             queue_close_event(disconnect_reason::idle_timeout, 0, "QUIC idle timeout");
@@ -1201,8 +1201,8 @@ private:
         _scid_scratch.resize(n);
         conn_get_scid(child->_conn, _scid_scratch.data());
 
-        // The common case is a stable set in the same order. Compare the socket library's bytes
-        // directly, including any embedded zero. Materialize keys only for an actual index update.
+        // The common case is a stable set in the same order. Compare ngtcp2's connection ids byte for
+        // byte, any embedded zero included. Materialize keys only for an actual index update.
         if (std::equal(_scid_scratch.begin(), _scid_scratch.end(), child->_indexed_scid_keys.begin(), child->_indexed_scid_keys.end(),
                        [](ngtcp2_cid const &cid, std::string const &key) {
                            return std::string_view(reinterpret_cast<char const *>(cid.data), cid.datalen) == key;
@@ -2656,7 +2656,7 @@ private:
         settle_work(child);
         if (child._close_listed) {
             rtt_heap_remove(child);
-            forget_expiry(child);
+            forget_expiry(child);        // a belt: the call that told the close read the deadline. The next drain erases the child
             deadline_heap_remove(child); // a listed close has no deadline
             return;
         }
@@ -3085,6 +3085,31 @@ public:
             return std::nullopt;
         return it->second->_deadline;
     }
+    // The deadline the library gives for the child `connection_id` at this instant, whatever the listener keeps for it: a
+    // read alone, neither the kept deadline nor its count of samples moves. No value when it holds no such child.
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
+    library_deadline_for_test(std::uint64_t connection_id) const noexcept {
+        const auto it = _server_connections.find(connection_id);
+        if (!_server_parent || it == _server_connections.end())
+            return std::nullopt;
+        return it->second->next_timeout();
+    }
+    // The child `connection_id` told closed and listed as drain_events() lists it, but without the settling between the two
+    // that reads its deadline: the only way a listed connection still has a deferred one. A failed allocation cannot leave
+    // it, settle() makes none. False, and nothing done, when the listener holds no such child or its deadline is not deferred.
+    bool
+    list_close_with_deferred_deadline_for_test(std::uint64_t connection_id) {
+        const auto it = _server_connections.find(connection_id);
+        if (!_server_parent || it == _server_connections.end() || !it->second->_expiry_link)
+            return false;
+        native_backend &child = *it->second;
+        child.queue_close_event(disconnect_reason::application_close, 0, "listed");
+        child._events.clear(); // told
+        _server_closed_connections.push_back(connection_id);
+        child._close_listed = true;
+        settle(child);
+        return true;
+    }
     // One wrong kept datum planted in the child `connection_id`, for the oracle to find (Huly QB-1284): its part of the
     // statistics, its kept deadline, its readiness, or a frame the library holds for it (a reset of `stream_id`) with
     // nothing owing its attempt. False when the listener holds no such child.
@@ -3399,6 +3424,16 @@ give_drain_time(std::optional<std::chrono::steady_clock::time_point> at) {
 std::optional<std::chrono::steady_clock::time_point>
 kept_deadline(backend &server, std::uint64_t connection_id) {
     return native(server).kept_deadline_for_test(connection_id);
+}
+
+std::optional<std::chrono::steady_clock::time_point>
+library_deadline(backend &server, std::uint64_t connection_id) {
+    return native(server).library_deadline_for_test(connection_id);
+}
+
+bool
+list_close_with_deferred_deadline(backend &server, std::uint64_t connection_id) {
+    return native(server).list_close_with_deferred_deadline_for_test(connection_id);
 }
 
 bool
