@@ -20,7 +20,8 @@ jobs:
 
     env:
       LLVM_VERSION: "22"
-      TSAN_OPTIONS: second_deadlock_stack=1
+      # halt_on_error=1:abort_on_error=1: the first report ends its program, by a signal: see ASAN_OPTIONS in sanitize.yml.
+      TSAN_OPTIONS: second_deadlock_stack=1:halt_on_error=1:abort_on_error=1
 
     steps:
       - uses: actions/checkout@v6
@@ -55,20 +56,26 @@ jobs:
           echo "build directory: ${builddir}"
           echo "SANITIZE_BUILD_DIR=${builddir}" >> "${GITHUB_ENV}"
 
-      # Direct evidence that the build is INSTRUMENTED — see the same step in sanitize.yml for
-      # why an inference from the configure message and runtime inflation was not enough. The two
-      # lanes run one script, each with its own list.
-      - name: Prove the sanitizer reaches the compile and link lines
-        run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" thread
-
-      - name: Prove pinned GoogleTest is instrumented, with negative controls
-        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}" thread
+      # The judges below, their controls and their order: see sanitize.yml. The two lanes run the same scripts, each with
+      # its own list.
+      - name: The lane's judges, held by their controls
+        run: python3 scripts/check-sanitizer-selftest.py "clang++-${LLVM_VERSION}"
 
       - name: Build
         run: cmake --build --preset sanitize-thread --parallel "$(nproc)"
 
+      - name: Every unit that was built has the lane's checks
+        run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" thread
+
+      - name: The GoogleTest that was built is the pinned one
+        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}"
+
       - name: Test
-        run: ctest --preset sanitize-thread
+        run: ctest --preset sanitize-thread --output-junit "${SANITIZE_BUILD_DIR}/results.xml"
+
+      - name: The tests ran, and a report could only fail them
+        run: |
+          python3 scripts/check-sanitizer-run.py "${SANITIZE_BUILD_DIR}" "${SANITIZE_BUILD_DIR}/results.xml" 330 thread
 
       # The descriptor census's notes of that run: a passing test's output, read from CTest's own log (see the same
       # step in cmake.yml). Never a failure.

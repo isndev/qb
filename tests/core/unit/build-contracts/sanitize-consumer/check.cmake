@@ -1,5 +1,5 @@
 # sanitize-consumer (Huly QB-1284): a project that builds qb with QB_SANITIZE and gives its OWN programs the same
-# -fsanitize= links and runs, whatever the compiler. qb's targets take the sanitizers QB_SANITIZE names, no other, and
+# -fsanitize= links and runs. qb's targets take the sanitizers QB_SANITIZE names, no other, and
 # ask nothing of the project's link lines: a sanitizer added beside the list stops a program that was not given it --
 # clang's vptr check, no longer in `undefined` since clang 21, needs a runtime that clang links on an ELF system only
 # into a program whose own line names it. The fixture beside this file puts the module in a small project
@@ -9,15 +9,20 @@
 # - the configure says that `undefined` has no vptr check when that is so, clang 21 or later with a list that names
 #   `undefined` and not `vptr`, and says it at no other time;
 # - the project builds and its three programs each print 2: an executable, one behind a shared library of the
-#   project's, one that opens a plugin. qb's library static and shared, `address,undefined` and `undefined`; under
-#   clang also a project compiled without RTTI, one with the minimal runtime, one that traps.
-# The control names vptr for qb and not for the project: with clang 21 or later on an ELF system the link stops at
-# `__ubsan_vptr_type_cache` -- so "it links" above is a verdict this compiler can refuse --, and with vptr named on both
-# sides the programs run. REQUIRE_CONTROL=ON (the sanitizer lane, whose compiler is such a clang) fails where the
-# control cannot be made.
+#   project's, one that opens a plugin.
+# With every compiler, four projects: qb's library static and shared, `address,undefined` and `undefined`. With clang 21
+# or later on an ELF system five more, over a static library alone: a project compiled without RTTI
+# (`address,undefined`), one with the minimal runtime and one that traps (`undefined`), and the control's two. The
+# control names vptr for qb and not for the project, and each of the three programs, built by itself, wants for
+# `__ubsan_vptr_type_cache`: the first two at their link, the third, whose plugin links with the symbol left undefined,
+# when it opens the plugin -- so "it links and runs" above is a verdict each of them can refuse --; with vptr named on
+# both sides the programs run. REQUIRE_CONTROL=ON (the sanitizer lane, whose compiler is such a clang)
+# fails where the control cannot be made.
+# LIMIT, 280 s where none is given, bounds the whole run, whoever starts it: a child that is still running then is
+# killed with its own, and the run says DID NOT END.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<a single-configuration generator>
-#         [-DMAKE_PROGRAM=..] [-DCXX_COMPILER=..] [-DREQUIRE_CONTROL=ON] -P check.cmake
+#         [-DMAKE_PROGRAM=..] [-DCXX_COMPILER=..] [-DREQUIRE_CONTROL=ON] [-DLIMIT=280] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
 foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
@@ -25,14 +30,35 @@ foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
         message(FATAL_ERROR "sanitize-consumer: ${_required} is required")
     endif()
 endforeach()
+if(NOT LIMIT)
+    set(LIMIT 280) # under the 300 s of CTest's entry
+endif()
+string(TIMESTAMP _started "%s")
 set(_failures "")
 set(_cases 0)
 set(_control "__ubsan_vptr_type_cache")
 set(_notice "has no vptr check since clang 21")
 
+# The command of ARGN, in what is left of LIMIT: its exit code in _rc, what it printed in _out and _err.
+function(_run)
+    string(TIMESTAMP _now "%s")
+    math(EXPR _left "${LIMIT} - (${_now} - ${_started})")
+    set(_rc "timeout")
+    if(_left GREATER 0)
+        execute_process(COMMAND ${ARGN} TIMEOUT ${_left} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    endif()
+    if(_rc MATCHES "timeout")
+        list(JOIN ARGN " " _command)
+        message(FATAL_ERROR "sanitize-consumer: DID NOT END -- ${LIMIT} s are over, in project ${_cases}, at: ${_command}")
+    endif()
+    foreach(_name IN ITEMS _rc _out _err)
+        set(${_name} "${${_name}}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
 # One case: qb is given <qb_sanitize> as a <kind> library, the project <app_sanitize> on its own targets and
 # <project_flags> everywhere. <links> is whether the project's programs must link and run; when they must not, the
-# missing runtime is the only reason taken. What the configure wrote of the compiler goes to _compiler.
+# missing runtime is the only reason taken, of each program. What the configure wrote of the compiler goes to _compiler.
 function(_case qb_sanitize kind app_sanitize project_flags links)
     set(_label "qb ${kind} with ${qb_sanitize}, the project with ${app_sanitize}")
     if(project_flags)
@@ -52,8 +78,9 @@ function(_case qb_sanitize kind app_sanitize project_flags links)
         list(APPEND _args "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}")
     endif()
     file(REMOVE_RECURSE "${_build}")
-    execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
-    if(NOT _rc EQUAL 0 OR NOT EXISTS "${_build}/verdict.txt")
+    _run("${CMAKE_COMMAND}" ${_args})
+    set(_text "${_out}${_err}")
+    if(NOT _rc STREQUAL "0" OR NOT EXISTS "${_build}/verdict.txt")
         list(APPEND _failures "${_label}: the configure failed (exit ${_rc}):\n${_text}")
         set(_failures "${_failures}" PARENT_SCOPE)
         return()
@@ -81,23 +108,40 @@ function(_case qb_sanitize kind app_sanitize project_flags links)
     if((_due AND _said EQUAL -1) OR (NOT _due AND NOT _said EQUAL -1))
         string(APPEND _wrong "\n    the configure's word on the vptr check: due ${_due}, found at ${_said}")
     endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_build}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _text
-                    ERROR_VARIABLE _text)
-    if(links AND NOT _rc EQUAL 0)
-        string(APPEND _wrong "\n    the project does not build (exit ${_rc}):\n${_text}")
-    elseif(links)
+    if(links)
+        _run("${CMAKE_COMMAND}" --build "${_build}")
+        if(NOT _rc STREQUAL "0")
+            string(APPEND _wrong "\n    the project does not build (exit ${_rc}):\n${_out}${_err}")
+        else()
+            foreach(_program IN ITEMS plain through host)
+                _run("${_build}/app/${_program}")
+                if(NOT _rc STREQUAL "0" OR NOT _out STREQUAL "2\n")
+                    string(APPEND _wrong "\n    ${_program}: exit ${_rc}, printed '${_out}' '${_err}'")
+                endif()
+            endforeach()
+        endif()
+    else()
+        _run("${CMAKE_COMMAND}" --build "${_build}" --target qb_part) # so that what stops below is a link of the project's
+        if(NOT _rc STREQUAL "0")
+            string(APPEND _wrong "\n    qb's library does not build (exit ${_rc}):\n${_out}${_err}")
+        endif()
         foreach(_program IN ITEMS plain through host)
-            execute_process(COMMAND "${_build}/app/${_program}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _out
-                            ERROR_VARIABLE _err)
-            if(NOT _rc STREQUAL "0" OR NOT _out STREQUAL "2\n")
-                string(APPEND _wrong "\n    ${_program}: exit ${_rc}, printed '${_out}' '${_err}'")
+            _run("${CMAKE_COMMAND}" --build "${_build}" --target ${_program})
+            set(_stopped "at its link")
+            if(_rc STREQUAL "0")
+                _run("${_build}/app/${_program}")
+                set(_stopped "when it runs")
+            endif()
+            set(_wanted "at its link")
+            if(_program STREQUAL "host")
+                set(_wanted "when it runs")
+            endif()
+            string(FIND "${_out}${_err}" "${_control}" _named)
+            if(_rc STREQUAL "0" OR _named EQUAL -1 OR NOT _stopped STREQUAL "${_wanted}")
+                string(APPEND _wrong "\n    ${_program}: it was to stop ${_wanted}, for ${_control}, and ${_stopped} its "
+                                     "exit is ${_rc}:\n${_out}${_err}")
             endif()
         endforeach()
-    else()
-        string(FIND "${_text}" "${_control}" _named)
-        if(_rc EQUAL 0 OR _named EQUAL -1)
-            string(APPEND _wrong "\n    the link was to stop at ${_control}, and the build's exit is ${_rc}:\n${_text}")
-        endif()
     endif()
     if(_wrong)
         list(APPEND _failures "${_label}: ${_wrong}")

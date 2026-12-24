@@ -28,8 +28,10 @@ jobs:
       # qb-io-test-system-logger-fork-exit that lost what only its parent's logger thread held, fixed in nanolog in the
       # same change. Off, the lane could not fail a test whose witness is a leak report, such as QB-324's address list,
       # QB-354's zlib state or ssl-context-value's contexts.
-      ASAN_OPTIONS: detect_leaks=1:strict_init_order=1:check_initialization_order=1
-      UBSAN_OPTIONS: print_stacktrace=1
+      # abort_on_error=1: a report ends its program by a signal, which CTest fails whatever the test's properties say; an
+      # exit code can be told to pass or to skip (Huly QB-1284). The last step holds each of these settings.
+      ASAN_OPTIONS: detect_leaks=1:strict_init_order=1:check_initialization_order=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:abort_on_error=1
 
     steps:
       - uses: actions/checkout@v6
@@ -70,22 +72,10 @@ jobs:
           echo "build directory: ${builddir}"
           echo "SANITIZE_BUILD_DIR=${builddir}" >> "${GITHUB_ENV}"
 
-      # Direct evidence that the build is INSTRUMENTED, rather than an inference from it.
-      #
-      # No lane built verbosely, so `-fsanitize` had never actually been seen on a compile line
-      # here: instrumentation was argued from the configure message, plus the CMake propagation
-      # path, plus runtime inflation (54 s vs 22 s). That chain is strong but every link is
-      # indirect, and it would survive QB_SANITIZE silently failing to reach the compiler — the
-      # lane would still pass, just testing nothing. compile_commands.json holds the exact
-      # command each TU is compiled with, so this reads the real thing and gates on it.
-      #
-      # Every line is held, the link lines too (Huly QB-1284): each names the checks this lane
-      # requires, `vptr` by its own name (clang 21 took it out of `undefined`, and this lane,
-      # on a clang after that, built without it and said nothing), and none takes a check back, by
-      # any of the sanitizers' other options. The script says which, and carries its controls.
-      # The list is written here, never read from the preset: a preset that drops a check fails.
-      - name: Prove the sanitizer reaches the compile and link lines
-        run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
+      # The controls of this lane's judges first, with its own compiler: each defect they are there for, planted in a
+      # small project, has to be refused.
+      - name: The lane's judges, held by their controls
+        run: python3 scripts/check-sanitizer-selftest.py "clang++-${LLVM_VERSION}"
 
       # A project that builds qb with QB_SANITIZE and links its own programs with the same -fsanitize=
       # must link (Huly QB-1284): a sanitizer qb adds to its targets by itself stops every such program,
@@ -98,14 +88,29 @@ jobs:
             -DGENERATOR=Ninja "-DCXX_COMPILER=clang++-${LLVM_VERSION}" -DREQUIRE_CONTROL=ON \
             -P tests/core/unit/build-contracts/sanitize-consumer/check.cmake
 
-      - name: Prove pinned GoogleTest is instrumented, with negative controls
-        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
-
       - name: Build
         run: cmake --build --preset sanitize --parallel "$(nproc)"
 
+      # Direct evidence that the build is INSTRUMENTED, rather than an inference from it: a QB_SANITIZE that fails to
+      # reach a compiler leaves a lane that passes, testing nothing. The script has the compiler itself resolve the
+      # command of every unit the build graph holds, and reads the objects those commands wrote (Huly QB-1284).
+      # The list is written here, never read from the preset: a preset that drops a check fails.
+      - name: Every unit that was built has the lane's checks
+        run: python3 scripts/check-sanitizer-lines.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
+
+      - name: The GoogleTest that was built is the pinned one
+        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}"
+
       - name: Test
-        run: ctest --preset sanitize
+        run: ctest --preset sanitize --output-junit "${SANITIZE_BUILD_DIR}/results.xml"
+
+      # A green ctest says that no test failed, not that one ran or could fail. This reads what that ctest wrote: every
+      # registered test, as many executed as the number says at least, and for each report named here the program that
+      # makes it, ended by it in that very run, in this lane's environment.
+      - name: The tests ran, and a report could only fail them
+        run: |
+          python3 scripts/check-sanitizer-run.py "${SANITIZE_BUILD_DIR}" "${SANITIZE_BUILD_DIR}/results.xml" 330 \
+            address,undefined,vptr,leak,init-order,strict-init-order
 
       # The descriptor census's notes of that run: a passing test's output, read from CTest's own log (see the same
       # step in cmake.yml). Never a failure.

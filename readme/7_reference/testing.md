@@ -99,7 +99,7 @@ Some qb-io suites exist only when their optional dependency is present:
 
 <!-- src: qb/tests/io/unit/CMakeLists.txt:86-157,160,249-250 -->
 
-Without the corresponding library these suites are not configured at all — they do not appear as skipped, they do not exist. QUIC has two registration shapes: `quic-endpoint-loop` requires `quic ssl network` and is absent without QUIC, while `quic-handshake` requires only `network` (`qb/tests/io/system/CMakeLists.txt:266-271`). The latter runs its negative availability cases when `QB_HAS_QUIC` is absent (`qb/tests/io/system/quic/quic-handshake.cpp:102-114`). Some multi-core core tests require more than one hardware thread; their cases skip on a single-core host (`qb/tests/core/system/engine/main-lifecycle.cpp:175-178`). The cases of `quic-handshake` and `quic-native-alloc-failure` that drive the native backend through its test hooks (`QB_IO_QUIC_TEST_HOOKS`: a peer's write-half reset, failing CSPRNG fills and connection writes, the ALPN NOACK, what a peer received or holds queued) run in every build with QUIC and the tests, whatever `QB_INSTALL` says: those two suites link a variant of qb-io built with the hooks — the same sources, dependencies and definitions plus the macro, in no install or export set, under no alias — instead of qb-io, which holds no hook in any tree, so every other suite tests the qb-io that ships (`qb/src/qb/io/CMakeLists.txt:175-191`). A test target that links both, or qb-io defining the macro, stops the configure (`qb/cmake/qbCompiler.cmake:995-1058`).
+Without the corresponding library these suites are not configured at all — they do not appear as skipped, they do not exist. QUIC has two registration shapes: `quic-endpoint-loop` requires `quic ssl network` and is absent without QUIC, while `quic-handshake` requires only `network` (`qb/tests/io/system/CMakeLists.txt:266-271`). The latter runs its negative availability cases when `QB_HAS_QUIC` is absent (`qb/tests/io/system/quic/quic-handshake.cpp:102-114`). Some multi-core core tests require more than one hardware thread; their cases skip on a single-core host (`qb/tests/core/system/engine/main-lifecycle.cpp:175-178`). The cases of `quic-handshake` and `quic-native-alloc-failure` that drive the native backend through its test hooks (`QB_IO_QUIC_TEST_HOOKS`: a peer's write-half reset, failing CSPRNG fills and connection writes, the ALPN NOACK, what a peer received or holds queued) run in every build with QUIC and the tests, whatever `QB_INSTALL` says -- `quic-native-alloc-failure` but under clang's `thread`, `memory`, `dataflow` or `leak` alone, off Apple: their runtime defines the allocation functions that suite replaces, and it is not registered there. Those two suites link a variant of qb-io built with the hooks — the same sources, dependencies and definitions plus the macro, in no install or export set, under no alias — instead of qb-io, which holds no hook in any tree, so every other suite tests the qb-io that ships (`qb/src/qb/io/CMakeLists.txt:175-191`). A test target that links both, or qb-io defining the macro, stops the configure (`qb/cmake/qbCompiler.cmake:995-1058`).
 
 ### Build contracts
 
@@ -130,6 +130,13 @@ to a custom command that fails -- under another generator with a Ninja found on 
 so, when none runs. The verdict's `--config` is held by a multi-config fixture (Ninja Multi-Config: under a Ninja
 generator the tree's own Ninja, otherwise one found on the `PATH`); when there is none, or it does not run, or it is
 older than 1.10, the entry's last line says the configuration was not held.
+
+A tree configured with `QB_SANITIZE` under g++ or clang has one entry more for each rule its sanitizers report:
+`qb-core-test-unit-sanitizer-report-address`, `-undefined`, `-vptr`, `-thread`, `-leak`, `-init-order` and
+`-strict-init-order` (Huly QB-1284). Each starts a program that breaks the rule, in the environment `ctest` was given,
+and passes when the report ended that program. The last three are skipped where the runtime is not told to look
+(`ASAN_OPTIONS=detect_leaks=1:check_initialization_order=1:strict_init_order=1`) or cannot. A failure there says that a
+report does not end a program in this run, so that the other entries of the tree say nothing.
 
 ### The layout oracle of the build-mode macros
 
