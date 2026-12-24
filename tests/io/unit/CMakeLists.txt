@@ -37,7 +37,7 @@ qb_add_test(MODULE qb-io TIER unit NAME uuid-threadsafety SOURCES core/uuid-thre
 # QB-1207); abi.cpp supplies the fingerprint symbols without pulling qb-io's amalgamated copy of nanolog into the test.
 qb_add_test(MODULE qb-io TIER unit NAME guaranteed-logger-buffer
             SOURCES core/guaranteed-logger-buffer.cpp ${QB_SOURCE_DIR}/io/abi.cpp
-            INCLUDES ${QB_INCLUDE_DIR})
+            INCLUDES ${QB_INCLUDE_DIR} TIMEOUT 300)
 
 # The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
 # stays registered there and carries the label only where QUIC is built; one with none REQUIRES quic.
@@ -317,9 +317,11 @@ qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp D
 # leaves the newest lines to be written (Huly QB-1284). Like
 # guaranteed-logger-buffer it compiles nanolog.cpp privately, with abi.cpp for the fingerprint symbols -- and with
 # strftime() and its kin undeclared: a line's timestamp is printed by nanolog itself, a signed count (Huly QB-1283).
+# The cases of these two wait without a deadline of their own (Huly QB-1284): TIMEOUT ends a wait that never does, and
+# leaves room for g++'s AddressSanitizer on a slow host, where a record costs a hundred times what it does elsewhere.
 qb_add_test(MODULE qb-io TIER unit NAME nanolog-record
             SOURCES core/nanolog-record.cpp ${QB_SOURCE_DIR}/io/abi.cpp
-            INCLUDES ${QB_INCLUDE_DIR})
+            INCLUDES ${QB_INCLUDE_DIR} TIMEOUT 300)
 # stdout-log-fallback (Huly QB-1283): the QB_STDOUT_LOGGING fallback's statements never throw, and the line writers mark
 # every cut -- the unit sees qb/io.h as a QB_STDOUT_LOGGING consumer does (the fallback's one build).
 qb_add_test(MODULE qb-io TIER unit NAME stdout-log-fallback SOURCES core/stdout-log-fallback.cpp DEPENDS ${PROJECT_NAME})
