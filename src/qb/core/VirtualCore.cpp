@@ -2278,7 +2278,7 @@ VirtualCore::__reap__() noexcept {
 
 // The two answers of `is_actor_alive_or_activating()` about an actor not active yet (Huly QB-1284), cold. An
 // admission holds its id's reservation from before the constructor until `onInit()` first returns, and a kill or a
-// failure in between is in the kill queue: the reap has not run since.
+// failure in between is in the kill queue -- the reap has not run since --, a kill whose hooks still run in `_killing`.
 bool
 VirtualCore::__in_admission__(ActorId id) const noexcept {
     if (id.is_service_address()) {
@@ -2287,6 +2287,9 @@ VirtualCore::__in_admission__(ActorId id) const noexcept {
             return false;
         id = ActorId::service_instance(static_cast<ServiceId>(tag), _index, _ids._services[tag].generation);
     }
+    for (killing const *kill = _killing; kill != nullptr; kill = kill->outer)
+        if (kill->id == id)
+            return false; // the hooks of its scope run, and it is queued once they have
     return _ids.owns_reservation(id) && std::find(_actor_to_remove.begin(), _actor_to_remove.end(), id) == _actor_to_remove.end();
 }
 

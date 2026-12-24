@@ -830,8 +830,17 @@ Actor::kill() const noexcept {
     // Cancel-on-kill: wake any scoped coroutine awaiting a cancellation-aware op so it
     // unwinds promptly instead of blocking on a long timeout/I/O. Idempotent + no-op if
     // no scoped coroutine was ever spawned.
-    __cancel_coro_scope__();
-    VirtualCore::_handler->killActor(id());
+    // The queue after the hooks: an actor one of them kills is removed before this one (a child may
+    // hold a reference to it). An actor still being added is in no bank its `_alive` is read from:
+    // for the time of the hooks, `_killing` is what says of it that it is killed.
+    VirtualCore &core = *VirtualCore::_handler;
+    if (_coro_scope) {
+        VirtualCore::killing const mark{id(), core._killing};
+        core._killing = &mark;
+        _coro_scope.cancel();
+        core._killing = mark.outer;
+    }
+    core.killActor(id());
 }
 
 namespace {

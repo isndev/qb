@@ -654,6 +654,12 @@ private:
     CallbackEntry const                     *_ticks_end = nullptr; ///< where the tick phase stops; null from a kill on (`killActor()`)
     std::uint64_t                            _replays   = 0;       ///< the events replayed to actors that became active
     qb::io::async::detail::core_runs_t const _runs{&_metrics._nb_event_received, &_loop_count, &_replays, &_ticking};
+    /// A kill whose actor's cancellation hooks run, on `Actor::kill()`'s stack; it is queued once they have run.
+    struct killing {
+        ActorId        id;
+        killing const *outer;
+    };
+    killing const *_killing = nullptr; ///< the innermost of them
     // !Members
 
     VirtualCore(CoreId id, SharedCoreCommunication &engine) noexcept;
