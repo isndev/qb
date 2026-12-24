@@ -17,6 +17,7 @@
 #include <charconv>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <new>
@@ -742,6 +743,8 @@ public:
     pipe &
     put(_It begin, _It const &end) {
         const auto count = static_cast<std::size_t>(end - begin);
+        if constexpr (std::contiguous_iterator<_It> && !std::is_pointer_v<_It>) // the range of its two pointers (Huly QB-1284)
+            return put(std::to_address(begin), std::to_address(begin) + count);
         if constexpr (std::is_convertible_v<_It, T const *>) {
             // A pointer range may be a range of this pipe: read it where it is after the allocation.
             T const *source = begin;
@@ -949,6 +952,8 @@ public:
     pipe &
     put(_It begin, _It const &end) {
         const auto count = static_cast<std::size_t>(end - begin);
+        if constexpr (std::contiguous_iterator<_It> && !std::is_pointer_v<_It>) // the range of its two pointers (Huly QB-1284)
+            return put(std::to_address(begin), std::to_address(begin) + count);
         if constexpr (std::is_convertible_v<_It, char const *>) {
             // A pointer range may be a range of this pipe: read it where it is after the allocation.
             char const *source = begin;
