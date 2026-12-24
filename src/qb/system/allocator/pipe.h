@@ -1039,38 +1039,50 @@ pipe<char> &pipe<char>::put<pipe<char>>(pipe<char> const &rhs);
 } // namespace qb::allocator
 
 /**
- * @brief Stream output operator for pipe<char>
- * @details The operand is a DEDUCED parameter, taken when it binds to a `pipe<char> const volatile &`: a `pipe<char>`,
- *          a class derived from it, or a class whose own conversion yields a pipe it holds -- `std::ref(pipe)`,
- *          `std::cref(pipe)`, a class with an `operator pipe<char> const &() const`. No temporary binds to such a
- *          reference, so no conversion that BUILDS a pipe reaches the operator: a parameter of type `pipe<char> const
- *          &`, as until 3.3.0, was a candidate for every argument the compiler took for convertible to a pipe -- MSVC
- *          takes nlohmann's `qb::json` for one, by such a conversion --, and `object << j` on an async io object was
- *          ambiguous there (C2666) with the object's own `operator<<` (Huly QB-1284). An operand whose class is
- *          incomplete binds to no pipe, and nothing is asked of its bases: a program's own `operator<<` for it compiles
- *          as it did. Two operands 3.3.0 sent are not taken: a class whose conversion builds the pipe (`operator
- *          pipe<char>() const`, the shape of that `qb::json`) and one whose conversion function is not `const`; send
- *          what the conversion returns. Never an async io object's (its class is built on an async base of qb's,
+ * @brief Stream output operator for pipe<char>, and for a class derived from it
+ * @details Until 3.3.0 ONE operator took a `pipe<char> const &`, and with it whatever converts to one: an operand ranked
+ *          as the conversion it needs, so a program's own `operator<<` for its class, or for a nearer base, was
+ *          preferred. But the compiler chose what converts: MSVC takes nlohmann's `qb::json` for convertible to a pipe,
+ *          by a conversion that would BUILD one, and `object << j` on an async io object was ambiguous there (C2666)
+ *          with the object's own `operator<<` (Huly QB-1284). TWO operators give each operand the rank it had, and
+ *          leave that conversion out. This one takes a `pipe<C> const &` with `C` DEDUCED, and `char`: a `pipe<char>`
+ *          is an exact match, a class derived from it a derived-to-base conversion -- as a name or as a temporary --,
+ *          and nothing else is deduced at all: no conversion function is considered, and a class that is incomplete
+ *          where it is sent is asked nothing. Never an async io object's (its class is built on an async base of qb's,
  *          whatever member type `base_io_t` it declares or hides; a class incomplete where it is asked is none): its
  *          own `operator<<` publishes the pipe -- the same octets on a stream --, where this one, chosen for a const
  *          pipe that came first, published it as an expression of its own, and a datagram object's expression was
- *          split there; a non-const pipe was ambiguous between the two. Nor, for an operand that is not a `pipe<char>`
- *          itself, the datagram such an object builds (`*this << a << b << derived`): no `operator<<` of the
- *          datagram's is named for it, and with this one a candidate the compilers did not agree on a class derived
- *          from the pipe -- g++ 14 read the call as ambiguous, clang 19 and clang-cl 22 took the datagram's, cl 19.51
- *          this one --; without it they all take the datagram's, which appends a `pipe<char>` and refuses the rest. So
- *          do an async io object and a pipe, as in 3.3.0: a class derived from the pipe, or one that converts to it,
- *          sent into either (`*this << derived`, `*this << a << std::ref(pipe)`, `pipe << derived`) compiled there
- *          with no compiler.
+ *          split there; a non-const pipe was ambiguous between the two. An async io object, a pipe and the datagram a
+ *          datagram object builds each refuse a class derived from the pipe, in the pipe's `put`, as an async io
+ *          object and a pipe did in 3.3.0 (`*this << derived`, `*this << a << derived`, `pipe << derived` compiled
+ *          there with no compiler): on the datagram this operator is a candidate, a conversion away, and the
+ *          datagram's own, an exact match, is chosen by every compiler.
  */
-template <typename stream, typename Pipe>
-requires((std::is_same_v<Pipe, qb::allocator::pipe<char>>
-          || (std::is_convertible_v<Pipe const &, qb::allocator::pipe<char> const volatile &>
-             ) )
-         && !std::is_same_v<stream, qb::allocator::pipe<char>> && !qb::io::async::detail::puts_pipes_itself<stream>)
+template <typename stream, typename C>
+requires(std::is_same_v<C, char> && !std::is_same_v<stream, qb::allocator::pipe<char>> && !qb::io::async::detail::puts_pipes_itself<stream>)
 stream &
-operator<<(stream &os, Pipe const &p) {
-    const qb::allocator::pipe<char> &sent = p; // the operand, its base, or the pipe its own conversion yields
+operator<<(stream &os, qb::allocator::pipe<C> const &p) {
+    os << std::string_view(p.begin(), p.size());
+    return os;
+}
+
+/**
+ * @brief Stream output operator for what converts to a `pipe<char>` it holds
+ * @details The operand is NOT deduced, so a conversion function reaches it and ranks as one: `std::ref(pipe)`,
+ *          `std::cref(pipe)`, a class with an `operator pipe<char> const &()` or an `operator pipe<char> &()`, const or
+ *          not, are sent as that pipe, and a program's own `operator<<` for the class, or for a base of it, is
+ *          preferred, as in 3.3.0. The parameter is a `pipe<char> const volatile &` for what it REFUSES: no temporary
+ *          binds to such a reference, so a conversion that builds a pipe (`operator pipe<char>() const`, which 3.3.0
+ *          sent: send what it returns) does not reach the operator -- the shape MSVC reads a `qb::json` as. Nothing is
+ *          volatile about the pipe it takes. Never into an async io object, a pipe, or the datagram a datagram object
+ *          builds: each has an `operator<<` of its own, which refuses such an operand as in 3.3.0.
+ */
+template <typename stream>
+requires(!std::is_same_v<stream, qb::allocator::pipe<char>>
+         && !qb::io::async::detail::puts_pipes_itself<stream>)
+stream &
+operator<<(stream &os, qb::allocator::pipe<char> const volatile &p) {
+    const auto &sent = const_cast<qb::allocator::pipe<char> const &>(p);
     os << std::string_view(sent.begin(), sent.size());
     return os;
 }
