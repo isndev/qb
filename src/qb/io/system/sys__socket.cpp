@@ -224,10 +224,48 @@ wait_ready(socket_type s, readiness wanted, qb::duration timeout) {
     return socket::select(s, wanted != readiness::write ? &readfds : nullptr, wanted != readiness::read ? &writefds : nullptr, failed, timeout);
 }
 
+/// refuse_self_connection(), but for the last error, which it leaves as its questions do when it answers false.
+[[nodiscard]] bool
+reached_itself(socket_type s, unsigned short port) {
+    // Go's test, and its reason: net/tcpsock_posix.go, selfConnect() (go1.25.0, lines 87-145). Go makes the connect again,
+    // twice, then hands the connection over, and lets one from a port the program chose be; here it is never one.
+    // The two ports first: one system call, which answers for every other connection.
+    union address {
+        sockaddr     any;
+        sockaddr_in  v4;
+        sockaddr_in6 v6;
+    } local, peer;
+    socklen_t length = sizeof(local);
+    if (::getsockname(s, &local.any, &length) != 0 || (local.any.sa_family != AF_INET && local.any.sa_family != AF_INET6)
+        || local.v4.sin_port != htons(port)) // at the same place in both
+        return false;
+    length = sizeof(peer);
+    if (::getpeername(s, &peer.any, &length) != 0 || peer.any.sa_family != local.any.sa_family || peer.v4.sin_port != local.v4.sin_port
+        || (local.any.sa_family == AF_INET ? ::memcmp(&local.v4.sin_addr, &peer.v4.sin_addr, sizeof(in_addr))
+                                           : ::memcmp(&local.v6.sin6_addr, &peer.v6.sin6_addr, sizeof(in6_addr)))
+               != 0)
+        return false;
+    int type = 0;
+    if (socket::get_optval(s, SOL_SOCKET, SO_TYPE, type) != 0 || type != SOCK_STREAM) // a datagram socket may send to itself
+        return false;
+#if defined(__linux__)
+    // The connection dissolved: the descriptor serves another connect, and a port the system chose is free at once.
+    static_cast<void>(socket::disconnect(s));
+    int met = 0;
+    socket::get_optval(s, SOL_SOCKET, SO_ERROR, met); // the reset it met, that connection's, read away
+#else
+    ::linger reset{};
+    reset.l_onoff = 1; // for no time: the close sends a reset, and the port is free at once
+    socket::set_optval(s, SOL_SOCKET, SO_LINGER, reset);
+#endif
+    socket::set_last_errno(ECONNREFUSED);
+    return true;
+}
+
 /// The answer of a connect that `s` made to `to`: -1 for one that reached the socket itself.
 [[nodiscard]] int
 never_itself(socket &s, int answer, const endpoint &to) {
-    if (answer != 0 || to.af() == AF_UNIX || !socket::refuse_self_connection(s.native_handle(), to.port())) [[likely]]
+    if (answer != 0 || to.af() == AF_UNIX || !reached_itself(s.native_handle(), to.port())) [[likely]]
         return answer;
 #if !defined(__linux__)
     s.close(QB_SD_NONE);
@@ -963,39 +1001,11 @@ socket::connect_n(socket_type s, const endpoint &ep) {
 
 bool
 socket::refuse_self_connection(socket_type s, unsigned short port) {
-    // Go's test, and its reason: net/tcpsock_posix.go, selfConnect() (go1.25.0, lines 87-145). Go makes the connect again,
-    // twice, then hands the connection over, and lets one from a port the program chose be; here it is never one.
-    // The two ports first: one system call, which answers for every other connection.
-    union address {
-        sockaddr     any;
-        sockaddr_in  v4;
-        sockaddr_in6 v6;
-    } local, peer;
-    socklen_t length = sizeof(local);
-    if (::getsockname(s, &local.any, &length) != 0 || (local.any.sa_family != AF_INET && local.any.sa_family != AF_INET6)
-        || local.v4.sin_port != htons(port)) // at the same place in both
-        return false;
-    length = sizeof(peer);
-    if (::getpeername(s, &peer.any, &length) != 0 || peer.any.sa_family != local.any.sa_family || peer.v4.sin_port != local.v4.sin_port
-        || (local.any.sa_family == AF_INET ? ::memcmp(&local.v4.sin_addr, &peer.v4.sin_addr, sizeof(in_addr))
-                                           : ::memcmp(&local.v6.sin6_addr, &peer.v6.sin6_addr, sizeof(in6_addr)))
-               != 0)
-        return false;
-    int type = 0;
-    if (get_optval(s, SOL_SOCKET, SO_TYPE, type) != 0 || type != SOCK_STREAM) // a datagram socket may send to itself
-        return false;
-#if defined(__linux__)
-    // The connection dissolved: the descriptor serves another connect, and a port the system chose is free at once.
-    static_cast<void>(socket::disconnect(s));
-    int met = 0;
-    get_optval(s, SOL_SOCKET, SO_ERROR, met); // the reset it met, that connection's, read away
-#else
-    ::linger reset{};
-    reset.l_onoff = 1; // for no time: the close sends a reset, and the port is free at once
-    set_optval(s, SOL_SOCKET, SO_LINGER, reset);
-#endif
-    set_last_errno(ECONNREFUSED);
-    return true;
+    const int found = get_last_errno(); // a question that fails leaves its own, and Winsock clears it for one that succeeds
+    if (reached_itself(s, port)) [[unlikely]]
+        return true;
+    set_last_errno(found);
+    return false;
 }
 
 int

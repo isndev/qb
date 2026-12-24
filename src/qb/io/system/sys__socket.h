@@ -1531,14 +1531,22 @@ public:
 
     /**
      * @brief Whether the TCP socket @p s, just connected to port @p port, is connected to ITSELF; the connection is then
-     *        undone, and the last error ECONNREFUSED: nobody listens there (since 3.4).
+     *        undone, and the last error ECONNREFUSED: nobody listens there (since 3.4). When it is not, the last error stays
+     *        what it was.
      * @details TCP lets a socket connect to the address it is bound to. A client that keeps trying a server of its own
      *          machine that is down, at a port the system also gives out as a local one, is one day given that port: the
      *          connect succeeded, the client read what it wrote, and the server could not bind its port again (Huly
      *          QB-1284). The connects of this class and of the TCP and TLS sockets ask it and answer -1. A program that
      *          completes a non-blocking connect itself, or connects through a static call, asks it once the connect is
-     *          made. On Linux the socket is then unconnected, as after a refusal; elsewhere its close is a reset: close it with
-     *          `close(QB_SD_NONE)`, a shutdown first would keep the port. One system call when it is not.
+     *          made. One system call when it is not.
+     *
+     *          macOS refuses such a connect itself over IPv4, EINVAL, and makes it over IPv6. There as elsewhere what the
+     *          system refuses is told as it came, and the socket stays open and bound.
+     *
+     *          On Linux the connection is dissolved: the socket is unconnected, as after a refusal, whatever descriptors hold
+     *          it. Elsewhere it ends when @p s is closed, by a reset, and with it the hold on the port; were the descriptor
+     *          duplicated, when the last one is. Close it with `close(QB_SD_NONE)`: on Windows a shutdown first keeps the port
+     *          for a moment. The connects of this class do.
      */
     QB__DECL static bool refuse_self_connection(socket_type s, unsigned short port);
 

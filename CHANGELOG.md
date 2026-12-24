@@ -1747,14 +1747,17 @@ policy.
   it is bound to. A client that keeps trying a server of its own machine that is down, at a port the system also gives
   out as a local one, is one day given that port: in 3.3.0 the connect answered 0, the client read what it had written,
   and the server could not bind its port again. Every connect of the TCP and TLS sockets, timed or not, now compares its
-  two ends and answers -1 with `ECONNREFUSED` when they are one, and the port is free at once. The loop's connects --
-  `qb::io::async::tcp::connect()`, its coroutine form, `starttls_connect()` --, which handed over an open socket and no
-  error, now try the next address, or complete with that failure. A program that completes a non-blocking connect itself
-  asks `qb::io::socket::refuse_self_connection(handle, port)`, new. A socket the program bound to the port it then
-  connects to is refused too. What it costs: one `getsockname()` a connection. A datagram socket's `connect()` makes it
-  too, once a connect and never a datagram -- 130 instructions where 3.3.0 spent 84, g++ 14 --: a socket does not know
-  the type it was opened with, and asking the system would be that call again. The static `socket::connect(handle,
-  endpoint)` asks nothing.
+  two ends and answers -1 with `ECONNREFUSED` when they are one. On Linux the socket is then unconnected, and a port the
+  system chose for it is given back; elsewhere it is closed by a reset, and its port is free at once, unless a duplicate
+  of the descriptor holds it. macOS refuses such a connect itself over IPv4, `EINVAL`, as in 3.3.0: that error is told
+  as it came and the socket stays open. The loop's connects -- `qb::io::async::tcp::connect()`, its coroutine form,
+  `starttls_connect()` --, which handed over an open socket and no error, now try the next address, or complete with
+  that failure. A program that completes a non-blocking connect itself asks
+  `qb::io::socket::refuse_self_connection(handle, port)`, new; answered no, it leaves the last error alone. A socket the
+  program bound to the port it then connects to is refused too. What it costs: one `getsockname()` a connection. A
+  datagram socket's `connect()` makes it too, once a connect and never a datagram -- 130 instructions where 3.3.0 spent
+  84, g++ 14 --: a socket does not know the type it was opened with, and asking the system would be that call again. The
+  static `socket::connect(handle, endpoint)` asks nothing.
 - **On Windows a refused timed connect is told refused, when Winsock knows it (Huly QB-1284).** Winsock reports a failed
   non-blocking connect in the except set of `select()` alone, which `connect(..., timeout)` did not ask: the wait lasted
   its whole timeout and told 0 in 3.3.0, as a deadline that elapsed. It now answers `WSAECONNREFUSED` after about two
