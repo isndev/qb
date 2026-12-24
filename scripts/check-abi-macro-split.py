@@ -25,28 +25,32 @@ sentence is true. What bounds a wrong reason, and the limits below, is the compi
 WHAT IT REFUSES
 ---------------
 A conditional GOVERNS when one of its directives (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#elifdef`, `#elifndef`)
-names a build-mode macro (below) or a derived one -- the directive read whole: its continuation lines spliced, its
-comments blanked. A macro's name is a macro wherever it is a token -- behind `::`, `.` or `->` too, as a preprocessor
-expands it --, with one exception: `DEBUG` behind `::`, `.` or `->` is a member's (a logging level's, `LogLevel::DEBUG`)
--- defined by no compiler and no CMake default, and where a project defines it, such a line does not compile: loud, no
-layout. Every branch of a governing conditional is governed, `#else` too, and everything nested in it.
+names a build-mode macro (below), a derived one, or a macro of the headers read that pastes a name (`##` in its
+replacement, or in that of a macro it names, to a fixpoint: what such a conditional tests is not read here) -- the
+directive read whole: its continuation lines spliced, its comments blanked. A macro's name is a macro wherever it is a
+token, behind `::`, `.` or `->` too, as a preprocessor expands it: where a project defines `DEBUG` as `ALT`, `A::DEBUG`
+is `A::ALT`. Every branch of a governing conditional is governed, `#else` too, and everything nested in it.
 
   * A GOVERNED LINE is any line of a governed branch that holds something once comments are blanked, the
     conditionals' own directives aside: `#define`, `#undef`, `#error` too, and every inner line of a raw string, an
     empty or a blank one too.
   * A macro is DERIVED when a `#define` or an `#undef` of it stands in a governed branch, or when its replacement
-    names a build-mode macro, a derived one or the identifier `debug` (over every header read, to a fixpoint); a
-    conditional on a derived macro governs. One exception: `EV_FEATURES` derives nothing by the two `#define` lines
+    names a build-mode macro, a derived one or the identifier `debug` (over every header read, to a fixpoint) -- its own
+    parameters aside, which stand for the arguments, read on the line that writes them --; a conditional on a derived
+    macro governs. Two exceptions. A logging level's name, `LogLevel::DEBUG`, in a replacement that is whole one
+    parenthesis cast to `void`, `(void) (...)`: the expansion has no value, so the name selects none (the four logging
+    macros of qbm-http's logger.h are all it answers). And `EV_FEATURES` derives nothing by the two `#define` lines
     of src/qb/ev/ev.h's fallback under `__OPTIMIZE_SIZE__`, and only while the two units holding them carry the digests
     this script pins (below); by any other line, in any file, it derives as any macro does.
   * Outside every governed branch, a line of code that names a derived macro, a build-mode macro or the identifier
     `debug`, and a directive other than a conditional's, `#define` and `#undef` that names a derived or a build-mode
     macro, is GOVERNED ON ITS OWN: what it names expands, or selects, differently by build mode. So is a line of code
-    on which the argument of `assert` writes -- `++`, `--`, an `=` that is no comparison's, a compound assignment
-    written with punctuators --, the argument read, comments and literals blanked, from `assert` and its `(` on one
-    line to its closing parenthesis over the next lines of code, a directive ending the reading: the unit is those
-    lines, its comment ends the last line of code read (what this reads as a write and does not: LIMITS). A
-    `#define` whose replacement names one derives, and is no finding.
+    on which the argument of `assert` writes -- `++`, `--`, an `=` that is no comparison's, a compound assignment, with
+    punctuators or as `or_eq`, `and_eq`, `xor_eq` --, the argument read, comments and literals blanked, from its `(`,
+    the next thing written behind `assert`, to its closing parenthesis over the next lines of code, a directive ending
+    the reading; not what `sizeof(...)`, `alignof(...)`, `decltype(...)` or `noexcept(...)` holds there, which never
+    runs, unless it holds a `[`. The unit is those lines, its comment ends the last line of code read (what this reads
+    as a write and does not: LIMITS). A `#define` whose replacement names one derives, and is no finding.
   * `qb::debug` -- qb/io.h's constant, `true` where NDEBUG is not defined -- is read as the identifier `debug`, in a
     line of code or in a `#define`'s replacement: qualified or not, by anything, behind `.` or `->` too, at a line's
     start or not. A directive other than `#define` (`#include <debug/vector>`, `#pragma`, `#error`) is not read for it.
@@ -67,9 +71,10 @@ check bounds it for the records it lays out), the sixth written there or reached
   * a governed `#line`, or a line marker `# 100 "file"`, its GNU spelling (every later line's number);
   * `__COUNTER__` on a governed line, in a nested conditional's directive, or in a governing conditional's own (every
     later use's value);
-  * in a header's template, a `#cmakedefine`, a `#cmakedefine01`, a `@VAR@` or a `${VAR}` on a unit's line, and a
-    unit anywhere that names a macro whose definitions -- through the digest's fourth item, below -- reach one: what
-    CMake writes there is decided when the build is configured, and no text here holds it.
+  * in a header's template, a `#cmakedefine`, a `#cmakedefine01`, a `@VAR@` or a `${VAR}` on a unit's line or in a
+    directive that selects it (its conditional's, up to its branch's own), and a unit anywhere that names a macro whose
+    definitions -- through the digest's fourth item, below -- reach one: what CMake writes there is decided when the
+    build is configured, and no text here holds it.
 Every refusal says what to do, from one table, REMEDIES: let the statement that differs return nothing, or make the two
 values equal; define a function in both modes (one defined under the conditional is a declaration a build mode
 selects); drop a conditional around an `assert`, which is redundant (the library's `assert` is a limit below); define
@@ -185,10 +190,14 @@ that a module judged alone, where no macro qb derives is one, says so itself.
 
 THE BUILD-MODE MACROS
 ---------------------
-Each with where it comes from, RUN on the host that wrote this list (Apple clang 21, GCC 16.2, CMake 4.5.1; `-dM -E`
-of a translation unit that includes <version>) or READ in the source named. The list is not closed, and is not claimed
-to be: a standard library adds switches with its releases, and defines some only in the headers that use them, where
-that method does not look. So every name under the configuration prefix of the three libraries is one, none listed:
+Each with where it comes from: RUN, `-dM -E` of a translation unit that includes <version> and <vector>, or READ in the
+source named. What bounds the list is what was asked: the self-test asks every compiler it finds on its host what it
+defines under each of the options its MODES names -- the optimisation levels, -g, -DNDEBUG, -fno-inline, the stack
+protectors, the -ffast-math family, -fno-omit-frame-pointer, -ftrapv, -fwrapv -- and a macro defined otherwise than
+under none of them must be one of these (Apple clang 21, Clang 22 and 23 and GCC 16.2 on macOS, Clang 22 and GCC 14 on
+Ubuntu 24.04, all on arm64). A compiler not asked, another option, a header those two do not bring, a project's own -D:
+not known here. Every name under the configuration prefix of the three standard libraries, and glibc's, is one, none
+listed:
   _LIBCPP_*, _GLIBCXX_*, _MSVC_STL_*
                          libc++'s, libstdc++'s and MSVC's library's own names, which follow a build mode or a -D. Among
                          them: _GLIBCXX_ASSERTIONS where __OPTIMIZE__ is not defined, _GLIBCXX_EXTERN_TEMPLATE -1 at -O0
@@ -200,7 +209,11 @@ that method does not look. So every name under the configuration prefix of the t
                          and the eighteen _MSVC_STL_HARDENING_<type> that follow it, 0 by default, and
                          _MSVC_STL_DESTRUCTOR_TOMBSTONES, 0 by default (READ: microsoft/STL's stl/inc/yvals.h at
                          b0610f7b, through a fetch of the public repository -- no toolset of Microsoft's on the host).
+  __glibc_*              glibc's checked functions, which follow _FORTIFY_SOURCE: RUN, Ubuntu 24.04's GCC 14.
                          A name a library spells outside these prefixes is listed below by name.
+  __USE_FORTIFY_LEVEL, __fortified_attr_access, __wur, __USE_EXTERN_INLINES
+                         glibc's others, which follow _FORTIFY_SOURCE or __OPTIMIZE__: RUN, there.
+  __glibcxx_assert       libstdc++'s own check, which follows _GLIBCXX_ASSERTIONS: RUN, GCC 16.
   NDEBUG                 CMake's Release, RelWithDebInfo and MinSizeRel flags (`-DNDEBUG`): RUN.
   _DEBUG                 MSVC's /MDd, /MTd and /LDd, the runtime library CMake's Debug selects: READ (Microsoft's
                          documentation of /MD, /MT, /LD and of predefined macros; CMake's
@@ -212,6 +225,7 @@ that method does not look. So every name under the configuration prefix of the t
   __SSP__                Apple clang's default stack protector, defined at -O3 and not under qb's Debug flags
                          (-fstack-protector-strong defines __SSP_STRONG__ alone there): RUN.
   __SSP_STRONG__         -fstack-protector-strong, in qb's own Debug flags (cmake/qbCompiler.cmake): RUN.
+  __SSP_ALL__, __SSP_EXPLICIT__  -fstack-protector-all, and GCC's -fstack-protector-explicit: RUN.
   __FAST_MATH__          -ffast-math, which QB_ENABLE_FAST_MATH adds to Release (cmake/qbCompiler.cmake): RUN, both.
   __FINITE_MATH_ONLY__   0 against 1 under -ffast-math: RUN, GCC and Clang.
   __ARM_FP_FAST          defined under -ffast-math on arm64: RUN, Apple clang 21 and GCC 16.
@@ -219,6 +233,8 @@ that method does not look. So every name under the configuration prefix of the t
   __GCC_IEC_559, __GCC_IEC_559_COMPLEX
                          GCC's -ffast-math family, with libstdc++'s _GLIBCXX_FAST_MATH (each defined, undefined or
                          valued otherwise under it): RUN, GCC 16.
+  __STDC_IEC_559__, __STDC_IEC_559_COMPLEX__, __STDC_IEC_60559_BFP__, __STDC_IEC_60559_COMPLEX__
+                         glibc's, which follow __GCC_IEC_559: RUN, Ubuntu 24.04's GCC 14.
   _M_FP_FAST, _M_FP_PRECISE, _M_FP_CONTRACT  MSVC's /fp:fast, which QB_ENABLE_FAST_MATH adds to MSVC's Release
                          (cmake/qbCompiler.cmake), defines the first and the third and not the second: READ
                          (Microsoft's documentation of predefined macros; the third since Visual Studio 2022, and
@@ -234,7 +250,7 @@ that method does not look. So every name under the configuration prefix of the t
                          <yvals.h> at vs-2022-17.0; at b0610f7b it refuses it, STL1006, superseded by
                          _MSVC_STL_HARDENING).
   _FORTIFY_SOURCE        the C library's checked functions: READ (the macOS SDK's <_types.h> sets 2 by default, in every
-                         mode); that a distribution's compiler defines it when optimizing is not verified here.
+                         mode); Ubuntu 24.04's GCC 14 defines it from -O1 on: RUN.
   EV_FEATURE_CODE        libev's two bits of EV_FEATURES that -Os and -O2 set differently in ev.h's fallback, which is
   EV_FEATURE_DATA        compiled only where no configuration defined EV_FEATURES first (src/qb/ev/ev.h): READ, and held
                          by name. Where qb's CMake target is linked the configuration does: the target's QB_EV_CONFIG_H
@@ -292,21 +308,25 @@ LIMITS
     header; what a name that is no macro stands for -- the body of a function the lines call, a constant's value,
     a type: the fourth item follows `#define` lines, nothing else;
   * a macro defined outside the paths read -- a compiler's not in the list, a library's neither in it nor under the
-    three prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
+    four prefixes, a project's passed by `-D` -- is no build-mode macro here. The known instance is the library's own
     `assert` (MSVC's `_STL_ASSERT` is of its kind): it expands differently under NDEBUG and is not seen -- but where
     its argument, as written in the header, writes (above) --, and what it can change is not a function's body alone:
     in an unevaluated operand it selects a type with no line under a conditional and nothing naming `qb::debug` (a
     default template argument `!noexcept(assert(true))`); a side effect made by a function the argument calls is not
-    read, nor an `assert` a macro's replacement holds, nor four writes: `assert` and its `(` on two lines, a write a
-    macro the argument names holds (`QB_TAKE(n)`), a write behind a directive written inside the argument (the reading
-    stops at it), `or_eq`, `and_eq` and `xor_eq`;
+    read, nor an `assert` a macro's replacement holds, nor two writes: a write a macro the argument names holds
+    (`QB_TAKE(n)`), a write behind a directive written inside the argument (the reading stops at it);
   * every `=` of an `assert`'s argument that is no comparison's reads as a write -- a capture default `[=]`, a
-    lambda's local, a designated initializer, an unevaluated operand (`sizeof(n = 1)`) --: such a line is refused
-    as one that writes, and a reason answers it; a `return` inside the argument -- a lambda's -- then makes it a unit
-    no reason answers, whose remedy names the rewrite (a capture by name, or the lambda defined above the `assert`);
+    lambda's local, a designated initializer, an unevaluated operand of another spelling (`sizeof n++`, a
+    `requires` expression, one that holds a `[`) --: such a line is refused as one that writes, and a reason answers it;
+    a `return` inside the argument -- a lambda's -- then makes it a unit no reason answers, whose remedy names the
+    rewrite (a capture by name, or the lambda defined above the `assert`);
   * a definition in a root that depends on the one judged (a module's `#define` of a macro qb's unit uses) is not in
     the judged root's run, so not in its digests: a module that redefines a qb macro is read by the module's run alone;
-  * a name made by `##` (`#define QB_CAT(a, b) a##b`, then `#if QB_CAT(ND, EBUG)`) is not seen;
+  * a name made by `##` is not seen on a line of code (`#define QB_CAT(a, b) a##b`, then `int a = QB_CAT(ND, EBUG);`);
+    a conditional that names such a macro governs (above), and where the macro is defined in no header read, it does
+    not;
+  * a member or a parameter named `debug`, an enumerator named `DEBUG`: refused as the constant and the macro they may
+    be, for a text does not say; renamed, or answered by a reason;
   * a constant or an alias initialised from a build-mode fact: the line that initialises it is refused, its later
     uses are not followed (`inline constexpr bool checked = qb::debug;`, then `checked` elsewhere);
   * a value a build mode selects with no `return` under the conditional -- an out-parameter, a global, a local
@@ -332,8 +352,9 @@ LIMITS
 EXIT
 ----
 0 clean; 1 findings, the last line the closing count; 2 a usage, input or output error, or an internal error -- never
-1. The output is UTF-8 whatever the locale or the pipe, every path in it `/`-joined on every platform; its line ends
-are the platform's text mode's (CR LF on Windows).
+1; 3 the run did not end within its bound (scripts/bounded.py), and the line DID NOT END says so. The output is UTF-8
+whatever the locale or the pipe, every path in it `/`-joined on every platform; its line ends are the platform's text
+mode's (CR LF on Windows).
 """
 from __future__ import annotations
 
@@ -344,14 +365,18 @@ import re
 import sys
 import traceback
 
+from bounded import bounded
+
 BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__", "__OPTIMIZE_SIZE__", "__SSP__",
                      "__SSP_STRONG__", "__FAST_MATH__", "__FINITE_MATH_ONLY__", "__NO_MATH_ERRNO__",
                      "__NO_SIGNED_ZEROS__", "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__",
                      "__GCC_IEC_559", "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL",
                      "_CONTAINER_DEBUG_LEVEL", "_FORTIFY_SOURCE", "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST",
-                     "_M_FP_FAST", "_M_FP_PRECISE", "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL")
-LIBRARY_PREFIXES = ("_LIBCPP_", "_GLIBCXX_", "_MSVC_STL_")  # every name under them is a build-mode macro (the head)
-MEMBER_NAMED = ("DEBUG",)  # the one build-mode macro whose name behind `::`, `.` or `->` is no macro (see the head)
+                     "_M_FP_FAST", "_M_FP_PRECISE", "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL",
+                     "__SSP_ALL__", "__SSP_EXPLICIT__", "__STDC_IEC_559__", "__STDC_IEC_559_COMPLEX__",
+                     "__STDC_IEC_60559_BFP__", "__STDC_IEC_60559_COMPLEX__", "__USE_EXTERN_INLINES",
+                     "__USE_FORTIFY_LEVEL", "__fortified_attr_access", "__wur", "__glibcxx_assert")
+LIBRARY_PREFIXES = ("_LIBCPP_", "_GLIBCXX_", "_MSVC_STL_", "__glibc_")  # every name under them is one (the head)
 NOT_DERIVED = ("EV_FEATURES",)  # derives nothing by a `#define` or `#undef` that stands in a unit the script pins
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".tpp", ".ipp", ".inl")
 TEMPLATE_SUFFIXES = (".cmakein", ".in", ".cmake")  # behind a header's name: a template a build writes it from
@@ -455,9 +480,14 @@ DEFINE = re.compile(r"\s*#\s*(define|undef)\s+([A-Za-z_$][A-Za-z0-9_$]*)(.*)", r
 NAME = re.compile(r"(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*")  # a name: ASCII alone, as a file read holds in code
 DEBUG_WORD = re.compile(r"(?<![\w$])debug(?![\w$])")
 RETURNS = re.compile(r"(?<![\w$])(?:return|co_return|co_yield)(?![\w$])")  # a value returned, unless `;` follows
-ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert[ \t\f\v]*\(")  # the library's `assert`: its argument runs without NDEBUG
-WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>)=")  # in an argument: an increment, a decrement, an `=` that
-# is no comparison's (a compound assignment's `+=` ... `^=` among them), `<<=`, `>>=`
+ASSERT = re.compile(r"(?<![A-Za-z0-9_$])assert(?![A-Za-z0-9_$])")  # the library's, where `(` is the next thing written
+WRITES = re.compile(r"\+\+|--|(?<![=!<>])=(?!=)|(?:<<|>>)=|(?<![A-Za-z0-9_$])(?:or|and|xor)_eq(?![A-Za-z0-9_$])")  # in
+# an argument: an increment, a decrement, an `=` that is no comparison's (a compound assignment's `+=` ... `^=` among
+# them), `<<=`, `>>=`, and the three assignments spelled as words
+UNEVALUATED = re.compile(r"(?<![A-Za-z0-9_$])(?:sizeof|alignof|decltype|noexcept)\s*\(")  # what it holds never runs
+PASTES = re.compile(r"##|%:%:")  # in a replacement: a name made of two
+LEVEL = re.compile(r"(::[ \t\f\v]*)DEBUG(?![A-Za-z0-9_$])")  # a logging level's, `LogLevel::DEBUG`
+CAST_TO_VOID = re.compile(r"\s*\([ \t\f\v]*void[ \t\f\v]*\)[ \t\f\v]*\(")
 LINE_MARKER = re.compile(r"[ \t\f\v]*#[ \t\f\v]*[0-9]")  # GNU's `# 100 "file"`: a `#line` by another spelling
 LINE_ENDS = re.compile("\r(?!\n)|[\x85\u2028\u2029]")  # a line end that is neither LF nor CR LF (NUL: refused apart)
 NOT_ASCII = re.compile(r"[^\x00-\x7f]")
@@ -685,14 +715,8 @@ class Text:
 
 
 def names(text: str) -> set[str]:
-    """The names `text` holds: every name, wherever it stands -- but `DEBUG` behind `::`, `.` or `->`."""
-    found = set()
-    for m in NAME.finditer(text):
-        name = m.group()
-        if name in MEMBER_NAMED and text[:m.start()].rstrip().endswith(("::", ".", "->")):
-            continue
-        found.add(name)
-    return found
+    """The names `text` holds: every name, wherever it stands."""
+    return set(NAME.findall(text))
 
 
 def names_qb_debug(text: str) -> bool:
@@ -954,22 +978,54 @@ class Header:
                 return
 
 
+def closing(text: str, at: int) -> int:
+    """Where the parenthesis open at `at` closes in `text`; its length where it does not."""
+    depth = 0
+    for k in range(at, len(text)):
+        depth += (text[k] == "(") - (text[k] == ")")
+        if depth == 0:
+            return k
+    return len(text)
+
+
 def replacement(rest: str) -> str:
     """What a `#define` replaces its name with: `rest` less a function-like macro's parameter list."""
-    if rest.startswith("("):
-        depth = 0
-        for k, ch in enumerate(rest):
-            depth += (ch == "(") - (ch == ")")
-            if depth == 0:
-                return rest[k + 1:]
-        return ""
-    return rest
+    return rest[closing(rest, 0) + 1:] if rest.startswith("(") else rest
 
 
-def derive(headers: list[Header], exempt: set[int], base: set[str]) -> set[str]:
+def replaced_names(rest: str) -> set[str]:
+    """The names a macro is replaced with: its replacement's, less its parameters, which stand for the arguments the
+    line that uses it holds. A replacement that is one parenthesis cast to `void` has no value, and a logging level's
+    name in it, `LogLevel::DEBUG`, selects none: it is not counted."""
+    body = replacement(rest)
+    parameters = names(rest[:len(rest) - len(body)])
+    cast = CAST_TO_VOID.match(body)
+    if cast and not body[closing(body, cast.end() - 1) + 1:].strip():
+        body = LEVEL.sub(r"\1", body)
+    return names(body) - parameters
+
+
+def pasting(headers: list[Header]) -> set[str]:
+    """The macros whose replacement pastes a name, or names one that does, to a fixpoint."""
+    pasted: set[str] = set()
+    held: dict[str, set[str]] = {}
+    for h in headers:
+        for lg in h.lines:
+            if lg.kind == "define":
+                held.setdefault(lg.name, set()).update(replaced_names(lg.rest))
+                if PASTES.search(replacement(lg.rest)):
+                    pasted.add(lg.name)
+    more = pasted
+    while more:
+        more = {name for name, holds in held.items() if holds & more} - pasted
+        pasted = pasted | more
+    return pasted
+
+
+def derive(headers: list[Header], exempt: set[int], base: set[str], pasted: set[str]) -> set[str]:
     """The derived macros, over every header read (judged or context): each macro and each conditional handled once.
     `exempt`: the `#define` and `#undef` lines that derive nothing (those of NOT_DERIVED in a unit the script pins);
-    `base`: the build-mode macros."""
+    `base`: the build-mode macros; `pasted`: pasting()'s, which a conditional alone reads as one of these."""
     conds_naming: dict[str, list[Cond]] = {}
     defines_naming: dict[str, list[str]] = {}
     derived: set[str] = set()
@@ -997,15 +1053,14 @@ def derive(headers: list[Header], exempt: set[int], base: set[str]) -> set[str]:
             for name in cond.names:
                 conds_naming.setdefault(name, []).append(cond)
         for cond in h.conds:
-            if cond.names & base:
+            if cond.names & (base | pasted):
                 cover(cond)
         for lg in h.lines:
             if lg.kind == "define" and id(lg) not in exempt:
-                text = replacement(lg.rest)
-                named = names(text)
+                named = replaced_names(lg.rest)
                 for name in named:
                     defines_naming.setdefault(name, []).append(lg.name)
-                if named & base or names_qb_debug(text):
+                if named & base or "debug" in named:
                     add(lg.name)
     while pending:
         name = pending.pop()
@@ -1045,8 +1100,7 @@ def definitions(headers: list[Header]) -> tuple[dict[str, list[str]], dict[str, 
                                                                                  + [normal(lg)])))
                 holds.setdefault(lg.name, set()).update(*[names(x.text) for x in selecting])
             if lg.kind == "define":
-                body = replacement(lg.rest)
-                holds.setdefault(lg.name, set()).update(names(body) - names(lg.rest[:len(lg.rest) - len(body)]))
+                holds.setdefault(lg.name, set()).update(replaced_names(lg.rest))
             if h.template and lg.kind == "define" and CMAKE_VARIABLE.search(lg.kept):
                 unvouched.add(lg.name)
             text = DIGRAPH.sub(r"\1#", lg.text)
@@ -1073,26 +1127,46 @@ def returns_value(h: Header, k: int) -> bool:
 
 
 def assert_writes(h: Header, k: int) -> int:
-    """The last line of an `assert` that starts on line `k` of `h`, a line of code, and whose argument writes -- read to
-    its closing parenthesis over the next lines of code --; -1 for none. Its argument runs where NDEBUG is not defined
-    alone, so what it writes is a value a build mode selects."""
+    """The last line of an `assert` that starts on line `k` of `h`, a line of code, and whose argument writes -- from
+    its parenthesis, on this line or a later one, to the closing one, over the next lines of code --; -1 for none. Its
+    argument runs where NDEBUG is not defined alone, so what it writes is a value a build mode selects."""
     last = -1
     for m in ASSERT.finditer(h.lines[k].text):
-        argument, depth, j, at = [], 0, k, m.end() - 1
+        text, starts = h.lines[k].text[m.end():], [0]  # the lines of code from behind the name; where each starts
+        j = k + 1
         while j < len(h.lines) and h.lines[j].kind in ("code", "empty"):
-            text = h.lines[j].text
-            for c in text[at:]:
-                depth += (c == "(") - (c == ")")
-                if depth == 0:
-                    break
-                argument.append(c)
-            if depth == 0:
-                break
-            argument.append("\n")
-            j, at = j + 1, 0
-        if WRITES.search("".join(argument[1:])):  # closed on line j, or read to the last line of code before j
-            last = max(last, j if depth == 0 else max(x for x in range(k, j) if h.lines[x].kind == "code"))
+            if text.strip() and (not text.lstrip().startswith("(") or closing(text, text.index("(")) < len(text)):
+                break  # no `assert(`, or closed
+            starts.append(len(text) + 1)
+            text += "\n" + h.lines[j].text
+            j += 1
+        if not text.lstrip().startswith("("):
+            continue
+        opens = text.index("(")
+        end = closing(text, opens)
+        argument = text[opens + 1:end]
+        if WRITES.search(evaluated(argument)):
+            at = bisect.bisect_right(starts, end) - 1 if end < len(text) else len(starts) - 1
+            while h.lines[k + at].kind != "code":  # never closed: read to the last line of code
+                at -= 1
+            last = max(last, k + at)
     return last
+
+
+def evaluated(argument: str) -> str:
+    """An argument less what its `sizeof(...)`, `alignof(...)`, `decltype(...)` and `noexcept(...)` hold, which never
+    runs -- but one that holds a `[`: the bound of an array type is computed (GCC's), a lambda is read as written."""
+    at = 0
+    while True:
+        m = UNEVALUATED.search(argument, at)
+        if m is None:
+            return argument
+        end = closing(argument, m.end() - 1)
+        if "[" in argument[m.end():end]:
+            at = m.end()
+        else:
+            argument = argument[:m.end()] + argument[end:]
+            at = m.end()
 
 
 def closed_by(h: Header, k: int) -> str:
@@ -1120,10 +1194,10 @@ def closed_by(h: Header, k: int) -> str:
     return ""
 
 
-def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = None,
-             holds: dict[str, set[str]] | None = None, unvouched: set[str] | None = None) -> list[Unit]:
-    """The units of a header, in the order of their places. `defs`, `holds` and `unvouched`: what definitions() read."""
-    defs, holds, unvouched = defs or {}, holds or {}, unvouched or set()
+def units_of(h: Header, macros: set[str], pasted: set[str], defs: dict[str, list[str]], holds: dict[str, set[str]],
+             unvouched: set[str]) -> list[Unit]:
+    """The units of a header, in the order of their places. `pasted`: what pasting() read; `defs`, `holds` and
+    `unvouched`: what definitions() did."""
     index = {id(lg): k for k, lg in enumerate(h.lines)}
 
     def uses(named: set[str]) -> tuple[list[str], bool]:
@@ -1137,7 +1211,7 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
         return [text for name in sorted(reached & set(defs)) for text in defs[name]], bool(reached & unvouched)
 
     for cond in h.conds:  # in the order they open: an outer one first
-        cond.governs = bool(cond.names & macros)
+        cond.governs = bool(cond.names & (macros | pasted))
         for branch in cond.branches:
             outer = branch.parent.outer if branch.parent is not None else None
             branch.outer = outer or (branch if cond.governs else None)
@@ -1166,11 +1240,13 @@ def units_of(h: Header, macros: set[str], defs: dict[str, list[str]] | None = No
         for branch in cond.branches:
             selectors.append(normal(branch.head))
             governed = [lg for lg in branch.lines if lg.kind in ("code", "directive", "define", "undef")]
-            # what no reason answers: a governed line's, a nested conditional's directive's, or -- `__COUNTER__` --
-            # the branch's own directive's, which a build mode evaluates or not
-            closed = next(((lg.first, what) for lg in [branch.head] + branch.lines if lg.kind != "empty"
-                           for what in [closed_by(h, index[id(lg)]) if lg is not branch.head
-                                        else ("counter" if "__COUNTER__" in names(lg.text) else "")] if what), None)
+            # what no reason answers: the branch's own directive's `__COUNTER__`, which a build mode evaluates or not;
+            # what CMake writes in one of those that select a branch with a line; what a line under it does
+            heads = [b.head for b in cond.branches[:branch.index + 1]]
+            closed = next(((lg.first, what) for lg in heads for what in [closed_by(h, index[id(lg)])]
+                           if (what == "cmake" and governed) or (what == "counter" and lg is branch.head)), None)
+            closed = closed or next(((lg.first, what) for lg in branch.lines if lg.kind != "empty"
+                                     for what in [closed_by(h, index[id(lg)])] if what), None)
             if governed or closed:
                 body = [normal(lg) for lg in branch.lines if lg.kind != "empty"]
                 named = set(cond.names)
@@ -1209,7 +1285,8 @@ CLOSED_WORDS = {
               "diagnostic), and no reason answers it",
     "include": "includes a file: what it brings lands outside the unit in one mode, and no reason answers it",
     "line": "is a `#line` or a line marker: it renumbers every later line in one mode, and no reason answers it",
-    "counter": "names `__COUNTER__`: each use moves the value of every later one in one mode, and no reason answers it",
+    "counter": "names `__COUNTER__`: each use -- each expansion of a macro defined so -- moves the value of every later "
+               "one in one mode, and no reason answers it",
     "cmake": ("holds a template's `#cmakedefine` or `@VAR@`, or names a macro whose definitions reach one: what CMake "
               "writes there is decided when the build is configured, no text here holds it, and no reason answers it"),
 }
@@ -1503,6 +1580,7 @@ def main(argv: list[str]) -> int:
         return 2
     readable = [h for h in headers + context if not h.refused]
     defs, holds, unvouched = definitions(readable)
+    pasted = pasting(readable)
     base = set(BUILD_MODE_MACROS) | {name for h in readable for lg in h.lines for name in names(lg.text)
                                      if name.startswith(LIBRARY_PREFIXES)}
     out: list[str] = []
@@ -1526,14 +1604,14 @@ def main(argv: list[str]) -> int:
             continue
         h = at_path[0]
         digests = {d for p, d, _r in PINNED_IN_SCRIPT if p == pin_path}
-        base_units = units_of(h, base, defs, holds, unvouched)
+        base_units = units_of(h, base, pasted, defs, holds, unvouched)
         if digests <= {u.digest for u in base_units}:  # every pin answers a unit; a definition of the macro added
             # anywhere, in this file or another, is in the digests' fourth item and stops that: the lines below are the
             # pinned units' own
             exempt |= {id(lg) for lg in h.lines if lg.kind in ("define", "undef") and lg.name in NOT_DERIVED}
         if h in headers:
             pinned_file[pin_path] = h
-    derived = derive(readable, exempt, base)
+    derived = derive(readable, exempt, base, pasted)
     macros = base | derived
     pinned_units = pinned_lines = script_units = annotations = 0
     used: set[int] = set()
@@ -1554,7 +1632,7 @@ def main(argv: list[str]) -> int:
         for i, (pin_path, pin_digest, reason) in enumerate(PINNED_IN_SCRIPT):
             if pinned_file.get(pin_path) is h:
                 mine[pin_digest] = (i, reason)
-        findings, annotated = check(h, units_of(h, macros, defs, holds, unvouched), macros, mine, used, stale)
+        findings, annotated = check(h, units_of(h, macros, pasted, defs, holds, unvouched), macros, mine, used, stale)
         for f in findings:
             total += 1
             rewrites += f.rewrite
@@ -1628,12 +1706,11 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def run() -> int:
     try:
         code = main(sys.argv)
         sys.stdout.flush()  # an output its reader closed fails here, small or large: exit 2 below
-    except SystemExit:
-        raise
+        return code
     except BaseException:  # an internal error, or an output its reader closed, is never a finding: 2, never 1
         try:
             traceback.print_exc()
@@ -1641,5 +1718,8 @@ if __name__ == "__main__":
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         except BaseException:
             pass
-        code = 2
-    sys.exit(code)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(bounded(run, 300))
