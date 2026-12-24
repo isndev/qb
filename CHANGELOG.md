@@ -2971,24 +2971,25 @@ policy.
   -- nlohmann's `from_json` for an array type names `pipe<char>::value_type`, a type only the pipe's PRIVATE base
   `std::allocator<char>` declares, and MSVC does not check that access there --, so `object << j` on an
   `async::output<>`, `async::io<>` or `async::buffered_io<>` object, over every transport, was ambiguous there between
-  that operator and the object's own `operator<<` (error C2666); g++, clang and clang-cl compiled it. There are now
-  three operators. One takes a `pipe<C> const &` with `C` DEDUCED, and `char`: a `pipe<char>`, exactly, or a class
-  derived from it, by a derived-to-base conversion. One takes what converts to a pipe it holds -- `std::ref(pipe)`,
-  `std::cref(pipe)`, a class's own conversion function -- through a `pipe<char> const volatile &`, a reference no
-  conversion that BUILDS a pipe reaches. One takes a class whose conversion does build a pipe (`operator
-  pipe<char>()`): through the pipe itself, by a reference only a temporary binds to -- the conversion 3.3.0 asked --,
-  and with MSVC's own compiler, the one that holds a `qb::json` convertible to a pipe, through a class of pipe.h's
-  that such a class converts to and a `nlohmann::basic_json` does not. Each operand ranks as it did: every
-  such call reads as before, a program's own `operator<<` for its class, or for a base of it, is preferred as before,
-  and one for a class that is incomplete where it is used compiles as before. And none of the three
-  takes an async io object (one whose class is built on an async base of qb's, read
-  from its bases): the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const pipe
-  or a pipe rvalue as first operand, ambiguous between the two on every compiler, compiles now. Witnessed in
-  `qb-io-test-system-session-json` (`*this << j` over TCP), the datagram suites' json cases (`object << j` on
-  `async::output<>` and `async::io<>` objects) and `qb-io-test-unit-json-pipe` (a json streamed into a class whose
-  `operator<<` is its base's member, which MSVC read as ambiguous; a class derived from the pipe, `std::ref(pipe)` and
-  a class that converts to a pipe it holds, or builds one, sent into a stream; a program's own operator for a base, and
-  its generic one, beside pipe.h's; an operand and a stream whose class is incomplete).
+  that operator and the object's own `operator<<` (error C2666); g++, clang and clang-cl compiled it. `pipe.h` now
+  deletes the `from_json` nlohmann looks for between a json and a `pipe<char>`, on a compiler that reads that name and
+  on no other: a json converts to no pipe there either, and `std::is_convertible_v<qb::json, pipe<char>>` answers false
+  as it does everywhere else (MSVC answered true, for a conversion that did not compile). A program that names
+  `pipe<char>::value_type`, which MSVC alone accepts, compiles there as before, and so does a program's own `from_json`
+  or serializer for a pipe, on every compiler: it is the one that is called. The operator keeps its parameter, a
+  `pipe<char> const &`: `std::ref(pipe)`, `std::cref(pipe)`, a class that converts to a pipe it holds, builds or lends
+  are sent as before, a program's own `operator<<` for its class, or for a base of it, is preferred as before, and one
+  for a class that is incomplete where it is used compiles as before. It leaves out an async io object (one whose class
+  is built on an async base of qb's, read from its bases) and the datagram that an expression of a datagram object
+  builds: the object's own `operator<<` publishes a pipe operand -- on a stream, the same octets --, and a non-const
+  pipe or a pipe rvalue as first operand, ambiguous between the two operators on every compiler, compiles now.
+  Witnessed in `qb-io-test-system-session-json` (`*this << j` over TCP), the datagram suites' json cases (`object << j`
+  on `async::output<>` and `async::io<>` objects), `qb-io-test-unit-json-pipe` (a json streamed into a `std::ostream` and
+  into a class whose `operator<<` is its base's member, which MSVC read as ambiguous; a class derived from the pipe,
+  `std::ref(pipe)` and a class that converts to a pipe it holds, builds or lends, or to anything, sent into a stream; a
+  program's own operator for a base, and its generic one, beside pipe.h's; an operand and a stream whose class is
+  incomplete; the programs that name a pipe's `value_type`), `qb-io-test-unit-json-pipe-own-from-json` and
+  `qb-io-test-unit-json-pipe-own-serializer` (a program's own conversion of a json to a pipe).
 
 - **`QB_ENABLE_NATIVE_ARCH` and `QB_ENABLE_LTO`: a check that fails is said as a check that failed, never as a switch
   the compiler lacks (Huly QB-1284).** `cmake/qbCompiler.cmake` asks the compiler about `-march=native`, `-mcpu=native`

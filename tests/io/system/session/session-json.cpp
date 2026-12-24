@@ -202,8 +202,8 @@ public:
  * @brief MSVC 19.51 read `*this << j` as AMBIGUOUS (error C2666) between the object's member `operator<<` and pipe.h's
  *        free `operator<<(stream &, const pipe<char> &)`: it takes a `qb::json` for convertible to a pipe (nlohmann's
  *        conversion operator, whose array gate reads `pipe<char>::value_type` through its private base where g++ and
- *        clang deny the access). The free operator's pipe is now a deduced parameter, which no conversion reaches (Huly
- *        QB-1284): red on MSVC as a BUILD of this file before it.
+ *        clang deny the access). pipe.h now deletes that conversion, and the free operator takes no async io object
+ *        (Huly QB-1284): red on MSVC as a BUILD of this file before it.
  */
 TEST(SessionJson, JsonPublishedThroughTheOperatorOverTcp) {
     async::init();

@@ -1502,7 +1502,7 @@ enum class json_shape {
 /// the first one's leftovers broke the object the second ran on.
 /// `object` is started, its destination `peer`. The json is published as `object << j`, the witness that it compiles:
 /// MSVC 19.51 read it as ambiguous with pipe.h's free `operator<<(stream &, const pipe<char> &)` -- error C2666 --,
-/// a json being, for it, convertible to a pipe, until that operator took its pipe deduced (Huly QB-1284);
+/// a json being, for it, convertible to a pipe, until pipe.h refused that conversion (Huly QB-1284);
 /// `publish` is the async base's (`Base`).
 template <typename Object, typename Base>
 void
@@ -1949,9 +1949,9 @@ a_const_pipe_operand_goes_into_the_one_datagram(Object &object, qb::io::transpor
 /// The shapes no build compiled while the free operator took an async io object -- the BUILD witness, each line marked
 /// ambiguous there: a NON-CONST pipe and a pipe RVALUE first -- the object's `operator<<` better for the pipe, pipe.h's
 /// free one for the object --, and a CONST pipe third, `builder& << pipe` -- the free operator, its stream deduced as
-/// the builder, is as good a template as the builder's own, and g++ 14 read the call as ambiguous (a mutant holds it).
-/// The free operator never takes an async io object, and the builder takes a const pipe by a non-template `<<`: each is
-/// the one datagram. A non-const pipe and an rvalue third, which the builder's template binds better, compiled already.
+/// the builder, was as good a template as the builder's own, and g++ 14 read the call as ambiguous. The free operator
+/// takes neither an async io object nor the datagram it builds: each is the one datagram. A non-const pipe and an
+/// rvalue third, which the builder's template binds better, compiled already.
 template <typename Object>
 void
 a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io::transport::udp &peer) {

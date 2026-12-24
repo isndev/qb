@@ -27,6 +27,9 @@
 qb_add_test(MODULE qb-io TIER unit NAME uri-parse         SOURCES core/uri-parse.cpp         DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME uri-static-storage SOURCES core/uri-static-storage.cpp DEPENDS ${PROJECT_NAME}) # Huly QB-1284
 qb_add_test(MODULE qb-io TIER unit NAME json-pipe         SOURCES core/json-pipe.cpp         DEPENDS ${PROJECT_NAME})
+# One source, two programs (Huly QB-1284): each says in its own way how a json fills a pipe, for the whole program.
+qb_add_test(MODULE qb-io TIER unit NAME json-pipe-own-from-json  SOURCES core/json-pipe-own-from-json.cpp DEPENDS ${PROJECT_NAME})
+qb_add_test(MODULE qb-io TIER unit NAME json-pipe-own-serializer SOURCES core/json-pipe-own-from-json.cpp DEFINES QB_TEST_OWN_SERIALIZER=1 DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME pipe-allocator    SOURCES core/pipe-allocator.cpp    DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME segmented-pipe    SOURCES core/segmented-pipe.cpp    DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME endpoint-address  SOURCES core/endpoint-address.cpp  DEPENDS ${PROJECT_NAME})
