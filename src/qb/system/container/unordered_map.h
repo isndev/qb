@@ -311,6 +311,16 @@ struct icase_two_paths
     : Trait
     , icase_second_path<Owner> {};
 
+/// The converters of both: a call that finds one function twice names it, one that finds two is ambiguous, and a generic
+/// converter that loses the call is not looked into.
+template <typename Trait, typename Owner>
+struct icase_both_converters
+    : Trait
+    , icase_second_path<Owner> {
+    using Trait::convert;
+    using icase_second_path<Owner>::convert;
+};
+
 /// A function, as a type. There is none for an overloaded name, nor for a template.
 template <auto Function>
 struct icase_function;
@@ -322,17 +332,25 @@ struct icase_function;
  * redeclares `convert()` has parted the two, and `convert()` serves every key. Any other trait is served by its `fold()`,
  * as in 3.3.0.
  *
- * The question is asked by looking the name up, never by choosing among the trait's overloads: that would instantiate a
- * generic one, on keys it was not written for. A trait nothing can derive from, or on a virtual base, which leaves no
- * second path, is asked for the addresses instead. clang then instantiates, for a `std::string`, the body of a generic
- * converter whose return type is deduced: one that takes no string is refused there, unless it is constrained, its
- * return type is written, or the trait names itself (`folds_as`).
+ * No question looks into a generic converter, which was written for keys of its own. A name is looked up along two paths;
+ * a trait that leaves one path -- final, or on a virtual base -- is asked for the addresses. The converters of
+ * `string_to_lower` are known: a trait may import them and add its own. It keeps them when the array's is still there --
+ * named by a value, which leaves every generic one out -- and a view, what a lookup converts, still picks its own. clang
+ * is asked that by a call, since an address makes it instantiate a generic converter whose return type is deduced. Nothing
+ * merges with a final trait, whose answer stays unknown there: its `fold()` serves it, as in 3.3.0, and an assertion
+ * compares the two for the one that imports the converters and overrides them all the same.
  */
 template <typename Trait, typename Owner>
 class icase_kept {
     static constexpr bool two_paths =
         !std::is_final_v<Trait> && (!std::is_convertible_v<Trait *, Owner *> || requires(Owner *base) { static_cast<Trait *>(base); });
 
+    // cl gives no address for the array's converter when it is imported from a base that is not public.
+    template <typename Function>
+    static constexpr bool same_array_convert =
+        requires(const char (&key)[7]) { Trait::template convert<7>(key); }
+        && (!requires { static_cast<Function>(&Trait::template convert<7>); }
+            || requires { requires static_cast<Function>(&Trait::template convert<7>) == static_cast<Function>(&Owner::template convert<7>); });
     template <typename Function>
     static constexpr bool same_convert =
         requires { requires static_cast<Function>(&Trait::convert) == static_cast<Function>(&Owner::convert); };
@@ -340,12 +358,22 @@ class icase_kept {
     static constexpr bool same_fold = requires { requires static_cast<Function>(&Trait::fold) == static_cast<Function>(&Owner::fold); };
 
     static consteval bool
-    keeps_convert() {
-        if constexpr (two_paths) {
+    keeps_convert([[maybe_unused]] bool unknown) {
+        constexpr bool lowers = std::is_same_v<Owner, string_to_lower>;
+        if constexpr (!lowers && two_paths) {
             using paths = icase_two_paths<Trait, Owner>;
             return requires(const std::string_view key) { paths::convert(key); } || requires(const std::string key) { paths::convert(key); };
-        } else
-            return same_convert<std::string (*)(const std::string &)> && same_convert<std::string (*)(const std::string_view &)>;
+        } else if constexpr (lowers && !same_array_convert<std::string (*)(const char (&)[7])>)
+            return false;
+#ifdef __clang__
+        else if constexpr (lowers && std::is_final_v<Trait>)
+            return unknown;
+        else if constexpr (lowers)
+            return requires(const std::string_view key) { icase_both_converters<Trait, Owner>::convert(key); };
+#endif
+        else
+            return same_convert<std::string (*)(const std::string_view &)>
+                   || requires { requires std::is_same_v<icase_function<&Trait::convert>, icase_function<&Owner::convert>>; };
     }
     static consteval bool
     keeps_fold() {
@@ -373,14 +401,14 @@ public:
     static consteval bool
     parted() {
         if constexpr (std::is_base_of_v<Owner, Trait>)
-            return keeps_fold() && !keeps_convert();
+            return keeps_fold() && !keeps_convert(true);
         else
             return false;
     }
     static consteval bool
     both() {
         if constexpr (std::is_base_of_v<Owner, Trait>)
-            return keeps_fold() && keeps_convert();
+            return keeps_fold() && keeps_convert(false);
         else
             return false;
     }

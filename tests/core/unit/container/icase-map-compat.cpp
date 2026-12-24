@@ -1040,9 +1040,10 @@ check_imported_overloads() {
 }
 
 // R imports the three string conversions and never deduces convert<String> or convert<View>.
-// It redeclares convert() and keeps the fold: the results are R's, with capacity zero instead of R's 128.
+// The converter it adds is for other keys: a string still has the one the fold was written beside.
 TEST(IcaseCompatibility, GenericConverterLeavesImportedOverloadsAlone) {
-    EXPECT_EQ(Ordered<GenericConverter>::lookup_fold_capacity, 0u);
+    EXPECT_EQ(Ordered<GenericConverter>::lookup_fold_capacity, 128u);
+    EXPECT_EQ(Hashed<GenericConverter>::lookup_fold_capacity, 128u);
     check_imported_overloads<Ordered<GenericConverter>>();
     check_imported_overloads<Hashed<GenericConverter>>();
     check_array_storage<Hashed<GenericConverter>>();
