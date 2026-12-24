@@ -3482,3 +3482,65 @@ TEST_F(TlsReadWantsWrite, AnOutputObjectWhoseFlightFindsNoRoomIsToldEosOnceItHas
     EXPECT_EQ(wired.object.told.disconnected, 0u);
     EXPECT_EQ(spell(wired.object.watching()), "nothing");
 }
+
+// The step its peer's message asks of an output<> with nothing to write tells no eos: the start() had it. Nor does it when
+// the socket has no room for it, once or twice, and it is made again on a writability. What is asked for during that wait
+// earns its own eos, once: output, a write pass with nothing queued -- `ready_to_write()`, an empty `publish()` --, another
+// start().
+TEST_F(TlsReadWantsWrite, AStepAnOutputObjectMakesAgainForItsPeerIsToldNoEos) {
+    using object_type = DriveOutput<qb::io::tcp::ssl::socket>;
+    enum class meanwhile { nothing, output, empty_arm, empty_publish, restart };
+    for (const auto &side : kSides) {
+        for (const auto what : {meanwhile::nothing, meanwhile::output, meanwhile::empty_arm, meanwhile::empty_publish, meanwhile::restart}) {
+            constexpr const char *kWhat[] = {", nothing asked", ", output", ", ready_to_write()", ", an empty publish()", ", another start()"};
+            SCOPED_TRACE(std::string(side.name) + kWhat[static_cast<int>(what)]);
+            Wired<object_type> wired{side, listener};
+            if (HasFatalFailure())
+                return;
+            auto &object = wired.object;
+            auto &out    = static_cast<qb::io::async::output<object_type> &>(object); // its publish(), not the transport's
+            object.start();
+            wait_for([&] { return object.told.eos != 0u; }); // a client's ClientHello leaves, a server has nothing to answer yet
+            ASSERT_EQ(object.told.eos, 1u);
+            ASSERT_TRUE(qb::io::ssl::attach_socket(object.transport().ssl_handle(), object.transport().native_handle()));
+            ASSERT_NO_FATAL_FAILURE(refuse::install(object.transport().ssl_handle()));
+            refuse::would_block = 2;
+            const auto refused  = [&](int left) {
+                return pump_while_not([&] {
+                    if (refuse::would_block == 2)
+                        static_cast<void>(wired.peer.handshake_step());
+                    return refuse::would_block == left;
+                });
+            };
+            ASSERT_TRUE(refused(1)) << "the case proves nothing: the step its peer asked for wrote nothing";
+            ASSERT_EQ(spell(object.watching()), "EV_WRITE");
+            EXPECT_EQ(object.told.eos, 1u);
+            if (what == meanwhile::output)
+                out.publish(std::string_view("hello\n"));
+            else if (what == meanwhile::empty_arm)
+                out.ready_to_write();
+            else if (what == meanwhile::empty_publish)
+                out.publish();
+            else if (what == meanwhile::restart) {
+                object.stop();
+                object.start();
+            }
+            ASSERT_TRUE(refused(0));
+            EXPECT_EQ(object.told.eos, 1u) << "told before the flight had left";
+            EXPECT_TRUE(wired.both_end()) << object.told.message;
+            if (what == meanwhile::output) {
+                EXPECT_TRUE(wired.peer.pump_until([&] { return wired.peer.received == "hello\n"; })) << "the output never arrived";
+            }
+            const std::size_t owed = what == meanwhile::nothing ? 1u : 2u;
+            wait_for([&] { return object.told.eos >= owed; });
+            pump(20ms);
+            EXPECT_EQ(object.told.eos, owed);
+            EXPECT_EQ(spell(object.watching()), "nothing");
+            out.ready_to_write(); // asked for once it is over: answered as on any transport
+            wait_for([&] { return object.told.eos > owed; });
+            pump(20ms);
+            EXPECT_EQ(object.told.eos, owed + 1);
+            EXPECT_EQ(object.told.disconnected, 0u);
+        }
+    }
+}

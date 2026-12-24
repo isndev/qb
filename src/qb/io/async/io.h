@@ -3571,6 +3571,7 @@ class output : public base<output<_Derived>, event::io> {
     unsigned char _is_disposed   = 0;     /**< `dispose()` ran: once. `detail::ended_with_its_server`: a session's server ended. */
     bool          _stopped       = false; /**< `stop()` called and no `start()` since: a publish starts nothing. */
     bool          _nonblocking   = false; /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
+    bool          _tls_step      = false; /**< TLS: writability is watched for a step the peer asked for: no eos (Huly QB-1284). */
     int           _reason        = 0;     /**< Stores the reason for disconnection if initiated by `disconnect()`. */
     int           _system_error  = 0;     /**< Stores the system error code (errno) if an I/O error occurred. */
     std::size_t   _bytes_written = 0;     /**< Total number of bytes written to the transport. */
@@ -3643,6 +3644,7 @@ public:
         _stopped      = false;
         _reason       = 0;
         _system_error = 0;
+        write_pass_asked();
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284)
         detail::component_of(Derived).transport().set_nonblocking(true);
@@ -3664,6 +3666,7 @@ public:
     void
     ready_to_write() noexcept {
         watch_writability();
+        write_pass_asked();
         if constexpr (detail::asks_write_passes<_Derived>) {
             if (detail::datagram_transport(Derived).head_writes_on())
                 detail::ask_write_pass(Derived, this->_async_event);
@@ -3877,6 +3880,8 @@ public:
         }
 
         watch_writability();
+        if constexpr (sizeof...(_Args) == 0)
+            write_pass_asked();
         // The one `out()` of this publish: the operands are appended to what it returns, and that is what is
         // returned.
         auto &queue = detail::asked<detail::operation::out>(Derived).out();
@@ -4207,6 +4212,14 @@ private:
         }
     }
 
+    /// A write pass asked for with nothing queued by this call: its eos is owed, whatever writability was watched for.
+    /// Output needs no such mark: the write that sends it tells its own.
+    void
+    write_pass_asked() noexcept {
+        if constexpr (detail::steps_handshake<_Derived>)
+            _tls_step = false;
+    }
+
     /**
      * @brief Output queued that a TLS write took none of while OpenSSL waits for the PEER (`write_wants_read()`: a
      *        handshake message to read first, Huly QB-1270): readability is watched instead of writability -- the
@@ -4235,7 +4248,8 @@ private:
      *        there to step it, so its peer waited for the first publication.
      * @details The one direction the next step waits for is watched, none once the handshake is over. A write pass with
      *          nothing queued earns its `eos` here as it does without a handshake, once the socket has room for what
-     *          the step sends; a step the peer's message asked for tells nothing.
+     *          the step sends; a step the peer's message asked for tells nothing, nor when it found no room and is made
+     *          again on a writability (`_tls_step`).
      * @return false when the handshake failed: the object ends, with what the transport recorded.
      */
     QB_NOINLINE QB_COLD bool
@@ -4248,8 +4262,10 @@ private:
             return false;
         const int awaited = ended != 0 ? EV_NONE : tls.handshake_wants_write() ? EV_WRITE : EV_READ;
         this->_async_event.set(awaited);
+        const bool asked = write_pass && !_tls_step;
+        _tls_step        = !asked && awaited == EV_WRITE;
         if constexpr (qb::has_on<_Derived, event::eos>) {
-            if (write_pass && awaited != EV_WRITE) {
+            if (asked && awaited != EV_WRITE) {
                 detail::run_session_handler(*this, "on(event::eos)", [this] { // a throw ends it (Huly QB-1283)
                     auto evt__eos = event::eos{};
                     Derived.on(std::move(evt__eos));
