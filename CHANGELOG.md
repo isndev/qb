@@ -659,8 +659,8 @@ policy.
   gives (rename it, and tell a server of its own in `on(event::disconnected&&)`).
   `transport()`, `server()`, `cancel_linger()`, `transport_io_type` and `base_io_t` are qb's base's, whatever the class
   declares: a program relays its transport by the `Transport` argument of `tcp::client`.
-  In 3.3.0, a private or protected component base could work by granting friendship to internal classes.
-  Make the component base public so qb can select it without depending on those friendships.
+  A component base that is private or protected is found as a public one is, through a friend the base itself
+  declares: no base has to be made public for qb to select it, nor any friendship granted to an internal class.
 
 - **`qb::PubSub::subscribe()` returns whether the subscriber hears the next publication (Huly QB-1284).** It returned
   `void`, and took any id. It now returns `true` when publications reach the subscriber, now or once its `onInit()`
