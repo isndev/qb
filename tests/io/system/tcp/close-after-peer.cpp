@@ -17,8 +17,12 @@
  *
  * The loop's side of the contract (a blocking `run()`, a thread that stops running its loop, the number handed out
  * again) is in close-after-peer-loop.cpp; TLS in close-after-peer-tls.cpp; a node that cannot be allocated in
- * close-after-peer-alloc.cpp; server sessions in session-close-after-peer.cpp; a descriptor limit and AF_UNIX in
+ * close-after-peer-alloc.cpp; server sessions in session-close-after-peer.cpp; a descriptor limit in
  * close-after-peer-posix.cpp.
+ *
+ * And the close is the same over a unix-domain stream socket (qbm-redis and qbm-pgsql connect over them): the peer
+ * reads what was sent, then EOF; what it still writes is read and dropped; the descriptor closes when the peer
+ * closes, or at `linger()` against a silent one.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -43,6 +47,7 @@
 #include <qb/io/tcp/socket.h>
 
 #include "../../shared/close_after_peer_support.h"
+#include "../../shared/unix_socket_path.h"
 
 using namespace std::chrono_literals;
 
@@ -198,6 +203,15 @@ public:
     }
 };
 
+/// A client connected over a unix-domain stream socket to `peer`, its watcher started.
+void
+connect_unix(Client &client, qb::io::tcp::listener &listener, qb::io::tcp::socket &peer, qb::io::test::unix_socket_path const &path) {
+    ASSERT_EQ(listener.listen_un(path.path), qb::io::SocketStatus::Done);
+    ASSERT_EQ(client.transport().connect_un(path.path), qb::io::SocketStatus::Done);
+    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+    client.start();
+}
+
 class CloseAfterPeer : public CleanLoop {};
 
 /// A timer's firings: what the loop passes a pump ran did (the pump's case).
@@ -213,6 +227,7 @@ struct Fired {
 } // namespace close_after_peer_test
 
 using namespace close_after_peer_test;
+using qb::io::test::unix_socket_path;
 
 // The fixtures' pump() is a window -- "let it happen", or "what must not happen did not" --, and a window in which no
 // loop pass ran proves nothing either way: a host that stalled past it before its first look at the clock ran none
@@ -959,4 +974,85 @@ TEST_F(CloseAfterPeer, AHundredClosesLeaveNoDescriptorBehind) {
         ASSERT_TRUE(pump_while_not([] { return closing() == 0u; })) << "close " << i;
     }
     expect_no_descriptor_left(census, "a descriptor leaked over a hundred closes");
+}
+
+// The peer closes when it reads our EOF: the loop closes at once, not at the bound.
+TEST_F(CloseAfterPeer, AnAfUnixPeerThatClosesOnOurEofEndsTheClose) {
+    const unix_socket_path path("close-after-peer-closes");
+    qb::io::tcp::listener  listener;
+    qb::io::tcp::socket    peer;
+    Client                 client;
+    client.set_linger(10s);
+    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
+    const auto handle = client.transport().native_handle();
+
+    client.publish(LAST);
+    ASSERT_TRUE(pump_while_not([&] { return client.out().size() == 0u; })) << "our last bytes never left";
+    client.disconnect();
+    ASSERT_TRUE(pump_while_not([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
+    const Read got = read_all(peer, 1000ms);
+    EXPECT_EQ(got.received, LAST);
+    EXPECT_EQ(got.end, "EOF") << "error " << got.error;
+
+    peer.close();
+    const auto closed_at = steady::now();
+    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); }, 5000ms))
+        << "the peer closed: the descriptor must close at once, not at the bound or never";
+    EXPECT_LT(ms_since(closed_at), 5000.);
+    EXPECT_EQ(closing(), 0u);
+}
+
+// The peer's bytes are unread when we end, it writes again after our EOF, and only then reads: our last bytes, then EOF
+// -- what it wrote is read and dropped, nothing is reset. The descriptor closes when the peer closes.
+TEST_F(CloseAfterPeer, AnAfUnixPeerWhoseBytesWeLeftUnreadReadsOurLastBytesThenEof) {
+    const unix_socket_path path("close-after-peer-unread");
+    qb::io::tcp::listener  listener;
+    qb::io::tcp::socket    peer;
+    Client                 client;
+    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
+    const auto handle = client.transport().native_handle();
+
+    client.publish(LAST);
+    ASSERT_TRUE(pump_while_not([&] { return client.out().size() == 0u; })) << "our last bytes never left";
+    const std::vector<char> unread(4096, 'u');
+    ASSERT_EQ(peer.write(unread.data(), unread.size()), 4096); // no loop pass reads it: the disconnect is handled first
+    client.disconnect();
+    ASSERT_TRUE(pump_while_not([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
+    pump(100ms);
+    EXPECT_EQ(peer.write("again", 5), 5) << "the peer's write after our EOF failed";
+    pump(100ms);
+    const Read got = read_all(peer, 1000ms);
+    EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
+    EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
+
+    peer.close();
+    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "nothing may be left once the peer closed";
+    EXPECT_EQ(closing(), 0u);
+}
+
+// A peer that neither closes nor writes: on(event::dispose&&) runs at once, and the loop closes the descriptor at
+// linger().
+TEST_F(CloseAfterPeer, AnAfUnixPeerThatStaysSilentIsClosedAtTheLinger) {
+    const unix_socket_path path("close-after-peer-silent");
+    qb::io::tcp::listener  listener;
+    qb::io::tcp::socket    peer;
+    Client                 client;
+    client.set_linger(300ms);
+    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
+    const auto handle = client.transport().native_handle();
+
+    client.disconnect();
+    const auto start = steady::now();
+    ASSERT_TRUE(pump_while_not([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
+    EXPECT_TRUE(descriptor_open(handle)) << "the descriptor closed before its peer did or its linger elapsed";
+    double closed_ms = -1;
+    while (closed_ms < 0 && ms_since(start) < 5000.) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        if (!descriptor_open(handle))
+            closed_ms = ms_since(start);
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_GE(closed_ms, 250.) << "the descriptor was never closed, or closed before its linger of 300 ms";
+    EXPECT_LT(closed_ms, 3000.) << "the descriptor outlived its linger of 300 ms";
+    EXPECT_EQ(closing(), 0u);
 }

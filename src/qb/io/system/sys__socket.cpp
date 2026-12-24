@@ -319,11 +319,16 @@ socket::pserve(const endpoint &ep, bool share_port) {
     // permits rebinding TIME_WAIT ports with no option set, so rather than
     // SO_REUSEADDR we set SO_EXCLUSIVEADDRUSE: an in-use bind fails fast with
     // WSAEADDRINUSE and no other process can hijack the port.
+    //
+    // Both are about a port, and a Unix socket has none. POSIX ignores the option there; Windows takes it, then
+    // refuses that socket's bind() with WSAEOPNOTSUPP: no Unix server could listen (Huly QB-1284).
+    if (ep.af() != AF_UNIX) {
 #if defined(_WIN32)
-    set_optval(SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+        set_optval(SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
 #else
-    set_optval(SOL_SOCKET, SO_REUSEADDR, 1);
+        set_optval(SOL_SOCKET, SO_REUSEADDR, 1);
 #endif
+    }
 
     // Make IPv6 listeners dual-stack (accept IPv4-mapped clients too). Linux defaults
     // IPV6_V6ONLY to 0, but Windows and the BSDs/macOS default it to 1, so an IPv6

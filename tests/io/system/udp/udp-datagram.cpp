@@ -151,7 +151,16 @@ TEST(UDPDatagram, Ipv6LoopbackNonBlockingDeliversPayload) {
     EXPECT_EQ(peer.af(), AF_INET6);
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+
+// Windows has Unix stream sockets and no Unix datagram socket: the cases below are POSIX's, and a bind says so.
+TEST(UDPDatagram, WindowsHasNoUnixDatagramSocket) {
+    qb::io::udp::socket socket;
+    EXPECT_EQ(socket.bind_un("qb-udp-datagram.sock"), -1);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT);
+}
+
+#else
 
 // Absorbed from test-io.cpp UNIX_UDP.Blocking: a datagram over an AF_UNIX socket
 // delivers the exact payload (the unix peer has no ip, by design).
@@ -163,6 +172,7 @@ TEST(UDPDatagram, UnixLoopbackDeliversPayload) {
 
     qb::io::udp::socket sender;
     ASSERT_TRUE(sender.init(AF_UNIX));
+    EXPECT_EQ(sender.get_optval<int>(SOL_SOCKET, SO_BROADCAST), 0) << "asked of a socket that has no broadcast";
 
     constexpr std::string_view message = "Hello unix datagram!";
     ASSERT_GT(sender.write(message.data(), message.size(), qb::io::endpoint().as_un(socket_path.path.c_str())), 0);

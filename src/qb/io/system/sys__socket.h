@@ -1265,7 +1265,8 @@ public:
      * @brief Set `SO_REUSEADDR`: on POSIX, bind a port whose previous connections linger in TIME_WAIT.
      * @note Since 3.3 it sets `SO_REUSEADDR` only. It set `SO_REUSEPORT` too, which lets ANOTHER socket bind the
      *       same port: that is `reuse_port()`, asked for by name (Huly QB-78). On Windows `SO_REUSEADDR` binds over
-     *       a socket already bound -- a listener must not use it, and `pserve` does not.
+     *       a socket already bound -- a listener must not use it, and `pserve` does not. It is about a port: a Unix
+     *       socket given it on Windows, or `exclusive_address()`, is refused by its bind() and connect() (WSAEOPNOTSUPP).
      */
     QB__DECL void reuse_address(bool reuse);
 

@@ -244,11 +244,13 @@ socket::init(int af) noexcept {
 #endif
     auto ret = open(af, SOCK_DGRAM, 0);
 
-    // Enable broadcasting by default
-    set_optval(SOL_SOCKET, SO_BROADCAST, 1);
-
-    if (ret)
+    if (ret) {
+        // Enable broadcasting by default, where there is such a thing: not for a Unix socket. Asked of a socket that was
+        // not opened, it replaced the error that says why (Huly QB-1284).
+        if (af != AF_UNIX)
+            set_optval(SOL_SOCKET, SO_BROADCAST, 1);
         stop_icmp_reports(native_handle());
+    }
 
     return ret;
 }
@@ -601,9 +603,10 @@ socket::is_bound() const noexcept {
 
 int
 socket::bind(qb::io::endpoint const &ep) noexcept {
-    if (!is_open())
-        init(ep.af());
-    else {
+    if (!is_open()) {
+        if (!init(ep.af()))
+            return -1; // the open's own error: on Windows WSAEAFNOSUPPORT for a Unix datagram socket, which it has not
+    } else {
         const auto local = local_endpoint();
         // On Windows an open-but-not-yet-bound UDP socket reports an empty
         // local endpoint. Treat that as "family unknown" so the first bind is

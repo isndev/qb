@@ -72,10 +72,7 @@
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loopback_fixture.h"
 #include "../../shared/ssl_fixtures.h"
-
-#ifndef _WIN32
-#include <unistd.h>
-#endif
+#include "../../shared/unix_socket_path.h"
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -93,21 +90,7 @@ constexpr std::size_t NB_ITERATION     = 64; // correctness count; throughput is
 constexpr char        STRING_MESSAGE[] = "Here is my content test";
 constexpr std::size_t MESSAGE_LEN      = sizeof(STRING_MESSAGE) - 1;
 
-#ifndef _WIN32
-// RAII per-PID Unix-domain socket path that is unlinked on construction and teardown.
-struct unix_socket_file {
-    explicit unix_socket_file(std::string_view suffix)
-        : path("/tmp/qb-text-session-" + std::to_string(::getpid()) + "-" + std::string(suffix) + ".sock") {
-        ::unlink(path.c_str());
-    }
-    unix_socket_file(unix_socket_file const &)            = delete;
-    unix_socket_file &operator=(unix_socket_file const &) = delete;
-    ~unix_socket_file() {
-        ::unlink(path.c_str());
-    }
-    std::string path;
-};
-#endif
+using qb::io::test::unix_socket_path;
 
 } // namespace
 
@@ -188,7 +171,6 @@ struct TcpPolicy {
     }
 };
 
-#ifndef _WIN32
 // ---- Unix-domain TCP ------------------------------------------------------
 struct UtcpPolicy {
     using Tag      = UtcpPolicy;
@@ -225,7 +207,7 @@ struct UtcpPolicy {
         }
     };
 
-    static inline unix_socket_file *socket_path = nullptr; // set by the fixture for the active test
+    static inline unix_socket_path *socket_path = nullptr; // set by the fixture for the active test
 
     static bool
     precondition() {
@@ -241,7 +223,6 @@ struct UtcpPolicy {
         return client.transport().connect_un(socket_path->path) == SocketStatus::Done;
     }
 };
-#endif
 
 #ifdef QB_HAS_SSL
 // ---- TLS over TCP ---------------------------------------------------------
@@ -298,7 +279,6 @@ struct SecureTcpPolicy {
     }
 };
 
-#ifndef _WIN32
 // ---- TLS over Unix-domain TCP --------------------------------------------
 struct SecureUtcpPolicy {
     using Tag      = SecureUtcpPolicy;
@@ -335,7 +315,7 @@ struct SecureUtcpPolicy {
         }
     };
 
-    static inline unix_socket_file *socket_path = nullptr;
+    static inline unix_socket_path *socket_path = nullptr;
 
     static bool
     precondition() {
@@ -353,7 +333,6 @@ struct SecureUtcpPolicy {
         return client.transport().connect_un(socket_path->path) == SocketStatus::Done;
     }
 };
-#endif // !_WIN32
 #endif // QB_HAS_SSL
 
 } // namespace
@@ -361,40 +340,26 @@ struct SecureUtcpPolicy {
 template <typename Policy>
 class TextCommandTransport : public ::testing::Test {
 protected:
-#ifndef _WIN32
-    unix_socket_file socket_path_{::testing::UnitTest::GetInstance()->current_test_info()->name()};
-#endif
+    unix_socket_path socket_path_{::testing::UnitTest::GetInstance()->current_test_info()->name()};
 
     void
     SetUp() override {
         Policy::Counters::reset();
-#ifndef _WIN32
         if constexpr (requires { Policy::socket_path; })
             Policy::socket_path = &socket_path_;
-#endif
     }
 
     void
     TearDown() override {
-#ifndef _WIN32
         if constexpr (requires { Policy::socket_path; })
             Policy::socket_path = nullptr;
-#endif
     }
 };
 
-using TextTransports = ::testing::Types<TcpPolicy
-#ifndef _WIN32
-                                        ,
-                                        UtcpPolicy
-#endif
+using TextTransports = ::testing::Types<TcpPolicy, UtcpPolicy
 #ifdef QB_HAS_SSL
                                         ,
-                                        SecureTcpPolicy
-#ifndef _WIN32
-                                        ,
-                                        SecureUtcpPolicy
-#endif
+                                        SecureTcpPolicy, SecureUtcpPolicy
 #endif
                                         >;
 TYPED_TEST_SUITE(TextCommandTransport, TextTransports);

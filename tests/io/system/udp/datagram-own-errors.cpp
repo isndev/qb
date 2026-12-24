@@ -980,7 +980,7 @@ struct descriptors {
 };
 #endif
 
-#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS
+#if !defined(_WIN32) && defined(QB_ENABLE_UDS) && QB__HAS_UDS // Windows has no Unix datagram socket: here and below
 /// The timers armed on this thread's loop: the write pass a datagram object asks of it is one.
 inline int
 timers_armed() {

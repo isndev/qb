@@ -95,6 +95,7 @@
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/ssl_fixtures.h"
 #include "../../shared/tls_wrapping_bio.h"
+#include "../../shared/unix_socket_path.h"
 
 using namespace std::chrono_literals;
 
@@ -5601,17 +5602,14 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderTheConnectorHandsBackASocketNever
 
 // The same where the handshake fails at its FIRST step, before a byte is sent -- a client OpenSSL cannot build a
 // ClientHello for --: through the loop when the TCP connect is in progress, and on the connector's direct path, a TCP
-// connect done at once (an AF_UNIX one, POSIX) whose handshake fails there (`deliver_failure()`).
+// connect done at once (an AF_UNIX one on POSIX; Windows reports it from the loop) whose handshake fails there
+// (`deliver_failure()`).
 TEST_F(TlsCloseNotify, AHandshakeThatCannotBeginUnderTheConnectorSaysWhyOnTheLoopsPathAndTheDirectOne) {
     std::vector<std::pair<std::string, qb::io::endpoint>> targets{{"TCP, the loop's path", qb::io::endpoint{"127.0.0.1", port}}};
-#if !defined(_WIN32)
-    const std::string unix_path = "/tmp/qb-tcn-" + std::to_string(::getpid()) + ".sock";
-    std::error_code   ignored;
-    std::filesystem::remove(unix_path, ignored);
-    qb::io::tcp::listener unix_listener;
-    ASSERT_EQ(unix_listener.listen_un(unix_path), qb::io::SocketStatus::Done);
-    targets.emplace_back("AF_UNIX, the direct path", qb::io::endpoint().as_un(unix_path.c_str()));
-#endif
+    const qb::io::test::unix_socket_path                  at("tls-no-hello");
+    qb::io::tcp::listener                                 unix_listener;
+    ASSERT_EQ(unix_listener.listen_un(at.path), qb::io::SocketStatus::Done);
+    targets.emplace_back("AF_UNIX", qb::io::endpoint().as_un(at.path.c_str()));
     for (auto const &[what, target] : targets) {
         SCOPED_TRACE(what);
         Completion completion;
@@ -5624,10 +5622,6 @@ TEST_F(TlsCloseNotify, AHandshakeThatCannotBeginUnderTheConnectorSaysWhyOnTheLoo
         EXPECT_FALSE(completion.message.empty()) << completion.text();
         EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << completion.text();
     }
-#if !defined(_WIN32)
-    unix_listener.close();
-    std::filesystem::remove(unix_path, ignored);
-#endif
 }
 
 // A connect whose handshake the peer resets, or whose deadline elapses in the handshake, hands its callback the
@@ -6148,27 +6142,21 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
         EXPECT_FALSE(completion.message.empty()) << completion.text();
         std::cout << "[  SETUP   ] the connector, TCP: " << completion.text() << '\n';
     }
-#if !defined(_WIN32)
     {
-        const std::string unix_path = "/tmp/qb-l1-ctx-" + std::to_string(::getpid()) + ".sock";
-        std::error_code   ignored;
-        std::filesystem::remove(unix_path, ignored);
-        qb::io::tcp::listener unix_listener;
-        ASSERT_EQ(unix_listener.listen_un(unix_path), qb::io::SocketStatus::Done);
-        for (const int before : {0, ECONNRESET}) {
+        const qb::io::test::unix_socket_path at("tls-context");
+        qb::io::tcp::listener                unix_listener;
+        ASSERT_EQ(unix_listener.listen_un(at.path), qb::io::SocketStatus::Done);
+        for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
             Completion completion;
             qb::io::socket::set_last_errno(before);
             qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context},
-                                        std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(unix_path.c_str())}, std::string("localhost"),
+                                        std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(at.path.c_str())}, std::string("localhost"),
                                         complete_into(completion), 3s, true);
             ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
             EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << "AF_UNIX, before " << spelled(before) << ": " << completion.text();
             EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         }
-        unix_listener.close();
-        std::filesystem::remove(unix_path, ignored);
     }
-#endif
     for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
         Completion completion;
         qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::upgrading_negotiator>(
@@ -6205,10 +6193,8 @@ TEST_F(TlsCloseNotify, ATlsSetupRefusedIsFinalOverAListOfAddresses) {
         {"three addresses: listening, another listening, one refused at once",
          {here, qb::io::endpoint().as_in("127.0.0.1", second.local_endpoint().port()), refused}},
     };
-#ifndef _WIN32
-    const std::string nobody = (std::filesystem::temp_directory_path() / ("qb-setup-final-" + std::to_string(::getpid()))).string();
-    rows.push_back({"a listening address, then an AF_UNIX path nobody listens on", {here, qb::io::endpoint().as_un(nobody.c_str())}});
-#endif
+    const qb::io::test::unix_socket_path nobody("tls-setup-final");
+    rows.push_back({"a listening address, then an AF_UNIX path nobody listens on", {here, qb::io::endpoint().as_un(nobody.path.c_str())}});
     for (auto const &[what, addresses] : rows) {
         SCOPED_TRACE(what);
         bool            called = false;
