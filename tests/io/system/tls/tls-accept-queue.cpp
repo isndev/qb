@@ -819,3 +819,48 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
 }
 
 } // namespace tls_accept_queue_test
+// Context::client() and Context::server() make an SSL_CTX first, and OpenSSL may refuse it. The context is then empty,
+// and it says why: error() names the call and OpenSSL's reason, and the thread's queue is as it was found -- an empty
+// context with no error left OpenSSL's entry there, as in 3.3.0. Each allocation SSL_CTX_new() makes is refused in
+// turn, over the program's entries: the context is empty and says why, or OpenSSL made it all the same. (Past
+// SSL_CTX_new() the factories go on with their settings, whose loaders empty the queue themselves: nothing is asked of
+// the queue there, and the sweep stops where SSL_CTX_new()'s own allocations end.)
+TEST(TlsAcceptQueue, AContextOpenSslRefusesToMakeSaysWhyAndLeavesTheQueueAsItFoundIt) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    for (const bool server : {false, true}) {
+        SCOPED_TRACE(server ? "Context::server()" : "Context::client()");
+        // How many allocations SSL_CTX_new() makes, with every one granted.
+        refuse_after               = 1000000;
+        SSL_CTX *const counted     = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+        const long     of_the_call = 1000000 - refuse_after;
+        refuse_after               = -1;
+        ASSERT_NE(counted, nullptr);
+        SSL_CTX_free(counted);
+        ERR_clear_error();
+        ASSERT_GT(of_the_call, 0);
+        long places = 0, refused = 0;
+        for (long n = 0; n < of_the_call; ++n) {
+            ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
+            one_was_refused       = false;
+            refuse_after          = n;
+            const Context context = server ? Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem")) : Context::client();
+            refuse_after          = -1;
+            ASSERT_TRUE(one_was_refused) << "allocation " << n << " of SSL_CTX_new()'s " << of_the_call << " was not reached";
+            ++places;
+            if (context.native() != nullptr) {
+                ERR_clear_error();
+                continue; // OpenSSL made the SSL_CTX without the block it was refused
+            }
+            ++refused;
+            EXPECT_FALSE(context.ok());
+            EXPECT_NE(context.error().find("SSL_CTX_new failed"), std::string::npos)
+                << "allocation " << n << ": error() says \"" << context.error() << '"';
+            expect_the_programs_entries("a context OpenSSL refused to make");
+        }
+        std::cout << "[  ALLOC   ] " << (server ? "Context::server()" : "Context::client()") << ": the " << places
+                  << " allocations of SSL_CTX_new() refused in turn, " << refused << " of them an empty context that says why\n";
+        EXPECT_GT(refused, 0) << "no refused allocation refused SSL_CTX_new(): the case proves nothing";
+    }
+}
+
