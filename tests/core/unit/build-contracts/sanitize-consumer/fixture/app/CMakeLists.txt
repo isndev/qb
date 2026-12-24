@@ -1,0 +1,30 @@
+# The project's own code over qb_part. Three programs, each printing 2: an executable that links it; one that links a
+# shared library of the project's, which links it privately; a host that opens a plugin, which links it, by its path.
+function(app_target target)
+    target_include_directories(${target} PRIVATE ..)
+    if(APP_SANITIZE)
+        target_compile_options(${target} PRIVATE "-fsanitize=${APP_SANITIZE}")
+        target_link_options(${target} PRIVATE "-fsanitize=${APP_SANITIZE}")
+    endif()
+endfunction()
+
+add_executable(plain main.cpp)
+target_link_libraries(plain PRIVATE qb_part)
+app_target(plain)
+
+add_library(wrapper SHARED wrapper.cpp)
+target_link_libraries(wrapper PRIVATE qb_part)
+app_target(wrapper)
+add_executable(through main.cpp)
+target_compile_definitions(through PRIVATE THROUGH_WRAPPER)
+target_link_libraries(through PRIVATE wrapper)
+app_target(through)
+
+add_library(plugin MODULE wrapper.cpp)
+target_link_libraries(plugin PRIVATE qb_part)
+app_target(plugin)
+add_executable(host main.cpp)
+target_compile_definitions(host PRIVATE "PLUGIN=\"$<TARGET_FILE:plugin>\"")
+target_link_libraries(host PRIVATE ${CMAKE_DL_LIBS})
+app_target(host)
+add_dependencies(host plugin)

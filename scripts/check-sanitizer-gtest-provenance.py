@@ -59,11 +59,11 @@ def git_rev(source_root: Path, ref: str) -> str:
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check-sanitizer-gtest-provenance.py BUILD_DIR address,undefined|thread", file=sys.stderr)
+        print("usage: check-sanitizer-gtest-provenance.py BUILD_DIR address,undefined,vptr|thread", file=sys.stderr)
         return 2
     build_dir = Path(sys.argv[1]).resolve()
     sanitizer = sys.argv[2]
-    if sanitizer not in ("address,undefined", "thread"):
+    if sanitizer not in ("address,undefined,vptr", "thread"):
         print(f"unsupported sanitizer profile: {sanitizer}", file=sys.stderr)
         return 2
     flag = f"-fsanitize={sanitizer}"
