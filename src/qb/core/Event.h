@@ -47,7 +47,7 @@
 #include <emmintrin.h>
 #define QB_EVENT_WIRE_SSE2 1
 #elif defined(__aarch64__) || defined(_M_ARM64)
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__) // clang-cl refuses MSVC's header and has its own
 #include <arm64_neon.h>
 #else
 #include <arm_neon.h>
