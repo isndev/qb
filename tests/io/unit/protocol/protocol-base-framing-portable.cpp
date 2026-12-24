@@ -30,7 +30,7 @@
 #undef __ARM_NEON
 #include <qb/io/protocol/base.h>
 
-static_assert(std::is_same_v<qb::protocol::base::detail::octet_blocks, qb::protocol::base::detail::portable_octet_blocks>);
+static_assert(std::is_same_v<qb::detail::octet_blocks, qb::detail::portable_octet_blocks>);
 
 #define ProtocolBaseFraming ProtocolBaseFramingPortable
 #include "protocol-base-framing.cpp"
