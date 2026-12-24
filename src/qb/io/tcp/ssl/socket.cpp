@@ -1125,24 +1125,31 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
     };
     unsigned long state_queued = 0;
     setup_refusal how          = setup_session_refused;
-    if (ERR_set_mark() == 0) {
-        // The ordinary thread: its queue is empty. ERR_set_mark() answers 0 there and sets nothing, and nothing is
-        // there to keep: what the queue holds after the steps is this set-up's. One call more, after the state.
+    // The ordinary thread's queue is empty: ERR_set_mark() answers 0 there and sets nothing, and nothing is there to
+    // keep. The short way is taken then, and only where making the session a second time loses nothing: there is no
+    // session yet -- one the program gave (init()), or one it configured through ssl_handle(), is its own and is not
+    // made again --, and none of the settings that are applied once and forgotten is waiting (resumption forbidden, a
+    // session to resume, OCSP asked for: apply_pending_client_settings()). Everything else is judged below, where
+    // nothing is done twice.
+    const bool marked = ERR_set_mark() == 1;
+    if (!marked && !_ssl_handle && !_pending_disable_resumption && !_pending_session && !_pending_request_ocsp) {
+        // What the queue holds after the steps is this set-up's: one call more, after the state.
         if (!steps(false, state_queued, how))
             return setup_refused_(how); // the refusing step's entries are the queue's: read, and left for the program
         if (ERR_peek_last_error() == 0)
             return 0;
         // Every step answered and OpenSSL queued something: the state's refusal, or an entry a step left while it was
-        // served (an allocation it was refused and did without), which may say the same. The session is let go of, the
-        // queue emptied -- it was empty --, and the set-up made again below: never the state asked twice of one session.
+        // served (an allocation it was refused and did without), which may say the same. The session, made here from
+        // the socket's context alone, is let go of, the queue emptied -- it was empty --, and the set-up made again
+        // below: never the state asked twice of one session.
         ERR_clear_error();
         _ssl_handle.reset(nullptr);
-    } else {
-        ERR_clear_last_mark(); // the question set a mark: the scope below sets its own
     }
-    // The queue holds the program's entries, or a first attempt was in doubt: judged above a mark (crypto.h). Served,
-    // what the steps queued goes with the scope. Refused, it stays above what the scope found, the mark alone removed,
-    // and the reason told is the newest entry the set-up queued.
+    if (marked)
+        ERR_clear_last_mark(); // the question set a mark: the scope below sets its own
+    // Judged above a mark (crypto.h), over the program's entries as over an empty queue. Served, what the steps queued
+    // goes with the scope. Refused, it stays above what the scope found, the mark alone removed, and the reason told
+    // is the newest entry the set-up queued.
     const qb::detail::openssl_error_scope errors;
     const bool                            made = steps(true, state_queued, how);
     if (made && state_queued == 0)
