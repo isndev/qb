@@ -7,7 +7,8 @@
  * ask the same names -- `transport()`, `in()`, `read()`, `write()` --, and only the class knows which of its parts answers
  * each: it brings one of them into its scope. The async loop asks a class on ONE io base through the component that
  * supplies its transport; asked so here, the file answered for the socket the output writes to, and the class did not
- * compile. The framers read the same rule: the octets of a message are where the class says its input is.
+ * compile. The framers read the same rule: the octets of a message are where the class says its input is. And what the
+ * handler of its timer throws ends it on both, as it ends an object on one.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -31,9 +32,13 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -127,10 +132,12 @@ public:
     using net_t::pendingWrite;
     using net_t::transport;
     using net_t::write;
-    static constexpr bool has_server = false;
+    static constexpr bool has_server                = false;
+    static constexpr bool has_reset_on_pending_read = net_t::has_reset_on_pending_read; // a file's transport has the name too
 
-    int lines = 0;
-    int fires = 0;
+    int  lines  = 0;
+    int  fires  = 0;
+    bool throws = false; ///< its timer's handler, each time
 
     Shipper()
         : async::with_timeout<Shipper>(10ms) {}
@@ -176,6 +183,8 @@ public:
     void
     on(async::event::timer &) {
         ++fires;
+        if (throws)
+            throw std::runtime_error("the timer's handler stopped part-way");
     }
 };
 
@@ -233,7 +242,8 @@ public:
 template <template <typename> class Framer>
 class Duplex
     : public async::input<Duplex<Framer>>
-    , public async::output<Duplex<Framer>> {
+    , public async::output<Duplex<Framer>>
+    , public async::with_timeout<Duplex<Framer>> {
     qb::io::tcp::socket       _transport;
     qb::allocator::pipe<char> _in, _out;
 
@@ -243,9 +253,13 @@ public:
     using out_t                      = async::output<Duplex>;
     static constexpr bool has_server = false;
 
-    std::string received;
-    int         ended = 0;
+    std::string           received;
+    int                   ended = 0;
+    std::function<void()> on_timer; ///< what its timer's handler does, once
+    std::vector<int>      reasons;  ///< of each disconnection it was told
 
+    Duplex()
+        : async::with_timeout<Duplex>(qb::duration::zero()) {}
     ~Duplex() {
         this->in_t::_async_event.stop();
         this->out_t::_async_event.stop();
@@ -313,8 +327,14 @@ public:
         static_cast<out_t &>(*this) << message.text << '\n';
     }
     void
-    on(async::event::disconnected &&) {
+    on(async::event::timer &) {
+        if (const auto act = std::exchange(on_timer, nullptr))
+            act();
+    }
+    void
+    on(async::event::disconnected &&event) {
         ++ended;
+        reasons.push_back(event.reason);
     }
 };
 
@@ -419,4 +439,55 @@ TEST_F(TwoIoBases, AFramerReadsTheCapOfAnObjectOnTwoBases) {
     ASSERT_EQ(peer.write("99:", 3), 3); // no octet of its payload yet
     EXPECT_TRUE(pump_until([&] { return object.ended != 0; }, 5s)) << "the header of a frame past the cap was waited behind";
     EXPECT_EQ(object.received, "ab");
+}
+
+namespace two_io_bases_test {
+
+constexpr int kHandlerError = static_cast<int>(async::event::disconnect_reason::handler_error);
+constexpr int kItsOwn       = 7; ///< a reason of the application's
+
+/// `object`, its timer's handler told `act` ten milliseconds after it is served, and the loop run until both its halves
+/// have told their end -- or five seconds.
+inline void
+serve_until_its_timer_ends_it(Duplex<Lines> &object, std::function<void()> act) {
+    ASSERT_NO_FATAL_FAILURE(object.serve());
+    object.on_timer = std::move(act);
+    object.setTimeout(10ms);
+    EXPECT_TRUE(pump_until([&] { return object.reasons.size() >= 2u; }, 5s)) << "told " << object.reasons.size() << " ends";
+}
+
+} // namespace two_io_bases_test
+
+// The handler stopped part-way, and the object's timer with it: served on, it had no bound on its inactivity at all.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsEndsTheObjectOnBothItsBases) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    serve_until_its_timer_ends_it(object, [] { throw std::runtime_error("the timer's handler stopped part-way"); });
+    EXPECT_EQ(object.reasons, (std::vector<int>{kHandlerError, kHandlerError}));
+    EXPECT_FALSE(static_cast<Duplex<Lines>::in_t &>(object).is_connected());
+    EXPECT_FALSE(static_cast<Duplex<Lines>::out_t &>(object).is_connected());
+    EXPECT_FALSE(object.transport().is_open());
+}
+
+// A half its handler had ended before it threw keeps that end; the other ends for the throw.
+TEST_F(TwoIoBases, ATimerHandlerThatEndedOneHalfAndThrowsEndsTheOther) {
+    Duplex<Lines> object;
+    auto          peer = connected_to(object);
+    serve_until_its_timer_ends_it(object, [&object] {
+        static_cast<Duplex<Lines>::in_t &>(object).disconnect(kItsOwn);
+        throw std::runtime_error("the timer's handler stopped part-way");
+    });
+    ASSERT_EQ(object.reasons.size(), 2u);
+    EXPECT_EQ(object.reasons[0] + object.reasons[1], kItsOwn + kHandlerError);
+}
+
+// An object that serves every peer goes on when its timer's handler throws, and its timer with it, on two bases as on one.
+TEST_F(TwoIoBases, ATimerHandlerThatThrowsLeavesADatagramObjectOnTwoBasesItsTimer) {
+    const ScratchFile log("one\n");
+    Peer              peer;
+    Shipper           shipper;
+    shipper.throws = true;
+    ASSERT_NO_FATAL_FAILURE(shipper.ship(log.path(), peer.at()));
+    EXPECT_TRUE(pump_until([&] { return shipper.fires >= 3; }, 5s)) << "its timer was not armed again: " << shipper.fires << " fires";
+    EXPECT_TRUE(static_cast<Shipper::wire_t &>(shipper).is_connected());
 }

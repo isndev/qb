@@ -117,16 +117,68 @@ drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) no
     cut_datagram_under_construction(component);
 }
 
+/// Whether `Base<...>` is a public base of `T` that ends (`disconnect(int)`).
+template <typename T, template <typename...> class Base>
+concept ends_through = requires(qb::detail::found_part<T, Base> &base) { base.disconnect(int{}); };
+
+/// Calls `act` with each io base of `object` that ends: the one of a class on one, every one of a class on two.
+template <typename T, typename Act>
+void
+each_ending_base(T &object, Act &&act) {
+    if constexpr (ends_through<T, input>)
+        act(static_cast<qb::detail::found_part<T, input> &>(object));
+    if constexpr (ends_through<T, output>)
+        act(static_cast<qb::detail::found_part<T, output> &>(object));
+    if constexpr (ends_through<T, io>)
+        act(static_cast<qb::detail::found_part<T, io> &>(object));
+    if constexpr (ends_through<T, buffered_io>)
+        act(static_cast<qb::detail::found_part<T, buffered_io> &>(object));
+}
+
+/// A timer of an object on two io bases, of which one at least ends: a file it tails and an `output<>`, an `input<>`
+/// and an `output<>`.
+template <typename T>
+concept timeout_of_two_io_bases =
+    on_two_io_bases<T> && (ends_through<T, input> || ends_through<T, output> || ends_through<T, io> || ends_through<T, buffered_io>);
+
 /**
- * @brief An object whose `with_timeout` timer is one of an io object's handlers: its io base has a `disconnect(int)`
+ * @brief An object whose `with_timeout` timer is one of an io object's handlers: an io base of it has a `disconnect(int)`
  *        (`input<>`, `output<>`, `io<>`, `buffered_io<>`). What its `on(event::timer&)` throws is contained there and
  *        does to it what its data path's handlers' does (Huly QB-1283): a connection whose inactivity handler stopped
  *        part-way kept no inactivity bound at all.
  */
 template <typename T>
 concept timeout_of_io_object =
-    requires { typename found_io_base_t<T>; } && (!std::is_void_v<found_io_base_t<T>> || requires { typename T::base_io_t; })
-    && requires(T &object) { static_cast<session_io_base_t<T> &>(object).disconnect(int{}); };
+    timeout_of_two_io_bases<T>
+    || (requires { typename found_io_base_t<T>; } && (!std::is_void_v<found_io_base_t<T>> || requires { typename T::base_io_t; })
+        && requires(T &object) { static_cast<session_io_base_t<T> &>(object).disconnect(int{}); });
+
+/// Whether an object its timer's handler threw in goes on: on two io bases, as long as one of them has not ended.
+template <typename T>
+[[nodiscard]] bool
+goes_on_after_its_timer(T &object) noexcept {
+    if constexpr (timeout_of_two_io_bases<T>) {
+        bool connected = false;
+        each_ending_base(object, [&connected](auto &base) { connected = connected || base.is_connected(); });
+        return connected;
+    } else
+        return static_cast<session_io_base_t<T> &>(object).is_connected();
+}
+
+/// `end_on_handler_exception()` for the timer of an object on two io bases: one line logged, and each base that had not
+/// ended before its handler threw ends with `handler_error`. The other's end, and its reason, stand.
+template <typename T>
+QB_NOINLINE QB_COLD void
+end_each_base_on_timer_exception(T &object) noexcept {
+    bool ends = false;
+    each_ending_base(object, [&ends](auto &base) { ends = ends || base.disconnection_reason() == 0; });
+    log_handler_exception("on(event::timer)", ends ? "the object ends (handler_error), on each of its io bases"
+                                                   : "the object ends: it had ended before its handler threw");
+    each_ending_base(object, [](auto &base) {
+        if (base.disconnection_reason() == 0)
+            base.disconnect(static_cast<int>(event::disconnect_reason::handler_error));
+    });
+}
 
 /**
  * @brief A component whose transport is a socket: `transport().native_handle()` yields the native socket handle, the
@@ -326,10 +378,10 @@ private:
      *          What the derived handler throws terminated the process under this function's `noexcept` (Huly QB-1283).
      *          An io object's timer -- a session's inactivity timeout -- is one of its handlers: the exception is
      *          contained here and does what its data path's does (`detail::timeout_of_io_object`: a connection ends
-     *          with `handler_error`; an object that serves every peer -- a datagram object, an acceptor -- goes on, its
-     *          timer armed again with its timeout when the handler had not re-armed it (one throw stopped a periodic
-     *          sweep for good) -- unless the handler had ended it, which stands), since the handler that stopped
-     *          part-way left it with no inactivity bound at all.
+     *          with `handler_error`, on each of its io bases when it is on two; an object that serves every peer -- a
+     *          datagram object, an acceptor -- goes on, its timer armed again with its timeout when the handler had not
+     *          re-armed it (one throw stopped a periodic sweep for good) -- unless the handler had ended it, which
+     *          stands), since the handler that stopped part-way left it with no inactivity bound at all.
      *          Any other object's -- nothing of this class runs after the handler -- reaches the listener, which
      *          contains it, logs it with its `what()`, and goes on; its timer is not re-armed by the fire, as after a
      *          handler that returns without re-arming it.
@@ -358,12 +410,24 @@ private:
                             return;
                         }
                     }
-                    if (static_cast<detail::session_io_base_t<_Derived> &>(Derived).is_connected()) {
+                    if (detail::goes_on_after_its_timer(Derived)) {
                         detail::log_handler_exception("on(event::timer)", "the object goes on, its timer armed again: it serves every peer");
                         if (_timeout > 0. && !this->_async_event.is_active())
                             this->_async_event.start(_timeout);
                     } else
                         detail::log_handler_exception("on(event::timer)", "the object ends: it had ended before its handler threw");
+                }
+            } else if constexpr (detail::timeout_of_two_io_bases<_Derived>) {
+                try {
+                    Derived.on(event);
+                } catch (...) {
+                    if constexpr (detail::destructible_object<_Derived>) {
+                        if (frame.destroyed()) [[unlikely]] {
+                            detail::log_handler_destroyed_its_object("on(event::timer)");
+                            return;
+                        }
+                    }
+                    detail::end_each_base_on_timer_exception(Derived);
                 }
             } else if constexpr (detail::timeout_of_io_object<_Derived>) {
                 detail::run_session_handler(static_cast<detail::session_io_base_t<_Derived> &>(Derived), "on(event::timer)",

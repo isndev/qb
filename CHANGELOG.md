@@ -1789,8 +1789,8 @@ policy.
   session. A class built on none of the bases asked for is asked itself: the names are its own contract then, as they
   were. So is a class on two io bases, such as a `use<T>::file` it tails beside an `output<T>` it writes through: only
   the class knows which of its transports serves which base, and it says so by the names it brings into its scope.
-  A timer uses the unique io base of the complete class. If both `input<>` and `output<>` are present
-  with no unique choice, the timer runs without selecting either for disconnection. In 3.3.0
+  A timer uses the io base of the complete class; on a class with two, what its `on(event::timer&)` throws ends each
+  of them that had not ended, with `handler_error`, as it ends a class with one. In 3.3.0
   `AProtocol` also names that type as a friend. `AProtocol` needs no friendship for dispatch through
   `IProtocol`, so a component can name its message type even while the component is incomplete.
   `AProtocol` no longer befriends `_IO_::base_io_t`, so a program that names its own class through that alias

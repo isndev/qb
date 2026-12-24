@@ -153,7 +153,10 @@ static_assert(std::is_same_v<bases::write_part_t<on_buffered_io_and_input>, on_b
 static_assert(std::is_same_v<bases::component_t<const on_file_and_output>, const on_file_and_output>);
 static_assert(std::is_same_v<bases::component_t<on_hidden_file_and_output>, on_hidden_file_and_output>, "two, one of them hidden");
 static_assert(std::is_same_v<decltype(bases::io_base(std::declval<on_two &>())), on_two &>);
-static_assert(!bases::timeout_of_io_object<on_two>, "a timer on two io bases has no unique one to disconnect");
+static_assert(bases::timeout_of_io_object<on_two> && bases::timeout_of_two_io_bases<on_two>, "its timer ends it on both");
+static_assert(bases::timeout_of_two_io_bases<on_file_and_output>, "a watcher does not end; its output<> does");
+static_assert(bases::timeout_of_io_object<on_io> && !bases::timeout_of_two_io_bases<on_io>);
+static_assert(!bases::timeout_of_io_object<on_file>);
 // Two specializations of ONE template: the deduction fails as it does for a class with none, and the language gives
 // nothing else to tell them apart. Held here as what it is: the class is asked itself, where each name the two bases
 // declare is ambiguous -- an error at its use, the compiler's.
