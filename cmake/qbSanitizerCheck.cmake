@@ -19,15 +19,35 @@
 # whose runtime is not installed is the linker's to say. Nothing is kept from one configure to the next: the answer
 # belongs to a compiler, an SDK and flags that can change under the same name, and the project builds only an object.
 #
-# Not asked, and said in one line: a generator expression in QB_SANITIZE or among the directory's options, and what the
-# libraries of link_libraries() give. An option of add_definitions() is not shown to this module by CMake.
+# A missing input may be relative to the real build. One exception is a bare word of QB_SANITIZE itself, such
+# as the second word of "undefined;address": the driver treats it as an input file. Keep its actual diagnosis.
+function(_qb_missing_input diagnostic result)
+    foreach(_arg IN LISTS QB_SANITIZE_COMPILE_OPTS)
+        if(NOT _arg MATCHES "^-" AND NOT EXISTS "${CMAKE_BINARY_DIR}/${_arg}")
+            string(FIND "${diagnostic}" "${_arg}" _found)
+            if(NOT _found EQUAL -1)
+                set(${result} FALSE PARENT_SCOPE)
+                return()
+            endif()
+        endif()
+    endforeach()
+    set(${result} TRUE PARENT_SCOPE)
+endfunction()
 
 # Use a separate process even for configuration. A failed generation must not stop the caller. In particular,
 # try_compile at the project's floor stores its answer in the caller's cache.
 function(_qb_compile_unit config options)
-    string(RANDOM LENGTH 16 _id)
-    set(_scratch "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qb-sanitizers-${_id}")
+    while(TRUE)
+        string(RANDOM LENGTH 16 _id)
+        set(_scratch "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qb-sanitizers-${_id}")
+        if(NOT EXISTS "${_scratch}" AND NOT IS_SYMLINK "${_scratch}")
+            break()
+        endif()
+    endwhile()
     set(_platform "")
+    if(_multi_config)
+        list(APPEND _platform "-DCMAKE_CONFIGURATION_TYPES=${config}")
+    endif()
     foreach(_var IN ITEMS CMAKE_MAKE_PROGRAM CMAKE_TOOLCHAIN_FILE CMAKE_CXX_COMPILER CMAKE_CXX_COMPILER_ARG1
                           CMAKE_CXX_COMPILER_TARGET CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN CMAKE_SYSROOT
                           CMAKE_SYSROOT_COMPILE CMAKE_OSX_ARCHITECTURES CMAKE_OSX_SYSROOT CMAKE_OSX_DEPLOYMENT_TARGET
@@ -47,9 +67,33 @@ function(_qb_compile_unit config options)
         execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_scratch}" --config "${config}" --target unit
                         RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT 30)
     endif()
+    set(_answer UNAVAILABLE)
+    set(_why "")
+    if(_rc STREQUAL "0")
+        set(_answer COMPILES)
+    elseif(EXISTS "${_scratch}/compiler.txt")
+        file(READ "${_scratch}/compiler.txt" _printed)
+        string(REGEX MATCH "[^\n]*[Ee]rror:[^\n]*" _why "${_printed}")
+        # A generator error cannot supply this file. Signals, missing inputs and filesystem failures are
+        # inconclusive even when the compiler itself printed an error.
+        string(TOLOWER "${_why}" _lower)
+        set(_missing FALSE)
+        if(_lower MATCHES "no such file|file not found|cannot find")
+            _qb_missing_input("${_why}" _missing)
+        endif()
+        if(_printed MATCHES "^[1-9][0-9]*\n" AND NOT _why STREQUAL "" AND NOT _missing
+           AND NOT _lower MATCHES "permission denied|no space left|cannot open|unable to open|internal compiler error")
+            set(_answer REFUSED)
+        endif()
+    endif()
+    if(_answer STREQUAL "UNAVAILABLE" AND _why STREQUAL "")
+        # Keep the actual failure, even when there was no compiler diagnostic.
+        string(STRIP "${_printed}" _why)
+        set(_why "probe exited with ${_rc}: ${_why}")
+    endif()
     file(REMOVE_RECURSE "${_scratch}")
-    set(_rc "${_rc}" PARENT_SCOPE)
-    set(_printed "${_printed}" PARENT_SCOPE)
+    set(_answer "${_answer}" PARENT_SCOPE)
+    set(_why "${_why}" PARENT_SCOPE)
 endfunction()
 
 function(_qb_ask_for_sanitizers)
@@ -60,14 +104,18 @@ function(_qb_ask_for_sanitizers)
         list(APPEND _unread "the generator expressions among the options of qb's directory")
     endif()
     get_directory_property(_libraries LINK_LIBRARIES)
-    if(_libraries)
+    if(NOT "${_libraries}" STREQUAL "")
         list(JOIN _libraries ", " _libraries)
         list(APPEND _unread "what link_libraries() gives qb's targets (${_libraries})")
     endif()
     list(JOIN _unread " and " _unread)
+    set(_scope "Excludes add_definitions(), compiler launchers and options added later. The build judges.")
     if(QB_SANITIZE MATCHES "\\$<")
-        qb_status_message("Sanitizers: the compiler was not asked for a generator expression; the build judges")
+        qb_status_message("Sanitizers: the compiler was not asked for a generator expression in QB_SANITIZE. ${_scope}")
         return()
+    endif()
+    if(NOT _unread STREQUAL "")
+        set(_scope "The compiler was asked without ${_unread}. ${_scope}")
     endif()
 
     get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -79,6 +127,7 @@ function(_qb_ask_for_sanitizers)
         set(_configs "-") # a tree with no build type: no flags of a configuration on its lines
     endif()
     set(_words "")
+    set(_unavailable FALSE)
     foreach(_config IN LISTS _configs)
         string(REGEX REPLACE "^-$" "" _type "${_config}")
         string(TOUPPER "${_type}" _upper)
@@ -96,29 +145,28 @@ function(_qb_ask_for_sanitizers)
         list(APPEND _line ${QB_CXX_FLAGS_BASE} ${QB_CXX_FLAGS_${_upper}} ${QB_SANITIZE_COMPILE_OPTS}
                           -fdiagnostics-color=never) # the words are printed below
         _qb_compile_unit("${_type}" "${_line}")
-        if(_rc STREQUAL "0")
-            if(_unread)
-                qb_status_message("Sanitizers: the compiler was asked without ${_unread}; the build judges")
-            endif()
-            return()
+        if(_type STREQUAL "")
+            set(_type "no build type")
         endif()
-        if("${_words}" STREQUAL "") # the first configuration's stand for all: the first error, or all of it from a
-            string(REGEX MATCH "[^\n]*[Ee]rror:[^\n]*" _words "${_printed}") # compiler that says it otherwise
-            if("${_words}" STREQUAL "")
-                string(REPLACE "\n" "\n    " _words "${_printed}")
-            endif()
+        if(_answer STREQUAL "COMPILES")
+            qb_status_message("Sanitizers: flags compile for the probe (${_type}). ${_scope}")
+            return()
+        elseif(_answer STREQUAL "UNAVAILABLE")
+            set(_unavailable TRUE)
+            qb_status_message("Sanitizers: could not ask about QB_SANITIZE='${QB_SANITIZE}' (${_type}). ${_why}. ${_scope}")
+        elseif(_words STREQUAL "")
+            set(_words "${_why}")
         endif()
     endforeach()
+    if(_unavailable)
+        return()
+    endif()
 
     list(JOIN QB_SANITIZE_COMPILE_OPTS " " _options)
-    set(_besides "")
-    if(_unread)
-        set(_besides "It was asked without ${_unread}, which may hold what the value wants. ")
-    endif()
     message(WARNING
             "[qb] QB_SANITIZE='${QB_SANITIZE}': ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} does not compile "
-            "an empty program with\n    ${_options}\nbeside the other options of a unit of qb, and says:\n    ${_words}\n"
-            "${_besides}The value goes to every unit of qb as it is written, and the build judges. QB_SANITIZE is one "
+            "an empty program with\n    ${_options}\nalongside the other flags tested, and says:\n    ${_words}\n"
+            "${_scope} The value goes to every unit of qb as it is written. QB_SANITIZE is one "
             "list, its names separated by commas alone, of sanitizers the compiler has for its target, as in "
             "address,undefined; an option that one of them wants beside it goes in CMAKE_CXX_FLAGS, or to the directory "
             "that adds qb by add_compile_options().")

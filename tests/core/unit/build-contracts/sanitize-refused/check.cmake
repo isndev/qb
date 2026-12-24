@@ -2,8 +2,8 @@
 # (cmake/qbSanitizerCheck.cmake). The configure never stops for it: it warns, once, with the value and the compiler's own
 # words, gives qb's targets the value as it is written, and the build judges -- with the compiler's words again where it
 # refuses, and without a word where the project gave, by a way the configure does not read, the option the value wanted.
-# So no value is dropped in silence and none that builds is refused. A value the compiler takes costs one compile and no
-# word. The fixture beside this file holds qb's compiler module alone.
+# Each answer names its scope. A failure to ask is reported separately from a compiler refusal. The fixture beside
+# this file holds qb's compiler module alone.
 #
 # Every row is a configure and a build of one library with qb's options, and is held to what this build's compiler
 # answers by hand to the same options (_by_hand): which sanitizers there are is the compiler's to say, for its target, and
@@ -13,7 +13,7 @@
 # - a value taken only beside another option -- g++ and clang `pointer-compare` beside -fsanitize=address, clang `cfi`
 #   beside -flto, `shadow-call-stack` beside -ffixed-x18, `memtag-stack` beside -march=..+memtag on arm64 --, that option
 #   given by the directory, by QB_ENABLE_LTO, by CMAKE_CXX_FLAGS_RELEASE, by CMake's interprocedural optimization and
-#   visibility preset: no word; by a generator expression, by a library of link_libraries(), named or behind an
+#   visibility preset: a successful compile; by a generator expression, by a library of link_libraries(), named or behind an
 #   expression, to the target after qb's module: a warning, and the build passes; by a configuration the tree is not
 #   built in, or one a tree with no build type has not: a warning, and the build fails. What was not read is named, in
 #   the warning or, where the compiler takes the value without it, in a line of its own;
@@ -109,12 +109,14 @@ function(_by_hand value)
 endfunction()
 
 # One row: the fixture in <tree>, with <value> and what <plant> gives by _directory_options. <word> is what the configure
-# says of the value: NOTHING; WARNED, in the words of _says; UNASKED, one line that it was not asked. <builds> is whether
+# says of the value: COMPILES, WARNED in the words of _says, UNAVAILABLE with a reason, or UNASKED for an expression.
+# <builds> is whether
 # the library then builds; where it does not, _says is in the build's output. _without is what the configure has
 # to say it asked without, "" for nothing: then every option of the unit's command is on the one that asked. ARGN goes to the configure.
 set(_directory_options "")
 set(_without "")
 set(_config "")
+set(_reason "")
 function(_row tree value plant word builds)
     set(_label "'${value}' (${tree}, ${plant})")
     set(_build "${_work}/${tree}")
@@ -152,6 +154,7 @@ function(_row tree value plant word builds)
     string(REGEX REPLACE "[ \n]+" " " _flat "${_configured}") # CMake wraps a warning's lines
     string(FIND "${_flat}" "asked without" _left_out)
     string(FIND "${_flat}" "asked without ${_without}" _left_out_named)
+    string(FIND "${_flat}" "${_reason}" _explained)
     set(_wrong "")
     if(NOT _configure_rc STREQUAL "0" OR _enabled EQUAL -1 OR NOT EXISTS "${_build}/verdict.txt")
         set(_wrong "the configure stopped (exit ${_configure_rc})")
@@ -165,13 +168,19 @@ function(_row tree value plant word builds)
             set(_wrong "one warning with the value was wanted, and there are ${_warnings}")
         elseif(word STREQUAL "WARNED" AND ("${_says}" STREQUAL "" OR _quoted EQUAL -1))
             set(_wrong "the warning has not the compiler's words: ${_says}")
+        elseif(word STREQUAL "COMPILES" AND NOT _flat MATCHES "flags compile for the probe")
+            set(_wrong "no positive answer for the options the compiler saw")
+        elseif(word STREQUAL "UNAVAILABLE" AND (NOT _flat MATCHES "could not ask" OR _flat MATCHES "does not compile|flags compile"))
+            set(_wrong "a failure to ask was taken for a compiler answer")
+        elseif(NOT "${_reason}" STREQUAL "" AND _explained EQUAL -1)
+            set(_wrong "the answer did not say '${_reason}'")
         elseif(_configured MATCHES "qb-sanitizers\\.cpp")
             set(_wrong "the words are more than the first error: the command that asked is printed too")
         elseif(NOT word STREQUAL "WARNED" AND NOT _warnings EQUAL 0)
             set(_wrong "no warning was wanted")
         elseif((word STREQUAL "UNASKED" AND _unasked EQUAL -1) OR (NOT word STREQUAL "UNASKED" AND NOT _unasked EQUAL -1))
             set(_wrong "whether the compiler was asked: wanted ${word}")
-        elseif(word STREQUAL "NOTHING" AND NOT _config AND NOT _asked EQUAL 1)
+        elseif(word STREQUAL "COMPILES" AND NOT _config AND NOT _asked EQUAL 1)
             set(_wrong "one compile was wanted, and there were ${_asked}")
         elseif(plant MATCHES "^parent-" AND NOT _commands MATCHES "/child/.+/qb-sanitizers\\.cpp")
             set(_wrong "the question was to have a directory under the child's build directory")
@@ -189,7 +198,8 @@ function(_row tree value plant word builds)
         elseif(NOT builds AND (_rc STREQUAL "0" OR "${_says}" STREQUAL "" OR _quoted EQUAL -1))
             string(APPEND _wrong " the build was to stop at '${_says}' (exit ${_rc}):\n${_text}")
         endif()
-        if(NOT _config AND NOT word STREQUAL "UNASKED" AND "${_without}" STREQUAL "" AND NOT plant STREQUAL "after")
+        if(NOT _config AND NOT word MATCHES "^(UNASKED|UNAVAILABLE)$" AND "${_without}" STREQUAL ""
+           AND NOT plant MATCHES "^(after|definitions|launcher)$")
             file(STRINGS "${_log}" _unit REGEX "part\\.cpp")
             separate_arguments(_asked_with UNIX_COMMAND " ${_commands}")
             separate_arguments(_unit UNIX_COMMAND " ${_unit}")
@@ -222,7 +232,7 @@ macro(_value value known)
         list(APPEND _failures "'${value}' was thought ${known} by every compiler, and this one answers otherwise: ${_says}")
     endif()
     if(_takes)
-        _row(one "${value}" nothing NOTHING ON)
+        _row(one "${value}" nothing COMPILES ON)
     else()
         _row(one "${value}" nothing WARNED OFF)
     endif()
@@ -269,9 +279,9 @@ _value("\"address\"" REFUSED)
 # The target may be the parent's, or one the directory declares after the question. The result belongs to this
 # compile even where a normal variable already says TRUE.
 foreach(_plant IN ITEMS parent-target parent-interface parent-alias parent-state)
-    _row(names "address" ${_plant} NOTHING ON)
+    _row(names "address" ${_plant} COMPILES ON)
 endforeach()
-_row(one "address" after-target NOTHING ON)
+_row(one "address" after-target COMPILES ON)
 _by_hand("no-such-sanitizer")
 _row(one "no-such-sanitizer" normal-result WARNED OFF)
 _row(names "no-such-sanitizer" parent-interface WARNED OFF)
@@ -281,32 +291,34 @@ foreach(_case IN ITEMS "pointer-compare -fsanitize=address" "shadow-call-stack -
                        "memtag-stack -march=armv8.5-a+memtag" "cfi -flto -fvisibility=hidden")
     string(REPLACE " " ";" _directory_options "${_case}")
     list(POP_FRONT _directory_options _name)
-    _beside("${_name}" "${_directory_options}" directory NOTHING)
+    _beside("${_name}" "${_directory_options}" directory COMPILES)
 endforeach()
-_beside("cfi-icall" "-flto" nothing NOTHING ${_release} -DQB_ENABLE_LTO=ON)
-_beside("cfi-icall" "-flto" nothing NOTHING ${_release} -DCMAKE_CXX_FLAGS_RELEASE=-flto)
+_beside("cfi-icall" "-flto" nothing COMPILES ${_release} -DQB_ENABLE_LTO=ON)
+_beside("cfi-icall" "-flto" nothing COMPILES ${_release} -DCMAKE_CXX_FLAGS_RELEASE=-flto)
 # CMake's own option for it: -flto, or -flto=thin, beside which clang takes no cfi for a Mach-O target
 file(READ "${_work}/one/verdict.txt" _ipo)
 string(REGEX REPLACE "^.*\nipo=([^\n]*)\n$" "\\1" _ipo "${_ipo}")
-_beside("cfi-icall" "${_ipo}" nothing NOTHING -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)
-_beside("cfi" "-flto;-fvisibility=hidden" nothing NOTHING ${_release} -DQB_ENABLE_LTO=ON
+_beside("cfi-icall" "${_ipo}" nothing COMPILES -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)
+_beside("cfi" "-flto;-fvisibility=hidden" nothing COMPILES ${_release} -DQB_ENABLE_LTO=ON
         -DCMAKE_CXX_VISIBILITY_PRESET=hidden)
 
 # The same option by the ways the configure does not read: the value reaches the unit, and the build passes.
 set(_directory_options -fsanitize=address)
+set(_reason "options added later")
 _beside("pointer-compare" "${_directory_options}" after WARNED)
+set(_reason "")
 set(_without "what link_libraries() gives qb's targets (project_options)")
 _beside("pointer-compare" "${_directory_options}" library WARNED)
-_row(one "undefined" library NOTHING ON)
+_row(one "undefined" library COMPILES ON)
 set(_without "what link_libraries() gives qb's targets ($<1:project_options>)")
 _beside("pointer-compare" "${_directory_options}" library-expression WARNED)
 set(_without "the generator expressions among the options of qb's directory")
 set(_directory_options "$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address;-Wextra>")
 _beside("pointer-compare" "-fsanitize=address" directory WARNED)
-_row(one "undefined" directory NOTHING ON)
+_row(one "undefined" directory COMPILES ON)
 # an expression of a target qb's directory has and an empty program's has not
 set(_directory_options "$<$<TARGET_EXISTS:part>:-Wextra>" "$<TARGET_PROPERTY:part,COMPILE_DEFINITIONS>")
-_row(one "undefined" directory NOTHING ON)
+_row(one "undefined" directory COMPILES ON)
 set(_directory_options "")
 set(_without "")
 _by_hand("pointer-compare")
@@ -331,21 +343,21 @@ _against("vptr" "${_directory_options}" directory)
 set(_directory_options -fno-strict-aliasing "SHELL:-Wall -Wextra" "SHELL:\"-Wall\"" "-fdebug-prefix-map=/a b=/c")
 _by_hand("no-such-sanitizer")
 _row(one "no-such-sanitizer" directory WARNED OFF)
-_row(one "undefined" directory NOTHING ON)
+_row(one "undefined" directory COMPILES ON)
 set(_directory_options "")
 
 # One tree, one path, another compiler, and back.
 _by_hand("undefined")
-_row(one "undefined" nothing NOTHING ON)
+_row(one "undefined" nothing COMPILES ON)
 _write_script("${_compiler}" "${_log}" ${_cxx} --no-compiler-has-this-option)
 _by_hand("undefined")
 _row(one "undefined" nothing WARNED OFF)
 _write_script("${_compiler}" "${_log}" ${_cxx})
-_row(one "undefined" nothing NOTHING ON)
+_row(one "undefined" nothing COMPILES ON)
 
-_row(one "undefined" no-link NOTHING ON)
+_row(one "undefined" no-link COMPILES ON)
 # -falign-jumps under clang, -Wstrict-prototypes under g++: each compiles, with a warning whose words read as a refusal
-_row(one "undefined" nothing NOTHING ON "-DCMAKE_CXX_FLAGS=-falign-jumps=64 -Wstrict-prototypes")
+_row(one "undefined" nothing COMPILES ON "-DCMAKE_CXX_FLAGS=-falign-jumps=64 -Wstrict-prototypes")
 _row(one "$<1:undefined>" nothing UNASKED ON)
 _by_hand("undefined" --no-compiler-has-this-option)
 _row(one "undefined" no-compile WARNED OFF)
@@ -360,27 +372,64 @@ endif()
 foreach(_name IN ITEMS memory no-such-sanitizer)
     _by_hand("${_name}" ${_target})
     if(_takes)
-        _row(toolchain "${_name}" nothing NOTHING ON "-DCMAKE_TOOLCHAIN_FILE=${_work}/toolchain.cmake")
+        _row(toolchain "${_name}" nothing COMPILES ON "-DCMAKE_TOOLCHAIN_FILE=${_work}/toolchain.cmake")
     else()
         _row(toolchain "${_name}" nothing WARNED OFF "-DCMAKE_TOOLCHAIN_FILE=${_work}/toolchain.cmake")
     endif()
 endforeach()
-_row(behind-launcher "undefined" nothing NOTHING ON "-DCMAKE_CXX_COMPILER_LAUNCHER=${_launcher}")
+_row(behind-launcher "undefined" nothing COMPILES ON "-DCMAKE_CXX_COMPILER_LAUNCHER=${_launcher}")
 file(APPEND "${_work}/launched.txt" "")
 file(STRINGS "${_work}/launched.txt" _launched REGEX "part\\.cpp") # CMake gives a try_compile no launcher
 if("${_launched}" STREQUAL "")
     list(APPEND _failures "the launcher ran no command of the library's: that row proves nothing")
 endif()
-if(GENERATOR STREQUAL "Ninja") # address in Release alone: one configuration that takes the value is enough
+# The compiler accepts the probe but the build sees one more option. Hold both halves of each example.
+_by_hand("address" -fsanitize=thread)
+if(NOT _takes)
+    set(_directory_options -fsanitize=thread)
+    set(_reason "add_definitions()")
+    _row(one "address" definitions COMPILES OFF)
+    set(_reason "options added later")
+    _row(one "address" after COMPILES OFF)
+    set(_reason "compiler launcher")
+    file(WRITE "${_launcher}" "#!/bin/sh\nexec \"$@\" -fsanitize=thread\n")
+    _row(behind-launcher "address" launcher COMPILES OFF "-DCMAKE_CXX_COMPILER_LAUNCHER=${_launcher}")
+    set(_reason "")
+    set(_without "what link_libraries() gives qb's targets (OFF)")
+    _row(one "address" false-name COMPILES OFF)
+    set(_without "")
+endif()
+set(_directory_options "")
+set(_reason "required.h")
+_row(one "address" relative UNAVAILABLE ON)
+_row(one "address;-fsanitize=undefined" relative UNAVAILABLE ON)
+set(_reason "")
+_row(one "address" absolute COMPILES ON)
+
+if(GENERATOR STREQUAL "Ninja")
+    # Give only the probe a build program that looks for a missing build file. Ninja itself prints the error.
+    set(_directory_options "${_work}/missing")
+    file(WRITE "${_directory_options}" "#!/bin/sh\nexec ninja -f missing.ninja \"$@\"\n")
+    file(CHMOD "${_directory_options}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    set(_reason "missing.ninja")
+    _row(one "address" missing-build UNAVAILABLE ON)
+    set(_directory_options "")
+    set(GENERATOR "Ninja Multi-Config")
+    set(_config Own)
+    set(_reason "Own")
+    _row(custom "address" custom COMPILES ON)
+    set(_reason "")
+    set(_config "")
+    # Address in Release alone. A positive answer must name that configuration.
     _by_hand("pointer-compare")
     if(NOT _takes)
-        set(GENERATOR "Ninja Multi-Config")
+        set(_reason "flags compile for the probe (Release)")
         foreach(_config IN ITEMS Release Debug)
             set(_builds ON)
             if(_config STREQUAL "Debug")
                 set(_builds OFF)
             endif()
-            _row(several "pointer-compare" nothing NOTHING ${_builds} -DCMAKE_CXX_FLAGS_RELEASE=-fsanitize=address)
+            _row(several "pointer-compare" nothing COMPILES ${_builds} -DCMAKE_CXX_FLAGS_RELEASE=-fsanitize=address)
         endforeach()
     endif()
 endif()
