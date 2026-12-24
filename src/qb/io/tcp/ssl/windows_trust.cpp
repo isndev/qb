@@ -268,6 +268,8 @@ chain_of_the_peer(X509_STORE_CTX *ctx, bool of_a_client) noexcept {
     owned<STACK_OF(X509)> found{sk_X509_new_null()}, left{X509_chain_up_ref(X509_STORE_CTX_get0_untrusted(ctx))};
     if (peer == nullptr || !found || !left || X509_up_ref(peer) != 1 || !append(found.get(), peer))
         return nullptr;
+    if (X509_self_signed(peer, 0) == 1)
+        left.reset(); // OpenSSL goes no further than this certificate, whatever was sent beside it
     for (int i = 0; i < sk_X509_num(found.get()); ++i) {
         X509 *const of   = sk_X509_value(found.get(), i);
         bool        ends = false;
