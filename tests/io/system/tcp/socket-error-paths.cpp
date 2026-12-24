@@ -631,27 +631,52 @@ struct socket_pair {
     }
 };
 
-constexpr auto bound = 50ms;
+constexpr auto     bound     = 200ms;
+constexpr unsigned hold_usec = 250'000; // longer than the bound: past its end wherever in it the hold begins
+constexpr unsigned soon_usec = 10'000;
+
+/// Plays `scene` until it answers that the thread was held before the bound had passed. Later -- whoever holds it is woken
+/// late on a busy host --, the wait had ended with nothing come: its short count is right, and tells nothing.
+template <typename Scene>
+void
+play_until_held_in_time(Scene const &scene) {
+    for (int played = 0; played < 20; ++played)
+        if (scene())
+            return;
+    ADD_FAILURE() << "played 20 times, and never held before the bound had passed";
+}
 
 /// This process, stopped from outside 10 ms from now and until the bound has passed, `meanwhile` run while it is.
 template <typename Meanwhile>
 pid_t
 stop_past_the_bound(Meanwhile const &meanwhile) {
     pid_t const stopped = ::getpid();
+    auto const  ends    = std::chrono::steady_clock::now() + bound; // that of the transfer, begun after, is later
     pid_t const child   = ::fork();
     if (child == 0) {
-        ::usleep(10'000);
+        ::usleep(soon_usec);
         ::kill(stopped, SIGSTOP);
+        bool const in_time = std::chrono::steady_clock::now() < ends; // read once stopped: no look was made in between
         meanwhile();
-        ::usleep(100'000);
+        ::usleep(hold_usec);
         ::kill(stopped, SIGCONT);
-        ::_exit(0);
+        ::_exit(in_time ? 0 : 1);
     }
     EXPECT_GT(child, 0);
     return child;
 }
 
-socket_pair const *handled = nullptr;
+/// Whether `child` stopped this process before the bound had passed.
+bool
+stopped_in_time(pid_t const child) {
+    int status = -1;
+    return ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// The signal handler's: what it acts on, the end of the bound, and what it tells of itself, begun before it (1) or after (-1).
+socket_pair const                    *handled = nullptr;
+std::chrono::steady_clock::time_point handled_ends;
+std::atomic<int>                      handler_began{0};
 
 } // namespace
 
@@ -659,23 +684,33 @@ socket_pair const *handled = nullptr;
  * @test recv_n(), its process stopped past the bound: the octets that came meanwhile are read
  */
 TEST(SocketErrorPaths, ATimedReceiveStoppedPastItsBoundReadsWhatCame) {
-    socket_pair const pair;
-    pid_t const       child   = stop_past_the_bound([&] { static_cast<void>(!::write(pair.fd[1], "0123456789", 10)); });
-    char              got[10] = {};
-    EXPECT_EQ(qb::io::socket::recv_n(pair.fd[0], got, 10, bound), 10);
-    EXPECT_EQ(std::string(got, 10), "0123456789");
-    ::waitpid(child, nullptr, 0);
+    play_until_held_in_time([] {
+        socket_pair const pair;
+        pid_t const       child   = stop_past_the_bound([&] { static_cast<void>(!::write(pair.fd[1], "0123456789", 10)); });
+        char              got[10] = {};
+        int const         taken   = qb::io::socket::recv_n(pair.fd[0], got, 10, bound);
+        if (!stopped_in_time(child))
+            return false;
+        EXPECT_EQ(taken, 10);
+        EXPECT_EQ(std::string(got, 10), "0123456789");
+        return true;
+    });
 }
 
 /**
  * @test send_n(), its process stopped past the bound: what there is room for by then is written
  */
 TEST(SocketErrorPaths, ATimedSendStoppedPastItsBoundWritesWhereThereIsRoom) {
-    socket_pair const pair;
-    pair.fill();
-    pid_t const child = stop_past_the_bound([&] { pair.drain(); });
-    EXPECT_EQ(qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound), 10);
-    ::waitpid(child, nullptr, 0);
+    play_until_held_in_time([] {
+        socket_pair const pair;
+        pair.fill();
+        pid_t const child = stop_past_the_bound([&] { pair.drain(); });
+        int const   given = qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound);
+        if (!stopped_in_time(child))
+            return false;
+        EXPECT_EQ(given, 10);
+        return true;
+    });
 }
 
 /**
@@ -685,27 +720,38 @@ TEST(SocketErrorPaths, ATimedTransferHeldByASignalHandlerTakesWhatCame) {
     struct sigaction act{}, before{};
     act.sa_handler = [](int) {
         int const kept = errno;
+        handler_began  = std::chrono::steady_clock::now() < handled_ends ? 1 : -1;
         handled->drain();
         static_cast<void>(!::write(handled->fd[1], "0123456789", 10));
-        ::usleep(100'000);
+        ::usleep(hold_usec);
         errno = kept;
     };
     ASSERT_EQ(::sigaction(SIGUSR1, &act, &before), 0);
     for (bool const sends : {false, true}) {
         SCOPED_TRACE(sends ? "send_n" : "recv_n");
-        socket_pair const pair;
-        handled = &pair;
-        if (sends)
-            pair.fill();
-        pthread_t const held = ::pthread_self();
-        std::thread     from([held] {
-            std::this_thread::sleep_for(10ms);
-            ::pthread_kill(held, SIGUSR1);
+        play_until_held_in_time([sends] {
+            socket_pair const pair;
+            if (sends)
+                pair.fill();
+            handled              = &pair;
+            handled_ends         = std::chrono::steady_clock::now() + bound; // that of the transfer, begun after, is later
+            handler_began        = 0;
+            pthread_t const held = ::pthread_self();
+            std::thread     from([held] {
+                ::usleep(soon_usec);
+                ::pthread_kill(held, SIGUSR1);
+            });
+            char            room[10] = {};
+            int const       moved =
+                sends ? qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound) : qb::io::socket::recv_n(pair.fd[0], room, 10, bound);
+            from.join();
+            while (handler_began == 0) // sent, and on its way: the pair outlives it
+                std::this_thread::yield();
+            if (handler_began < 0)
+                return false;
+            EXPECT_EQ(moved, 10);
+            return true;
         });
-        char            room[10] = {};
-        EXPECT_EQ(sends ? qb::io::socket::send_n(pair.fd[0], "0123456789", 10, bound) : qb::io::socket::recv_n(pair.fd[0], room, 10, bound),
-                  10);
-        from.join();
     }
     ::sigaction(SIGUSR1, &before, nullptr);
 }
