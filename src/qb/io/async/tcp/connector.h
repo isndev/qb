@@ -283,16 +283,16 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         if (completed_)
             return false;
         completed_ = true;
-        stop_timers();
+        if (deadline_armed_)
+            stop_timers();
         return true;
     }
 
     /// Nothing of an ended connect stays armed. The timer whose own function ends the connect is let go as the others:
-    /// nothing of it is read once that function has returned. No attempt has a timer before the deadline has its own.
+    /// nothing of it is read once that function has returned. Called where the deadline was armed: no attempt has a timer
+    /// before the deadline has its own, and a connect without one pays the test alone.
     void
     stop_timers() noexcept {
-        if (!deadline_armed_)
-            return;
         deadline_timer_.reset();
         attempt_timer_.reset();
     }
@@ -737,7 +737,8 @@ public:
         // Keep this object alive while breaking retention and unwinding its IO.
         auto rollback_hold = std::move(self_hold_);
         completed_         = true;
-        stop_timers();
+        if (deadline_armed_)
+            stop_timers();
         if (auto *interface = std::exchange(io_iface_, nullptr))
             listener::release(interface);
         // Also clean up after a throwing inline completion. A socket moved to
