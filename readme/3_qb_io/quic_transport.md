@@ -224,7 +224,7 @@ A server derives from `server<Derived, StreamSession>`; a client that manages st
 
 <!-- src: qb/src/qb/io/quic/types.h:63-84 -->
 
-`handshake_timeout` bounds how long the QUIC/TLS handshake may take before failing; it maps to `ngtcp2_settings.handshake_timeout`. `idle_timeout` is the inactivity ceiling after which the connection closes with `disconnect_reason::idle_timeout`; it maps to the QUIC `max_idle_timeout` transport parameter. Both are converted to milliseconds and multiplied by `NGTCP2_MILLISECONDS` when the native settings are built, so any sub-millisecond precision is truncated.
+`handshake_timeout` bounds how long the QUIC/TLS handshake may take before failing, counted from the start of the connection; it maps to `ngtcp2_settings.handshake_timeout`. `idle_timeout` is the inactivity ceiling after which the connection closes with `disconnect_reason::idle_timeout`; it maps to the QUIC `max_idle_timeout` transport parameter. Both are converted to milliseconds and multiplied by `NGTCP2_MILLISECONDS` when the native settings are built, so any sub-millisecond precision is truncated.
 
 <!-- src: qb/src/qb/io/quic.cpp:1450-1452 (handshake_timeout), :1466-1468 (max_idle_timeout) -->
 
