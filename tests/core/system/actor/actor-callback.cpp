@@ -32,7 +32,9 @@
  *     place -- whether it withdrew from its own tick, was killed by another's or by itself (Huly QB-1284);
  *   - the callbacks behind a kill, or behind an admission taken back, are each given their one tick of the pass;
  *   - `qb::io::async::detail::current_run()` names one run of the program's code: one event, one tick callback, one
- *     event replayed at an activation, each different from the next, by the same actor or another (Huly QB-1284).
+ *     event replayed at an activation, each different from the next, by the same actor or another; and no two actors
+ *     share one: the handlers of one broadcast, the constructors and the `onInit()` of the actors an engine starts with,
+ *     the frames and the actors one pass destroys, the actors a core that ends destroys (Huly QB-1284).
  *
  * No wall-clock oracle: every actor self-terminates on a counter / control event, the ctest TIMEOUT
  * is the only backstop. Every in-actor outcome is mirrored to a process-global atom asserted after
@@ -46,7 +48,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -737,13 +741,159 @@ TEST(CurrentRun, NamesOneEventOneTickOrOneReplayedEventAndNoTwoOfThem) {
     for (std::size_t i = 0; i < g_steps.size(); ++i) {
         EXPECT_TRUE(g_steps[i].begun == g_steps[i].ended) << i << ": one run, one mark";
         for (std::size_t j = 0; j < i; ++j) {
-            if (g_steps[i].who != g_steps[j].who && g_steps[i].what == "destroyed" && g_steps[j].what == "destroyed")
-                continue; // two actors destroyed by one reap: not told apart
             if (g_steps[i].who == "late" && g_steps[i].what == "built" && g_steps[j].what == "onInit, first part") {
                 EXPECT_TRUE(g_steps[i].begun == g_steps[j].begun) << "a constructor is part of the run that adds the actor";
                 continue;
             }
             EXPECT_FALSE(g_steps[i].begun == g_steps[j].begun) << j << " and " << i << ": two runs";
+        }
+    }
+}
+
+/// Notes as well what a signal's broadcast has it do -- a default event, which the core fans out itself -- and may kill another as it dies.
+class Peer : public Noting {
+    qb::Actor *const _last_wish;
+
+public:
+    using Noting::on;
+    explicit Peer(std::string who, qb::Actor *const last_wish = nullptr)
+        : Noting(std::move(who))
+        , _last_wish(last_wish) {}
+    ~Peer() override {
+        if (_last_wish != nullptr)
+            _last_wish->kill();
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Go>(*this);
+        registerEvent<qb::SignalEvent>(*this);
+        note("onInit, first part");
+        co_return true;
+    }
+    void
+    on(qb::SignalEvent const &) {
+        note("signal");
+    }
+};
+
+/// Awaits, then succeeds or fails: a parameter of its onInit()'s coroutine notes the frame's end, and it its own.
+class Awaiting final : public Noting {
+    bool const _well;
+    struct Parameter {
+        Awaiting *owner;
+        explicit Parameter(Awaiting *const actor)
+            : owner(actor) {}
+        Parameter(Parameter &&other) noexcept
+            : owner(std::exchange(other.owner, nullptr)) {}
+        ~Parameter() {
+            if (owner != nullptr)
+                owner->note("frame dies");
+        }
+    };
+    qb::io::async::task<bool>
+    init(Parameter) {
+        co_await context().cancellation_point();
+        co_return _well;
+    }
+
+public:
+    Awaiting(std::string who, bool const well)
+        : Noting(std::move(who))
+        , _well(well) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        return init(Parameter{this});
+    }
+};
+
+class Conductor final : public Noting {
+    int   _ticks = 0;
+    Peer *_doomed[4]{};
+
+public:
+    using Noting::on;
+    Conductor()
+        : Noting("conductor") {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        note("onInit, first part");
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) final {
+        note("tick", [this] {
+            switch (++_ticks) {
+                case 1:
+                    broadcast<Go>(1);
+                    push<qb::SignalEvent>(qb::BroadcastId(0)).signum = 0;
+                    broadcast<Go>(2);
+                    break;
+                case 3:
+                    for (auto const &[who, well] : {std::pair{"well 1", true}, {"well 2", true}, {"failing 1", false}, {"failing 2", false}})
+                        (void) addRefActor<Awaiting>(who, well);
+                    break;
+                case 6: // three generations and one beside them, one reap
+                    for (int i = 0; i < 3; ++i)
+                        _doomed[i] = addRefActor<Peer>("doomed " + std::to_string(i), i == 0 ? nullptr : _doomed[i - 1]).get();
+                    _doomed[3] = addRefActor<Peer>("doomed 3").get();
+                    _doomed[2]->kill();
+                    _doomed[3]->kill();
+                    break;
+                case 8:
+                    throw std::runtime_error("the core ends here, its actors alive");
+                default:
+                    break;
+            }
+        });
+    }
+};
+
+TEST(CurrentRun, NeverGivesTwoActorsOneMark) {
+    g_steps.clear();
+    {
+        qb::Main main;
+        main.addActor<Peer>(0, "peer 1");
+        main.addActor<Peer>(0, "peer 2");
+        main.addActor<Peer>(0, "peer 3");
+        main.addActor<Conductor>(0);
+        main.start(false);
+        main.join();
+        EXPECT_TRUE(main.hasError()); // what its last tick throws
+    }
+    std::string trace;
+    for (Step const &step : g_steps)
+        trace += "[pass " + std::to_string(step.pass) + "] " + step.who + ": " + step.what + '\n';
+    SCOPED_TRACE(trace);
+
+    auto const count = [](std::string const &what, auto const &whose) {
+        return std::count_if(g_steps.begin(), g_steps.end(), [&](Step const &s) { return s.what == what && whose(s); });
+    };
+    auto const by = [](char const *const prefix) {
+        return [prefix](Step const &s) {
+            return s.who.starts_with(prefix);
+        };
+    };
+    ASSERT_EQ(count("built", by("peer")), 3);
+    ASSERT_EQ(count("onInit, first part", by("peer")), 3);
+    ASSERT_EQ(count("event 1", by("peer")), 3);
+    ASSERT_EQ(count("signal", by("peer")), 3);
+    ASSERT_EQ(count("event 2", by("peer")), 3);
+    ASSERT_EQ(count("frame dies", by("well")), 2);
+    ASSERT_EQ(count("frame dies", by("failing")), 2);
+    ASSERT_EQ(count("destroyed", by("failing")), 2);
+    ASSERT_EQ(count("destroyed", by("doomed")), 4);
+    ASSERT_EQ(count("destroyed", by("peer")), 3);
+
+    for (std::size_t i = 0; i < g_steps.size(); ++i) {
+        EXPECT_TRUE(g_steps[i].begun == g_steps[i].ended) << i << ", " << g_steps[i].who << ": one run, one mark";
+        for (std::size_t j = 0; j < i; ++j) {
+            if (g_steps[i].who == g_steps[j].who)
+                continue;
+            if (g_steps[i].pass != 0 && (g_steps[i].what == "built" || g_steps[j].what == "built"))
+                continue; // a constructor is part of the run that adds the actor
+            EXPECT_FALSE(g_steps[i].begun == g_steps[j].begun)
+                << g_steps[j].who << ", " << g_steps[j].what << ", and " << g_steps[i].who << ", " << g_steps[i].what << ": two runs";
         }
     }
 }
