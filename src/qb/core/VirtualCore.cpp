@@ -907,6 +907,7 @@ VirtualCore::__pump_activations__() {
                 __fire_activation_waiters__(act, true); // it is active: what the core does next is not its init's outcome
                 throw;
             }
+            ++_replays;
         }
         // After the replay: a `ready_async` waiter resumes (next pass, through the scheduler)
         // to an actor that has already seen everything queued for it while it was Activating.
@@ -1450,6 +1451,7 @@ VirtualCore::isActorAlive(ActorId const id) const noexcept {
 void
 VirtualCore::killActor(ActorId const id) noexcept {
     _actor_to_remove.push_back(id);
+    _ticks_end = nullptr; // a tick phase in progress asks from now on (`__tick__`)
 }
 void
 VirtualCore::__unregisterCallback(ActorId const id) noexcept {
@@ -2221,16 +2223,26 @@ VirtualCore::__tick__() {
     // tick handler may register or unregister actors during the dispatch (e.g. via `addRefActor`).
     const qb::LoopEvent loop_ev{time(), _loop_count};
     _callback_snapshot = _callback_list;
-    for (auto const &entry : _callback_snapshot) {
-        // Skip the callback of an actor killed earlier in this same dispatch pass (e.g. by an
-        // earlier actor's tick). The object is still alive -- destruction is deferred to the reap
-        // -- so this is purely a semantics fix: a killed actor must not get another tick, matching
-        // the event-kill path which skips the whole callback phase. The empty() fast-path keeps the
-        // common (nothing killed) case free; `is_alive()` is the kill flag itself (`Actor::kill()`
-        // is its only writer), read off an object the reap has not reached yet.
-        if (likely(_actor_to_remove.empty()) || entry.actor->is_alive())
-            entry.cb->on(loop_ev);
+    // Skip the callback of an actor killed earlier in this same dispatch pass (e.g. by an earlier actor's
+    // tick). The object is still alive -- destruction is deferred to the reap -- so this is purely a
+    // semantics fix: a killed actor must not get another tick, matching the event-kill path which skips the
+    // whole callback phase. No callback asks: the first kill of the phase ends this walk after the one that
+    // made it (`killActor()`), and the rest is walked with the question -- `is_alive()`, the kill flag itself
+    // (`Actor::kill()` is its only writer), read off an object the reap has not reached yet. Each entry is
+    // left in `_ticking` as its callback starts, which tells one from the next (`detail::current_run()`).
+    CallbackEntry const *entry = _callback_snapshot.data();
+    _ticks_end                 = entry + _callback_snapshot.size();
+    for (; entry < _ticks_end; ++entry) {
+        _ticking = entry;
+        entry->cb->on(loop_ev);
     }
+    if (likely(_ticks_end != nullptr))
+        return false;
+    for (CallbackEntry const *const end = _callback_snapshot.data() + _callback_snapshot.size(); entry != end; ++entry)
+        if (entry->actor->is_alive()) {
+            _ticking = entry;
+            entry->cb->on(loop_ev);
+        }
     return !_actor_to_remove.empty();
 }
 
@@ -2245,6 +2257,7 @@ VirtualCore::__tick__() {
 // destroys nothing ends it. Pinned by `KillDuringReap.ActorKilledFromAnotherDestructorIsStillReaped`.
 bool
 VirtualCore::__reap__() noexcept {
+    _ticking = nullptr; // a destructor is no tick callback's code
     while (!_actor_to_remove.empty()) {
         _actor_remove_batch.clear();
         _actor_remove_batch.swap(_actor_to_remove);

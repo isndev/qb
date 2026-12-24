@@ -91,9 +91,10 @@ class VirtualCore : detail::service_registry_seal {
     /// both, so they cannot disagree.
     static void
     __bind_thread__(VirtualCore *const core) noexcept {
-        _handler               = core;
-        Event::__core_scope__  = core != nullptr ? core->_index : Event::NoCoreScope;
-        Pipe::__pipe_of_core__ = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
+        _handler                                       = core;
+        Event::__core_scope__                          = core != nullptr ? core->_index : Event::NoCoreScope;
+        Pipe::__pipe_of_core__                         = core != nullptr ? core->_pipe_of_core.data() : nullptr; // Actor::getPipe's table
+        qb::io::async::detail::thread_loop().core_runs = core != nullptr ? &core->_runs : nullptr;               // `current_run()`
     }
     /**
      * @brief Process-wide service tags. First-time registration remains frozen while cores live.
@@ -645,10 +646,14 @@ private:
     /// unregister actors during the dispatch (`addRefActor`), so the dispatch walks a copy. A member rather
     /// than the `thread_local` it was in the loop, whose guard and destructor registration were a TLS derivation
     /// in the pass's loop body; a region vector as that was (QB-1012). Touched by ticking cores only.
-    allocator::region_vector<CallbackEntry> _callback_snapshot;
-    mutable std::uint64_t                   _mono_sample      = 0;                 ///< `_nanotimer`'s monotonic twin (Huly QB-1199)
-    mutable std::uint64_t                   _mono_sample_pass = ~std::uint64_t{0}; ///< its `_loop_count`; only an asking pass reads them
-    allocator::region_vector<ActorId>       _init_done; ///< the pump's: the activations it completes, no other core of the thread's
+    allocator::region_vector<CallbackEntry>  _callback_snapshot;
+    mutable std::uint64_t                    _mono_sample      = 0;                 ///< `_nanotimer`'s monotonic twin (Huly QB-1199)
+    mutable std::uint64_t                    _mono_sample_pass = ~std::uint64_t{0}; ///< its `_loop_count`; only an asking pass reads them
+    allocator::region_vector<ActorId>        _init_done;           ///< the pump's: the activations it completes, no other core of the thread's
+    void const                              *_ticking   = nullptr; ///< the entry of `_callback_snapshot` whose callback runs or ran last
+    CallbackEntry const                     *_ticks_end = nullptr; ///< where the tick phase stops; null from a kill on (`killActor()`)
+    std::uint64_t                            _replays   = 0;       ///< the events replayed to actors that became active
+    qb::io::async::detail::core_runs_t const _runs{&_metrics._nb_event_received, &_loop_count, &_replays, &_ticking};
     // !Members
 
     VirtualCore(CoreId id, SharedCoreCommunication &engine) noexcept;
