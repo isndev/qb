@@ -50,13 +50,16 @@ namespace qb::io::async::tcp {
 template <typename _Derived, typename _Prot>
 class acceptor
     : public input<acceptor<_Derived, _Prot>>
-    , public _Prot
-    , public ::qb::io::async::detail::registry_lifetime {
+    , public _Prot {
     friend std::type_identity<acceptor>
     qb_part_found(qb::detail::part_tag<acceptor>, const volatile void *) {
         return {};
     }
     friend class input<acceptor<_Derived, _Prot>>;
+    /// What the functions of qb that run the program's code for an accepted socket read before they read the acceptor
+    /// again (`detail::registry_lifetime`): a member, reached through `detail::registry_lifetime_access` alone.
+    ::qb::io::async::detail::registry_lifetime _acceptor_lifetime;
+    friend struct ::qb::io::async::detail::registry_lifetime_access;
     using base_t   = input<acceptor<_Derived, _Prot>>;
     using Protocol = protocol::accept<acceptor, typename _Prot::socket_type>; /**< Protocol type for accepting
                                                                                  connections */
@@ -111,7 +114,6 @@ public:
      * would corrupt libev's per-fd bookkeeping. A no-op if already stopped.
      */
     ~acceptor() {
-        this->mark_destroyed();
         this->_async_event.stop();
     }
 

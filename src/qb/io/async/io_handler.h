@@ -115,7 +115,12 @@ struct usable_t : std::bool_constant<usable<_Session>> {};
  * @tparam _Session The session class type
  */
 template <typename _Derived, typename _Session>
-class io_handler : public detail::registry_lifetime {
+class io_handler {
+    /// What the functions of qb that run a session's code read before they read the registry again
+    /// (`detail::registry_lifetime`): a member, the first, reached through `detail::registry_lifetime_access` alone.
+    detail::registry_lifetime _registry_lifetime;
+    friend struct detail::registry_lifetime_access;
+
     /**
      * @brief Friendship declaration for the io base of the session class
      * @details
@@ -155,10 +160,6 @@ protected:
     }
 
 public:
-    [[nodiscard]] detail::registry_lifetime &
-    session_registry() noexcept {
-        return *this;
-    }
     /**
      * @brief Type alias for the map of sessions
      *
@@ -194,7 +195,6 @@ public:
 
     /// The sessions let go first, while all a destructor of theirs may reach of the registry lives (end_()).
     ~io_handler() {
-        this->mark_destroyed();
         end_();
     }
 
@@ -215,7 +215,7 @@ public:
         session_map_t old;
         forget_listed_();
         _sessions.swap(old);
-        detail::registry_lifetime::frame lifetime{this};
+        detail::registry_lifetime::frame lifetime{&_registry_lifetime};
         old.clear(); // session destructors act on the registry's now-empty table
         if (!lifetime.destroyed())
             forget_listed_(); // a destructor may have broadcast while the old table was released
@@ -333,7 +333,7 @@ public:
         if constexpr (qb::has_on<_Derived, _Session &>) {
             // A hook that throws leaves a session registered, started and half-configured: it is ended
             // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
-            detail::registry_lifetime::frame registry_frame{this};
+            detail::registry_lifetime::frame registry_frame{&_registry_lifetime};
             try {
                 static_cast<_Derived &>(*this).on(registered);
             } catch (...) {
@@ -407,7 +407,7 @@ public:
             // bucket array, an erase frees the node -- Huly QB-306). Look the session up again -- in a registry the
             // hook left alive: one that ended its server leaves nothing to read, and nothing was extracted from it
             // (Huly QB-1284); the session, which `keep_alive` alone still holds, dies with its transport as this returns.
-            detail::registry_lifetime::frame lifetime{this};
+            detail::registry_lifetime::frame lifetime{&_registry_lifetime};
             keep_alive->on(qb::io::async::event::extracted{});
             if (lifetime.destroyed())
                 return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
@@ -495,7 +495,7 @@ private:
 
         explicit broadcast_scope(io_handler &registry) noexcept
             : owner(&registry)
-            , lifetime(&registry) {
+            , lifetime(&registry._registry_lifetime) {
             snapshot.swap(owner->_broadcast_scratch);
             owner->_broadcast_in_progress = true;
         }
@@ -556,7 +556,7 @@ public:
     stream_if(_Func const &func, _Args &&...args) {
         auto *const self = static_cast<_Derived *>(this);
         if (_broadcast_in_progress) {
-            detail::registry_lifetime::frame       lifetime{this};
+            detail::registry_lifetime::frame       lifetime{&_registry_lifetime};
             std::vector<std::shared_ptr<_Session>> local_snapshot;
             snapshot_sessions_for_broadcast_(local_snapshot);
             for (auto &session : local_snapshot) {
@@ -809,7 +809,7 @@ public:
             forget_listed_();
             _sessions.swap(incoming);
             _max_sessions = other._max_sessions;
-            detail::registry_lifetime::frame lifetime{this};
+            detail::registry_lifetime::frame lifetime{&_registry_lifetime};
             incoming.clear(); // the old sessions die here, outside the registry's table
             if (!lifetime.destroyed())
                 forget_listed_();

@@ -112,13 +112,13 @@ public:
      */
     void
     onMessage(std::size_t /*size*/) noexcept final { // size is unused
-        [[maybe_unused]] const auto frame = async::detail::registry_frame_for(this->_io);
+        [[maybe_unused]] const auto frame = async::detail::acceptor_frame_for(this->_io);
         try {
             this->_io.on(std::move(static_cast<detail::listener_t<_IO_> &>(this->_io).getAccepted()));
         } catch (...) {
             async::detail::log_handler_exception("an acceptor's on(socket)", "the acceptor goes on");
         }
-        if constexpr (std::is_base_of_v<async::detail::registry_lifetime, _IO_>) {
+        if constexpr (async::detail::is_acceptor<_IO_>) {
             if (frame.destroyed()) [[unlikely]]
                 return;
         }
