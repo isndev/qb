@@ -534,6 +534,77 @@ TEST(QuicAdapterEndpoint, ABackendPutInPlaceDropsABatchKeptForTheNextDrain) {
     EXPECT_TRUE(server.closed.empty()) << "a close the old backend's batch kept was told on the new one";
 }
 
+namespace quic_adapter_kept_restart_test {
+/// A server that writes what it is told -- `+id` a connection, `-id` a close, `d` and its byte a stream's data --, fails
+/// its transport itself, and runs a step of the case's own under each event.
+struct Server : qb::io::async::quic::endpoint {
+    using endpoint::endpoint;
+    std::string                              log;
+    std::function<void(std::string const &)> under;
+
+    void
+    fail_now() {
+        fail_transport(9, "failed by its class");
+    }
+
+protected:
+    void
+    told(std::string what) {
+        log += what + ' ';
+        if (under)
+            under(what);
+    }
+    void
+    dispatch(qb::io::async::quic::event::connected const &ev) override {
+        told('+' + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
+        told('-' + std::to_string(ev.connection_id));
+    }
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &ev) override {
+        told(std::string("d") + std::string(ev.payload));
+    }
+};
+} // namespace quic_adapter_kept_restart_test
+
+/**
+ * @test A start from a close's handler with a batch kept tells the new generation in the same call
+ * @brief A batch is kept, the transport fails, and the handler of the close it is told listens again. The kept batch is
+ *        of the generation that ended: told no more. What the new generation has for the endpoint is told by the pass
+ *        that told the close, and what the write after that pass queues by the pass the call still owes -- in the call
+ *        that failed the transport, as with no batch kept. Spent on the old batch, that one pass more left the write's
+ *        event to the next call.
+ */
+TEST(QuicAdapterEndpoint, AStartFromAClosesHandlerWithABatchKeptTellsTheNewGenerationInTheSameCall) {
+    namespace t          = quic_adapter_kept_restart_test;
+    namespace k          = quic_adapter_kept_close_test;
+    using kind           = qb::io::quic::backend_event::kind;
+    FakeQuicBackend *raw = nullptr;
+    t::Server        server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    tell_connected(server, *raw, {5});
+    ASSERT_EQ(server.log, "+5 ");
+    // the old generation's: a peer whose listing failed, and data behind it
+    k::keep(server, {{kind::connected, 7, 0, 0, "h3", {}}, {kind::stream_data, 5, 0, 0, {}, {std::byte{'o'}}}});
+
+    server.under = [&](std::string const &what) {
+        if (what == "-0" && raw->start_server_calls == 1) { // the failed transport's own close: start again
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            raw->queued_events.push_back({kind::stream_data, 0, 0, 0, {}, {std::byte{'n'}}}); // the new generation's
+        }
+        if (what == "dn")
+            raw->close_on_next_packet_drain = true; // the write that follows this event queues another: a close
+    };
+    server.log.clear();
+    server.fail_now();
+    EXPECT_EQ(server.log, "-5 -0 dn -0 ") << "told by the call that failed the transport";
+    server.poll();
+    server.poll();
+    EXPECT_EQ(server.log, "-5 -0 dn -0 ") << "an event of the new generation waited for a later call, or one of the old was told";
+}
+
 /**
  * @test connect() with explicit TLS fills server_name from the URI host when empty
  * @brief A user-supplied tls_config with no server_name is backfilled from the remote host; explicit
