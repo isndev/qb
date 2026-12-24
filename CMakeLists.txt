@@ -392,9 +392,12 @@ if (QB_INSTALL)
     #     header includes either; ev.c reaches them from the source tree. The standalone qev
     #     installs exactly ev.h, ev++.h and ev_config.h and states that split as its design, so
     #     this brings the embedded install to the same three.
+    #   * windows_trust.h, which three sources of qb-io include and no header does: it declares a
+    #     function of the library's own, and nothing a program calls.
     # A module needs no exclusion at all.
     set(_qb_header_exclude "/qb/vendor/uuid/cmake(/|$)")
     set(_qb_header_exclude "${_qb_header_exclude}|/qb/ev/(ev_vars|ev_wrap|wepoll)\\.h$")
+    set(_qb_header_exclude "${_qb_header_exclude}|/qb/io/tcp/ssl/windows_trust\\.h$")
     if (NOT QB_EV_LIBEVENT_COMPAT)
         set(_qb_header_exclude "${_qb_header_exclude}|/qb/ev/event(_compat)?\\.h$")
     endif ()

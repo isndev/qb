@@ -595,6 +595,22 @@ add_test(NAME qb-io-test-unit-installed-quic-openssl
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-quic-openssl" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/installed-quic-openssl/check.cmake")
 set_tests_properties(qb-io-test-unit-installed-quic-openssl PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 60)
+# installed-windows-trust (Huly QB-1284): a static qb-io asks Windows which authorities it trusts, through crypt32, and
+# only its consumer's link can say that library is missing. What the target asks a consumer to link, and what an install
+# of qb writes for find_package(qb), both name it; the private header beside that code is not installed.
+if(WIN32 AND QB_HAS_SSL)
+    set(_qb_windows_trust_args "-DLINKS=$<JOIN:$<TARGET_PROPERTY:${PROJECT_NAME},INTERFACE_LINK_LIBRARIES>,|>")
+    if(QB_INSTALL)
+        get_directory_property(_qb_windows_trust_build DIRECTORY "${QB_ROOT_DIR}" BINARY_DIR)
+        list(APPEND _qb_windows_trust_args "-DBUILD_DIR=${_qb_windows_trust_build}")
+        unset(_qb_windows_trust_build)
+    endif()
+    add_test(NAME qb-io-test-unit-installed-windows-trust
+             COMMAND "${CMAKE_COMMAND}" ${_qb_windows_trust_args}
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/installed-windows-trust/check.cmake")
+    set_tests_properties(qb-io-test-unit-installed-windows-trust PROPERTIES LABELS "tier:unit;module:qb-io;ssl" TIMEOUT 60)
+    unset(_qb_windows_trust_args)
+endif()
 # reconnect contract (Huly QB-126): the vocabulary every connection-keeping client shares, and the
 # backoff arithmetic of qb::io::reconnect_policy that qbm-redis and qbm-http alias.
 qb_add_test(MODULE qb-io TIER unit NAME reconnect-contract SOURCES core/reconnect-contract.cpp DEPENDS ${PROJECT_NAME})
