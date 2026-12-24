@@ -615,7 +615,7 @@ struct registry_link_access {
         place._named = &head;
         if (head)
             of(*head)._named = &place._next;
-        head = &part;
+        head = std::addressof(part);
     }
 
     /// The first session of the list `head` starts, taken off it -- on no list from here --, or null.
