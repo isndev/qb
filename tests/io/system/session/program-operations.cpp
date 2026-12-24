@@ -454,6 +454,49 @@ TEST_F(ProgramOperations, ASessionsOwnWriteCapEndsIt) {
     EXPECT_EQ(server.reason, static_cast<int>(async::event::disconnect_reason::buffer_overflow));
 }
 
+/// A server that bounds what it queues itself, and counts how often it is asked.
+class CappedDatagramServer : public use<CappedDatagramServer>::udp::server {
+public:
+    using Protocol     = qb::protocol::text::command<CappedDatagramServer>;
+    std::size_t cap    = static_cast<std::size_t>(-1);
+    std::size_t held   = 0; ///< what its queue held once it had answered
+    int         asked  = 0;
+    int         reason = 0;
+
+    std::size_t
+    max_write_buffer_size() noexcept {
+        ++asked;
+        return cap;
+    }
+    void
+    on(Protocol::message &&message) {
+        *this << message.text;
+        held = pendingWrite();
+    }
+    void
+    on(async::event::disconnected &&event) {
+        reason = event.reason;
+    }
+};
+
+TEST_F(ProgramOperations, AServersOwnWriteCapEndsIt) {
+    CappedDatagramServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    Asker asker{server.transport().local_endpoint()};
+    asker.ask("eight--8\n");
+    EXPECT_TRUE(pump_until([&] { return asker.received() == "eight--8"; }, 5s));
+    EXPECT_EQ(server.asked, 1) << "the cap is asked once an operand, as in 3.3.0";
+    server.cap = server.held; // that datagram's: allowed, and one of more octets not
+    asker.answers.clear();
+    asker.ask("eight--8\n");
+    EXPECT_TRUE(pump_until([&] { return asker.received() == "eight--8"; }, 5s)) << "the cap itself is allowed";
+    EXPECT_EQ(server.reason, 0);
+    asker.ask("seventeen------17\n");
+    EXPECT_TRUE(pump_until([&] { return server.reason != 0; }, 5s));
+    EXPECT_EQ(server.reason, static_cast<int>(async::event::disconnect_reason::buffer_overflow));
+}
+
 /// A server whose peer sends one line in several datagrams.
 class ReassemblingServer : public use<ReassemblingServer>::udp::server {
     // For its io base alone, which reads it.
