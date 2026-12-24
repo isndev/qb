@@ -190,10 +190,11 @@ static unsigned iouring_submit_busy(EV_P); /* below, with the drain it makes */
  * and its timerfd released, an epoll set made, every descriptor armed again (fd_rearm_all()).
  * The refusal is met anywhere a submission is made -- under fd_reify, under a drain's caller --, where the ring cannot
  * be unmapped under the functions that read it. So it is only noted there (iouring_refused()): the backend's poll
- * function is replaced, which costs the passing path nothing, and the submission ring is emptied on this side, so
- * that a reify that goes on gets the entries it asks for -- they are never submitted. The backend's next poll is the
- * change itself (iouring_poll_refused()): never under a reify nor a drain, and before any wait. A change of the
- * timerfd's own descriptor is left pending for that pass to be made: a loop embedded in another is run by its
+ * function is replaced, which costs the passing path nothing, and the submission ring is emptied on this side, the
+ * count of what is to submit with it -- the count is the entries between the ring's head and its tail, and a flush
+ * asks the kernel for that many --, so that a reify that goes on gets the entries it asks for. The backend's next
+ * poll is the change itself (iouring_poll_refused()): never under a reify nor a drain, and before any wait. A change
+ * of the timerfd's own descriptor is left pending for that pass to be made: a loop embedded in another is run by its
  * embedder for as long as it has changes to reify (embed_prepare_cb()), and the embedder waits on the ring's
  * descriptor otherwise.
  * The call's own errors are still errors: of io_uring_enter (io_uring/io_uring.c, Linux 5.5 to 6.12) EAGAIN, EBADF,
@@ -229,7 +230,8 @@ iouring_refused(EV_P_ int enter) {
     backend_poll = iouring_poll_refused;
     fd_change(EV_A_ iouring_tfd, EV_ANFD_REIFY);
     ECB_MEMORY_FENCE_ACQUIRE;
-    *iouring_sq_tail = *iouring_sq_head;
+    *iouring_sq_tail  = *iouring_sq_head;
+    iouring_to_submit = 0;
     ECB_MEMORY_FENCE_RELEASE;
     return 1;
 }
