@@ -698,12 +698,6 @@ VirtualCore::__init__actors__() {
 // Asynchronous actor initialization — the *Activating* phase (driver + pump).
 // -----------------------------------------------------------------------------
 
-namespace {
-/// The actor whose `onInit()` `__drive_init__` is running on this thread, or null: until that first resume
-/// returns, the actor is not yet in `_activating` (Huly QB-1100). Saved and restored, as an init may add an actor.
-constinit thread_local const Actor *tls_init_running = nullptr;
-} // namespace
-
 VirtualCore::InitOutcome
 VirtualCore::__drive_init__(Actor &actor, qb::io::async::task<bool> &init) noexcept {
     actor._init_started = true;
@@ -716,15 +710,14 @@ VirtualCore::__drive_init__(Actor &actor, qb::io::async::task<bool> &init) noexc
     // whose cold path binds THIS loop's scheduler (`detail::bind_thread_scheduler`), so the
     // continuation is drained by the owning loop; a synchronous init creates no scheduler, and
     // a core whose actors never suspend keeps a loop pass that asks no scheduler for work.
-    const Actor *const outer = tls_init_running;
-    tls_init_running         = &actor;
-    {
-        // Resumed by hand (the mark nests under a drain or another mark): a coroutine of this thread is executing,
-        // so a teardown reached from it -- `exit()` in `onInit()` -- destroys no coroutine of the core (QB-1246).
-        qb::io::async::detail::inline_resume_scope resuming;
-        h.resume();
-    }
-    tls_init_running = outer;
+    //
+    // Resumed by hand, the thread's record naming the actor meanwhile, saved and restored as an init may add one: until
+    // this first resume returns, the actor is not yet in `_activating` (Huly QB-1100), and a coroutine of this thread is
+    // executing, so a teardown reached from it -- `exit()` in `onInit()` -- destroys no coroutine of the core (QB-1246).
+    qb::io::async::detail::thread_loop_t &thread = qb::io::async::detail::thread_loop();
+    std::uint64_t const                   outer  = std::exchange(thread.init_running, actor.id().raw64());
+    h.resume();
+    thread.init_running = outer;
     if (h.done()) {
         auto &p = qb::io::async::detail::promise_of(h);
         if (unlikely(p.has_exception())) {
@@ -785,7 +778,8 @@ VirtualCore::__is_activating__(ActorId const id) const noexcept {
 
 bool
 VirtualCore::__in_init__(ActorId const id) const noexcept {
-    return (tls_init_running != nullptr && tls_init_running->id() == id) || __is_activating__(id);
+    const std::uint64_t running = qb::io::async::detail::thread_loop().init_running;
+    return (running != 0 && running == id.raw64()) || __is_activating__(id);
 }
 
 bool
