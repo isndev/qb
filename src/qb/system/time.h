@@ -522,8 +522,8 @@ put_utc_field(char *out, char c, const std::tm &tm, std::int64_t t) noexcept {
  * @details For a conversion it does not document, or a year outside 0 to 9999, it calls the process's invalid parameter
  *          handler, whose default ends the process. The handler belongs to the program, which qb does not change: the call is
  *          not made. Nor is it in the year 0, whose first days are of a week of the year before it (`%G`). The table is the
- *          one of its documentation, with the `#` flag any of them may carry. A pure function on every platform, so that its
- *          table is tested on each; only Windows asks it.
+ *          one of its documentation, with the `#` flag any of them may carry and, after it, one `E` or `O`: C's modifiers,
+ *          which it reads past. A pure function on every platform, so that its table is tested on each; only Windows asks it.
  */
 [[nodiscard]] constexpr bool
 windows_strftime_returns(std::string_view fmt, std::int64_t year) noexcept {
@@ -534,10 +534,23 @@ windows_strftime_returns(std::string_view fmt, std::int64_t year) noexcept {
             continue;
         if (++i < fmt.size() && fmt[i] == '#')
             ++i;
+        if (i < fmt.size() && (fmt[i] == 'E' || fmt[i] == 'O'))
+            ++i;
         if (i >= fmt.size() || std::string_view{"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%"}.find(fmt[i]) == std::string_view::npos)
             return false;
     }
     return true;
+}
+
+/// Name the zone of @p tm where the C library's `struct tm` has a member for it: `const char *tm_zone` with glibc and musl,
+/// `char *tm_zone` on macOS and the BSDs, nothing in Microsoft's. strftime reads it for a `%Z` under a flag (`%^Z`), and for the
+/// `%c` of a locale whose dates end with their zone; from a null one it writes the name of the machine's zone.
+template <typename Tm>
+void
+name_utc(Tm &tm) noexcept {
+    static char utc[] = "UTC";
+    if constexpr (requires { tm.tm_zone = utc; })
+        tm.tm_zone = utc;
 }
 
 } // namespace detail
@@ -578,7 +591,19 @@ format_utc(wall_time tp, std::string_view fmt) {
             *out++ = *in++;
             continue;
         }
-        const char  c    = ++in != end ? *in : '\0';
+        ++in;
+#if defined(_WIN32)
+        // Microsoft's reads the machine's zone for a `%#z`, `%#Z`, `%Ez` or `%OZ` too, and writes them as it does without: so
+        // are they here.
+        const char *zone = in;
+        if (zone != end && *zone == '#')
+            ++zone;
+        if (zone != end && (*zone == 'E' || *zone == 'O'))
+            ++zone;
+        if (zone != end && (*zone == 'z' || *zone == 'Z'))
+            in = zone;
+#endif
+        const char  c    = in != end ? *in : '\0';
         char *const next = detail::put_utc_field(out, c, tm, static_cast<std::int64_t>(t));
         if (next != nullptr) {
             out = next;
@@ -600,6 +625,7 @@ format_utc(wall_time tp, std::string_view fmt) {
                                               static_cast<std::int64_t>(tm.tm_year) + 1900))
             return {};
 #endif
+        detail::name_utc(tm);
         std::array<char, detail::utc_text_max + 1> text;
         return std::string(text.data(), std::strftime(text.data(), text.size(), buf.data(), &tm));
     }
