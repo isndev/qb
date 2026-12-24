@@ -55,6 +55,7 @@ jobs:
             -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" \
             -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
             -DQB_CXX_STANDARD=20 \
+            "-DQB_SANITIZE=address,undefined,vptr" \
             -DQB_BUILD_EXAMPLES=OFF \
             -DQB_USE_SYSTEM_GTEST=OFF \
             -DQB_ENABLE_NATIVE_ARCH=OFF \
@@ -77,11 +78,11 @@ jobs:
       # command each TU is compiled with, so this reads the real thing and gates on it.
       #
       # It reads what clang DOES with a line, not the words the line holds (Huly QB-1284). The vptr
-      # check is asked for by name (cmake/qbCompiler.cmake: clang 21 took it out of `undefined`,
-      # and this lane, on a clang after that, built without it and said nothing), and a line that
-      # held `-fsanitize=vptr` with `-fno-sanitize=vptr` after it was counted, where clang puts no
-      # such check in the unit: the last option that names a check decides it. The link lines are
-      # read too -- the rule gives the option to both --, from the build graph, which no build has
+      # check is named by the configure above (clang 21 took it out of `undefined`, and this lane,
+      # on a clang after that, built without it and said nothing; qb's own list never adds it,
+      # cmake/qbCompiler.cmake says why), and a line that named it with `-fno-sanitize=vptr` after it
+      # was counted, where clang puts no such check in the unit: the last option that names a check
+      # decides it. The link lines are read too, from the build graph, which no build has
       # to run for. The reading carries its controls: this run's own lines, planted, each read as
       # planted, or the step fails.
       - name: Prove the sanitizer reaches the compile and link lines
@@ -90,7 +91,7 @@ jobs:
           python3 - "${SANITIZE_BUILD_DIR}" <<'PY'
           import json, os, shlex, subprocess, sys
           build = sys.argv[1]
-          LANE = {"address", "undefined", "vptr"}  # QB_SANITIZE=address,undefined under clang (cmake/qbCompiler.cmake)
+          LANE = {"address", "undefined", "vptr"}  # what the configure above asks of clang
           FLOOR = 100  # lines of each kind that must carry it: an empty tree or a handful of lines proves nothing
 
           def reading(words):
@@ -170,7 +171,7 @@ jobs:
                         ("taken back, then asked for again",
                          carrying[:-1] + [last[0] + ["-fno-sanitize=vptr", "-fsanitize=vptr"]], False),
                         ("the vptr word lost on every line",
-                         [[w for w in words if w != "-fsanitize=vptr"] for words in carrying], True),
+                         [[w.replace(",vptr", "") for w in words] for words in carrying], True),
                         ("no line at all", [], True))
               wrong = [label for label, planted, fails in plants if bool(verdict(planted, kind)[1]) != fails]
               if carrying and wrong:
@@ -181,19 +182,19 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
-      # The rule that asks for vptr never asks for it beside a `-fno-rtti` the configure can read (Huly
-      # QB-1284): clang refuses that line, and a project that compiles its C++ without RTTI built qb's
-      # units under this sanitizer list before the rule. The contract configures a fixture over the
-      # module once a way of giving `-fno-rtti` and compiles a unit with each line; this lane runs it
-      # because its compiler is the one the rule is for (REQUIRE_RULE: another compiler fails it).
-      - name: The vptr rule against a project built without RTTI
+      # A project that builds qb with QB_SANITIZE and links its own programs with the same -fsanitize=
+      # must link (Huly QB-1284): a sanitizer qb adds to its targets by itself stops every such program,
+      # and nothing else in this lane is a program that is not qb's. The contract puts the module in a
+      # small project, whose three programs link and run; this lane runs it because its clang is one
+      # whose vptr runtime a program has to ask for (REQUIRE_CONTROL: another compiler fails it).
+      - name: A project over qb, under the same sanitizers, links and runs
         run: |
-          cmake "-DQB_CMAKE_MODULE_DIR=${PWD}/cmake" "-DWORK_DIR=${RUNNER_TEMP}/sanitize-vptr-rtti" \
-            -DGENERATOR=Ninja "-DCXX_COMPILER=clang++-${LLVM_VERSION}" -DREQUIRE_RULE=ON \
-            -P tests/core/unit/build-contracts/sanitize-vptr-rtti/check.cmake
+          cmake "-DQB_CMAKE_MODULE_DIR=${PWD}/cmake" "-DWORK_DIR=${RUNNER_TEMP}/sanitize-consumer" \
+            -DGENERATOR=Ninja "-DCXX_COMPILER=clang++-${LLVM_VERSION}" -DREQUIRE_CONTROL=ON \
+            -P tests/core/unit/build-contracts/sanitize-consumer/check.cmake
 
       - name: Prove pinned GoogleTest is instrumented, with negative controls
-        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}" address,undefined
+        run: python3 scripts/check-sanitizer-gtest-provenance.py "${SANITIZE_BUILD_DIR}" address,undefined,vptr
 
       - name: Build
         run: cmake --build --preset sanitize --parallel "$(nproc)"

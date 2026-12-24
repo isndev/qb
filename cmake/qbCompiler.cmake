@@ -490,40 +490,6 @@ if(QB_SANITIZE)
         )
         list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=${QB_SANITIZE}")
         qb_status_message("Sanitizers enabled: ${QB_SANITIZE}")
-
-        # With clang, `undefined` asks for the vptr check BY NAME too (Huly QB-1284). clang's `undefined` group held
-        # `vptr` through clang 20; clang 21 took it out ("-fsanitize=vptr is no longer a part of -fsanitize=undefined",
-        # its release notes), so the same QB_SANITIZE checked less from one clang to the next and said nothing: clang
-        # 19 stopped two of qb's tests on a downcast in a constructor, clang 22 puts no such check under `undefined`
-        # alone. By name it is one check on every clang. Not where clang cannot take it (measured, 19.1.7 and 22.1.7):
-        #   - a target of the MSVC ABI, from either driver: "unsupported option '-fsanitize=vptr' for target
-        #     'x86_64-pc-windows-msvc'" (clang-cl is on the MSVC branch below; this is clang++ with that target);
-        #   - `-fno-rtti`: by name beside it clang REFUSES the check ("invalid argument '-fsanitize=vptr' not allowed
-        #     with '-fno-rtti'") where it only dropped it from the group: a unit 3.3.0 compiled would stop. The TEXT
-        #     `-fno-rtti` anywhere in the directory's COMPILE_OPTIONS, CMAKE_CXX_COMPILER_ARG1, CMAKE_CXX_FLAGS or a
-        #     built configuration's -- in a generator expression whatever its condition, before a `-frtti` -- leaves
-        #     the check out with a warning (too wide loses a check and says so, too narrow stops a build). CMake shows
-        #     no add_definitions() flag, usage requirement or later option here: `-fno-sanitize=vptr` on that target.
-        # g++ keeps `vptr` in its group (14: a wrong member call is reported under `undefined` alone): nothing to add.
-        string(REPLACE "," ";" _qb_san_asked "${QB_SANITIZE}")
-        if(QB_COMPILER_CLANG AND NOT "${CMAKE_CXX_SIMULATE_ID}" STREQUAL "MSVC"
-           AND "undefined" IN_LIST _qb_san_asked AND NOT "vptr" IN_LIST _qb_san_asked)
-            get_directory_property(_qb_san_seen COMPILE_OPTIONS)
-            string(APPEND _qb_san_seen " ${CMAKE_CXX_COMPILER_ARG1} ${CMAKE_CXX_FLAGS}")
-            foreach(_qb_san_config IN LISTS CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES)
-                string(TOUPPER "${_qb_san_config}" _qb_san_config)
-                string(APPEND _qb_san_seen " ${CMAKE_CXX_FLAGS_${_qb_san_config}}")
-            endforeach()
-            if("${_qb_san_seen}" MATCHES "-fno-rtti")
-                qb_warning_message("QB_SANITIZE='${QB_SANITIZE}' with -fno-rtti: clang's vptr check needs RTTI and is NOT asked for (by name clang refuses it beside -fno-rtti; from the `undefined` group it drops it without a word). Do not report this build as covering vptr.")
-            else()
-                list(APPEND QB_SANITIZE_COMPILE_OPTS "-fsanitize=vptr")
-                list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=vptr")
-                qb_status_message("Sanitizers enabled: vptr, by name (clang 21 took it out of `undefined`)")
-            endif()
-            unset(_qb_san_seen)
-        endif()
-        unset(_qb_san_asked)
     elseif(QB_COMPILER_MSVC)
         # MSVC only ships AddressSanitizer.
         if(QB_SANITIZE MATCHES "address")
@@ -943,6 +909,27 @@ if(QB_COMPILER_CLANG_CL AND QB_SANITIZE MATCHES "address")
                         "runtime's thread-local teardown (a use-after-poison in a later thread's thread_local "
                         "initializer). Build an AddressSanitizer configuration with cl (MSVC's /fsanitize=address), or "
                         "configure clang-cl without ${_qb_asan_unset}.")
+endif()
+
+# -----------------------------------------------------------------------------
+# clang's vptr check: said, never added (Huly QB-1284)
+# -----------------------------------------------------------------------------
+# clang's `undefined` group held `vptr` -- a cast or a member call on an object of another dynamic type -- through clang
+# 20, and clang 21 took it out ("-fsanitize=vptr is no longer a part of -fsanitize=undefined", its release notes): one
+# QB_SANITIZE checks less from one clang to the next. The configure says so, and qb gives its targets no sanitizer that
+# QB_SANITIZE does not name. On ELF systems clang links the check's runtime into a program only when the program's OWN
+# link line names vptr: a library built with it stops every program over it that was linked with
+# -fsanitize=address,undefined alone, at `__ubsan_vptr_type_cache` (clang 22, Linux) -- an executable, a shared library
+# of the application's, a plugin its host opens. A usage requirement of qb's targets would reach the first only, and
+# clang refuses the option on a line that has -fno-rtti or -fsanitize-minimal-runtime. Whoever wants the check names it
+# on both sides, as qb's sanitize lane does. g++ keeps `vptr` in its group.
+if(QB_SANITIZE AND QB_COMPILER_CLANG AND NOT "${CMAKE_CXX_SIMULATE_ID}" STREQUAL "MSVC"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+    string(REPLACE "," ";" _qb_san_asked "${QB_SANITIZE}")
+    if("undefined" IN_LIST _qb_san_asked AND NOT "vptr" IN_LIST _qb_san_asked)
+        qb_status_message("Sanitizers: `undefined` has no vptr check since clang 21. QB_SANITIZE=${QB_SANITIZE},vptr asks for it; a program that links qb's libraries then needs -fsanitize=vptr too")
+    endif()
+    unset(_qb_san_asked)
 endif()
 
 # -----------------------------------------------------------------------------

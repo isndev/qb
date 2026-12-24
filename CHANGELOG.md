@@ -1579,35 +1579,26 @@ policy.
   categories and a socket's record, and a message asked after an explicit `OPENSSL_cleanup()` follows what OpenSSL
   says of its strings (qb's text on 3, OpenSSL's reason on 4).
 
-- **With clang, `undefined` in `QB_SANITIZE` asks for the `vptr` check by name (Huly QB-1284).** clang's `undefined`
-  group held `vptr` through clang 20, and clang 21 took it out: the same `QB_SANITIZE=address,undefined` -- the
-  `sanitize` preset, `QB_DEBUG_MEMORY` -- checked less from one clang to the next and said nothing, and clang 22 puts
-  no check, under `undefined` alone, on the kind of cast clang 19 reported in qb's constructors (under Fixed).
-  `cmake/qbCompiler.cmake` now adds `-fsanitize=vptr` beside the list, on every compile and link line, when the
-  compiler is clang and the list names `undefined` without `vptr`: the same check on every clang, and a second mention
-  where the group still holds it. It is not added where clang refuses it. For a target of the MSVC ABI: clang-cl takes
-  qb's MSVC branch, and `clang++` with that target is told by `CMAKE_CXX_SIMULATE_ID`. And beside `-fno-rtti`, where
-  clang refuses the check by name ("invalid argument '-fsanitize=vptr' not allowed with '-fno-rtti'") while it only
-  dropped it from the group -- a sanitizer build of a project compiled without RTTI, which 3.3.0 compiled, is not to be
-  stopped by an option qb adds. `-fno-rtti` is read as text, anywhere in what CMake shows when qb is configured: the
-  directory's `COMPILE_OPTIONS` (`add_compile_options()`), `CMAKE_CXX_COMPILER_ARG1`, `CMAKE_CXX_FLAGS`, and
-  `CMAKE_CXX_FLAGS_<CONFIG>` for the configuration built, each one under a multi-config generator -- a word, an element
-  of a list, part of a `SHELL:` group, or inside a generator expression whatever its condition
-  (`$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>`, as a project that has C sources writes it). The check is then left out and
-  the configure warns that vptr is not covered. The reading is wide on purpose: an expression whose condition is false
-  for the configuration built, or a `-frtti` after the option, loses the check with that warning, and stops no build.
-  Not read, CMake showing none of it there: a flag given to `add_definitions()`, a usage requirement of a library qb's
-  targets link, an option a target or a source file is given after qb's configuration, a compiler wrapper's own. Such a
-  unit is refused by clang, which names both options: the option goes where it is read, or its target adds
-  `-fno-sanitize=vptr` after qb's options, which clang accepts beside both. qb-io compiles without RTTI, qb-core does
-  not (`Event.h` uses `typeid`). g++ keeps `vptr` in its group, and nothing is added there. Witnessed in
-  `tests/core/unit/build-contracts/sanitize-vptr-rtti`, which qb's sanitize lane runs: a fixture over the module,
-  configured once a way of giving the option, compiles a unit with each line, and a line clang refuses is its control.
-  The lane holds the option too: the step that proves the instrumentation reads each compile line and each link line
-  as clang does -- the last option that names a check decides it, so `-fsanitize=vptr` with `-fno-sanitize=vptr` after
-  it asks for nothing --, fails on a line that names one of `address`, `undefined` and `vptr` and is left without the
-  three, or that carries `-fno-rtti`, and wants at least 100 lines of each kind left with the three; the thread lane's
-  step reads `thread` the same way.
+- **With clang 21 or later the configure says that `undefined` in `QB_SANITIZE` has no `vptr` check, and qb's sanitizer
+  lane asks for it by name (Huly QB-1284).** clang's `undefined` group held `vptr` through clang 20, and clang 21 took
+  it out: the same `QB_SANITIZE=address,undefined` -- the `sanitize` preset, `QB_DEBUG_MEMORY` -- checked less from one
+  clang to the next and said nothing, and clang 22 puts no check, under `undefined` alone, on the kind of cast clang 19
+  reported in qb's constructors (under Fixed). The configure now says so in one status line, when the compiler is clang
+  21 or later for a target that is not of the MSVC ABI and the list names `undefined` without `vptr`. The options qb
+  gives its targets are 3.3.0's: the sanitizers the list names, and no other. `QB_SANITIZE=address,undefined,vptr` asks
+  for the check, as in 3.3.0, and is then asked of your own programs too: on an ELF system clang links that check's
+  runtime into a program only when the program's own link line names `vptr`, and a program linked with
+  `-fsanitize=address,undefined` over a qb built with it stops at `__ubsan_vptr_type_cache`. clang refuses the check by
+  name for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its
+  group. The lane configures with `address,undefined,vptr`, and holds it: the step that proves the instrumentation reads
+  each compile line and each link line as clang does -- the last option that names a check decides it, so a list that
+  names `vptr` with `-fno-sanitize=vptr` after it asks for nothing --, fails on a line that names one of `address`,
+  `undefined` and `vptr` and is left without the three, or that carries `-fno-rtti`, and wants at least 100 lines of
+  each kind left with the three; the thread lane's step reads `thread` the same way. The lane also runs
+  `tests/core/unit/build-contracts/sanitize-consumer`: a small project over the module, whose programs -- an executable,
+  one behind the project's own shared library, one that opens a plugin -- link and run with the project's sanitizers
+  alone, over a static and a shared library of qb's, without RTTI, with the minimal runtime and with a trap; with `vptr`
+  named for qb and not for the project, its link stops, which is the control.
 
 - **A QUIC send costs 279 instructions where 3.3.0 spent 201 (g++ 14, x86-64), and what it pays above 3.3.0 is what
   the rules of this cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside
