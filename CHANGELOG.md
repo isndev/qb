@@ -1461,18 +1461,22 @@ policy.
   `-fsanitize=address,undefined` over a qb built with it stops at `__ubsan_vptr_type_cache`. clang refuses the check by
   name for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its
   group, and asks nothing more of the program. The preset names `address,undefined,vptr`, so `cmake --preset sanitize`
-  checks what qb's sanitize lane checks: the lane takes its list from the preset, and holds it: before the build
-  `scripts/check-sanitizer-lines.py` reads every compile line and every link line, and fails on one that does not name
-  the three, that has an option taking a check back -- `-fno-sanitize=`, an ignore list, a trap in place of a report --,
-  that makes defined what a check reports (`-fwrapv`), or that carries `-fno-rtti`; on a compile line without
-  `-fno-sanitize-recover=all`, beside which alone a report ends the program; on a unit of the build that is not among
-  the lines it read; and on a test, a workflow, a preset or a source that tells CTest or the sanitizers' runtime to let
-  a report pass (`WILL_FAIL`, `UBSAN_OPTIONS=halt_on_error=0`, a suppression file). The thread lane reads `thread` the
-  same way. The lane also runs
+  checks what qb's sanitize lane checks: the lane takes its list from the preset, and holds it. Once the tree is built,
+  `scripts/check-sanitizer-lines.py` reads the commands the objects and the programs come from, asks clang what each comes
+  to (`-###`, so that a response file, an `-Xarch_` and the last of two options count as clang counts them), and fails on
+  one that has not the three checks, that recovers from a report or traps in its place, or that reads an ignore list.
+  `scripts/check-sanitizer-gtest-provenance.py` compares the GoogleTest sources those objects were compiled from with the
+  pinned tag's. A tree configured with `QB_SANITIZE` has one more test for each rule its sanitizers report --
+  `qb-core-test-unit-sanitizer-report-*`: a program that breaks the rule, which its report has to end --, and
+  `scripts/check-sanitizer-run.py` reads what the lane's ctest wrote: every test of the tree is in it, none disabled and
+  none failed, as many ran as a floor asks, and those programs were ended by a signal, which no property of a test and no
+  exit code given to the runtime can pass. The thread lane is held the same way with `thread`, and
+  `scripts/check-sanitizer-selftest.py` plants each way out in a small project, under both lists. The lane also runs
   `tests/core/unit/build-contracts/sanitize-consumer`: a small project over the module, whose programs -- an executable,
   one behind the project's own shared library, one that opens a plugin -- link and run with the project's sanitizers
-  alone, over a static and a shared library of qb's, without RTTI, with the minimal runtime and with a trap; with `vptr`
-  named for qb and not for the project, its link stops, which is the control.
+  alone, over a static and a shared library of qb's, and over a static one without RTTI, with the minimal runtime and
+  with a trap; with `vptr` named for qb and not for the project, each of the three wants for `__ubsan_vptr_type_cache`,
+  at its link or as it opens the plugin, which is the control.
 
 - **A QUIC send costs 279 instructions where 3.3.0 spent 201 (g++ 14, x86-64), and what it pays above 3.3.0 is what
   the rules of this cycle read (Huly QB-1283, QB-1284).** The protections added since 3.3.0 had put a `send_stream_data()` made outside

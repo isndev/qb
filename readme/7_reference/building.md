@@ -63,8 +63,8 @@ ctest --preset debug
 | `relwithdebinfo` | `RelWithDebInfo` | inherits `base` | `CMakePresets.json:71-79` |
 | `dev` | `Debug` | `QB_BUILD_TESTS=ON`, `QB_BUILD_BENCHMARKS=ON`, `QB_BUILD_EXAMPLES=ON` | `CMakePresets.json:44-52` |
 | `sanitize` | `Debug` | `QB_SANITIZE=address,undefined,vptr`, the list qb's sanitize lane runs | `CMakePresets.json:104-112` |
-| `sanitize-thread` | `Debug` | `QB_SANITIZE=thread` | `CMakePresets.json:113-121` |
-| `coverage` | `Debug` | `QB_BUILD_COVERAGE=ON` | `CMakePresets.json:122-132` |
+| `sanitize-thread` | `Debug` | `QB_SANITIZE=thread`; no condition on the host: with `cl`, which has no such sanitizer, it builds without one and warns | `CMakePresets.json:113-121` |
+| `coverage` | `Debug` | `QB_BUILD_COVERAGE=ON`; no condition on the host, and nothing instrumented on Windows | `CMakePresets.json:122-132` |
 | `release-lto` | `Release` | inherits `release` + `QB_ENABLE_LTO=ON` | `CMakePresets.json:133-141` |
 | `release-native` | `Release` | inherits `release` + `QB_ENABLE_NATIVE_ARCH=ON` (the only preset that turns native arch back ON — `base` pins it OFF) | `CMakePresets.json:142-150` |
 | `release-portable` | `Release` | inherits `release` + `QB_ENABLE_NATIVE_ARCH=OFF` (portable, distributable binaries) | `CMakePresets.json:151-159` |

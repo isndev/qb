@@ -209,3 +209,37 @@ if(QB_BUILD_TESTS AND (QB_COMPILER_GCC OR QB_COMPILER_CLANG) AND NOT WIN32
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/sanitize-refused/check.cmake")
     set_tests_properties(qb-core-test-unit-sanitize-refused PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 300)
 endif()
+# sanitizer-report-<rule> (Huly QB-1284): in a tree configured with QB_SANITIZE, and in no other, one entry for each rule
+# the runtimes of its sanitizers report. A program built with qb's own options breaks the rule, and the entry passes when
+# the report ends it: so it says of this tree and of the environment this ctest was started in that a report cannot pass.
+# `leak` and the two orders of initialisation are looked for only when the runtime is told to, or can: skipped elsewhere.
+# scripts/check-sanitizer-run.py is the sanitizer lanes' reader of them.
+if(QB_BUILD_TESTS AND (QB_COMPILER_GCC OR QB_COMPILER_CLANG) AND NOT WIN32 AND QB_SANITIZE
+   AND NOT QB_SANITIZE MATCHES "\\$<")
+    set(_qb_reports_address address leak init-order strict-init-order)
+    set(_qb_reports_undefined undefined)
+    set(_qb_reports_vptr vptr)
+    set(_qb_reports_thread thread)
+    set(_qb_reports "")
+    string(REPLACE "," ";" _qb_sanitizers "${QB_SANITIZE}")
+    foreach(_qb_sanitizer IN LISTS _qb_sanitizers)
+        list(APPEND _qb_reports ${_qb_reports_${_qb_sanitizer}})
+    endforeach()
+    list(REMOVE_DUPLICATES _qb_reports)
+    if(_qb_reports)
+        find_package(Threads REQUIRED)
+        add_executable(qb-core-sanitizer-report build-contracts/sanitizer-report/report.cpp
+                                                build-contracts/sanitizer-report/report_later.cpp)
+        qb_apply_compiler_flags(qb-core-sanitizer-report)
+        qb_apply_linker_flags(qb-core-sanitizer-report)
+        target_link_libraries(qb-core-sanitizer-report PRIVATE Threads::Threads)
+    endif()
+    foreach(_qb_report IN LISTS _qb_reports)
+        add_test(NAME qb-core-test-unit-sanitizer-report-${_qb_report}
+                 COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:qb-core-sanitizer-report>" -DREPORT=${_qb_report}
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/sanitizer-report/expect.cmake")
+        set_tests_properties(qb-core-test-unit-sanitizer-report-${_qb_report}
+                             PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 150
+                                        SKIP_REGULAR_EXPRESSION "sanitizer-report [a-z-]+: SKIPPED")
+    endforeach()
+endif()
