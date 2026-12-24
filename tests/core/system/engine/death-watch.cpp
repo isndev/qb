@@ -1551,7 +1551,7 @@ TEST(WatcherTable, AnActorsWatchersAreHandedOverInTheOrderTheyRegisteredWhatever
 // every step is compared with a vector that erases in place. One peer that comes and goes reads six ids at most.
 TEST(WatcherTable, FewOrManyPeersKeepTheirOrderTheirTicketsAndLeaveNothing) {
     using Peers = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
-    for (const std::uint64_t n : {1u, 2u, 3u, 7u, 8u, 9u, 31u, 32u, 33u, 34u, 65u, 200u}) {
+    for (const std::uint64_t n : {1u, 2u, 3u, 7u, 8u, 9u, 31u, 32u, 33u, 34u, 64u, 65u, 66u, 200u}) {
         SCOPED_TRACE(testing::Message() << n << " peers");
         Table           watchers;
         Open            watches;

@@ -183,9 +183,10 @@ class watch_peers {
             return _many->insert(peer, ticket);
         if (_room == kFew) {
             auto many = std::make_unique<table>();
+            many->reserve(2 * kFew);
             for (entry const *held = _at; held != _at + _count; ++held)
-                many->insert(held->peer, held->ticket);
-            many->insert(peer, ticket);
+                many->append(held->peer, held->ticket);
+            many->append(peer, ticket); // `insert()` has looked
             drop_array();
             _count = _room = 0;
             _many          = std::move(many);

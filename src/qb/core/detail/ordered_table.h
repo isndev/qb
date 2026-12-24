@@ -49,6 +49,9 @@ struct no_value {};
  *          once and packs as it goes. A walk (`for_each()`, `drain()`) visits the live entries in the order they came --
  *          every slot with no test while none is empty, else one test a slot -- and packs nothing.
  *
+ *          For keys the program makes -- ids, tickets --, never for keys a peer chooses: the hash map allocates nothing an
+ *          entry, but it doubles while more keys than it probes hash alike.
+ *
  *          `Key` is hashed by `std::hash` and compared by `==`; a test instantiates the table with keys that count what
  *          they read. A pack, a removal and `erase_if()` move and look up entries in steps that cannot fail: the
  *          table takes only keys whose moves, hash and `==` do not throw and values whose moves do not, and
@@ -61,12 +64,12 @@ requires(std::is_nothrow_move_constructible_v<Key> && std::is_nothrow_move_assig
          && std::is_nothrow_move_assignable_v<Value> && std::is_nothrow_invocable_v<std::hash<Key> const &, Key const &>
          && noexcept(std::declval<Key const &>() == std::declval<Key const &>()))
 class ordered_table {
-    std::vector<Key>                    _keys;      ///< insertion order; a hole keeps its slot until a pack
-    std::vector<std::optional<Value>>   _values;    ///< beside `_keys`, slot for slot; empty in a hole
-    qb::unordered_map<Key, std::size_t> _at;        ///< each live key's slot; empty while a lookup compares the keys
-    std::size_t                         _live  = 0; ///< the entries
-    std::size_t                         _first = 0; ///< the first live entry's slot: those before it are left behind
-    std::size_t                         _gaps  = 0; ///< the slots that hold no entry: those left behind, and the holes
+    std::vector<Key>                         _keys;      ///< insertion order; a hole keeps its slot until a pack
+    std::vector<std::optional<Value>>        _values;    ///< beside `_keys`, slot for slot; empty in a hole
+    qb::unordered_flat_map<Key, std::size_t> _at;        ///< each live key's slot; empty while a lookup compares the keys
+    std::size_t                              _live  = 0; ///< the entries
+    std::size_t                              _first = 0; ///< the first live entry's slot: those before it are left behind
+    std::size_t                              _gaps  = 0; ///< the slots that hold no entry: those left behind, and the holes
 
     static constexpr std::size_t kNowhere = ~std::size_t{0};
 
@@ -166,7 +169,7 @@ class ordered_table {
 
     // A slot of its own at the end for `key`, which the index, if there is one, holds already.
     template <typename... Args>
-    void
+    QB_GNU_ALWAYS_INLINE void
     push(Key const &key, Args &&...args) {
         if (_keys.size() == _keys.capacity() && _first * 2 >= _keys.size()) [[unlikely]] {
             pack(); // half the slots are left behind: their room taken back rather than more
@@ -229,6 +232,14 @@ public:
     [[nodiscard]] std::size_t
     slots() const noexcept {
         return _keys.size() - _first;
+    }
+    /// Room for @p n entries: the table grows no more before it holds them.
+    void
+    reserve(std::size_t const n) {
+        _keys.reserve(n);
+        _values.reserve(n);
+        if (n > Scanned)
+            _at.reserve(n);
     }
     [[nodiscard]] bool
     contains(Key const &key) const noexcept {
