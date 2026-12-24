@@ -162,26 +162,28 @@
 using namespace std::chrono_literals;
 
 namespace datagram_own_errors_test {
-class Server;
-class LeavesAtTheReadsEnd;
-class Client;
-} // namespace datagram_own_errors_test
+/// A UDP object composed as `async::udp::server` and `async::udp::client` compose theirs -- `async::io` over
+/// `transport::udp`, its protocol switched in at construction, its watcher stopped before the transport closes --,
+/// built on the two DIRECTLY. Such a class is its own component: the `write()` it declares is the one its loop calls,
+/// so a fixture counts every write its loop attempts -- one that meets a full buffer, each retry in a pass -- beside
+/// the ones a case makes by hand, refuses one, or takes nothing, with no hook in the library. (A class built on the
+/// stock `udp::server` or `udp::client` is written through that base: a `write()` it declares is its own alone.)
+template <typename Derived>
+class its_own_component
+    : public qb::io::async::io<Derived>
+    , public qb::io::transport::udp {
+public:
+    constexpr static const bool has_server = false;
+    using qb::io::async::io<Derived>::publish;
 
-// The IP cases expect one attempt per datagram. The local-socket cases also count attempts that
-// meet a full buffer and the retries in a single pass, which a count of the completions would miss.
-// The test classes also count an explicit call to their own write(). A loop that selects the
-// application's wrapper still has one attempt per datagram, so the count alone cannot expose it.
-template <typename Object>
-requires(std::is_same_v<Object, datagram_own_errors_test::Server> || std::is_same_v<Object, datagram_own_errors_test::LeavesAtTheReadsEnd>
-         || std::is_same_v<Object, datagram_own_errors_test::Client>)
-struct qb::io::async::detail::write_test_peer<Object> {
-    static void
-    count(Object &object) noexcept {
-        ++object.writes;
+    QB_NO_SANITIZE_VPTR
+    its_own_component() {
+        this->template switch_protocol<typename Derived::Protocol>(static_cast<Derived &>(*this));
+    }
+    ~its_own_component() {
+        this->_async_event.stop(); // before transport::udp, a later base, closes the socket
     }
 };
-
-namespace datagram_own_errors_test {
 
 using steady = std::chrono::steady_clock;
 
@@ -325,7 +327,7 @@ burst_word(int i) {
 /// which is cut, and nothing else; to "raw-too-long-bye" the same build, then `close_after_deliver()`.
 /// It counts the writes the async layer makes (a pass that spins on its queue counts one a pass), the `event::eos` it
 /// is handed and the answers published after an await.
-class Server : public qb::io::async::udp::server<Server> {
+class Server : public its_own_component<Server> {
 public:
     using Protocol = WholeDatagram<Server>;
 
@@ -456,7 +458,7 @@ public:
 /// (`on(event::eof)`: after the handler of the message, before the dispatch's write half). Not from the handler of the
 /// message itself: a `disconnect()` made there has writability asked by the read pass, which flushes what a handler
 /// queued before it ended its object, as a stream's does. It counts what it is handed, its writes and its ends.
-class LeavesAtTheReadsEnd : public qb::io::async::udp::server<LeavesAtTheReadsEnd> {
+class LeavesAtTheReadsEnd : public its_own_component<LeavesAtTheReadsEnd> {
 public:
     using Protocol = WholeDatagram<LeavesAtTheReadsEnd>;
 
@@ -491,16 +493,17 @@ enum class queued { statements, publish, publish_to, raw };
 /// How a handler of `Paced` ends its object once it has queued its answers.
 enum class ends { never, disconnects, stops };
 
-/// A UDP server whose handler answers every request with `per_request` datagrams of three octets, queued `how` -- a
-/// statement each (`*this << word`), a `publish(word)` each, a `publish_to()` each, or raw `out()` builds, each sealed
-/// by the next one's destination --, to its sender or, with `several`, to its sender and to `other` in turn; then it
-/// may end its object (`then`). It keeps the longest queue a handler left (`peak`, in octets), and counts what it is
-/// handed, the writes the async layer makes, and its ends. `refuse` of its next writes, and every write once it has
-/// made `refuse_after`, are answered a would-block, the queue as it stands: a socket that takes nothing. While `idle`
-/// its `write()` answers 0 and sends nothing, the queue as it stands too: a `write()` of an application's that takes
+/// A datagram object that serves every peer, its own component (`its_own_component`): the `write()` it declares is
+/// the one its loop calls. Its handler answers every request with `per_request` datagrams of three octets, queued
+/// `how` -- a statement each (`*this << word`), a `publish(word)` each, a `publish_to()` each, or raw `out()` builds,
+/// each sealed by the next one's destination --, to its sender or, with `several`, to its sender and to `other` in
+/// turn; then it may end its object (`then`). It keeps the longest queue a handler left (`peak`, in octets), and
+/// counts what it is handed, the writes the async layer makes, and its ends. `refuse` of its next writes, and every
+/// write once it has made `refuse_after`, are answered a would-block, the queue as it stands: a socket that takes
+/// nothing. While `idle` its `write()` answers 0 and sends nothing, the queue as it stands too: a `write()` that takes
 /// nothing and reports no refusal (`idled` counts those calls). With `cuts_first` its handler begins with a raw build
 /// past `MaxDatagramSize`, which is cut: its mark is queued before the answers.
-class Paced : public qb::io::async::udp::server<Paced> {
+class Paced : public its_own_component<Paced> {
 public:
     using Protocol = WholeDatagram<Paced>;
 
@@ -618,7 +621,7 @@ private:
 };
 
 /// An async UDP client that records what it is handed and how it ends, and counts the writes the async layer makes.
-class Client : public qb::io::async::udp::client<Client> {
+class Client : public its_own_component<Client> {
 public:
     using Protocol = WholeDatagram<Client>;
 

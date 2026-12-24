@@ -1313,11 +1313,6 @@ withdraw_write_pass(Component &component) noexcept {
 /// The most datagrams one write pass of a datagram object writes: its first, then what `write_on()` writes after it.
 inline constexpr int datagrams_a_pass = 64;
 
-/// A test can count every attempt, including a refusal and each retry in a pass, without replacing
-/// the application's transport. The test binary supplies the specialization for its own class.
-template <typename Object>
-struct write_test_peer;
-
 /// What a `write()` answers, as a number: under 0 for an error, the octets written otherwise. A class may answer with a
 /// type of its own, of which 3.3.0 used these two operations; a narrower type, `bool`, is an `int` here, for what a later
 /// write of the same pass answers takes its place.
@@ -1334,8 +1329,6 @@ octets_written(Answer &&answer) noexcept(std::is_arithmetic_v<std::remove_cvref_
 template <typename Object>
 QB_GNU_ALWAYS_INLINE auto &
 component_for_write(Object &object) noexcept {
-    if constexpr (requires { write_test_peer<Object>::count(object); })
-        write_test_peer<Object>::count(object);
     return asked<operation::write>(object);
 }
 
