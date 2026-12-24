@@ -48,10 +48,11 @@ const signed char uri::tbl[256] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -
                                    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 DISABLE_WARNING_POP
 
-// Standard ports for common schemes. The compiler builds the table, and its index below: a uri at namespace scope is
-// parsed before main, and one that a static object's destructor makes is parsed after it, when a table with a constructor
-// may not be built yet, or may be gone (Huly QB-1284). A scheme has one line, in lower case.
-constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
+// Standard ports for common schemes. The compiler builds what the library reads, default_port_text and its index below: a
+// uri at namespace scope is parsed before main, and one that a static object's destructor makes is parsed after it, when a
+// table with a constructor may not be built yet, or may be gone (Huly QB-1284). A scheme has one line, in lower case.
+// `inline`, and read in consteval functions alone: no object of the library holds these lines.
+inline constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     // Web, HTTP and related protocols
     {"h2", "443"},
     {"h3", "443"},
@@ -757,8 +758,29 @@ constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     {"z39.50", "210"}
 };
 
+// default_ports as the library holds it: its lines one after the other in one array of characters, each the size of the
+// scheme, the size of the port, the scheme, the port and a NUL. No pointer: the loader of a shared library or of a
+// position-independent program would write each one, two a line, before main (qb-io-test-unit-uri-tables).
+constexpr std::size_t default_port_text_size = []() consteval {
+    std::size_t size = 0;
+    for (auto const &[name, port] : default_ports)
+        size += 2 + name.size() + port.size() + 1;
+    return size;
+}();
+constexpr auto default_port_text = []() consteval {
+    std::array<char, default_port_text_size> text{};
+    auto                                     at = text.begin();
+    for (auto const &[name, port] : default_ports) {
+        *at++ = static_cast<char>(name.size());
+        *at++ = static_cast<char>(port.size());
+        at    = std::copy(name.begin(), name.end(), at);
+        at    = std::copy(port.begin(), port.end(), at) + 1;
+    }
+    return text;
+}();
+
 // The longest scheme of default_ports: a longer one is not looked up.
-constexpr std::size_t default_port_max_scheme_size = [] {
+constexpr std::size_t default_port_max_scheme_size = []() consteval {
     std::size_t max_size = 0;
     for (auto const &entry : default_ports)
         max_size = std::max(max_size, entry.first.size());
@@ -783,28 +805,39 @@ default_port_slot(std::string_view scheme) noexcept {
     return (octet(0) * 1893 + octet(size / 2) * 1907 + octet(size - 1) * 95 + size * 109) % default_port_slots;
 }
 
-// Each scheme's line in default_ports, plus one, in the first slot that was free from its default_port_slot() on; 0 in a
+// Where each scheme begins in default_port_text, in the first slot that was free from its default_port_slot() on; 0 in a
 // free slot, where the search for a scheme ends: there is one.
-static_assert(std::size(default_ports) < default_port_slots && default_port_slots <= std::numeric_limits<std::uint16_t>::max());
-constexpr auto default_port_index = [] {
+static_assert(std::size(default_ports) < default_port_slots && default_port_text_size <= std::numeric_limits<std::uint16_t>::max());
+constexpr auto default_port_index = []() consteval {
     std::array<std::uint16_t, default_port_slots> index{};
-    std::uint16_t                                 line = 0;
-    for (auto const &entry : default_ports) {
-        std::size_t slot = default_port_slot(entry.first);
+    std::size_t                                   at = 0;
+    for (auto const &[name, port] : default_ports) {
+        std::size_t slot = default_port_slot(name);
         while (index[slot])
             slot = (slot + 1) % default_port_slots;
-        index[slot] = ++line;
+        index[slot] = static_cast<std::uint16_t>(at += 2);
+        at += name.size() + port.size() + 1;
     }
     return index;
 }();
 
+// The scheme that begins at `at` in default_port_text, and the port that follows a scheme there.
+constexpr std::string_view
+default_port_scheme(std::size_t at) noexcept {
+    return {default_port_text.data() + at, static_cast<std::size_t>(default_port_text[at - 2])};
+}
+constexpr std::string_view
+default_port_after(std::string_view scheme) noexcept {
+    return {scheme.data() + scheme.size(), static_cast<std::size_t>(scheme.data()[-1])};
+}
+
 // The lookup compares two octets at least, and reads a scheme in lower case: a line it could not reach, or whose name is
 // shorter than what it compares, does not compile. A line is a scheme (is_valid_scheme()) of two octets or more, without
 // an upper case letter, and the first one its own search meets.
-constexpr bool every_default_port_is_found = [] {
-    for (auto const &entry : default_ports) {
-        std::string_view const name   = entry.first;
-        auto const             letter = [](char c) {
+constexpr bool every_default_port_is_found = []() consteval {
+    std::size_t at = 0;
+    for (auto const &[name, port] : default_ports) {
+        auto const letter = [](char c) {
             return c >= 'a' && c <= 'z';
         };
         if (name.size() < sizeof(std::uint16_t) || !letter(name.front()))
@@ -813,10 +846,11 @@ constexpr bool every_default_port_is_found = [] {
             if (!letter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
                 return false;
         std::size_t slot = default_port_slot(name);
-        while (default_ports[default_port_index[slot] - 1].first != name)
+        while (default_port_scheme(default_port_index[slot]) != name)
             slot = (slot + 1) % default_port_slots;
-        if (&default_ports[default_port_index[slot] - 1] != &entry)
+        if (default_port_index[slot] != (at += 2) || default_port_after(default_port_scheme(at)) != port)
             return false;
+        at += name.size() + port.size() + 1;
     }
     return true;
 }();
@@ -839,20 +873,22 @@ same_scheme(const char *name, const char *scheme, std::size_t size) noexcept {
     return same_at(size - sizeof(Word));
 }
 
-// The default port of a scheme that is not empty, whatever its case (RFC 3986 §3.1): a view of default_ports, or an empty
+// The default port of a scheme that is not empty, whatever its case (RFC 3986 §3.1): a view of default_port_text, or an empty
 // one for a scheme it does not hold. Out of line: a text that names its port, or has no scheme, does not pay for it.
 static QB_NOINLINE std::string_view
 default_port(std::string_view scheme) noexcept {
     const std::size_t size = scheme.size();
     if (size > default_port_max_scheme_size)
         return {};
-    for (std::size_t slot = default_port_slot(scheme); default_port_index[slot]; slot = (slot + 1) % default_port_slots) {
-        auto const &[name, port] = default_ports[default_port_index[slot] - 1];
+    std::size_t slot = default_port_slot(scheme);
+    while (const std::size_t at = default_port_index[slot]) {
+        const std::string_view name = default_port_scheme(at);
         if (name.size() == size
             && (size >= 8   ? same_scheme<std::uint64_t>(name.data(), scheme.data(), size)
                 : size >= 4 ? same_scheme<std::uint32_t>(name.data(), scheme.data(), size)
                             : same_scheme<std::uint16_t>(name.data(), scheme.data(), size)))
-            return port;
+            return default_port_after(name);
+        slot = (slot + 1) % default_port_slots;
     }
     return {};
 }

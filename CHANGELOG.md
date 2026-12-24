@@ -1760,7 +1760,9 @@ policy.
   in the link ends with a segmentation fault before `main`; and a uri that the destructor of a static object makes
   reads the table after its destruction. The table, its 658 schemes and its index are now constants the compiler
   builds: `uri` depends on no initialiser and no destructor. A scheme is looked up once, whatever its case and without
-  allocation, and has the port it had. Witnessed in `qb-io-test-unit-uri-static-storage`, linked before the library:
+  allocation, and has the port it had. These constants hold no pointer: the loader of a shared library or of a
+  position-independent program has nothing to write in them (`qb-io-test-unit-uri-tables`, which reads the object with
+  readelf or dumpbin). Witnessed in `qb-io-test-unit-uri-static-storage`, linked before the library:
   its uris are parsed before `main`, and one of its static objects makes others after it.
 - **A trait derived from `qb::string_to_lower` is served by its `convert()` on every path of a case-insensitive map
   unless it says its folds are its own (Huly QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map`
