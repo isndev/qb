@@ -853,6 +853,33 @@ protected:
         _timer_event->start(qb::detail::to_ev_seconds(delay));
     }
 
+    /// arm_timer() at the end of a packet drain that completed on `from`, the backend in place: arm_at() with no cap, its
+    /// two outcomes in line -- no deadline, the deadline read -- and its rules for a failing streak out of line.
+    QB_GNU_ALWAYS_INLINE void
+    arm_after_a_drain(qb::io::quic::backend const &from) {
+        if (!_timer_event)
+            return;
+        const auto deadline = _client_close_told ? std::chrono::steady_clock::time_point::max() : from.next_timeout();
+        if (_event_drain_failures > 0) [[unlikely]] {
+            arm_in_a_streak(deadline);
+            return;
+        }
+        if (deadline == std::chrono::steady_clock::time_point::max()) {
+            _timer_event->stop();
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (deadline <= now && _timer_failures > 0) [[unlikely]] {
+            arm_in_a_streak(deadline);
+            return;
+        }
+        _timer_event->start(qb::detail::to_ev_seconds(deadline <= now ? qb::duration::zero() : qb::duration{deadline - now}));
+    }
+    QB_NOINLINE QB_COLD void
+    arm_in_a_streak(std::chrono::steady_clock::time_point deadline) noexcept {
+        arm_at(deadline, std::nullopt);
+    }
+
     /// From the `catch (...)` of an arm_timer() a drain makes: the backend's deadline could not be read (its
     /// next_timeout() threw). Said, and the timer armed as for a deadline due now, by arm_timer()'s rules: at once with
     /// no failed pass -- no later than any retry that drain wanted --, else at the instant a failing streak set: a
@@ -1078,7 +1105,7 @@ private:
             credit_guard.completed = true;
             return;
         }
-        arm_timer();
+        arm_after_a_drain(*_backend);
         credit_guard.completed = true;
     }
 
@@ -1089,10 +1116,12 @@ private:
     watch_the_socket(const bool datagrams_wait) {
         if (!_socket.is_open())
             return false;
-        if ((datagrams_wait || _backend->wants_write()) && _io_event)
-            _io_event->set(_io_event->events | EV_WRITE);
-        else if (_io_event)
+        if (datagrams_wait || _backend->wants_write()) {
+            if (_io_event)
+                _io_event->set(_io_event->events | EV_WRITE);
+        } else if (_io_event && (_io_event->events & (EV_READ | EV_WRITE)) != EV_READ) { // else it asks for that already
             _io_event->set(EV_READ);
+        }
         return true;
     }
 
