@@ -52,6 +52,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -661,4 +663,313 @@ TEST(UdpDatagramSpellings, AWriteOnlyObjectOverAnArgumentItOnlyNamesCompilesAndW
         EXPECT_EQ(writer.pendingWrite(), 0u);
     }
     qb::io::async::listener::current.clear();
+}
+
+namespace datagram_spellings_test {
+/// As `NamesItsArgument`, and it publishes through the object: to `publish()`, by its own `<<` chained, and by a chain
+/// on what `publish()` returned.
+template <typename Tag>
+class ChainsOverItsArgument
+    : public qb::io::async::output<ChainsOverItsArgument<Tag>>
+    , public qb::io::transport::udp {
+public:
+    void
+    write_each_way() {
+        this->qb::io::async::output<ChainsOverItsArgument>::publish(std::string_view("a"), '1');
+        this->operator<<(std::string_view("b")) << '2';
+        this->qb::io::async::output<ChainsOverItsArgument>::publish('c') << std::string_view("3");
+    }
+};
+} // namespace datagram_spellings_test
+
+// The same object publishing through its bases -- `publish()`, its own `<<` chained, a chain on what `publish()`
+// returned -- compiles too, and each expression is one datagram. The builder those return is a class NESTED in a
+// template, not a specialization itself: a `<<` on it looks for operators among the namespaces and classes of the
+// builder, its enclosing class and its bases, and not among those of the object's own template arguments, which a
+// lookup would have to complete.
+TEST(UdpDatagramSpellings, AnObjectOverAnArgumentItOnlyNamesPublishesAndChains) {
+    qb::io::async::init();
+    {
+        qb::io::transport::udp peer;
+        ASSERT_TRUE(peer.transport().init(AF_INET));
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(peer.transport().set_nonblocking(true), 0);
+        ChainsOverItsArgument<holds<never_defined>> writer;
+        ASSERT_TRUE(writer.transport().init(AF_INET));
+        writer.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
+        writer.start();
+        writer.write_each_way();
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 2000ms));
+        EXPECT_EQ(datagram_within(peer, 1000ms), "a1");
+        EXPECT_EQ(datagram_within(peer, 1000ms), "b2");
+        EXPECT_EQ(datagram_within(peer, 1000ms), "c3");
+        EXPECT_EQ(datagram_within(peer, 100ms), "<nothing>");
+    }
+    qb::io::async::listener::current.clear();
+}
+
+namespace datagram_spellings_test {
+using bytes = qb::allocator::pipe<char>;
+
+/// Operands of a program's own, by how each is written into a datagram.
+namespace operands {
+/// Its `<<` is a plain function onto the pipe.
+struct Own {
+    int v;
+};
+inline bytes &
+operator<<(bytes &pipe, Own const &operand) {
+    return pipe << 'o' << std::to_string(operand.v);
+}
+/// Move-only, taken by its `<<` onto the pipe.
+struct Moved {
+    std::string text;
+    explicit Moved(char const *from)
+        : text(from) {}
+    Moved(Moved &&)      = default;
+    Moved(Moved const &) = delete;
+};
+inline bytes &
+operator<<(bytes &pipe, Moved &&operand) {
+    const std::string taken = std::move(operand.text);
+    return pipe << taken;
+}
+/// Its `<<` writes half of itself, then throws.
+struct Throws {};
+inline bytes &
+operator<<(bytes &pipe, Throws const &) {
+    pipe << "half";
+    throw std::runtime_error("operand");
+}
+/// Its `<<` is a template over ANY stream, written in two pieces: what a program writes for `std::ostream` too.
+struct Any {
+    int v;
+};
+template <typename Stream>
+Stream &
+operator<<(Stream &stream, Any const &operand) {
+    stream << 'y';
+    stream << std::to_string(operand.v);
+    return stream;
+}
+/// As `Any`, written the usual way: one chain, returned.
+struct One {
+    int v;
+};
+template <typename Stream>
+Stream &
+operator<<(Stream &stream, One const &operand) {
+    return stream << 'y' << std::to_string(operand.v);
+}
+/// As `Any`, for rvalues.
+struct Twice {
+    int v;
+};
+template <typename Stream>
+Stream &
+operator<<(Stream &stream, Twice &&operand) {
+    stream << 't';
+    stream << std::to_string(operand.v);
+    return stream;
+}
+/// As `Any`, and its `<<` returns nothing.
+struct Mute {
+    int v;
+};
+template <typename Stream>
+void
+operator<<(Stream &stream, Mute const &operand) {
+    stream << 'm';
+    stream << std::to_string(operand.v);
+}
+/// Written by a specialisation of the pipe's `put<>`.
+struct Put {
+    int v;
+};
+} // namespace operands
+
+/// A write-only datagram object, its destination set once.
+class WritesOperands
+    : public qb::io::async::output<WritesOperands>
+    , public qb::io::transport::udp {
+public:
+    using qb::io::async::output<WritesOperands>::publish; // the object's, not the transport's raw one
+    explicit WritesOperands(unsigned short port) {
+        EXPECT_TRUE(transport().init(AF_INET));
+        EXPECT_EQ(transport().set_nonblocking(true), 0);
+        setDestination(qb::io::endpoint().as_in("127.0.0.1", port));
+        start();
+    }
+};
+
+/// What `writer` queued, as `peer` reads it: one text a DATAGRAM, in order -- the octets and the boundaries.
+[[nodiscard]] inline std::vector<std::string>
+datagrams_of(WritesOperands &writer, qb::io::transport::udp &peer) {
+    EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 2000ms)) << "what was queued never left";
+    std::vector<std::string> read;
+    for (std::string datagram = datagram_within(peer, 1000ms); datagram != "<nothing>"; datagram = datagram_within(peer, 100ms))
+        read.push_back(std::move(datagram));
+    return read;
+}
+using wire = std::vector<std::string>;
+
+/// The fixture of the operand cases: a peer that reads, and the object that writes to it.
+class UdpDatagramOperands : public ::testing::Test {
+protected:
+    void
+    SetUp() override {
+        qb::io::async::init();
+        ASSERT_TRUE(peer.transport().init(AF_INET));
+        ASSERT_EQ(peer.transport().bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(peer.transport().set_nonblocking(true), 0);
+        writer.emplace(peer.transport().local_endpoint().port());
+    }
+    void
+    TearDown() override {
+        writer.reset();
+        qb::io::async::listener::current.clear();
+    }
+    [[nodiscard]] wire
+    sent() {
+        return datagrams_of(*writer, peer);
+    }
+    qb::io::transport::udp        peer;
+    std::optional<WritesOperands> writer;
+};
+} // namespace datagram_spellings_test
+
+template <>
+inline qb::allocator::pipe<char> &
+qb::allocator::pipe<char>::put<datagram_spellings_test::operands::Put>(datagram_spellings_test::operands::Put const &operand) {
+    return *this << 'p' << std::to_string(operand.v);
+}
+
+// The cases below: what one publish expression over a datagram object puts on the wire, by kind of operand -- the
+// OCTETS and the BOUNDARIES, which a peer sees. 3.3.0 sends the same datagrams for every shape that names its answer
+// here; where it does not, the case says so.
+
+// Operands of qb's own, of every kind `publish()` takes: one datagram, in order.
+TEST_F(UdpDatagramOperands, OperandsOfQbsOwnAreOneDatagramInOrder) {
+    std::string            text  = "bb";
+    const std::string      fixed = "cb";
+    const std::string_view view  = "vv";
+    writer->publish("aa", text, fixed, view, 'd', std::string("rr"), "zz");
+    EXPECT_EQ(sent(), (wire{"aabbcbvvdrrzz"}));
+    writer->publish() << text << '>'; // no operand begins the datagram, the chain fills it
+    EXPECT_EQ(sent(), (wire{"bb>"}));
+}
+
+// Pipes as operands -- const, not const, an rvalue --, to `publish()`, in a chain on the object, on what `publish()`
+// returned and on a builder held by name: each is put whole, where it stands.
+TEST_F(UdpDatagramOperands, PipesAreOperandsWhereverTheyStand) {
+    bytes queue;
+    queue << "Q";
+    const bytes fixed = [] {
+        bytes made;
+        made << "C";
+        return made;
+    }();
+    const auto made = [] {
+        bytes one;
+        one << "R";
+        return one;
+    };
+    writer->publish('<', fixed, queue, made(), '>');
+    EXPECT_EQ(sent(), (wire{"<CQR>"}));
+    *writer << fixed << '|' << fixed;
+    EXPECT_EQ(sent(), (wire{"C|C"}));
+    writer->publish(fixed) << fixed;
+    EXPECT_EQ(sent(), (wire{"CC"}));
+    *writer << '<' << queue << fixed << made() << '>';
+    EXPECT_EQ(sent(), (wire{"<QCR>"}));
+    writer->publish(queue) << queue << fixed << made();
+    EXPECT_EQ(sent(), (wire{"QQCR"}));
+    {
+        const operands::Any any{4};
+        auto              &&held = writer->publish('n');
+        held << queue << fixed << made();
+        held << any << queue;
+    }
+    EXPECT_EQ(sent(), (wire{"nQCRy4Q"}));
+}
+
+// Operands a program writes onto the PIPE: by its own `<<` (a const one, an rvalue, a move-only one, first or
+// between others) and by a specialisation of `put<>`.
+TEST_F(UdpDatagramOperands, OperandsWrittenOntoThePipeByTheProgramAreInTheirDatagram) {
+    const operands::Own fixed{2};
+    std::string         text = "bb";
+    writer->publish('<', fixed, operands::Own{5}, fixed, '>');
+    EXPECT_EQ(sent(), (wire{"<o2o5o2>"}));
+    writer->publish(fixed, operands::Own{3}); // the program's operand first
+    EXPECT_EQ(sent(), (wire{"o2o3"}));
+    *writer << '<' << text << fixed << '>';
+    EXPECT_EQ(sent(), (wire{"<bbo2>"}));
+    writer->publish('<') << text << fixed << '>';
+    EXPECT_EQ(sent(), (wire{"<bbo2>"}));
+    const operands::Put constant{6};
+    operands::Put       variable{7};
+    writer->publish('<', constant, '|', variable, '|', operands::Put{8}, '>');
+    EXPECT_EQ(sent(), (wire{"<p6|p7|p8>"}));
+    operands::Moved moved("mm");
+    writer->publish('<', std::move(moved), operands::Moved("nn"), '>');
+    EXPECT_EQ(sent(), (wire{"<mmnn>"}));
+    EXPECT_TRUE(moved.text.empty()) << "the move-only operand was copied";
+}
+
+// An operand whose `<<` is the program's own template over ANY stream, written in several pieces: the pieces are put
+// into the datagram of the expression the operand stands in -- to `publish()`, in a chain on the object and on what
+// `publish()` returned --, const or not, an rvalue, and one whose `<<` returns nothing. (The builder's own `<<` is a
+// member of a BASE of it, so the program's template is the better match for it as it is for the object, and the
+// program's operator is given the builder: what it writes goes where the expression writes.)
+TEST_F(UdpDatagramOperands, AnOperandWrittenByATemplateOverAnyStreamIsInTheDatagramOfItsExpression) {
+    const operands::Any fixed{4};
+    writer->publish('<', fixed, '>');
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+    *writer << '<' << fixed << '>';
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+    writer->publish('<') << fixed << '>';
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+    const operands::Mute mute{6};
+    writer->publish('<') << mute;
+    EXPECT_EQ(sent(), (wire{"<m6"}));
+    writer->publish(fixed); // alone, to publish(): one datagram
+    EXPECT_EQ(sent(), (wire{"y4"}));
+    const operands::One chain{4}; // written as one returned chain: the same, wherever it stands
+    *writer << '<' << chain << '>';
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+    writer->publish('<', chain, '>');
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+    writer->publish('<') << chain << '>';
+    EXPECT_EQ(sent(), (wire{"<y4>"}));
+}
+
+// The same operand FIRST on the object, its operator written as STATEMENTS on its stream: the program's template is
+// chosen over the object's own `<<` (an exact match of the object against a conversion to its base), with the OBJECT
+// for its stream, and what it writes there are statements of the object. The octets arrive whole and in order. Their
+// BOUNDARIES are not asserted here: 3.3.0 sent them as one datagram, and here each statement of the operator is one
+// -- a difference a peer sees, brought back for a ruling and not written as a rule by this case.
+TEST_F(UdpDatagramOperands, AnOperandWrittenByATemplateOverAnyStreamFirstOnTheObjectArrivesWholeAndInOrder) {
+    const operands::Any  fixed{4};
+    const operands::Mute mute{6};
+    *writer << fixed;
+    std::string arrived;
+    for (auto const &datagram : sent())
+        arrived += datagram;
+    EXPECT_EQ(arrived, "y4");
+    *writer << mute;
+    arrived.clear();
+    for (auto const &datagram : sent())
+        arrived += datagram;
+    EXPECT_EQ(arrived, "m6");
+}
+
+// An operand that throws in the middle of an expression: the datagram is cut and sealed -- nothing of it leaves, not
+// the operands before it either --, the throw reaches the caller, and the next expression's datagram leaves whole.
+// 3.3.0 left the first operands queued, and they left with what the next expression appended.
+TEST_F(UdpDatagramOperands, AnOperandThatThrowsCutsItsDatagramAndTheNextLeavesWhole) {
+    EXPECT_THROW(writer->publish("before", operands::Throws{}, "after"), std::runtime_error);
+    EXPECT_EQ(sent(), (wire{}));
+    writer->publish("next", 'x');
+    EXPECT_EQ(sent(), (wire{"nextx"}));
+    EXPECT_TRUE(writer->is_connected());
 }

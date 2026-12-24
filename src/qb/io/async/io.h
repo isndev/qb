@@ -722,6 +722,26 @@ exceptions_in_flight() noexcept {
 #endif
 }
 
+/// The `<<` of a datagram's builder, in a base of it: an operator of the program's own for any stream is preferred to
+/// it, as it is to the object's.
+template <typename Builder>
+struct takes_operands {
+    template <typename T>
+    Builder &
+    operator<<(T &&operand) & {
+        return static_cast<Builder &>(*this).take(std::forward<T>(operand));
+    }
+    /// What `publish()` or the object's `<<` returned is a value, which no `Stream &` binds: the operand is put into it as
+    /// into the lvalue it is from here on, by the program's operator where it has one.
+    template <typename T>
+    Builder &
+    operator<<(T &&operand) && {
+        auto &builder = static_cast<Builder &>(*this);
+        static_cast<void>(builder << std::forward<T>(operand));
+        return builder;
+    }
+};
+
 /**
  * @brief ONE datagram of a datagram object: what one publish expression appends -- `*this << a << b`, `publish(a, b)
  *        << c`, `publish() << a` -- or one builder held by name during its lifetime (`auto &&d = publish(); d << a; d
@@ -795,11 +815,20 @@ exceptions_in_flight() noexcept {
  *     every read rewrites), and the object's destination from then on, until its next read that delivers: what a
  *     timer or another coroutine publishes meanwhile goes to `to`. Where the destination must stay what it is,
  *     `publish_to(to, data, size)` then `ready_to_write()`.
+ *   - The class is a member of a template and none itself: the types the program's class was given are not looked
+ *     into where an operand is put into it.
  * @tparam Base The async base it serves: `output<Object>` or `io<Object>`, which befriends it.
  * @tparam Object The datagram object, derived from `Base`.
  */
 template <typename Base, typename Object>
-class datagram_builder {
+struct datagram_builder_of {
+    class type;
+};
+template <typename Base, typename Object>
+using datagram_builder = typename datagram_builder_of<Base, Object>::type;
+
+template <typename Base, typename Object>
+class datagram_builder_of<Base, Object>::type : public takes_operands<typename datagram_builder_of<Base, Object>::type> {
     Base       &_object;
     std::size_t _record = 0;      ///< The place of the datagram under construction its last take went to (`mind_its_take()`).
     int         _unwinding;       ///< `std::uncaught_exceptions()` at the construction: what tells an end by unwinding.
@@ -868,8 +897,8 @@ class datagram_builder {
     /// `#ifndef NDEBUG` alone, and a member of a class template that nothing names is not instantiated -- neither they
     /// nor the table (called with empty bodies, MSVC emitted two of them for each base).
     struct began_at {
-        datagram_builder const *builder;
-        unsigned int            pass;
+        type const  *builder;
+        unsigned int pass;
     };
     struct passes_t {
         began_at     at[16];
@@ -951,8 +980,8 @@ class datagram_builder {
     /// every later operand is refused, as after any refusal: a suffix never leaves alone. A destructor, not a handler:
     /// nothing on the path of an operand that is put.
     struct until_put {
-        datagram_builder &builder;
-        bool              put = false;
+        type &builder;
+        bool  put = false;
         ~until_put() {
             if (!put) {
                 builder._took    = false;
@@ -962,7 +991,7 @@ class datagram_builder {
     };
 
     /// The target of the two constructors below: what was open is sealed, and what that completed asked for.
-    explicit datagram_builder(Base &object) noexcept
+    explicit type(Base &object) noexcept
         : _object(object)
         , _unwinding(exceptions_in_flight()) {
 #ifndef NDEBUG // abi-lint: allow 3ed7c1121d5e writes the thread's pass table and this builder's `checked` mark: values Debug checks alone read
@@ -975,16 +1004,16 @@ class datagram_builder {
     /// `publish(a, b)`, `object << x`: the operands, in order. A throw out of this body runs the destructor
     /// ([except.ctor]): the datagram is cut and sealed, as for one an expression unwinds.
     template <typename... T>
-    datagram_builder(operands_t, Base &object, T &&...operands)
-        : datagram_builder(object) {
+    type(operands_t, Base &object, T &&...operands)
+        : type(object) {
         static_cast<void>((*this << ... << std::forward<T>(operands)));
     }
 
     /// `publish()` with no operand BEGINS the datagram -- alone, `publish();` queues an empty one --, for what the
     /// caller appends to the builder returned. Its admission is an operand's; where the record it would begin passes
     /// the write-buffer cap, the cap's refusal: nothing is begun, and the object ends.
-    datagram_builder(begin_t, Base &object)
-        : datagram_builder(object) {
+    type(begin_t, Base &object)
+        : type(object) {
         if constexpr (to_its_own_queue())
             put_in_its_own_queue();
         else {
@@ -1004,12 +1033,12 @@ class datagram_builder {
     }
 
     template <typename... T>
-    static datagram_builder
+    static type
     of(Base &object, T &&...operands) {
         if constexpr (sizeof...(T) == 0)
-            return datagram_builder(begin_t{}, object);
+            return type(begin_t{}, object);
         else
-            return datagram_builder(operands_t{}, object, std::forward<T>(operands)...);
+            return type(operands_t{}, object, std::forward<T>(operands)...);
     }
 
     /// The datagram cut -- and what this builder took into it with it --, and every later operand of it refused.
@@ -1100,12 +1129,12 @@ class datagram_builder {
     }
 
 public:
-    datagram_builder(datagram_builder const &)            = delete;
-    datagram_builder(datagram_builder &&)                 = delete;
-    datagram_builder &operator=(datagram_builder const &) = delete;
-    datagram_builder &operator=(datagram_builder &&)      = delete;
+    type(type const &)            = delete;
+    type(type &&)                 = delete;
+    type &operator=(type const &) = delete;
+    type &operator=(type &&)      = delete;
 
-    ~datagram_builder() {
+    ~type() {
         if (unlikely(exceptions_in_flight() > _unwinding)) {
             unwound();
 #ifndef NDEBUG // abi-lint: allow 47e8d5d30a47 removes this builder's entry from the thread's pass table: a value Debug checks alone read
@@ -1131,8 +1160,8 @@ public:
     /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it. A put
     /// that throws leaves the builder with nothing taken and its later operands refused (`until_put`).
     template <typename T>
-    datagram_builder &
-    operator<<(T &&operand) {
+    type &
+    take(T &&operand) {
 #ifndef NDEBUG // abi-lint: allow bad462868931 an assert of this builder's pass: nothing returned or stored, no layout, no definition
         ran_no_pass();
 #endif
@@ -1152,15 +1181,6 @@ public:
                 refuse(true);
         }
         return *this;
-    }
-
-    /// A CONST pipe operand, appended as the template above appends it. Named for it: pipe.h's free `operator<<(stream
-    /// &, Pipe const &)` is viable for a builder too -- its stream deduced as this class --, and partial ordering does
-    /// not tell the two templates apart (g++ 14 reads the call as ambiguous); a non-template beats both (Huly
-    /// QB-1284). A non-const pipe, or a pipe rvalue, binds the template better.
-    datagram_builder &
-    operator<<(qb::allocator::pipe<char> const &operand) {
-        return this->template operator<< <qb::allocator::pipe<char> const &>(operand);
     }
 };
 
@@ -3341,7 +3361,7 @@ class output : public base<output<_Derived>, event::io> {
     std::size_t   _bytes_written = 0;     /**< Total number of bytes written to the transport. */
 
     /// A datagram's admission and its end (Huly QB-1284).
-    friend class detail::datagram_builder<output, _Derived>;
+    friend detail::datagram_builder<output, _Derived>;
 
 public:
     using base_io_t                        = output<_Derived>; /**< Base I/O type alias for CRTP. */
@@ -4230,7 +4250,7 @@ class io : public base<io<_Derived>, event::io> {
     std::size_t _messages_processed     = 0;                   /**< Total number of messages successfully processed. */
 
     /// A datagram's admission and its end (Huly QB-1284).
-    friend class detail::datagram_builder<io, _Derived>;
+    friend detail::datagram_builder<io, _Derived>;
 
     /**
      * @brief The bound of a lingering close (Huly QB-1089): armed when a server session's close_after_deliver()

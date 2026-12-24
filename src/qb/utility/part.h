@@ -408,6 +408,12 @@ inline constexpr asked_part_fn<tcp::client, tcp::acceptor, udp::client, udp::ser
 template <typename T>
 inline constexpr bool has_io_base = qb::detail::has_part<T, file_watcher, directory_watcher, input, output, io, buffered_io>;
 
+/// A class whose own `operator<<` takes every operand, a pipe too: one on an async io base, and a datagram's builder.
+template <typename Builder>
+struct takes_operands;
+template <typename T>
+inline constexpr bool puts_pipes_itself = has_io_base<T> || qb::detail::has_part<T, takes_operands>;
+
 /// Probe for a unique io base without instantiating the diagnostic in its_part. An ambiguous
 /// conversion fails substitution. No base gives void. Ask afresh at the point that needs a complete class.
 template <typename T>
