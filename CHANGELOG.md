@@ -1938,6 +1938,17 @@ policy.
   new connection's setup clears it. Witnessed in `qb-io-test-system-tls-close-notify`
   (`AHandshakesCompletionEndsWithAMoveAndWithAClose`).
 
+- **The core calls no actor it has destroyed, whatever the actor registers as it is removed, and no killed actor ticks
+  (Huly QB-1284).** Removing an actor dropped its tick and its handlers first, then ran the hooks of its cancellation
+  scope and its destructor: a `registerCallback()` or a `registerEvent()` made there left the core an entry that named
+  the destroyed actor, which the next pass ticked, or the next broadcast called. In 3.3.0 an `onInit()` that waits, then
+  answers false or throws, with a hook on `context().token()` that registers, reaches it, and so does a destructor that
+  registers (AddressSanitizer: use-after-poison); in that hook `is_alive()` still answers true. The entries are now
+  dropped once, after the destructor and before the actor's slot is given back. An actor killed while its `onInit()`
+  waited for something its cancellation does not wake went on ticking until that wait ended: its tick is now dropped as
+  the kill is delivered, and `registerCallback()` does nothing for a killed actor. Witnessed in
+  `qb-core-test-system-init-lifecycle` by nineteen cases, thirteen of them red in 3.3.0.
+
 - **A coroutine resumed by its handle after a wait that had queued it is resumed once, whatever keeps the awaiter (Huly
   QB-1284).** A `sleep()`, a socket wait or a `sleep(0)` that ended has put its coroutine in the ready queue; resumed by
   its handle before the drain is there, the coroutine left the queue as the awaiter was destroyed. In 3.3.0 an awaiter

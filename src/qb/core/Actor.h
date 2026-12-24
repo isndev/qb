@@ -938,7 +938,8 @@ public:
      * by the `VirtualCore` during each of its processing loop iterations, after event processing.
      * This allows the actor to perform periodic tasks or background operations; the `LoopEvent`
      * carries per-pass context (`now`, `iteration`).
-     * The callback remains active until explicitly unregistered or the actor is terminated.
+     * The callback remains active until explicitly unregistered or the actor is terminated: a killed actor ticks no
+     * more, even while its `onInit()` has yet to end, and registers no callback.
      * @note Ensure the tick handler is fast and non-blocking.
      * @see qb::ICallback, qb::LoopEvent
      * @code

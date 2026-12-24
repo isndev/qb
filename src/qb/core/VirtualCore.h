@@ -1267,8 +1267,8 @@ void
 VirtualCore::registerCallback(_Actor &actor) noexcept {
     // Same guard as registerEvent: an actor that failed id allocation must not
     // leave a callback entry keyed by its NotFound id (it is about to be
-    // destroyed by appendActor()).
-    if (unlikely(!actor.id().is_valid()))
+    // destroyed by appendActor()). A killed actor ticks no more, one whose onInit() has yet to end included.
+    if (unlikely(!actor.id().is_valid() || !actor.is_alive()))
         return;
     auto [it, inserted] = _actor_callbacks.insert({actor.id(), _callback_list.size()}); // the place its entry takes below
     if (inserted) {

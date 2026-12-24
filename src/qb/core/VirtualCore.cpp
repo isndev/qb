@@ -1328,6 +1328,7 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
     if (ait != nullptr) {
         if (!ait->init.done()) {
             _dying_with_frame.insert(id);
+            __unregisterCallback(id); // killed: no tick while its frame unwinds
             return false;
         }
         // Dropped here rather than by the pump: its waiters learn the outcome here (QB-62), and its
@@ -1357,10 +1358,7 @@ VirtualCore::removeActor(ActorId const id, DownReason const reason) noexcept {
         if (!__prepare_activating_removal__(id))
             return;
     }
-    // Callback-free cores need no hash lookup.
-    if (!_actor_callbacks.empty())
-        __unregisterCallback(id);
-    unregisterEvents(id);
+    // In no slot: removed already, or refused by its own admission, whose rollback drops what the core holds of it.
     if (Actor *const actor = __actor_slot__(id)) {
         // Catch-all cancel-on-destroy: every destruction path funnels through here
         // (kill, onInit failure, engine shutdown). Cancelling the scope wakes scoped
@@ -1414,6 +1412,11 @@ VirtualCore::removeActor(ActorId const id, DownReason const reason) noexcept {
         std::unique_ptr<Actor> dying = std::move(bank[slot]);
         --_actor_count;
         dying.reset(); // re-entrant admission cannot take this Retiring slot
+        // Its tick and its handlers, once: its scope's hooks and its destructor may have registered some, and nothing
+        // is dispatched before the core's loop goes on. Callback-free cores need no hash lookup.
+        if (!_actor_callbacks.empty())
+            __unregisterCallback(id);
+        unregisterEvents(id);
         // The detached Retiring slot cannot be reused or released by a nested removal.
         // Its metadata may have moved while the destructor admitted other actors.
         _ids.finish_retirement(id, service, slot);
