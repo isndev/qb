@@ -757,3 +757,40 @@ qb_io_session_name_contract(pending-read "pendingRead.. counts the input a sessi
 qb_io_session_name_contract(append "append.. takes what a session's stream brings")
 qb_io_session_name_contract(process "process.. frames what a session's stream brought")
 qb_io_session_name_contract(dispose "dispose.. ends a QUIC session")
+# uri-tables (Huly QB-1284): the constants of uri.cpp hold no pointer, which a loader would have to write before main:
+# uri.cpp alone -- the library has it in io.cpp's object -- compiled as the suite is, its object read with readelf, or with
+# dumpbin for MSVC and clang-cl, beside a control that holds one (build-contracts/uri-tables/check.cmake). Not registered
+# where neither reads the objects -- Mach-O; link-time optimization, whose objects hold no data yet --, nor for a coverage
+# build, whose report would count uri.cpp twice. The source has the same tables there.
+set(_qb_uri_tables_tool "")
+set(_qb_uri_tables_kind "")
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    get_filename_component(_qb_uri_tables_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+    find_program(QB_DUMPBIN_EXECUTABLE dumpbin HINTS "${_qb_uri_tables_linker_dir}")
+    set(_qb_uri_tables_kind dumpbin)
+    set(_qb_uri_tables_tool "${QB_DUMPBIN_EXECUTABLE}")
+elseif(UNIX AND NOT APPLE)
+    set(_qb_uri_tables_kind readelf)
+    set(_qb_uri_tables_tool "${CMAKE_READELF}")
+endif()
+if(_qb_uri_tables_tool AND NOT QB_ENABLE_LTO AND NOT QB_COVERAGE_COMPILE_OPTS)
+    add_library(qb-io-test-unit-uri-tables-object OBJECT "${QB_ROOT_DIR}/src/qb/io/uri.cpp")
+    add_library(qb-io-test-unit-uri-tables-control OBJECT build-contracts/uri-tables/control.cpp)
+    foreach(_qb_uri_tables_unit object control)
+        _qb_apply_target_properties(qb-io-test-unit-uri-tables-${_qb_uri_tables_unit})
+        qb_apply_test_werror(qb-io-test-unit-uri-tables-${_qb_uri_tables_unit})
+        target_link_libraries(qb-io-test-unit-uri-tables-${_qb_uri_tables_unit} PRIVATE ${PROJECT_NAME})
+    endforeach()
+    add_test(NAME qb-io-test-unit-uri-tables
+             COMMAND "${CMAKE_COMMAND}" "-DOBJECT=$<TARGET_OBJECTS:qb-io-test-unit-uri-tables-object>"
+                     "-DCONTROL=$<TARGET_OBJECTS:qb-io-test-unit-uri-tables-control>" "-DTOOL=${_qb_uri_tables_tool}"
+                     "-DTOOL_KIND=${_qb_uri_tables_kind}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/uri-tables/check.cmake")
+    set_tests_properties(qb-io-test-unit-uri-tables PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
+else()
+    qb_status_message("qb-io-test-unit-uri-tables not registered: no readelf or dumpbin that reads this build's objects")
+endif()
+unset(_qb_uri_tables_tool)
+unset(_qb_uri_tables_kind)
+unset(_qb_uri_tables_linker_dir)
+unset(_qb_uri_tables_unit)

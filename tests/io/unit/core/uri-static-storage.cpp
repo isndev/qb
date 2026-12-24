@@ -143,6 +143,9 @@ TEST(UriStaticStorage, ASchemeHasItsPortInAnyCaseAndNoOtherSchemeHasIt) {
     for (auto const &[name, port] : schemes) {
         const std::string scheme{name};
         EXPECT_EQ(port_of(scheme), port) << scheme;
+        if (const uri read{scheme + "://h/"}; !port.empty()) {
+            EXPECT_STREQ(read.port().data(), port.data()) << scheme; // a NUL ends a default port, as in 3.3.0
+        }
         std::string all = scheme;
         for (char &c : all)
             c = upper(c);
