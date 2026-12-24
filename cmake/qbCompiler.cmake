@@ -489,7 +489,7 @@ if(QB_SANITIZE)
             "-g"                        # symbolized reports
         )
         list(APPEND QB_SANITIZE_LINK_OPTS "-fsanitize=${QB_SANITIZE}")
-        qb_status_message("Sanitizers enabled: ${QB_SANITIZE}")
+        include("${CMAKE_CURRENT_LIST_DIR}/qbSanitizerCheck.cmake") # asks the compiler: says so, or stops
     elseif(QB_COMPILER_MSVC)
         # MSVC only ships AddressSanitizer.
         if(QB_SANITIZE MATCHES "address")
