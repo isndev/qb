@@ -135,11 +135,15 @@ private:
     // read, which gives back the whole of what it was handed -- the frames it consumes after the close are counted
     // once. A stack, not one session: a handler of one session that feeds another (a facade of one's own) left the
     // outer read's input to be given back at its close and again by that read.
+    struct opened_stream {
+        stream_key key;
+        bool       cleared = false; ///< its connection's sessions were cleared under its creation hook
+    };
     struct feed_frame {
         StreamSession const *session;
         bool                 forgotten;
         feed_frame          *prev;
-        stream_key const    *opening = nullptr; ///< no read, `session` nullptr: a creation hook runs for that stream (admit_new_session())
+        opened_stream       *opening = nullptr; ///< no read, `session` nullptr: a creation hook runs for that stream (admit_new_session())
     };
     feed_frame *_feeding = nullptr;
     // The sessions the application took out of the registry (`unregisterSession()`) while their stream went on, held
@@ -405,6 +409,7 @@ public:
 
     void
     clearSessions() noexcept {
+        cleared_under_a_hook_(nullptr);
         // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
         for (auto &[key, session] : _sessions)
             set_stream_gone(*session); // one the application still holds: nothing of its stream is ours any more
@@ -421,6 +426,7 @@ public:
 
     void
     clearSessions(std::uint64_t connection_id) noexcept {
+        cleared_under_a_hook_(&connection_id);
         // Each session let go is released under a frame of its own (let_go(), Huly QB-1284): its destructor is the program's.
         // A connection's close reads its own streams' entries (Huly QB-1284): the stream ids the index keeps for it, each
         // looked up in the three tables -- the sessions, the ended streams, the sessions taken out --, nothing the other
@@ -494,7 +500,7 @@ protected:
     feed_stream_data(event::stream_data const &ev, Credit &&credit) {
         auto          framed = framed_call(credit); // the program's own: each call under a frame of the endpoint
         std::uint64_t later  = 0;
-        const fed     how    = feed_session(ev, nullptr, framed, later, [] { return true; });
+        const fed     how    = feed_session(ev, nullptr, framed, later, no_transport{});
         if (later > 0)
             framed(ev.connection_id, ev.id, later); // no endpoint, no reset: given back at once
         return how == fed::taken;
@@ -651,7 +657,7 @@ protected:
      * @brief The session of a stream the application opened (`open_*_stream_session()`), registered -- or refused: the
      *        cap, its creation hook removed it or threw.
      * @details A refused stream is not left open, its id known to nobody: it is reset with code `1`, and
-     *          remembered as ended -- as the data path's refusal is -- before the reset, whose own close
+     *          remembered as ended -- as the data path's refusal is, by its admission -- before the reset, whose own close
      *          forgets it. One call of the endpoint: what a handler under it throws -- under a send the creation hook
      *          makes, under the refusal's reset -- goes on once the registration is done, never from inside the hook,
      *          where it would refuse a session for what another handler threw.
@@ -659,18 +665,13 @@ protected:
     template <typename Endpoint>
     [[nodiscard]] StreamSession *
     open_stream_session(Endpoint &ep, std::uint64_t connection_id, std::uint64_t stream_id) {
-        auto        call    = call_on(ep);
-        const auto  epoch   = epoch_of(ep);
-        auto *const session = registerSession(connection_id, stream_id);
+        auto                          call = call_on(ep);
+        const its_transport<Endpoint> here{ep, epoch_of(ep)};
+        const auto [session, resets] = admit_opened(connection_id, stream_id, here);
         // Not when its creation hook ended the transport it began on: connection 0 may be another one now, whose stream
-        // of the same id this mark and reset would end.
-        if (!session && epoch_of(ep) == epoch) [[unlikely]] {
-            // Marked only while a close is still to come, which takes the mark away: not a stream the hook reset, its
-            // close told, nor one of a connection the hook closed.
-            if (!_closed_under_its_hook && !peer_gone(ep, connection_id))
-                mark_ended({connection_id, stream_id}, ended_stream::reset);
+        // of the same id this reset would end.
+        if (resets && here()) [[unlikely]]
             ep.reset_stream(connection_id, stream_id, 1);
-        }
         call.finish();
         return session;
     }
@@ -822,11 +823,9 @@ private:
             if (epoch_of(ep) == epoch)
                 ep.stop_stream(connection_id, stream_id, 0);
         };
-        const auto same = [&ep, epoch] {
-            return epoch_of(ep) == epoch;
-        };
-        std::uint64_t later = 0; // what a session the read ended held: given back after the reset
-        const fed     how   = feed_session(ev, stop, give, later, same);
+        const its_transport<Endpoint> same{ep, epoch};
+        std::uint64_t                 later = 0; // what a session the read ended held: given back after the reset
+        const fed                     how   = feed_session(ev, stop, give, later, same);
         // Its creation hook or its session's handlers ended the transport the read began on: nothing of this stream is
         // the connection's that is the endpoint's now -- no reset, no credit, no hand-over, and the endpoint is not
         // told the old connection's data.
@@ -935,6 +934,50 @@ private:
     }
 
 private:
+    /// The transport an admission began on: whether it is still the endpoint's, and whether a refused stream of a
+    /// connection is still to close there. Not when the connection's sessions were cleared under the stream's creation
+    /// hook (`cleared`) by its close or its listener's, told there: nothing more of it comes, and a mark would stay. The
+    /// endpoint, a server of qb's, tells that close from a clear of the program's: the peer is gone from it, or it is
+    /// closed. An endpoint of one's own is asked for its epoch alone.
+    template <typename Endpoint>
+    struct its_transport {
+        Endpoint     &endpoint;
+        std::uint64_t epoch;
+
+        [[nodiscard]] bool
+        operator()() const noexcept {
+            return epoch_of(endpoint) == epoch;
+        }
+        [[nodiscard]] bool
+        holds(std::uint64_t connection_id, bool cleared) const noexcept {
+            if constexpr (detail::on_qbs_endpoint<Endpoint>) {
+                using qbs      = detail::endpoint_of<Endpoint>;
+                auto const &ep = static_cast<qbs const &>(endpoint);
+                if (cleared && ep.server_role() && connection_id != 0
+                    && (!ep.is_connected_peer(connection_id) || ep.current_state() == qbs::state::closed))
+                    return false;
+            }
+            return (*this)();
+        }
+    };
+    /// A registry fed with no endpoint: nothing ends under it, and a refused stream is remembered.
+    struct no_transport {
+        [[nodiscard]] constexpr bool
+        operator()() const noexcept {
+            return true;
+        }
+        [[nodiscard]] constexpr bool
+        holds(std::uint64_t, bool) const noexcept {
+            return true;
+        }
+    };
+    /// An admission whose refusal resets nothing (`registerSession()`): its stream is not remembered.
+    struct no_mark {
+        [[nodiscard]] constexpr bool
+        holds(std::uint64_t, bool) const noexcept {
+            return false;
+        }
+    };
     /// What feeding a stream's data did (`feed_session()`).
     enum class fed : std::uint8_t {
         taken,   ///< Its session took it: the hand-over of the stream's session follows -- of the one its handler registered
@@ -956,8 +999,8 @@ private:
     /// `stop` stops the peer's half of a stream the read remembers as finished (`nullptr`: no endpoint to stop it).
     /// What a session the read ends still held is added to `later`: the facade gives it back after its reset of the
     /// stream (fed::refused, fed::ended); a finished stream's is given back here, after its stop.
-    /// `same` says whether the transport the read began on is still the endpoint's: a creation hook that ended it -- a
-    /// connect() from the close's handler -- left nothing to mark here, the stream being another
+    /// `same` says whether the transport the read began on is still the endpoint's (`its_transport`): a creation hook that
+    /// ended it -- a connect() from the close's handler -- left nothing to mark here, the stream being another
     /// connection's.
     template <typename Stop, typename Credit, typename Same>
     [[nodiscard]] QB_GNU_ALWAYS_INLINE fed
@@ -998,18 +1041,16 @@ private:
         // One admission, and the owner it returns keeps the session alive across the protocol's handlers. What a
         // session taken out of this stream owed is given back once the new one is admitted.
         std::uint64_t      owed = 0;
-        const kept_session keep_alive{*this, admit_session(ev.connection_id, ev.id, owed)}; // released under a frame
+        const kept_session keep_alive{*this, admit_session(ev.connection_id, ev.id, owed, same)}; // released under a frame
         if (owed > 0) [[unlikely]]
             credit(ev.connection_id, ev.id, owed);
         if (!keep_alive.shared()) {
-            // Refused here -- the cap, a creation hook that removed it or threw --: the facade resets the stream, so it is
-            // remembered as ended, and what the batch still holds for it is dropped, not refused (reset) again. Not at
-            // stream_started, where nothing resets it: its first data admits it again, as after a hook that removed it.
+            // Refused here -- the cap, a creation hook that removed it or threw --: the facade resets the stream, so its
+            // admission remembered it as ended, and what the batch still holds for it is dropped, not refused (reset)
+            // again. Not at stream_started, where nothing resets it: its first data admits it again, as after a hook that
+            // removed it.
             if (!same()) [[unlikely]]
                 return fed::gone; // its hook ended the transport the read began on
-            // Nothing was owed to an admission a hook refused: a stream still a session's taken out is answered above.
-            if (!_closed_under_its_hook) // else reset by the hook, its close told: no other comes to take a mark away
-                mark_ended({ev.connection_id, ev.id}, ended_stream::reset);
             return fed::refused;
         }
         auto *session = keep_alive.shared().get();
@@ -1996,25 +2037,30 @@ private:
     /// is done -- a credit made here drained the endpoint's events before the new session existed.
     ///
     /// The lookup of a stream already admitted -- every data event after a stream's first -- is in line; the admission
-    /// of a new one is out of line (`admit_new_session()`).
+    /// of a new one is out of line (`admit_new_session()`), and marks the stream it refuses when `marks` says so.
+    template <typename Marks = no_mark>
     [[nodiscard]] QB_GNU_ALWAYS_INLINE std::shared_ptr<StreamSession>
-                                       admit_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
+    admit_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed, Marks marks = {}) {
         // The lookup comes first: the cap limits admission, never a stream it already admitted.
         if (auto it = _sessions.find(stream_key{connection_id, stream_id}); it != _sessions.end()) [[likely]]
             return it->second;
-        return admit_new_session(connection_id, stream_id, owed);
+        return admit_new_session(connection_id, stream_id, owed, marks);
     }
 
-    /// `admit_session()` for a stream the registry holds no session of.
+    /// `admit_session()` for a stream the registry holds no session of. A refused stream its caller resets is remembered as
+    /// ended here, as it is refused, while a close that takes the mark away is still to come: `marks` says that its
+    /// connection is still there, the frame of its creation hook that its close was not told. Nothing of the program runs
+    /// between that answer and the mark, and what runs after -- a credit's drain, a destructor, other admissions -- finds
+    /// the mark made.
+    template <typename Marks>
     [[nodiscard]] std::shared_ptr<StreamSession>
-    admit_new_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed) {
+    admit_new_session(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t &owed, Marks marks) {
         const stream_key key{connection_id, stream_id};
-        if constexpr (qb::has_on<Derived, StreamSession &>)
-            _closed_under_its_hook = false;
-        if (_ending || is_ended_stream(connection_id, stream_id)) [[unlikely]]
-            return nullptr; // its session ended -- a server-associated one is forgotten at once --, or the registry ends
-        if (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions)
-            return nullptr;
+        // Its session ended -- a server-associated one is forgotten at once --, the registry ends, or the cap.
+        if (_ending || is_ended_stream(connection_id, stream_id) || (_max_stream_sessions > 0 && _sessions.size() >= _max_stream_sessions))
+            [[unlikely]] {
+            return refuse_(key, marks);
+        }
         if constexpr (tracks_stream()) {
             const auto collect_owed = [&owed](std::uint64_t, std::uint64_t, std::uint64_t bytes) noexcept {
                 owed += bytes;
@@ -2048,8 +2094,8 @@ private:
 
         if constexpr (qb::has_on<Derived, StreamSession &>) {
             // Until the answer: the stream's whole close, told under the hook, under the disposal of a session it left
-            // refused or under the release of its last owner, is told to a refusal, which then leaves no mark.
-            const stream_key    opened = key; // what the frame points at: `key` itself need not be in memory
+            // refused or under the release of its last owner, is told to this frame, and a refusal then leaves no mark.
+            opened_stream       opened{key}; // what the frame points at: `key` itself need not be in memory
             feed_frame          opening{nullptr, false, _feeding, &opened};
             const feeding_scope running{*this, opening};
             // What the hook throws is contained here (Huly QB-1283): unwound, it left the session registered and half
@@ -2061,21 +2107,33 @@ private:
                 forget_taken_out(key, session.get()); // a hook that took it out: refused, no session taken out to keep
                 refuse_on_hook_exception(key);
                 release_under_a_frame(std::move(session)); // the last owner, when the refusal let it go (Huly QB-1284)
-                _closed_under_its_hook = opening.forgotten;
+                if (!opening.forgotten)
+                    refuse_(key, marks, opened.cleared);
                 return nullptr;
             }
             // The hook may unregister this session, clear the registry or install another session
             // under the key: report what the registry holds now, not the local owner. One the hook took out is refused,
             // no session taken out to keep: this frame's owner was what made it look held.
-            auto held = _sessions.find(key);
-            if (held == _sessions.end() || held->second != session)
-                forget_taken_out(key, session.get());
-            auto kept = held == _sessions.end() ? nullptr : held->second;
+            if (const auto held = _sessions.find(key); held != _sessions.end() && held->second == session) [[likely]]
+                return session;
+            forget_taken_out(key, session.get());
             release_under_a_frame(std::move(session)); // the last owner, when the hook took it out (Huly QB-1284)
-            _closed_under_its_hook = opening.forgotten;
-            return kept;
+            if (const auto held = _sessions.find(key); held != _sessions.end())
+                return held->second; // another session the hook installed
+            if (!opening.forgotten)
+                refuse_(key, marks, opened.cleared);
+            return nullptr;
         }
         return session;
+    }
+
+    /// A refusal's answer, no session: its stream remembered as ended when a close of it is still to come (`marks`).
+    template <typename Marks>
+    std::nullptr_t
+    refuse_(stream_key const &key, Marks marks, bool cleared = false) noexcept {
+        if (marks.holds(key.connection_id, cleared))
+            mark_ended(key, ended_stream::reset);
+        return nullptr;
     }
 
     static void
@@ -2251,7 +2309,6 @@ private:
     std::size_t                                                                          _indexed     = 0;
     bool                                                                                 _index_whole = true;
     bool                                                                                 _ending      = false; ///< end_() began
-    bool _closed_under_its_hook = false; ///< the last admission was refused, its stream's whole close told before the answer
 
     friend struct detail::disposal<io_handler>;
     detail::disposal<io_handler> *_disposing = nullptr;
@@ -2547,19 +2604,64 @@ private:
             return;
         const stream_key key{ev.connection_id, ev.id};
         for (auto *frame = _feeding; frame; frame = frame->prev)
-            if (frame->opening && *frame->opening == key)
+            if (frame->opening && frame->opening->key == key)
                 frame->forgotten = true;
     }
-    /// Whether the endpoint is a server of qb's that holds no such peer: its close was told, and nothing more of its
-    /// streams comes. An endpoint of one's own is not asked.
+    /// The sessions of a connection, or of every one (nullptr), cleared: told to the creation hooks on the stack that run
+    /// for a stream of it (`opened_stream`). A facade that declares no creation hook has none.
+    QB_GNU_ALWAYS_INLINE void
+    cleared_under_a_hook_(std::uint64_t const *connection_id) noexcept {
+        if constexpr (qb::has_on<Derived, StreamSession &>)
+            if (_feeding) [[unlikely]]
+                tell_the_hooks_cleared_(connection_id);
+    }
+    QB_NOINLINE QB_COLD void
+    tell_the_hooks_cleared_(std::uint64_t const *connection_id) noexcept {
+        for (auto *frame = _feeding; frame; frame = frame->prev)
+            if (frame->opening && (!connection_id || frame->opening->key.connection_id == *connection_id))
+                frame->opening->cleared = true;
+    }
+    /// The session of a stream the application opened, and whether its stream is to be reset: refused, or lost since.
+    struct opened {
+        StreamSession *session;
+        bool           resets;
+    };
+    /// `registerSession()` for that stream. What a session taken out of it owed is given back once the new one is
+    /// registered, as there: outside a dispatch that credit drains the endpoint's events.
     template <typename Endpoint>
-    [[nodiscard]] static bool
-    peer_gone(Endpoint &ep, std::uint64_t connection_id) noexcept {
-        if constexpr (detail::on_qbs_endpoint<Endpoint>) {
-            auto const &endpoint = static_cast<detail::endpoint_of<Endpoint> const &>(ep);
-            return endpoint.server_role() && connection_id != 0 && !endpoint.is_connected_peer(connection_id);
-        } else
-            return false;
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE opened
+    admit_opened(std::uint64_t connection_id, std::uint64_t stream_id, its_transport<Endpoint> const &here) {
+        std::uint64_t  owed     = 0;
+        decltype(auto) admitted = admit_session(connection_id, stream_id, owed, here);
+        if constexpr (tracks_stream()) {
+            if (owed > 0) [[unlikely]]
+                return credit_opened(connection_id, stream_id, owed, admitted, here);
+        }
+        return {admitted.get(), !admitted}; // the registry's: nothing of the program ran since
+    }
+    /// The credit owed on a stream just opened, then what its drain left of the stream. A refusal was marked before it. A
+    /// session the drain took out leaves its stream refused, marked now; one whose stream closed whole there, or is another
+    /// session's by now, leaves nothing to mark nor to reset. Only qb's own sessions owe: each knows whether its stream is
+    /// gone (`stream_gone()`).
+    template <typename Endpoint>
+    [[nodiscard]] QB_NOINLINE QB_COLD opened
+    credit_opened(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t owed, std::shared_ptr<StreamSession> session,
+                  its_transport<Endpoint> const &here) {
+        const kept_session admitted{*this, std::move(session)}; // released under a frame
+        if (here())
+            give_back_through_facade(connection_id, stream_id, owed);
+        if (!admitted.shared())
+            return {nullptr, true};
+        if (auto *const registered = admitted.still_registered())
+            return {registered, false};
+        if (stream_gone(*admitted.shared()))
+            return {nullptr, false};
+        if (here()) {
+            const stream_key key{connection_id, stream_id};
+            forget_taken_out(key, admitted.shared().get()); // as one its creation hook took out: refused, reset here alone
+            mark_ended(key, ended_stream::reset);
+        }
+        return {nullptr, true};
     }
 
     template <typename, typename, typename>
