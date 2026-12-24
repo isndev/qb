@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <concepts>
 #include <cstdint>
 #include <list>
 #include <exception>
@@ -38,6 +39,16 @@
 
 namespace qb::io::async::quic {
 
+namespace detail {
+/// The events the endpoint tells: its own nine types, and no type of the program's. What the endpoint's member
+/// template `dispatch(Event &&)` takes.
+template <typename Event>
+concept endpoint_event =
+    std::same_as<Event, event::connected> || std::same_as<Event, event::connection_closed> || std::same_as<Event, event::stream_started>
+    || std::same_as<Event, event::stream_data> || std::same_as<Event, event::stream_data_acked> || std::same_as<Event, event::stream_closed>
+    || std::same_as<Event, event::datagram> || std::same_as<Event, event::stream_limit_raised> || std::same_as<Event, event::peer_stop_sending>;
+} // namespace detail
+
 /// A QUIC endpoint, destroyed from outside its own frames. A class derived from it that runs the program's code, then
 /// reads its own state, takes a `handler_frame` around that call or says such a destruction is undefined (`handler_frame`).
 class endpoint {
@@ -48,9 +59,6 @@ private:
     qb::io::quic::settings                 _settings;
     mutable qb::io::quic::stats            _stats; ///< the last reading of the backend's figures (`stats()`)
     std::unique_ptr<qb::io::quic::backend> _backend;
-    // The backend hands over a whole vector. Keep it intact instead of growing a queue per datagram.
-    // Only a backlog needs another node. Acquire it before the backend gives up any packets;
-    // keep two empty nodes for subsequent batches and drains that return nothing.
     /// What a drain fetched from its backend, in the drain's frame: nearly every drain fetches nothing, and the end of
     /// that empty vector is two tests when it is in line. Under g++ its destructor is forced there with all it calls:
     /// g++ spends one inline budget a unit, and left the vector's own out of line in some -- a call and a loop's frame
@@ -65,6 +73,9 @@ private:
         }
     };
 
+    // The backend hands over a whole vector. Keep it intact instead of growing a queue per datagram.
+    // Only a backlog needs another node. Acquire it before the backend gives up any packets;
+    // keep two empty nodes for subsequent batches and drains that return nothing.
     struct packet_queue {
         using batch = std::vector<qb::io::quic::packet>;
         batch       current;
@@ -2669,8 +2680,14 @@ protected:
     /// names, in any class. Nothing of the endpoint runs between such a call and the handler: an endpoint destroyed by
     /// it is refused where the nearest frame under the call ends -- a dispatch the endpoint made, a call of it --, and
     /// by nothing when the class called from outside every frame.
+    ///
+    /// It takes the endpoint's own events and no other type (`detail::endpoint_event`): 3.3.0 had no `dispatch` that
+    /// took a type of the program's, and a class written against it -- `using endpoint::dispatch;` beside a `dispatch`
+    /// of its own for a type of its own, called with a temporary -- reaches its own function. Taking every type, this
+    /// template took that temporary before the class's `const &` overload, and the class was refused inside this
+    /// header, where no handler of the endpoint takes the type.
     template <typename Event>
-    requires(!std::is_lvalue_reference_v<Event>)
+    requires(!std::is_lvalue_reference_v<Event> && detail::endpoint_event<std::remove_cv_t<Event>>)
     void
     dispatch(Event &&event) {
         own_frame frame{*this};
