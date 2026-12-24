@@ -233,7 +233,7 @@ struct Pair {
                 ended |= event.type == qb::io::quic::backend_event::kind::connection_closed;
             }
         }
-        return client_connected && server_connected;
+        return client_connected && server_connected && !ended; // told connected and closed in one turn: there is no connection
     }
 
     void
@@ -2045,8 +2045,9 @@ namespace quic_native_alloc_failure_test {
 
 /// `text`, sent by `client` on a stream it opens, read by `server`, whose events alone are drained: it writes nothing, so
 /// its acknowledgement stays owed. A send the library holds back for its pacing leaves at the client's own next deadline,
-/// where its timer is served. Returns the connection and the stream as the server told them, or none: past kHang, or when the server
-/// told a close first. `stops` sees this thread's.
+/// where its timer is served. Returns the connection and the stream as the server told them, or none: past kHang, or when either
+/// side told a close first -- a client's close not drained stays due at once, and the loop would turn without a sleep. `stops` sees
+/// this thread's.
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>>
 read_and_not_answered(qb::io::quic::backend &client, qb::io::quic::backend &server, std::string const &text,
                       qb::io::test::stop_witness &stops) {
@@ -2062,6 +2063,9 @@ read_and_not_answered(qb::io::quic::backend &client, qb::io::quic::backend &serv
             if (event.type == qb::io::quic::backend_event::kind::connection_closed)
                 return std::nullopt;
         }
+        for (auto const &event : client.drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                return std::nullopt;
         if (std::chrono::steady_clock::now() >= give_up)
             return std::nullopt;
         const auto due = std::min(client.next_timeout(), give_up);
