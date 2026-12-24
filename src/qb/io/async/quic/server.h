@@ -24,7 +24,7 @@ protected:
     /// its own; its own work after a drain, sends included, goes in `settled()`.
     void
     drained() final {
-        handler_type::settle_taken_out_streams(static_cast<endpoint &>(*this), this->server_role());
+        handler_type::__settle_taken_out_streams__(static_cast<endpoint &>(*this), this->server_role());
         settled();
     }
 
@@ -88,8 +88,8 @@ protected:
     void
     dispatch(event::stream_data const &ev) override {
         // Fed to its session, the session's output handed over; refused, or for a stream whose session ended, the
-        // endpoint is not told (io_handler::admit_stream_data, Huly QB-1283).
-        if (!handler_type::admit_stream_data(static_cast<endpoint &>(*this), ev, this->server_role()))
+        // endpoint is not told (io_handler::__admit_stream_data__, Huly QB-1283).
+        if (!handler_type::__admit_stream_data__(static_cast<endpoint &>(*this), ev, this->server_role()))
             return;
         if constexpr (requires(Derived &derived, event::stream_data const &event) { derived.on(event); })
             static_cast<Derived &>(*this).on(ev);
@@ -104,7 +104,7 @@ protected:
     void
     dispatch(event::stream_closed const &ev) override {
         const auto epoch = this->transport_epoch();
-        handler_type::forget_stream(static_cast<endpoint &>(*this), ev, this->server_role()); // its session, and its end (Huly QB-1283)
+        handler_type::__forget_stream__(static_cast<endpoint &>(*this), ev, this->server_role()); // its session, and its end (Huly QB-1283)
         if (this->transport_epoch() != epoch) [[unlikely]]
             return; // a stop or a reset under it ended the transport: the event is the old connection's
         if constexpr (requires(Derived &derived, event::stream_closed const &event) { derived.on(event); })

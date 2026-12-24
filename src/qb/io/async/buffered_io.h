@@ -380,7 +380,7 @@ public:
                 _protocol->not_ok();
                 _system_error = 0;
                 _reason       = -2;
-                end_dispatch();
+                qb_buffered_io_::end_dispatch(*this);
                 return false;
             }
 
@@ -403,7 +403,7 @@ public:
             if (unlikely(_reason)) {
                 if (likely(old_should_flush))
                     static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
-                end_dispatch();
+                qb_buffered_io_::end_dispatch(*this);
                 return static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0;
             }
 
@@ -413,19 +413,19 @@ public:
                 if (likely(old_should_flush))
                     static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
                 if (static_cast<detail::write_part_t<_Derived> &>(derived()).pendingWrite() > 0) {
-                    end_dispatch();
+                    qb_buffered_io_::end_dispatch(*this);
                     return true;
                 }
                 _system_error = 0;
                 _reason       = -1;
-                end_dispatch();
+                qb_buffered_io_::end_dispatch(*this);
                 return false;
             }
 
             if (likely(old_should_flush))
                 static_cast<detail::stream_part_t<_Derived> &>(derived()).flush(ret);
         }
-        end_dispatch();
+        qb_buffered_io_::end_dispatch(*this);
 
         if constexpr (qb::has_on<_Derived, event::pending_read> || qb::has_on<_Derived, event::eof>) {
             // A throw ends the object (`handler_error`), answered as the message path answers a reason: the caller
@@ -540,14 +540,6 @@ public:
     }
 
 protected:
-    /// The dispatch is over: the protocols a clear_protocols() retired in it end now, with the dispatch flag still set
-    /// (what their destructors saw when the clear destroyed at once -- Huly QB-1278); then the flag clears.
-    void
-    end_dispatch() noexcept {
-        (void) _protocol_list.end_dispatch<&buffered_io::_protocol_list, &buffered_io::_on_message>(true, *this);
-        _on_message = false;
-    }
-
     void
     reset_buffered_io_state() noexcept {
         // Not the dispatch flag: it is process_input()'s own, and a handler that resets its component is still
@@ -563,6 +555,14 @@ protected:
 template <typename _Derived>
 struct buffered_io<_Derived>::qb_buffered_io_ {
     bool _input_returned = false; // QUIC credit claimed by a read or hand-over on disposal
+
+    /// The dispatch is over: the protocols a clear_protocols() retired in it end now, with the dispatch flag still set
+    /// (what their destructors saw when the clear destroyed at once -- Huly QB-1278); then the flag clears.
+    static void
+    end_dispatch(buffered_io &self) noexcept {
+        (void) self._protocol_list.end_dispatch<&buffered_io::_protocol_list, &buffered_io::_on_message>(true, self);
+        self._on_message = false;
+    }
 
     /// Whether this is a QUIC server's session whose server let it go -- unregistered, its stream closed, its
     /// connection's sessions cleared -- while someone else owned it, and was destroyed since (Huly QB-1284).
