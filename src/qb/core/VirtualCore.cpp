@@ -834,7 +834,7 @@ VirtualCore::__pump_activations__() {
             continue;
         Activation &act = *taken;
 
-        const bool dying      = _dying_with_frame.erase(id) != 0;
+        const bool dying      = !_dying_with_frame.empty() && _dying_with_frame.erase(id) != 0;
         const bool overflowed = act.overflowed(); // the stash overflowed: failed, whatever it returned
         // Read the init verdict (frame is done): a `co_return false`, a throw or a cancellation is "not successful".
         bool ok    = false;
