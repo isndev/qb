@@ -91,18 +91,25 @@ abort_accepted(tcp::socket &sock, unsigned long const reason, bool const no_cont
 /// what OpenSSL queues here is the session's and goes with the scope, so a connection accepted or refused leaves the
 /// thread's queue as it found it. 3.3.0 left an entry there for each one accepted, and a thread that only accepts
 /// never emptied it. SSL_set_accept_state() returns nothing: an allocation refused inside it is told by the queue
-/// alone, and leaves a session whose next use reads a null pointer inside libssl -- such a session is let go of.
+/// alone, and leaves a session whose next use reads a null pointer inside libssl -- such a session is let go of. The
+/// call has a scope of its own: what stands above ITS mark is what it queued, whatever a served SSL_new() left before
+/// it, the same code included.
 SSL *
 accepted_session(SSL_CTX *const context, ::socket_type const descriptor, unsigned long &reason) noexcept {
     const qb::detail::openssl_error_scope errors;
     SSL *const                            session = SSL_new(context);
+    reason                                        = 0;
     if (session != nullptr) {
-        const unsigned long served = errors.code(); // what a served SSL_new() left, were it to leave any
-        SSL_set_accept_state(session);
-        if (errors.code() == served && qb::io::ssl::attach_socket(session, descriptor))
+        {
+            const qb::detail::openssl_error_scope state;
+            SSL_set_accept_state(session);
+            reason = state.code();
+        }
+        if (reason == 0 && qb::io::ssl::attach_socket(session, descriptor))
             return session;
     }
-    reason = errors.code();
+    if (reason == 0)
+        reason = errors.code();
     SSL_free(session);
     return nullptr;
 }
