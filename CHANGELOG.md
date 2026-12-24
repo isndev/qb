@@ -2091,6 +2091,14 @@ policy.
     followed, the object stayed connected, and an operand chained to `publish()` passed no admission at all. Past
     `MaxDatagramSize` the object goes on. A datagram object's `on(message)` handler that throws has a raw build it left
     open cut, never sent in part.
+  - **Cost.** A publish expression of one operand and its `write()`, outside a handler, execute 365 instructions
+    where 3.3.0 executed 237 (the library alone, macOS arm64, counted by single-stepping: no system call is in the
+    count). 66 of the 128 are two reads of the count of exceptions in flight, at the expression's beginning and at its
+    end: what tells an expression that unwinds from one that ends, and lets a datagram built in a destructor during an
+    unwinding leave. The rest seals the datagram, asks the loop -- and whether its head is an AF_UNIX one, which asks
+    for a pass --, and keeps the socket's arguments for the one retry a connected BSD socket needs. In a handler, a
+    request and its answer of one operand cost 946 against 909; an answer of four operands and one by `publish_to()`
+    cost LESS than in 3.3.0 (1317 against 1411, 703 against 760).
   - An expression asks its loop for writability for what it took and is still queued, never for an empty queue, never
     for a datagram it cut, and never of an object that is ending. A publish expression must not contain a `co_await`,
     nor an operand that runs the loop (a nested `run()`): its datagram may be split where the loop ran. A build without
