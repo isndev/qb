@@ -50,6 +50,7 @@
  */
 
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <set>
@@ -63,11 +64,16 @@
 #include <gtest/gtest.h>
 
 #include <openssl/bio.h>
+#include <openssl/core.h>
+#include <openssl/core_dispatch.h>
+#include <openssl/core_names.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/evperr.h>
+#include <openssl/params.h>
 #include <openssl/pem.h>
 #include <openssl/proverr.h>
+#include <openssl/provider.h>
 #include <openssl/rsa.h>
 #include <openssl/rsaerr.h>
 #include <openssl/sslerr.h>
@@ -250,6 +256,116 @@ TEST(CryptoReachableEdgesTest, AnIteratedDigestIsTheDigestOfTheDigest) {
             EXPECT_EQ(row.second.second(none, 0), row.second.second(again, 1)) << "no iteration is one, a stream";
         }
     }
+}
+
+/// A digest of the program's own, served by a provider built into a library context of the test. One of its updates is
+/// refused the way a provider in its error state refuses one -- an entry queued, 0 answered --, every other call
+/// served. Its eight octets say how many updates it was given: '3' eight times after three.
+struct refusing_digest {
+    std::size_t               updates = 0;
+    static inline std::size_t refused = 0; ///< the update refused, counted from 1; 0: none
+
+    static void *
+    make(void *) {
+        return new (std::nothrow) refusing_digest;
+    }
+    static void
+    drop(void *state) {
+        delete static_cast<refusing_digest *>(state);
+    }
+    static int
+    begin(void *state, const OSSL_PARAM[]) {
+        static_cast<refusing_digest *>(state)->updates = 0;
+        return 1;
+    }
+    static int
+    update(void *state, const unsigned char *, std::size_t) {
+        if (++static_cast<refusing_digest *>(state)->updates != refused)
+            return 1;
+        ERR_raise(ERR_LIB_PROV, ERR_R_OPERATION_FAIL);
+        return 0;
+    }
+    static int
+    end(void *state, unsigned char *out, std::size_t *written, std::size_t room) {
+        if (room < 8)
+            return 0;
+        std::memset(out, '0' + static_cast<int>(static_cast<refusing_digest *>(state)->updates), 8);
+        *written = 8;
+        return 1;
+    }
+    static int
+    constants(OSSL_PARAM params[]) {
+        OSSL_PARAM *const block = OSSL_PARAM_locate(params, OSSL_DIGEST_PARAM_BLOCK_SIZE);
+        OSSL_PARAM *const size  = OSSL_PARAM_locate(params, OSSL_DIGEST_PARAM_SIZE);
+        return (block == nullptr || OSSL_PARAM_set_size_t(block, 64) == 1) && (size == nullptr || OSSL_PARAM_set_size_t(size, 8) == 1);
+    }
+    static const OSSL_ALGORITHM *
+    query(void *, int operation, int *no_store) {
+        using entry                            = void (*)(void);
+        static const OSSL_DISPATCH functions[] = {
+            {OSSL_FUNC_DIGEST_NEWCTX, reinterpret_cast<entry>(&make)},
+            {OSSL_FUNC_DIGEST_FREECTX, reinterpret_cast<entry>(&drop)},
+            {OSSL_FUNC_DIGEST_INIT, reinterpret_cast<entry>(&begin)},
+            {OSSL_FUNC_DIGEST_UPDATE, reinterpret_cast<entry>(&update)},
+            {OSSL_FUNC_DIGEST_FINAL, reinterpret_cast<entry>(&end)},
+            {OSSL_FUNC_DIGEST_GET_PARAMS, reinterpret_cast<entry>(&constants)},
+            {0, nullptr},
+        };
+        static const OSSL_ALGORITHM digests[] = {
+            {"QB-REFUSING", "provider=qb-refusing", functions, nullptr}, {nullptr, nullptr, nullptr, nullptr}
+        };
+        *no_store = 0;
+        return operation == OSSL_OP_DIGEST ? digests : nullptr;
+    }
+    static int
+    provider(const OSSL_CORE_HANDLE *handle, const OSSL_DISPATCH *, const OSSL_DISPATCH **out, void **context) {
+        static const OSSL_DISPATCH functions[] = {
+            {OSSL_FUNC_PROVIDER_QUERY_OPERATION, reinterpret_cast<void (*)(void)>(&query)},
+            {0, nullptr},
+        };
+        *out     = functions;
+        *context = const_cast<OSSL_CORE_HANDLE *>(handle);
+        return 1;
+    }
+};
+
+// evp() digests a stream part by part, with the digest the program gives it. A part OpenSSL refuses to digest -- a
+// provider in its error state answers 0 there -- and the parts after it served gave the digest of an input short of
+// that part, returned as the stream's: 3.3.0 never read the answer. Each part of a stream refused in turn: the digest
+// is the empty string, and nothing of the refusal stays in the thread's queue.
+TEST(CryptoReachableEdgesTest, AStreamDigestOnePartOfWhichIsRefusedIsEmpty) {
+    OSSL_LIB_CTX *const library = OSSL_LIB_CTX_new();
+    ASSERT_NE(library, nullptr);
+    ASSERT_EQ(OSSL_PROVIDER_add_builtin(library, "qb-refusing", &refusing_digest::provider), 1);
+    OSSL_PROVIDER *const provider = OSSL_PROVIDER_load(library, "qb-refusing");
+    ASSERT_NE(provider, nullptr) << "OpenSSL did not load the test's provider: the case proves nothing";
+    EVP_MD *const digest = EVP_MD_fetch(library, "QB-REFUSING", nullptr);
+    ASSERT_NE(digest, nullptr) << "OpenSSL did not serve the test's digest: the case proves nothing";
+    ERR_clear_error();
+
+    const std::string input(1u << 20, 'q'); // several parts: evp() reads 128 KiB at a time
+    refusing_digest::refused = 0;
+    std::istringstream whole(input);
+    const std::string  served = qb::crypto::evp(whole, digest);
+    ASSERT_EQ(served.size(), 8u);
+    const std::size_t parts = static_cast<std::size_t>(served[0] - '0');
+    ASSERT_GE(parts, 3u) << "the stream was digested in fewer than three parts: no part in the middle to refuse";
+    EXPECT_EQ(served, std::string(8, served[0]));
+    EXPECT_EQ(ERR_peek_error(), 0ul) << "a digest served left an entry";
+
+    for (std::size_t part = 1; part <= parts; ++part) {
+        SCOPED_TRACE("part " + std::to_string(part) + " of " + std::to_string(parts) + " refused");
+        refusing_digest::refused = part;
+        std::istringstream stream(input);
+        const std::string  made = qb::crypto::evp(stream, digest);
+        EXPECT_TRUE(made.empty()) << "the digest of an input short of one part was returned as the stream's: " << made;
+        EXPECT_EQ(ERR_peek_error(), 0ul) << "the refusal left an entry in the thread's queue";
+        ERR_clear_error();
+    }
+    refusing_digest::refused = 0;
+    EVP_MD_free(digest);
+    EXPECT_EQ(OSSL_PROVIDER_unload(provider), 1);
+    OSSL_LIB_CTX_free(library);
 }
 
 // =============================================================================

@@ -127,24 +127,27 @@ stream_digest(std::istream &stream, const EVP_MD *md, std::size_t iterations, st
     if (context && EVP_DigestInit_ex(context.get(), md, NULL)) {
         std::streamsize   read_length;
         std::vector<char> buffer(buffer_size);
-        while ((read_length = stream.read(&buffer[0], static_cast<std::streamsize>(buffer_size)).gcount()) > 0)
-            EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(read_length));
+        // A part OpenSSL refuses to digest ends the reading: the parts after it served, the end would be the digest of
+        // an input short of that part, returned as the stream's. The answer is read once a part of `buffer_size` octets.
+        bool taken = true;
+        while (taken && (read_length = stream.read(&buffer[0], static_cast<std::streamsize>(buffer_size)).gcount()) > 0)
+            taken = EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(read_length)) == 1;
         unsigned int hash_len = 0;
         hash.resize(EVP_MAX_MD_SIZE);
         // Check the return value: on failure hash_len would be left
         // uninitialized and hash.resize(hash_len) could request a garbage size.
         // Treat failure as an empty hash (fail-closed, matching the empty
         // result returned when the context/init fails above).
-        if (EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(hash.data()), &hash_len) == 1) {
+        if (taken && EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char *>(hash.data()), &hash_len) == 1) {
             hash.resize(hash_len);
             if (iterations < 2 || rehash(context.get(), hash, iterations - 1))
                 return hash;
         }
         hash.clear();
     }
-    // OpenSSL refused the context, the digest, its end or an iteration, and nothing of that stays in the thread's queue
-    // (Huly QB-1284). A stream that ends in error is no refusal: what was read is digested, the digest of nothing
-    // included.
+    // OpenSSL refused the context, the digest, a part of the stream, its end or an iteration, and nothing of that stays
+    // in the thread's queue (Huly QB-1284). A stream that ends in error is no refusal: what was read is digested, the
+    // digest of nothing included.
     detail::openssl_error_drain{}.failed();
     return hash;
 }
