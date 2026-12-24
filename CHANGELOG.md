@@ -646,6 +646,8 @@ policy.
 - **`qb::allocator::base_pipe<T>::take_back(size, place)`: a growth the system refuses is an answer (Huly QB-1284).**
   `allocate_back(size)` for a caller that cannot throw: `true` and the place, or `false`, `place` null and the pipe as it
   was. It asks for no memory, and costs what `allocate_back()` does, where the pipe has the room.
+  `take_back_from(size, source, place)` is the same for a copy whose source may lie in the pipe, as
+  `allocate_back_from()` is.
 
 ### Changed
 
@@ -4751,6 +4753,13 @@ policy.
   `-1`, `errno` `ENOMEM`, and closes the file. `publish(args...)` and `*this << x` throw, as before.
   `pipe<char>::put(data, size)` and `write(data, size)`, and an event's `push`, still end the process. Witnessed in
   `qb-io-test-system-refused-growth`.
+
+- **A stream's `publish(data, size)` may be given octets its own output buffer holds (Huly QB-1284).** With no room after
+  the last octet the buffer compacts, or moves to a larger allocation, before it queues; the copy then read the octets
+  where they used to be: their old place, which the appended span overlaps, or the allocation just freed (ASan:
+  `memcpy-param-overlap`, `heap-use-after-free`). In 3.3.0 too, where `pipe<char>::put()` was already safe (Huly QB-277).
+  `ostream` and `stream`, over every transport, read them where they are once the room is made. With room nothing changed.
+  Witnessed under AddressSanitizer in `qb-io-test-unit-stream-templates` (`StreamTemplatesOwnOutput`).
 
 - **A pipe whose growth was refused asks for no more memory the next time (Huly QB-1284).** It doubled the size of its
   next growth before it asked for the memory: after six refusals, 20 000 octets took 2 MiB where 32 KiB hold them. A size
