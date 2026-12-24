@@ -1986,6 +1986,7 @@ enum class activation_state : std::uint8_t {
     active,     ///< resolved and active: nothing to wait for
     gone,       ///< not on this core, not alive, or its init already failed: it will never be
     activating, ///< `onInit()` in flight: `w` is linked and will be fired once
+    starting,   ///< still being added, on the stack below the caller: in no table yet, one of the others by the next pass
 };
 
 /// Link `w` to the activation of `id` on the calling thread's core, unless there is nothing to
@@ -2206,8 +2207,8 @@ struct activation_awaiter {
     activation_waiter                              waiter{};
     request_deadline                               deadline{};
     qb::io::async::cancellation_token::cancel_hook hook{};
-    enum class kind : std::uint8_t { pending, ready, not_ready, cancelled } outcome = kind::pending;
-    bool finished                                                                   = false;
+    enum class kind : std::uint8_t { pending, ready, not_ready, cancelled, starting } outcome = kind::pending;
+    bool finished                                                                             = false;
 
     activation_awaiter(qb::ActorId t, qb::duration to, const qb::io::async::cancellation_token &tok) noexcept
         : target(t)
@@ -2230,6 +2231,9 @@ struct activation_awaiter {
                 return true;
             case activation_state::activating:
                 return false; // linked: the pass that completes the activation fires us
+            case activation_state::starting:
+                outcome = kind::starting; // `false`, and the caller asks again on the next pass
+                return true;
         }
         return true;
     }
@@ -2252,6 +2256,7 @@ struct activation_awaiter {
             case kind::ready:
                 return true;
             case kind::not_ready:
+            case kind::starting:
                 return false;
             default: // pending (entry-cancelled) or cancelled
                 throw qb::io::async::cancelled_error();
@@ -2520,9 +2525,22 @@ class ActorHandle {
 
     static qb::io::async::task<bool>
     ready_async_impl(ActorId target, ScopedCoroContext ctx, qb::duration timeout) {
-        detail::activation_awaiter aw{target, timeout, ctx.token()};
-        if (!(co_await aw))
-            co_return false;
+        for (;;) {
+            detail::activation_awaiter aw{target, timeout, ctx.token()};
+            if (co_await aw)
+                break;
+            if (aw.outcome != detail::activation_awaiter::kind::starting)
+                co_return false;
+            // Waited for from its own constructor, or from what runs before its `onInit()` first suspends: the next pass
+            // finds it added, or gone. What this round takes comes off the timeout.
+            auto const begun = qb::mono_now();
+            co_await ctx.cancellation_point();
+            if (timeout.count() > 0) {
+                timeout -= std::chrono::duration_cast<qb::duration>(qb::mono_now() - begun);
+                if (timeout.count() <= 0)
+                    co_return false;
+            }
+        }
         ActorHandle snapshot;
         snapshot._id = target;
         co_return snapshot.get() != nullptr;
