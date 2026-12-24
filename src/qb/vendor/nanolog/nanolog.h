@@ -299,8 +299,9 @@ struct NonGuaranteedLogger {
  * and counted -- the push never throws, and never waits for an allocation that failed -- and the next line that can
  * allocate that buffer writes the count as one of its first lines, at CRIT (a count line dropped in its turn puts its
  * count back). The queue wedged there: the allocation's std::bad_alloc left it
- * full for good, and every later push, on any thread, spun for ever. A roll of the log file whose next stream cannot
- * be allocated keeps writing into the current file, and is tried again at the next line: it ended the program.
+ * full for good, and every later push, on any thread, spun for ever. A roll of the log file whose next file cannot be
+ * opened -- no descriptor left (qb fork, Huly QB-1284), no memory -- keeps writing into the current file, and is tried
+ * again 64 KiB further, until it can be: it ended the log, or the program.
  */
 struct GuaranteedLogger {};
 

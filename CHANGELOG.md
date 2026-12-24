@@ -2386,13 +2386,15 @@ policy.
   through the null pointer), and the queue's list of buffers allocates nothing. The reset of the index a writer claims
   its slot with is released, and the claim acquires it: relaxed, it let a writer that claimed a slot after the rotation
   read the buffer the rotation had replaced -- by the C++ memory model, on a weakly-ordered processor; no run has shown
-  it. A roll of the log file whose next stream cannot be allocated writes on into the current file and is tried again
-  at the next line, where it closed the current file first and the `std::bad_alloc` ended the program from the writer
-  thread. The `QB_STDOUT_LOGGING` fallback puts each statement in a `try`: nothing thrown inside it leaves it, and every
-  cut a throw makes there is marked as the line writers mark theirs (`qb::io::cout()`, below). So a log line whose
-  fields cannot throw -- literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. Witnessed, the
+  it. A roll of the log file whose next file cannot be allocated or opened (its directory gone) writes on into the
+  current one and is tried again 64 KiB further, where it closed the current file first: the `std::bad_alloc` ended the
+  program from the writer thread, and a file that did not open took every later line with it, in silence. The
+  `QB_STDOUT_LOGGING` fallback puts each statement in a `try`: nothing thrown inside it leaves it, and every cut a throw
+  makes there is marked as the line writers mark theirs (`qb::io::cout()`, below). So a log line whose fields cannot
+  throw -- literals, numbers, `what()`, qb's own objects -- is safe in a `noexcept` frame. Witnessed, the
   allocation failures made through nanolog's test-only hook, in `qb-io-test-unit-guaranteed-logger-buffer` (a rotation
-  that cannot allocate, alone and under four producers; a count line that cannot be queued; a roll that cannot),
+  that cannot allocate, alone and under four producers; a count line that cannot be queued; a roll that cannot; one in
+  a process with no descriptor left),
   `qb-io-test-unit-nanolog-record` (a text and a scalar the record cannot hold, a field whose `operator<<` throws or
   fails its stream) and `qb-io-test-unit-stdout-log-fallback`.
 

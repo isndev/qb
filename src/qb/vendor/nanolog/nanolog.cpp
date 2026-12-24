@@ -720,7 +720,9 @@ public:
         // zero) byte budget that rolls the file on almost every write.
         : m_log_file_roll_size_bytes(static_cast<uint64_t>(log_file_roll_size_mb) * 1024 * 1024)
         , m_name(std::move(log_file_path))
-        , m_os(open_next()) {} // the first file: a failure throws, as the logger's construction does
+        , m_os(open_next()) { // the first file: a failed allocation throws, as the logger's construction does
+        ++m_file_number;
+    }
 
     // qb fork (Huly QB-327): whether the file being written was opened. The constructor's roll opens the first one.
     bool
@@ -736,31 +738,35 @@ public:
         // m_bytes_written (std::streamoff, signed) is always >= 0 here; cast to
         // match the unsigned roll-size and avoid a signed/unsigned comparison
         // warning (the roll size became uint64_t to fix the >=4GB overflow).
-        if (static_cast<std::uint64_t>(m_bytes_written) > m_log_file_roll_size_bytes) {
+        if (static_cast<std::uint64_t>(m_bytes_written) > m_roll_at) {
             roll_file();
         }
     }
 
 private:
-    // qb fork (Huly QB-1283): the next file's stream and name are allocated before the current file is closed -- a roll
-    // that cannot allocate them goes on writing into the current file, and is tried again at the next line. It closed
-    // the current file first, and std::bad_alloc out of the writer thread ended the program.
+    // qb fork (Huly QB-1284): the next file is opened before the current one is closed, and one that cannot be -- no
+    // descriptor left, its directory gone, held by another process on Windows, no memory for its stream (Huly QB-1283)
+    // -- leaves the current one written on: the roll is tried again 64 KiB further. It closed the current file without
+    // asking whether the next was open, and the log ended there, in silence.
     void
     roll_file() noexcept {
         std::unique_ptr<std::ofstream> next;
         try {
             next = open_next();
         } catch (...) { // std::bad_alloc
+        }
+        if (!next || !next->is_open()) {
+            m_roll_at = static_cast<std::uint64_t>(m_bytes_written) + 64 * 1024;
             return;
         }
-        m_os->flush();
-        m_os->close();
-        m_os            = std::move(next);
+        ++m_file_number;
+        m_os            = std::move(next); // the current file is flushed and closed here
         m_bytes_written = 0;
+        m_roll_at       = m_log_file_roll_size_bytes;
     }
 
-    // `<name>.<n>.log`, n the next file's number, opened -- a file that cannot be opened is no throw: the stream is not
-    // open, and its lines are lost, as before (Huly QB-327).
+    // `<name>.<n>.log`, n the next file's number, opened -- or not: the caller asks. The number moves with a roll that is
+    // made: one tried again tries the same name.
     std::unique_ptr<std::ofstream>
     open_next() {
         NANOLOG_TEST_HOOK(allocating, 3);
@@ -770,7 +776,6 @@ private:
         log_file_name += std::to_string(m_file_number + 1);
         log_file_name += ".log";
         os->open(log_file_name, std::ofstream::out | std::ofstream::trunc);
-        ++m_file_number;
         return os;
     }
 
@@ -778,6 +783,7 @@ private:
     uint32_t                       m_file_number   = 0;
     std::streamoff                 m_bytes_written = 0;
     uint64_t const                 m_log_file_roll_size_bytes;
+    uint64_t                       m_roll_at = m_log_file_roll_size_bytes; // the size past which a roll is tried
     std::filesystem::path const    m_name;
     std::unique_ptr<std::ofstream> m_os; // after m_name and m_file_number: the constructor opens it from them
 };
