@@ -509,13 +509,16 @@ private:
                 } catch (...) {
                     // Only an object its handler did not end goes on: one it disconnect()ed is disposed
                     // of at its next dispatch, and a timer armed again would fire on it after its end. The object is
-                    // read after its handler: one that is not destructible in its handlers must not be destroyed inside
-                    // its own handler, and one that is was not -- its frame says so first.
-                    if constexpr (detail::destructible_object<_Derived>) {
-                        if (frame.destroyed()) [[unlikely]] {
-                            detail::log_handler_destroyed_its_object("on(event::timer)");
-                            return;
-                        }
+                    // read after its handler, so the listener is asked first whether it lives (Huly QB-1284): its
+                    // timer's registration leaves the listener when the object ends, whatever its type -- one that
+                    // opted in (`destructible_in_handlers`) or not, which 3.3.0 let end in this handler when it
+                    // returned. Ended, or its registration detached by a clear(): nothing of it is read. Alive may be
+                    // an object built in the ended one's storage, registered where the ended one was: it is read as
+                    // any live object of this type -- its own timer is armed by its constructor when it has a
+                    // timeout, so the lines below arm nothing for it, and it is not ended.
+                    if (!listener::current.template _dispatching_for<event::timer, with_timeout>(*this)) [[unlikely]] {
+                        detail::log_handler_destroyed_its_object("on(event::timer)");
+                        return;
                     }
                     if (detail::goes_on_after_its_timer(Derived)) {
                         detail::log_handler_exception("on(event::timer)", "the object goes on, its timer armed again: it serves every peer");
