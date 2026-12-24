@@ -674,7 +674,16 @@ protected:
                 };
             constexpr bool process_is_its_streams =
                 !requires(T &session) { static_cast<bool>(session.process()); } || QB_GIVEN_BY_THE_STREAM(process, bool, );
-            constexpr bool dispose_is_its_streams = !requires(T &session) { session.dispose(); } || QB_GIVEN_BY_THE_STREAM(dispose, void, );
+            // Comparing member pointers instantiates dispose(), even for a host that only feeds the session and
+            // has no disconnection hook. The inherited declaration is enough unless the name is overloaded.
+            constexpr bool dispose_is_its_streams = [] {
+                if constexpr (!requires(T &session) { session.dispose(); })
+                    return true;
+                else if constexpr (requires { &T::dispose; })
+                    return std::is_same_v<decltype(&T::dispose), decltype(&buffered_io::dispose)>;
+                else
+                    return QB_GIVEN_BY_THE_STREAM(dispose, void, );
+            }();
             static_assert(append_is_its_streams, "qb::io: append() takes what a session's stream brings, and this class declares one of its "
                                                  "own: rename it, and count in a handler or in the protocol");
             static_assert(process_is_its_streams, "qb::io: process() frames what a session's stream brought, and this class declares one of "
