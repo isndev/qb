@@ -147,7 +147,6 @@ private:
     // the buffer grows -- or the record is cut, memory exhausted -- without a throw.
     void encode_scalar(void const *value, size_t size, Tag tag) noexcept;
     void encode_c_string(char const *arg, size_t length) noexcept;
-    bool resize_buffer_if_needed(size_t additional_bytes) noexcept;
     void stringify(std::ostream &os, char *start, char const *const end);
 
     // qb fork (Huly QB-1283): why the record was cut, which stringify() writes at its end. A cut record takes no field:

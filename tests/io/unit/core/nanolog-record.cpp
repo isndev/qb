@@ -540,6 +540,25 @@ inline nanolog::NanoLogLine &nanolog::NanoLogLine::operator<< <nanolog_record_te
 }
 
 /**
+ * @test Every line names the thread that logged it, the first one and those after it, which read the name back (Huly
+ *       QB-1284).
+ */
+TEST(NanoLogRecord, EveryLineNamesItsThread) {
+    auto const named = [] {
+        std::ostringstream id;
+        id << '[' << std::this_thread::get_id() << "][fn:1] ";
+        for (int n = 0; n < 3; ++n) {
+            std::ostringstream out;
+            nanolog_record_test::record().stringify(out);
+            EXPECT_NE(out.str().find(id.str()), std::string::npos) << "line " << n << ": " << out.str();
+        }
+    };
+    named();
+    std::thread(named).join();
+    named();
+}
+
+/**
  * @test The program may specialize the record's operator<< for a type of its own, as nanolog does for the types it
  *       encodes (Huly QB-1284): it did not compile once the template was noexcept for every type.
  */
