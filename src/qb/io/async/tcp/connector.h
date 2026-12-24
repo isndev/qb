@@ -87,6 +87,14 @@ namespace qb::io::async::detail {
  *  the class template: a member enumeration of a specialization keyed by a closure has no name a compiled probe can
  *  spell, and the layout oracle could not compare it (Huly QB-1284). */
 enum class connector_phase { connecting, negotiating, handshaking };
+
+/// Whether a type is a `std::chrono::duration`: what a callback form of `connect()` refuses as its completion. Here, in
+/// a namespace qb's headers declared in 3.3.0, never in one of its own under `qb::io::async::tcp`: a program that
+/// imports that namespace and has a `detail` of its own would find the name ambiguous.
+template <typename T>
+inline constexpr bool is_a_duration = false;
+template <typename Rep, typename Period>
+inline constexpr bool is_a_duration<std::chrono::duration<Rep, Period>> = true;
 } // namespace qb::io::async::detail
 
 namespace qb::io::async::tcp {
@@ -191,13 +199,6 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * @tparam Socket_ The socket class type to use for the connection
  * @tparam Func_ The callback function type that will be called on connection completion
  */
-namespace detail {
-template <typename T>
-inline constexpr bool is_a_duration = false;
-template <typename Rep, typename Period>
-inline constexpr bool is_a_duration<std::chrono::duration<Rep, Period>> = true;
-} // namespace detail
-
 /**
  * @brief What a callback form of `connect()` / `starttls_connect()` takes as its completion: anything but a duration
  *        (since 3.4). A duration is the coroutine form's timeout -- `co_await
@@ -1117,7 +1118,11 @@ starttls_connect(Socket_ &&existing, uri const &remote, Func_ &&func, qb::durati
  * @endcode
  */
 
-namespace detail {
+} // namespace qb::io::async::tcp
+
+// What the awaiters below keep, in `qb::io::async::detail` (a namespace of 3.3.0's headers): a `detail` declared
+// under `qb::io::async::tcp` made the name ambiguous to a program that imports that namespace and has its own.
+namespace qb::io::async::detail {
 
 /**
  * @brief What an awaited connect that failed tells its awaiter: the
@@ -1167,7 +1172,9 @@ take_once(std::optional<Socket_> &result, connect_failure &failure, bool &taken)
     return out;
 }
 
-} // namespace detail
+} // namespace qb::io::async::detail
+
+namespace qb::io::async::tcp {
 
 /**
  * @brief Coroutine awaiter for TCP connection establishment

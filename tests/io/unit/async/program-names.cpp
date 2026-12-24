@@ -3010,7 +3010,7 @@ static_assert(std::is_same_v<async::detail::write_part_t<served>, quic::client<s
 struct accepting_tls : qb::io::transport::saccept {
     int getAccepted = 0;
 };
-static_assert(std::is_same_v<qb::io::protocol::detail::listener_t<accepting_tls>, qb::io::transport::saccept>);
+static_assert(std::is_same_v<qb::detail::accept_listener_t<accepting_tls>, qb::io::transport::saccept>);
 #endif
 } // namespace program_names_test::detail
 
