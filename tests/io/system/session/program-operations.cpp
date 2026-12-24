@@ -884,6 +884,54 @@ TEST_F(ProgramOperations, AServersOwnQueueIsTheOneItPublishesTo) {
     EXPECT_EQ(server.server::pendingWrite(), 0u) << "the handler's operands went to the queue the class does not send";
 }
 
+/// A datagram server that decodes what comes into a pipe of its own, which its protocol frames.
+class DecodingDatagramServer : public use<DecodingDatagramServer>::udp::server {
+    qb::allocator::pipe<char> _clear_in;
+
+public:
+    using Protocol = qb::protocol::text::command<DecodingDatagramServer>;
+    void
+    on(Protocol::message &&message) {
+        *this << message.text;
+    }
+    auto &
+    in() noexcept {
+        return _clear_in;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _clear_in.size();
+    }
+    int
+    read() noexcept {
+        const int size = server::read();
+        for (std::size_t i = 0; i != server::in().size(); ++i)
+            *_clear_in.allocate_back(1) = encoded(server::in().begin()[i]);
+        server::in().reset();
+        return size;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _clear_in.free_front(size);
+    }
+    void
+    eof() noexcept {
+        if (_clear_in.empty())
+            _clear_in.reset();
+    }
+};
+
+TEST_F(ProgramOperations, AnIncompleteDatagramIsDroppedFromTheInputTheClassFrames) {
+    DecodingDatagramServer server;
+    ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), SocketStatus::Done);
+    server.start();
+    Asker asker{server.transport().local_endpoint()};
+    asker.ask({encoded('o'), encoded('n'), encoded('e')});
+    asker.ask({encoded('t'), encoded('w'), encoded('o'), '\n'});
+    EXPECT_TRUE(pump_until([&] { return !asker.received().empty(); }, 5s));
+    EXPECT_EQ(asker.received(), "two") << "a datagram's rest was framed with the next one";
+}
+
 class LineServer;
 
 /// Overloads of the class's own beside qb's members, which it brings in: what a call without arguments finds is qb's.
