@@ -37,16 +37,13 @@
 #include <qb/system/allocator/pipe.h>
 #include "../config.h"
 #include "../async/protocol.h"
-// qb::detail::octet_blocks compares blocks of octets with the vectors every processor of the architecture has.
-#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+// qb::detail::octet_blocks compares blocks of octets with the vectors every processor of the architecture has. With cl for
+// arm64 it does not: no program of that build has been run, and it takes the 64-bit words of any other architecture.
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #define QB_OCTET_BLOCKS_SSE2 1
-#elif (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)) || defined(_M_ARM64)
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <arm64_neon.h>
-#else
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
 #include <arm_neon.h>
-#endif
 #define QB_OCTET_BLOCKS_NEON 1
 #endif
 

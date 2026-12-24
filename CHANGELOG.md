@@ -725,12 +725,13 @@ policy.
   The first octets are read one by one where a predicted branch is cheaper than a compare: in a read of up to 64
   octets, and on arm64 in any read. A read of more than 64 octets on x86-64 may be one long message or many short
   ones: one compare of sixteen comes first, and the library is called only when it finds nothing. Another architecture
-  compares eight at a time with integer arithmetic. The answers are those of 3.3.0, whatever the delimiter; no octet
-  past the input is read; after a short read the search resumes where it stopped; an input that is no
-  `qb::allocator::pipe<char>` is read octet by octet, as in 3.3.0. Instructions of the framing alone, a message, when
-  a read holds 64 of them, 3.3.0 / now, g++ 14 on x86-64: 40.7 / 29.8 for 1 octet, 44.9 / 37.6 for 3, 67.7 / 55.0 for
-  9, 92.3 / 65.6 for 16, 254.3 / 78.3 for 64. Of 1 to 64 octets and 1 to 256 messages a read, no length takes more
-  than in 3.3.0 there, with g++ 14 or clang 22; an empty line does with clang when a read holds 256 (25.8 for 25.1).
+  compares eight at a time with integer arithmetic, and so does cl for arm64. The answers are those of 3.3.0, whatever
+  the delimiter; no octet past the input is read; after a short read the search resumes where it stopped; an input
+  that is no `qb::allocator::pipe<char>` is read octet by octet, as in 3.3.0. Instructions of the framing alone, a
+  message, when a read holds 64 of them, 3.3.0 / now, g++ 14 on x86-64: 40.7 / 29.8 for 1 octet, 44.9 / 37.6 for 3,
+  67.7 / 55.0 for 9, 92.3 / 65.6 for 16, 254.3 / 78.3 for 64. Of 1 to 64 octets and 1 to 256 messages a read, no
+  length takes more than in 3.3.0 there, with g++ 14 or clang 22; an empty line does with clang when a read holds 256
+  (25.8 for 25.1).
 
 - **A message behind its size is framed for less (Huly QB-1284).** `qb::protocol::base::size_as_header`, under the
   binary protocols, wrote the size of every message to the protocol object and cleared it before it answered. It now
