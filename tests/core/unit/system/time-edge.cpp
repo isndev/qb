@@ -355,6 +355,26 @@ TEST(SafeGmtimeEdge, WeekdayBeforeEpochFloorsCorrectly) {
     EXPECT_EQ(tm.tm_sec, 40);
 }
 
+TEST(SafeGmtimeEdge, EveryDayIsTheOneOfTheStandardCalendar) {
+    // <chrono> is the oracle, for the years around the epoch and around those of the leap rule: 0, 1900, 2000 and 2100.
+    using namespace std::chrono;
+    for (const int year_day : {0, -719'528, -25'567, 10'957, 47'482}) {
+        for (int day = year_day - 800; day <= year_day + 800; ++day) {
+            SCOPED_TRACE(day);
+            const sys_days       date{days{day}};
+            const year_month_day ymd{date};
+            std::tm              tm{};
+            ASSERT_TRUE(qb::safe_gmtime(static_cast<std::time_t>(day) * 86400 + 86399, tm));
+            ASSERT_EQ(tm.tm_year + 1900, static_cast<int>(ymd.year()));
+            ASSERT_EQ(tm.tm_mon + 1, static_cast<int>(static_cast<unsigned>(ymd.month())));
+            ASSERT_EQ(tm.tm_mday, static_cast<int>(static_cast<unsigned>(ymd.day())));
+            ASSERT_EQ(tm.tm_wday, static_cast<int>(weekday{date}.c_encoding()));
+            ASSERT_EQ(tm.tm_yday, (date - sys_days{ymd.year() / January / 1}).count());
+            ASSERT_EQ(tm.tm_hour * 10000 + tm.tm_min * 100 + tm.tm_sec, 235959);
+        }
+    }
+}
+
 TEST(SafeGmtimeEdge, YearOverflowGuardReturnsFalse) {
     // The ONLY documented `return false` path: a year so far out that
     // (year - 1900) overflows the int tm_year field. With time_t == int64 seconds,
@@ -841,6 +861,123 @@ TEST(FormatUtcEdge, EmptyFormatAndTrailingLiteral) {
     EXPECT_EQ(qb::format_utc(w, "UTC"), "UTC");
     // %Y%m%d compact form.
     EXPECT_EQ(qb::format_utc(w, "%Y%m%d"), "20230115");
+}
+
+TEST(FormatUtcEdge, EveryInstantOfTheClockHasItsText) {
+    // Past the year 9999, and before the year 0, where the clock goes there (Huly QB-1284): Microsoft's strftime ends the
+    // process on such a year. The calendar arithmetic is the oracle, format_date its text.
+    for (const auto at :
+         {qb::wall_time::max(), qb::wall_time::min(), qb::wall_from_unix_seconds(253'402'300'799), qb::wall_from_unix_seconds(253'402'300'800),
+          qb::wall_from_unix_seconds(-62'167'219'200), qb::wall_from_unix_seconds(-62'167'219'201),
+          qb::wall_from_unix_seconds(-30'610'224'000)}) {
+        const std::int64_t second = std::chrono::floor<std::chrono::seconds>(at.time_since_epoch()).count();
+        const std::string  day    = qb::date::from_wall_time(at).to_string();
+        const std::string  time   = qb::format_time_of_day((second - qb::date::from_wall_time(at).days_since_epoch() * 86400) * 1'000'000);
+        EXPECT_EQ(qb::to_iso8601(at), day + 'T' + time + 'Z');
+        EXPECT_EQ(qb::format_utc(at, "%F %T"), day + ' ' + time);
+        EXPECT_EQ(qb::format_utc(at, "%s"), std::to_string(second));
+    }
+}
+
+TEST(FormatUtcEdge, TheNumericConversionsAreTheSameOnEveryPlatform) {
+    const auto afternoon = qb::wall_from_unix_seconds(1'709'500'000); // 2024-03-03T21:06:40Z, a Sunday, day 63 of a leap year
+    const auto midnight  = qb::wall_from_unix_seconds(1'709'596'800); // 2024-03-05T00:00:00Z, a Tuesday
+    EXPECT_EQ(qb::format_utc(afternoon, "%Y|%C|%y|%m|%d|%e|%j|%H|%I|%k|%l|%M|%S|%u|%w"), "2024|20|24|03|03| 3|063|21|09|21| 9|06|40|7|0");
+    EXPECT_EQ(qb::format_utc(midnight, "%Y|%C|%y|%m|%d|%e|%j|%H|%I|%k|%l|%M|%S|%u|%w"), "2024|20|24|03|05| 5|065|00|12| 0|12|00|00|2|2");
+    EXPECT_EQ(qb::format_utc(afternoon, "%F|%D|%T|%R|%%|%n|%t|"), "2024-03-03|03/03/24|21:06:40|21:06|%|\n|\t|");
+    // Names are the C library's, in the program's locale: "C", which is set nowhere here.
+    EXPECT_EQ(qb::format_utc(afternoon, "%a, %d %b %Y %T GMT"), "Sun, 03 Mar 2024 21:06:40 GMT");
+    EXPECT_EQ(qb::format_utc(afternoon, "%A %B %p 100%% %V"), "Sunday March PM 100% 09");
+}
+
+/// The process's time zone, set for a scope and put back.
+class machine_zone {
+    std::optional<std::string> _before;
+
+    static void
+    set(const char *zone) {
+#if defined(_WIN32)
+        ::_putenv_s("TZ", zone == nullptr ? "" : zone);
+        ::_tzset();
+#else
+        zone == nullptr ? ::unsetenv("TZ") : ::setenv("TZ", zone, 1);
+        ::tzset();
+#endif
+    }
+
+public:
+    explicit machine_zone(const char *zone) {
+        if (const char *now = std::getenv("TZ"))
+            _before = now;
+        set(zone);
+    }
+    ~machine_zone() {
+        set(_before ? _before->c_str() : nullptr);
+    }
+    machine_zone(const machine_zone &)            = delete;
+    machine_zone &operator=(const machine_zone &) = delete;
+};
+
+TEST(FormatUtcEdge, AUtcTextIsUtcWhateverTheZoneOfTheMachine) {
+    // strftime takes the second of %s and the zone of %z and %Z from the machine's time zone (Huly QB-1284): five hours west of
+    // UTC, the text named another instant.
+    const machine_zone five_hours_west("EST5");
+    const auto         afternoon = qb::wall_from_unix_seconds(1'709'500'000); // 2024-03-03T21:06:40Z
+    EXPECT_EQ(qb::format_utc(afternoon, "%s"), "1709500000");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(-1), "%s"), "-1");
+    EXPECT_EQ(qb::format_utc(afternoon, "%z|%Z"), "+0000|UTC");
+    // Beside a conversion that is strftime's as well.
+    EXPECT_EQ(qb::format_utc(afternoon, "%a, %d %b %Y %H:%M:%S %z"), "Sun, 03 Mar 2024 21:06:40 +0000");
+    EXPECT_EQ(qb::format_utc(afternoon, "%b %s %Z"), "Mar 1709500000 UTC");
+    EXPECT_EQ(qb::to_iso8601(afternoon), "2024-03-03T21:06:40Z");
+}
+
+TEST(FormatUtcEdge, TooLongATextIsEmpty) {
+    const auto        at = qb::wall_from_unix_seconds(1'673'785'845);
+    const std::string literal(127, 'x');
+    EXPECT_EQ(qb::format_utc(at, literal), literal);
+    EXPECT_EQ(qb::format_utc(at, literal + 'x'), "");
+    EXPECT_EQ(qb::format_utc(at, literal.substr(4) + "%Y"), literal.substr(4) + "2023");
+    EXPECT_EQ(qb::format_utc(at, literal.substr(3) + "%Y"), "");
+    EXPECT_EQ(qb::format_utc(at, literal.substr(3) + "%a"), literal.substr(3) + "Sun"); // through the C library
+    EXPECT_EQ(qb::format_utc(at, literal.substr(2) + "%a"), "");
+    EXPECT_EQ(qb::format_utc(at, std::string(100'000, 'x')), "");
+    EXPECT_EQ(qb::format_utc(at, "%a" + std::string(100'000, 'x')), "");
+    std::string percents;
+    for (int i = 0; i < 127; ++i)
+        percents += "%%";
+    EXPECT_EQ(qb::format_utc(at, percents), std::string(127, '%')); // the text is what is measured, not the format
+    EXPECT_EQ(qb::format_utc(at, percents + '%' + '%'), "");
+    EXPECT_EQ(qb::format_utc(at, percents.substr(6) + "%a"), std::string(124, '%') + "Sun");
+    // The text of a format is read up to its first null, as strftime reads it.
+    EXPECT_EQ(qb::format_utc(at, std::string_view("%Y\0%m", 5)), "2023");
+}
+
+TEST(FormatUtcEdge, WhatMicrosoftsStrftimeRefusesIsNotGivenToIt) {
+    using qb::detail::windows_strftime_returns;
+    for (const char c : std::string_view{"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%"}) {
+        EXPECT_TRUE(windows_strftime_returns(std::string{'x', '%', c, 'y'}, 2024)) << c;
+        EXPECT_TRUE(windows_strftime_returns(std::string{'%', '#', c}, 2024)) << c;
+    }
+    // Known to glibc and to macOS, or to nobody.
+    for (const char *refused :
+         {"%s", "%k", "%l", "%P", "%E", "%Ey", "%Od", "%-d", "%_d", "%5Y", "%N", "%f", "%", "ok %", "%#", "%##d", "%Y %k"})
+        EXPECT_FALSE(windows_strftime_returns(refused, 2024)) << refused;
+    EXPECT_FALSE(windows_strftime_returns("%G", 0)); // its first of January is of the year -1's last week
+    EXPECT_TRUE(windows_strftime_returns("%c", 1));
+    EXPECT_TRUE(windows_strftime_returns("%c", 9999));
+    EXPECT_FALSE(windows_strftime_returns("%c", -1));
+    EXPECT_FALSE(windows_strftime_returns("%c", 10000));
+    EXPECT_TRUE(windows_strftime_returns("", 2024));
+#if defined(_WIN32)
+    // The process is still here to say so.
+    const auto year_10000 = qb::wall_from_unix_seconds(253'402'300'800);
+    EXPECT_EQ(qb::format_utc(year_10000, "%A %Y"), "");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%P"), "");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%A %Ey"), "");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%Q"), "");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(0), "%"), "");
+#endif
 }
 
 TEST(FormatUtcEdge, PreEpochSubSecondInstantIsLabelledWithTheSecondContainingIt) {

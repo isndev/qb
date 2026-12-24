@@ -1547,6 +1547,11 @@ policy.
   another year. `unix_nanos()`, `calendar_interval::to_micros()` and `from_ev_seconds()` stop at their limits, and no
   text of a time of day or of an interval is cut at an `int` of hours. `tests/core/unit/system/time-edge.cpp` sweeps
   each limit.
+- **`format_utc()` and `to_iso8601()` never end the process, and write the same text on every platform (Huly QB-1284).**
+  Microsoft's `strftime` calls the invalid parameter handler, whose default ends the process, for a year past 9999, which
+  its clock holds, and for `%s` or `%k`. The conversions that are numbers are now written by qb; the names of days and
+  months, and the numbers of weeks, stay `strftime`'s, and where Microsoft's would not return the answer is the empty
+  string the text always promised. `%z`, `%Z` and `%s` are UTC's: they were the machine's time zone's.
 - **A case-insensitive map takes a trait's `fold()` and `fold_in_place()` only when they are the trait's own (Huly
   QB-1284).** `qb::icase_basic_map` -- `icase_map`, `icase_unordered_map` -- stores the key its trait's `convert()`
   builds and looks a key of up to 128 bytes up through the trait's `fold()`, which it found by name: a trait that
