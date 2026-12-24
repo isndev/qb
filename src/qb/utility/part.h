@@ -88,6 +88,10 @@ template <typename Derived, typename Server>
 class client;
 } // namespace quic
 } // namespace qb::io::async
+namespace qb::io::transport {
+class tcp;
+class stcp;
+} // namespace qb::io::transport
 namespace qb::io::tcp {
 class socket;
 namespace ssl {
@@ -189,25 +193,36 @@ std::type_identity<deduced_part<T, Bases...>> ask_deduction(int);
 template <typename T, template <typename...> class... Bases>
 refused_part ask_deduction(...);
 
-/// The one of qb's components of a single parameter that `T` is built on by its own name, and on no other base of qb's so
-/// named. `std::is_base_of_v` says it of a base that is not public, and looks into nothing `T`'s template was given: for a
-/// class that is looked into itself (`hidden_place`). A component that `T` is not built on is named, never instantiated.
+/// The one of qb's components that `T` is built on by its own name, and on no other base of qb's so named: a datagram
+/// component, a file, or a client of its own on one of qb's transports; that of a server cannot be named here.
+/// `std::is_base_of_v` says it of a base that is not public, and looks into nothing `T`'s template was given: for a class
+/// that is looked into itself (`hidden_place`). A component that `T` is not built on is named, never instantiated.
 template <typename T, typename Component, typename... Others>
 inline constexpr bool on_no_other = ((!std::is_base_of_v<Others, T> || std::is_base_of_v<Others, Component>) && ...);
+template <typename...>
+struct component_list {};
+template <typename T>
+using own_components =
+    component_list<io::async::tcp::client<T, io::transport::tcp, void>, io::async::tcp::client<T, io::transport::stcp, void>,
+                   io::async::udp::client<T>, io::async::udp::server<T>, io::async::file<T>, io::async::quic::client<T, void>>;
+template <typename T, typename Component, typename All>
+inline constexpr bool alone_in = false;
+template <typename T, typename Component, typename... All>
+inline constexpr bool alone_in<T, Component, component_list<All...>> =
+    on_no_other<T, Component, All..., io::async::input<T>, io::async::output<T>, io::async::io<T>, io::async::buffered_io<T>,
+                io::async::file_watcher<T>, io::async::directory_watcher<T>>;
 template <typename T, typename Component>
-concept its_component = std::is_same_v<typename hidden_place<T>::type, T> && std::is_base_of_v<Component, T>
-                        && on_no_other<T, Component, io::async::udp::client<T>, io::async::udp::server<T>, io::async::file<T>,
-                                       io::async::input<T>, io::async::output<T>, io::async::io<T>, io::async::buffered_io<T>,
-                                       io::async::file_watcher<T>, io::async::directory_watcher<T>>;
-template <typename T, typename... Components>
+concept its_component =
+    std::is_same_v<typename hidden_place<T>::type, T> && std::is_base_of_v<Component, T> && alone_in<T, Component, own_components<T>>;
+template <typename T, typename Components>
 struct own_component {};
 template <typename T, typename Component, typename... Rest>
-struct own_component<T, Component, Rest...> : own_component<T, Rest...> {};
+struct own_component<T, component_list<Component, Rest...>> : own_component<T, component_list<Rest...>> {};
 template <typename T, typename Component, typename... Rest>
 requires its_component<T, Component>
-struct own_component<T, Component, Rest...> : std::type_identity<Component> {};
+struct own_component<T, component_list<Component, Rest...>> : std::type_identity<Component> {};
 template <typename T>
-using own_component_t = typename own_component<T, io::async::udp::client<T>, io::async::udp::server<T>, io::async::file<T>>::type;
+using own_component_t = typename own_component<T, own_components<T>>::type;
 
 /// The deduction's answer; where it is refused, what is found of the component the class is built on by its own name; of
 /// another class the hidden friends' answer, and no `type` when they do not give one.

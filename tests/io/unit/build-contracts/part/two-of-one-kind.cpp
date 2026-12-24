@@ -44,10 +44,11 @@ asked(T &on) {
     return qb::io::async::detail::io_base(on).is_connected();
 }
 
+template bool asked<object>(object &);
+
 } // namespace part_contract
 
 int
 main() {
-    bool (*const ask)(part_contract::object &) = &part_contract::asked<part_contract::object>;
-    return ask == nullptr;
+    return 0;
 }

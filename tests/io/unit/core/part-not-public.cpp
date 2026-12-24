@@ -238,7 +238,7 @@ static_assert(found_on_its_client<session_destroyed_last> && found_on_its_client
 static_assert(found_on_its_output<destroys_itself> && found_on_its_output<of_types_destroys_itself<int>>);
 static_assert(found_on_its_output<of_a_value<own, 1>> && found_on_its_output<enclosing::member>);
 // One that nothing can be below, or may not, is asked what it is built on by its own name before it is looked into: a
-// template's arguments are not, where it is a component of qb's of that one parameter.
+// template's arguments are not, where it is a component of qb's that its own name is enough to name.
 template <template <typename> class Of, typename T>
 struct last_of_types final : private Of<last_of_types<Of, T>> {};
 template <template <typename> class Of, typename T>
@@ -253,6 +253,18 @@ inline constexpr bool found_whatever_it_was_given = found_by_its_own_name<last_o
                                                     && found_by_its_own_name<of_types_and_a_virtual_destructor<Of, never<int>>, Of, Io>;
 static_assert(found_whatever_it_was_given<async::udp::client, async::io> && found_whatever_it_was_given<async::udp::server, async::io>);
 static_assert(found_whatever_it_was_given<async::file, async::file_watcher>);
+static_assert(found_whatever_it_was_given<tcp_client, async::io>);
+#ifdef QB_HAS_SSL
+template <typename T>
+using tls_client = async::tcp::client<T, qb::io::transport::stcp>;
+static_assert(found_whatever_it_was_given<tls_client, async::io>);
+#endif
+template <typename T>
+inline constexpr bool found_on_its_stream =
+    std::is_same_v<bases::stream_part_t<T>, quic_client<T>> && std::is_same_v<bases::write_part_t<T>, quic_client<T>>
+    && std::is_same_v<bases::io_base_t<T>, async::buffered_io<T>> && !bases::on_two_io_bases<T>;
+static_assert(found_on_its_stream<last_of_types<quic_client, never<int>>>);
+static_assert(found_on_its_stream<of_types_and_a_virtual_destructor<quic_client, never<int>>>);
 using last_datagrams = last_of_types<async::udp::client, never<int>>;
 using last_file      = last_of_types<async::file, never<int>>;
 static_assert(std::is_same_v<bases::stream_part_t<last_datagrams>, bases::stream_part_t<open<async::udp::client>>>);
@@ -267,6 +279,20 @@ concept has_an_answer = requires { typename found<T, Asked...>; };
 static_assert(bases::on_two_io_bases<last_on_two<int>> && std::is_same_v<bases::component_t<last_on_two<int>>, last_on_two<int>>);
 static_assert(!has_an_answer<last_on_two<int>, async::output, async::io>
               && has_an_answer<last_of_types<async::udp::client, int>, async::output, async::io>);
+// So on two components: neither is taken for the other, whether their io bases are two or one.
+template <typename T, template <typename> class Other>
+struct last_on_two_components final
+    : private tcp_client<last_on_two_components<T, Other>>
+    , private Other<last_on_two_components<T, Other>> {};
+template <template <typename> class Other, template <typename...> class Asked>
+inline constexpr bool neither_is_taken = !has_an_answer<last_on_two_components<int, Other>, async::tcp::client, Asked>
+                                         && has_an_answer<last_of_types<Other, int>, async::tcp::client, Asked>;
+static_assert(neither_is_taken<async::file, async::file> && neither_is_taken<async::udp::client, async::udp::client>);
+static_assert(neither_is_taken<async::udp::server, async::udp::server>);
+// Built on none of the components: asked by their names, none of which was made. A specialization written after says so.
+struct on_an_input_alone final : private async::input<on_an_input_alone> {};
+static_assert(std::is_same_v<bases::io_base_t<on_an_input_alone>, async::input<on_an_input_alone>>);
+static_assert(std::is_same_v<bases::component_t<on_an_input_alone>, on_an_input_alone>);
 // The bases of a class it is given, which are looked into with it, are none of its own.
 struct on_a_public_output : async::output<on_a_public_output> {};
 template <typename T, int N>
@@ -306,6 +332,19 @@ using Classes = ::testing::Types<Private, Protected>;
 TYPED_TEST_SUITE(PartNotPublic, Classes);
 
 } // namespace part_not_public_test
+
+template <>
+class qb::io::async::tcp::client<part_not_public_test::on_an_input_alone, qb::io::transport::tcp, void>;
+template <>
+class qb::io::async::tcp::client<part_not_public_test::on_an_input_alone, qb::io::transport::stcp, void>;
+template <>
+class qb::io::async::udp::client<part_not_public_test::on_an_input_alone>;
+template <>
+class qb::io::async::udp::server<part_not_public_test::on_an_input_alone>;
+template <>
+class qb::io::async::file<part_not_public_test::on_an_input_alone>;
+template <>
+class qb::io::async::quic::client<part_not_public_test::on_an_input_alone, void>;
 
 using namespace part_not_public_test;
 
