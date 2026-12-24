@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""check-changelog-selftest.py -- NEGATIVE CONTROLS for two rules of check-changelog.py: the section titles, --base.
+"""check-changelog-selftest.py -- NEGATIVE CONTROLS for check-changelog.py: what it reads, the titles, --base, each
+rule.
 
 One commit took another entry out of a CHANGELOG, a later one left a section title twice, and the guard passed both.
 Every case here writes a small CHANGELOG, changes ONE thing in it, runs the real guard over it as doc-lint.sh does, a
@@ -10,13 +11,19 @@ child process, and requires its verdict and its words:
     of a release, a deeper heading twice: passed;
   * in [Unreleased], each two neighbours of the order exchanged: refused with both lines; Removed and Fixed either way,
     an order of its own in a release, a title that is none of the order's: passed;
+  * a code block and a comment over several lines open no block, no section and no entry: what they show is no base, no
+    duplicate and no entry kept, and in [Unreleased] a line of theirs the release body would read is refused; a heading
+    in another spelling, a release that stands twice, a file that is no UTF-8 text: refused;
   * with --base, an entry taken out, two of them, one without a headline, a headline whose text went into the entry
     above it, one moved into a release the base holds: refused, by name; an entry moved to another section, one whose
     body changed, one whose headline changed, one more, the section become a release: passed; the entry taken out named
-    in the text of --named, across its line ends: passed, and said; named by a part of its headline: refused;
+    in the text of --named, across its line ends: passed, and said; named by a part of its headline, inside a longer
+    word or headline, or in pieces over two messages: refused. Two entries made one, one whose old body two others open
+    on, a body too short to know an entry by: refused until they are named;
   * a base that is not there, or has no [Unreleased], and the options given wrong: exit 2.
 
-What the guard says of paragraphs and headlines is controlled by the superproject's dev/agent, over the real files.
+  * one refusal for each rule on paragraphs and headlines. Their forms are controlled by the superproject's dev/agent,
+    over the real files too; what doc-lint.sh makes of a finding, by doc-lint-selftest.py.
 
 Each plant is asserted LANDED -- the text differs from the one it was made from -- before the guard is asked.
 
@@ -25,20 +32,21 @@ USAGE
     ./scripts/check-changelog-selftest.py                 # the guard beside this file
     ./scripts/check-changelog-selftest.py --guard PATH    # another copy of it (a mutant, to see this fail)
 
-Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run.
+Exit status: 0 every case came out as required, 1 one did not (MISSED), 2 the control could not run, 3 it did not end.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 import tempfile
 
+from bounded import bounded, child
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = "check-changelog-selftest.py"
-FLOOR = 56  # the cases below, at least
+FLOOR = 110  # the cases below, at least
 LIMIT = 60  # seconds a run of the guard may take; it takes a tenth of one
 
 SECTIONS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "Documentation")
@@ -83,8 +91,8 @@ class Control:
         return path
 
     def run(self, *args: str) -> tuple[int, str]:
-        r = subprocess.run([sys.executable, self.guard, *args], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=LIMIT)
+        r = child([sys.executable, self.guard, *args], LIMIT, capture_output=True, text=True, encoding="utf-8",
+                  errors="replace")
         return r.returncode, r.stdout + r.stderr
 
     def verdict(self, ok: bool, kind: str, label: str, detail: str) -> None:
@@ -119,6 +127,102 @@ def line_of(text: str, words: str, nth: int = 1) -> int:
     for _ in range(nth):
         at = text.index("\n" + words, at + 1)
     return text.count("\n", 0, at + 1) + 1
+
+
+def reading(c: Control) -> None:
+    """One reading of the file, each check asks it: blocks, sections and entries stand where Markdown shows them."""
+    print("a code block and a comment open nothing:")
+    entry = "- **One more.** Its body.\n"
+    for label, opens, closes in (("a code block", "~~~", "~~~"), ("a comment", "<!--", "-->")):
+        shown = f"{opens}\n## [Unreleased]\n\n### Fixed\n\n- **Shown.** Its body.\n{closes}\n\n"
+        c.passes(f"an [Unreleased] in {label} before the file's own", CLEAN.replace("## [Unreleased]", shown + "## [Unreleased]", 1))
+        base = c.write("shown.md", CLEAN.replace("## [Unreleased]", shown + "## [Unreleased]", 1))
+        taken = CLEAN.replace("- **Changed, the second\n  entry.** Its body is short.\n", "", 1)
+        c.case(f"the same in the base, and an entry of its own [Unreleased] gone", taken, ("Changed, the second entry.",),
+               "--base", base)
+        kept = taken.replace("## [2.0.0]", f"## [3.0.0]\n\n{opens}\n- **Changed, the second entry.** Its body is short.\n"
+                             f"{closes}\n\n## [2.0.0]", 1)
+        c.case(f"an entry gone, and shown in {label} of a new release", kept, ("Changed, the second entry.",), "--base",
+               c.write("base.md", CLEAN))
+        twice = CLEAN.replace("## [1.0.0]\n", f"{opens}\n### Changed\n{closes}\n\n## [1.0.0]\n", 1)
+        c.passes(f"a title again in {label} of a release", twice)
+        fence = opens == "~~~"
+        says = ("- **Shows.** This:\n\n", "\n\n  It ends.\n") if fence else ("- **Shows.** This.\n\n", " It ends.\n")
+        hides = CLEAN.replace(entry_of("Changed", "second"), says[0] + f"{opens}\n## [1]\n{closes}" + says[1] +
+                              entry_of("Changed", "second"), 1)
+        at = line_of(hides, opens)
+        c.case(f"a line the release body reads, in {label} at the margin of [Unreleased]", hides,
+               (f"CHANGELOG.md:{at}: [Unreleased] {'a code fence' if fence else 'an HTML comment'} opens and never "
+                f"closes before line {at + 1}",))
+        c.passes(f"the same, in {label} that is indented", hides.replace(f"{opens}\n## [1]\n{closes}",
+                                                                        f"  {opens}\n  ## [1]\n  {closes}"))
+    c.case("a code fence that never closes", CLEAN + "\n```\n", ("a code fence opens and never closes",))
+    c.case("a comment that never closes", CLEAN + "\n<!-- more.\n", ("an HTML comment opens a line and closes nowhere",))
+
+    print("a heading is written in one way:")
+    last = CLEAN.index("## [2.0.0]")
+    for label, heading in (("a section's with a blank before it", " ### Fixed"), ("a section's with a tab", "###\tFixed"),
+                           ("a block's with a blank before it", " ## [2.1.0]"), ("a block's with two blanks", "##  [2.1.0]"),
+                           ("a section's with no title", "###")):
+        text = CLEAN[:last] + heading + "\n\n" + entry + "\n" + CLEAN[last:]
+        c.case(label, text, (f"CHANGELOG.md:{text.count(chr(10), 0, last) + 1}: UNREADABLE, a heading written",))
+    c.passes("a heading of level 2 with no name is text", CLEAN[:last] + "## Notes\n\n" + CLEAN[last:])
+    c.passes("`### C` beside `### C#`", CLEAN[:last] + "### C\n\n" + entry + "\n### C#\n\n" + entry.replace("One", "Two") +
+             "\n" + CLEAN[last:])
+    c.case("`### C#` twice", CLEAN[:last] + "### C#\n\n" + entry + "\n### C# #\n\n" + entry.replace("One", "Two") + "\n" +
+           CLEAN[last:], ("a second section `### C#`",))
+    c.case("a title again, a comment on its line", CLEAN[:last] + "### Fixed <!-- more -->\n\n" + entry + "\n" + CLEAN[last:],
+           ("a second section `### Fixed`",))
+    c.case("a title again, in capitals no lower case has", CLEAN[:last] + "### Stra\u00dfe\n\n" + entry + "\n### STRASSE\n\n" +
+           entry.replace("One", "Two") + "\n" + CLEAN[last:], ("a second section `### STRASSE`",))
+    c.case("a release that stands twice", CLEAN + "\n## [2.0.0]\n\n" + entry, ("a second block `## [2.0.0]`",))
+    c.case("[Unreleased] twice", CLEAN + "\n## [Unreleased]\n\n" + entry, ("2 [Unreleased] sections",))
+
+    print("a file is UTF-8 text:")
+    c.passes("with the mark some editors put before it", "\ufeff" + CLEAN[len("# Changelog\n\n"):])
+    path = c.write("bytes.md", CLEAN)
+    with open(path, "ab") as fh:
+        fh.write(b"\xff\n")
+    for label, args in (("a byte that is none", (path,)), ("the same in the base", ("--base", path, c.write("tip.md", CLEAN)))):
+        rc, out = c.run(*args)
+        c.verdict(rc == 2 and "no UTF-8 text" in out and "Traceback" not in out, "CAUGHT", label, f"exit {rc}, {out!r}")
+
+
+def each_rule(c: Control) -> None:
+    print("each rule on paragraphs and headlines:")
+    entry = entry_of("Changed", "second")
+    for label, new, words in (
+            ("a sentence with no end", entry.replace("short.", "short, and (the"), "a paragraph ends before its sentence"),
+            ("a `:` that introduces nothing", entry.replace("short.", "short:"), "ends on `:` and nothing it introduces"),
+            ("a headline with a bracket open", "- **One (more.** Its body.\n" + entry, "a headline cut off -- a bracket"),
+            ("a headline that ends inside a word", "- **One mo**re. Its body.\n" + entry, "a headline cut off -- its `**`"),
+            ("an entry with no headline", "- One more. Its body.\n" + entry, "an entry with no bold headline"),
+            ("a headline twice", entry + entry, "the same headline as at line"),
+            ("an entry opened with a star", "* **One more.** Its body.\n" + entry, "an entry opened with `*`")):
+        c.case(label, CLEAN.replace(entry, new, 1), (words,))
+    c.case("text before the first entry of a section", CLEAN.replace("### Changed\n\n", "### Changed\n\nA note.\n\n", 1),
+           ("text before the first entry",))
+    path = c.write("empty.md", "# Changelog\n\n## [Unreleased]\n\n## [2.0.0]\n\n- **A.** B.\n")
+    rc, out = c.run(path)
+    c.verdict(rc == 2 and "no paragraph in [Unreleased]" in out, "CAUGHT", "an [Unreleased] that holds nothing",
+              f"exit {rc}, {out!r}")
+    with open(c.guard, encoding="utf-8") as fh:
+        source = fh.read()
+    if source.count("LIMIT = 120 ") != 1:
+        raise RuntimeError("the guard's bound is written otherwise")
+    soon, pipe = c.write("soon.py", source.replace("LIMIT = 120 ", "LIMIT = 1 ")), os.path.join(c.top, "pipe")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(pipe)
+        done = child([sys.executable, soon, pipe], LIMIT, capture_output=True, text=True)
+        c.verdict(done.returncode == 3 and "DID NOT END" in done.stdout, "CAUGHT", "a pipe nobody writes to",
+                  f"exit {done.returncode}, {done.stdout!r}")
+
+
+def entry_of(title: str, which: str) -> str:
+    """The entry of CLEAN with this headline."""
+    start = CLEAN.index(f"- **{title}, the {which}")
+    ends = [CLEAN.find(mark, start + 1) for mark in ("\n- ", "\n\n")]
+    return CLEAN[start:min(e for e in ends if e >= 0) + 1]
 
 
 def titles(c: Control) -> None:
@@ -178,11 +282,7 @@ def base(c: Control) -> None:
     given = ("--base", was)
     gone = "CHANGELOG.md: an entry of the base's [Unreleased] (its line {}) is gone, and nothing names it: {}"
 
-    def entry(title: str, which: str) -> str:
-        start = CLEAN.index(f"- **{title}, the {which}")
-        ends = [CLEAN.find(mark, start + 1) for mark in ("\n- ", "\n\n")]
-        return CLEAN[start:min(e for e in ends if e >= 0) + 1]
-
+    entry = entry_of
     first, second = entry("Changed", "first"), entry("Changed", "second")
     line = line_of(CLEAN, "- **Changed, the first")
     c.passes("the file as it was", CLEAN, *given, words=("14 entries of the base, none lost (0 said above)",))
@@ -236,6 +336,47 @@ def base(c: Control) -> None:
         "empty.md", "# Changelog\n\n## [Unreleased]\n\n## [2.0.0]\n\n- **Released.** Its body.\n"),
         words=("0 entries of the base",))
 
+    print("an entry for an entry:")
+    long = "Its body says at some length what became of the thing, " + "and more of it, " * 3 + "all told: "
+    assert 80 < len(long) < 120
+    letters = "a" * 100
+
+    def two(*items: str) -> str:
+        return "# Changelog\n\n## [Unreleased]\n\n" + "".join(f"- **{h}** {b}\n" for h, b in items)
+
+    A, B = ("One.", long + "one."), ("Two.", long + "two.")
+    same = ("Two.", long + "one.")
+    short = "It is done, whatever the platform is, now."
+    for label, was_, now_, named, lost_ in (
+            ("two entries made one", (A, same), (("New.", long + "one."),), "", ("One.", "Two.")),
+            ("the same, one of them named", (A, same), (("New.", long + "one."),), "One. went into New.", ("Two.",)),
+            ("the same, both named", (A, same), (("New.", long + "one."),), "One. and Two. became New.", ()),
+            ("one whose body two others open on", (A,), (("New.", long + "one."), ("Newer.", long + "one. More.")), "",
+             ("One.",)),
+            ("the same, named", (A,), (("New.", long + "one."), ("Newer.", long + "one. More.")), "it was One.", ()),
+            ("two written anew, each its own", (A, B), (("New.", A[1]), ("Newer.", B[1])), "", ()),
+            ("a headline twice in the base, once now", (A, A), (A,), "", ("One.",)),
+            ("a body of a few words, another headline", (("One.", "Body."),), (("New.", "Body."),), "", ("One.",)),
+            ("one of a sentence, another headline and more text", (("One.", short),), (("New.", short + " And more."),), "",
+             ()),
+            ("100 characters of 120 the same", (("One.", letters + "b" * 40 + "."),), (("New.", letters + "c" * 40 + "."),), "",
+             ("One.",)),
+            ("120 characters the same, and then another end", (("One.", "a" * 120 + "b."),), (("New.", "a" * 120 + "c."),),
+             "", ()),
+            ("119 characters the same", (("One.", "a" * 119 + "b."),), (("New.", "a" * 119 + "c."),), "", ("One.",)),
+            ("named inside a longer word", (("Fix.", A[1]), B), (B,), "HotFix.", ("Fix.",)),
+            ("named inside a file's name", (("Fix", A[1]), B), (B,), "see Fix.cpp", ("Fix",)),
+            ("named inside the longer headline of another", (("Fix.", A[1]), ("Fix. And more.", B[1])),
+             (("Fix. And more.", B[1]),), "Fix. And more. stays", ("Fix.",)),
+            ("named in two messages, a half in each", (("Fix timeout.", A[1]), B), (B,), "Fix\0timeout.", ("Fix timeout.",)),
+            ("the same with a blank line between", (("Fix timeout.", A[1]), B), (B,), "Fix\n\ntimeout.", ("Fix timeout.",)),
+            ("named in the second message, in bold", (("Fix timeout.", A[1]), B), (B,), "one\n\0**Fix\ntimeout.** went.", ())):
+        args = ("--base", c.write("two.md", two(*was_)), "--named", c.write("two.txt", named))
+        if lost_:
+            c.case(label, two(*now_), tuple(f": {head}\n" for head in lost_), *args)
+        else:
+            c.passes(label, two(*now_), *args)
+
     print("an entry taken out on purpose is named:")
     text = CLEAN.replace(second, "", 1)
     said = c.write("said.txt", "A title\n\nThe entry `Changed, the second\nentry.` says what no release held.\n")
@@ -273,9 +414,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qb-changelog-") as top:
         c = Control(guard, os.path.realpath(top))
         try:
+            reading(c)
             titles(c)
             base(c)
-        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            each_rule(c)
+        except (RuntimeError, ValueError, OSError) as e:
             print(f"{PROG}: could not run: {e}", file=sys.stderr)
             return 2
     ran = sum(c.counts.values())
@@ -287,4 +430,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(bounded(main, 300))

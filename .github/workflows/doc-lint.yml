@@ -21,6 +21,8 @@ on:
       # must run it too.
       - 'scripts/cite-check.py'
       - 'scripts/check-changelog.py'
+      - 'scripts/doc-lint-selftest.py'
+      - 'scripts/bounded.py'
       - 'scripts/check-changelog-selftest.py'
       - '.github/workflows/doc-lint.yml'
       # The agent-facing llm/ docs moved into this repo, and scripts/llm-guard.py (driven
@@ -40,7 +42,7 @@ on:
       - 'llms.txt'
       - 'llms-full.txt'
       - 'scripts/gen-llms-txt.py'
-      # cite-check.py (driven from doc-lint.sh:104 -- this workflow is its only CI
+      # cite-check.py (driven from doc-lint.sh:117 -- this workflow is its only CI
       # caller) validates every `src:` citation against the SOURCE it names, so a
       # source-only commit -- a rename, a deletion, an insert that shifts line numbers --
       # can invalidate hundreds of citations. Without these the guard never fires on it.
@@ -81,6 +83,8 @@ on:
       # must run it too.
       - 'scripts/cite-check.py'
       - 'scripts/check-changelog.py'
+      - 'scripts/doc-lint-selftest.py'
+      - 'scripts/bounded.py'
       - 'scripts/check-changelog-selftest.py'
       - '.github/workflows/doc-lint.yml'
       # The agent-facing llm/ docs moved into this repo, and scripts/llm-guard.py (driven
@@ -100,7 +104,7 @@ on:
       - 'llms.txt'
       - 'llms-full.txt'
       - 'scripts/gen-llms-txt.py'
-      # cite-check.py (driven from doc-lint.sh:104 -- this workflow is its only CI
+      # cite-check.py (driven from doc-lint.sh:117 -- this workflow is its only CI
       # caller) validates every `src:` citation against the SOURCE it names, so a
       # source-only commit -- a rename, a deletion, an insert that shifts line numbers --
       # can invalidate hundreds of citations. Without these the guard never fires on it.
@@ -141,8 +145,19 @@ jobs:
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the CHANGELOG this change starts from, and the messages of its commits
       - name: Run documentation anti-drift guard
-        run: ./scripts/doc-lint.sh
+        timeout-minutes: 10
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # The first push of a branch has no commit before it, and a run by hand names none: develop then.
+          case "${BASE}" in ''|0000000000*) BASE=origin/develop ;; esac
+          ./scripts/doc-lint.sh --base "${BASE}"
+      - name: The guard fails on a CHANGELOG that is wrong
+        timeout-minutes: 10
+        run: python3 scripts/doc-lint-selftest.py
       # Here alone: the three modules hold the same check-changelog.py, byte for byte.
       - name: Negative controls of the CHANGELOG check
         timeout-minutes: 5

@@ -4328,7 +4328,11 @@ policy.
   finding. Every entry opens on `- ` and a headline that closes every bracket and its bold where it should, no text
   stands before a section's first entry, no two headlines are the same, and there is one `[Unreleased]` heading. The
   shapes that end otherwise and are no sentence pass: a table row, a link reference definition, a thematic break, a
-  fenced code block, and a line of HTML tags and of elements that hold text but no tag, or of closed comments.
+  fenced code block, and a line of HTML tags and of elements that hold text but no tag, or of closed comments. In every
+  block a section title stands once, and in `[Unreleased]` the titles stand in one order (Huly QB-1284). With `--base`,
+  the file of another commit, no entry of its `[Unreleased]` is lost: each has one of its own here, by its headline or by
+  the first 120 characters of its body, or its headline stands whole in a commit message, which `--named` gives.
+  `scripts/doc-lint.sh --base <commit>` asks it of the documentation workflow's own base.
 
 - **`scripts/cite-check.py` reads two citation shapes it skipped: a range a line opens with after a citation that
   ended the line before on a comma, and a range after a label inside the backticks of its citation (Huly QB-1209,
