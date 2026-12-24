@@ -1801,6 +1801,10 @@ policy.
   so reads what the protocol protects. Dispatch goes through `IProtocol` and asks for no friendship, so a component
   whose `base_io_t` is no type, or a private one it does not let its protocol name, and one still incomplete where its
   protocol is instantiated, has a protocol without a friend: 3.3.0 refused the three.
+  One program of 3.3.0 is refused, on every compiler, once an object of its class is made: a class template on a private
+  or protected `tcp::client` or `quic::client`, final or with a virtual destructor, given a type that is an error to
+  instantiate. Nothing can be built on such a class, or may not, so its base is looked for in the class itself, which
+  instantiates what its template was given. Make that base public, or give a type that can be instantiated.
   The trivial `part` selector is always inline on GNU/Clang, including `-O0`.
   Asked of the base:
   - **TCP and UDP clients, acceptors and file watchers.** The async loop reads `transport()`, `in()`, `out()`,

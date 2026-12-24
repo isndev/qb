@@ -237,6 +237,36 @@ static_assert(found_on_its_output<destroyed_last> && found_on_its_output<of_type
 static_assert(found_on_its_client<session_destroyed_last> && found_on_its_client<session_of_types_destroyed_last<int>>);
 static_assert(found_on_its_output<destroys_itself> && found_on_its_output<of_types_destroys_itself<int>>);
 static_assert(found_on_its_output<of_a_value<own, 1>> && found_on_its_output<enclosing::member>);
+// One that nothing can be below, or may not, is asked what it is built on by its own name before it is looked into: a
+// template's arguments are not, where it is a component of qb's of that one parameter.
+template <template <typename> class Of, typename T>
+struct last_of_types final : private Of<last_of_types<Of, T>> {};
+template <template <typename> class Of, typename T>
+struct of_types_and_a_virtual_destructor
+    : private Of<of_types_and_a_virtual_destructor<Of, T>>
+    , own_destroyed_by_its_base {};
+template <typename T, template <typename> class Of, template <typename> class Io>
+inline constexpr bool found_by_its_own_name = std::is_same_v<bases::component_t<T>, Of<T>> && std::is_same_v<bases::io_base_t<T>, Io<T>>
+                                              && std::is_same_v<bases::session_io_base_t<T>, Io<T>> && !bases::on_two_io_bases<T>;
+template <template <typename> class Of, template <typename> class Io>
+inline constexpr bool found_whatever_it_was_given = found_by_its_own_name<last_of_types<Of, never<int>>, Of, Io>
+                                                    && found_by_its_own_name<of_types_and_a_virtual_destructor<Of, never<int>>, Of, Io>;
+static_assert(found_whatever_it_was_given<async::udp::client, async::io> && found_whatever_it_was_given<async::udp::server, async::io>);
+static_assert(found_whatever_it_was_given<async::file, async::file_watcher>);
+using last_datagrams = last_of_types<async::udp::client, never<int>>;
+using last_file      = last_of_types<async::file, never<int>>;
+static_assert(std::is_same_v<bases::stream_part_t<last_datagrams>, bases::stream_part_t<open<async::udp::client>>>);
+static_assert(std::is_same_v<bases::stream_part_t<last_file>, async::file<last_file>>);
+// Built on another of qb's beside, by its own name too: two io bases, as any class's.
+template <typename T>
+struct last_on_two final
+    : private async::udp::client<last_on_two<T>>
+    , private async::output<last_on_two<T>> {};
+template <typename T, template <typename...> class... Asked>
+concept has_an_answer = requires { typename found<T, Asked...>; };
+static_assert(bases::on_two_io_bases<last_on_two<int>> && std::is_same_v<bases::component_t<last_on_two<int>>, last_on_two<int>>);
+static_assert(!has_an_answer<last_on_two<int>, async::output, async::io>
+              && has_an_answer<last_of_types<async::udp::client, int>, async::output, async::io>);
 // The bases of a class it is given, which are looked into with it, are none of its own.
 struct on_a_public_output : async::output<on_a_public_output> {};
 template <typename T, int N>
