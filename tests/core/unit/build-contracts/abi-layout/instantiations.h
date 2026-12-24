@@ -142,8 +142,6 @@ struct handshake_io_stub {
     on(qb::io::async::event::handshake &&) {}
 };
 
-// A final class: inactivity_name_::declared<> takes another body for one.
-struct final_stub final {};
 // A raw event and a handler for the routers' typed handler (sesh, semh, mesh, memh with a handler type): the
 // identifiers, the destination and the handler's id() and on() they read.
 struct router_event_stub {
@@ -226,8 +224,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>),
     sizeof(qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>),
     sizeof(qb::io::async::detail::datagram_builder<qb::io::async::io<udp_client_stub>, udp_client_stub>),
-    sizeof(qb::io::async::inactivity_name_::probe<tcp_session_stub>),
-    sizeof(qb::io::async::inactivity_name_::declared<tcp_session_stub>),
+    sizeof(qb::io::async::inactivity_name_::names_a_timer_t<tcp_session_stub>),
     sizeof(qb::io::async::inactivity_name_::usable_t<tcp_session_stub>),
     // qb-core
     sizeof(qb::ActorHandle<actor_stub>),
@@ -295,7 +292,6 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::nth_type<1, int, char>),
     sizeof(qb::index_builder<1, qb::indexes_tuple<>>),
     sizeof(qb::io::async::detail::is_task<qb::io::async::task<int>>),
-    sizeof(qb::io::async::inactivity_name_::declared<final_stub>),
     sizeof(qb::lockfree::spsc::ringbuffer<int, 0>),
     sizeof(qb::lockfree::mpsc::ringbuffer<int, 4, 2>),
     sizeof(qb::string<>),

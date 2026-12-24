@@ -112,7 +112,7 @@ refusal (Huly QB-1248): `qb_add_build_contract()` (`qb/cmake/qbBuildContract.cma
 which is out of `ALL`, and passes when that build fails with one error, the `static_assert`'s message
 (`qb/cmake/check_build_contract.cmake`, the nested build under `LANGUAGE=C` so that GCC's diagnostics are read in
 English) -- a unit that compiles, or one refused for another reason too, fails it.
-qb-io's are `qb-io-test-unit-inactivity-timer-name`, `-not-a-base`, `-itself`, `-not-a-timer` and `-befriended`;
+qb-io's are `qb-io-test-unit-inactivity-timer-not-a-base` and `-itself`;
 qbm-http registers its own. The target of the entry's name is the contract's control -- the same unit with the refused
 shape replaced by a sound one, built with the suite, compiled without coverage instrumentation and never run --,
 written outside `bin/tests`; the function lists it in the global property `QB_BUILD_CONTRACT_TARGETS`, which the

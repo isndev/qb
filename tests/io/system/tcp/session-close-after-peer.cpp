@@ -2034,3 +2034,89 @@ TEST_F(ASessionEndsWithItsServer, ASessionPutInWhileItsServerEndsIsLetGoWithTheO
         EXPECT_EQ(book.destroyed, 3);
     }
 }
+
+namespace session_close_after_peer_test {
+/// Sessions of 3.3.0 programs with a member NAMED `inactivity_timer_t` that is no timer of qb's: a type of the
+/// program's own, a data member, a private name, a name for a base that is no `with_timeout`. Each is extracted as in
+/// 3.3.0; the program's member is left alone, and a `use<T>::timeout` base the session has is still stopped by its type.
+template <typename Session>
+struct NamedRegistry : qb::io::async::io_handler<NamedRegistry<Session>, Session> {};
+struct OwnType : qb::io::async::tcp::client<OwnType, qb::io::transport::tcp, NamedRegistry<OwnType>> {
+    struct inactivity_timer_t { // the program's: a round it counts down itself
+        int seconds = 30;
+    };
+    inactivity_timer_t round;
+    using Protocol = qb::protocol::text::command<OwnType>;
+    explicit OwnType(NamedRegistry<OwnType> &registry)
+        : client(registry) {}
+    void
+    on(Protocol::message &&) {}
+};
+struct OwnMember : qb::io::async::tcp::client<OwnMember, qb::io::transport::tcp, NamedRegistry<OwnMember>> {
+    int inactivity_timer_t = 7; // the program's count
+    using Protocol         = qb::protocol::text::command<OwnMember>;
+    explicit OwnMember(NamedRegistry<OwnMember> &registry)
+        : client(registry) {}
+    void
+    on(Protocol::message &&) {}
+};
+struct Forwarder {
+    int forwarded = 0;
+    void
+    setTimeout(qb::duration) noexcept {
+        ++forwarded;
+    }
+};
+template <typename Self>
+struct TimedNamed
+    : qb::io::async::tcp::client<Self, qb::io::transport::tcp, NamedRegistry<Self>>
+    , qb::io::use<Self>::timeout
+    , Forwarder {
+    using Protocol = qb::protocol::text::command<Self>;
+    explicit TimedNamed(NamedRegistry<Self> &registry)
+        : qb::io::async::tcp::client<Self, qb::io::transport::tcp, NamedRegistry<Self>>(registry) {
+        qb::io::async::with_timeout<Self>::setTimeout(std::chrono::seconds(60));
+    }
+    void
+    on(Protocol::message &&) {}
+    void
+    on(qb::io::async::event::timer const &) {}
+};
+struct PrivateName : TimedNamed<PrivateName> {
+    using TimedNamed::TimedNamed;
+
+private:
+    using inactivity_timer_t = qb::io::async::with_timeout<PrivateName>; // private: the program's, out of qb's reach
+};
+struct NoTimerName : TimedNamed<NoTimerName> {
+    using TimedNamed::TimedNamed;
+    using inactivity_timer_t = Forwarder; // a base that is no with_timeout: the program's
+};
+
+template <typename Session>
+void
+extract_one(std::function<void(Session &)> const &check) {
+    NamedRegistry<Session> registry;
+    auto *const            session = registry.registerSession(qb::io::tcp::socket{});
+    ASSERT_NE(session, nullptr);
+    auto held     = registry.session(session->id());
+    auto [io, ok] = registry.extractSession(session->id());
+    EXPECT_TRUE(ok);
+    check(*held);
+}
+} // namespace session_close_after_peer_test
+
+// A 3.3.0 session with a member named `inactivity_timer_t` of its own is extracted as in 3.3.0: the name is qb's mark only
+// when it is public and names a `with_timeout`. Red before: none of these four compiled where they were extracted.
+TEST(InactivityTimerName, AMemberOfThatNameThatIsNoTimerOfQbsIsTheProgramsAndLeftAlone) {
+    extract_one<OwnType>([](OwnType &session) { EXPECT_EQ(session.round.seconds, 30); });
+    extract_one<OwnMember>([](OwnMember &session) { EXPECT_EQ(session.inactivity_timer_t, 7); });
+    extract_one<PrivateName>([](PrivateName &session) {
+        EXPECT_EQ(session.getTimeout(), qb::duration::zero()) << "its use<T>::timeout base was not stopped";
+        EXPECT_EQ(session.forwarded, 0);
+    });
+    extract_one<NoTimerName>([](NoTimerName &session) {
+        EXPECT_EQ(session.getTimeout(), qb::duration::zero()) << "its use<T>::timeout base was not stopped";
+        EXPECT_EQ(session.forwarded, 0) << "the program's own setTimeout() was taken for qb's timer";
+    });
+}
