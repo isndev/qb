@@ -2180,7 +2180,8 @@ policy.
   destroys its value, as `std::unordered_map` does, in `erase()` and `clear()` and its destructor; `clear()` reads each
   bucket's head again after a destruction. A value's destructor finds the table whole and without its own entry, and
   may erase another entry, or insert one during an erase -- the position that erase returns is then not valid --; not
-  during a range erase, and no insertion during a direct `sessions().clear()`. `io_handler::clear_sessions()` instead
+  during a range erase. An insertion during a direct `sessions().clear()` parts the table from the sessions still to
+  die, as the Changed entry of the table says. `io_handler::clear_sessions()` instead
   swaps the old table out and releases it locally: sessions registered by an old session's destructor remain in the
   registry. `~io_handler()` lets its sessions go first, while all of
   the registry lives, and registers nothing from then on: `registerSession()` refuses there as past the cap, `nullptr`
