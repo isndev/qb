@@ -1574,7 +1574,7 @@ policy.
   the order of the initialisers of two files is the linker's: a program with such a uri at namespace scope -- `const
   qb::io::uri api{"https://api.example/"};`, or a client made from one -- whose files come before the static library
   in the link ends with a segmentation fault before `main`; and a uri that the destructor of a static object makes
-  reads the table after its destruction. The table, its 659 schemes and its index are now constants the compiler
+  reads the table after its destruction. The table, its 658 schemes and its index are now constants the compiler
   builds: `uri` depends on no initialiser and no destructor. A scheme is looked up once, whatever its case and without
   allocation, and has the port it had. Witnessed in `qb-io-test-unit-uri-static-storage`, linked before the library:
   its uris are parsed before `main`, and one of its static objects makes others after it.

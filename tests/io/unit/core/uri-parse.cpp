@@ -1337,6 +1337,27 @@ TEST(UriParse, EachPartOfAnAuthorityIsFoundWithAndWithoutTheOthers) {
 }
 
 /**
+ * @test A `#` begins a fragment wherever it stands, alone or last too: the fragment is what follows it, to the end of the
+ *       text, and may hold nothing.
+ */
+TEST(UriParse, AFragmentIsWhatFollowsTheHashAndMayHoldNothing) {
+    for (std::string_view const before : {"", "/", "/a", "a", "?", "/a?q=1", "//h", "http://h", "http://h:81", "http://h/a?q=1", "x:"})
+        for (std::string_view const fragment : {"", "f", "#", "a#b", "/?#"}) {
+            std::string const text = std::string{before}.append("#").append(fragment);
+            for (uri const &u : {uri{text}, uri{std::string{text}}}) {
+                ASSERT_TRUE(u.is_valid()) << text;
+                EXPECT_EQ(u.fragment(), fragment) << text;
+                EXPECT_EQ(u.query("q"), before.ends_with("q=1") ? "1" : "") << text;
+            }
+            if (before.starts_with("/")) {
+                uri const target = uri::origin_form(text);
+                ASSERT_TRUE(target.is_valid()) << text;
+                EXPECT_EQ(target.fragment(), fragment) << text;
+            }
+        }
+}
+
+/**
  * @test origin_form() keeps `[`, `]` and `|` in a path, as they were sent.
  * @brief A browser follows `/search/a|b` without encoding the `|` (WebKit, Node's fetch; Chrome 156 sends `[` and `]`
  *        raw and encodes `|`). The path is the target's own bytes: nothing is decoded or encoded.

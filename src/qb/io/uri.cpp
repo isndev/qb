@@ -50,7 +50,7 @@ DISABLE_WARNING_POP
 
 // Standard ports for common schemes. The compiler builds the table, and its index below: a uri at namespace scope is
 // parsed before main, and one that a static object's destructor makes is parsed after it, when a table with a constructor
-// may not be built yet, or may be gone (Huly QB-1284). Of two lines for one scheme, the first is read.
+// may not be built yet, or may be gone (Huly QB-1284). A scheme has one line, in lower case.
 constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     // Web, HTTP and related protocols
     {"h2", "443"},
@@ -369,7 +369,6 @@ constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     {"ssb", "8008"},
     {"stellar", "11625"},
     {"storj", "7777"},
-    {"swarm", "1633"},
     {"tron", "18888"},
 
     // Telephony and real-time communications
@@ -532,7 +531,6 @@ constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     {"yubikey", "443"},
 
     // IoT, home automation and industrial protocols
-    {"6lowpan", "51908"},
     {"alexa", "443"},
     {"arduino-ota", "8266"},
     {"bacnet", "47808"},
@@ -625,7 +623,6 @@ constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     {"wordpress", "80"},
 
     // Science, research and high-performance computing
-    {"airflow", "8080"},
     {"beowulf", "1975"},
     {"boinc", "31416"},
     {"colab", "8081"},
@@ -717,7 +714,6 @@ constexpr std::pair<std::string_view, std::string_view> default_ports[] = {
     {"gnutella", "6346"},
     {"gopher", "70"},
     {"icb", "7326"},
-    {"imap2", "143"},
     {"ipmi", "623"},
     {"ipx", "0"},
     {"irc", "6667"},
@@ -788,20 +784,43 @@ default_port_slot(std::string_view scheme) noexcept {
 }
 
 // Each scheme's line in default_ports, plus one, in the first slot that was free from its default_port_slot() on; 0 in a
-// free slot, where the search for a scheme ends.
+// free slot, where the search for a scheme ends: there is one.
+static_assert(std::size(default_ports) < default_port_slots && default_port_slots <= std::numeric_limits<std::uint16_t>::max());
 constexpr auto default_port_index = [] {
     std::array<std::uint16_t, default_port_slots> index{};
     std::uint16_t                                 line = 0;
     for (auto const &entry : default_ports) {
-        ++line;
         std::size_t slot = default_port_slot(entry.first);
-        while (index[slot] && default_ports[index[slot] - 1].first != entry.first)
+        while (index[slot])
             slot = (slot + 1) % default_port_slots;
-        if (!index[slot])
-            index[slot] = line;
+        index[slot] = ++line;
     }
     return index;
 }();
+
+// The lookup compares two octets at least, and reads a scheme in lower case: a line it could not reach, or whose name is
+// shorter than what it compares, does not compile. A line is a scheme (is_valid_scheme()) of two octets or more, without
+// an upper case letter, and the first one its own search meets.
+constexpr bool every_default_port_is_found = [] {
+    for (auto const &entry : default_ports) {
+        std::string_view const name   = entry.first;
+        auto const             letter = [](char c) {
+            return c >= 'a' && c <= 'z';
+        };
+        if (name.size() < sizeof(std::uint16_t) || !letter(name.front()))
+            return false;
+        for (char const c : name)
+            if (!letter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
+                return false;
+        std::size_t slot = default_port_slot(name);
+        while (default_ports[default_port_index[slot] - 1].first != name)
+            slot = (slot + 1) % default_port_slots;
+        if (&default_ports[default_port_index[slot] - 1] != &entry)
+            return false;
+    }
+    return true;
+}();
+static_assert(every_default_port_is_found);
 
 // True when `scheme`, in lower case, is `name`; both hold `size` octets, a Word or more. A Word at a time, then the last.
 template <typename Word>
