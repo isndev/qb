@@ -5415,11 +5415,14 @@ TEST(QuicHandshakeLoopback, AStreamThatClosesInTheReadItsSessionEndsOnIsToldClos
     qb::io::async::listener::current.clear();
 }
 
-// A hook of these cases alone, defined with the others (quic_test_doubles.h) in qb-io's hooks variant (Huly QB-1284).
+// Two hooks of these cases alone, defined with the others (quic_test_doubles.h) in qb-io's hooks variant (Huly QB-1284).
 namespace qb::io::quic::test {
 // The deadline the library gives now for a native server's connection, whatever the server keeps for it: a read, nothing of
 // the server's moves. next_timeout() cannot say it: it brings the kept deadline up to date first.
 std::optional<std::chrono::steady_clock::time_point> library_deadline(backend &server, std::uint64_t connection_id);
+// The close of a connection whose deadline is deferred, told and listed with no settling in between: no public call and no
+// failed allocation leaves that. False when the server holds no such connection, or its deadline is not deferred.
+bool list_close_with_deferred_deadline(backend &server, std::uint64_t connection_id);
 } // namespace qb::io::quic::test
 
 namespace quic_server_expiry_test {
@@ -5764,6 +5767,28 @@ TEST_F(QuicServerExpiry, CloseReplacesADeferredDeadline) {
     static_cast<void>(p.server->drain_events());
     EXPECT_EQ(p.server->next_timeout(), clock::time_point::max());
     EXPECT_FALSE(h::kept_deadline(*p.server, id));
+}
+
+/**
+ * @test A close listed while its connection's deadline is deferred lets that deadline go; a build with assertions says so
+ * @brief QB-1284: each call that tells a close reads the deadline as it settles, so the state is staged through a hook. The
+ *        next drain of events erases the connection: linked still, the listener's list would keep its address, and
+ *        next_timeout() read the connection freed.
+ */
+TEST_F(QuicServerExpiry, AListedCloseLetsGoOfADeferredDeadline) {
+    p.server->extend_stream_credit(id, stream, 1); // the deadline waits for the write
+#ifndef NDEBUG
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_DEATH(static_cast<void>(h::list_close_with_deferred_deadline(*p.server, id)), "listed closed with its deadline still deferred");
+#else
+    ASSERT_TRUE(h::list_close_with_deferred_deadline(*p.server, id));
+    // The oracle walks the list after this call. next_timeout() would empty the list first and hide a link left behind.
+    EXPECT_EQ(p.server->current_stats().active_connections, 0u);
+    EXPECT_FALSE(h::kept_deadline(*p.server, id));
+    static_cast<void>(p.server->drain_events()); // erased
+    EXPECT_FALSE(h::write_attempts(*p.server, id));
+    EXPECT_EQ(p.server->next_timeout(), clock::time_point::max());
+#endif
 }
 
 /**
