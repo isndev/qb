@@ -323,8 +323,8 @@ qb_add_test(MODULE qb-io TIER unit NAME uuid-codec SOURCES core/uuid-codec.cpp D
 qb_add_test(MODULE qb-io TIER unit NAME nanolog-record
             SOURCES core/nanolog-record.cpp ${QB_SOURCE_DIR}/io/abi.cpp
             INCLUDES ${QB_INCLUDE_DIR} TIMEOUT 300)
-# stdout-log-fallback (Huly QB-1283): the QB_STDOUT_LOGGING fallback's statements never throw, and the line writers mark
-# every cut -- the unit sees qb/io.h as a QB_STDOUT_LOGGING consumer does (the fallback's one build).
+# stdout-log-fallback (Huly QB-1283, QB-1284): the QB_STDOUT_LOGGING fallback's statements keep a std::exception and
+# nothing else, and the line writers mark every cut -- the unit sees qb/io.h as such a consumer does (its one build).
 qb_add_test(MODULE qb-io TIER unit NAME stdout-log-fallback SOURCES core/stdout-log-fallback.cpp DEPENDS ${PROJECT_NAME})
 # logger-startup-diagnostic (Huly QB-327): the default logger's static initialiser warns when ./qb.1.log could not be
 # OPENED -- not when the path is missing. Any qb-io executable is a probe; it is started fresh in prepared working
