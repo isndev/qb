@@ -798,6 +798,11 @@ iouring_destroy(EV_P) {
 
 ecb_cold static void
 iouring_fork(EV_P) {
+    /* qev (qb Huly QB-1284): the reference iouring_init gave up for the timerfd's watcher is taken back before
+     * iouring_destroy stops that watcher; iouring_init starts it and gives the reference up again. Without it every
+     * fork left the loop's count of active watchers one short: a child's run over one timer ended at once, the timer
+     * unfired. */
+    ev_ref(EV_A);
     iouring_destroy(EV_A);
     while (!iouring_init(EV_A_ 0))
         ev_syserr("io_uring_setup (fork recovery)");
