@@ -47,6 +47,7 @@
  * @ingroup Tests
  */
 
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -55,6 +56,10 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#ifdef _WIN32
+#include <qb/io/config.h> // the Windows headers, in the order qb needs them
+#include <winioctl.h>
+#endif
 #include <qb/io/system/file.h>
 #include <qb/system/allocator/pipe.h>
 
@@ -355,4 +360,38 @@ TEST_F(FilePipeTest, NativeWritesAdvanceUntilEos) {
 
     EXPECT_EQ(std::filesystem::file_size(out), payload.size());
     EXPECT_EQ(slurp(out), payload);
+}
+
+/**
+ * @test A file of 2 GiB or more is opened, and its size told
+ * @brief On Windows the size was asked in 32 bits, and such a file refused (Huly QB-1284). The files are sparse: they take
+ *        no room, and nothing of them is read.
+ */
+TEST_F(FilePipeTest, AFilePastTwoGibibytesIsOpened) {
+    for (const std::uintmax_t size : {std::uintmax_t{0x7fffffff}, std::uintmax_t{0x80000000}, std::uintmax_t{0x140000001}}) {
+        SCOPED_TRACE(size);
+        const std::filesystem::path path = test_dir / ("sparse-" + std::to_string(size));
+        {
+            std::ofstream made(path, std::ios::binary);
+        }
+#ifdef _WIN32
+        {
+            const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+            DWORD      told   = 0;
+            const BOOL sparse = ::DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &told, nullptr);
+            ::CloseHandle(handle);
+            if (!sparse)
+                GTEST_SKIP() << "no sparse file here: this one would take " << size << " octets";
+        }
+#endif
+        std::error_code refused;
+        std::filesystem::resize_file(path, size, refused);
+        ASSERT_FALSE(refused) << refused.message();
+        qb::allocator::pipe<char> pipe;
+        qb::io::sys::file_to_pipe reader(pipe);
+        EXPECT_TRUE(reader.open(path));
+        EXPECT_EQ(reader.expected_size(), size);
+        EXPECT_FALSE(reader.eof());
+    }
 }

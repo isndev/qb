@@ -1716,6 +1716,8 @@ policy.
 
 ### Fixed
 
+- **`sys::file_to_pipe` opens a file of 2 GiB or more on Windows (Huly QB-1284).** `open()` asked the file's size in 32
+  bits there, which the C runtime refuses for such a file, and answered `false`. The size is asked in 64 bits.
 - **No path ends the process on Windows, and a Unix socket is found under its own name (Huly QB-1284).** In 3.3.0
   `connect_un()`, `n_connect_un()`, `listen_un()`, `bind_un()` and the `start()` of `file_watcher` and
   `directory_watcher`, all `noexcept`, converted a path to the process's ANSI code page, and a name that page lacks
