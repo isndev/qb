@@ -674,8 +674,8 @@ policy.
     cancelled. It is one coroutine, with no allocation of its own (3.3.0: two), and no longer spawns one for its timer.
     A cancelled one still throws `cancelled_error` where it is awaited.
   - A registration with the loop and its end, what an io object or a timer pays: 94 against 103.
-  - `watch()` and its `unwatch()`: 1 163 against 1 715 for the only watcher of an actor, 834 against 1 184 among eight,
-    1 436 against 2 207 among 128; two allocations against four for the only one. Past 32, what a watch reads no longer
+  - `watch()` and its `unwatch()`: 1 163 against 1 715 for the only watcher of an actor, 837 against 1 184 among eight,
+    1 200 against 2 207 among 128; two allocations against four for the only one. Past 32, what a watch reads no longer
     grows with the number of the actor's other watchers.
   - An `ask()` with a timeout and its reply on one core: 1 298 against 1 334; with 1 000 others waiting, 1 379 against
     6 360.
