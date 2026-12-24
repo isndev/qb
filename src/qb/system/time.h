@@ -54,6 +54,7 @@
 #ifndef QB_SYSTEM_TIME_H
 #define QB_SYSTEM_TIME_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -69,6 +70,7 @@
 #include <string_view>
 #include <utility>
 #include <qb/system/parse.h> // qb::to_number_prefix (locale-free, non-throwing int scan)
+#include <qb/utility/branch_hints.h>
 
 #if defined(__APPLE__)
 #include <mach/mach_time.h>
@@ -553,6 +555,162 @@ name_utc(Tm &tm) noexcept {
         tm.tm_zone = utc;
 }
 
+/// The C library whose strftime writes the conversions format_utc does not write itself.
+enum class strftime_reader { microsoft, glibc, apple, other };
+
+#if defined(_WIN32)
+inline constexpr strftime_reader this_strftime = strftime_reader::microsoft;
+#elif defined(__APPLE__)
+inline constexpr strftime_reader this_strftime = strftime_reader::apple;
+#elif defined(__GLIBC__)
+inline constexpr strftime_reader this_strftime = strftime_reader::glibc;
+#else
+inline constexpr strftime_reader this_strftime = strftime_reader::other;
+#endif
+
+/// What a strftime reads between the '%' of a conversion and its letter.
+struct conversion_prefix {
+    const char *letter = nullptr; ///< Where the letter is, or the end: where the reading began when nothing is read past.
+    char        pad    = '\0';    ///< The padding flag that counts, `-`, `_` or `0`; none written, '\0'.
+    std::size_t width  = 0;       ///< The width written; none, 0. Never above utc_text_max + 1.
+};
+
+/**
+ * @brief Read what @p reader 's strftime reads between a '%' and the letter of a conversion, from @p in to @p end at most.
+ * @details Each grammar is the one measured on that library before a `%z`, a `%Z` or a `%s`. Microsoft's: one `#`, then one
+ *          `E` or `O`. glibc's: flags among `_ - 0 ^ #`, of which the last of `_ - 0` is the padding, then a width, then one
+ *          `E` or `O`. Apple's: one padding flag among `- _ 0` and one `E` or `O`, in either order, and no width. Of any other
+ *          library nothing is read. A pure function on every platform, so that each grammar is tested on each.
+ */
+[[nodiscard]] constexpr conversion_prefix
+read_strftime_prefix(strftime_reader reader, const char *in, const char *end) noexcept {
+    conversion_prefix prefix{in};
+    // The character at the letter's place, '\0' at the end: no prefix holds one.
+    const auto at = [&prefix, end]() noexcept {
+        return prefix.letter != end ? *prefix.letter : '\0';
+    };
+    const auto pads = [](char c) noexcept {
+        return c == '-' || c == '_' || c == '0';
+    };
+    const auto modifies = [](char c) noexcept {
+        return c == 'E' || c == 'O';
+    };
+    switch (reader) {
+        case strftime_reader::microsoft:
+            if (at() == '#')
+                ++prefix.letter;
+            if (modifies(at()))
+                ++prefix.letter;
+            break;
+        case strftime_reader::glibc:
+            for (; pads(at()) || at() == '^' || at() == '#'; ++prefix.letter)
+                if (pads(at()))
+                    prefix.pad = at();
+            for (; at() >= '0' && at() <= '9'; ++prefix.letter)
+                prefix.width = std::min<std::size_t>(prefix.width * 10 + static_cast<std::size_t>(at() - '0'), utc_text_max + 1);
+            if (modifies(at()))
+                ++prefix.letter;
+            break;
+        case strftime_reader::apple:
+            for (bool padded = false, modified = false;; ++prefix.letter) {
+                if (!padded && pads(at())) {
+                    prefix.pad = at();
+                    padded     = true;
+                } else if (!modified && modifies(at())) {
+                    modified = true;
+                } else {
+                    break;
+                }
+            }
+            break;
+        case strftime_reader::other:
+            break;
+    }
+    return prefix;
+}
+
+/// Whether @p reader 's strftime takes the conversion @p letter, written under a prefix, from the machine's time zone whatever
+/// the `struct tm` says: Microsoft's the offset and the name; Apple's the offset (it reads the process's, not `tm_gmtoff`) and
+/// the second (`mktime`); glibc's the second. format_utc writes those itself. A name is read from `tm_zone` by the last two.
+[[nodiscard]] constexpr bool
+zone_read_under_a_prefix(strftime_reader reader, char letter) noexcept {
+    switch (reader) {
+        case strftime_reader::microsoft:
+            return letter == 'z' || letter == 'Z';
+        case strftime_reader::apple:
+            return letter == 'z' || letter == 's';
+        case strftime_reader::glibc:
+            return letter == 's';
+        case strftime_reader::other:
+            break;
+    }
+    return false;
+}
+
+/**
+ * @brief Write, at @p out, what the strftime that read @p prefix writes on a machine set to UTC for the conversion at its
+ *        letter (`z`, `Z` or `s`): a zero offset, the name, the second @p t.
+ * @details The offset: `+0000`; under a `-`, `+0`, and under a `_`, `+   0`. The second: its digits after the sign; under a
+ *          width, spaces before it up to that width, or zeros where the padding is `0`.
+ * @return The end: at most 20 characters further, or the prefix's width.
+ */
+[[nodiscard]] inline char *
+put_utc_under_a_prefix(char *out, const conversion_prefix &prefix, std::int64_t t) noexcept {
+    switch (*prefix.letter) {
+        case 'Z':
+            *out++ = 'U';
+            *out++ = 'T';
+            *out++ = 'C';
+            return out;
+        case 'z':
+            *out++ = '+';
+            if (prefix.pad == '_')
+                out = std::fill_n(out, 3, ' ');
+            return put_padded(out, 0, prefix.pad == '-' || prefix.pad == '_' ? 1 : 4);
+        default:
+            break;
+    }
+    std::array<char, 20> number;
+    char                *last = number.data();
+    if (t < 0)
+        *last++ = '-';
+    last              = put_padded(last, t < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(t) : static_cast<std::uint64_t>(t), 1);
+    const auto length = static_cast<std::size_t>(last - number.data());
+    if (length < prefix.width)
+        out = std::fill_n(out, prefix.width - length, prefix.pad == '0' ? '0' : ' ');
+    return std::copy(number.data(), last, out);
+}
+
+/// Whether @p c may begin what a strftime reads before the letter of a conversion: any character that is no letter, and the
+/// two modifiers. What the letters `a` to `z` and `A` to `Z` begin is a conversion with no prefix, the commonest by far.
+[[nodiscard]] constexpr bool
+begins_a_prefix(char c) noexcept {
+    const char lower = static_cast<char>(c | 0x20);
+    return lower < 'a' || lower > 'z' || c == 'E' || c == 'O';
+}
+
+/// Where format_utc goes on after a conversion that was not one of its numbers.
+struct utc_step {
+    const char *in;  ///< After the conversion written here; where it was, for one that is the library's; nullptr, no room.
+    char       *out; ///< The end of what is written.
+};
+
+/**
+ * @brief Write the conversion that begins at @p in, after its '%', where it is an offset, a name or a second standing under a
+ *        flag, a width or a modifier that this platform's strftime reads, and which it would take from the machine's zone.
+ * @details Out of line and cold: format_utc comes here for a '%' followed by a flag, a digit or a modifier, which the format
+ *          of a timestamp does not hold, and its own loop keeps the registers and the frame it had.
+ */
+[[nodiscard]] QB_NOINLINE QB_COLD inline utc_step
+put_utc_prefixed(char *out, const char *room, const char *in, const char *end, std::int64_t t) noexcept {
+    const conversion_prefix prefix = read_strftime_prefix(this_strftime, in, end);
+    if (prefix.letter == end || !zone_read_under_a_prefix(this_strftime, *prefix.letter))
+        return {in, out};
+    if (prefix.width > static_cast<std::size_t>(room - out))
+        return {nullptr, out}; // a text of that width would not be returned either
+    return {prefix.letter + 1, put_utc_under_a_prefix(out, prefix, t)};
+}
+
 } // namespace detail
 
 /**
@@ -560,8 +718,10 @@ name_utc(Tm &tm) noexcept {
  * @details The conversions that are numbers -- `%Y %C %y %m %d %e %j %H %I %k %l %M %S %s %u %w`, and `%F %D %T %R` made of
  *          them -- are written here, from the calendar arithmetic of this header, and read the same on every platform for every
  *          instant the clock holds. So are `%z` ("+0000") and `%Z` ("UTC"): the text is UTC's, whatever the time zone of the
- *          machine. Any other conversion (the name of a day or of a month, a week's number) is the C library's `strftime`'s, in
- *          the program's locale.
+ *          machine. Under a flag, a width or a modifier that the C library reads before them (`%-z`, `%EZ`, `%15s`), an offset,
+ *          a name and a second are UTC's as well, written as that library writes them on a machine set to UTC -- Microsoft's,
+ *          glibc's and Apple's; with another library such a conversion is its own. Any other conversion (the name of a day or
+ *          of a month, a week's number) is the C library's `strftime`'s, in the program's locale.
  * @return The text, or an empty string on failure: a text of more than 127 characters, or a format of about 500, and what the C
  *         library refuses -- Microsoft's, a conversion it does not document and, in a format it has a part in, a year outside 1
  *         to 9999.
@@ -592,23 +752,24 @@ format_utc(wall_time tp, std::string_view fmt) {
             continue;
         }
         ++in;
-#if defined(_WIN32)
-        // Microsoft's reads the machine's zone for a `%#z`, `%#Z`, `%Ez` or `%OZ` too, and writes them as it does without: so
-        // are they here.
-        const char *zone = in;
-        if (zone != end && *zone == '#')
-            ++zone;
-        if (zone != end && (*zone == 'E' || *zone == 'O'))
-            ++zone;
-        if (zone != end && (*zone == 'z' || *zone == 'Z'))
-            in = zone;
-#endif
         const char  c    = in != end ? *in : '\0';
         char *const next = detail::put_utc_field(out, c, tm, static_cast<std::int64_t>(t));
         if (next != nullptr) {
             out = next;
             ++in;
             continue;
+        }
+        // Under a flag, a width or a modifier the C library reads (`%-z`, `%Ez`, `%15s`), an offset, a name or a second it would
+        // take from the machine's zone is written here too, as that library writes it on a machine set to UTC.
+        if (detail::begins_a_prefix(c)) {
+            const detail::utc_step step = detail::put_utc_prefixed(out, buf.data() + buf.size(), in, end, static_cast<std::int64_t>(t));
+            if (step.in == nullptr)
+                return {};
+            if (step.in != in) {
+                in  = step.in;
+                out = step.out;
+                continue;
+            }
         }
         *out++ = '%';
         if (c != '\0')

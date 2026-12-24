@@ -45,6 +45,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -56,6 +57,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <qb/system/time.h>
@@ -944,8 +946,155 @@ TEST(FormatUtcEdge, AUtcTextIsUtcWhateverTheZoneOfTheMachine) {
         EXPECT_EQ(qb::format_utc(afternoon, name), "UTC") << name;
     EXPECT_EQ(qb::format_utc(afternoon, "%#Z"), "utc");
     EXPECT_EQ(qb::format_utc(afternoon, "%5Z"), "  UTC");
+    // The second under a flag or a width, which glibc counts from the machine's time.
+    EXPECT_EQ(qb::format_utc(afternoon, "%-s|%_s|%^s|%Es"), "1709500000|1709500000|1709500000|1709500000");
+    EXPECT_EQ(qb::format_utc(afternoon, "%15s|%015s|%0_15s"), "     1709500000|000001709500000|     1709500000");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(-1), "%5s|%015s|%-s"), "   -1|0000000000000-1|-1");
+#elif defined(__APPLE__)
+    for (const char *name : {"%-Z", "%_Z", "%0Z", "%EZ", "%OZ"})
+        EXPECT_EQ(qb::format_utc(afternoon, name), "UTC") << name;
+    EXPECT_EQ(qb::format_utc(afternoon, "%+"), "Sun Mar  3 21:06:40 UTC 2024");
+    // The offset under a flag or a modifier, which Apple's strftime reads from the process's zone, and the second, which it
+    // counts from the machine's time.
+    EXPECT_EQ(qb::format_utc(afternoon, "%Ez|%Oz|%0z|%-z|%_z|%E-z"), "+0000|+0000|+0000|+0|+   0|+0");
+    EXPECT_EQ(qb::format_utc(afternoon, "%-s|%_s|%0s|%Es|%O_s"), "1709500000|1709500000|1709500000|1709500000|1709500000");
+    EXPECT_EQ(qb::format_utc(qb::wall_from_unix_seconds(-1), "%-s"), "-1");
 #endif
     EXPECT_EQ(qb::to_iso8601(afternoon), "2024-03-03T21:06:40Z");
+}
+
+TEST(FormatUtcEdge, AZoneOrASecondUnderAPrefixIsWhatTheLibraryWritesOnAMachineSetToUtc) {
+    // What the C library writes for them on a machine set to UTC is asked of it here, then expected of format_utc whatever
+    // the machine's zone: so the text of a program that ran in UTC is the one it had, and it has it everywhere.
+    std::vector<const char *> formats{"%s", "%z", "%s %z"};
+#if defined(__GLIBC__)
+    // A width that the text has no room for, late in a long format: no text, and nothing written past the room there is.
+    static const std::string no_room = std::string(400, 'x') + "%127s";
+    formats.push_back(no_room.c_str());
+    formats.insert(formats.end(), {"%-s",   "%_s",   "%0s",  "%^s",   "%#s",   "%Es",    "%Os",    "%5s",    "%15s",      "%_15s",
+                                   "%-15s", "%015s", "%_5s", "%-_s",  "%_-s",  "%0_15s", "%_015s", "%-015s", "%0-15s",    "%^15s",
+                                   "%#15s", "%15Es", "%-Es", "%E15s", "%127s", "%128s",  "%-z",    "%_z",    "%0z",       "%^z",
+                                   "%#z",   "%Ez",   "%Oz",  "%8z",   "%_8z",  "%-8z",   "%08z",   "%-Ez",   "%a %-s %-z"});
+#elif defined(__APPLE__)
+    formats.insert(formats.end(), {"%-s",  "%_s",  "%0s",  "%Es",  "%Os",  "%-Es", "%E_s", "%O0s", "%-z", "%_z", "%0z", "%Ez",       "%Oz",
+                                   "%-Ez", "%E-z", "%O_z", "%_Oz", "%-_z", "%EOz", "%--z", "%0-z", "%5s", "%^s", "%#z", "%a %-s %-z"});
+#endif
+#if !defined(_WIN32)
+    for (const std::int64_t second :
+         {std::int64_t{1'709'500'000}, std::int64_t{-1}, std::int64_t{0}, std::int64_t{42}, std::int64_t{-86'400'123},
+          std::int64_t{1'720'000'000}}) {
+        const auto               at = qb::wall_from_unix_seconds(second);
+        std::vector<std::string> at_utc;
+        {
+            const machine_zone utc("UTC0");
+            const auto         t = static_cast<std::time_t>(second);
+            std::tm            tm{};
+            ASSERT_NE(::gmtime_r(&t, &tm), nullptr);
+            for (const char *format : formats) {
+                std::array<char, qb::detail::utc_text_max + 1> text;
+                at_utc.emplace_back(text.data(), std::strftime(text.data(), text.size(), format, &tm));
+                EXPECT_EQ(qb::format_utc(at, format), at_utc.back()) << format << " of " << second << ", the machine in UTC";
+            }
+        }
+        for (const char *zone : {"EST5", "XYZ-3:30", "AEST-10AEDT,M10.1.0,M4.1.0/3"}) {
+            const machine_zone elsewhere(zone);
+            for (std::size_t i = 0; i < formats.size(); ++i)
+                EXPECT_EQ(qb::format_utc(at, formats[i]), at_utc[i]) << formats[i] << " of " << second << ", the machine in " << zone;
+        }
+    }
+#endif
+}
+
+TEST(FormatUtcEdge, APrefixIsReadAsEachCLibraryReadsIt) {
+    using reader = qb::detail::strftime_reader;
+    struct row {
+        reader           library;
+        std::string_view text;
+        std::size_t      past; // characters read before the letter
+        char             pad;
+        std::size_t      width;
+    };
+    for (const row &expected : {
+             row{reader::microsoft, "z", 0, '\0', 0},   row{reader::microsoft, "#z", 1, '\0', 0},
+             row{reader::microsoft, "Ez", 1, '\0', 0},  row{reader::microsoft, "#OZ", 2, '\0', 0},
+             row{reader::microsoft, "E#z", 1, '\0', 0}, row{reader::microsoft, "##z", 1, '\0', 0},
+             row{reader::microsoft, "EOz", 1, '\0', 0}, row{reader::microsoft, "-z", 0, '\0', 0},
+             row{reader::microsoft, "5z", 0, '\0', 0},  row{reader::microsoft, "#", 1, '\0', 0},
+             row{reader::microsoft, "", 0, '\0', 0},    row{reader::glibc, "s", 0, '\0', 0},
+             row{reader::glibc, "-s", 1, '-', 0},       row{reader::glibc, "_s", 1, '_', 0},
+             row{reader::glibc, "0s", 1, '0', 0},       row{reader::glibc, "^s", 1, '\0', 0},
+             row{reader::glibc, "#s", 1, '\0', 0},      row{reader::glibc, "-_s", 2, '_', 0},
+             row{reader::glibc, "_-s", 2, '-', 0},      row{reader::glibc, "^_#s", 3, '_', 0},
+             row{reader::glibc, "0_15s", 4, '_', 15},   row{reader::glibc, "_015s", 4, '0', 15},
+             row{reader::glibc, "015s", 3, '0', 15},    row{reader::glibc, "105s", 3, '\0', 105},
+             row{reader::glibc, "15Es", 3, '\0', 15},   row{reader::glibc, "E15s", 1, '\0', 0},
+             row{reader::glibc, "EOs", 1, '\0', 0},     row{reader::glibc, "+s", 0, '\0', 0},
+             row{reader::glibc, "127s", 3, '\0', 127},  row{reader::glibc, "99999999999999999999999s", 23, '\0', 128},
+             row{reader::glibc, "-", 1, '-', 0},        row{reader::apple, "s", 0, '\0', 0},
+             row{reader::apple, "-s", 1, '-', 0},       row{reader::apple, "E_s", 2, '_', 0},
+             row{reader::apple, "-Ez", 2, '-', 0},      row{reader::apple, "O0z", 2, '0', 0},
+             row{reader::apple, "-_z", 1, '-', 0},      row{reader::apple, "EOz", 1, '\0', 0},
+             row{reader::apple, "--z", 1, '-', 0},      row{reader::apple, "0-z", 1, '0', 0},
+             row{reader::apple, "-E_z", 2, '-', 0},     row{reader::apple, "5s", 0, '\0', 0},
+             row{reader::apple, "^s", 0, '\0', 0},      row{reader::apple, "#z", 0, '\0', 0},
+             row{reader::other, "-s", 0, '\0', 0},      row{reader::other, "Ez", 0, '\0', 0},
+             row{reader::other, "#z", 0, '\0', 0},
+         }) {
+        const auto read = qb::detail::read_strftime_prefix(expected.library, expected.text.data(), expected.text.data() + expected.text.size());
+        const auto who  = static_cast<int>(expected.library);
+        EXPECT_EQ(static_cast<std::size_t>(read.letter - expected.text.data()), expected.past) << who << ' ' << expected.text;
+        EXPECT_EQ(read.pad, expected.pad) << who << ' ' << expected.text;
+        EXPECT_EQ(read.width, expected.width) << who << ' ' << expected.text;
+    }
+    // Every character a grammar above reads first begins a prefix, and no letter but the two modifiers does: format_utc looks
+    // for a prefix after those only.
+    for (const char letter : std::string_view{"abcdefghijklmnopqrstuvwxyzABCDFGHIJKLMNPQRSTUVWXYZ"})
+        EXPECT_FALSE(qb::detail::begins_a_prefix(letter)) << letter;
+    for (const char other : std::string_view{"#-_^0123456789EO"})
+        EXPECT_TRUE(qb::detail::begins_a_prefix(other)) << other;
+    for (const reader library : {reader::microsoft, reader::glibc, reader::apple, reader::other})
+        for (int c = 1; c < 128; ++c) {
+            const char one[2] = {static_cast<char>(c), 'z'};
+            if (qb::detail::read_strftime_prefix(library, one, one + 2).letter != one)
+                EXPECT_TRUE(qb::detail::begins_a_prefix(one[0])) << static_cast<int>(library) << ' ' << c;
+        }
+    // Which conversions a library takes from the machine's zone under a prefix, whatever the broken-down time says.
+    using qb::detail::zone_read_under_a_prefix;
+    for (const char letter : std::string_view{"zZsaYdc%"}) {
+        EXPECT_EQ(zone_read_under_a_prefix(reader::microsoft, letter), letter == 'z' || letter == 'Z') << letter;
+        EXPECT_EQ(zone_read_under_a_prefix(reader::apple, letter), letter == 'z' || letter == 's') << letter;
+        EXPECT_EQ(zone_read_under_a_prefix(reader::glibc, letter), letter == 's') << letter;
+        EXPECT_FALSE(zone_read_under_a_prefix(reader::other, letter)) << letter;
+    }
+    // What is written under one, library by library, for an instant after the epoch and one before.
+    const auto written = [](reader library, std::string_view text, std::int64_t second) {
+        std::array<char, 160> to;
+        const auto            prefix = qb::detail::read_strftime_prefix(library, text.data(), text.data() + text.size());
+        return std::string(to.data(), qb::detail::put_utc_under_a_prefix(to.data(), prefix, second));
+    };
+    EXPECT_EQ(written(reader::microsoft, "#Ez", 42), "+0000");
+    EXPECT_EQ(written(reader::microsoft, "#Z", 42), "UTC");
+    EXPECT_EQ(written(reader::apple, "Ez", 42), "+0000");
+    EXPECT_EQ(written(reader::apple, "0z", 42), "+0000");
+    EXPECT_EQ(written(reader::apple, "-z", 42), "+0");
+    EXPECT_EQ(written(reader::apple, "E_z", 42), "+   0");
+    EXPECT_EQ(written(reader::apple, "-Es", -42), "-42");
+    EXPECT_EQ(written(reader::glibc, "-s", 42), "42");
+    EXPECT_EQ(written(reader::glibc, "5s", 42), "   42");
+    EXPECT_EQ(written(reader::glibc, "-5s", 42), "   42");
+    EXPECT_EQ(written(reader::glibc, "05s", -42), "00-42");
+    EXPECT_EQ(written(reader::glibc, "0_5s", -42), "  -42");
+    EXPECT_EQ(written(reader::glibc, "2s", 1'709'500'000), "1709500000");
+    EXPECT_EQ(written(reader::glibc, "127s", 7), std::string(126, ' ') + '7');
+    EXPECT_EQ(written(reader::glibc, "s", std::numeric_limits<std::int64_t>::min()), "-9223372036854775808");
+    // A width of more than the text may hold is no text, as strftime's would not fit.
+    static constexpr std::string_view too_wide = "128s";
+    static_assert(qb::detail::read_strftime_prefix(reader::glibc, too_wide.data(), too_wide.data() + too_wide.size()).width
+                  == qb::detail::utc_text_max + 1);
+    static constexpr std::string_view padded = "_015Es";
+    static_assert(qb::detail::read_strftime_prefix(reader::glibc, padded.data(), padded.data() + padded.size()).width == 15);
+    static_assert(qb::detail::read_strftime_prefix(reader::glibc, padded.data(), padded.data() + padded.size()).pad == '0');
+    static_assert(*qb::detail::read_strftime_prefix(reader::apple, padded.data(), padded.data() + padded.size()).letter == '0');
 }
 
 TEST(FormatUtcEdge, TooLongATextIsEmpty) {
@@ -967,6 +1116,11 @@ TEST(FormatUtcEdge, TooLongATextIsEmpty) {
     EXPECT_EQ(qb::format_utc(at, percents.substr(6) + "%a"), std::string(124, '%') + "Sun");
     // The text of a format is read up to its first null, as strftime reads it.
     EXPECT_EQ(qb::format_utc(at, std::string_view("%Y\0%m", 5)), "2023");
+    // And up to the end of its view: the letter that follows a prefix cut there is not read.
+    for (const std::string_view whole : {"%-s", "%Es", "%-z", "%Ez", "%#z", "%#Z", "%05s", "%15s"}) {
+        const std::string_view cut = whole.substr(0, whole.size() - 1);
+        EXPECT_EQ(qb::format_utc(at, cut), qb::format_utc(at, std::string(cut))) << whole;
+    }
 }
 
 TEST(FormatUtcEdge, WhatMicrosoftsStrftimeRefusesIsNotGivenToIt) {
