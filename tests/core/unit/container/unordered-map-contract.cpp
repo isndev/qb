@@ -3307,17 +3307,22 @@ struct strictly_over { ///< the power of two strictly over what is asked: asked 
 TEST(UnorderedMapContract, ATableThatPartsKeepsThePolicyThatSizedItsArray) {
     using namespace unordered_map_fault_test;
     using table_t = table_of<strictly_over, living>;
-    static table_t *reached;
-    static bool     once;
+    static table_t    *reached;
+    static bool        once;
+    static std::size_t slots;
     once = false;
     table_t table;
     fill(table, 8);
     reached = &table;
+    slots   = table.bucket_count();
     for (auto &entry : table)
         entry.second.dying = [] {
-            if (!std::exchange(once, true))
-                for (int k = 100; k < 140; ++k)
+            if (!std::exchange(once, true)) {
+                reached->try_emplace(100, 700);
+                EXPECT_EQ(reached->bucket_count(), slots) << "the array it takes has the slots it had, rounded no further";
+                for (int k = 101; k < 140; ++k)
                     reached->try_emplace(k, k * 7);
+            }
         };
     table.clear();
     EXPECT_EQ(table.size(), 40u);
@@ -3535,5 +3540,184 @@ TEST(UnorderedMapContract, ACopyAssignmentMakesRoomOnceUnderTheSourcesFactor) {
         EXPECT_EQ(table.size(), 20u);
         EXPECT_GE(table.bucket_count(), 40u) << room;
         EXPECT_EQ(hashed, 20) << "a table with room for " << room;
+    }
+}
+
+namespace unordered_map_asked_test {
+
+/// An allocator that counts in itself what it destroys: the table's own is the one that knows.
+template <typename T>
+struct counting_in_itself {
+    using value_type     = T;
+    long destroyed       = 0;
+    counting_in_itself() = default;
+    template <typename U>
+    counting_in_itself(counting_in_itself<U> const &other) noexcept
+        : destroyed(other.destroyed) {}
+    T *
+    allocate(std::size_t n) {
+        return std::allocator<T>{}.allocate(n);
+    }
+    void
+    deallocate(T *p, std::size_t n) noexcept {
+        std::allocator<T>{}.deallocate(p, n);
+    }
+    template <typename U>
+    void
+    destroy(U *p) {
+        ++destroyed;
+        p->~U();
+    }
+    friend bool
+    operator==(counting_in_itself const &, counting_in_itself const &) noexcept {
+        return true;
+    }
+    friend bool
+    operator!=(counting_in_itself const &, counting_in_itself const &) noexcept {
+        return false;
+    }
+};
+template <typename Mapped>
+using counted_map = qb::unordered_map<int, Mapped, std::hash<int>, std::equal_to<int>, counting_in_itself<std::pair<int, Mapped>>>;
+
+template <typename Mapped>
+void
+the_tables_allocator_destroys() {
+    counted_map<Mapped> table, other;
+    long                destroyed = 0;
+    const auto          fill      = [](auto &map) {
+        for (int k = 0; k < 20; ++k)
+            map.try_emplace(k);
+    };
+    const auto seen = [&] {
+        return table.get_allocator().destroyed;
+    };
+    fill(table);
+    table.erase(3);
+    table.erase(table.find(4));
+    EXPECT_EQ(seen(), destroyed += 2);
+    table.erase(table.begin(), table.end());
+    EXPECT_EQ(seen(), destroyed += 18);
+    fill(table);
+    table.clear();
+    EXPECT_EQ(seen(), destroyed += 20);
+    fill(table);
+    table = other;
+    EXPECT_EQ(seen(), destroyed += 20);
+}
+} // namespace unordered_map_asked_test
+
+// A key is searched for once, before the table grows, and try_emplace() hashes it once, a growth included. Seen from the
+// two function objects: a hash of each entry the table moves is what a growth adds.
+TEST(UnorderedMapContract, AnInsertionSearchesForItsKeyOnceEvenWhenTheTableGrows) {
+    using namespace unordered_map_asked_test;
+    for (const bool grows : {false, true})
+        for (int way = 0; way < 3; ++way) {
+            asked_map table;
+            if (!grows)
+                table.reserve(64);
+            for (int k = 0; k < 40; ++k) {
+                const auto slots = table.bucket_count();
+                hashed = compared = 0;
+                switch (way) {
+                    case 0:
+                        table.try_emplace(k, "value");
+                        break;
+                    case 1:
+                        table.emplace(k, "value");
+                        break;
+                    case 2:
+                        table[k] = "value";
+                        break;
+                }
+                const bool grew = table.bucket_count() != slots;
+                EXPECT_TRUE(grows || !grew);
+                EXPECT_EQ(compared, k) << "way " << way << ", entry " << k;
+                EXPECT_EQ(hashed, !grew ? 1 : way == 0 ? 1 + k : 2 + k) << "way " << way << ", entry " << k;
+            }
+        }
+}
+
+TEST(UnorderedMapContract, TheTablesOwnAllocatorDestroysTheValuesItHolds) {
+    unordered_map_asked_test::the_tables_allocator_destroys<std::string>(); // let go one at a time
+    unordered_map_asked_test::the_tables_allocator_destroys<int>();         // destroyed where they are
+}
+
+// rehash() of fewer slots than the entries need under the factor takes the slots they need; from a destructor during
+// clear(), those of the entries still to die: asked for no more than it has, the table does not part with them.
+TEST(UnorderedMapContract, ARehashNeverLeavesFewerSlotsThanTheEntriesNeed) {
+    for (const float factor : {1.0f, 0.5f, 2.0f}) {
+        qb::unordered_map<int, std::string> table;
+        table.max_load_factor(factor);
+        for (int k = 0; k < 100; ++k)
+            table.try_emplace(k, "value");
+        for (const std::size_t asked : {0, 1, 10, 49}) {
+            table.rehash(4096);
+            table.rehash(asked);
+            EXPECT_GE(static_cast<float>(table.bucket_count()) * factor, 100.0f) << asked << " slots asked for, factor " << factor;
+            EXPECT_LE(table.bucket_count(), 256u) << asked << " slots asked for, factor " << factor;
+        }
+    }
+    struct asking {
+        qb::unordered_map<int, asking> *table = nullptr;
+        std::size_t                    *found = nullptr;
+        asking()                              = default;
+        asking(qb::unordered_map<int, asking> *t, std::size_t *f)
+            : table(t)
+            , found(f) {}
+        ~asking() {
+            if (!table)
+                return;
+            const std::size_t others = table->size();
+            if (others > 4) // five entries need the eight slots still
+                table->rehash(1);
+            *found += table->size() == others;
+        }
+    };
+    qb::unordered_map<int, asking> table;
+    std::size_t                    found = 0;
+    table.reserve(8);
+    for (int k = 0; k < 8; ++k)
+        table.try_emplace(k, &table, &found);
+    ASSERT_EQ(table.bucket_count(), 8u);
+    table.clear();
+    EXPECT_EQ(found, 8u) << "a rehash() that changes nothing parted the table from the entries still to die";
+    EXPECT_EQ(table.bucket_count(), 8u);
+}
+
+// The array a table takes when it parts with the one a clear() walks has the slots of that one, and more when the factor,
+// lowered since, asks for more: an insertion there keeps under the factor, as any other.
+TEST(UnorderedMapContract, AnInsertionThatPartsTheTableKeepsUnderTheFactor) {
+    struct lowering {
+        qb::unordered_map<int, lowering> *table = nullptr;
+        lowering()                              = default;
+        explicit lowering(qb::unordered_map<int, lowering> *t)
+            : table(t) {}
+        ~lowering() {
+            if (table && table->size() == 5) {
+                table->max_load_factor(0.01f);
+                table->try_emplace(100);
+                EXPECT_EQ(table->size(), 1u);
+                EXPECT_GE(static_cast<float>(table->bucket_count()) * 0.01f, 1.0f);
+            }
+        }
+    };
+    qb::unordered_map<int, lowering> table;
+    for (int k = 0; k < 8; ++k)
+        table.try_emplace(k, &table);
+    table.clear();
+    EXPECT_EQ(table.size(), 1u);
+    EXPECT_TRUE(table.contains(100));
+    EXPECT_EQ(table.max_load_factor(), 0.01f);
+
+    for (const float lowered : {0.3f, 0.01f, 0.001f}) { // any other: under a factor lowered since the array was taken
+        qb::unordered_map<int, int> plain;
+        for (int k = 0; k < 3; ++k)
+            plain.try_emplace(k, k);
+        plain.max_load_factor(lowered);
+        for (int k = 3; k < 30; ++k) {
+            plain.try_emplace(k, k);
+            EXPECT_LE(static_cast<double>(plain.size()), static_cast<double>(plain.bucket_count()) * static_cast<double>(lowered)) << k;
+        }
     }
 }
