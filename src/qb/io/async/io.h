@@ -626,7 +626,7 @@ struct output_access {
     /// write-buffer cap (`capped`): `transport::udp`'s proxy, whose private member this names in its declaration, as
     /// `handed()` does. An output that has none is no candidate (`answers_what_it_took`).
     template <typename Queue, typename T>
-    [[nodiscard]] static auto
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static auto
     appended(Queue &queue, T &&operand) -> decltype(queue.append(std::forward<T>(operand))) {
         return queue.append(std::forward<T>(operand));
     }
@@ -1122,7 +1122,7 @@ class datagram_builder_of<Base, Object, ByTheObject>::type
     /// perhaps (`io<Mine>::operator<<(x)`), so nothing is asked of the object's. Given to the program's operator for any
     /// stream where there is one, taken otherwise.
     template <typename T>
-    void
+    QB_GNU_ALWAYS_INLINE void
     begin_with(T &&operand) {
         if constexpr (requires(type &builder, std::remove_reference_t<T> const &put) {
                           { operator<<(builder, put) } -> std::same_as<type &>;
@@ -1343,7 +1343,7 @@ public:
     /// Appends `operand` to the datagram, through the transport's own append, unless the admission refuses it. A put
     /// that throws leaves the builder with nothing taken and its later operands refused (`until_put`).
     template <typename T>
-    type &
+    QB_GNU_ALWAYS_INLINE type &
     take(T &&operand) {
 #ifndef NDEBUG // abi-lint: allow bad462868931 an assert of this builder's pass: nothing returned or stored, no layout, no definition
         ran_no_pass();
