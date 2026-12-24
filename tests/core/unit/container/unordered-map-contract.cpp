@@ -1938,6 +1938,7 @@ enum class act {
     move_local,        // moves the table into one that dies in the destructor
     assign_in,         // move-assigns a table of three entries to it
     copy_in,           // copy-assigns a table of three entries to it
+    clear_source,      // clears the table an assignment takes from (nothing more under clear() or the destruction)
     swap_kept,         // the first swaps the table with one that outlives clear() (three entries)
     move_kept,         // the first moves the table into one that outlives clear()
     end_table,         // the first deletes the table
@@ -1985,7 +1986,8 @@ template <typename Layout>
 struct held {
     static inline std::vector<typename table_of<Layout>::iterator> at;
     static inline typename table_of<Layout>::const_iterator        end_before;
-    static inline table_of<Layout>                                *kept = nullptr;
+    static inline table_of<Layout>                                *kept   = nullptr;
+    static inline table_of<Layout>                                *source = nullptr; // the table an assignment takes from
 };
 
 /// A value whose destructor checks the table it is in against the property, then acts on it.
@@ -2052,6 +2054,10 @@ struct reaching {
         ++log->acted;
         switch (what) {
             case act::look:
+                break;
+            case act::clear_source:
+                if (held<Layout>::source)
+                    held<Layout>::source->clear();
                 break;
             case act::erase_key:
                 if (!log->parted) {
@@ -2225,18 +2231,21 @@ whole(Table &t) {
 struct report {
     seen        log;
     std::size_t once = 0, more = 0, never = 0; // values destroyed once, more than once, never
-    std::size_t left        = 0;               // size() afterwards
-    std::size_t slots_after = 0;               // bucket_count() afterwards
-    bool        whole_after = true;            // the table, and the one it changed hands with, whole afterwards
-    bool        content_ok  = true;            // an assignment left exactly what it assigned; a kept table holds what it should
+    std::size_t left                   = 0;    // size() afterwards
+    std::size_t slots_after            = 0;    // bucket_count() afterwards
+    bool        whole_after            = true; // the table, and the one it changed hands with, whole afterwards
+    bool        empty_shared_untouched = true; // the array every empty table shares was not written to
+    bool        content_ok             = true; // an assignment left exactly what it assigned; a kept table holds what it should
 };
 
 template <typename Layout>
 report
 emptied(way how, act what, int entries) {
     using table_t = table_of<Layout>;
-    report r;
-    seen  &log = r.log;
+    report        r;
+    seen         &log = r.log;
+    const table_t never_filled;
+    const auto    end_of_an_empty_table = never_filled.end();
     log.died.assign(static_cast<std::size_t>(entries) + (what == act::part_twice ? 8u : 0u), 0);
     log.alive       = static_cast<std::size_t>(entries);
     const auto fill = [&](table_t &t) {
@@ -2297,18 +2306,22 @@ emptied(way how, act what, int entries) {
         fill(t);
         for (int i = 0; i < 5; ++i)
             from.try_emplace(500000 + i);
+        held<Layout>::source = &from;
         if (how == way::move_assignment)
             t = std::move(from);
         else
             t = from;
-        r.left       = t.size();
-        r.content_ok = r.left == 5;
-        for (int i = 0; i < 5; ++i)
+        held<Layout>::source = nullptr;
+        const int assigned   = what == act::clear_source ? 0 : 5; // what the source held once the last destructor had run
+        r.left               = t.size();
+        r.content_ok         = r.left == static_cast<std::size_t>(assigned);
+        for (int i = 0; i < assigned; ++i)
             r.content_ok = r.content_ok && t.find(500000 + i) != t.end();
-        r.whole_after = whole(t);
+        r.whole_after = whole(t) && whole(from); // the table moved from, or copied, is a table still
     }
     for (const int d : log.died)
         (d == 1 ? r.once : d == 0 ? r.never : r.more) += 1;
+    r.empty_shared_untouched = end_of_an_empty_table == never_filled.end();
     return r;
 }
 
@@ -2334,6 +2347,8 @@ expect_each_entry_left_as_its_value_died(report const &r, int entries, const cha
                                    << ": an erase by key did not answer what the table held";
     EXPECT_TRUE(r.whole_after) << Layout::name() << ", " << what << ", " << entries << ": the table is not whole afterwards";
     EXPECT_TRUE(r.content_ok) << Layout::name() << ", " << what << ", " << entries << ": the table does not hold what it should afterwards";
+    EXPECT_TRUE(r.empty_shared_untouched) << Layout::name() << ", " << what << ", " << entries
+                                          << ": the array every empty table shares was written to";
 }
 
 inline constexpr way every_way[]  = {way::clear, way::destruction, way::move_assignment, way::copy_assignment};
@@ -2400,6 +2415,9 @@ TYPED_TEST(TableEmptying, ADestructorMayEraseAnotherEntryByItsKeyOrByAPositionIt
             }
 }
 
+// insert_midway is the parting at the middle of the walk: the values that died before it are gone, the rest of the
+// walk's chain and the slots to come are gathered. While a table holds a walked array no slot gains an entry -- every
+// insertion parts -- so nothing stands behind the walk: it is why the gathering needs no order of its own.
 TYPED_TEST(TableEmptying, WhatADestructorInsertsStaysAndPartsTheTableFromTheEntriesStillToDie) {
     using namespace unordered_map_emptying_test;
     for (const act what : {act::insert_one, act::insert_many, act::set_factor_insert, act::insert_midway})
@@ -2484,6 +2502,33 @@ TYPED_TEST(TableEmptying, ADestructorMayEndTheTableOrWhatOwnsIt) {
                 EXPECT_EQ(r.log.read, 42L * entries) << "a value died after what owns its table, and read it";
             }
         }
+}
+
+// A destructor of the target's values may empty the table an assignment takes from: what is assigned is what that table
+// holds once the last of them has run. And an assignment of a table to itself leaves it as it was.
+TYPED_TEST(TableEmptying, ADestructorMayEmptyTheSourceOfTheAssignmentItDiesIn) {
+    using namespace unordered_map_emptying_test;
+    for (const way how : {way::move_assignment, way::copy_assignment})
+        for (const int entries : every_size) {
+            const auto r = emptied<TypeParam>(how, act::clear_source, entries);
+            expect_each_entry_left_as_its_value_died<TypeParam>(r, entries, name_of(how));
+            EXPECT_EQ(r.left, 0u) << name_of(how) << ": the target took entries its source no longer held";
+            EXPECT_EQ(r.log.acted, static_cast<std::size_t>(entries)) << name_of(how);
+        }
+    seen log;
+    log.died.assign(16, 0);
+    log.alive = 16;
+    table_of<TypeParam> table;
+    for (int k = 0; k < 16; ++k)
+        table.try_emplace(k, &table, &log, k, act::look);
+    held<TypeParam>::at.assign(16, table.end());
+    held<TypeParam>::end_before = table.end();
+    log.slots                   = table.bucket_count();
+    table_of<TypeParam> &same   = table;
+    table                       = std::move(same);
+    table                       = same;
+    EXPECT_EQ(table.size(), 16u) << "an assignment of a table to itself let entries go";
+    EXPECT_EQ(log.order.size(), 0u) << "an assignment of a table to itself destroyed a value";
 }
 
 // Two partings under one clear(): the first destructor makes the table part with its array and refills it with values
