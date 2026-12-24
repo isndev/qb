@@ -70,7 +70,8 @@ socket::init(int af) noexcept {
             || !io::socket::open(af, SOCK_STREAM, 0))
             return -1;
     }
-    set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
+    if (af != AF_UNIX) // a Unix socket has no TCP option: refused on every system
+        set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
     return 0;
 }
 

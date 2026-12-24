@@ -398,7 +398,7 @@ a_static_scheduler_holds_a_queued_frame_after_the_loop() {
     std::exit(3);
 }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) // no socketpair()
 void
 judge_fired_io_frame() {
     const std::size_t moved = tally_moved();

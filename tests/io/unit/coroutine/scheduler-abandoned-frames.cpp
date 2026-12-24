@@ -474,7 +474,7 @@ all_families() {
     return all;
 }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) // no socketpair()
 [[nodiscard]] bool
 make_fds(kept &k) {
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, k.pair) != 0 || ::socketpair(AF_UNIX, SOCK_STREAM, 0, k.full) != 0)

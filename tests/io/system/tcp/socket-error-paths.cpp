@@ -347,11 +347,7 @@ TEST(SocketErrorPaths, TheModeSetAndClearedIsReadBackOnATcpAUdpAndAUnixSocket) {
         int         type;
         char const *name;
     };
-#if defined(_WIN32)
-    std::initializer_list<kind> const kinds{{AF_INET, SOCK_STREAM, "TCP"}, {AF_INET, SOCK_DGRAM, "UDP"}}; // no AF_UNIX row
-#else
     std::initializer_list<kind> const kinds{{AF_INET, SOCK_STREAM, "TCP"}, {AF_INET, SOCK_DGRAM, "UDP"}, {AF_UNIX, SOCK_STREAM, "UNIX"}};
-#endif
     for (auto const &[af, type, name] : kinds) {
         qb::io::socket socket;
         ASSERT_TRUE(socket.open(af, type, 0)) << name;
@@ -656,7 +652,7 @@ TEST(SocketErrorPaths, HandleReadReadyClampsANegativeTimeout) {
 // it so the coverage does not depend on a build option.
 // ===========================================================================
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) // no SIGPIPE, no fork(), no socketpair()
 
 namespace {
 

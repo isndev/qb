@@ -111,6 +111,7 @@ listener::accept(tcp::socket &sock) const noexcept {
         ret = io::socket::accept_n(nt_sock);
     if (!ret) {
         sock = nt_sock;
+        // A Unix connection refuses it, harmlessly: asking its family first would cost every TCP one a system call.
         sock.set_optval<int>(IPPROTO_TCP, TCP_NODELAY, 1);
     }
     return ret;

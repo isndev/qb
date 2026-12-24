@@ -59,6 +59,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,7 @@
 #include <qb/io/tcp/socket.h>
 
 #include "../../shared/loopback_fixture.h"
+#include "../../shared/unix_socket_path.h"
 
 using namespace std::chrono_literals;
 
@@ -446,19 +448,16 @@ TEST(TCPSocket, AlreadyOpenSocketRejectsMismatchedEndpointFamilies) {
 // Unix-domain endpoints (POSIX only)
 // ===========================================================================
 
-#ifndef _WIN32
-
 TEST(TCPSocket, UnixUriBindListenAndConnectVariantsReachLocalSocket) {
-    constexpr int expected_connections = 3;
-    const auto    path                 = std::string("/tmp/qb-tcp-socket-uri-") + std::to_string(::getpid()) + ".sock";
-    const auto    uri                  = qb::io::uri("unix://" + path);
-
-    std::remove(path.c_str());
+    constexpr int                        expected_connections = 3;
+    const qb::io::test::unix_socket_path at("tcp-socket-uri");
+    const auto                          &path = at.path;
+    const auto                           uri  = qb::io::uri(at.uri());
 
     qb::io::tcp::socket bound;
     ASSERT_EQ(bound.bind(uri), 0);
     bound.close();
-    std::remove(path.c_str());
+    at.remove();
 
     qb::io::tcp::listener listener;
     ASSERT_EQ(listener.listen(uri), qb::io::SocketStatus::Done);
@@ -489,10 +488,53 @@ TEST(TCPSocket, UnixUriBindListenAndConnectVariantsReachLocalSocket) {
     nonblocking_client.disconnect();
 
     listener.disconnect();
-    std::remove(path.c_str());
 }
 
-#endif
+/**
+ * @test A Unix socket is asked for no option of a port nor of TCP
+ * @brief Windows takes SO_EXCLUSIVEADDRUSE on one and then refuses its bind (WSAEOPNOTSUPP): every listen on a Unix path failed
+ *        there. TCP_NODELAY is refused on every system, and left its error behind an init() that succeeded (Huly QB-1284).
+ */
+TEST(TCPSocket, AUnixSocketIsAskedForNoOptionOfAPort) {
+    qb::io::tcp::socket client;
+    qb::io::socket::set_last_errno(0);
+    ASSERT_EQ(client.init(AF_UNIX), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), 0) << "an option was refused behind the init";
+    const qb::io::test::unix_socket_path at("tcp-socket-options");
+    qb::io::socket                       server;
+    ASSERT_EQ(server.pserve(qb::io::endpoint().as_un(at.path.c_str())), 0) << "error " << qb::io::socket::get_last_errno();
+    EXPECT_EQ(server.get_optval<int>(SOL_SOCKET, SO_REUSEADDR), 0) << "asked of a socket that has no port";
+    EXPECT_EQ(client.connect_un(at.path), 0) << "error " << qb::io::socket::get_last_errno();
+}
+
+/**
+ * @test A Unix server that closes leaves its file, as the system does: the next bind to the path finds it in use, a connect
+ *       is refused, and the path serves again once the file is removed. The same on POSIX and on Windows (Huly QB-1284).
+ */
+TEST(TCPSocket, AUnixServersFileOutlivesItAndIsTheProgramsToRemove) {
+    const qb::io::test::unix_socket_path at("tcp-socket-stale");
+    const auto                           there = [&] {
+        std::error_code ignored;
+        return std::filesystem::symlink_status(at.path, ignored).type() != std::filesystem::file_type::not_found;
+    };
+    qb::io::tcp::listener first;
+    ASSERT_EQ(first.listen_un(at.path), 0) << "error " << qb::io::socket::get_last_errno();
+    qb::io::tcp::listener second;
+    EXPECT_NE(second.listen_un(at.path), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EADDRINUSE) << "beside a server that listens";
+    first.close();
+    EXPECT_TRUE(there()) << "the server's close removed the file";
+    EXPECT_NE(second.listen_un(at.path), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EADDRINUSE) << "over the file of a server that is gone";
+    qb::io::tcp::socket client;
+    EXPECT_NE(client.connect_un(at.path), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ECONNREFUSED);
+    at.remove();
+    ASSERT_FALSE(there());
+    EXPECT_EQ(second.listen_un(at.path), 0) << "error " << qb::io::socket::get_last_errno();
+    qb::io::tcp::socket served;
+    EXPECT_EQ(served.connect_un(at.path), 0) << "error " << qb::io::socket::get_last_errno();
+}
 
 // ===========================================================================
 // Ownership transfer + EOF/errno contracts

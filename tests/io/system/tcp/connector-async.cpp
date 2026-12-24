@@ -542,7 +542,7 @@ TEST_F(ConnectorAsyncTest, ARefusedConnectIsToldByItsAwaiter) {
     }
 }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) // which answers ECONNREFUSED for a path nobody listens on too: the two errors would not differ
 // Over several addresses, the error told is that of the attempt that ended the run: the last address's, when every
 // address failed -- an AF_UNIX path nobody listens on (ENOENT) and a refused TCP port (ECONNREFUSED), in both orders.
 TEST_F(ConnectorAsyncTest, AConnectOverSeveralAddressesIsToldTheErrorOfTheAttemptThatEndedIt) {

@@ -183,6 +183,17 @@ TEST(UDPSocket, SetBufferSizeGrowsReceiveBuffer) {
     EXPECT_GE(static_cast<std::size_t>(rcvbuf), requested) << "set_buffer_size did not raise SO_RCVBUF to at least the requested size";
 }
 
+/// Huly QB-1284: the options were asked of the socket that was not opened, and their EBADF replaced the reason.
+TEST(UDPSocket, AnInitThatFailsTellsWhy) {
+    qb::io::udp::socket socket;
+    EXPECT_FALSE(socket.init(0x7ff));
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT);
+    qb::io::endpoint nowhere;
+    nowhere.af(0x7ff);
+    EXPECT_EQ(socket.bind(nowhere), -1);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT) << "a bind() opens the socket first";
+}
+
 TEST(UDPSocket, BindRejectsFamilyMismatchForAlreadyOpenSocket) {
     qb::io::udp::socket socket;
     ASSERT_TRUE(socket.init(AF_INET));

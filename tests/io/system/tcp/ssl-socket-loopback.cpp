@@ -86,6 +86,7 @@
 
 #include "../../shared/loopback_fixture.h"
 #include "../../shared/ssl_fixtures.h"
+#include "../../shared/unix_socket_path.h"
 #include "../../shared/x509_name_check.h"
 
 using namespace std::chrono_literals;
@@ -596,11 +597,9 @@ TEST(SSLSocketLoopback, IPv6AndUnixConnectVariantsCompleteHandshake) {
         GTEST_SKIP() << "IPv6 loopback (::1) is not available on this host";
     }
 
-#ifndef _WIN32
     {
-        const auto path = std::string("/tmp/qb-ssl-socket-uri-") + std::to_string(::getpid()) + ".sock";
-        const auto uri  = qb::io::uri("unix://" + path);
-        std::remove(path.c_str());
+        const qb::io::test::unix_socket_path at("ssl-socket-uri");
+        const auto                           uri = qb::io::uri(at.uri());
 
         qb::io::tcp::ssl::listener listener;
         listener.init(make_server_context());
@@ -632,9 +631,7 @@ TEST(SSLSocketLoopback, IPv6AndUnixConnectVariantsCompleteHandshake) {
         EXPECT_EQ(reply, 's');
         client.disconnect();
         listener.disconnect();
-        std::remove(path.c_str());
     }
-#endif
 }
 
 // ===========================================================================
@@ -690,13 +687,11 @@ TEST(SSLSocketLoopback, NonBlockingConnectVariantsPrepareSslState) {
         v6_client.close();
     }
 
-#ifndef _WIN32
-    const auto path = std::string("/tmp/qb-ssl-socket-nconnect-") + std::to_string(::getpid()) + ".sock";
-    const auto uri  = qb::io::uri("unix://" + path);
-    std::remove(path.c_str());
+    const qb::io::test::unix_socket_path at("ssl-socket-nconnect");
+    const auto                           uri = qb::io::uri(at.uri());
 
     qb::io::tcp::listener unix_listener;
-    ASSERT_EQ(unix_listener.listen_un(path), qb::io::SocketStatus::Done);
+    ASSERT_EQ(unix_listener.listen_un(at.path), qb::io::SocketStatus::Done);
 
     qb::io::tcp::ssl::socket unix_uri_client;
     unix_uri_client.set_insecure();
@@ -707,14 +702,12 @@ TEST(SSLSocketLoopback, NonBlockingConnectVariantsPrepareSslState) {
 
     qb::io::tcp::ssl::socket unix_direct_client;
     unix_direct_client.set_insecure();
-    const int unix_direct_ret = unix_direct_client.n_connect_un(path);
+    const int unix_direct_ret = unix_direct_client.n_connect_un(at.path);
     expect_progress(unix_direct_ret, qb::io::socket::get_last_errno());
     EXPECT_NE(unix_direct_client.ssl_handle(), nullptr);
     unix_direct_client.close();
 
     unix_listener.disconnect();
-    std::remove(path.c_str());
-#endif
 }
 
 // Positively verify the non-blocking SUCCESS leg: drive one n_connect variant all
@@ -1609,19 +1602,17 @@ TEST(SSLSocketLoopback, ConnectedFinalizerDrivesNonBlockingHandshake) {
     client.disconnect();
 }
 
-#ifndef _WIN32
 // ===========================================================================
 // n_connect(uri) AF_UNIX leg: the URI dispatch routes a unix:// URI through
 // n_connect_un(), preparing SSL state on the unix-domain transport.
 // ===========================================================================
 
 TEST(SSLSocketLoopback, NonBlockingUriUnixLegPreparesSslState) {
-    const auto path = std::string("/tmp/qb-ssl-nconnect-uri-unix-") + std::to_string(::getpid()) + ".sock";
-    const auto uri  = qb::io::uri("unix://" + path);
-    std::remove(path.c_str());
+    const qb::io::test::unix_socket_path at("ssl-nconnect-uri-unix");
+    const auto                           uri = qb::io::uri(at.uri());
 
     qb::io::tcp::listener unix_listener;
-    ASSERT_EQ(unix_listener.listen_un(path), qb::io::SocketStatus::Done);
+    ASSERT_EQ(unix_listener.listen_un(at.path), qb::io::SocketStatus::Done);
 
     qb::io::tcp::ssl::socket client;
     client.set_insecure();
@@ -1633,7 +1624,6 @@ TEST(SSLSocketLoopback, NonBlockingUriUnixLegPreparesSslState) {
     client.close();
 
     unix_listener.disconnect();
-    std::remove(path.c_str());
 }
 
 // ===========================================================================
@@ -1645,9 +1635,8 @@ TEST(SSLSocketLoopback, NonBlockingUriUnixLegPreparesSslState) {
 TEST(SSLSocketLoopback, BlockingTimedUriUnixLegCompletesHandshake) {
     ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
 
-    const auto path = std::string("/tmp/qb-ssl-connect-uri-unix-timed-") + std::to_string(::getpid()) + ".sock";
-    const auto uri  = qb::io::uri("unix://" + path);
-    std::remove(path.c_str());
+    const qb::io::test::unix_socket_path at("ssl-connect-uri-unix-timed");
+    const auto                           uri = qb::io::uri(at.uri());
 
     qb::io::tcp::ssl::listener listener;
     listener.init(make_server_context());
@@ -1677,9 +1666,7 @@ TEST(SSLSocketLoopback, BlockingTimedUriUnixLegCompletesHandshake) {
     EXPECT_EQ(reply, 'r');
     client.disconnect();
     listener.disconnect();
-    std::remove(path.c_str());
 }
-#endif
 
 // ===========================================================================
 // init_client(): STARTTLS-style upgrade on an already-connected plaintext fd.

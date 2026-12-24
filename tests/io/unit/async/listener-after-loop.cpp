@@ -458,7 +458,7 @@ make_root(family const f, kept &k) {
     switch (f) {
         case family::sleep:
             return root_sleep();
-#if !defined(_WIN32)
+#if !defined(_WIN32) // no socketpair()
         case family::wait_readable:
             if (::socketpair(AF_UNIX, SOCK_STREAM, 0, k.pair) != 0)
                 setup_failed("socketpair");

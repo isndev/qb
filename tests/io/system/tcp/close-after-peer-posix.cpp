@@ -1,7 +1,7 @@
 /**
  * @file qb/tests/io/system/tcp/close-after-peer-posix.cpp
- * @brief The loop's close after the peer at the process's descriptor limit, and over AF_UNIX stream sockets
- *        (Huly QB-1270) -- the cases that need POSIX: fork(), setrlimit(RLIMIT_NOFILE), unix-domain sockets.
+ * @brief The loop's close after the peer at the process's descriptor limit (Huly QB-1270) -- the cases that need POSIX:
+ *        fork(), setrlimit(RLIMIT_NOFILE).
  *
  * A connection this side ended leaves its object for the thread's loop, which closes the descriptor after the peer
  * (`detail::close_after_peer`): on the peer's EOF, a socket error, `linger()` or 16 MiB dropped. Those descriptors
@@ -15,10 +15,6 @@
  *     thread's closing sockets are closed at once, oldest first, and the call is made again. A connect at the limit
  *     succeeds, and an acceptor at the limit accepts the connection waiting in its backlog at once -- not when the
  *     closes' bound has elapsed, which is when it would get a descriptor otherwise.
- *
- * And the close is the same over a unix-domain stream socket (qbm-redis and qbm-pgsql connect over them): the peer
- * reads what was sent, then EOF; what it still writes is read and dropped; the descriptor closes when the peer
- * closes, or at `linger()` against a silent one.
  *
  * The descriptor limit is restored, every descriptor taken to reach it closed, and every child reaped, by guards that
  * run however a case ends.
@@ -213,22 +209,6 @@ public:
     }
 };
 
-/// A unix-domain socket path of this process, removed before and after.
-class UnixPath {
-public:
-    std::string path;
-
-    explicit UnixPath(std::string_view name)
-        : path("/tmp/qb-close-after-peer-" + std::to_string(::getpid()) + "-" + std::string(name) + ".sock") {
-        static_cast<void>(::unlink(path.c_str()));
-    }
-    UnixPath(UnixPath const &)            = delete;
-    UnixPath &operator=(UnixPath const &) = delete;
-    ~UnixPath() {
-        static_cast<void>(::unlink(path.c_str()));
-    }
-};
-
 /// `count` closes the loop holds, each against a peer of `peers` that stays open and silent for `linger`.
 void
 make_pending_closes(qb::io::tcp::listener &listener, std::vector<qb::io::tcp::socket> &peers, std::size_t count, qb::duration linger) {
@@ -244,15 +224,6 @@ make_pending_closes(qb::io::tcp::listener &listener, std::vector<qb::io::tcp::so
         client->disconnect();
         ASSERT_TRUE(qb::io::test::pump_until([&] { return client->dispose_events == 1u; })) << "close " << i << " never ran";
     } // each client is gone: only the loop holds its descriptor
-}
-
-/// A client connected over a unix-domain stream socket to `peer`, its watcher started.
-void
-connect_unix(Client &client, qb::io::tcp::listener &listener, qb::io::tcp::socket &peer, UnixPath const &path) {
-    ASSERT_EQ(listener.listen_un(path.path), qb::io::SocketStatus::Done);
-    ASSERT_EQ(client.transport().connect_un(path.path), qb::io::SocketStatus::Done);
-    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
-    client.start();
 }
 
 class CloseAfterPeerPosix : public ::testing::Test {
@@ -807,84 +778,3 @@ static_assert(!qb::io::async::detail::out_of_descriptors(0));
 static_assert(!qb::io::async::detail::out_of_descriptors(EAGAIN));
 static_assert(!qb::io::async::detail::out_of_descriptors(ECONNABORTED));
 static_assert(!qb::io::async::detail::out_of_descriptors(ENOMEM));
-
-// The peer closes when it reads our EOF: the loop closes at once, not at the bound.
-TEST_F(CloseAfterPeerPosix, AnAfUnixPeerThatClosesOnOurEofEndsTheClose) {
-    const UnixPath        path("closes");
-    qb::io::tcp::listener listener;
-    qb::io::tcp::socket   peer;
-    Client                client;
-    client.set_linger(10s);
-    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
-    const auto handle = client.transport().native_handle();
-
-    client.publish(LAST);
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.out().size() == 0u; })) << "our last bytes never left";
-    client.disconnect();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
-    const Read got = read_all(peer, 1000ms);
-    EXPECT_EQ(got.received, LAST);
-    EXPECT_EQ(got.end, "EOF") << "error " << got.error;
-
-    peer.close();
-    const auto closed_at = steady::now();
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(handle); }, 5000ms))
-        << "the peer closed: the descriptor must close at once, not at the bound or never";
-    EXPECT_LT(ms_since(closed_at), 5000.);
-    EXPECT_EQ(closing(), 0u);
-}
-
-// The peer's bytes are unread when we end, it writes again after our EOF, and only then reads: our last bytes, then EOF
-// -- what it wrote is read and dropped, nothing is reset. The descriptor closes when the peer closes.
-TEST_F(CloseAfterPeerPosix, AnAfUnixPeerWhoseBytesWeLeftUnreadReadsOurLastBytesThenEof) {
-    const UnixPath        path("unread");
-    qb::io::tcp::listener listener;
-    qb::io::tcp::socket   peer;
-    Client                client;
-    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
-    const auto handle = client.transport().native_handle();
-
-    client.publish(LAST);
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.out().size() == 0u; })) << "our last bytes never left";
-    const std::vector<char> unread(4096, 'u');
-    ASSERT_EQ(peer.write(unread.data(), unread.size()), 4096); // no loop pass reads it: the disconnect is handled first
-    client.disconnect();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
-    pump(100ms);
-    EXPECT_EQ(peer.write("again", 5), 5) << "the peer's write after our EOF failed";
-    pump(100ms);
-    const Read got = read_all(peer, 1000ms);
-    EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
-    EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
-
-    peer.close();
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return !descriptor_open(handle); })) << "nothing may be left once the peer closed";
-    EXPECT_EQ(closing(), 0u);
-}
-
-// A peer that neither closes nor writes: on(event::dispose&&) runs at once, and the loop closes the descriptor at
-// linger().
-TEST_F(CloseAfterPeerPosix, AnAfUnixPeerThatStaysSilentIsClosedAtTheLinger) {
-    const UnixPath        path("silent");
-    qb::io::tcp::listener listener;
-    qb::io::tcp::socket   peer;
-    Client                client;
-    client.set_linger(300ms);
-    ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
-    const auto handle = client.transport().native_handle();
-
-    client.disconnect();
-    const auto start = steady::now();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
-    EXPECT_TRUE(descriptor_open(handle)) << "the descriptor closed before its peer did or its linger elapsed";
-    double closed_ms = -1;
-    while (closed_ms < 0 && ms_since(start) < 5000.) {
-        qb::io::async::run(EVRUN_NOWAIT);
-        if (!descriptor_open(handle))
-            closed_ms = ms_since(start);
-        std::this_thread::sleep_for(1ms);
-    }
-    EXPECT_GE(closed_ms, 250.) << "the descriptor was never closed, or closed before its linger of 300 ms";
-    EXPECT_LT(closed_ms, 3000.) << "the descriptor outlived its linger of 300 ms";
-    EXPECT_EQ(closing(), 0u);
-}

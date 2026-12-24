@@ -525,7 +525,7 @@ endif ()
 qb_add_test(MODULE qb-io TIER system NAME session-close-after-peer SOURCES tcp/session-close-after-peer.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 # The loop's closes at the descriptor limit -- never above their cap under a limit of 256, given back at once to a
 # connect or an accept that EMFILE refuses -- and over AF_UNIX stream sockets (Huly QB-1270).
-qb_add_test(MODULE qb-io TIER system NAME close-after-peer-posix SOURCES tcp/close-after-peer-posix.cpp DEPENDS ${PROJECT_NAME} REQUIRES network WINDOWS_EXCLUDE) # POSIX-only: fork, setrlimit(RLIMIT_NOFILE), AF_UNIX
+qb_add_test(MODULE qb-io TIER system NAME close-after-peer-posix SOURCES tcp/close-after-peer-posix.cpp DEPENDS ${PROJECT_NAME} REQUIRES network WINDOWS_EXCLUDE) # POSIX-only: fork, setrlimit(RLIMIT_NOFILE)
 
 # The standalone loop drivers park in the backend instead of sleeping blind (Huly QB-1103): a reply ends
 # run_until's and run_sync's idle park at poll latency (the median of 200 loopback round trips awaited on

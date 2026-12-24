@@ -25,7 +25,7 @@
  * out again. The same stop is in `input<>::dispose()` and `output<>::dispose()`.
  *
  * The standalone side (a client that ends its own connection) is in standalone-dispose-ends-transport.cpp; the
- * POSIX-only cases (a descriptor limit, AF_UNIX) in close-after-peer-posix.cpp.
+ * POSIX-only cases (a descriptor limit) in close-after-peer-posix.cpp.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)

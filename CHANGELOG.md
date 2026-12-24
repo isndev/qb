@@ -1716,6 +1716,16 @@ policy.
 
 ### Fixed
 
+- **`listen_un()` and `listen("unix://...")` work on Windows (Huly QB-1284).** In 3.3.0 every one failed there: the
+  listener set `SO_EXCLUSIVEADDRUSE`, an option about a port, on a socket that has none; Winsock takes it, then
+  answers that socket's `bind()` `WSAEOPNOTSUPP`. The options of a port are now asked of IPv4 and IPv6 sockets alone,
+  as is `TCP_NODELAY` by `tcp::socket::init()` -- which left its refusal in the thread's error behind an `init()` that
+  succeeded -- and `SO_BROADCAST` by `udp::socket::init()`. The Unix sessions, plain and TLS, the timed and the
+  non-blocking connects and the close after the peer are tested on Windows as on POSIX. A server's file behaves the
+  same on both: it outlives the server, a bind over it answers `EADDRINUSE`, a connect to it is refused, and removing it
+  is the program's. `udp::socket::init()` and `bind()` that fail to open their socket now tell why -- the options asked
+  of the socket that was not there replaced the reason with `EBADF`, and `bind()` went on --: on Windows
+  `bind_un()` answers `EAFNOSUPPORT`, for it has no Unix datagram socket.
 - **A timed connect to a Unix socket whose server's backlog is full is told refused, not connected (Huly QB-1284).**
   Linux answers a non-blocking `connect()` to such a socket `EAGAIN`, with nothing under way: the socket stays
   unconnected, polls writable, and its `SO_ERROR` reads 0. In 3.3.0 `connect(uri, timeout)`, `connect(endpoint,
