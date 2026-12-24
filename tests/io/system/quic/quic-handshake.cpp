@@ -6006,6 +6006,48 @@ TEST_F(QuicServerExpiry, ATimerPassServesWhatAReadMadeDueBeforeTheKeptDeadline) 
     EXPECT_EQ(attempts(), before + 1) << "the packet was the drain's, not the timer's";
 }
 
+/**
+ * @test A packet drain gives one attempt to a connection whose kept deadline is due and whose own is not
+ * @brief QB-1284: the kept key is due, the library's deadline seconds away, and a credit has made a write due. The drain compares the
+ *        kept key without asking the library: the attempt it owes and the credit's are one, and the only reading is the one after it.
+ */
+TEST_F(QuicServerExpiry, ADrainGivesOneAttemptWhenOnlyTheKeptDeadlineIsDue) {
+    ASSERT_NO_FATAL_FAILURE(quiet());
+    const auto now = clock::now();
+    ASSERT_NO_FATAL_FAILURE(stale_until_due(now));
+    p.server->extend_stream_credit(id, stream, 1);
+    ASSERT_LE(*h::kept_deadline(*p.server, id), now) << "the credit's deadline was sampled: the case proves nothing";
+    ASSERT_GT(h::library_deadline(*p.server, id).value(), now) << "the library's deadline is due too: the case proves nothing";
+    const auto before  = attempts();
+    const auto samples = reads();
+    h::give_drain_time(now);
+    static_cast<void>(p.server->drain_packets());
+    EXPECT_EQ(attempts(), before + 1);
+    EXPECT_EQ(reads(), samples + 1) << "the drain asked the library before its write";
+}
+
+/**
+ * @test A packet drain serves the connection a read made due before the deadline the listener keeps
+ * @brief QB-1284: the connection quiet, its kept deadline seconds away, a read gives the library an acknowledgement to send within
+ *        milliseconds. Nothing asks the deadline: the drain, made once the library's own is reached, does not find the connection due. The
+ *        write the read left pending serves it in that same drain: one attempt, the acknowledgement written.
+ */
+TEST_F(QuicServerExpiry, ADrainServesWhatAReadMadeDueBeforeTheKeptDeadline) {
+    ASSERT_NO_FATAL_FAILURE(quiet());
+    const auto kept = h::kept_deadline(*p.server, id);
+    ASSERT_NO_FATAL_FAILURE(read_from_client(bytes));
+    ASSERT_EQ(h::kept_deadline(*p.server, id), kept) << "the read's deadline was sampled: the case proves nothing";
+    const auto due = h::library_deadline(*p.server, id).value();
+    ASSERT_LT(due, *kept) << "the read made nothing due earlier: the case proves nothing";
+    const auto before  = attempts();
+    const auto samples = reads();
+    std::this_thread::sleep_until(due);
+    h::give_drain_time(due); // before the kept deadline however late the thread wakes
+    EXPECT_FALSE(p.server->drain_packets().empty()) << "the acknowledgement was not written";
+    EXPECT_EQ(attempts(), before + 1);
+    EXPECT_EQ(reads(), samples + 1) << "the drain asked the library before its write";
+}
+
 } // namespace quic_server_expiry_test
 
 /**
