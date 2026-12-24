@@ -38,10 +38,12 @@
 #include <chrono>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <random>
 #include <set>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include <qb/io/reconnect.h>
 
@@ -280,6 +282,43 @@ TEST(ReconnectPolicy, BuildersChainAndStoreEveryField) {
     EXPECT_EQ(seen_attempt, 2);
     EXPECT_EQ(ms(seen_delay), 30);
     EXPECT_EQ(ms(policy.next_delay(3)), 80) << "90 is past the cap";
+}
+
+/// What a program builds around a policy it owns.
+struct policy_owner {
+    qb::io::reconnect_policy policy;
+};
+
+/// A member with a destructor of its own and no move: a closure that holds it is copied where it would be moved, and
+/// each copy's end drops the owner it points at.
+struct drops_the_owner {
+    std::shared_ptr<policy_owner> *owner;
+    ~drops_the_owner() {
+        owner->reset();
+    }
+};
+
+// The callback replaced ends inside `with_on_retry` -- with every standard library --, and it may be the last owner of
+// the object the policy lives in. Assigned, Microsoft's library ends it and THEN writes the policy's callback: the
+// policy's own destructor has ended that same callback in between, a second time, and the owner's count is no longer
+// zero (the weak reference below keeps the storage, so this reads as a count and not as a crash; Huly QB-1284).
+TEST(ReconnectPolicy, TheRetryCallbackReplacedMayBeTheLastOwnerOfItsPolicy) {
+    auto                        owner  = std::make_shared<policy_owner>();
+    qb::io::reconnect_policy   &policy = owner->policy;
+    std::weak_ptr<policy_owner> alive  = owner;
+    policy.with_on_retry([held = std::move(owner)](int, qb::duration) {});
+    ASSERT_FALSE(alive.expired()) << "the callback did not keep the owner: the case proves nothing";
+    policy.with_on_retry(nullptr); // `policy` ends in this statement
+    EXPECT_TRUE(alive.expired()) << "the owner's count is not zero: the callback replaced ended twice, or not at all";
+}
+
+// A callback every end of which drops the last owner: where moving a std::function ends the closure moved from at once
+// (Microsoft's library, a small closure), the policy is gone before `with_on_retry` returns.
+TEST(ReconnectPolicy, ARetryCallbackWhoseEveryEndDropsTheOwnerMayEndItsPolicyInsideTheSetter) {
+    auto                      owner  = std::make_shared<policy_owner>();
+    qb::io::reconnect_policy &policy = owner->policy;
+    policy.with_on_retry([dropped = drops_the_owner{&owner}](int, qb::duration) {});
+    EXPECT_EQ(owner, nullptr) << "no end of the callback dropped the owner: the case proves nothing";
 }
 
 } // namespace reconnect_contract_test
