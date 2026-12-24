@@ -56,15 +56,6 @@ clamp_io_len(std::size_t len) noexcept {
 }
 
 #if !defined(_WIN32)
-// No address: what a send to the peer a socket is connected to is given (`io::socket::sendto()`). One object for the
-// file: as a local of `socket::write()`, 128 octets, it gave that function a frame and a stack guard that every
-// datagram written by name paid (single-stepped, g++ 14: 31 instructions there where 3.3.0 executes 8).
-[[nodiscard]] const qb::io::endpoint &
-no_address() noexcept {
-    static const qb::io::endpoint none;
-    return none;
-}
-
 #if defined(QB_ENABLE_UDS) && QB__HAS_UDS
 // Whether an AF_UNIX address names no socket: what XNU and the BSDs report for every unbound one (sun_noname, a family
 // and no path). On Linux a first octet of '\0' with a length past it is an ABSTRACT name, which names its socket as a
@@ -140,6 +131,13 @@ names_peer(const udp::socket &s, const qb::io::endpoint &to) noexcept {
         default:
             return peer.len() == to.len() && std::memcmp(&peer.sa_, &to.sa_, static_cast<std::size_t>(to.len())) == 0;
     }
+}
+
+// A datagram sent through the association, unnamed. The system's call: no empty endpoint is made for it, which every
+// write() would keep room for on its frame.
+[[nodiscard]] int
+send_to_the_peer(socket_type s, const void *data, std::size_t len) noexcept {
+    return static_cast<int>(::send(s, data, static_cast<std::size_t>(clamp_io_len(len)), MSG_NOSIGNAL));
 }
 #endif
 
@@ -329,22 +327,19 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
     // nothing of the comparison, which is made out of this function (`write_keeping_a_peer()`).
     if (_peer.len() != 0 && to.len()) [[unlikely]]
         return write_keeping_a_peer(data, clamp_io_len(len), to);
-    // And the send is the whole of it, as in 3.3.0: a connected datagram socket of Linux sends to the one named, its
-    // peer or another -- UDP over IPv4 and IPv6, AF_UNIX, a socket pair: run --, so there is no EISCONN to answer
-    // here, and nothing after the send for a datagram to pay.
+#endif
+#if defined(_WIN32) || defined(__linux__)
     return sendto(data, clamp_io_len(len), to);
 #else
-    const int ret = sendto(data, clamp_io_len(len), to);
-#if !defined(_WIN32)
     // A CONNECTED socket of macOS or a BSD refuses any destination named, its own peer's too (EISCONN), where Linux and
     // Windows send to the one named. A datagram to that peer -- an answer to what this socket read, whose source is its
     // peer -- goes to it unnamed; one named to another destination stays refused (Huly QB-1284).
-    if (ret < 0 && errno == EISCONN && to.len()) {
+    const int ret = sendto(data, clamp_io_len(len), to);
+    if (ret < 0 && errno == EISCONN && to.len()) [[unlikely]] {
         if (names_peer(*this, to))
-            return sendto(data, clamp_io_len(len), no_address());
+            return send_to_the_peer(native_handle(), data, len);
         errno = EISCONN; // getpeername() or getsockname() may have moved it: the refusal reported is the send's
     }
-#endif
     return ret;
 #endif
 }
@@ -352,7 +347,9 @@ socket::write(const void *data, std::size_t len, qb::io::endpoint const &to) con
 #if defined(__linux__)
 QB_NOINLINE QB_COLD int
 socket::write_keeping_a_peer(const void *data, int len, qb::io::endpoint const &to) const noexcept {
-    return sendto(data, len, is_its_peer(to) ? no_address() : to);
+    if (is_its_peer(to))
+        return send_to_the_peer(native_handle(), data, static_cast<std::size_t>(len));
+    return sendto(data, len, to);
 }
 
 bool
