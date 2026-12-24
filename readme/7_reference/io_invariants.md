@@ -206,10 +206,10 @@ registry, or as a member — never relocate them.
 - `Timeout` and `RegisteredKernelEvent` use per-instantiation, thread-local LIFO
   freelists (custom `operator new` / `operator delete`). A steady-state
   `callback()` performs **zero** `malloc`/`free` once the pool is warm
-  (`src/qb/io/async/io.h:1184-1202,1222-1224` and `src/qb/io/async/listener.h:246-264,282-285`). Each freelist is an RAII owner: its
-  destructor marks the pool unavailable and releases every parked aligned block.
-  A later delete observes that flag and falls back to global aligned delete, so it
-  never touches a destroyed TLS freelist. `ScopedTimeout` itself has no separate
+  (`src/qb/io/async/io.h:1184-1202,1222-1224` and `src/qb/io/async/listener.h:246-264,282-285`). At the thread's exit an RAII owner
+  marks the pool unavailable and releases every parked aligned block. A later
+  delete observes that mark and falls back to global aligned delete, so it never
+  parks a block nothing would release. `ScopedTimeout` itself has no separate
   object pool; its registered watcher uses the watcher pool.
   (`src/qb/io/async/io.h:1150-1187,1210-1224`; `src/qb/io/async/listener.h:209-250,272-285`)
 - All timeout, interval, and delay parameters in this layer are

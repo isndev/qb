@@ -1315,7 +1315,7 @@ public:
         // QB-276): the queue is HELD for the whole call, so no drain runs and
         // `defer()` does not feed the in-loop hook, and the queue is dropped again on the
         // way out. A drain this call runs inside -- every drain on the stack -- ends at its next
-        // test: what is dropped counts as taken off the queue (`_drop_deferred`).
+        // test: nothing is left to it (`_drop_deferred`).
         struct Hold {
             bool      &held;
             bool const was;
