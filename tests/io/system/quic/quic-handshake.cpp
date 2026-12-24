@@ -181,9 +181,61 @@ deliver_ready_quic_packets(qb::io::quic::backend &from, qb::io::quic::backend &t
     return observation;
 }
 
+// A library that measured a long round trip -- a handshake a loaded host stalled reads as one -- spaces its packets: once one
+// left, the next waits for its pacing instant, a fraction of that round trip later, and until then only acknowledgements leave
+// (ngtcp2_conn_get_expiry2() gives the instant with the other deadlines). A case that hands packets over a fixed number of times
+// can be through before it. These wait for what the case needs, each sender's timer served at its deadline, as an
+// endpoint does; ten seconds end a wait that has failed.
+
+/// What `from` has to send handed to `to`, nothing the other way, until `done`.
+template <typename Done>
+bool
+deliver_until(qb::io::quic::backend &from, qb::io::quic::backend &to, Done const &done) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;) {
+        qb::io::test::deliver_quic_packets(from, to);
+        if (done())
+            return true;
+        if (std::chrono::steady_clock::now() >= give_up)
+            return false;
+        std::this_thread::sleep_until(std::min(from.next_timeout(), give_up));
+        from.on_timeout(std::chrono::steady_clock::now());
+    }
+}
+
+/// All that `from` has to send handed to `to`, what its pacing holds included, nothing of `to` drained: until its next deadline
+/// is more than a round trip away -- a loss timer's --, which a pacing instant never is.
+bool
+deliver_all(qb::io::quic::backend &from, qb::io::quic::backend &to) {
+    return deliver_until(from, to, [&] {
+        const std::chrono::microseconds round_trip{from.current_stats().smoothed_rtt_us};
+        return !from.wants_write() && from.next_timeout() > std::chrono::steady_clock::now() + round_trip;
+    });
+}
+
+/// Both ways, until `done`.
+template <typename Done>
+bool
+exchange_until(qb::io::quic::backend &a, qb::io::quic::backend &b, Done const &done) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= give_up)
+            return false;
+        for (auto *const side : {&a, &b})
+            if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
+                side->on_timeout(now);
+        qb::io::test::deliver_quic_packets(a, b);
+        qb::io::test::deliver_quic_packets(b, a);
+    }
+    return true;
+}
+
 } // namespace quic_handshake_pending_writer_test
 
+using quic_handshake_pending_writer_test::deliver_all;
 using quic_handshake_pending_writer_test::deliver_ready_quic_packets;
+using quic_handshake_pending_writer_test::deliver_until;
+using quic_handshake_pending_writer_test::exchange_until;
 
 // =============================================================================
 // NATIVE BACKEND INPUT VALIDATION
@@ -675,16 +727,9 @@ TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenI
         }
         const auto b_credit = beside ? server->local_streams_left(id_b, bidi) : std::nullopt;
         ASSERT_TRUE(t::client_connects(*server, *a, clients)) << "A's handshake did not stop at the client's side first";
-        // Its last handshake flight, read, nothing of it drained yet: delivered until the client has nothing left to send
-        // now -- a flight its pacing holds back would leave the server's handshake unfinished when the close comes.
-        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50); std::chrono::steady_clock::now() < until;) {
-            if (a->wants_write())
-                qb::io::test::deliver_quic_packets(*a, *server);
-            else if (a->next_timeout() <= std::chrono::steady_clock::now())
-                a->on_timeout(std::chrono::steady_clock::now());
-            else
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        // Its last handshake flight, read, nothing of it drained yet: delivered until the client holds nothing back -- a flight
+        // its pacing holds would leave the server's handshake unfinished when the close comes.
+        ASSERT_TRUE(deliver_all(*a, *server)) << "A's last handshake flight never left";
         a->close(0, "A leaves at once");
         qb::io::test::deliver_quic_packets(*a, *server); // its close, read: the server drains both in one batch
         std::uint64_t id_a   = 0;
@@ -1080,15 +1125,21 @@ TEST(QuicHandshakeNativeBackend, APeersStopSendingIsToldAtItsReceiptOnceAndTheSt
             const auto on_opener = server_opens ? p.connection : 0, on_stopper = server_opens ? 0 : p.connection;
             const auto stream = opener.open_stream(on_opener, direction);
             opener.send_stream_data(on_opener, stream, t::bytes("first"), false);
-            qb::io::test::deliver_quic_packets(opener, stopper);
-            static_cast<void>(stopper.drain_events());
+            std::vector<std::string> at_stopper, at_receipt;
+            ASSERT_TRUE(deliver_until(opener, stopper, [&] {
+                t::collect(stopper, stream, at_stopper);
+                return !at_stopper.empty();
+            })) << "the stream did not reach the side that stops it";
             static_cast<void>(opener.drain_events());
+            const bool hears  = opener.tells_received_stop_sending();
+            const auto flying = stopper.current_stats().bytes_in_flight;
             stopper.stop_stream(on_stopper, stream, 0x77);
             static_cast<void>(stopper.drain_events());
-            qb::io::test::deliver_quic_packets(stopper, opener); // the STOP_SENDING reaches the opener; nothing more from here
-            std::vector<std::string> at_receipt;
-            t::collect(opener, stream, at_receipt);
-            const bool hears = opener.tells_received_stop_sending();
+            // The STOP_SENDING reaches the opener; nothing more from here. Where the opener cannot tell it, its packet in flight.
+            EXPECT_TRUE(deliver_until(stopper, opener, [&] {
+                t::collect(opener, stream, at_receipt);
+                return hears ? !at_receipt.empty() : stopper.current_stats().bytes_in_flight > flying;
+            })) << "the stop did not reach the opener";
             std::cout << "[  STOP    ] the opener, told at the receipt (it says it hears the frame: " << (hears ? "yes" : "no")
                       << "): " << t::spelled(at_receipt) << '\n';
             EXPECT_EQ(at_receipt, hears ? std::vector<std::string>{"stop:119"} : std::vector<std::string>{})
@@ -1144,18 +1195,18 @@ TEST(QuicHandshakeNativeBackend, OnAStreamThePeerStoppedWhatThePeerSendsStillArr
     ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
     const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
     p.server->send_stream_data(p.connection, stream, t::bytes("first"), false);
-    qb::io::test::deliver_quic_packets(*p.server, *p.client);
-    static_cast<void>(p.client->drain_events());
+    std::vector<std::string> at_client, told;
+    ASSERT_TRUE(deliver_until(*p.server, *p.client, [&] {
+        t::collect(*p.client, stream, at_client);
+        return !at_client.empty();
+    })) << "the stream did not reach the client";
     p.client->stop_stream(0, stream, 0x77);
     p.client->send_stream_data(0, stream, t::bytes("later"), true);
-    std::vector<std::string> told;
-    for (int round = 0; round < 6; ++round) {
-        qb::io::test::deliver_quic_packets(*p.client, *p.server);
-        qb::io::test::deliver_quic_packets(*p.server, *p.client);
+    EXPECT_TRUE(exchange_until(*p.client, *p.server, [&] {
         t::collect(*p.server, stream, told);
-    }
+        return std::find(told.begin(), told.end(), std::string("data:5")) != told.end();
+    })) << "the peer's later data did not arrive";
     std::cout << "[  STOP    ] the server, told on the stream the client stopped then wrote on: " << t::spelled(told) << '\n';
-    EXPECT_NE(std::find(told.begin(), told.end(), std::string("data:5")), told.end()) << "the peer's later data did not arrive";
 }
 
 /**
@@ -1175,8 +1226,11 @@ TEST(QuicHandshakeNativeBackend, OurOwnStopIsToldOnceAndNothingFollowsTheWholeCl
         ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
         const auto stream = p.server->open_stream(p.connection, qb::io::quic::stream_direction::bidirectional);
         p.server->send_stream_data(p.connection, stream, t::bytes("first"), false);
-        qb::io::test::deliver_quic_packets(*p.server, *p.client);
-        static_cast<void>(p.client->drain_events());
+        std::vector<std::string> at_client;
+        ASSERT_TRUE(deliver_until(*p.server, *p.client, [&] {
+            t::collect(*p.client, stream, at_client);
+            return !at_client.empty();
+        })) << "the stream did not reach the client";
         if (reset)
             p.client->reset_stream(0, stream, 0x66);
         else
@@ -1219,18 +1273,22 @@ TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothin
     ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
     const auto first = p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional);
     p.client->send_stream_data(0, first, t::bytes("a"), true); // the client's first uni stream: the next id is first + 4
-    for (int round = 0; round < 4; ++round) {
-        qb::io::test::deliver_quic_packets(*p.client, *p.server);
-        qb::io::test::deliver_quic_packets(*p.server, *p.client);
-    }
-    static_cast<void>(p.server->drain_events());
+    std::vector<std::string> of_the_first;
+    ASSERT_TRUE(exchange_until(*p.client, *p.server, [&] {
+        t::collect(*p.server, first, of_the_first);
+        return of_the_first.size() >= 2;
+    })) << "the client's first stream did not end";
     const auto next = first + 4;
     p.server->reset_stream(p.connection, next, 0x9); // no stream of that id yet: ngtcp2 holds none
     static_cast<void>(p.server->drain_events());
     ASSERT_EQ(p.client->open_stream(0, qb::io::quic::stream_direction::unidirectional), next);
     p.client->send_stream_data(0, next, t::bytes("b"), true);
     std::vector<std::string> told;
-    for (int round = 0; round < 8; ++round) {
+    EXPECT_TRUE(exchange_until(*p.client, *p.server, [&] {
+        t::collect(*p.server, next, told);
+        return told.size() >= 2;
+    })) << "the client's second stream did not end";
+    for (int round = 0; round < 8; ++round) { // anything told of it past the two
         qb::io::test::deliver_quic_packets(*p.client, *p.server);
         qb::io::test::deliver_quic_packets(*p.server, *p.client);
         t::collect(*p.server, next, told);
@@ -1337,9 +1395,11 @@ TEST(QuicHandshakeNativeBackend, AConnectionsCloseIsTheLastEventToldOfItInADrain
             const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
             client->send_stream_data(0, stream, std::span<const std::byte>{reinterpret_cast<const std::byte *>(payload.data()), payload.size()},
                                      false);
-            if (peers_close)
-                client->close(7, "the peer's close"); // its data and its close in one read of the server
-            qb::io::test::deliver_quic_packets(*client, *p.server);
+            ASSERT_TRUE(deliver_all(*client, *p.server)) << "a peer's bytes never left"; // a close drops what is not written
+            if (peers_close) {
+                client->close(7, "the peer's close"); // nothing of the server drained since its data
+                qb::io::test::deliver_quic_packets(*client, *p.server);
+            }
         }
         if (!peers_close)
             p.server->close(5, "the server's close"); // before any drain: every peer's data waits with its close
@@ -3738,15 +3798,14 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
     std::uint64_t acked_bytes = 0;
     std::size_t   ack_events  = 0;
     const auto    deadline    = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    for (int i = 0; i < 12 && (received.size() < payload.size() || acked_bytes < payload.size()) && std::chrono::steady_clock::now() < deadline;
-         ++i) {
+    while ((received.size() < payload.size() || acked_bytes < payload.size()) && std::chrono::steady_clock::now() < deadline) {
         const auto expiry = server->next_timeout();
         ASSERT_NE(expiry, std::chrono::steady_clock::time_point::max());
-        if (expiry > deadline)
-            break;
-        if (expiry > std::chrono::steady_clock::now())
-            std::this_thread::sleep_until(expiry);
-        server->on_timeout(std::chrono::steady_clock::now());
+        // Either side's timer: the server's loses the packet and sends it again, the client's lets its acknowledgement go.
+        std::this_thread::sleep_until(std::min({expiry, client->next_timeout(), deadline}));
+        for (auto *const side : {server.get(), client.get()})
+            if (const auto now = std::chrono::steady_clock::now(); side->next_timeout() <= now)
+                side->on_timeout(now);
         deliver_quic_packets(*server, *client);
         deliver_quic_packets(*client, *server);
         for (auto const &event : client->drain_events()) {
@@ -4786,7 +4845,7 @@ TEST(QuicHandshakeNativeBackend, AServersCloseTellsConnectionZerosCloseFirstInIt
     for (auto &client : p.clients) {
         const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
         client->send_stream_data(0, stream, bytes, false);
-        qb::io::test::deliver_quic_packets(*client, *p.server);
+        ASSERT_TRUE(deliver_all(*client, *p.server)) << "a peer's bytes never left";
     }
     p.server->close(5, "the server's close");
     std::string told;
@@ -4846,17 +4905,9 @@ TEST(QuicHandshakeNativeBackend, APeerWhoseHandshakeCompletesInTheDrainWhereAnot
             b_connected = b_connected || event.type == qb::io::quic::backend_event::kind::connected;
     }
     ASSERT_TRUE(b_connected) << "B's handshake did not complete";
-    // Its last handshake flight, read, nothing of the server drained: delivered until B has nothing left to send now --
-    // a flight its pacing holds back would leave the server's handshake unfinished.
-    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-    while (std::chrono::steady_clock::now() < until) {
-        if (b->wants_write())
-            qb::io::test::deliver_quic_packets(*b, *server);
-        else if (b->next_timeout() <= std::chrono::steady_clock::now())
-            b->on_timeout(std::chrono::steady_clock::now());
-        else
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    // Its last handshake flight, read, nothing of the server drained: delivered until B holds nothing back -- a flight its
+    // pacing holds would leave the server's handshake unfinished.
+    ASSERT_TRUE(deliver_all(*b, *server)) << "B's last handshake flight never left";
     std::string told;
     int         close_at = -1, connected_at = -1, at = 0;
     for (auto const &event : server->drain_events()) {
@@ -5791,6 +5842,39 @@ struct peers {
         for (auto &c : clients)
             deliver_quic_packets(*c, *server);
     }
+
+    // Everything exchanged and acknowledged, each timer served when due, the server's events drained: nothing is in flight, or
+    // held back for the pacing, and the server's next deadline is an idle timeout. False past ten seconds.
+    [[nodiscard]] bool
+    quiet() {
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < give_up) {
+            auto       next   = give_up;
+            bool       moving = false;
+            const auto serve  = [&](qb::io::quic::backend &side) {
+                if (const auto now = std::chrono::steady_clock::now(); side.next_timeout() <= now)
+                    side.on_timeout(now);
+            };
+            serve(*server);
+            for (auto &c : clients)
+                serve(*c);
+            route_server();
+            route_clients();
+            static_cast<void>(server->drain_events());
+            const auto look = [&](qb::io::quic::backend &side) {
+                moving = moving || side.wants_write() || side.current_stats().bytes_in_flight != 0;
+                next   = std::min(next, side.next_timeout());
+            };
+            look(*server);
+            for (auto &c : clients)
+                look(*c);
+            if (!moving && server->next_timeout() > std::chrono::steady_clock::now() + std::chrono::seconds(1))
+                return true;
+            if (!server->wants_write())
+                std::this_thread::sleep_until(std::min(next, std::chrono::steady_clock::now() + std::chrono::milliseconds(1)));
+        }
+        return false;
+    }
 };
 
 inline std::span<const std::byte>
@@ -5869,7 +5953,8 @@ TEST(QuicNativeServerTurn, AConnectionWhosePeerWithholdsItsCreditIsNeitherVisite
     for (std::size_t i = 0; i < n; ++i)
         p.clients[i]->extend_stream_credit(0, streams[i], 1 << 20);
     std::uint64_t total = 0;
-    for (int round = 0; round < 200 && total < n * payload.size(); ++round) {
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         total < n * payload.size() && std::chrono::steady_clock::now() < give_up;) {
         p.route_clients();
         static_cast<void>(p.server->drain_events());
         p.route_server();
@@ -5944,8 +6029,7 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
         p.route_clients();
         static_cast<void>(p.server->drain_events());
     };
-    for (int round = 0; round < 6; ++round) // the handshake's tail
-        both_ways(std::chrono::milliseconds(10));
+    ASSERT_TRUE(p.quiet()) << "the handshake's tail was never acknowledged";
     const auto stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
     p.server->send_stream_data(id, stream, t::bytes_of(std::string(60000, 'f')), false);
     // The window filled: what the pacing holds back leaves at the server's timer passes, the peer's acknowledgements never
@@ -5957,8 +6041,8 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
         if (now.bytes_in_flight + 1200 > now.congestion_window)
             break;
         const auto at = p.server->next_timeout();
-        if (at > std::chrono::steady_clock::now() + std::chrono::milliseconds(1))
-            break; // nothing held for the pacing: the window is as full as it gets
+        if (at > std::chrono::steady_clock::now() + p.server->smoothed_rtt(id).value_or(qb::duration::zero()))
+            break; // nothing held for the pacing, a fraction of a round trip: the window is as full as it gets
         while (std::chrono::steady_clock::now() < at) {
         }
         p.server->on_timeout(std::chrono::steady_clock::now());
@@ -5982,7 +6066,8 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
     EXPECT_EQ(visited, 0u);
     EXPECT_EQ(h::write_attempts(*p.server, id).value_or(0), attempts);
     EXPECT_EQ(packets, 0u);
-    for (int round = 0; round < 400 && told == 0; ++round)
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         told == 0 && std::chrono::steady_clock::now() < give_up;)
         both_ways(std::chrono::microseconds(200));
     EXPECT_EQ(told, 1u) << "the DATAGRAM held behind the window did not arrive once the acknowledgements were read";
 }
@@ -5995,10 +6080,9 @@ TEST(QuicNativeServerTurn, ADatagramWaitingBehindAFullWindowLeavesItsConnectionU
  *        once, again after the peer acknowledged the last burst, until the library holds part of a burst back -- the
  *        peer reading what the send wrote, fewer bytes than were sent -- (not observed in 50 bursts: a failure of its
  *        own); the hold is the pacing's as the library reports it: room in the window for another packet, the next
- *        deadline within a millisecond. Then nothing is handed to the server: a drain at a time no deadline has reached (given through the
- *        hooks) visits nothing, gives no attempt and no packet; the timer passes at the server's deadlines, each
- *        followed by the drain of its packets, bring the peer every held byte, the server's next deadline never more
- *        than a second away while bytes are held.
+ *        deadline less than a round trip away. Then nothing is handed to the server: a drain at a time no deadline has reached (given through
+ * the hooks) visits nothing, gives no attempt and no packet; the timer passes at the server's deadlines, each followed by the drain of its
+ * packets, bring the peer every held byte, the server's next deadline never more than a second away while bytes are held.
  */
 TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPassesWithNoDrainAttemptingIt) {
     namespace t = quic_handshake_ready_test;
@@ -6009,20 +6093,7 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
     ASSERT_NE(p.ids[0], 0u) << "the peer did not connect";
     const auto id     = p.ids[0];
     auto      &client = *p.clients[0];
-    const auto settle = [&] { // the handshake's tail and the acknowledgements: timers at the clock's time, both ways
-        for (int round = 0; round < 6; ++round) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            const auto now = std::chrono::steady_clock::now();
-            if (p.server->next_timeout() <= now)
-                p.server->on_timeout(now);
-            if (client.next_timeout() <= now)
-                client.on_timeout(std::chrono::steady_clock::now());
-            p.route_server();
-            p.route_clients();
-            static_cast<void>(p.server->drain_events());
-        }
-    };
-    settle();
+    ASSERT_TRUE(p.quiet()) << "the handshake's tail was never acknowledged";
     const auto        stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
     const std::string burst(12000, 'p');
     std::uint64_t     sent = 0, got = 0;
@@ -6039,17 +6110,18 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
         p.route_server(); // what the send wrote
         take();
         held = got < sent;
-        if (!held)
-            settle();
+        if (!held) {
+            ASSERT_TRUE(p.quiet()) << "a burst was never acknowledged";
+        }
     }
     ASSERT_TRUE(held) << "no write held back for the library's pacing in " << bursts << " bursts of " << burst.size()
                       << " bytes: not observed, the case proves nothing";
     // The kind of hold, as the library reports it: room in the window for another full packet -- not the window's --, and
-    // the next deadline the pacing instant, within a millisecond -- not a loss timer's.
+    // the next deadline the pacing instant, a fraction of the round trip away -- not a loss timer's, more than one.
     const auto at_hold = p.server->current_stats();
     EXPECT_LE(at_hold.bytes_in_flight + 1200, at_hold.congestion_window)
         << "the window had no room for another packet: the hold staged is the window's, not the pacing's";
-    EXPECT_LE(p.server->next_timeout(), std::chrono::steady_clock::now() + std::chrono::milliseconds(1))
+    EXPECT_LT(p.server->next_timeout(), std::chrono::steady_clock::now() + p.server->smoothed_rtt(id).value_or(qb::duration::zero()))
         << "the server's next deadline is not the pacing instant";
     const auto attempts = h::write_attempts(*p.server, id).value_or(0);
     h::give_drain_time(std::chrono::steady_clock::time_point{});
@@ -6100,19 +6172,7 @@ TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEv
     const auto stop  = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
     p.server->send_stream_data(id, reset, t::bytes_of("to be reset"), false);
     p.server->send_stream_data(id, stop, t::bytes_of("to be stopped"), false);
-    for (int round = 0; round < 6; ++round) { // the bytes, their acknowledgement and the handshake's tail, both ways
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        const auto now = std::chrono::steady_clock::now();
-        if (p.server->next_timeout() <= now)
-            p.server->on_timeout(now);
-        if (peer.next_timeout() <= now)
-            peer.on_timeout(std::chrono::steady_clock::now());
-        p.route_server();
-        p.route_clients();
-        static_cast<void>(p.server->drain_events());
-        static_cast<void>(peer.drain_events());
-    }
-    // Each call alone: a packet drain before it, which has nothing to send on the quiet connection; the call, its events
+    // Each call alone, the connection quiet: a packet drain before it, which has nothing to send; the call, its events
     // drained before its packets; one packet drain, its datagrams handed to the peer; what the peer was told.
     struct outcome {
         std::size_t before = 0, after = 0;
@@ -6120,6 +6180,8 @@ TEST(QuicNativeServerTurn, AResetAndAStopOfAServerLeaveAtItsNextPacketDrainItsEv
     };
     const auto make = [&](auto act, qb::io::quic::backend_event::kind kind, std::uint64_t stream, std::uint64_t code) {
         outcome o;
+        EXPECT_TRUE(p.quiet()) << "the bytes, or the call before, were never acknowledged";
+        static_cast<void>(peer.drain_events());
         o.before = p.route_server();
         act();
         static_cast<void>(p.server->drain_events());
@@ -6162,20 +6224,7 @@ TEST(QuicServerOracleDeathTest, EachFamilyOfAWrongKeptDatumAndWorkTheListDoesNot
     const auto id     = p.ids[0];
     const auto stream = p.server->open_stream(id, qb::io::quic::stream_direction::bidirectional);
     p.server->send_stream_data(id, stream, t::bytes_of("planted"), false);
-    for (int round = 0; round < 6; ++round) { // the bytes, their acknowledgement and the handshake's tail, both ways
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        const auto now = std::chrono::steady_clock::now();
-        if (p.server->next_timeout() <= now)
-            p.server->on_timeout(now);
-        if (p.clients[0]->next_timeout() <= now)
-            p.clients[0]->on_timeout(std::chrono::steady_clock::now());
-        p.route_server();
-        p.route_clients();
-        static_cast<void>(p.server->drain_events());
-        static_cast<void>(p.clients[0]->drain_events());
-    }
-    ASSERT_GT(p.server->next_timeout(), std::chrono::steady_clock::now() + std::chrono::milliseconds(100))
-        << "the connection is not quiet: the case proves nothing";
+    ASSERT_TRUE(p.quiet()) << "the connection is not quiet: the case proves nothing";
     using family = h::kept_state_family;
     EXPECT_DEATH(
         {
