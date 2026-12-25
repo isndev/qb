@@ -6078,7 +6078,9 @@ private:
         if (to_flush != __nothing__)
             detail::asked<detail::operation::flush>(Derived).flush(to_flush);
         const bool ends = _reason || !this->_protocol->ok();
-        // A session ended by its server during the handler has no further write pass.
+        // A session whose server ended under this handler is over (`detail::server_end_access`): whatever it still has
+        // queued, nothing is written and no other handler of it is called -- the pass ends as failed, and its dispose()
+        // returns at once. Read here alone, where a reason already ended the pass.
         if constexpr (detail::component_t<_Derived>::has_server) {
             if (_reason && _is_disposed) [[unlikely]] {
                 _on_message = false;
