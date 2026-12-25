@@ -2912,10 +2912,29 @@ public:
     }
 };
 static_assert(qb::io::async::detail::tls_io<DriveOutput<OwnTlsSocket>>);
+static_assert(qb::io::async::detail::steps_handshake<DriveOutput<OwnTlsSocket>>);
 
 /// The fixture can step either socket by hand. Only a socket built on qb's is stepped by the object.
 using HeldTlsSocket = qb::io::test::wrapped_tls_socket;
 static_assert(!qb::io::async::detail::tls_io<DriveBoth<HeldTlsSocket>> && !qb::io::async::detail::tls_io<DriveOutput<HeldTlsSocket>>);
+
+class CountedHeldTlsSocket : public HeldTlsSocket {
+public:
+    int         steps      = 0;
+    mutable int directions = 0;
+
+    int
+    handshake_status() noexcept {
+        ++steps;
+        return _tls.handshake_status();
+    }
+    [[nodiscard]] bool
+    handshake_wants_write() const noexcept {
+        ++directions;
+        return _tls.handshake_wants_write();
+    }
+};
+static_assert(!qb::io::async::detail::steps_handshake<DriveOutput<CountedHeldTlsSocket>>);
 
 qb::io::tcp::ssl::socket &
 session_of(qb::io::tcp::ssl::socket &socket) {
@@ -3250,7 +3269,27 @@ TEST_F(TlsReadWantsWrite, AClientBuiltOnQbsStartsItsOwnHandshakeThroughQbs) {
         }
     };
     drive.template operator()<DriveInput<OwnTlsSocket>>();
+    drive.template operator()<DriveOutput<OwnTlsSocket>>();
     drive.template operator()<DriveBoth<OwnTlsSocket>>();
+}
+
+// Even with both members present, an empty output pass leaves the wrapper's handshake to the program.
+TEST_F(TlsReadWantsWrite, AnOutputOnAWrapperWaitsForTheProgramsOwnHandshakeStep) {
+    Wired<DriveOutput<CountedHeldTlsSocket>> wired{kSides[2], listener};
+    auto                                    &socket = wired.object.transport();
+    wired.object.start();
+    ASSERT_TRUE(pump_while_not([&] { return wired.object.told.eos != 0u; }));
+    EXPECT_EQ(wired.object.told.eos, 1u);
+    EXPECT_EQ(spell(wired.object.watching()), "nothing");
+    EXPECT_FALSE(readable_now(wired.peer.tcp.native_handle())) << "the ClientHello left by itself";
+    EXPECT_EQ(socket.steps, 0);
+    EXPECT_EQ(socket.directions, 0);
+    ASSERT_EQ(socket.handshake_status(), 0);
+    EXPECT_FALSE(socket.handshake_wants_write());
+    EXPECT_EQ(socket.steps, 1);
+    EXPECT_EQ(socket.directions, 1);
+    EXPECT_TRUE(pump_while_not([&] { return readable_now(wired.peer.tcp.native_handle()); }));
+    EXPECT_EQ(wired.object.told.disconnected, 0u);
 }
 
 // A socket that holds qb's as a member: the client waits for a step by hand and the server for its first publication.

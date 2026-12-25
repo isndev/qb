@@ -388,8 +388,8 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
   (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1227; combinators.h:193; channel.h:1601)_
-- **A pending TLS handshake is watched in ONE direction (3.3).** The connectors arm what
-  `ssl::socket::handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
+- **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
+  given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
   on a handshake that waits to read spins a level-triggered loop until the peer answers (Huly QB-301).
   _(ssl/socket.h:735; tcp/connector.h:470)_
@@ -411,7 +411,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   behind a record it held for a full socket is started by a read `io<>` makes once that record has left (through 3.3
   it never started: the loop waited for readability). An empty arm made before or during the wait
   (`ready_to_write()`, `publish()` with no operand) still earns its `eos`; the read's writability earns none. An
-  `io<>`, `input<>` or `output<>` started before the first handshake is over drives it to its end with nothing
+  `io<>`, `input<>` or `output<>` started on qb's TLS socket before the first handshake is over drives it to its end with nothing
   published, on an accepted socket or on one `n_connect()` opened (`read_wants_write()` says whose step is first). A read
   dispatched for input the session held (QB-86's read cap) waits the same way, nothing is fed after a read that must
   write first, and `start()` / `ready_to_read()` keep writability alone during the wait (`io<>`'s `ready_to_read()`
