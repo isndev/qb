@@ -65,7 +65,7 @@ pipe<char>::put<pipe<char>>(pipe<char> const &rhs) {
 }
 
 pipe<char> &
-pipe<char>::put(char const *data, std::size_t size) noexcept {
+pipe<char>::put(char const *data, std::size_t size) {
     // Guard size==0: a 0-length memcpy with a null `data` is UB (memcpy's source is
     // declared nonnull) — matches the put<string_view>/put<pipe> overloads above.
     if (size) {
@@ -76,7 +76,7 @@ pipe<char>::put(char const *data, std::size_t size) noexcept {
 }
 
 pipe<char> &
-pipe<char>::write(const char *data, std::size_t size) noexcept {
+pipe<char>::write(const char *data, std::size_t size) {
     if (size) {
         char *const space = allocate_back_from(size, data);
         memcpy(space, data, size);
@@ -85,7 +85,7 @@ pipe<char>::write(const char *data, std::size_t size) noexcept {
 }
 
 std::string
-pipe<char>::str() const noexcept {
+pipe<char>::str() const {
     return std::string(cbegin(), size());
 }
 

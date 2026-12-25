@@ -1004,7 +1004,7 @@ public:
      * @param size Size of the data
      * @return Reference to this buffer
      */
-    pipe &put(char const *data, std::size_t size) noexcept;
+    pipe &put(char const *data, std::size_t size);
 
     /**
      * @brief Writes raw data to the buffer
@@ -1013,14 +1013,14 @@ public:
      * @param size Size of the data
      * @return Reference to this buffer
      */
-    pipe &write(const char *data, std::size_t size) noexcept;
+    pipe &write(const char *data, std::size_t size);
 
     /**
      * @brief Converts the content to std::string
      *
      * @return Copy of the content as std::string
      */
-    std::string str() const noexcept;
+    std::string str() const;
 
     /**
      * @brief Creates a view of the content
