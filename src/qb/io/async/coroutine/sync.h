@@ -158,9 +158,11 @@ public:
         // if the frame is reclaimed before it resumes (Huly QB-287); there is none. Out of line: inlined into the
         // frame body of every acquirer, this park half made the free path (await_ready) save and restore two more
         // callee-saved registers on every acquire that never parks (Huly QB-287).
+        template <typename Promise>
         QB_NOINLINE bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            node.wait.foreign.prepare(h);
             node.wait.handle = h;
             _sem_alive       = sem.park_alive();
             _parked          = true;
@@ -233,9 +235,11 @@ public:
         // Only parks: await_ready() has just found the token live and no permit, and nothing can run between the two
         // calls (one thread; a token is cancelled on its own thread only) -- see acquire_awaiter::await_suspend,
         // out of line for the same reason.
+        template <typename Promise>
         QB_NOINLINE bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            node.wait.foreign.prepare(h);
             node.wait.handle = h;
             _sem_alive       = sem.park_alive();
             _parked          = true;
@@ -508,9 +512,11 @@ public:
         }
 
         // Only parks: await_ready() has just found the mutex held, and nothing can run between the two calls.
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             _mtx_alive     = mtx.park_alive();
             _parked.handle = h;
             mtx._waiters.push_back(&_parked);
@@ -749,9 +755,11 @@ public:
         }
 
         // Only parks: await_ready() has just found the read lock unavailable, and nothing can run in between.
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             _rw_alive      = rw.park_alive();
             _parked.handle = h;
             rw._read_waiters.push_back(&_parked);
@@ -808,9 +816,11 @@ public:
         }
 
         // Only parks: await_ready() has just found the lock held, and nothing can run in between.
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             _rw_alive      = rw.park_alive();
             _parked.handle = h;
             rw._write_waiters.push_back(&_parked);
@@ -1068,9 +1078,11 @@ public:
             return b._remaining == 0;
         }
 
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             // Help users spot barriers that were not reset
             // between phases — an unexpected await after all arrivals have
             // happened is almost always a missing `reset()`.
@@ -1239,9 +1251,11 @@ public:
             return false;
         }
 
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             if (_ev._signaled) {
                 if (_ev._auto_reset)
                     _ev._signaled = false;
@@ -1432,9 +1446,11 @@ public:
         await_ready() const noexcept {
             return _latch._count == 0;
         }
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
+            _parked.foreign.prepare(h);
             _parked.handle = h;
             if (_latch._count == 0)
                 _parked.wake();

@@ -655,6 +655,11 @@ policy.
 
 ### Changed
 
+- **`CoroutineScheduler()` and `awaiter_base::register_suspended()` are no longer `noexcept` (Huly QB-1292).** Each asks for
+  memory: the first for the places its coroutines are woken from, the second for the record of a coroutine that waits.
+  Refused, the program ended; `std::bad_alloc` now reaches who builds the scheduler, or the `co_await` of an awaiter of the
+  program. An `await_suspend` that is itself `noexcept` and calls `register_suspended()` still ends the program when it is
+  refused: leave `noexcept` out.
 - **A `with_timeout` timer armed again by hand reads the clock once for one activity (Huly QB-1284).** A fire reads
   the loop's clock to measure the time left since the activity recorded (`updateTimeout()`, `setTimeout()`). A fire
   that finds that activity's timeout behind it now clears the activity before it calls the handler: the clock only
@@ -1901,6 +1906,13 @@ policy.
 - **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
   They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller, and
   the pipe holds what it held.
+- **Waking a coroutine asks for no memory it can be refused (Huly QB-1292).** The wake of a coroutine -- a timer, a reply, a
+  channel -- queued it in storage that could have to grow at that moment. Refused, the program ended, or the coroutine was
+  marked as queued and never resumed, and the loop did not sleep again; in 3.3.0 too. The place of a wake is now taken with
+  the coroutine: `std::bad_alloc` is thrown where the coroutine is made, by `spawn()`, which leaves the task with its
+  caller, or, for a coroutine type of the program, at its first `co_await` that can wait. A place costs 32 bytes on a 64-bit
+  build, in blocks that double, given back once the queue itself has grown that far; a coroutine whose frame comes from the
+  pool costs nothing more. A `co_await` whose registration is refused throws before anything is armed.
 
 - **An awaited operation that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** An
   exception that leaves `await_suspend` ends the coroutine's objects and goes to its caller. MSVC 19.51, optimising,

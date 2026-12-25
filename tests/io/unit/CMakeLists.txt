@@ -238,6 +238,13 @@ if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
 endif ()
 
 # --- coroutine (pure: scheduler/awaiter/generator/channel/sync/combinator/scope/etc.) ---
+# scheduler-refusal (Huly QB-1292): a coroutine takes the place of its wake when it is made, and no wake asks for memory
+# it can be refused. Alone in its binary: it replaces the global allocation functions
+# (tests/shared/qb_test_global_allocation.h), registered where a program can replace them -- global-allocation's gate (below).
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qb_add_test(MODULE qb-io TIER unit NAME scheduler-refusal       SOURCES coroutine/scheduler-refusal.cpp           DEPENDS ${PROJECT_NAME} LABELS coroutine)
+endif ()
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME over-aligned-promise        SOURCES coroutine/over-aligned-promise.cpp        DEPENDS ${PROJECT_NAME} LABELS coroutine)
