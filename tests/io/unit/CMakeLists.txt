@@ -676,6 +676,8 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address")))
     AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
     qb_add_test(MODULE qb-io TIER unit NAME uri-alloc SOURCES core/uri-alloc.cpp DEPENDS ${PROJECT_NAME})
+    # pipe-alloc (Huly QB-1284): what a pipe<char> is refused while it is written or read out reaches the caller.
+    qb_add_test(MODULE qb-io TIER unit NAME pipe-alloc SOURCES core/pipe-alloc.cpp DEPENDS ${PROJECT_NAME})
 endif ()
 # global-allocation (Huly QB-1284): the replacement every test that counts or fails allocations includes
 # (tests/shared/qb_test_global_allocation.h) -- the twenty forms each shown to its hook with their size, each block

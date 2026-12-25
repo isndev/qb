@@ -1898,6 +1898,10 @@ policy.
 
 ### Fixed
 
+- **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
+  They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller, and
+  the pipe holds what it held.
+
 - **An awaited operation that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** An
   exception that leaves `await_suspend` ends the coroutine's objects and goes to its caller. MSVC 19.51, optimising,
   got it wrong for an `await_suspend` that returns `void`: it could destroy objects declared after the `co_await`,
