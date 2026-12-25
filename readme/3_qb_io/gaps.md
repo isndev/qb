@@ -16,8 +16,8 @@ The complete list, and it is short. Everything else in `qb-io` reaches coroutine
 |---|---|---|
 | `co_await sleep(qb::duration)` | a `ev_timer`; a non-positive duration is a cooperative yield with no timer at all | `coroutine/utils.h:101` |
 | `co_await wait_readable(fd)` / `wait_writable(fd)` / `wait_for_io(fd, events)` | a `ev_io` watcher on a **raw descriptor** | `coroutine/utils.h:126`, `:157`, `:180` |
-| `co_await tcp::connect<Transport>(uri, timeout, verify_peer)` | the callback connector's completion | `async/tcp/connector.h:1317` |
-| `co_await tcp::starttls_connect<Transport, Negotiator>(uri, timeout, verify_peer)` | the same, plus an in-band TLS upgrade | `async/tcp/connector.h:1595` |
+| `co_await tcp::connect<Transport>(uri, timeout, verify_peer)` | the callback connector's completion | `async/tcp/connector.h:1385` |
+| `co_await tcp::starttls_connect<Transport, Negotiator>(uri, timeout, verify_peer)` | the same, plus an in-band TLS upgrade | `async/tcp/connector.h:1663` |
 | `co_await async_awaiter<T>(start_op)` | whatever callback you hand it | `coroutine/awaiter.h:673` |
 | `co_await offload(fn, args...)` | a pool thread running the call; the coroutine resumes on its own loop | `coroutine/offload.h:302` |
 
@@ -25,7 +25,7 @@ Everything above `wait_readable` in the stack — sessions, servers, acceptors, 
 
 ## Accept has no awaiter
 
-There is no `co_await tcp::accept(listener)`. The acceptor is a full CRTP component — `input<acceptor<Derived, Prot>>` composed with the accept protocol (`src/qb/io/async/tcp/acceptor.h:50-52`) — whose product is a `tcp::socket` delivered to `on(Protocol::message&&)`.
+There is no `co_await tcp::accept(listener)`. The acceptor is a full CRTP component — `input<acceptor<Derived, Prot>>` composed with the accept protocol (`src/qb/io/async/tcp/acceptor.h:51-53`) — whose product is a `tcp::socket` delivered to `on(Protocol::message&&)`.
 
 The structural reason is that "accept" is not a suspension point with one answer. A listener produces an unbounded stream of sockets; a coroutine that awaited one would have to own the listener between calls, and the ownership question ("who holds the listener while nobody is awaiting?") is exactly what the acceptor component already answers. Nothing in the tree needs the other shape, so it does not exist.
 
@@ -53,7 +53,7 @@ Two caveats that the acceptor component handles for you and this loop does not: 
 
 ## A session has no `co_await read()`
 
-Nothing lets you write `auto msg = co_await session.next_message()`. Bytes arrive at the `io` base's `on(event::io const &event)` handler (`src/qb/io/async/io.h:5541`), are framed by the active protocol in `process_messages()` (`:5135`), and are delivered synchronously to your `on(Protocol::message&&)`. The read loop drains every complete frame in the buffer before returning.
+Nothing lets you write `auto msg = co_await session.next_message()`. Bytes arrive at the `io` base's `on(event::io const &event)` handler (`src/qb/io/async/io.h:6405`), are framed by the active protocol in `process_messages()` (`:5970`), and are delivered synchronously to your `on(Protocol::message&&)`. The read loop drains every complete frame in the buffer before returning.
 
 The bridge in the other direction is the one qbm's three modules use, and it is worth naming because it is the pattern: a request is written, its completion callback is stored, and an awaiter parks the coroutine until that callback fires. `async_awaiter<T>` does this generically (`src/qb/io/async/coroutine/awaiter.h:673-755`), and the modules hand-roll the same shape when they need a richer result type. See [C++20 coroutines](./coroutines.md#bridging-a-callback-api) for the mechanics and the lifetime rules.
 
@@ -81,8 +81,8 @@ This one is a **capability gap, not a documentation gap**, and it is the one mos
 
 `async::file<Derived>` is `file_watcher<Derived>` composed with `transport::file` (`src/qb/io/async/file.h:44-46`). Two things follow:
 
-- **The notification is a `stat()` comparison — inotify-woken on Linux, polled elsewhere.** `file_watcher::start(path, interval)` arms a libev `ev::stat` watcher, which compares two `stat()`s of the path. On Linux qev also adds an inotify watch: for a path on a filesystem libev knows to be local — ext2/3/4, xfs, btrfs, tmpfs, ramfs, jfs, reiserfs, fat, ntfs — a change wakes the loop at once and `interval` is not used (`infy_add` in `src/qb/ev/ev.c`); on any other filesystem (overlayfs, NFS, CIFS, 9p, FUSE, ZFS, …) inotify still catches local writes and the path is also `stat()`ed every `interval` for what it cannot see, and where inotify cannot be set up at all (the per-user watch limit, say) it is polling alone. On macOS and Windows it is always polling: one `stat()` per `interval`, 100 ms by default (`src/qb/io/async/io.h:1600`), and libev raises any interval under ~0.107 s to that floor (`MIN_STAT_INTERVAL`, applied in `ev_stat_start`). Where it polls, a shorter interval costs CPU proportionally. Nowhere does the event carry an inotify, FSEvents or `ReadDirectoryChangesW` record: it is the previous and the current `stat`.
-- **The read is synchronous.** When the watcher reports growth, `read_all()` loops `Derived.read()` until the file is drained, or until its input buffer holds the read cap with nothing framed, where it returns `-1` and the watcher stops -- until 3.4 it read on for ever there -- and a message whose handler throws is skipped and the read goes on -- the file is one stream others write; it terminated the process until 3.4 (Huly QB-1283) (`src/qb/io/async/io.h:1647-1706`), and that read is `qb::io::sys::file::read`, an ordinary blocking descriptor read (`src/qb/io/system/file.h:166`). `transport::file::write()` is just as synchronous: it commits `out()` with the descriptor's ordinary blocking `write` (`src/qb/io/stream.h:507-522`) -- until 3.3 an override made it a placeholder that returned `0` and wrote nothing.
+- **The notification is a `stat()` comparison — inotify-woken on Linux, polled elsewhere.** `file_watcher::start(path, interval)` arms a libev `ev::stat` watcher, which compares two `stat()`s of the path. On Linux qev also adds an inotify watch: for a path on a filesystem libev knows to be local — ext2/3/4, xfs, btrfs, tmpfs, ramfs, jfs, reiserfs, fat, ntfs — a change wakes the loop at once and `interval` is not used (`infy_add` in `src/qb/ev/ev.c`); on any other filesystem (overlayfs, NFS, CIFS, 9p, FUSE, ZFS, …) inotify still catches local writes and the path is also `stat()`ed every `interval` for what it cannot see, and where inotify cannot be set up at all (the per-user watch limit, say) it is polling alone. On macOS and Windows it is always polling: one `stat()` per `interval`, 100 ms by default (`src/qb/io/async/io.h:2063`), and libev raises any interval under ~0.107 s to that floor (`MIN_STAT_INTERVAL`, applied in `ev_stat_start`). Where it polls, a shorter interval costs CPU proportionally. Nowhere does the event carry an inotify, FSEvents or `ReadDirectoryChangesW` record: it is the previous and the current `stat`.
+- **The read is synchronous.** When the watcher reports growth, `read_all()` loops `Derived.read()` until the file is drained, or until its input buffer holds the read cap with nothing framed, where it returns `-1` and the watcher stops -- until 3.4 it read on for ever there -- and a message whose handler throws is skipped and the read goes on -- the file is one stream others write; it terminated the process until 3.4 (Huly QB-1283) (`src/qb/io/async/io.h:2116-2175`), and that read is `qb::io::sys::file::read`, an ordinary blocking descriptor read (`src/qb/io/system/file.h:167`). `transport::file::write()` is just as synchronous: it commits `out()` with the descriptor's ordinary blocking `write` (`src/qb/io/stream.h:567-582`) -- until 3.3 an override made it a placeholder that returned `0` and wrote nothing.
 
 On a page-cached local file the read returns without ever blocking and none of this is observable. On a cold file, a network filesystem, or a slow device, the `VirtualCore` thread stops inside `read()` — every actor on that core with it, and with no diagnostic, exactly as described for [`run_sync`](./async_system.md#run_sync-and-run_for-block-the-calling-thread).
 
@@ -90,17 +90,17 @@ What to do about it, in order of preference: read the file **before** `qb::Main:
 
 ## Hostname resolution is synchronous — including inside `co_await tcp::connect`
 
-`qb::io::socket::resolve` and its `_v4` / `_v6` / `_v4to6` siblings call `getaddrinfo` directly (`src/qb/io/system/sys__socket.h:1517-1560`), an empty name excepted: refused, EAI_NONAME, never looked up (3.4, Huly QB-1284; macOS answers "" with loopback). `getaddrinfo` is a blocking call: on a cache miss it does network I/O and can take as long as the resolver takes.
+`qb::io::socket::resolve` and its `_v4` / `_v6` / `_v4to6` siblings call `getaddrinfo` directly (`src/qb/io/system/sys__socket.h:1629-1672`), an empty name excepted: refused, EAI_NONAME, never looked up (3.4, Huly QB-1284; macOS answers "" with loopback). `getaddrinfo` is a blocking call: on a cache miss it does network I/O and can take as long as the resolver takes.
 
-That matters more than it first appears, because the resolution is on the **coroutine** connect path too. `co_await tcp::connect(uri)` calls `await_suspend`, which runs the callback `connect` overload synchronously — that overload builds a `connector` and calls `run()` before returning (`src/qb/io/async/tcp/connector.h:973-977`). `run()` resolves a hostname URI with `tcp::resolve_endpoints` (`src/qb/io/async/tcp/connector.h:701`), which walks `resolve_i` for every address of the URI's family before the first non-blocking `connect` syscall (`src/qb/io/tcp/socket.cpp:102-131`). **The DNS lookup therefore happens before the coroutine ever parks**, on the loop thread. What the connector does with the list since 3.3 is the other half: it tries the addresses in order, and one that refuses, fails or does not answer within its share of the deadline gives way to the next (Huly QB-164) -- a dead address in a DNS round-robin no longer fails the connect.
+That matters more than it first appears, because the resolution is on the **coroutine** connect path too. `co_await tcp::connect(uri)` calls `await_suspend`, which runs the callback `connect` overload synchronously — that overload builds a `connector` and calls `run()` before returning (`src/qb/io/async/tcp/connector.h:1037-1041`). `run()` resolves a hostname URI with `tcp::resolve_endpoints` (`src/qb/io/async/tcp/connector.h:751`), which walks `resolve_i` for every address of the URI's family before the first non-blocking `connect` syscall (`src/qb/io/tcp/socket.cpp:107-136`). **The DNS lookup therefore happens before the coroutine ever parks**, on the loop thread. What the connector does with the list since 3.3 is the other half: it tries the addresses in order, and one that refuses, fails or does not answer within its share of the deadline gives way to the next (Huly QB-164) -- a dead address in a DNS round-robin no longer fails the connect.
 
 There is no asynchronous resolver in the tree, so the honest options are:
 
-- Connect to an **endpoint** rather than a hostname where you can. `n_connect(endpoint const&)` performs no lookup (`src/qb/io/tcp/socket.cpp:293`), and `qb::io::endpoint::as_in(host, port)` accepts a numeric address.
+- Connect to an **endpoint** rather than a hostname where you can. `n_connect(endpoint const&)` performs no lookup (`src/qb/io/tcp/socket.cpp:299`), and `qb::io::endpoint::as_in(host, port)` accepts a numeric address.
 - Resolve on the offload pool, then connect to the addresses it returns, with the same fallback -- the lookup blocks a pool thread, not the loop:
 
   ```cpp
-  // src: derived from qb/src/qb/io/async/coroutine/offload.h:302 (offload), qb/src/qb/io/system/sys__socket.h:1467 (resolve_v4), qb/src/qb/io/async/tcp/connector.h:1340 (connect over a list)
+  // src: derived from qb/src/qb/io/async/coroutine/offload.h:302 (offload), qb/src/qb/io/system/sys__socket.h:1579 (resolve_v4), qb/src/qb/io/async/tcp/connector.h:1408 (connect over a list)
   auto endpoints = co_await qb::io::async::offload(
       [](std::string host, unsigned short port) {
           std::vector<qb::io::endpoint> out;

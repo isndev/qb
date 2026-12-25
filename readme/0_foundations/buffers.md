@@ -24,11 +24,11 @@ A pipe owns **one** contiguous block of `T` and three indices into it. Nothing e
           end()      == _data + _end           one past the last live element
           capacity() == _capacity              the whole block
 ```
-<!-- src: qb/src/qb/system/allocator/pipe.h:66-71 -->
+<!-- src: qb/src/qb/system/allocator/pipe.h:67-72 -->
 
 `_begin` and `_end` are plain `std::size_t`. Advancing one is a single integer add; nothing is moved, nothing is destroyed, no allocator is consulted. That is the entire performance story, and also the entire hazard story.
 
-A fourth member, `_flag_front`, records *which end* the last allocation came from, so a later `free()` retracts from the right side (`qb/src/qb/system/allocator/pipe.h:68`, `:347-353`). A fifth, `_factor`, is the growth counter. A default-constructed pipe allocates `_SIZE = 4096` **elements** up front — 4 KiB for a `pipe<char>`, 256 KiB for a `pipe<EventBucket>` (`qb/src/qb/system/allocator/pipe.h:63`, `:79-85`).
+A fourth member, `_flag_front`, records *which end* the last allocation came from, so a later `free()` retracts from the right side (`qb/src/qb/system/allocator/pipe.h:69`, `:348-354`). A fifth, `_factor`, is the growth counter. A default-constructed pipe allocates `_SIZE = 4096` **elements** up front — 4 KiB for a `pipe<char>`, 256 KiB for a `pipe<EventBucket>` (`qb/src/qb/system/allocator/pipe.h:64`, `:80-86`).
 
 ### The four operations
 
@@ -39,9 +39,9 @@ A fourth member, `_flag_front`, records *which end* the last allocation came fro
 | `free_front(n)` | `_begin += n` — retire consumed elements | O(1), always, unconditionally |
 | `free_back(n)` | `_end -= n` — give back an unused reservation | O(1), always |
 
-<!-- src: qb/src/qb/system/allocator/pipe.h:277-290, :368-413, :504-513 -->
+<!-- src: qb/src/qb/system/allocator/pipe.h:278-291, :369-488, :579-588 -->
 
-`free_front` and `free_back` are `noexcept` and do not check anything. They do not destroy elements, they do not zero memory, and they do not return storage to the allocator. Two composites round the set out: `reset(pos)` sets `_begin` to `pos`, or resets both cursors to zero when `pos == _end` (`qb/src/qb/system/allocator/pipe.h:300-308`); `reset()` zeroes both cursors and clears `_flag_front` (`:315-320`). `reorder()` `memmove`s the live range down to offset 0 (`:600-608`).
+`free_front` and `free_back` are `noexcept` and do not check anything. They do not destroy elements, they do not zero memory, and they do not return storage to the allocator. Two composites round the set out: `reset(pos)` sets `_begin` to `pos`, or resets both cursors to zero when `pos == _end` (`qb/src/qb/system/allocator/pipe.h:301-309`); `reset()` zeroes both cursors and clears `_flag_front` (`:316-321`). `reorder()` `memmove`s the live range down to offset 0 (`:675-683`).
 
 ## What `allocate_back` actually does
 
@@ -57,15 +57,15 @@ flowchart TD
     E --> G["_end += n, return the new tail"]
     F --> G
 ```
-<!-- src: qb/src/qb/system/allocator/pipe.h:368-413 -->
+<!-- src: qb/src/qb/system/allocator/pipe.h:369-488 -->
 
 The fast path is the common case and it invalidates nothing. The other two both invalidate every pointer, reference and index into the buffer — and they are not equally dangerous.
 
 **Reallocation is the safe failure.** The old block is handed back to `std::allocator`. A stale pointer into it points at freed memory, which ASan, Valgrind and a hardened allocator all catch on the first dereference.
 
-**Compaction is the dangerous one.** `reorder()` `memmove`s within the *same live allocation* (`qb/src/qb/system/allocator/pipe.h:605`). A stale pointer still addresses valid, mapped, in-use memory — it now simply refers to *a different element*. No allocator debugger can see that, because nothing invalid has happened at the allocator level. Reallocation would be loud; compaction is silent, and compaction is what a busy pipe does far more often. Until 3.2 this was the mechanism behind the framework's sharpest rule — the reference `Actor::push()` returned died at the very next event queued to the same destination core — and it is the first of the two reasons the event pipes moved off this allocator ([Events](#events)).
+**Compaction is the dangerous one.** `reorder()` `memmove`s within the *same live allocation* (`qb/src/qb/system/allocator/pipe.h:680`). A stale pointer still addresses valid, mapped, in-use memory — it now simply refers to *a different element*. No allocator debugger can see that, because nothing invalid has happened at the allocator level. Reallocation would be loud; compaction is silent, and compaction is what a busy pipe does far more often. Until 3.2 this was the mechanism behind the framework's sharpest rule — the reference `Actor::push()` returned died at the very next event queued to the same destination core — and it is the first of the two reasons the event pipes moved off this allocator ([Events](#events)).
 
-Growth is geometric: `_factor` doubles until the request fits, and the new capacity is `_factor * 4096` elements (`qb/src/qb/system/allocator/pipe.h:390-396`); from the null state — a moved-from pipe, and every copy, whose constructor starts from null — the first step is 4096 itself, as a default-constructed pipe holds (Huly QB-1248: the loop doubled before its first step, so such a pipe's first write took 8192; a null pipe filled in steps past 4096 elements now reallocates once more on the way, as a default-constructed one always did). Two guards throw `std::bad_alloc` rather than wrapping — one when `_factor` would exceed `1 << (sizeof(size_t) * 4)` (`:392-393`), one when the arithmetic would still not fit (`:398-399`). Both are reachable only through a size that no legitimate caller produces, and they are the pipe's only `throw`.
+Growth is geometric: `_factor` doubles until the request fits, and the new capacity is `_factor * 4096` elements (`qb/src/qb/system/allocator/pipe.h:464-470`); from the null state — a moved-from pipe, and every copy, whose constructor starts from null — the first step is 4096 itself, as a default-constructed pipe holds (Huly QB-1248: the loop doubled before its first step, so such a pipe's first write took 8192; a null pipe filled in steps past 4096 elements now reallocates once more on the way, as a default-constructed one always did). Two guards throw `std::bad_alloc` rather than wrapping — one when `_factor` would exceed `1 << (sizeof(size_t) * 4)` (`:466-467`), one when the arithmetic would still not fit (`:472-473`). Both are reachable only through a size that no legitimate caller produces, and they are the pipe's only `throw`.
 
 ### `allocate()`, the front branch, and why `send` is unordered — the mechanism, and the one that replaced it
 
@@ -83,9 +83,9 @@ allocate(std::size_t const size) {
     return allocate_back(size);
 }
 ```
-<!-- src: qb/src/qb/system/allocator/pipe.h:504-513 -->
+<!-- src: qb/src/qb/system/allocator/pipe.h:579-588 -->
 
-The retired region in front of `_begin` is memory the pipe already owns and nobody is reading. Carving an object out of it costs one subtraction, and — crucially — the resulting element is **outside** the `[_begin_old, _end)` range a reader will walk. Pair that with `free(n)`, which consults `_flag_front` and retracts from whichever end the allocation came from (`qb/src/qb/system/allocator/pipe.h:347-353`), and you have an allocation that can be made and then *unmade* without disturbing anything queued.
+The retired region in front of `_begin` is memory the pipe already owns and nobody is reading. Carving an object out of it costs one subtraction, and — crucially — the resulting element is **outside** the `[_begin_old, _end)` range a reader will walk. Pair that with `free(n)`, which consults `_flag_front` and retracts from whichever end the allocation came from (`qb/src/qb/system/allocator/pipe.h:348-354`), and you have an allocation that can be made and then *unmade* without disturbing anything queued.
 
 That pair is what `VirtualCore::send` used until 3.1: allocate at the front, attempt an immediate cross-core delivery, retract on success. Since 3.2 the event path runs on `segmented_pipe` ([Events](#events)), which has no front end — a segment is a FIFO of whole events — and `send` gets the same effect from the tail:
 
@@ -110,7 +110,7 @@ Read that as a narrative and the whole `push` / `send` contract falls out:
 - If the immediate attempt fails, or the destination is this same core, the retraction does not happen and the event stays in the pipe, at the tail, to be flushed normally.
 - The retraction is a cursor move, not a destructor call. Nothing runs `~T()` on that storage. That is why the same call site `static_assert`s that a `QoS < 2` event is trivially destructible (`src/qb/core/VirtualCore.h:1293-1295`): a non-trivial destructor would simply never run.
 
-Two typed conveniences wrap the raw allocators for callers that do not need this control: `allocate_back<U>(args...)` and `allocate<U>(args...)` compute the bucket count for `U`, reserve it and placement-new in one step (`qb/src/qb/system/allocator/pipe.h:473-478`, `:523-528`); `allocate_size<U>(extra, args...)` reserves the object plus a trailing run of elements (`:489-494`). The event path deliberately does *not* use them — it allocates raw, prepares the whole bucket range to a deterministic value, and only then placement-news, because the cross-core relocation guard scans every byte of that range (`src/qb/core/VirtualCore.h:1356-1360`).
+Two typed conveniences wrap the raw allocators for callers that do not need this control: `allocate_back<U>(args...)` and `allocate<U>(args...)` compute the bucket count for `U`, reserve it and placement-new in one step (`qb/src/qb/system/allocator/pipe.h:548-553`, `:598-603`); `allocate_size<U>(extra, args...)` reserves the object plus a trailing run of elements (`:564-569`). The event path deliberately does *not* use them — it allocates raw, prepares the whole bucket range to a deterministic value, and only then placement-news, because the cross-core relocation guard scans every byte of that range (`src/qb/core/VirtualCore.h:1356-1360`).
 
 ## `pipe<T>::swap` — one cache line, and why it is asserted
 
@@ -122,7 +122,7 @@ static_assert(sizeof(pipe) <= sizeof(CacheLine),
               "object must fit within one cache line");
 std::swap(*reinterpret_cast<CacheLine *>(this), *reinterpret_cast<CacheLine *>(&rhs));
 ```
-<!-- src: qb/src/qb/system/allocator/pipe.h:654-656 -->
+<!-- src: qb/src/qb/system/allocator/pipe.h:729-731 -->
 
 That assertion is not decorative and the margin is not generous. Measured on this checkout: `sizeof(CacheLine)` is 64 and `sizeof(qb::allocator::pipe<EventBucket>)` is **exactly 64** — six members (`_begin`, `_end`, `_flag_front`, `_capacity`, `_factor`, `_data`) occupy 48 bytes and `alignas(64)` rounds the object up. Two more `std::size_t` members would still fit; three would not, and without the assertion the swap would exchange only the first cache line, leaving `_data` half-exchanged — a double free on one side and a leak on the other.
 
@@ -142,11 +142,11 @@ if (self) {
 
 Handlers dispatched from that drain will themselves `push` to actors on this core. Those pushes land *behind the fence* — in the tail segment past the write cursor the fence recorded, or in a segment linked after it — so the range being iterated never grows or moves underneath the loop, and they are the next pass's events, exactly as they were when they landed in the other pipe of a swap. Each drained segment ahead of the fence goes back to the core's pool before the next is read, and a pipe drained to its fence rewinds its one resident segment, so a one-event pass reads and writes the same 64 bytes every time. The swap had cost six loads and six stores per pass, and the handler's first push then waited on the `_wcur` the swap had just written — the longest dependency chain of a one-event pass, measured with the qb-vs-others pass-cost probe: with the fence, one self-event pass went 14.5 → 12.7 ns and the marginal cost of each further event in the same pass 8.9 → 4.2 ns. The contiguous `pipe<T>::swap` keeps its assertion for the `pipe<T>` instances the rest of the tree holds.
 
-Note the asymmetry: `swap` is on the primary `pipe<T>` template only. `pipe<char>` is an explicit specialisation that derives straight from `base_pipe<char>`, so it has no `swap` and is not cache-line aligned — measured, `sizeof(qb::allocator::pipe<char>)` is 48 with alignment 8 (`qb/src/qb/system/allocator/pipe.h:639-640`, `:724-725`).
+Note the asymmetry: `swap` is on the primary `pipe<T>` template only. `pipe<char>` is an explicit specialisation that derives straight from `base_pipe<char>`, so it has no `swap` and is not cache-line aligned — measured, `sizeof(qb::allocator::pipe<char>)` is 48 with alignment 8 (`qb/src/qb/system/allocator/pipe.h:714-715`, `:801-802`).
 
 ## `pipe<char>` and the framework's serialisation extension point
 
-`pipe<char>` is where bytes live, and it is the one place qb asks the rest of the tree to extend it. The generic `put(const U&)` writes an integral value in place with `std::to_chars`, hands a `char` or anything convertible to a `std::string_view` to the inline overloads below, and falls back to `std::to_string` for the rest (`qb/src/qb/system/allocator/pipe.h:753-772`); everything that wants a real wire form declares an explicit specialisation:
+`pipe<char>` is where bytes live, and it is the one place qb asks the rest of the tree to extend it. The generic `put(const U&)` writes an integral value in place with `std::to_chars`, hands a `char` or anything convertible to a `std::string_view` to the inline overloads below, and falls back to `std::to_string` for the rest (`qb/src/qb/system/allocator/pipe.h:830-849`); everything that wants a real wire form declares an explicit specialisation:
 
 ```cpp
 namespace qb::allocator {
@@ -156,9 +156,9 @@ pipe<char> &pipe<char>::put<json>(const json &c);
 ```
 <!-- src: qb/src/qb/json.h:286-287 -->
 
-That single hook is how qb's own JSON — and, in the modules, every HTTP request, response, chunk, multipart body and WebSocket frame — gets written into an output buffer: each is an explicit `pipe<char>::put<T>` specialisation declared next to its own type. Declaring one is what makes `out() << my_type` work anywhere in the framework, because `operator<<` on `pipe<char>` is defined as `put` (`qb/src/qb/system/allocator/pipe.h:902-906`).
+That single hook is how qb's own JSON — and, in the modules, every HTTP request, response, chunk, multipart body and WebSocket frame — gets written into an output buffer: each is an explicit `pipe<char>::put<T>` specialisation declared next to its own type. Declaring one is what makes `out() << my_type` work anywhere in the framework, because `operator<<` on `pipe<char>` is defined as `put` (`qb/src/qb/system/allocator/pipe.h:981-985`).
 
-Three specialisations ship in qb itself, declared at the bottom of the header for `unsigned char`, `const char *` and `pipe<char>` (`qb/src/qb/system/allocator/pipe.h:954-963`); a `char`, a `std::string` and a `std::string_view` are written by inline non-template overloads of the class instead (`qb/src/qb/system/allocator/pipe.h:776-799`) -- one store or one `memcpy` where the serializer stands, no call (since 3.4, Huly QB-1151). Two more overloads carry a `static_assert` that is worth reading before you use them: `put(std::vector<T>)` and `put(std::array<T, N>)` copy `size()` **bytes**, not `size() * sizeof(T)`, so they refuse to compile for a multi-byte element type rather than silently truncating (`qb/src/qb/system/allocator/pipe.h:839-842`, `:858-861`).
+Three specialisations ship in qb itself, declared at the bottom of the header for `unsigned char`, `const char *` and `pipe<char>` (`qb/src/qb/system/allocator/pipe.h:1033-1042`); a `char`, a `std::string` and a `std::string_view` are written by inline non-template overloads of the class instead (`qb/src/qb/system/allocator/pipe.h:853-876`) -- one store or one `memcpy` where the serializer stands, no call (since 3.4, Huly QB-1151). Two more overloads carry a `static_assert` that is worth reading before you use them: `put(std::vector<T>)` and `put(std::array<T, N>)` copy `size()` **bytes**, not `size() * sizeof(T)`, so they refuse to compile for a multi-byte element type rather than silently truncating (`qb/src/qb/system/allocator/pipe.h:916-919`, `:935-938`).
 
 ```cpp
 #include <qb/system/allocator/pipe.h>
@@ -169,9 +169,9 @@ p.free_front(6);                  // retire "HEADER"
 p.view();                         // "PAYLOAD" — a std::string_view over the live range
 p.reorder();                      // compact; view() is still "PAYLOAD", size() still 7
 ```
-<!-- src: qb/tests/io/unit/core/pipe-allocator.cpp:162-171 -->
+<!-- src: qb/tests/io/unit/core/pipe-allocator.cpp:163-172 -->
 
-`view()` and `str()` are `pipe<char>`-only, returning a `std::string_view` over the live range and a copy of it respectively (`qb/src/qb/system/allocator/pipe.h:944-951`). The view borrows: any subsequent `put` that compacts or grows the buffer leaves it dangling. The one exception is the view as the *source* of that `put`: `p.put(p.view())`, `p.put(p)`, a `put`/`write` of a pointer into the pipe read their bytes where they are after the move (`allocate_back_from`, since 3.3 -- Huly QB-277).
+`view()` and `str()` are `pipe<char>`-only, returning a `std::string_view` over the live range and a copy of it respectively (`qb/src/qb/system/allocator/pipe.h:1023-1030`). The view borrows: any subsequent `put` that compacts or grows the buffer leaves it dangling. The one exception is the view as the *source* of that `put`: `p.put(p.view())`, `p.put(p)`, a `put`/`write` of a pointer into the pipe read their bytes where they are after the move (`allocate_back_from`, since 3.3 -- Huly QB-277).
 
 ## The two consumers
 
@@ -197,25 +197,25 @@ Two rules make the arena lock-free and guard-free, and both are the engine's own
 
 ### Streams
 
-Every `qb-io` stream holds two `pipe<char>`s — `input_buffer_type` and `output_buffer_type` are both `qb::allocator::pipe<char>` (`src/qb/io/stream.h:75`, `:257`) — and the cursor operations map one-to-one onto what a socket does to them:
+Every `qb-io` stream holds two `pipe<char>`s — `input_buffer_type` and `output_buffer_type` are both `qb::allocator::pipe<char>` (`src/qb/io/stream.h:134`, `:309`) — and the cursor operations map one-to-one onto what a socket does to them:
 
 | Stream event | Pipe call |
 |---|---|
-| a read is about to happen | `allocate_back(read_size)` reserves the landing zone (`src/qb/io/stream.h:184`) |
-| the read returned fewer bytes than reserved | `free_back(unused)` retracts the tail (`src/qb/io/stream.h:186`) |
-| the protocol consumed one framed message | `free_front(size)` retires it (`src/qb/io/stream.h:201`) |
-| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:351`) |
-| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:353`) |
+| a read is about to happen | `allocate_back(read_size)` reserves the landing zone (`src/qb/io/stream.h:247`) |
+| the read returned fewer bytes than reserved | `free_back(unused)` retracts the tail (`src/qb/io/stream.h:249`) |
+| the protocol consumed one framed message | `free_front(size)` retires it (`src/qb/io/stream.h:264`) |
+| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:403`) |
+| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:405`) |
 
-The partial-write case is where the cursor model pays for itself, and the alternative was measured rather than reasoned about. `free_front` is O(1), and `begin()`/`size()` stay correct at the new offset, so the next `write()` resumes exactly where the socket stopped. Compacting on every partial write instead would `memmove` every byte still pending on **every** turn, making one large payload quadratic: a 64 MB body flushed 64 KiB at a time moves 32 GB and burns 728 ms of loop time — all of it stolen from the actors sharing that core (`src/qb/io/stream.h:341-349`).
+The partial-write case is where the cursor model pays for itself, and the alternative was measured rather than reasoned about. `free_front` is O(1), and `begin()`/`size()` stay correct at the new offset, so the next `write()` resumes exactly where the socket stopped. Compacting on every partial write instead would `memmove` every byte still pending on **every** turn, making one large payload quadratic: a 64 MB body flushed 64 KiB at a time moves 32 GB and burns 728 ms of loop time — all of it stolen from the actors sharing that core (`src/qb/io/stream.h:393-401`).
 
 What the retired prefix costs is bounded and self-correcting, which is the other half of the same comment: the next `publish()` calls `allocate_back`, which compacts once `_begin` has passed half the capacity and grows otherwise — and it only grows when the *live* bytes already fill half the block. A stream that is continuously published into while it drains settles at about 4× the bytes in flight, and settles there; it does not creep.
 
-One more place shows the third cursor operation. On end-of-file the stream compacts explicitly rather than waiting for `allocate_back` to decide: empty buffer → `reset()`, non-empty → `reorder()` (`src/qb/io/stream.h:211-214`).
+One more place shows the third cursor operation. On end-of-file the stream compacts explicitly rather than waiting for `allocate_back` to decide: empty buffer → `reset()`, non-empty → `reorder()` (`src/qb/io/stream.h:274-277`).
 
 ## Memory: it grows, and it does not come back
 
-Nothing in `base_pipe` ever shrinks the block. `free_front`, `free_back`, `reset`, `clear` and `reorder` all move cursors; the only `deallocate` calls are in the destructor, the move assignment, and the growth path replacing the block with a larger one (`qb/src/qb/system/allocator/pipe.h:181-184`, `:160-161`, `:404-405`). A pipe that once held a 100 MB payload holds a 100 MB allocation until it dies.
+Nothing in `base_pipe` ever shrinks the block. `free_front`, `free_back`, `reset`, `clear` and `reorder` all move cursors; the only `deallocate` calls are in the destructor, the move assignment, and the growth path replacing the block with a larger one (`qb/src/qb/system/allocator/pipe.h:182-185`, `:161-162`, `:478-479`). A pipe that once held a 100 MB payload holds a 100 MB allocation until it dies.
 
 That is a deliberate trade — a steady-state server pays no allocator traffic at all. What the engine holds before a single event exists is a separate question, and since 3.3 its answer is linear in the core count plus a page per pair of cores: every structure that exists per pair of cores is empty until that pair talks, or — a mailbox ring — the page its header was written to (on Windows, the page committed for it). Per structure (sizes are `sizeof` with the default 64-byte line; until 3.3 the rows were measured with an instrumented `operator new`):
 
@@ -277,12 +277,12 @@ The alternative was one call: `mallopt(M_TRIM_THRESHOLD, …)` or `M_MMAP_THRESH
 
 ## Pitfalls
 
-- **A pointer into a `pipe<T>` is valid until the next allocation on that pipe, and not one instruction longer.** Compaction (`reorder`) is the case no tool catches, because the memory stays live and merely means something else (`qb/src/qb/system/allocator/pipe.h:600-608`). A pointer into a `segmented_pipe<T>` is the opposite: valid until the segment holding it is consumed, whatever is allocated meanwhile — which is why [`Actor::push`'s returned reference](../7_reference/core_invariants.md#sending-push-vs-send) now lives for the whole handler.
-- **`free_front` / `free_back` run no destructors.** They are cursor arithmetic (`qb/src/qb/system/allocator/pipe.h:277-290`). A pipe holding non-trivially-destructible objects leaks every one of them unless the owner destroys them itself. For events that owner is the router, which disposes each one after routing — so the rule bites only where nothing routes them: the `qos == 0` drop on backpressure, which is why an `EventQOS0` payload must be trivially destructible.
-- **`reserve(n)` is not `std::vector::reserve`.** It calls `allocate_back(n)` and then `free_back(n)`, so it can trigger a growth *or a compaction* — and therefore invalidate outstanding pointers — before handing the space back (`qb/src/qb/system/allocator/pipe.h:623-627`).
-- **`resize(n)` shrinking does not destroy anything either.** It moves `_end` down (`qb/src/qb/system/allocator/pipe.h:264-270`).
-- **`str()` copies, `view()` borrows.** A `std::string_view` from `view()` is invalidated by the next `put` exactly like any other pointer into the buffer (`qb/src/qb/system/allocator/pipe.h:944-951`).
-- **`put(std::vector<T>)` and `put(std::array<T, N>)` are byte-counted.** They will not compile for a multi-byte `T`; the `static_assert` tells you to cast and pass `size() * sizeof(T)` yourself (`qb/src/qb/system/allocator/pipe.h:839-842`).
+- **A pointer into a `pipe<T>` is valid until the next allocation on that pipe, and not one instruction longer.** Compaction (`reorder`) is the case no tool catches, because the memory stays live and merely means something else (`qb/src/qb/system/allocator/pipe.h:675-683`). A pointer into a `segmented_pipe<T>` is the opposite: valid until the segment holding it is consumed, whatever is allocated meanwhile — which is why [`Actor::push`'s returned reference](../7_reference/core_invariants.md#sending-push-vs-send) now lives for the whole handler.
+- **`free_front` / `free_back` run no destructors.** They are cursor arithmetic (`qb/src/qb/system/allocator/pipe.h:278-291`). A pipe holding non-trivially-destructible objects leaks every one of them unless the owner destroys them itself. For events that owner is the router, which disposes each one after routing — so the rule bites only where nothing routes them: the `qos == 0` drop on backpressure, which is why an `EventQOS0` payload must be trivially destructible.
+- **`reserve(n)` is not `std::vector::reserve`.** It calls `allocate_back(n)` and then `free_back(n)`, so it can trigger a growth *or a compaction* — and therefore invalidate outstanding pointers — before handing the space back (`qb/src/qb/system/allocator/pipe.h:698-702`).
+- **`resize(n)` shrinking does not destroy anything either.** It moves `_end` down (`qb/src/qb/system/allocator/pipe.h:265-271`).
+- **`str()` copies, `view()` borrows.** A `std::string_view` from `view()` is invalidated by the next `put` exactly like any other pointer into the buffer (`qb/src/qb/system/allocator/pipe.h:1023-1030`).
+- **`put(std::vector<T>)` and `put(std::array<T, N>)` are byte-counted.** They will not compile for a multi-byte `T`; the `static_assert` tells you to cast and pass `size() * sizeof(T)` yourself (`qb/src/qb/system/allocator/pipe.h:916-919`).
 - **Don't add members to `pipe<T>` without checking the swap assertion.** It has 16 bytes of slack on a 64-byte cache line, and a build with `-DKNOWN_L1_CACHE_LINE_SIZE=128` moves the ceiling — see [ABI and the build fingerprint](./abi_and_build_fingerprint.md).
 - **The buffer is a data structure, not a thread-safety boundary.** A pipe carries no atomic and no lock. Its safety comes entirely from being touched by exactly one thread; the one cross-thread hop in the framework is the [mailbox ring](./concurrency_primitives.md), which is a different type.
 
