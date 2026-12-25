@@ -229,6 +229,8 @@ listed:
   __FAST_MATH__          -ffast-math, which QB_ENABLE_FAST_MATH adds to Release (cmake/qbCompiler.cmake): RUN, both.
   __FINITE_MATH_ONLY__   0 against 1 under -ffast-math: RUN, GCC and Clang.
   __ARM_FP_FAST          defined under -ffast-math on arm64: RUN, Apple clang 21 and GCC 16.
+  __CLANG_CUDA_APPROX_TRANSCENDENTALS__
+                         defined at -Ofast by clang up to 17, and by none after: RUN, Ubuntu 24.04's clang 16 and 17.
   __NO_MATH_ERRNO__, __NO_SIGNED_ZEROS__, __NO_TRAPPING_MATH__, __RECIPROCAL_MATH__, __ASSOCIATIVE_MATH__,
   __GCC_IEC_559, __GCC_IEC_559_COMPLEX
                          GCC's -ffast-math family, with libstdc++'s _GLIBCXX_FAST_MATH (each defined, undefined or
@@ -372,6 +374,7 @@ BUILD_MODE_MACROS = ("NDEBUG", "_DEBUG", "DEBUG", "__OPTIMIZE__", "__NO_INLINE__
                      "__NO_SIGNED_ZEROS__", "__NO_TRAPPING_MATH__", "__RECIPROCAL_MATH__", "__ASSOCIATIVE_MATH__",
                      "__GCC_IEC_559", "__GCC_IEC_559_COMPLEX", "__MSVC_RUNTIME_CHECKS", "_ITERATOR_DEBUG_LEVEL",
                      "_CONTAINER_DEBUG_LEVEL", "_FORTIFY_SOURCE", "EV_FEATURE_CODE", "EV_FEATURE_DATA", "__ARM_FP_FAST",
+                     "__CLANG_CUDA_APPROX_TRANSCENDENTALS__",
                      "_M_FP_FAST", "_M_FP_PRECISE", "_M_FP_CONTRACT", "_HAS_ITERATOR_DEBUGGING", "_SECURE_SCL",
                      "__SSP_ALL__", "__SSP_EXPLICIT__", "__STDC_IEC_559__", "__STDC_IEC_559_COMPLEX__",
                      "__STDC_IEC_60559_BFP__", "__STDC_IEC_60559_COMPLEX__", "__USE_EXTERN_INLINES",
