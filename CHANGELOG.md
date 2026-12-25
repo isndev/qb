@@ -4281,6 +4281,14 @@ policy.
   (`ARefusedConfigurationNamesItsOwnReasonAndLeavesTheQueueAsItFoundIt`, red before on OpenSSL 3.6.3, 3.5.7 and 3.0.2;
   `IdentityAndAServerContextEmptyTheQueueAsOpenSslsChainLoaderDoes`).
 
+- **`ssl::Context::client()` and `ssl::Context::server()` free their `SSL_CTX` when an allocation is refused (Huly
+  QB-1284).** Each made the context with OpenSSL, asked for the state qb keeps on it, and only then handed it to the
+  shared pointer that frees it: with that state refused, `std::bad_alloc` left the call and nobody freed the context
+  nor what OpenSSL had made for it, some 15 KB with OpenSSL 3.5, in 3.3.0 as here. The context is now owned before its
+  state is asked for. Every client that makes its own TLS context reaches it: a `Context::client()` of the program's, an
+  HTTPS client of qbm-http. Witnessed in `qb-io-test-unit-ssl-context-alloc`, each allocation of the two calls refused
+  in turn and the contexts alive counted by OpenSSL's own callbacks: red before.
+
 - **A polymorphic class that is a qb-io component is constructed without a report from clang's `-fsanitize=vptr` (Huly
   QB-1284).** `tcp::client` (standalone, and a server's session), `udp::client`, `udp::server`, `file` and a QUIC
   stream session attach the protocol their derived class declares from their own constructor --

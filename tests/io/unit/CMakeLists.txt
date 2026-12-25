@@ -163,6 +163,14 @@ qb_add_test(MODULE qb-io TIER unit NAME compression-codec SOURCES compression/co
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-config     SOURCES ssl/ssl-context-config.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-value      SOURCES ssl/ssl-context-value.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-guards     SOURCES ssl/ssl-context-guards.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+# ssl-context-alloc (Huly QB-1284): each allocation of Context::client() and Context::server() refused in turn leaves no
+# SSL_CTX behind. Alone in its binary: it replaces the global allocation functions
+# (tests/shared/qb_test_global_allocation.h), and has uri-alloc's gate (below).
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address")))
+    AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    qb_add_test(MODULE qb-io TIER unit NAME ssl-context-alloc  SOURCES ssl/ssl-context-alloc.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+endif ()
 qb_add_test(MODULE qb-io TIER unit NAME async-transport-traits SOURCES async/async-transport-traits.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME listener-clear-reentrant-defer SOURCES async/listener-clear-reentrant-defer.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER unit NAME listener-has-work SOURCES async/listener-has-work.cpp DEPENDS ${PROJECT_NAME})

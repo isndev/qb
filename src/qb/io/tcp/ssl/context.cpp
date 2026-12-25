@@ -249,6 +249,8 @@ std::shared_ptr<SSL_CTX>
 ctx_own(SSL_CTX *c, bool is_server) {
     if (!c)
         return {};
+    // Owned before its state is asked for: a refused allocation frees the context on its way out.
+    std::shared_ptr<SSL_CTX> owned(c, SSL_CTX_free);
     // Set the role only when we CREATE the state — never clobber an existing role. Otherwise
     // share()/adopt() wrapping a ctx that already carries state from another Context (both share
     // the same ex-data) would flip that Context's client/server role out from under it.
@@ -256,7 +258,7 @@ ctx_own(SSL_CTX *c, bool is_server) {
         if (auto *st = ctx_require_state(c))
             st->is_server = is_server;
     }
-    return std::shared_ptr<SSL_CTX>(c, SSL_CTX_free);
+    return owned;
 }
 
 } // namespace
