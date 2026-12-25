@@ -3644,7 +3644,7 @@ policy.
     the start (`qb::io::async::defer()`). Only that close refuses one.
   - `transport_epoch()` (new) moves at each end of what the connection ids name -- the transport's failure, a client's
     close, a backend replaced or started again after its close --: what an operation began on one connection acts on
-    nothing of the next. `event::backend_replaced` (new) is dispatched then, `noexcept`, and qb's facades clear their
+    nothing of the next. `backend_replaced` (new) is dispatched then, `noexcept`, and qb's facades clear their
     stream sessions there. A facade of one's own clears there what it built on the old connections, clears its
     registry at the listener's close, and tells its handlers nothing of an event once `transport_epoch()` moved under
     it. A session type of one's own that the application holds past its connection's end is the application's to
