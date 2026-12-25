@@ -31,7 +31,9 @@
  *   (c) a `listener` of one's own builds its loop in its constructor, and stays out of the thread's record;
  *   (d) a callback deferred before the loop exists is kept, and runs on the next `run()` once the loop is built;
  *   (e) a thread whose listener never built a loop ends cleanly: its listener's destructor builds none, drops the
- *       deferred callback, destroys the parked coroutine, and reports nothing.
+ *       deferred callback, destroys the parked coroutine, and reports nothing;
+ *   (f) the loop is handed over with its clock read after the listener's own work on it, the 200 us calibration of
+ *       the processor's counter: a timer started by hand on it counts its delay from the start.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -391,6 +393,38 @@ TEST(ListenerLazyLoop, AListenerOfOnesOwnBuildsItsLoopInItsConstructor) {
  * @test (d) A callback deferred while the thread's listener has no loop is kept when the loop is built, and runs on
  *       the next `run()`, once.
  */
+/**
+ * @test A timer started by hand on the loop a listener has just made counts from its start (Huly QB-1284)
+ * @brief `ev_timer_start()` counts from the clock the loop read last, as it was made. The listener then calibrated the
+ *        processor's counter for 200 us before it handed the loop over, and the timer fired that much early. Read from
+ *        the timer itself -- the time it is due, less its delay --, on the loop's clock: it is not before the call that
+ *        made the loop by less than the calibration, which that call holds whole. True whatever the host's load, for the
+ *        thread's listener and for one of the program's own.
+ */
+TEST(ListenerLazyLoop, ATimerStartedOnALoopJustMadeCountsFromItsStart) {
+    constexpr double calibration = 200e-6;
+    constexpr double rounding    = 1e-6;
+    const auto       counts_from = [](struct ev_loop *const loop) {
+        ev_timer timer;
+        ev_timer_init(&timer, [](struct ev_loop *, ev_timer *, int) {}, 1., 0.);
+        ev_timer_start(loop, &timer);
+        const double from = timer.at - 1.;
+        ev_timer_stop(loop, &timer);
+        return from;
+    };
+    std::thread([&] {
+        const double before = ev_clock_now();
+        const double from   = counts_from(listener::current.loop());
+        EXPECT_GE(from - before, calibration - rounding) << "the thread's listener";
+    }).join();
+    std::thread([&] {
+        const double before = ev_clock_now();
+        listener     own;
+        const double from = counts_from(own.loop());
+        EXPECT_GE(from - before, calibration - rounding) << "a listener of the program's own";
+    }).join();
+}
+
 TEST(ListenerLazyLoop, ACallbackDeferredBeforeTheLoopRunsOnTheNextRun) {
     long blocks_at_defer = -1;
     int  ran_before_run  = -1;
