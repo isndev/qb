@@ -5955,6 +5955,32 @@ TEST_F(QuicServerExpiry, AReadAndItsCreditsShareOneSample) {
 }
 
 /**
+ * @test A credit is counted as work to write even where a reset or a stop already deferred its connection's deadline
+ * @brief QB-1284: a reset and a stop owe an attempt that wants_write() does not tell, and defer the deadline; the credit
+ *        after them took the deferral for its own and told nothing. A driver gated on wants_write() drained nothing.
+ */
+TEST_F(QuicServerExpiry, ACreditAfterAResetOrAStopIsWorkToWrite) {
+    for (bool const reset : {true, false}) {
+        SCOPED_TRACE(reset ? "a reset" : "a stop");
+        const auto other = client().open_stream(direction::bidirectional); // its own: a stream reset has nothing left to stop
+        client().send_stream_data(0, other, bytes, false);
+        ASSERT_NO_FATAL_FAILURE(quiet());
+        ASSERT_FALSE(p.server->wants_write());
+        const auto before = reads();
+        if (reset)
+            p.server->reset_stream(id, other, 7);
+        else
+            p.server->stop_stream(id, other, 7);
+        ASSERT_FALSE(p.server->wants_write()) << "the premise: a direct driver drains after it unasked";
+        p.server->extend_stream_credit(id, stream, 1);
+        EXPECT_TRUE(p.server->wants_write());
+        EXPECT_EQ(reads(), before) << "its deadline is still the writer's to read";
+        EXPECT_FALSE(p.server->drain_packets().empty());
+        ASSERT_NO_FATAL_FAILURE(quiet());
+    }
+}
+
+/**
  * @test A packet already waiting for collection cannot pay a later read's or credit's write attempt
  * @brief QB-1284: keep the send's packet and exclude the deadline as a cause for the write. One drain must suffice.
  */
