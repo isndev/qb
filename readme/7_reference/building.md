@@ -267,8 +267,8 @@ turning it into one would break the supported case above. It is written down her
 live, not theoretical.
 
 qb's public headers contain `assert(` sites and conditionals on `NDEBUG` inside `inline` and template
-bodies. At 3.4 they are 55 lines of code with an `assert(` in 18 headers and 8 conditionals that name
-`NDEBUG` in 5 headers. No guard holds those two figures; these two commands count them again:
+bodies. No guard holds how many; these two commands count the lines of code with an `assert(` and the
+conditionals that name `NDEBUG`:
 
 ```sh
 git grep -h -E '(^|[^_[:alnum:]])assert[[:space:]]*\(' -- 'src/*.h' | grep -c -v -E '^[[:space:]]*(//|/?\*)'

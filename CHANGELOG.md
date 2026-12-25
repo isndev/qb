@@ -549,10 +549,9 @@ policy.
   (`cmake/qbAbiLayout.cmake`) registers the compare and eight entries of the script's self-test (`-refusals-1-of-8` to
   `-8-of-8`), and is the hook a qbm module calls for its own headers; the entries skip, saying why, under GCC, under
   MSVC and on the Microsoft ABI, and so does a compare whose census Apple clang 21's AST dumper crashes on. The
-  figures `floors.txt` holds are measures of this tree, made with Ubuntu clang 22.1.8 over the sixteen
-  configurations: from 1243 to 1284 records of the project's namespaces compared in every mode, and 270 template
-  bodies laid out under C++23, 274 under C++20 -- 1284 and 274 for C++20 with SSL, compression and logging on. A run
-  that compares or lays out fewer than the row of its configuration fails.
+  figures `floors.txt` holds are measures of this tree, made with Ubuntu clang 22.1.8, a row for each of the sixteen
+  configurations: how many records of the project's namespaces are compared in every mode, and how many template bodies
+  laid out. A run that compares or lays out fewer than the row of its configuration fails.
 
 - **`qb_add_build_contract()` (`cmake/qbBuildContract.cmake`): a compile-time refusal held by a ctest entry (Huly
   QB-1248).** `qb_add_build_contract()` -- `MODULE`, `NAME`, `SOURCE`, `LINK`, `MESSAGE` (a regular expression),
@@ -600,8 +599,8 @@ policy.
   peer asked it to stop sending on a stream only when the stream closed, and kept producing data nobody would read until
   then. `event::peer_stop_sending { connection_id; id; error_code; }` tells it at its receipt, with the frame's code,
   once per stream, never after the connection's close (`backend_event::kind::peer_stop_sending`; the endpoint's
-  `dispatch(event::peer_stop_sending const &)`, default nothing; the facades forward it to an `on()` the program
-  declares -- a program whose `on()` is a template taking any event receives this one as it receives every other).
+  `dispatch(event::peer_stop_sending const &)`, default nothing; the facades forward it to an `on()` written for it --
+  an `on()` that is a template taking any event is not told this one, which 3.3.0 did not have).
   Nothing of the stream ends there: it stays open, its session registered, the peer's data still arrives on a
   bidirectional stream; what this side sends on the stream from then on is dropped for that stream alone, the connection
   untouched; and the stream's whole close is told as before (`stream_closed`, `reset`, the stop's code). A backend says
@@ -3075,7 +3074,7 @@ policy.
   **A listener destroyed by one of its own deferred callbacks** stops the process, on a line that says so, when that
   callback returns: the drain and the `run()` under it are member functions of the destroyed object, and read its
   freed members until now. A callback that ends the process (`exit()`) is not concerned: it does not return. Witnessed
-  in `qb-io-test-unit-listener-defer-nested` (43 cases).
+  in `qb-io-test-unit-listener-defer-nested`.
 
 - **A `qb::io::uri` read or parse that cannot allocate is reported as a failed read instead of terminating the process
   (Huly QB-1248).** `uri::parse()` and the constructor and the assignment that take a `std::string` rvalue are
