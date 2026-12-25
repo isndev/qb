@@ -160,7 +160,7 @@ qb_add_test(MODULE qb-io TIER unit NAME crypto-random-refill
 # crypto-refused-allocation (Huly QB-1284): qb::crypto with one allocation refused at each place in turn -- OpenSSL's,
 # through the allocator OpenSSL is given before it allocates, and the program's, through the replaced global allocation
 # functions (tests/shared/qb_test_global_allocation.h). Alone in its binary: it owns both allocators. Where a sanitizer's
-# runtime keeps the global forms, or MSVC's Debug standard library allocates in noexcept members, the case that refuses
+# runtime keeps the global forms, or MSVC's Debug standard library allocates in noexcept members, the cases that refuse
 # the program's allocations is compiled out; the two that refuse OpenSSL's run everywhere.
 qb_add_test(MODULE qb-io TIER unit NAME crypto-refused-allocation SOURCES crypto/crypto-refused-allocation.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 

@@ -33,7 +33,7 @@ namespace qb {
 
 /// Returns hex string from bytes in input string.
 std::string
-crypto::to_hex_string(const std::string &input, std::string_view const &hex_digits) noexcept {
+crypto::to_hex_string(const std::string &input, std::string_view const &hex_digits) {
     std::string output;
     output.reserve(input.length() * 2);
     for (unsigned char c : input) {
@@ -65,7 +65,7 @@ DISABLE_WARNING_POP
 
 /// Returns formatted hex string from hex bytes in input string.
 std::string
-crypto::hex_to_string(const std::string &input) noexcept {
+crypto::hex_to_string(const std::string &input) {
     const auto len = input.length();
     if (len & 1)
         return "";

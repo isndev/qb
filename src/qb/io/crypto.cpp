@@ -70,7 +70,7 @@ base64_encode_into(char *out, const unsigned char *in, std::size_t len) noexcept
 }
 
 std::string
-crypto::base64::encode(const std::string &input) noexcept {
+crypto::base64::encode(const std::string &input) {
     std::string base64((input.size() + 2) / 3 * 4, '\0');
     base64_encode_into(base64.data(), reinterpret_cast<const unsigned char *>(input.data()), input.size());
     return base64;
@@ -78,7 +78,7 @@ crypto::base64::encode(const std::string &input) noexcept {
 
 /// Returns Base64 decoded string from base64 input.
 std::string
-crypto::base64::decode(const std::string &base64) noexcept {
+crypto::base64::decode(const std::string &base64) {
     std::string ascii;
 
     // Resize ascii, however, the size is a up to two bytes too large.
@@ -121,7 +121,7 @@ rehash(EVP_MD_CTX *context, std::string &hash, std::size_t rounds) noexcept {
 // The digest of a stream, iterated, read `buffer_size` octets at a time: evp()'s body, and the stream forms of sha1(),
 // sha256() and sha512(); md5()'s takes its first digest here.
 static std::string
-stream_digest(std::istream &stream, const EVP_MD *md, std::size_t iterations, std::size_t buffer_size) noexcept {
+stream_digest(std::istream &stream, const EVP_MD *md, std::size_t iterations, std::size_t buffer_size) {
     const detail::openssl_ptr<EVP_MD_CTX> context{EVP_MD_CTX_new()};
     std::string                           hash;
 
@@ -154,7 +154,7 @@ stream_digest(std::istream &stream, const EVP_MD *md, std::size_t iterations, st
 }
 
 std::string
-crypto::evp(std::istream &stream, const EVP_MD *md) noexcept {
+crypto::evp(std::istream &stream, const EVP_MD *md) {
     return stream_digest(stream, md, 1, buffer_size);
 }
 
@@ -192,7 +192,7 @@ DISABLE_WARNING_DEPRECATED
 // answer is read all the same, once, the last iteration's: null, the hash is emptied like the others'.
 /// Returns md5 hash value from input string.
 std::string
-crypto::md5(const std::string &input, std::size_t iterations) noexcept {
+crypto::md5(const std::string &input, std::size_t iterations) {
     std::string hash;
 
     hash.resize(MD5_DIGEST_LENGTH);
@@ -208,7 +208,7 @@ crypto::md5(const std::string &input, std::size_t iterations) noexcept {
 
 /// Returns md5 hash value from input stream.
 std::string
-crypto::md5(std::istream &stream, std::size_t iterations) noexcept {
+crypto::md5(std::istream &stream, std::size_t iterations) {
     std::string          hash = stream_digest(stream, EVP_get_digestbyname("MD5"), 1, buffer_size);
     const unsigned char *last = reinterpret_cast<const unsigned char *>(""); // the stream's own digest answered above
 
@@ -223,7 +223,7 @@ DISABLE_WARNING_POP
 
 /// Returns sha1 hash value from input string.
 std::string
-crypto::sha1(const std::string &input, std::size_t iterations) noexcept {
+crypto::sha1(const std::string &input, std::size_t iterations) {
     std::string hash;
 
     hash.resize(SHA_DIGEST_LENGTH);
@@ -237,13 +237,13 @@ crypto::sha1(const std::string &input, std::size_t iterations) noexcept {
 
 /// Returns sha1 hash value from input stream.
 std::string
-crypto::sha1(std::istream &stream, std::size_t iterations) noexcept {
+crypto::sha1(std::istream &stream, std::size_t iterations) {
     return stream_digest(stream, EVP_get_digestbyname("SHA1"), iterations, buffer_size);
 }
 
 /// Returns sha256 hash value from input string.
 std::string
-crypto::sha256(const std::string &input, std::size_t iterations) noexcept {
+crypto::sha256(const std::string &input, std::size_t iterations) {
     std::string hash;
 
     hash.resize(SHA256_DIGEST_LENGTH);
@@ -257,13 +257,13 @@ crypto::sha256(const std::string &input, std::size_t iterations) noexcept {
 
 /// Returns sha256 hash value from input stream.
 std::string
-crypto::sha256(std::istream &stream, std::size_t iterations) noexcept {
+crypto::sha256(std::istream &stream, std::size_t iterations) {
     return stream_digest(stream, EVP_get_digestbyname("SHA256"), iterations, buffer_size);
 }
 
 /// Returns sha512 hash value from input string.
 std::string
-crypto::sha512(const std::string &input, std::size_t iterations) noexcept {
+crypto::sha512(const std::string &input, std::size_t iterations) {
     std::string hash;
 
     hash.resize(SHA512_DIGEST_LENGTH);
@@ -277,7 +277,7 @@ crypto::sha512(const std::string &input, std::size_t iterations) noexcept {
 
 /// Returns sha512 hash value from input stream.
 std::string
-crypto::sha512(std::istream &stream, std::size_t iterations) noexcept {
+crypto::sha512(std::istream &stream, std::size_t iterations) {
     return stream_digest(stream, EVP_get_digestbyname("SHA512"), iterations, buffer_size);
 }
 
@@ -295,12 +295,12 @@ crypto::sha512(std::istream &stream, std::size_t iterations) noexcept {
  * @return The PBKDF2 derived key.
  */
 std::string
-crypto::pbkdf2(const std::string &password, const std::string &salt, int iterations, int key_size) noexcept {
+crypto::pbkdf2(const std::string &password, const std::string &salt, int iterations, int key_size) {
     std::string key;
     if (key_size <= 0)
         return key;
     // The password and salt lengths are OpenSSL ints: one past INT_MAX would wrap (Huly QB-973), and
-    // this noexcept API reports a failure as an empty key.
+    // this function reports a refusal of OpenSSL's as an empty key.
     constexpr auto int_max = static_cast<std::size_t>(std::numeric_limits<int>::max());
     if (password.size() > int_max || salt.size() > int_max)
         return key;
@@ -310,7 +310,7 @@ crypto::pbkdf2(const std::string &password, const std::string &salt, int iterati
     if (PKCS5_PBKDF2_HMAC_SHA1(password.c_str(), static_cast<int>(password.size()), reinterpret_cast<const unsigned char *>(salt.c_str()),
                                static_cast<int>(salt.size()), iterations, key_size, reinterpret_cast<unsigned char *>(&key[0]))
         != 1) {
-        key.clear();                            // empty result signals failure (noexcept contract)
+        key.clear();                            // an empty key is a refusal
         detail::openssl_error_drain{}.failed(); // and OpenSSL's entry ("invalid iteration count") does not stay
     }
     return key;
