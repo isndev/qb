@@ -53,6 +53,14 @@
 namespace dedup_map_alloc {
 std::atomic<std::size_t> made{0};
 std::atomic<std::size_t> refuse{0}; ///< n: the n-th allocation from now is refused; 0: none is, or it was
+
+/// MSVC's debug standard library allocates a container proxy in a std::string's move, which the standard makes noexcept: a
+/// failure injected there terminates inside the library, whatever a map catches.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+constexpr bool standard_library_allocates_in_noexcept = true;
+#else
+constexpr bool standard_library_allocates_in_noexcept = false;
+#endif
 } // namespace dedup_map_alloc
 
 bool
@@ -710,7 +718,7 @@ every_put_that_throws() {
                       row.held, row.key, [](int const n) { g_until = n; }, [] { return std::exchange(g_until, 0) == 0; }),
                   2)
             << "the program's code was not called";
-        if (qb::test::global_allocation::replaced)
+        if (qb::test::global_allocation::replaced && !dedup_map_alloc::standard_library_allocates_in_noexcept)
             put_that_throws<Resp>(
                 row.held, row.key, [](int const n) { dedup_map_alloc::refuse.store(static_cast<std::size_t>(n)); },
                 [] { return dedup_map_alloc::refuse.exchange(0) == 0; });
@@ -868,6 +876,8 @@ TEST(DedupMap, AReplyThatSaysItDiesQuietlyLeavesTheMapTheSame) {
 TEST(DedupMap, AQuietReplyIsNeverLeftEmptyByAPutThatThrows) {
     if (!qb::test::global_allocation::replaced)
         GTEST_SKIP() << "the global allocation functions are not this program's";
+    if (dedup_map_alloc::standard_library_allocates_in_noexcept)
+        GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
     std::string const first(60, 'a'), second(60, 'b');
     for (int const key : {1, 2, 3}) // held, held, new in a full map
         for (std::size_t n = 1;; ++n) {
