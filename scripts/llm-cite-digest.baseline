@@ -277,8 +277,8 @@ llm/qb.llm.md	async/listener.h:235-247	04faa0f1d4e6	* Each thread has its own li
 llm/qb.llm.md	awaiter.h:158-158	38e4fa4796b1	virtual void await_suspend(std::coroutine_handle<> h) = 0;
 llm/qb.llm.md	base.h:628-628	b16b009d8fe5	this->not_ok();
 llm/qb.llm.md	buffered_io.h:264-266	9e81b04033ae	protocol_pass() noexcept {
-llm/qb.llm.md	channel.h:1605-1605	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
-llm/qb.llm.md	channel.h:258-258	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;
+llm/qb.llm.md	channel.h:1612-1612	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
+llm/qb.llm.md	channel.h:265-265	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;
 llm/qb.llm.md	combinators.h:193-193	db4da5a6aa58	when_all_awaiter(const when_all_awaiter &)            = delete;
 llm/qb.llm.md	combinators.h:66-66	2e37ad078057	* @details `when_all`, `when_any`, `race` and `coro_with_timeout` sto...
 llm/qb.llm.md	compression.h:40-42	eb5735552e9f	#ifndef QB_HAS_COMPRESSION
