@@ -15,7 +15,8 @@
  * A connect over several addresses with a deadline registers three things on the loop, one after the other: the watcher
  * of its descriptor, the deadline's timer, an attempt's. One that cannot be made is thrown out of `run()`, and what was
  * registered before it goes: a program that keeps the connector finds no timer of it on the loop, no completion called
- * then or later, and itself the connector's one owner. Alone in its binary: it replaces the global allocation functions.
+ * then or later, and itself the connector's one owner. A client that cannot make its protocol is not made: its constructor
+ * throws. Alone in its binary: it replaces the global allocation functions.
  */
 
 #include <atomic>
@@ -33,6 +34,7 @@
 
 #include <qb/io/async.h>
 #include <qb/io/async/tcp/connector.h>
+#include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
 
 #include "qb_test_global_allocation.h"
@@ -152,6 +154,16 @@ run_with_a_failing_allocation(int const failing) {
     return seen;
 }
 
+/// A client with a protocol of its own: the one thing its constructor asks memory for.
+struct text_client : qb::io::use<text_client>::tcp::client<> {
+    using Protocol = qb::protocol::text::command<text_client>;
+    int messages   = 0;
+    void
+    on(Protocol::message &&) {
+        ++messages;
+    }
+};
+
 } // namespace connector_alloc_test
 
 using namespace connector_alloc_test;
@@ -178,4 +190,43 @@ TEST(ConnectorAlloc, AStartThatFailsForWantOfMemoryLeavesNothingOfTheConnect) {
         EXPECT_EQ(seen.completions, 0);
         EXPECT_EQ(seen.owners, 1) << "the program's";
     }
+}
+
+TEST(ClientAlloc, AClientThatCannotMakeItsProtocolIsNotMade) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    std::thread worker([] {
+        qb::io::async::init();
+        {
+            const text_client first;
+        } // what a thread makes once, for its first client
+        const std::size_t before = listener::current.size();
+        int               asked  = 0;
+        for (int failing = -1; failing < asked; ++failing) {
+            SCOPED_TRACE("allocation " + std::to_string(failing));
+            bool threw = false, attached = false;
+            made    = 0;
+            fail_at = failing;
+            armed   = true;
+            try {
+                text_client client;
+                armed    = false;
+                attached = client.protocol() != nullptr && client.protocol()->ok();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            armed = false;
+            if (failing < 0) {
+                asked = made;
+                EXPECT_TRUE(attached);
+            }
+            EXPECT_EQ(threw, failing >= 0);
+            EXPECT_EQ(listener::current.size(), before) << "what the loop had of it goes with it";
+        }
+        EXPECT_GE(asked, 2) << "the protocol, and its place on the client's list";
+        text_client client; // the thread makes one as before
+        EXPECT_TRUE(client.protocol()->ok());
+    });
+    worker.join();
 }

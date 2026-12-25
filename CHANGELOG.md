@@ -5193,6 +5193,12 @@ policy.
   did: the same growths and the same element assignments as in 3.3.0. Witnessed in
   `qb-io-test-unit-pipe-allocator`.
 
+- **A client that has no memory for its protocol throws (Huly QB-1284).** The constructor of a `tcp::client<>` with no
+  server makes the `Protocol` its class names, and was `noexcept`: with the memory refused, `std::terminate()` ended the
+  process, in 3.3.0 too. It is not `noexcept` any more and throws `std::bad_alloc`, nothing of the client left, as a
+  session's, a UDP client's and a file's do. A class whose own constructor is `noexcept` still ends the process there.
+  Witnessed in `qb-io-test-system-connector-alloc` (`ClientAlloc`).
+
 ### Documentation
 
 - **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
