@@ -792,10 +792,12 @@ public:
      *          speaks of the step to make, whichever call makes it: true from a connect until this side's ClientHello,
      *          false on a server's side, whose peer speaks first, then true after a step the socket refused, one the
      *          program made on the `SSL` object itself included. An io object started there, or whose reading is resumed,
-     *          makes its next read when the socket can take a write. Right after a `read()` that answered -1 it is this
-     *          object's own mark; asked at any other time it reads OpenSSL's state (`SSL_in_init()`, `SSL_want_write()`),
-     *          with no I/O. A TLS 1.3 KeyUpdate the peer requests is answered by this side's next `write()`, never by a
-     *          read (OpenSSL's choice; measured).
+     *          makes its next read when the socket can take a write. After a `read()` that answered -1, and after a
+     *          step of the handshake the socket refused this object, it is this object's own mark, kept until the next
+     *          step or `read()` made through it; without that mark it reads OpenSSL's state (`SSL_in_init()`,
+     *          `SSL_want_write()`), with no I/O. A program that then makes the refused step on the `SSL` object itself
+     *          leaves the mark: one wake too many, never one too few. A TLS 1.3 KeyUpdate the peer requests is
+     *          answered by this side's next `write()`, never by a read (OpenSSL's choice; measured).
      */
     [[nodiscard]] bool
     read_wants_write() const noexcept {
