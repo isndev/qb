@@ -70,6 +70,8 @@
 namespace qb::io::async {
 
 class listener;
+template <typename _Derived>
+class with_timeout; // io.h: a friend of the listener, declared here first, at its own scope
 namespace detail {
 /// INTERNAL (Huly QB-251): the counter rate `loop` calibrated at construction; defined after the class.
 [[nodiscard]] inline double tsc_per_ns(listener const &loop) noexcept;
@@ -1186,9 +1188,11 @@ private:
         state.phase                  = detail::thread_loop_phase::alive;
     }
 
-    // The loop, and everything that reads it: the backend (`QB_EV_BACKEND`), the counters' addresses, the three
-    // watchers of the listener's own, the counter's calibration (~200 us). The public constructor runs it; the
-    // thread's listener runs it on the first use that needs a loop, through `_require_loop()`. Never in a listener
+    // The counter's calibration (~200 us), then the loop and everything that reads it: the backend (`QB_EV_BACKEND`),
+    // the counters' addresses, the three watchers of the listener's own. The calibration comes first: the loop reads its
+    // clock as it is made, and a timer started on it by hand (`ev_timer_start()`) counts from that reading -- made after
+    // it, the calibration was taken off the timer's delay. The public constructor runs this; the thread's listener runs
+    // it on the first use that needs a loop, through `_require_loop()`. Never in a listener
     // whose destructor has run: that would be a loop nobody destroys, in an object nobody may read. It throws
     // `ev::bad_loop` when no backend can be created (it was the thread_local's initialiser that threw, at the
     // first touch); from a `noexcept` caller -- `backend()`, `set_io_poll_interval()`, `set_dispatch_timing()`,
@@ -1198,6 +1202,7 @@ private:
     _build_loop() {
         if (detail::is_gone_thread_listener(this)) [[unlikely]]
             detail::refuse_after_thread_loop("its thread's event loop");
+        _calibrate_tsc(); // the interval itself stays 0 (poll every pass) until an embedder sets one
         _loop.build(_resolve_backend_flags());
         const ev::loop_ref loop = _loop;
         _active_count           = loop.active_count_addr();
@@ -1212,7 +1217,6 @@ private:
         _defer_wake.set(loop);
         _wake.set(loop);
         _park_cap.set(loop);
-        _calibrate_tsc(); // the interval itself stays 0 (poll every pass) until an embedder sets one
         if (_is_thread_current()) {
             detail::thread_loop().raw     = static_cast<struct ev_loop *>(loop);
             detail::thread_loop().serving = this;
@@ -1278,8 +1282,8 @@ public:
     /**
      * @brief libev backend actually in use by this listener's loop.
      * @return One of the `EVBACKEND_*` values (e.g. `EVBACKEND_EPOLL`). The answer can change during the loop's life:
-     *         an io_uring loop that a seccomp filter refuses one of its calls goes on as an epoll loop, and answers
-     *         `EVBACKEND_EPOLL` from its next pass on.
+     *         an io_uring or a linux aio loop that a seccomp filter refuses one of its calls goes on as an epoll loop,
+     *         and answers `EVBACKEND_EPOLL` from the next pass that polls.
      */
     [[nodiscard]] inline unsigned int
     backend() const noexcept {
