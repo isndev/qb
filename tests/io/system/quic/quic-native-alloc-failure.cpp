@@ -493,8 +493,9 @@ TEST(QuicNativeAllocFailure, AClientsStartThatAnAllocationRefusedIsMadeAgainOnTh
         reached = disarm(); // false: the start made no n-th allocation, the sweep's last turn
         refused += threw ? 1 : 0;
         kept += reached && !threw ? 1 : 0;
-        if (threw)
+        if (threw) {
             ASSERT_NO_THROW(pair.call()) << "a start that threw had started";
+        }
         EXPECT_TRUE(pair.meet()) << (threw ? "the start made again" : "the start that returned") << " did not connect";
     }
     EXPECT_LT(n, kBound) << "the sweep never reached the start's last allocation";
