@@ -249,7 +249,9 @@ iouring_refused(EV_P_ int enter) {
  * A submission refused EBUSY is made again once the completion queue was read (iouring_submit_busy()). A blocking pass
  * hands its timeout and its deadline: when that reading told something both are made none, so that the pass polls the
  * ring once without sleeping and ends, as one a completion woke. It hands its note of the timerfd's expiry too: the
- * reading may be what takes it. The other callers hand none of the three. */
+ * reading may be what takes it. The other callers hand none of the three.
+ * The reading makes a call of its own, which a filter can refuse: that refusal is noted there (iouring_refused()) and
+ * leaves nothing to submit, so no submission is made again and a blocking pass ends, as after a submission refused. */
 EV_IOURING_INLINE int
 iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context, ev_tstamp *timeout, ev_tstamp *deadline, int *tfd_fired) {
     for (;;) {
@@ -266,9 +268,11 @@ iouring_enter_submit_inline(EV_P_ unsigned to_submit, const char *context, ev_ts
             unsigned const read = iouring_submit_busy(EV_A_ tfd_fired);
 
             if (read) {
-                if (timeout && read > 1)
+                if (timeout && (read > 1 || !iouring_to_submit))
                     *timeout = *deadline = EV_TS_CONST(0.);
-                continue;
+                if (iouring_to_submit)
+                    continue;
+                return r; /* the call that asks for the backlog was refused: nothing is left to submit */
             }
             /* nothing to read: not the refusal of a full queue, and the error it is (errno says EBUSY again) */
         }
@@ -541,7 +545,8 @@ iouring_enter_getevents(EV_P) {
  * again and read again. Taken for fatal, the refusal ended the process of any loop that had more descriptors ready at
  * one reify than its queues hold.
  * Returns 0 when there was nothing to read: the refusal is not that one, the caller reports it as the error it is, and
- * no submission is made again for nothing. Otherwise 1, plus what the readings told (iouring_cq_drain()).
+ * no submission is made again for nothing. Otherwise 1, plus what the readings told (iouring_cq_drain()) -- also when
+ * the entry between them was refused, read or not: iouring_to_submit is 0 then, and the caller submits no more.
  * A reading feeds events and asks for descriptors to be armed again, and it is made wherever a submission is: under
  * fd_reify too, when the submission ring is full (iouring_get_sqe()). fd_reify is written for that: a change made
  * while it runs is kept for the next reify, and an event of a descriptor whose change is still to be made is dropped
@@ -568,7 +573,7 @@ iouring_submit_busy(EV_P_ int *tfd_fired) {
     iouring_enter_getevents(EV_A);
     told += iouring_cq_drain(EV_A_ tfd_fired);
 
-    if (*iouring_cq_head == head) {
+    if (*iouring_cq_head == head && iouring_to_submit) {
         errno = EBUSY; /* the caller's error: the entry above answered in between */
         return 0;
     }
