@@ -27,6 +27,7 @@
 #include <qb/io/async/coroutine/offload.h>
 #include <qb/io/async/coroutine/shared_task.h>
 #include <qb/io/async/coroutine/stream.h>
+#include <qb/io/crypto.h>
 #include <qb/io/protocol/netstring.h>
 #include <qb/io/protocol/accept.h>
 #include <qb/io/protocol/handshake.h>
@@ -209,6 +210,9 @@ inline constexpr std::size_t laid_out[] = {
     // A transport without the names a session reaches, and one with those names but no buffer caps.
     sizeof(qb::io::async::detail::qb_client_transport<handshake_io_stub, qb::io::async::io<tcp_client_stub>>),
     sizeof(qb::io::async::detail::qb_client_transport<uncapped_transport_stub, qb::io::async::io<tcp_client_stub>>),
+#ifdef QB_HAS_SSL
+    sizeof(qb::detail::openssl_error_drain),
+#endif
     // protocols
     sizeof(qb::protocol::base::byte_terminated<protocol_io_stub, '\n'>),
     sizeof(qb::protocol::base::size_as_header<protocol_io_stub>),
