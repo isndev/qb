@@ -1912,7 +1912,8 @@ policy.
 - **A timer started on a loop just made never fires before its delay (Huly QB-1284).** The loop's clock was read before
   its backend was made -- up to 42 ms before the loop was handed over, for a ring on a Linux 5.10 --, and a 20 ms
   `ev_timer` started there with `ev_timer_start()` could fire at once, in 3.3.0 too; it is read again as the loop is
-  handed over.
+  handed over. On the loop of a listener, `listener::current`'s among them, such a timer fired about 200 us early: the
+  processor's counter was calibrated over that time once the loop was made. It is calibrated before now.
 
 - **libev's default loop made again after it was destroyed is a new loop (Huly QB-1284).** Its structure is static, and
   a program that calls `ev_loop_destroy()` on `ev_default_loop()` and makes it again found in the new loop what the old
@@ -1924,12 +1925,16 @@ policy.
   told on a linux aio loop made with `EVFLAG_SIGNALFD`. See qev's CHANGELOG.
 
 - **On io_uring, a refused entry for the kernel's backlog no longer loses watchers and burns a processor (Huly
-  QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the
-  form of `io_uring_enter` that asks for the completions the kernel holds back: the answer was not read, the rest was
-  never told, and the blocking pass spun until its deadline; 3.3.0 lost the same watchers. The refusal is noted and
-  the loop goes on as an epoll loop, as for its other entries. The same now holds for `poll(2)` on the ring. A refused
-  `epoll_wait`, `epoll_create1`, `epoll_ctl`, `eventfd2` or `pipe2` still ends the process, as in 3.3.0: there is no
-  older path to go to. The cases are in qev's suite.
+  QB-1284).** With `QB_EV_BACKEND=iouring`, more than 128 descriptors ready at once and a filter that refuses the form
+  of `io_uring_enter` that asks for the completions the kernel holds back: the answer was not read, the rest was never
+  told, and the blocking pass spun until its deadline; 3.3.0 lost the same watchers. The refusal is noted and the loop
+  goes on as an epoll loop, as for its other entries, also where it is met under a submission the kernel had refused
+  (the entry on Linux 5.5 to 5.12 below). The same now holds for `poll(2)` on the ring. Three refusals still end the
+  process, as in 3.3.0: `epoll_wait`; `epoll_create1` once the loop is up, in a forked child or as the loop leaves
+  io_uring; `eventfd2` and `pipe2` both, where `eventfd2` alone leaves the loop a pipe. `epoll_create1` refused while
+  the loop is made gives it the next backend. `epoll_ctl` refused with `EPERM` reads as the kernel's answer for a
+  regular file: the descriptor is taken for always ready, and the loop goes round on it without a pause. The cases are
+  in qev's suite.
 
 - **With `QB_EV_USE_LINUXAIO=ON`, a descriptor closed between a pass that does not poll and one that does no longer
   ends the process or stays open (Huly QB-1284).** On a loop of the linux aio backend, a request queued by a pass under
@@ -1997,7 +2002,7 @@ policy.
   core, `qb::io::async::run()` -- since 3.2.0, on Linux with glibc 2.35 or later. The call now serves only if it WORKED
   when the loop asked (asked again when a pending signal interrupts it); refused, whatever the errno, the loop waits
   through `epoll_wait`, in whole milliseconds, as on a kernel without the call. A filter put on a process after its
-  loops came up is the next entry's.
+  loops came up has an entry of its own in this section.
   The same rule now holds wherever the loop counted on a call it had not seen work: io_uring's `io_uring_enter` and
   the `timerfd_settime` of its timerfd are asked once as the backend comes up, so `QB_EV_BACKEND=iouring` under a
   filter that lets `io_uring_setup` through and refuses those gives the listener its default backend, with the line it
@@ -3626,7 +3631,9 @@ policy.
     the endpoint closed; a connection's close after its listener's is told only for a connection that was told
     connected. A client's own `close()` from a handler ends what its batch still carries, as a server's does.
     The closes a `close()` makes are told even when memory runs out under it, by the endpoint's timer if need be, with
-    no further call of the program; in 3.3.0 one refused allocation there could leave them untold (Huly QB-1284).
+    no further call of the program; in 3.3.0 one refused allocation there could leave them untold (Huly QB-1284). A
+    peer that cannot be listed under a `close()` is told nothing, neither its `connected` nor what the batch still
+    holds of it.
   - A `listen()` or `connect()` on a closed endpoint begins another generation. Each connection a server was told
     connected and not told closed keeps its close -- its backend's, or one made then with the listener's close's
     reason and code --, told once the start's outcome is known, before anything of the new generation and never under
@@ -3647,7 +3654,8 @@ policy.
     `close()`'s own close of the backend -- acts only on a backend a start returned on, and opening a stream before
     one throws. `set_backend()` on a live endpoint tells nothing of the old backend's connections: close the endpoint
     first, and `set_backend()` then takes out what the old backend holds as a start does (each server connection's
-    close kept and told, the endpoint's own close gone with the replacement).
+    close kept and told, the endpoint's own close gone with the replacement; refused the memory to keep them, it leaves
+    the peers listed, and each is told its close with the listener's close's reason and code).
   - The native backend tells every close whatever its write meets; closes every connection of a server past one whose
     close failed; writes a CONNECTION_CLOSE on a DATAGRAM its configuration refuses (a transport INTERNAL_ERROR, as a
     stream's queue limit) and on a fatal packet write (INTERNAL_ERROR for an allocation, a qb callback's failure or a
@@ -4710,12 +4718,15 @@ policy.
   speaks qb's loop; one that does not reaches the other libev, and the two no longer share a link name. **With cl, a
   program that declares a function of the loop a second time, `extern "C"`, in a unit that includes qb's headers, no
   longer compiles (C2732); it removes the declaration.** The same holds for a second declaration of
-  `ev_default_loop_ptr`, `extern "C"` or not (C2372). Witnessed in `qb-io-test-unit-embedded-loop-prefix`, which links
-  a stand-in libev before qb and checks both sides, in `qb-io-test-unit-embedded-loop-symbols`, which reads the built
-  `libqb-ev` with the toolchain's nm, or dumpbin under MSVC, and fails on any exported `ev_*`, wepoll `epoll_*` or
-  `SIGFPE_REQ`, a variable every libev defines on Windows and the embedded copy renames too
-  (`cmake/check_symbol_prefix.cmake`, registered by `qb_add_symbol_prefix_test()`), and in
-  `qb-io-test-unit-embedded-loop-names`, which compares the type of every name with its declaration and links a
+  `ev_default_loop_ptr`, `extern "C"` or not (C2372), whose name is there an expression: `decltype(ev_default_loop_ptr)`
+  is `ev_loop *&`. **With clang and clang-cl, a unit that declares a function of the loop itself and uses it before it
+  includes qb's headers no longer compiles (`cannot apply asm label to function after its first use`), or, where that
+  use is in a template, no longer links; it includes qb first, or removes the declaration.** Witnessed in
+  `qb-io-test-unit-embedded-loop-prefix`, which links a stand-in libev before qb and checks both sides, in
+  `qb-io-test-unit-embedded-loop-symbols`, which reads the built `libqb-ev` with the toolchain's nm, or dumpbin under
+  MSVC, and fails on any exported `ev_*`, wepoll `epoll_*` or `SIGFPE_REQ`, a variable every libev defines on Windows
+  and the embedded copy renames too (`cmake/check_symbol_prefix.cmake`, registered by `qb_add_symbol_prefix_test()`),
+  and in `qb-io-test-unit-embedded-loop-names`, which compares the type of every name with its declaration and links a
   program's own `ev_*` names between a unit with qb and one without. qb promises no binary compatibility between
   versions: every object is rebuilt against the qb it links (`VERSIONING.md`).
 
