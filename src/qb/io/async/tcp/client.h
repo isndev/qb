@@ -296,10 +296,11 @@ public:
 
     /**
      * @brief Default constructor: attaches an instance of the Protocol type the derived class defines, unless void.
-     * @details The protocol is handed `_Derived`, which is under construction here, and only keeps the reference.
+     * @details The protocol is handed `_Derived`, which is under construction here, and only keeps the reference. Making it
+     *          asks for memory, and may throw what that is refused.
      */
     QB_NO_SANITIZE_VPTR
-    client() noexcept {
+    client() {
         if constexpr (qb::has_type_Protocol<_Derived>) {
             if constexpr (!std::is_void_v<typename _Derived::Protocol>) {
                 this->template switch_protocol<typename _Derived::Protocol>(static_cast<_Derived &>(*this));
