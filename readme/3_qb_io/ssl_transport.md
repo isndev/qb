@@ -778,11 +778,12 @@ never ran, and is gone -- and a cap below the bucket read nothing at all (Huly Q
 
 ### A transport of one's own over the TLS socket
 
-qb asks its own TLS socket for what TLS has to say: how a stream ends, what a call waits for, what
+The io layer asks qb's own TLS socket for what TLS has to say: how a stream ends, what a call waits for, what
 failed. A transport's socket that **derives** from `qb::io::tcp::ssl::socket` is that socket, and is
 served as `transport::stcp` is. One that **holds** it as a member is a socket of the program's own:
-none of its members is asked, whatever they are called -- a class written before 3.4 may have a
-`handshaking()` or a `close_notify()` that means something else.
+the io layer asks none of its members, whatever they are called -- a class written before 3.4 may have a
+`handshaking()` or a `close_notify()` that means something else. As before, the connector steps the socket
+type it is given through that type's `handshake_status()`.
 
 The record of a failure is the one thing such a wrapper can forward. It says so with a line,
 `using tls_failure_type = qb::io::ssl::error;`, beside `tls_failure()` and `tls_failure_message()`.
@@ -935,7 +936,7 @@ void run_server(const std::filesystem::path &cert_path,
 ```
 
 The server-side handshake is driven by the async machinery as each connection is accepted;
-you never call `SSL_accept` directly. The same holds for an object you start yourself on a TLS socket whose
+you never call `SSL_accept` directly. The same holds for an object you start yourself on qb's TLS socket whose
 handshake is not over, `io<>`, `input<>` or `output<>`, accepted or opened with `n_connect()`: it ends the
 handshake before anything is published. An `output<>` hears `eos` for its `start()` at once; when the socket
 has no room for the handshake flight it sends, `eos` comes once that flight has left. For listeners that need mTLS, protocol pinning, or

@@ -306,13 +306,9 @@ concept has_socket_transport = requires(component_t<T> &component) {
 template <typename T>
 concept tls_io = requires(component_t<T> &component) { requires qb::detail::on_tls_socket<decltype(component.transport())>; };
 
-/// A component whose transport also makes a step of that handshake when asked, and says what the next one waits for: what
-/// `output<>`, which reads nothing, drives it with while it has nothing to write.
+/// With nothing queued, `output<>` steps only qb's TLS socket. A derived socket's own names belong to the program.
 template <typename T>
-concept steps_handshake = tls_io<T> && requires(component_t<T> &component) {
-    { component.transport().handshake_status() } -> std::same_as<int>;
-    { component.transport().handshake_wants_write() } -> std::same_as<bool>;
-};
+concept steps_handshake = tls_io<T>;
 
 /**
  * @brief Where a component's READING stands (`pause_reading()` / `resume_reading()`, Huly QB-1270): one byte, read
@@ -4246,11 +4242,11 @@ private:
     step_handshake(bool const write_pass) noexcept
     requires detail::steps_handshake<_Derived>
     {
-        auto     &transport = detail::component_of(Derived).transport();
-        const int ended     = transport.handshake_status();
+        auto     &tls   = qb::detail::tls_part(detail::component_of(Derived).transport());
+        const int ended = tls.handshake_status();
         if (ended < 0)
             return false;
-        const int awaited = ended != 0 ? EV_NONE : transport.handshake_wants_write() ? EV_WRITE : EV_READ;
+        const int awaited = ended != 0 ? EV_NONE : tls.handshake_wants_write() ? EV_WRITE : EV_READ;
         this->_async_event.set(awaited);
         if constexpr (qb::has_on<_Derived, event::eos>) {
             if (write_pass && awaited != EV_WRITE) {

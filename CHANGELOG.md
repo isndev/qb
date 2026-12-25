@@ -4243,7 +4243,7 @@ policy.
   system keeps the connect's error apart. Cases: `SslFirstStep` (`qb-io-test-system-ssl-context-handshake`),
   `AStepThatFailsWithABrokenPipeTellsTheErrorOfTheConnectThatFailed` (`qb-io-test-system-tls-read-wants-write`).
 
-- **An object started on a TLS transport ends the handshake that transport is in, whichever half and whichever side it is
+- **An object started on qb's TLS socket ends its handshake, whichever half and whichever side it is
   (Huly QB-1284).** Before anything was published, an `output<>` on the server's side left the ClientHello unanswered: its
   client waited for a first publication, and a server that publishes once its client is there waited for the client.
   3.3.0 answered it in one case, a TLS 1.3 client whose ClientHello was there before `start()`. An `input<>` or an `io<>`
@@ -4253,7 +4253,8 @@ policy.
   socket has no room for its first flight, `eos` comes once that flight has left. `ssl::socket::read_wants_write()` says
   what the objects ask at `start()`: before the end of the first handshake it speaks of the step to make -- true from a
   connect until this side's ClientHello, and after a step the socket refused, whichever call made it. A transport whose
-  socket holds qb's TLS socket as a member keeps the earlier behaviour. Cases:
+  socket holds qb's TLS socket as a member keeps the earlier behaviour. As before, the connector steps the socket type
+  it is given through that type's `handshake_status()`. Cases:
   `TlsHandshakeDrive` (`qb-io-test-system-tls-read-wants-write`), `AWriteOnlyTlsObject`
   (`qb-io-test-system-tls-text-roundtrip`), `SslBeginsHandshake` (`qb-io-test-system-ssl-context-handshake`).
 
