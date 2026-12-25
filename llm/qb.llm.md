@@ -1308,7 +1308,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   is the one that tells them apart (`nullopt` = rejected, an engaged empty vector = an empty plaintext). No length
   is handed to OpenSSL's `int` parameters unchecked: buffers past INT_MAX are processed in chunks (crypto.h:105-116),
   an unsplittable length throws `std::length_error` (crypto.h:122-127; Huly QB-973).
-  The AEAD declarations above are in `crypto.h:666-668` and `crypto.h:908-914`.
+  The AEAD declarations above are in `crypto.h:667-669` and `crypto.h:909-915`.
 
 ## Build / integration
 

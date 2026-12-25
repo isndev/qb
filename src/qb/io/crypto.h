@@ -372,7 +372,7 @@ public:
          * @param input The string to encode
          * @return The Base64-encoded string
          */
-        static std::string encode(const std::string &input) noexcept;
+        static std::string encode(const std::string &input);
 
         /**
          * @brief Decode a Base64 string
@@ -382,7 +382,7 @@ public:
          * @param base64 The Base64-encoded string to decode
          * @return The decoded binary string
          */
-        static std::string decode(const std::string &base64) noexcept;
+        static std::string decode(const std::string &base64);
     };
 #endif // QB_HAS_SSL
 
@@ -402,7 +402,7 @@ public:
      * uppercase)
      * @return The hexadecimal string representation
      */
-    static std::string to_hex_string(const std::string &input, std::string_view const &range = range_hex_upper) noexcept;
+    static std::string to_hex_string(const std::string &input, std::string_view const &range = range_hex_upper);
 
     /**
      * @brief Get the numeric value of a hexadecimal digit
@@ -423,7 +423,7 @@ public:
      * @param input The hexadecimal string to convert
      * @return The formatted string
      */
-    static std::string hex_to_string(const std::string &input) noexcept;
+    static std::string hex_to_string(const std::string &input);
 
 #ifdef QB_HAS_SSL
     /**
@@ -436,7 +436,7 @@ public:
      * @param md The OpenSSL message digest to use
      * @return The raw digest bytes, not hex (to_hex_string() encodes them); empty when OpenSSL refused the digest
      */
-    static std::string evp(std::istream &stream, const EVP_MD *md) noexcept;
+    static std::string evp(std::istream &stream, const EVP_MD *md);
 
     /**
      * @brief Calculate an MD5 hash of a string
@@ -448,7 +448,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The MD5 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string md5(const std::string &input, std::size_t iterations = 1) noexcept;
+    static std::string md5(const std::string &input, std::size_t iterations = 1);
 
     /**
      * @brief Calculate an MD5 hash of data from an input stream
@@ -460,7 +460,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The MD5 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string md5(std::istream &stream, std::size_t iterations = 1) noexcept;
+    static std::string md5(std::istream &stream, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-1 hash of a string
@@ -472,7 +472,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-1 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha1(const std::string &input, std::size_t iterations = 1) noexcept;
+    static std::string sha1(const std::string &input, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-1 hash of data from an input stream
@@ -484,7 +484,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-1 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha1(std::istream &stream, std::size_t iterations = 1) noexcept;
+    static std::string sha1(std::istream &stream, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-256 hash of a string
@@ -496,7 +496,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-256 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha256(const std::string &input, std::size_t iterations = 1) noexcept;
+    static std::string sha256(const std::string &input, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-256 hash of data from an input stream
@@ -508,7 +508,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-256 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha256(std::istream &stream, std::size_t iterations = 1) noexcept;
+    static std::string sha256(std::istream &stream, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-512 hash of a string
@@ -520,7 +520,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-512 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha512(const std::string &input, std::size_t iterations = 1) noexcept;
+    static std::string sha512(const std::string &input, std::size_t iterations = 1);
 
     /**
      * @brief Calculate a SHA-512 hash of data from an input stream
@@ -532,7 +532,7 @@ public:
      * @param iterations Number of times to apply the hash function (default: 1)
      * @return The SHA-512 digest as raw bytes, not hex (to_hex_string() encodes it), or an empty string: see above
      */
-    static std::string sha512(std::istream &stream, std::size_t iterations = 1) noexcept;
+    static std::string sha512(std::istream &stream, std::size_t iterations = 1);
 
     /**
      * @brief Derive a key using PBKDF2
@@ -544,9 +544,10 @@ public:
      * @param salt The salt to use in the derivation process
      * @param iterations Number of iterations to use in the derivation
      * @param key_size Size of the derived key in bytes
-     * @return The derived key as a string
+     * @return The derived key, or an empty string when none was derived: a @p key_size of 0 or less, a password or a salt
+     *         past INT_MAX, a refusal of OpenSSL's
      */
-    static std::string pbkdf2(const std::string &password, const std::string &salt, int iterations, int key_size) noexcept;
+    static std::string pbkdf2(const std::string &password, const std::string &salt, int iterations, int key_size);
 
     /**
      * @brief Encode binary data to Base64
