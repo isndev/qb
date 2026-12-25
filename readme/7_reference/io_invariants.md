@@ -313,7 +313,7 @@ registry, or as a member — never relocate them.
   `transport().is_open()` is false in `on(event::dispose)`, which reads no
   peer from it — so the object is destroyed or connected again at once; a
   TLS socket detaches its `SSL` object from the descriptor it gives away
-  (`src/qb/io/tcp/ssl/socket.cpp:1381-1388`). A size guard of the io
+  (`src/qb/io/tcp/ssl/socket.cpp:1394-1401`). A size guard of the io
   (`message_too_large`, `buffer_overflow`) and a `linger()` of zero close at
   once (`src/qb/io/async/teardown.h:273-279`); a listening socket has no
   sending side, so an acceptor keeps its socket and its port, and a
@@ -362,7 +362,7 @@ registry, or as a member — never relocate them.
   does not make a cut stream whole. One write on a non-blocking
   socket, never retried: a socket that cannot take it is closed without it.
   OpenSSL is told the session ended on every close, so a saved session
-  resumes (`src/qb/io/tcp/ssl/socket.cpp:1322-1356`).
+  resumes (`src/qb/io/tcp/ssl/socket.cpp:1335-1369`).
 - A **server session** is released by its server whoever ended the
   connection, its watcher stopped first
   (`src/qb/io/async/io.h:6822-6852`): a disposed session somebody
@@ -646,7 +646,7 @@ peer's memory footprint (`src/qb/io/config.h:174-175`, `:250-251`, `:264-265`):
 | `QB_MAX_WRITE_BUFFER_SIZE` | 200 MB | output buffer growth; over-limit makes `publish()` return `nullptr` and disconnects with `buffer_overflow` |
 
 Setting a cap to `SIZE_MAX` disables that limit
-(`src/qb/io/stream.h:200-201`, `:596-597`); it is discouraged for any network-facing
+(`src/qb/io/stream.h:201-202`, `:597-598`); it is discouraged for any network-facing
 component.
 
 ---

@@ -272,6 +272,7 @@ TEST(AddActorUsingCoreBuilder, ShouldRetrieveValidOrderedActorIdList) {
     qb::Main main;
     auto     builder = main.core(0).builder().addActor<TestServiceActor>(true).addActor<TestActor>(true);
     EXPECT_TRUE(static_cast<bool>(builder));
+    static_assert(!noexcept(builder.idList()), "a list of ids asks for memory: a refused allocation is the caller's to read");
     EXPECT_EQ(builder.idList().size(), 2u);
     EXPECT_TRUE(builder.idList()[0].is_service_instance());
     EXPECT_EQ(builder.idList()[0].service_tag(), qb::Actor::getServiceId<Tag>(0).service_tag());

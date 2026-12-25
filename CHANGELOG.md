@@ -659,6 +659,18 @@ policy.
   `decode()`, `to_hex_string()`, `hex_to_string()`, `evp()`, `md5()`, `sha1()`, `sha256()`, `sha512()` and `pbkdf2()` ask for
   the memory of what they return. Refused, the program ended; `std::bad_alloc` now reaches the caller, and so does what a
   stream read by a digest throws when it was told to (`std::ios::exceptions()`). An empty string still means what it meant.
+- **A token there is no memory to judge is not refused (Huly QB-1284).** `jwt::verify()`, `crypto::verify_token()` and
+  `crypto::decrypt_with_metadata()` answered a refused allocation as they answer a forged token: `INVALID_FORMAT`, an empty
+  payload, no value. They throw `std::bad_alloc` now, as `verify_password()` throws for a password it could not judge, and
+  `encrypt_with_metadata()` throws it as it is, no longer as a `std::runtime_error`.
+- **What a TLS session or an engine builder hands back is no longer `noexcept` (Huly QB-1284).**
+  `ssl::socket::get_peer_certificate_details()`, `get_peer_certificate_chain()`, `tls_server_end_point()`,
+  `get_negotiated_cipher_suite()`, `get_negotiated_tls_version()`, `get_alpn_selected_protocol()` and
+  `get_last_ssl_error_string()` ask for the memory of their answer, `ActorBuilder::idList()` for its list,
+  `ssl::Context::adopt()`, `ssl::Context::share()` and `ssl::listener::init(SSL_CTX *)` for what holds the context,
+  `async::tcp::acceptor`'s constructor for its protocol. Refused, the program ended, in 3.3.0 too; `std::bad_alloc` now
+  reaches the caller, never an empty answer, which says that there is nothing to hand back. `adopt()` and `init()` free the
+  `SSL_CTX` they were handed, `share()` leaves the caller's reference as it was.
 - **`CoroutineScheduler()` and `awaiter_base::register_suspended()` are no longer `noexcept` (Huly QB-1292).** Each asks for
   memory: the first for the places its coroutines are woken from, the second for the record of a coroutine that waits.
   Refused, the program ended; `std::bad_alloc` now reaches who builds the scheduler, or the `co_await` of an awaiter of the
@@ -5212,6 +5224,46 @@ policy.
   class iterators is now put as its two pointers. A `std::vector`'s and a `std::string`'s iterators cost what they
   did: the same growths and the same element assignments as in 3.3.0. Witnessed in
   `qb-io-test-unit-pipe-allocator`.
+
+- **A socket call by a name answers that there is no memory for it (Huly QB-1284).** `bind()`, `listen()`, `connect()` and
+  `n_connect()` of a URI, over TCP, UDP and TLS, are `noexcept` and copy the URI's host or path: refused the memory, the
+  program ended, in 3.3.0 too. They answer `-1`, the last error `ENOMEM` (`WSAENOBUFS` on Windows), as `connect_v4()` and
+  `n_connect_v4()` do, which answered `-1` with whatever error was the last. Witnessed in
+  `qb-io-test-system-socket-refused-allocation`.
+
+- **A TLS client there is no memory to keep the server's name of is refused (Huly QB-1284).** A name longer than a string
+  keeps in itself ended the program in the client's set-up, and so did `set_sni_hostname()` and `set_alpn_protocols()`, in
+  3.3.0 too. The set-up is refused, OpenSSL's `malloc failure` in `tls_failure_message()`: a client is never set up without
+  the name it was given. The two setters answer `false`, the setting made before kept. Witnessed in
+  `qb-io-test-system-socket-refused-allocation`.
+
+- **A datagram there is no memory for ends no program (Huly QB-1284).** `transport::udp::read()` asks its input buffer for
+  the room of the largest datagram before it knows the length of the one it reads. Refused that room, it reads through the
+  stack; refused the memory of the datagram itself, it drops it, counts it in `dropped_reads()` and answers
+  `ErrDatagramDropped`, the last error `ENOMEM` (`WSAENOBUFS` on Windows): the object goes on. `publish_to()` answers
+  `nullptr` with the same error, the queue as it was. Both are `noexcept`: the program ended, in 3.3.0 too. Witnessed in
+  `qb-io-test-system-socket-refused-allocation`.
+
+- **A certificate's serial number and addresses, and a password hashed without Argon2, are whole (Huly QB-1284).** They were
+  written through a `std::ostringstream`, which keeps a refused allocation to itself: the text came out cut short as if it
+  were whole, and a hash cut short refuses the right password for good. It also wrote the iterations of that hash with the
+  separators of the program's locale. In 3.3.0 too. Each is now made in a string: whole, or `std::bad_alloc`. Witnessed
+  in `qb-io-test-system-socket-refused-allocation` and, for the hash, `qb-io-test-unit-crypto-refused-allocation`.
+
+- **What OpenSSL hands over is freed when an allocation is refused (Huly QB-1284).** The peer's certificate and its
+  alternative names behind `get_certificate()`, `get_peer_certificate_details()`, `get_peer_certificate_chain()` and
+  `tls_server_end_point()`, the names an `on_verify` callback reads, the `SSL_CTX` of `create_server_context()`, the
+  parameters of `dh_params()`: each was held by a plain pointer while a string was made, and nobody freed it when that
+  string was refused, in 3.3.0 too. Witnessed in `qb-io-test-unit-ssl-context-alloc`.
+
+- **`offload`'s settings and counters end no program when the pool cannot be made (Huly QB-1284).**
+  `set_offload_threads()` and `current_offload_stats()` are `noexcept` and make the pool the first time, whose queue asks
+  for memory with some standard libraries. Refused, `set_offload_threads()` answers `false` and `current_offload_stats()`
+  zeros; the next call makes it.
+
+- **A failed `ssl::Context` is copied without asking for memory (Huly QB-1284).** Its copy is `noexcept` and copied the text
+  of its error: refused the memory, the program ended, in 3.3.0 too. The copies share the text. A failure whose text there
+  is no memory for is told as `out of memory`, and the context is not `ok()`.
 
 - **A client that has no memory for its protocol throws (Huly QB-1284).** The constructor of a `tcp::client<>` with no
   server makes the `Protocol` its class names, and was `noexcept`: with the memory refused, `std::terminate()` ended the

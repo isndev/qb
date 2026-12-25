@@ -97,10 +97,11 @@ static constexpr int ErrBufferLimitExceeded = -2;
  *        socket, which goes on (Huly QB-1284).
  * @details `transport::udp::read()` returns it for a datagram it took off the socket and dropped: longer than the largest
  *          UDP payload (`udp::socket::MaxReceivedDatagramSize`) or than the room under `max_read_buffer_size()` (the
- *          system error is then `EMSGSIZE`), or refused by the system for itself -- on Windows, `WSAEMSGSIZE` and the ICMP
- *          reports `WSAECONNRESET` / `WSAENETRESET` of an earlier send; on POSIX, a connected socket's reports of an earlier
- *          send (`ECONNREFUSED` and its kin) --, or sent from an address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX
- *          path past `sun_path`, which XNU binds). `transport::udp::write()` returns it for the
+ *          system error is then `EMSGSIZE`), one there is no memory to keep (`ENOMEM`; `WSAENOBUFS` on Windows), or refused
+ *          by the system for itself -- on Windows, `WSAEMSGSIZE` and the ICMP reports `WSAECONNRESET` / `WSAENETRESET` of an
+ *          earlier send; on POSIX, a connected socket's reports of an earlier send (`ECONNREFUSED` and its kin) --, or sent
+ *          from an address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX path past `sun_path`, which XNU binds).
+ *          `transport::udp::write()` returns it for the
  *          datagram at the head of its queue that the system refused for itself -- its size, its destination, the
  *          network it goes through; on POSIX, an AF_UNIX destination whose queue is full, at that refusal (on Linux
  *          once a second send, made at once, is refused the same: never the socket's own buffer nor the peer it is

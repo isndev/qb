@@ -115,8 +115,8 @@ struct offload_stats {
 /**
  * @brief Set the number of pool threads, before the pool starts.
  * @param n Threads to start at the first `offload`; at least 1.
- * @return `true` if taken; `false` once the pool has started (the first `offload` started it), or
- *         for `n == 0`. The default is 2.
+ * @return `true` if taken; `false` once the pool has started (the first `offload` started it), for
+ *         `n == 0`, or when there is no memory to make the pool. The default is 2.
  * @details The pool is process-wide: call this once, early -- from `main`, before an engine or a
  *          loop that offloads starts. Thread-safe.
  * @ingroup Coroutine

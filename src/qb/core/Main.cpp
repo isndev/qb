@@ -149,7 +149,7 @@ operator bool() const noexcept {
     return valid();
 }
 CoreInitializer::ActorBuilder::ActorIdList
-CoreInitializer::ActorBuilder::idList() const noexcept {
+CoreInitializer::ActorBuilder::idList() const {
     return _ret_ids;
 }
 // !CoreInitializer::ActorBuilder

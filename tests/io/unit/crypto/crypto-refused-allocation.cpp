@@ -20,7 +20,9 @@
  *   - a call OpenSSL refuses for want of memory leaves nothing in the thread's OpenSSL error queue, like any refusal;
  *   - an allocation of the program's refused while a failure's text is built leaves neither an entry nor a mark: the
  *     queue is emptied before the text is built;
- *   - the functions that return a string throw when there is no memory for it: declared `noexcept`, they ended the process.
+ *   - the functions that return a string throw when there is no memory for it: declared `noexcept`, they ended the process;
+ *   - a hashed password is whole, or there is none;
+ *   - no memory to judge a token is no verdict on it.
  *
  * OpenSSL's allocator is replaced before OpenSSL allocates, and the global allocation functions are the shared
  * replacement (tests/shared/qb_test_global_allocation.h). Argon2 calls std::malloc() itself: the system refuses it the
@@ -694,6 +696,65 @@ TEST(CryptoRefusedAllocation, AStringThereIsNoMemoryForIsThrownToTheCaller) {
     }
     std::cout << "[  ALLOC   ] " << refused << " allocations refused in turn\n";
     EXPECT_GT(refused, 10); // a standard library keeps the shortest digests in the string itself
+}
+
+// A hash of a password is the text it is judged by later: one cut short would refuse the right password for good.
+TEST(CryptoRefusedAllocation, AHashedPasswordIsWholeOrAnException) {
+    const std::string password = "test_password";
+    long              thrown   = 0;
+    for (long n = 0;; ++n) {
+        ASSERT_LT(n, 100) << "the sweep does not end";
+        std::string made;
+        of_program.arm(n);
+        try {
+            made = crypto::hash_password(password);
+        } catch (std::exception const &) {
+            ++thrown;
+        }
+        of_program.disarm();
+        const bool refused = of_program.refused;
+        if (!made.empty()) {
+            EXPECT_TRUE(crypto::verify_password(password, made)) << "allocation " << n << " refused, the hash made: " << made;
+        }
+        if (!refused)
+            break;
+    }
+    EXPECT_GE(thrown, 1) << "no refused allocation refused the call: the case proves nothing";
+}
+
+// The first allocations of what judges a token, refused in turn: no verdict is given, and the same token is judged after. Those
+// that follow are the JSON library's, whose values ask for memory as they are destroyed: refused one there, it ends the process.
+TEST(CryptoRefusedAllocation, ATokenThereIsNoMemoryToJudgeIsNotRefused) {
+    const std::string                key(32, 'k');
+    const std::vector<unsigned char> secret(key.begin(), key.end()), plain(100, 'p');
+    qb::jwt::CreateOptions           made;
+    made.key = key;
+    qb::jwt::VerifyOptions asked;
+    asked.key                  = key;
+    const std::string jwt      = qb::jwt::create({{"sub", "a subject longer than a string keeps in itself"}}, made);
+    const std::string token    = crypto::generate_token(std::string(100, 'p'), secret);
+    const std::string envelope = crypto::encrypt_with_metadata(plain, secret, "metadata");
+
+    struct {
+        const char           *of;
+        long                  first; ///< how many are refused: those before the first JSON value
+        std::function<bool()> valid;
+    } const rows[] = {
+        {"jwt::verify()", 6, [&] { return qb::jwt::verify(jwt, asked).is_valid(); }},
+        {"verify_token()", 3, [&] { return crypto::verify_token(token, secret) == std::string(100, 'p'); }},
+        {"decrypt_with_metadata()", 1, [&] { return crypto::decrypt_with_metadata(envelope, secret).has_value(); }},
+    };
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.of);
+        for (long n = 0; n < row.first; ++n) {
+            SCOPED_TRACE(n);
+            of_program.arm(n);
+            EXPECT_THROW((void) row.valid(), std::bad_alloc);
+            of_program.disarm();
+            EXPECT_TRUE(of_program.refused);
+            EXPECT_TRUE(row.valid());
+        }
+    }
 }
 #endif
 

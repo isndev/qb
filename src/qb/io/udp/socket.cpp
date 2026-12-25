@@ -634,7 +634,7 @@ socket::bind(qb::io::endpoint const &ep) noexcept {
 }
 
 int
-socket::bind(io::uri const &u) noexcept {
+socket::bind(io::uri const &u) noexcept try {
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -644,6 +644,8 @@ socket::bind(io::uri const &u) noexcept {
             return bind(qb::io::endpoint().as_un(path.c_str())); // its octets as they are: no path reads them
     }
     return -1;
+} catch (...) {
+    return qb::detail::no_memory_for_a_name();
 }
 
 int

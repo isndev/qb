@@ -1610,6 +1610,12 @@ unix_address(const std::filesystem::path &path, qb::io::endpoint &at) noexcept {
 #endif
     return true;
 }
+
+int
+no_memory_for_a_name() noexcept {
+    qb::io::socket::set_last_errno(qb::io::socket_error_no_memory);
+    return -1;
+}
 } // namespace qb::detail
 
 // initialize win32 socket library

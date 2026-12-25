@@ -351,7 +351,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:160-199, :1412; tcp/socket.cpp:113-132)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:160-199, :1412; tcp/socket.cpp:115-134)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
@@ -404,7 +404,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:786-805, :808-819, :821-835; ssl/socket.cpp:1422-1486, :1507-1565, :886-916, :1265-1274; io.h:6502-6503, :4725-4733, :4980-5005, :5395-5396, :6609-6614, :4796-4800, :5217-5218, :5242-5248)_
+  _(ssl/socket.h:786-805, :808-819, :821-835; ssl/socket.cpp:1435-1499, :1520-1578, :895-925, :1276-1285; io.h:6502-6503, :4725-4733, :4980-5005, :5395-5396, :6609-6614, :4796-4800, :5217-5218, :5242-5248)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1039,7 +1039,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   still reads -- and the session is disconnected with `buffer_overflow` only by a read that finds its input buffer
   already at the cap, whether more octets or the peer's end of stream brings that read. Size it to the largest
   message the protocol frames, not to a multiple of 64 KiB; 0 reads nothing more, and ends a lingering close at the
-  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:237-242)_
+  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:238-243)_
 - **TLS is secure-by-default; prefer the value-semantic `qb::io::ssl::Context`.** `Context::client()` /
   `Context::server(cert,key).alpn({...})` — copy = share one `SSL_CTX`, **no user `SSL_CTX_free`**,
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
@@ -1049,10 +1049,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `verify(VerifyMode::peer)`. `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
   free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:578-612, :85, :97)_
-  `socket::set_insecure()` is declared at `ssl/socket.h:1245`.
+  `socket::set_insecure()` is declared at `ssl/socket.h:1249`.
   A certificate file is a CHAIN -- the leaf, then the intermediates a peer needs: since 3.3 every loader
   (`Context::server` / `identity`, `create_server_context`, `configure_client_certificate`) presents all it
-  holds (Huly QB-611). _(ssl/context.cpp:492)_
+  holds (Huly QB-611). _(ssl/context.cpp:494)_
 - **A port is shared only by name (3.3): `listen(ep, qb::io::tcp::listen_options{.reuse_port = true})`.**
   _(tcp/listener.h:32-46)_ Every listener that asks shares the port and, on Linux, the kernel balances the accept
   across them -- one listener per core, each serving its own connections. Windows refuses the listen with
@@ -1061,12 +1061,12 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   client check asks every server for a staple and judges it through `OcspContext` (`response()` DER, `native()`
   for `OCSP_basic_verify`); `false` fails the handshake, an empty response means nothing was stapled. A typed
   callback and its raw setter share one OpenSSL slot (last set wins); a typed callback that throws fails closed
-  instead of terminating. _(ssl/context.h:236-244, :253-264)_
+  instead of terminating. _(ssl/context.h:238-246, :255-266)_
 - **A certificate is renewed with `listener.reload_context(ctx)` (3.3), on the thread that accepts.** The next
   accept presents it, every open connection keeps its own. Build the replacement WHOLE through `Context` (cert, key,
   ALPN, verification: what the listener's raw setters wrote into the old one does not carry over); `false` means it
   failed to load and the old certificate goes on serving. Never rewrite the served context in place through
-  `native()`: copies of a `Context` share one `SSL_CTX`, possibly across cores. _(ssl/listener.h:121-149)_
+  `native()`: copies of a `Context` share one `SSL_CTX`, possibly across cores. _(ssl/listener.h:123-151)_
   The ALPN list `set_supported_alpn_protocols` sets is the CONTEXT's, like `Context::alpn`'s (3.3, Huly QB-308):
   it stays with the context a reload leaves and serves every listener sharing it. _(ssl/listener.cpp:285)_
 - **Filesystem paths are `std::filesystem::path` and resource paths self-locate.** `sys::file::open`/ctor,
@@ -1165,7 +1165,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1381-1388)_
+  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1394-1401)_
 - **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
   that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
   peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
@@ -1226,7 +1226,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   after `buffer_overflow` (a write) it reads once first, after `message_too_large` the rest of the oversized message
   is unread and the close resets whatever it does; and it is not destroyed while connected -- `disconnect()`, then a
   loop pass, which hands the descriptor to the loop, before the object dies.
-  _(teardown.h:292, :441-446, :342-346, :310-315; io.h:4597-4601, :6786; ssl/socket.cpp:1322-1361, :1366-1376)_
+  _(teardown.h:292, :441-446, :342-346, :310-315; io.h:4597-4601, :6786; ssl/socket.cpp:1335-1374, :1379-1389)_
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`
   — is no longer dispatched on every pass), and, when everything it had queued was written, its descriptor given to
@@ -1305,10 +1305,12 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   than at the `#include`. _(crypto.h:33-44; compression.h:40-42)_ These are the compile-time flags the headers gate on; the `QB_WITH_SSL`/`QB_WITH_COMPRESSION`
   CMake options, when enabled, define the `QB_HAS_SSL`/`QB_HAS_COMPRESSION` macros. AEAD `decrypt`/`verify_token`
   return empty on auth failure — treat empty as rejection, never as "decrypted to nothing"; `decrypt_with_metadata`
-  is the one that tells them apart (`nullopt` = rejected, an engaged empty vector = an empty plaintext). No length
+  is the one that tells them apart (`nullopt` = rejected, an engaged empty vector = an empty plaintext). No memory to
+  judge is no rejection: these two and `jwt::verify` then throw `std::bad_alloc` -- the server's error, never "bad token".
+  No length
   is handed to OpenSSL's `int` parameters unchecked: buffers past INT_MAX are processed in chunks (crypto.h:105-116),
   an unsplittable length throws `std::length_error` (crypto.h:122-127; Huly QB-973).
-  The AEAD declarations above are in `crypto.h:667-669` and `crypto.h:909-915`.
+  The AEAD declarations above are in `crypto.h:675-677` and `crypto.h:917-924`.
 
 ## Build / integration
 

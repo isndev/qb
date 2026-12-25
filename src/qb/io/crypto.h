@@ -172,6 +172,14 @@ struct openssl_free {
     operator()(BIGNUM *p) const noexcept {
         BN_free(p);
     }
+    void
+    operator()(X509 *p) const noexcept {
+        X509_free(p);
+    }
+    void
+    operator()(char *p) const noexcept {
+        OPENSSL_free(p);
+    } ///< a text OpenSSL allocated
 };
 
 /** @brief An owned OpenSSL handle: `openssl_ptr<EVP_PKEY> key{EVP_PKEY_new()};`. */
@@ -911,6 +919,7 @@ public:
      * @param token The token to verify
      * @param key The key used for encryption
      * @return The payload or empty string if invalid/expired
+     * @throws std::bad_alloc if there is no memory to judge the token: it is not refused then
      */
     static std::string verify_token(const std::string &token, const std::vector<unsigned char> &key);
 
@@ -1108,6 +1117,7 @@ public:
      * @param algorithm Algorithm used for encryption
      * @return Structure containing the decrypted data and verified metadata,
      *         or empty optional value if authentication fails
+     * @throws std::bad_alloc if there is no memory to judge the envelope: it is not refused then
      */
     static std::optional<std::pair<std::vector<unsigned char>, std::string>>
     decrypt_with_metadata(const std::string &ciphertext, const std::vector<unsigned char> &key,

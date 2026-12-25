@@ -940,6 +940,37 @@ private:
         return ErrDatagramDropped;
     }
 
+    /// A read whose datagram goes through the stack: the input buffer takes it only once its length is known, @p room
+    /// octets at most. A longer one is dropped, and so is one there is no memory to keep, as a network drops one: the
+    /// peers of an object are not lost for it, and a datagram left on the socket would call the loop back for ever.
+    QB_NOINLINE int
+    read_apart(std::size_t const room) noexcept {
+        std::array<char, kReadSize> datagram;
+        const auto                  ret = transport().read(datagram.data(), datagram.size(), _datagram_source);
+        if (static_cast<std::size_t>(ret) > room) // an error casts past it
+            return not_delivered(ret);
+        if (ret > 0) {
+            try {
+                std::memcpy(_in_buffer.allocate_back(static_cast<std::size_t>(ret)), datagram.data(), static_cast<std::size_t>(ret));
+            } catch (...) {
+                qb::io::socket::set_last_errno(qb::io::socket_error_no_memory);
+                ++_dropped_reads;
+                return ErrDatagramDropped;
+            }
+        }
+        return delivered(ret);
+    }
+
+    /// Room for one datagram read whole at the end of the input buffer; null when there is no memory for it.
+    [[nodiscard]] char *
+    room_for_a_datagram() noexcept {
+        try {
+            return _in_buffer.allocate_back(kReadSize);
+        } catch (...) {
+            return nullptr;
+        }
+    }
+
     /// Retires the datagram at the head of the queue, sent or dropped. Only the cursor moves: this never relocates the
     /// datagrams queued behind it -- see write(). For `write()` and what it calls alone: the datagram under
     /// construction is sealed there, on entry, and nothing is said of it again here (3.3.0 sealed once a datagram, at
@@ -1227,9 +1258,10 @@ public:
      *       connected socket's reports of an earlier send (`ECONNREFUSED`, unreachable, down, a path's `EMSGSIZE`, a
      *       protocol unreachable, a parameter problem, an administrative refusal -- `EACCES`, unless a second read is
      *       refused the same: a security module's refusal of every read is the socket's) and a datagram whose sender's
-     *       address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX path past `sun_path`, which XNU binds). Neither
-     *       the source nor the reply target moves for it. With the buffer already past a cap set under it, the read is
-     *       refused before the socket is touched: `ErrBufferLimitExceeded`.
+     *       address no endpoint holds (`ENAMETOOLONG`: an AF_UNIX path past `sun_path`, which XNU binds) -- and one there
+     *       is no memory to keep (`ENOMEM`, `WSAENOBUFS` on Windows). Neither the source nor the reply target moves for
+     *       it. With the buffer already past a cap set under it, the read is refused before the socket is touched:
+     *       `ErrBufferLimitExceeded`.
      */
     [[nodiscard]] int
     read() noexcept {
@@ -1237,23 +1269,17 @@ public:
             return ErrBufferLimitExceeded;
 
         const auto remaining = this->_max_read_buffer_size - _in_buffer.size();
-        if (remaining >= kReadSize) {
-            const auto ret = transport().read(_in_buffer.allocate_back(kReadSize), kReadSize, _datagram_source);
-            if (qb::likely(static_cast<std::size_t>(ret) < kReadSize)) { // a datagram read whole; an error casts past it
-                _in_buffer.free_back(kReadSize - static_cast<std::size_t>(ret));
-                return delivered(ret);
-            }
-            _in_buffer.free_back(kReadSize);
-            return not_delivered(ret);
-        }
-
-        std::array<char, kReadSize> datagram;
-        const auto                  ret = transport().read(datagram.data(), datagram.size(), _datagram_source);
-        if (qb::likely(static_cast<std::size_t>(ret) <= remaining)) { // under the room left: whole -- an error casts past it
-            if (ret > 0)
-                std::memcpy(_in_buffer.allocate_back(static_cast<std::size_t>(ret)), datagram.data(), static_cast<std::size_t>(ret));
+        if (remaining < kReadSize)
+            return read_apart(remaining);
+        char *const room = room_for_a_datagram();
+        if (room == nullptr) [[unlikely]]
+            return read_apart(kReadSize - 1u);
+        const auto ret = transport().read(room, kReadSize, _datagram_source);
+        if (qb::likely(static_cast<std::size_t>(ret) < kReadSize)) { // a datagram read whole; an error casts past it
+            _in_buffer.free_back(kReadSize - static_cast<std::size_t>(ret));
             return delivered(ret);
         }
+        _in_buffer.free_back(kReadSize);
         return not_delivered(ret);
     }
 
@@ -1479,7 +1505,8 @@ public:
      * @details Adds the data as a new datagram in the `_out_buffer`, targeting the specified `to` endpoint.
      *          A `pushed_message` header is prepended to manage this datagram. One that queues is a seal: the datagram
      *          under construction is complete, and the next append begins another. One that is refused -- past
-     *          `MaxDatagramSize` or the write-buffer cap: `nullptr`, `EMSGSIZE` -- seals nothing (Huly QB-1284).
+     *          `MaxDatagramSize` or the write-buffer cap: `nullptr`, `EMSGSIZE`; no memory for it: `nullptr`, `ENOMEM`
+     *          (`WSAENOBUFS` on Windows) -- seals nothing (Huly QB-1284).
      * @note On an async object (`async::output<>` / `async::io<>` over this transport) it asks NOTHING of the
      *       object's loop -- a member of the transport, it knows none --, as before 3.4: what it queues leaves with the
      *       next write pass. Called by the handler of a message, that is the write half of its dispatch, which sends
@@ -1506,7 +1533,14 @@ public:
         }
 
         assert(!a_put_runs() && "an operand's put touched the transport it is put into: a publish_to() that queues behind its record");
-        auto &m        = _out_buffer.allocate_size<pushed_message>(required - sizeof(pushed_message));
+        pushed_message *record;
+        try {
+            record = &_out_buffer.allocate_size<pushed_message>(required - sizeof(pushed_message));
+        } catch (...) {
+            qb::io::socket::set_last_errno(qb::io::socket_error_no_memory);
+            return nullptr;
+        }
+        auto &m        = *record;
         m.ident        = to;
         m.size         = size;
         m.storage_size = required;

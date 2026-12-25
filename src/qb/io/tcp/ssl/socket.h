@@ -1042,39 +1042,41 @@ public:
      *          for RSA-PSS the digest its parameters name), MD5 and SHA-1 upgraded to SHA-256 per RFC 5929 §4.1. A signature
      *          with no digest of its own -- Ed25519 is the common case; Ed448, RSA-PSS without parameters and others end the
      *          same way -- has no binding by the RFC, and PostgreSQL and libpq refuse it: no hash, never one no peer shares.
+     * @throws std::bad_alloc when there is no memory for the hash, as each of the six calls below that hands back what
+     *         OpenSSL holds: never an empty answer, which would say that there is nothing to hand back (Huly QB-1284).
      */
-    std::vector<unsigned char> tls_server_end_point() const noexcept;
+    std::vector<unsigned char> tls_server_end_point() const;
 
     /**
      * @brief Get details of the peer's certificate, if available.
      * @return A qb::io::ssl::Certificate structure. Empty if no certificate or handshake not complete.
      */
-    qb::io::ssl::Certificate get_peer_certificate_details() const noexcept;
+    qb::io::ssl::Certificate get_peer_certificate_details() const;
 
     /**
      * @brief Get the negotiated cipher suite string.
      * @return A string describing the cipher suite, or empty if not connected/negotiated.
      */
-    std::string get_negotiated_cipher_suite() const noexcept;
+    std::string get_negotiated_cipher_suite() const;
 
     /**
      * @brief Get the negotiated TLS protocol version string.
      * @return A string like "TLSv1.2", "TLSv1.3", or empty if not connected/negotiated.
      */
-    std::string get_negotiated_tls_version() const noexcept;
+    std::string get_negotiated_tls_version() const;
 
     /**
      * @brief Get the ALPN protocol selected by the peer (typically for clients) or by this endpoint (for servers).
      * @return The selected protocol string (e.g., "h2", "http/1.1"), or empty if ALPN was not used or no protocol was selected.
      */
-    std::string get_alpn_selected_protocol() const noexcept;
+    std::string get_alpn_selected_protocol() const;
 
     /**
      * @brief Get the last OpenSSL error string for the current SSL handle.
      * @return A string describing the last error on the OpenSSL error queue for this SSL connection.
      *         Returns an empty string if there is no error or the SSL handle is invalid.
      */
-    std::string get_last_ssl_error_string() const noexcept;
+    std::string get_last_ssl_error_string() const;
 
     /**
      * @brief What ended this connection's TLS stream, when TLS did (Huly QB-1284): a handshake
@@ -1143,7 +1145,7 @@ public:
      *         followed by intermediate CAs. The vector is empty if not connected,
      *         no chain is available, or an error occurs.
      */
-    std::vector<qb::io::ssl::Certificate> get_peer_certificate_chain() const noexcept;
+    std::vector<qb::io::ssl::Certificate> get_peer_certificate_chain() const;
 
     /**
      * @brief Retrieves the current SSL session from this connection.
@@ -1189,7 +1191,8 @@ public:
      *          This overrides any SNI set by connect methods if called after them but before handshake.
      * @param hostname The hostname to use for SNI.
      * @return true when the hostname is accepted — cached for the pending handshake and, if the `SSL` handle
-     *         already exists, applied to it; false if @p hostname is empty (or applying to an existing handle failed).
+     *         already exists, applied to it; false if @p hostname is empty (or applying to an existing handle failed), and
+     *         when there is no memory for it, the setting made before kept.
      */
     bool set_sni_hostname(const std::string &hostname) noexcept;
 
@@ -1201,7 +1204,8 @@ public:
      *          for this connection.
      * @param protocols A vector of protocol strings (e.g., {"h2", "http/1.1"}).
      * @return true when the protocols are accepted — cached for the pending handshake and, if the `SSL` handle
-     *         already exists, applied to it; false if @p protocols is empty (or applying to an existing handle failed).
+     *         already exists, applied to it; false if @p protocols is empty (or applying to an existing handle failed), and
+     *         when there is no memory for them, the list set before kept.
      */
     bool set_alpn_protocols(const std::vector<std::string> &protocols) noexcept;
 
