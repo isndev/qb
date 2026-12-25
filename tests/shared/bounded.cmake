@@ -12,10 +12,11 @@
 #   qb_bounded_contract(<seconds>)   # the script's first command: under the entry's CTest TIMEOUT
 #
 # The script runs once more, itself, in a child cmake given the same command line, under execute_process(TIMEOUT), where
-# that ends the child and its descendants (cmake/qbChildTimeout.cmake: not from CMake 3.29 to 4.1, with which the script
-# runs as it is, once, and says that it has no bound of its own); the caller then returns with the child's verdict. What
-# it prints is not captured: a SKIP_REGULAR_EXPRESSION reads it as before. -DLIMIT=<seconds> takes the place of the
-# bound. A contract started by one that is bounded has that one's. A descendant whose parent has ended is out of reach.
+# that ends the child and its descendants (cmake/qbChildTimeout.cmake: not from CMake 3.29 to 4.1, nor on Windows, where
+# the script runs as it is, once, and says that it has no bound of its own); the caller then returns with the child's
+# verdict. What it prints is not captured: a SKIP_REGULAR_EXPRESSION reads it as before. -DLIMIT=<seconds> takes the
+# place of the bound. A contract started by one that is bounded has that one's. A descendant whose parent has ended is
+# out of reach.
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/qbChildTimeout.cmake")
 macro(qb_bounded_contract _seconds)
     if(NOT DEFINED ENV{QB_CONTRACT_UNDER_A_BOUND})

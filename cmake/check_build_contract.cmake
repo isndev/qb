@@ -15,7 +15,7 @@
 #
 # A build that is not over after LIMIT seconds is stopped, and what it started with it: DID NOT END, no refusal. Under a
 # CMake whose timeout would not end what the build started (qbChildTimeout.cmake) the verdict gives no bound, and says
-# so: its entry's CTest TIMEOUT ends the build.
+# so: the bound is its entry's CTest TIMEOUT.
 #
 # Registered by qb_add_build_contract() (qbBuildContract.cmake). The nested build runs in ctest's environment with one
 # variable set, LANGUAGE=C: gettext's message language, which outranks LC_ALL, LC_MESSAGES and LANG for that alone and

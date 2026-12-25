@@ -26,9 +26,9 @@
 #   refusal, whatever error it printed before.
 # Every output planted is judged, and only those. The bound of the contracts themselves (tests/shared/bounded.cmake) is
 # held too, on one that does not end, one that ends and one that fails (hang.cmake).
-# Under a CMake whose timeout does not end what a child started (cmake/qbChildTimeout.cmake: 3.29 to 4.1) nothing that
-# does not end is planted -- nothing would stop it. What is held there, and under every other CMake by naming one of
-# those to the scripts, is that neither the verdict nor a contract gives a bound: each says so, and runs once.
+# Where a timeout does not end what a child started (cmake/qbChildTimeout.cmake: CMake 3.29 to 4.1, and Windows) nothing
+# that does not end is planted -- nothing would stop it. What is held there, and everywhere else by naming one of those
+# to the scripts, is that neither the verdict nor a contract gives a bound: each says so, and runs once.
 # The verdict's LANGUAGE=C cannot be held by a planted output (none is translated by it).
 # The fixture's generator: this build's when it is Ninja or GNU make (their `FAILED:` and `*** [...] Error 1` are no
 # error line); otherwise a Ninja found on the PATH -- MSBuild adds `error MSB8066` and NMake `fatal error U1077` to a
@@ -362,17 +362,18 @@ if(_ends)
     endforeach()
 endif()
 # No bound where a timeout would not end what a child started: a contract runs once, as it is -- what it says of its
-# end is its own, not a bound's -- and the verdict judges as without one. Each says that it gives none. The first and
-# the last release that are named so, and one between; under a CMake that gives a bound, the releases on either side
-# too, which keep it.
+# end is its own, not a bound's -- and the verdict judges as without one. Each says that it gives none, and for what.
+# The first and the last release that are named so, and one between, and Windows; where a bound is given, the releases
+# on either side too, which keep it.
 set(_no_bound "no bound of its own -- CMake")
-foreach(_as_of 3.29.0 3.31.6 4.1.9)
+foreach(_as_of 3.29.0 3.31.6 4.1.9 Windows)
+    string(REPLACE "Windows" "on Windows" _for "${_as_of}")
     foreach(_case pass fail)
         execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
                                 -DENDS=${_case} -P "${_hang}"
                         RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
         string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
-        string(FIND "${_flat}" "hang.cmake: ${_no_bound}" _says)
+        string(FIND "${_flat}" "hang.cmake: ${_no_bound} ${_for} " _says)
         string(FIND "${_flat}" "${_why_pass}" _says_its_own)
         string(FIND "${_flat}" "for what is said above" _under_a_bound)
         if(_says EQUAL -1 OR _says_its_own EQUAL -1 OR NOT _under_a_bound EQUAL -1
@@ -411,7 +412,7 @@ if(NOT _wrong STREQUAL "")
 endif()
 set(_bound_check "`hanging` refused as a build that did not end, a contract's own bound held")
 if(NOT _ends)
-    set(_bound_check "nothing that does not end planted, CMake ${CMAKE_VERSION} giving no bound")
+    set(_bound_check "nothing that does not end planted, no bound being given here (CMake ${CMAKE_VERSION})")
 endif()
 message(STATUS "build-contract-verdict: ${_n_judged} cases -- ${_n_accepted} accepted, ${_n_refused} refused for their "
                "reason, `built` refused as built, the fixture built with ${_fixture_generator}; ${_config_check}; "
