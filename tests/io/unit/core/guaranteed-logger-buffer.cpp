@@ -1085,7 +1085,9 @@ TEST(GuaranteedLoggerFile, AFullDiskDropsLinesAndTheLogSaysHowManyOnceItWritesAg
     logs(0, 3);
     disk_writes.store(0);
     disk_opens.store(0);
-    disk_room.store(40); // the beginning of a line, and no more
+    // The beginning of a line, and no more: cut inside its timestamp. Further on, the cut falls right after the thread's
+    // number for a number of four digits, as Windows gives, and the mark would be read as the end of the header.
+    disk_room.store(20);
     logs(3, 1003);
     EXPECT_EQ(disk_opens.load(), 0) << "a full disk was asked for more files";
     EXPECT_EQ(disk_writes.load(), 1001) << "one write a line, two for the one written in part";
@@ -1098,8 +1100,8 @@ TEST(GuaranteedLoggerFile, AFullDiskDropsLinesAndTheLogSaysHowManyOnceItWritesAg
     ASSERT_EQ(texts.size(), 8u) << read_file(dir.path() / "log.1.log");
     EXPECT_EQ(texts[2], "2");
     std::string const cut = " [cut: the log file could not be written]";
-    ASSERT_GT(texts[3].size(), cut.size());
-    EXPECT_EQ(texts[3].substr(texts[3].size() - cut.size()), cut) << "a line written in part is not said to be: " << texts[3];
+    ASSERT_EQ(texts[3].size(), 20 + cut.size()) << texts[3];
+    EXPECT_EQ(texts[3].substr(20), cut) << "a line written in part is not said to be: " << texts[3];
     EXPECT_EQ(texts[4], "[nanolog] 1000 log line(s) dropped: the log file could not be written, errno " + std::to_string(ENOSPC));
     EXPECT_EQ(texts[5], "1003");
     EXPECT_EQ(texts[6], "1004");
