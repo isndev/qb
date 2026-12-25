@@ -9,20 +9,20 @@
 
 /**
  * @file system/quic/quic-endpoint-loop.cpp
- * @brief `qb::io::async::quic::endpoint` event-loop body — the live UDP/timer/watcher paths.
+ * @brief `qb::io::async::quic::endpoint` event-loop body â€” the live UDP/timer/watcher paths.
  *
  * `unit/quic/quic-adapter.cpp` already proves every facade-to-backend *delegation* and event
  * *dispatch* branch with the in-memory `FakeQuicBackend` (no socket, no loop). `system/quic/
- * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers — and
- * what this file targets — are the `endpoint`'s own *event-loop body* branches that only execute when
+ * quic-handshake.cpp` proves the happy-path loopback handshake end-to-end. What neither covers â€” and
+ * what this file targets â€” are the `endpoint`'s own *event-loop body* branches that only execute when
  * a REAL libngtcp2 backend produces real packets/timeouts AND the framework's libev watchers actually
  * fire (`endpoint.h:714-749,838-885,2146-2197`):
  *
- *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` — the
+ *   - the `on(event::io)` EV_READ receive loop bounded by `settings.udp_rx_batch_size` â€” the
  *     budget-limited datagram drain (the live handshake leaves the budget unlimited, so the
  *     `budget-- > 0` ceiling and the mid-loop `ret == 0` break are never reached there);
  *   - `flush_udp_packets` over the REAL bound socket throttled by `settings.udp_tx_batch_size`
- *     (multi-poll flush against a live peer — the unit test only throttles the mock);
+ *     (multi-poll flush against a live peer â€” the unit test only throttles the mock);
  *   - `drain_packets_under` arming EV_WRITE when the backend `wants_write()` and reverting to
  *     EV_READ once the pending queue empties;
  *   - `arm_timer` computing a real future deadline from `backend::next_timeout()` and `on(timer&)`
@@ -118,7 +118,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
 } // namespace
 
 // =============================================================================
-// RX BATCH BUDGET — the budget-bounded EV_READ datagram drain in on(event::io)
+// RX BATCH BUDGET â€” the budget-bounded EV_READ datagram drain in on(event::io)
 // =============================================================================
 
 /**
@@ -126,7 +126,7 @@ establish_loopback(Server &server, Client &client, std::vector<std::string> cons
  * @brief `on(event::io)` reads at most `settings.udp_rx_batch_size` datagrams per EV_READ wakeup
  *        (endpoint.h:2146-2195). With the budget pinned to 1 on the server, a client payload that the
  *        backend fragments across multiple QUIC packets cannot all be consumed in a single readable
- *        wakeup — the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
+ *        wakeup â€” the loop hits the `budget-- > 0` ceiling and yields, and the framework re-arms
  *        EV_READ so the remainder is drained on subsequent wakeups. Driving a payload to the server
  *        with rx_batch==1 therefore EXERCISES the budget ceiling (the live handshake leaves the budget
  *        unlimited, so that branch is otherwise never taken) while still delivering the whole message.
@@ -163,7 +163,7 @@ TEST(QuicEndpointLoop, RxBatchBudgetDeliversMultiPacketPayloadAcrossPolls) {
 }
 
 // =============================================================================
-// TX BATCH BUDGET — flush_udp_packets over the live socket, throttled per poll
+// TX BATCH BUDGET â€” flush_udp_packets over the live socket, throttled per poll
 // =============================================================================
 
 /**
@@ -225,7 +225,7 @@ TEST(QuicEndpointLoop, TxBatchBudgetFlushesLargePayloadAcrossPolls) {
 }
 
 // =============================================================================
-// TIMER PATH — arm_timer / on(timer&) drive an idle-timeout teardown
+// TIMER PATH â€” arm_timer / on(timer&) drive an idle-timeout teardown
 // =============================================================================
 
 /**
@@ -321,7 +321,7 @@ TEST(QuicEndpointLoop, IdleTimeoutClosesConnectionViaTimerPath) {
 }
 
 // =============================================================================
-// DESTRUCTOR TEARDOWN — close_as_it_is_destroyed() + unregister_watchers() on a live, connected endpoint
+// DESTRUCTOR TEARDOWN â€” close_as_it_is_destroyed() + unregister_watchers() on a live, connected endpoint
 // =============================================================================
 
 TEST(QuicEndpointLoop, ReconnectAfterCloseRearmsIoWatcherOnNewSocket) {
