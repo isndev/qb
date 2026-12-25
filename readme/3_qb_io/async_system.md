@@ -180,7 +180,7 @@ Four primitives answer "run this later", and they differ in ways the names do no
 | Ownership | listener-owned queue entry | none | self-deleting `Timeout<std::decay_t<F>>`, its own copy of `f` | caller-owned `unique_ptr<ScopedTimeout<std::decay_t<F>>>`, its own copy of `f` |
 | Heap traffic in steady state | one `std::function` per call | none | zero (freelist) | one allocation per call |
 
-<!-- src: qb/src/qb/io/async/listener.h:2429 (defer), qb/src/qb/io/async/io.h:1846 (callback inline), :1862 (callback delayed), :1951 (scoped_callback), :1965 (scoped_callback timed) -->
+<!-- src: qb/src/qb/io/async/listener.h:2429 (defer), qb/src/qb/io/async/io.h:1830 (callback inline), :1846 (callback delayed), :1951 (scoped_callback), :1965 (scoped_callback timed) -->
 
 A fifth shape does not belong in that table because it is not a one-shot: [`with_timeout<Derived>`](#inactivity-timeouts-with_timeoutderived) is a member timer that lives with the object and measures from the last activity rather than from arming.
 

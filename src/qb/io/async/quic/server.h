@@ -18,30 +18,8 @@ class server : public endpoint_with_sessions<endpoint, Derived, StreamSession> {
     using handler_type = io_handler<Derived, StreamSession>;
 
 protected:
-    /// After each drain of the endpoint's events -- a read, the timer, a call that sends, credits, resets or stops --:
-    /// the streams sessions taken out of the registry left unended are settled, not only at another stream's event
-    /// (Huly QB-1283). `final`: a derived class cannot replace the settlement by declaring a drained() of
-    /// its own; its own work after a drain, sends included, goes in `settled()`.
-    void
-    drained() final {
-        handler_type::__settle_taken_out_streams__(static_cast<endpoint &>(*this), this->server_role());
-        settled();
-    }
-
-    /// After each drain of the endpoint's events, once the facade settled what sessions taken out of its registry left
-    /// unended: a derived class's work after a drain goes here, sends included -- `after_dispatch_events()` may not
-    /// send, and runs before the settlement (Huly QB-1283). What it throws is held as the reap's.
-    virtual void
-    settled() {}
     template <typename, typename>
     friend class io_handler;
-
-    /// The backend was replaced, or is started again after its close: every stream session, and every stream remembered
-    /// as ended, named its connections -- cleared (Huly QB-1283). `final`, as drained().
-    void
-    backend_replaced() noexcept final {
-        handler_type::clearSessions();
-    }
 
 public:
     using stream_session_type = StreamSession;
@@ -161,6 +139,34 @@ protected:
             handler_type::__tells__();
             static_cast<Derived &>(*this).on(ev);
         }
+    }
+
+    /// The streams that sessions taken out of the registry left unended are settled here, not only at another stream's
+    /// event, then the class is told: its work after a drain, sends included (Huly QB-1283). `final`: a class that
+    /// replaced it would leave them unended.
+    void
+    dispatch(event::drained const &ev) final {
+        handler_type::__settle_taken_out_streams__(static_cast<endpoint &>(*this), this->server_role());
+        constexpr bool heard = requires(Derived &derived, event::drained const &event) {
+            derived.on(event);
+            derived.on({event});
+        };
+        constexpr bool of_any_type =
+            requires(Derived &derived, detail::no_event<void> const &nothing, detail::no_event<event::drained> const &any) {
+                derived.on({nothing});
+                derived.on(any);
+            };
+        if constexpr (heard && !of_any_type) { // it has a handler for it (detail::no_event)
+            handler_type::__tells__();
+            static_cast<Derived &>(*this).on(ev);
+        }
+    }
+
+    /// Every stream session, and every stream remembered as ended, named the old backend's connections: cleared (Huly
+    /// QB-1283). `final`, as the one before.
+    void
+    dispatch(event::backend_replaced const &) noexcept final {
+        handler_type::clearSessions();
     }
 };
 
