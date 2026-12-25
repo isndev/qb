@@ -390,16 +390,14 @@ TEST(ListenerLazyLoop, AListenerOfOnesOwnBuildsItsLoopInItsConstructor) {
 }
 
 /**
- * @test (d) A callback deferred while the thread's listener has no loop is kept when the loop is built, and runs on
- *       the next `run()`, once.
- */
-/**
  * @test A timer started by hand on the loop a listener has just made counts from its start (Huly QB-1284)
  * @brief `ev_timer_start()` counts from the clock the loop read last, as it was made. The listener then calibrated the
  *        processor's counter for 200 us before it handed the loop over, and the timer fired that much early. Read from
  *        the timer itself -- the time it is due, less its delay --, on the loop's clock: it is not before the call that
  *        made the loop by less than the calibration, which that call holds whole. True whatever the host's load, for the
- *        thread's listener and for one of the program's own.
+ *        thread's listener and for one of the program's own. A first loop is made before anything is read: the process's
+ *        first one decides which clock `ev_clock_now()` reads, so a reading taken before it is of another clock when
+ *        this case runs first.
  */
 TEST(ListenerLazyLoop, ATimerStartedOnALoopJustMadeCountsFromItsStart) {
     constexpr double calibration = 200e-6;
@@ -412,6 +410,7 @@ TEST(ListenerLazyLoop, ATimerStartedOnALoopJustMadeCountsFromItsStart) {
         ev_timer_stop(loop, &timer);
         return from;
     };
+    std::thread([] { (void) listener::current.loop(); }).join(); // the clock is chosen
     std::thread([&] {
         const double before = ev_clock_now();
         const double from   = counts_from(listener::current.loop());
@@ -425,6 +424,10 @@ TEST(ListenerLazyLoop, ATimerStartedOnALoopJustMadeCountsFromItsStart) {
     }).join();
 }
 
+/**
+ * @test (d) A callback deferred while the thread's listener has no loop is kept when the loop is built, and runs on
+ *       the next `run()`, once.
+ */
 TEST(ListenerLazyLoop, ACallbackDeferredBeforeTheLoopRunsOnTheNextRun) {
     long blocks_at_defer = -1;
     int  ran_before_run  = -1;
