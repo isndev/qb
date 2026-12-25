@@ -26,7 +26,7 @@ namespace qb::io::async::quic::event {
 /// carries its Finished is written when the library gives it, by the read that completed the handshake, before
 /// `connected` is told, or by a later pass of the endpoint -- its timer --, when the library's pacer holds it (seen on
 /// paths of several milliseconds). A client that stops its loop at `connected` may then leave its server's handshake to
-/// that server's handshake timeout; so did 3.3.0.
+/// that server's handshake timeout, and one that closes there leaves that server its close alone; so did 3.3.0.
 struct connected {
     std::uint64_t connection_id = 0;
     std::string   negotiated_alpn;
