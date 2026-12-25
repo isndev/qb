@@ -81,7 +81,9 @@ check is what found the three masking bugs this scanner shipped without:
     qb/tests/io/unit/protocol/json-depth-guard.cpp:70 leaked its `{`/`}` into the depth count.
   * DIGIT SEPARATORS. `qb::duration max_delay{std::chrono::milliseconds{30'000}};`
     (qb/src/qb/io/async/coroutine/retry.h:88) -- the `'` read as a character-literal opener,
-    which blanked the two closing braces on that line and left the file permanently +2.
+    which blanked the two closing braces on that line and left the file permanently +2. The rule
+    that answered it took any `'` behind a letter for a separator, so the closing quote of `L'n'`
+    opened a literal and blanked the brace after it (Huly QB-1284): a number is read whole now.
   * PARENTHESIS TRACKING, inherited from check-header-linkage.py, which needs it to classify
     declaration heads and this script does not. A paren counter that gets stuck above zero
     stops counting braces entirely and freezes the depth silently. Dropped: braces inside
@@ -150,6 +152,7 @@ ALLOW_RE = re.compile(r"ns-include:\s*allow(?:\s+(?P<reason>\S.*))?$")
 NS_OPEN = re.compile(r"\bnamespace\b\s*(?P<name>[\w:]*)\s*$")
 CLASS_KEY = re.compile(r"\b(class|struct|union|enum)\b")
 IDENT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+PP_NUMBER_RE = re.compile(r"(?<!\w)\d(?:'\w|[eEpP][+-]|[\w.])*")
 
 
 def mask(src: str) -> str:
@@ -218,10 +221,10 @@ def mask(src: str) -> str:
                 blank(i, j)
                 i = j
                 continue
-        if c == "'" and i and src[i - 1] in IDENT_CHARS and i + 1 < n and src[i + 1] in IDENT_CHARS:
-            # A C++14 digit separator (`30'000`, `0xFF'FF`), not a character literal. Reading it
-            # as a quote swallows the rest of the line and everything it was balancing.
-            i += 1
+        if c.isdigit() and (number := PP_NUMBER_RE.match(src, i)):
+            # A number is read whole, its C++14 digit separators in it (`30'000`, `0xFF'FF`): any
+            # other `'` opens a character literal, behind a prefix (`L'n'`, `u8'x'`) as alone.
+            i = number.end()
             continue
         if c in "\"'":
             quote = c

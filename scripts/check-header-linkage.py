@@ -194,6 +194,7 @@ EXCLUDED_PARTS = ("/vendor/", "/qb/ev/", "/modules/", "/build/", "/tests/", "/th
                   "/.git/")
 
 ALLOW_RE = re.compile(r"header-linkage:\s*allow(?:\s+(?P<reason>\S.*))?$")
+PP_NUMBER_RE = re.compile(r"(?<!\w)\d(?:'\w|[eEpP][+-]|[\w.])*")
 
 CLASS_KEY = re.compile(r"\b(class|struct|union|enum)\b")
 # An attribute group that may sit in a class head: `alignas(`, `__declspec(`, `__attribute__((`, `[[`.
@@ -281,6 +282,9 @@ def mask(src: str) -> str:
                 if src[t] != "\n":
                     out[t] = " "
             i = j
+            continue
+        if c.isdigit() and (number := PP_NUMBER_RE.match(src, i)):
+            i = number.end()  # whole, its digit separators in it: a ' of `30'000` opens no literal
             continue
         if c in "\"'":
             quote = c

@@ -97,6 +97,7 @@ HEAD_RE = re.compile(r"\b(class|struct)\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\
 ACCESS_RE = re.compile(r"(public|private|protected)\s*:(?!:)")
 HANDLER_RE = re.compile(r"\bon\s*\(")
 ANNOTATION_RE = re.compile(r"//[^\n]*?handler-access:[ \t]*(\S[^\n]*)")
+PP_NUMBER_RE = re.compile(r"(?<!\w)\d(?:'\w|[eEpP][+-]|[\w.])*")
 # Words that end a type spelling without naming a parameter: `const Evt` has no parameter name.
 TYPE_WORDS = {"const", "volatile", "typename", "struct", "class", "unsigned", "signed", "long", "short"}
 
@@ -128,11 +129,10 @@ def strip_comments(src: str) -> str:
             end = n if end == -1 else end + len(m.group(1)) + 2
             out.append("".join("\n" if ch == "\n" else " " for ch in src[i:end]))
             i = end
+        elif c.isdigit() and (number := PP_NUMBER_RE.match(src, i)):
+            out.append(number.group())  # whole, its digit separators in it: any other ' opens a literal (L'n', u8'x')
+            i = number.end()
         elif c in "\"'":
-            if c == "'" and i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
-                out.append(c)  # digit separator: 1'000
-                i += 1
-                continue
             j = i + 1
             while j < n:
                 if src[j] == "\\":

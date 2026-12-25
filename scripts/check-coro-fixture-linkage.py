@@ -135,6 +135,9 @@ DECL_RE = re.compile(r"\b(?:class|struct)\s+([A-Za-z_]\w*)\s*(?:;|:|\{)")
 # `spawn(` immediately followed by a lambda literal.
 SPAWN_LAMBDA_RE = re.compile(r"\bspawn\s*\(\s*\[")
 
+# A number, its digit separators in it (`30'000`, `0xDE'AD'BE`): any other `'` opens a character literal.
+PP_NUMBER_RE = re.compile(r"(?<!\w)\d(?:'\w|[eEpP][+-]|[\w.])*")
+
 
 def strip_comments(src: str) -> str:
     """Blank out // and /* */ comments, preserving offsets and line count."""
@@ -153,9 +156,9 @@ def strip_comments(src: str) -> str:
             j = n if j == -1 else j + 2
             out.append("".join("\n" if ch == "\n" else " " for ch in src[i:j]))
             i = j
-        elif c == "'" and nxt.isalnum() and re.search(r"\b[0-9][0-9A-Za-z]*$", src[:i]):
-            out.append(c)  # C++ digit separator, not a character literal
-            i += 1
+        elif c.isdigit() and (number := PP_NUMBER_RE.match(src, i)):
+            out.append(number.group())
+            i = number.end()
         elif c in "\"'":
             quote = c
             j = i + 1

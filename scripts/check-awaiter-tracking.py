@@ -83,6 +83,7 @@ RETURN_RE = re.compile(r"\breturn\b")
 RESUME_RE = re.compile(r"(?:\.|->)\s*resume\s*\(")
 HEAD_NAME_RE = re.compile(r"\b(?:class|struct)\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)")
 ANNOTATION_RE = re.compile(r"awaiter-tracking:\s*(\S.*)")
+PP_NUMBER_RE = re.compile(r"(?<!\w)\d(?:'\w|[eEpP][+-]|[\w.])*")
 SPECIFIER_RE = re.compile(r"\s*(?:const\b|noexcept\b(?:\s*\([^()]*\))?|override\b|final\b|&&|&)")
 
 
@@ -113,11 +114,10 @@ def strip_comments(src: str) -> str:
             end = n if end == -1 else end + len(m.group(1)) + 2
             out.append("".join("\n" if ch == "\n" else " " for ch in src[i:end]))
             i = end
+        elif c.isdigit() and (number := PP_NUMBER_RE.match(src, i)):
+            out.append(number.group())  # whole, its digit separators in it: any other ' opens a literal (L'n', u8'x')
+            i = number.end()
         elif c in "\"'":
-            if c == "'" and i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
-                out.append(c)  # digit separator: 1'000
-                i += 1
-                continue
             j = i + 1
             while j < n:
                 if src[j] == "\\":
