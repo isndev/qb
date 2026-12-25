@@ -1400,10 +1400,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// returns: no frame of the registry around it (`send_under_a_frame()`). Not a send of one's own, nor one made on a
     /// class derived from that endpoint, whose `send_stream_data()` may be the program's.
     template <typename Send>
-    static constexpr bool sends_itself = false;
+    struct sends_itself : std::false_type {};
     template <typename Endpoint>
-    static constexpr bool sends_itself<endpoints_send<Endpoint>> =
-        detail::on_qbs_endpoint<Endpoint> && std::is_same_v<Endpoint, detail::endpoint_of<Endpoint>>;
+    struct sends_itself<endpoints_send<Endpoint>>
+        : std::bool_constant<detail::on_qbs_endpoint<Endpoint> && std::is_same_v<Endpoint, detail::endpoint_of<Endpoint>>> {};
 
     /// The hand-over of a facade: the session's output given to the endpoint (`drain_stream_output()`, which drops what
     /// a session whose stream is gone, or whose FIN went out, still has), then its stream reset with the refusal code 1
@@ -2562,7 +2562,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const auto sent = [&] {
             send(detail::session_part(session).connection_id(), detail::session_part(session).id(), chunk, false);
         };
-        if constexpr (sends_itself<std::remove_cvref_t<Send>>)
+        if constexpr (sends_itself<std::remove_cvref_t<Send>>::value)
             sent();
         else
             under_a_frame(self, sent);
