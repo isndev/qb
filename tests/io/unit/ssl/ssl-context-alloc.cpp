@@ -5,7 +5,9 @@
  * `Context::client()` and `Context::server()` make an SSL_CTX, then the state qb keeps on it, then the shared pointer
  * that owns it. Each allocation of a call is made to fail in turn, from the first, until a run reaches none -- the
  * control, which hands back a working context: a call that throws leaves no SSL_CTX behind, and one that returns a
- * context leaves none once that context is gone. The contexts alive are counted by OpenSSL itself, through the ex-data
+ * context leaves none once that context is gone. So do `Context::adopt()` and `Context::share()`, which wrap an SSL_CTX a
+ * program made, and `create_server_context()`, which makes one; and a context that failed is copied with its reason and
+ * asks for no memory. The contexts alive are counted by OpenSSL itself, through the ex-data
  * callbacks it runs as an SSL_CTX is made and as it is freed.
  *
  * Alone in its binary: the cases replace the global allocation functions to make the Nth allocation of the calling
@@ -21,12 +23,15 @@
 #include <cstddef>
 #include <filesystem>
 #include <new>
+#include <string>
+#include <utility>
 
 #include <openssl/ssl.h>
 
 #include <gtest/gtest.h>
 
 #include <qb/io/tcp/ssl/context.h>
+#include <qb/io/tcp/ssl/socket.h>
 
 #include "../../shared/ssl_fixtures.h"
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
@@ -72,7 +77,8 @@ class SslContextAlloc : public ::testing::Test {
 protected:
     static void
     SetUpTestSuite() {
-        ASSERT_GE(SSL_CTX_get_ex_new_index(0, nullptr, &context_made, nullptr, &context_freed), 0);
+        static const int counted = SSL_CTX_get_ex_new_index(0, nullptr, &context_made, nullptr, &context_freed);
+        ASSERT_GE(counted, 0);                // once a process, however many times the suite is run: a second index counts each one twice
         static_cast<void>(Context::client()); // OpenSSL's own set-up, and the index of qb's state, before the first count
     }
 
@@ -117,6 +123,14 @@ protected:
         }
         EXPECT_GE(refused, 2) << "the premise: the state and the shared pointer are both asked for";
     }
+
+    /// An SSL_CTX the case makes with OpenSSL, as a program that hands one over does.
+    static SSL_CTX *
+    raw_context() {
+        SSL_CTX *const raw = SSL_CTX_new(TLS_client_method());
+        EXPECT_NE(raw, nullptr);
+        return raw;
+    }
 };
 
 TEST_F(SslContextAlloc, AClientContextRefusedAnAllocationIsFreed) {
@@ -128,6 +142,88 @@ TEST_F(SslContextAlloc, AServerContextRefusedAnAllocationIsFreed) {
     const std::filesystem::path cert = qb::io::test::ssl_resource_path("cert.pem");
     const std::filesystem::path key  = qb::io::test::ssl_resource_path("key.pem");
     each_allocation_refused([&] { return Context::server(cert, key); });
+}
+
+// The reference a program hands over is freed with the wrap that is refused...
+TEST_F(SslContextAlloc, AnAdoptedContextRefusedAnAllocationIsFreed) {
+    each_allocation_refused([] {
+        const int after = std::exchange(countdown, -1); // the program's own call is not refused
+        SSL_CTX  *raw   = raw_context();
+        countdown       = after;
+        return Context::adopt(raw);
+    });
+}
+
+// ... and the one it shares stays its own.
+TEST_F(SslContextAlloc, ASharedContextRefusedAnAllocationIsItsOwnersStill) {
+    const int      before = alive.load();
+    SSL_CTX *const raw    = raw_context();
+    int            threw  = 0;
+    for (int nth = 0;; ++nth) {
+        ASSERT_LT(nth, max_allocations) << "the control was never reached";
+        fired     = false;
+        countdown = nth;
+        try {
+            const Context shared = Context::share(raw);
+            countdown            = -1;
+            EXPECT_EQ(shared.native(), raw);
+        } catch (std::bad_alloc const &) {
+            ++threw;
+        }
+        countdown = -1;
+        EXPECT_EQ(alive.load(), before + 1) << "allocation " << nth << " refused: the owner's context is gone";
+        if (!fired)
+            break;
+    }
+    EXPECT_GE(threw, 1) << "the premise: a wrap asks for memory";
+    SSL_CTX_free(raw);
+    EXPECT_EQ(alive.load(), before) << "a refused wrap kept a reference";
+}
+
+// The free function that makes a server's SSL_CTX reads two files under names it makes.
+TEST_F(SslContextAlloc, AServersRawContextRefusedAnAllocationIsFreed) {
+    ASSERT_TRUE(qb::io::test::require_ssl_files());
+    const std::filesystem::path cert  = qb::io::test::ssl_resource_path("cert.pem");
+    const std::filesystem::path key   = qb::io::test::ssl_resource_path("key.pem");
+    int                         threw = 0;
+    for (int nth = 0;; ++nth) {
+        ASSERT_LT(nth, max_allocations) << "the control was never reached";
+        const int before = alive.load();
+        fired            = false;
+        countdown        = nth;
+        try {
+            SSL_CTX *const made = qb::io::ssl::create_server_context(TLS_server_method(), cert, key);
+            countdown           = -1;
+            EXPECT_TRUE(made != nullptr || fired);
+            SSL_CTX_free(made);
+        } catch (std::bad_alloc const &) {
+            ++threw;
+        }
+        countdown = -1;
+        EXPECT_EQ(alive.load(), before) << "allocation " << nth << " refused: an SSL_CTX was left to nobody";
+        if (!fired)
+            break;
+    }
+    EXPECT_GE(threw, 1) << "the premise: a file's name asks for memory";
+}
+
+// A context that failed is copied with what it says, and the copy asks for no memory: Context's copy is noexcept.
+TEST_F(SslContextAlloc, AFailedContextIsCopiedWithoutMemory) {
+    const Context failed = Context::server("no-certificate-of-this-name.pem", "no-key-of-this-name.pem");
+    ASSERT_FALSE(failed.ok());
+    const std::string says = failed.error();
+    ASSERT_FALSE(says.empty());
+    Context assigned = Context::client();
+    fired            = false;
+    countdown        = 0;
+    const Context copy(failed);
+    assigned  = failed;
+    countdown = -1;
+    EXPECT_FALSE(fired) << "a copy asked for memory";
+    EXPECT_FALSE(copy.ok());
+    EXPECT_EQ(copy.error(), says);
+    EXPECT_FALSE(assigned.ok());
+    EXPECT_EQ(assigned.error(), says);
 }
 
 } // namespace ssl_context_alloc_test

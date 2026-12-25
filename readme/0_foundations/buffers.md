@@ -197,21 +197,21 @@ Two rules make the arena lock-free and guard-free, and both are the engine's own
 
 ### Streams
 
-Every `qb-io` stream holds two `pipe<char>`s — `input_buffer_type` and `output_buffer_type` are both `qb::allocator::pipe<char>` (`src/qb/io/stream.h:134`, `:309`) — and the cursor operations map one-to-one onto what a socket does to them:
+Every `qb-io` stream holds two `pipe<char>`s — `input_buffer_type` and `output_buffer_type` are both `qb::allocator::pipe<char>` (`src/qb/io/stream.h:135`, `:310`) — and the cursor operations map one-to-one onto what a socket does to them:
 
 | Stream event | Pipe call |
 |---|---|
-| a read is about to happen | `allocate_back(read_size)` reserves the landing zone (`src/qb/io/stream.h:247`) |
-| the read returned fewer bytes than reserved | `free_back(unused)` retracts the tail (`src/qb/io/stream.h:249`) |
-| the protocol consumed one framed message | `free_front(size)` retires it (`src/qb/io/stream.h:264`) |
-| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:403`) |
-| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:405`) |
+| a read is about to happen | `allocate_back(read_size)` reserves the landing zone (`src/qb/io/stream.h:248`) |
+| the read returned fewer bytes than reserved | `free_back(unused)` retracts the tail (`src/qb/io/stream.h:250`) |
+| the protocol consumed one framed message | `free_front(size)` retires it (`src/qb/io/stream.h:265`) |
+| a write drained part of the output buffer | `free_front(written)` advances past it (`src/qb/io/stream.h:404`) |
+| a write drained all of it | `reset()` — both cursors to zero (`src/qb/io/stream.h:406`) |
 
-The partial-write case is where the cursor model pays for itself, and the alternative was measured rather than reasoned about. `free_front` is O(1), and `begin()`/`size()` stay correct at the new offset, so the next `write()` resumes exactly where the socket stopped. Compacting on every partial write instead would `memmove` every byte still pending on **every** turn, making one large payload quadratic: a 64 MB body flushed 64 KiB at a time moves 32 GB and burns 728 ms of loop time — all of it stolen from the actors sharing that core (`src/qb/io/stream.h:393-401`).
+The partial-write case is where the cursor model pays for itself, and the alternative was measured rather than reasoned about. `free_front` is O(1), and `begin()`/`size()` stay correct at the new offset, so the next `write()` resumes exactly where the socket stopped. Compacting on every partial write instead would `memmove` every byte still pending on **every** turn, making one large payload quadratic: a 64 MB body flushed 64 KiB at a time moves 32 GB and burns 728 ms of loop time — all of it stolen from the actors sharing that core (`src/qb/io/stream.h:394-402`).
 
 What the retired prefix costs is bounded and self-correcting, which is the other half of the same comment: the next `publish()` calls `allocate_back`, which compacts once `_begin` has passed half the capacity and grows otherwise — and it only grows when the *live* bytes already fill half the block. A stream that is continuously published into while it drains settles at about 4× the bytes in flight, and settles there; it does not creep.
 
-One more place shows the third cursor operation. On end-of-file the stream compacts explicitly rather than waiting for `allocate_back` to decide: empty buffer → `reset()`, non-empty → `reorder()` (`src/qb/io/stream.h:274-277`).
+One more place shows the third cursor operation. On end-of-file the stream compacts explicitly rather than waiting for `allocate_back` to decide: empty buffer → `reset()`, non-empty → `reorder()` (`src/qb/io/stream.h:275-278`).
 
 ## Memory: it grows, and it does not come back
 

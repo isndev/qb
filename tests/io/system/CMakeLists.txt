@@ -385,7 +385,8 @@ if (QB_HAS_SSL)
                 qb-io-test-system-quic-endpoint-loop
                 qb-io-test-system-quic-endpoint-loop-shipped
                 qb-io-test-system-quic-endpoint-static-exit
-                qb-io-test-system-quic-native-alloc-failure)
+                qb-io-test-system-quic-native-alloc-failure
+                qb-io-test-system-socket-refused-allocation)
             if (TARGET ${_ssl_dep})
                 add_dependencies(${_ssl_dep} generate_ssl_certs)
             endif ()
@@ -573,6 +574,8 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address")))
     AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
     qb_add_test(MODULE qb-io TIER system NAME connector-alloc SOURCES tcp/connector-alloc.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
+    # Each allocation of a socket's call fails in turn: an error or std::bad_alloc, never the program's end. The same gate.
+    qb_add_test(MODULE qb-io TIER system NAME socket-refused-allocation SOURCES tcp/socket-refused-allocation.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 endif ()
 # Huly QB-1284: the loop's kill of the connector's watcher at every moment of a connect.
 qb_add_test(MODULE qb-io TIER system NAME connector-kill SOURCES tcp/connector-kill.cpp DEFINES "QB_TEST_EV_SOURCE_DIR=\"${QB_ROOT_DIR}/src/qb/ev\"" DEPENDS ${PROJECT_NAME} REQUIRES ssl network)

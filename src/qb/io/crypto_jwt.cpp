@@ -26,6 +26,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -469,7 +470,7 @@ jwt::decode(const std::string &token) {
     try {
         std::string header_b64 = base64url_to_base64(parts[0]);
         token_parts.header     = crypto::base64::decode(header_b64);
-    } catch (const std::exception &) {
+    } catch (const std::runtime_error &) {
         throw std::runtime_error("Invalid JWT header encoding");
     }
 
@@ -477,7 +478,7 @@ jwt::decode(const std::string &token) {
     try {
         std::string payload_b64 = base64url_to_base64(parts[1]);
         token_parts.payload     = crypto::base64::decode(payload_b64);
-    } catch (const std::exception &) {
+    } catch (const std::runtime_error &) {
         throw std::runtime_error("Invalid JWT payload encoding");
     }
 
@@ -503,21 +504,10 @@ jwt::verify(const std::string &token, const VerifyOptions &options) {
         std::string signature_b64url = parts[2];
 
         // Decode header
-        std::string header_b64 = base64url_to_base64(header_b64url);
-        std::string header_str;
-        try {
-            header_str = crypto::base64::decode(header_b64);
-        } catch (const std::exception &) {
-            return ValidationResult(ValidationError::INVALID_FORMAT);
-        }
+        const std::string header_str = crypto::base64::decode(base64url_to_base64(header_b64url));
 
         // Parse header
-        json header_json;
-        try {
-            header_json = json::parse(header_str);
-        } catch (const std::exception &) {
-            return ValidationResult(ValidationError::INVALID_FORMAT);
-        }
+        json header_json = json::parse(header_str);
 
         // Verify algorithm
         if (!header_json.contains("alg")) {
@@ -532,32 +522,14 @@ jwt::verify(const std::string &token, const VerifyOptions &options) {
         }
 
         // Decode payload
-        std::string payload_b64 = base64url_to_base64(payload_b64url);
-        std::string payload_str;
-        try {
-            payload_str = crypto::base64::decode(payload_b64);
-        } catch (const std::exception &) {
-            return ValidationResult(ValidationError::INVALID_FORMAT);
-        }
+        const std::string payload_str = crypto::base64::decode(base64url_to_base64(payload_b64url));
 
         // Parse payload
-        json payload_json;
-        try {
-            payload_json = json::parse(payload_str);
-        } catch (const std::exception &) {
-            return ValidationResult(ValidationError::INVALID_FORMAT);
-        }
+        json payload_json = json::parse(payload_str);
 
         // Verify signature
-        std::string signature_data = header_b64url + "." + payload_b64url;
-        std::string signature_b64  = base64url_to_base64(signature_b64url);
-        std::string signature_str;
-
-        try {
-            signature_str = crypto::base64::decode(signature_b64);
-        } catch (const std::exception &) {
-            return ValidationResult(ValidationError::INVALID_FORMAT);
-        }
+        const std::string signature_data = header_b64url + "." + payload_b64url;
+        const std::string signature_str  = crypto::base64::decode(base64url_to_base64(signature_b64url));
 
         std::vector<unsigned char> signature(signature_str.begin(), signature_str.end());
 
@@ -699,7 +671,9 @@ jwt::verify(const std::string &token, const VerifyOptions &options) {
 
         return result;
 
-    } catch (const std::exception &) {
+    } catch (const std::bad_alloc &) {
+        throw;                         // the token was not judged
+    } catch (const std::exception &) { // a part that is no JSON, a claim of another type
         return ValidationResult(ValidationError::INVALID_FORMAT);
     }
 }

@@ -28,6 +28,7 @@
 #include <chrono>
 #include <ctime>
 #include <iomanip>
+#include <new>
 #include <qb/io/crypto.h>
 #include <qb/json.h>
 #include <qb/system/parse.h>
@@ -301,8 +302,10 @@ crypto::verify_token(const std::string &token, const std::vector<unsigned char> 
         // Return the payload
         return token_data["payload"].get<std::string>();
 
+    } catch (const std::bad_alloc &) {
+        throw; // the token was not judged
     } catch (const std::exception &) {
-        return ""; // Any exception results in token rejection
+        return ""; // Any other exception results in token rejection
     }
 }
 
@@ -444,10 +447,9 @@ crypto::hash_password(const std::string &password, Argon2Variant variant) {
     std::string salt_base64 = base64_encode(salt.data(), salt.size());
     std::string hash_base64 = base64_encode(hash_bytes.data(), hash_bytes.size());
 
-    std::stringstream ss;
-    ss << "$pbkdf2-sha256$i=" << iterations << "$" << salt_base64 << "$" << hash_base64;
-
-    return ss.str();
+    // Never through a stream: it keeps a refused allocation to itself, and the hash comes out cut short as if it were
+    // whole; it groups the digits of a number as the program's locale does (Huly QB-1284).
+    return "$pbkdf2-sha256$i=" + std::to_string(iterations) + "$" + salt_base64 + "$" + hash_base64;
 #endif
 }
 
@@ -612,6 +614,8 @@ crypto::encrypt_with_metadata(const std::vector<unsigned char> &plaintext, const
 
         return output.dump();
 
+    } catch (const std::bad_alloc &) {
+        throw;
     } catch (const std::exception &e) {
         throw std::runtime_error("Encryption with metadata failed: " + std::string(e.what()));
     }
@@ -655,8 +659,10 @@ crypto::decrypt_with_metadata(const std::string &ciphertext, const std::vector<u
 
         return std::make_pair(std::move(*plaintext), std::move(metadata));
 
+    } catch (const std::bad_alloc &) {
+        throw; // the envelope was not judged
     } catch (const std::exception &) {
-        return std::nullopt; // Any exception results in decryption failure
+        return std::nullopt; // Any other exception results in decryption failure
     }
 }
 

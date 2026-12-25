@@ -101,7 +101,7 @@ public:
      *
      * Creates a new acceptor with the accept protocol.
      */
-    acceptor() noexcept
+    acceptor()
         : base_t(new Protocol(*this)) {}
 
     /**

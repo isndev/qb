@@ -91,7 +91,7 @@ socket::bind(qb::io::endpoint const &ep) noexcept {
 }
 
 int
-socket::bind(io::uri const &u) noexcept {
+socket::bind(io::uri const &u) noexcept try {
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -101,6 +101,8 @@ socket::bind(io::uri const &u) noexcept {
             return bind(io::endpoint().as_un(path.c_str()));
     }
     return -1;
+} catch (...) {
+    return qb::detail::no_memory_for_a_name();
 }
 
 std::vector<qb::io::endpoint>
@@ -191,7 +193,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port) noexcept {
     try {
         return connect(resolve_endpoints(af, host, port));
     } catch (...) {
-        return -1; // the address list could not be allocated
+        return qb::detail::no_memory_for_a_name(); // the address list could not be allocated
     }
 }
 
@@ -200,7 +202,7 @@ socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration 
     try {
         return connect(resolve_endpoints(af, host, port), wtimeout);
     } catch (...) {
-        return -1;
+        return qb::detail::no_memory_for_a_name();
     }
 }
 
@@ -227,7 +229,7 @@ socket::connect(qb::io::endpoint const &ep, qb::duration wtimeout) noexcept {
 }
 
 int
-socket::connect(uri const &u) noexcept {
+socket::connect(uri const &u) noexcept try {
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -237,10 +239,12 @@ socket::connect(uri const &u) noexcept {
             return connect(qb::io::endpoint().as_un(path.c_str())); // its octets as they are: no path reads them
     }
     return -1;
+} catch (...) {
+    return qb::detail::no_memory_for_a_name();
 }
 
 int
-socket::connect(uri const &u, qb::duration wtimeout) noexcept {
+socket::connect(uri const &u, qb::duration wtimeout) noexcept try {
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -250,6 +254,8 @@ socket::connect(uri const &u, qb::duration wtimeout) noexcept {
             return connect(qb::io::endpoint().as_un(path.c_str()), wtimeout);
     }
     return -1;
+} catch (...) {
+    return qb::detail::no_memory_for_a_name();
 }
 
 int
@@ -291,7 +297,7 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
         }
         return ret;
     } catch (...) {
-        return -1;
+        return qb::detail::no_memory_for_a_name();
     }
 }
 
@@ -309,7 +315,7 @@ socket::n_connect(qb::io::endpoint const &ep) noexcept {
 }
 
 int
-socket::n_connect(uri const &u) noexcept {
+socket::n_connect(uri const &u) noexcept try {
     switch (u.af()) {
         case AF_INET:
         case AF_INET6:
@@ -319,6 +325,8 @@ socket::n_connect(uri const &u) noexcept {
             return n_connect(qb::io::endpoint().as_un(path.c_str()));
     }
     return -1;
+} catch (...) {
+    return qb::detail::no_memory_for_a_name();
 }
 
 int
