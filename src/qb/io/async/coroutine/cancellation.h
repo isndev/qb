@@ -725,9 +725,11 @@ struct cancellation_awaiter {
         return token.is_cancelled();
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        wait.foreign.prepare(h);
         wait.handle = h;
         (void) token.link(_hook);
         return true;
@@ -785,9 +787,11 @@ struct yield_awaiter {
         return false;
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        wait.foreign.prepare(h);
         wait.handle = h;
         wait.yield();
         return true;
@@ -898,9 +902,11 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
+        template <typename Promise>
         QB_GNU_ALWAYS_INLINE bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            state->continuation.foreign.prepare(h);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
@@ -1048,9 +1054,11 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
+        template <typename Promise>
         QB_GNU_ALWAYS_INLINE bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            state->continuation.foreign.prepare(h);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
@@ -1176,9 +1184,9 @@ struct sleep_or_cancel {
         return token.is_cancelled();
     }
 
-    // awaiter-tracking: delegates to timer_awaiter::await_suspend, which records the suspension
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: the timer records the suspension
         timer.emplace(duration, detail::thread_listener_loop());
         timer->await_suspend(h);
         (void) token.link(_hook);
@@ -1302,9 +1310,11 @@ struct with_deadline_timeout_awaiter {
         return false;
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        state->wait.foreign.prepare(h);
         state->wait.handle = h;
         (void) token.link(_hook);
 

@@ -218,6 +218,24 @@ void report_abandoned_coroutine_frames(std::size_t count, void const *scheduler,
 // [, align_val_t]) only under __cpp_sized_deallocation, and clang leaves that off (<= 18).
 namespace detail {
 
+// Every system block can supply one queued frame on each scheduler. A bucket hit
+// reuses that place. A foreign wait borrows one until its awaiter goes away.
+struct foreign_wait;
+struct wake_budget {
+    QB_ABI_ANCHOR static inline thread_local std::size_t         bound   = 0;
+    QB_ABI_ANCHOR static inline thread_local CoroutineScheduler *first   = nullptr;
+    QB_ABI_ANCHOR static inline thread_local CoroutineScheduler *standby = nullptr;
+
+    static inline void acquire();
+    // A frame may end on another thread than the one that made it: that thread's pool keeps the block, and its place
+    // stays counted where it was taken. The thread that ends it may have counted none.
+    static void
+    release() noexcept {
+        if (bound != 0)
+            --bound;
+    }
+};
+
 class CoroutineFrameAllocator {
 public:
     // Cache line: a frame may hold a qb::Event (QB_LOCKFREE_CACHELINE_ALIGNMENT) in its promise or across a suspension,
@@ -269,6 +287,7 @@ public:
         // freed memory / re-leak the block. allocate() mirrors this for `idx`, so
         // the size matches the aligned ::operator new used on the fallback path.
         if (idx == 0 || idx > kMaxBucket || !pool_alive()) {
+            wake_budget::release();
             ::operator delete(p, std::align_val_t{kAlign});
             return;
         }
@@ -280,10 +299,32 @@ public:
     /// Keep empty-bucket and oversized allocation out of the coroutine ramp. Tracking is owned by the awaiters.
     [[nodiscard]] static QB_NOINLINE void *
     allocate_slow(std::size_t size) {
-        const std::size_t idx = bucket_index(size);
-        if (idx == 0 || idx > kMaxBucket)
-            return ::operator new(size, std::align_val_t{kAlign});
-        return ::operator new(idx * kAlign, std::align_val_t{kAlign});
+        const std::size_t idx   = bucket_index(size);
+        void             *block = nullptr;
+        try {
+            block = ::operator new(idx == 0 || idx > kMaxBucket ? size : idx * kAlign, std::align_val_t{kAlign});
+            wake_budget::acquire();
+            return block;
+        } catch (...) {
+            --live_frames;
+            ::operator delete(block, std::align_val_t{kAlign});
+            throw;
+        }
+    }
+
+    // Only asynchronous promises need a place. A synchronous generator can
+    // move to another thread and never enters a scheduler.
+    [[nodiscard]] static QB_NOINLINE void *
+    allocate_aligned_promise(std::size_t size, std::size_t alignment) {
+        auto *frame = allocate_realigned(size, alignment);
+        try {
+            wake_budget::acquire();
+        } catch (...) {
+            deallocate_realigned(frame);
+            throw;
+        }
+        ++live_frames;
+        return frame;
     }
 
     /// A frame aligned to `alignment` (a power of two) where the pool cannot place it: generator<T>'s, a value that may
@@ -293,6 +334,8 @@ public:
     /// Counts nothing in live_frames.
     [[nodiscard]] static void *
     allocate_realigned(std::size_t size, std::size_t alignment) {
+        if (size > ~std::size_t{} - alignment)
+            throw std::bad_alloc{};
         auto *const block = static_cast<char *>(::operator new(size + alignment));
         auto *const frame = block + (alignment - (reinterpret_cast<std::uintptr_t>(block) & (alignment - 1)));
         // block is at least 8-aligned, so the step is 8 to `alignment` bytes: room for the word below the frame
@@ -351,6 +394,7 @@ private:
                 // (i + 1) * kAlign is the block size, deliberately NOT passed: see above.
                 while (p) {
                     void *next = *static_cast<void **>(p);
+                    wake_budget::release();
                     ::operator delete(p, std::align_val_t{kAlign});
                     p = next;
                 }
@@ -373,35 +417,43 @@ private:
 // A promise aligned past kAlign -- a task<T> or async_generator<T> of a T aligned past the cache line -- cannot take a
 // pool block: its frame is a realigned block (allocate_realigned), counted in live_frames as a pooled one is, freed by
 // both deletes alike. At or below kAlign the operators are what they were (Huly QB-1246). Pasted in a class named promise_type.
-#define QB_CORO_PROMISE_POOLED_NEW_DELETE()                                                                                      \
-    static void *operator new(std::size_t sz) {                                                                                  \
-        if constexpr (alignof(promise_type) > ::qb::io::async::detail::CoroutineFrameAllocator::kAlign) {                        \
-            void *const frame = ::qb::io::async::detail::CoroutineFrameAllocator::allocate_realigned(sz, alignof(promise_type)); \
-            ++::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                                     \
-            return frame;                                                                                                        \
-        } else                                                                                                                   \
-            return ::qb::io::async::detail::CoroutineFrameAllocator::allocate(sz);                                               \
-    }                                                                                                                            \
-    static void operator delete(void *p, std::size_t sz) noexcept {                                                              \
-        if constexpr (alignof(promise_type) > ::qb::io::async::detail::CoroutineFrameAllocator::kAlign) {                        \
-            static_cast<void>(sz);                                                                                               \
-            --::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                                     \
-            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate_realigned(p);                                           \
-        } else                                                                                                                   \
-            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate(p, sz);                                                 \
-    }                                                                                                                            \
-    static void operator delete(void *p) noexcept {                                                                              \
-        if constexpr (alignof(promise_type) > ::qb::io::async::detail::CoroutineFrameAllocator::kAlign) {                        \
-            --::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                                     \
-            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate_realigned(p);                                           \
-        } else {                                                                                                                 \
-            /* Unsized delete fallback (used when sized-deallocation is off).   */                                               \
-            /* We cannot recover the original bucket index, so we surrender the */                                               \
-            /* block to the global allocator — correct but slower. Modern C++20 */                                               \
-            /* compilers default to sized deallocation, so this path is cold.   */                                               \
-            /* Match allocate()'s aligned ::operator new.                       */                                               \
-            ::operator delete(p, std::align_val_t{::qb::io::async::detail::CoroutineFrameAllocator::kAlign});                    \
-        }                                                                                                                        \
+#define QB_CORO_PROMISE_POOLED_NEW_DELETE()                                                                   \
+                                                                                                              \
+private:                                                                                                      \
+    friend struct ::qb::io::async::detail::foreign_wait;                                                      \
+    using qb_frame_allocator = ::qb::io::async::detail::CoroutineFrameAllocator;                              \
+                                                                                                              \
+public:                                                                                                       \
+    static void *operator new(std::size_t sz) {                                                               \
+        if constexpr (alignof(promise_type) > qb_frame_allocator::kAlign)                                     \
+            return qb_frame_allocator::allocate_aligned_promise(sz, alignof(promise_type));                   \
+        else                                                                                                  \
+            return qb_frame_allocator::allocate(sz);                                                          \
+    }                                                                                                         \
+    static void operator delete(void *p, std::size_t sz) noexcept {                                           \
+        if constexpr (alignof(promise_type) > ::qb::io::async::detail::CoroutineFrameAllocator::kAlign) {     \
+            static_cast<void>(sz);                                                                            \
+            ::qb::io::async::detail::wake_budget::release();                                                  \
+            --::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                  \
+            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate_realigned(p);                        \
+        } else                                                                                                \
+            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate(p, sz);                              \
+    }                                                                                                         \
+    static void operator delete(void *p) noexcept {                                                           \
+        if constexpr (alignof(promise_type) > ::qb::io::async::detail::CoroutineFrameAllocator::kAlign) {     \
+            ::qb::io::async::detail::wake_budget::release();                                                  \
+            --::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                  \
+            ::qb::io::async::detail::CoroutineFrameAllocator::deallocate_realigned(p);                        \
+        } else {                                                                                              \
+            ::qb::io::async::detail::wake_budget::release();                                                  \
+            --::qb::io::async::detail::CoroutineFrameAllocator::live_frames;                                  \
+            /* Unsized delete fallback (used when sized-deallocation is off).   */                            \
+            /* We cannot recover the original bucket index, so we surrender the */                            \
+            /* block to the global allocator — correct but slower. Modern C++20 */                            \
+            /* compilers default to sized deallocation, so this path is cold.   */                            \
+            /* Match allocate()'s aligned ::operator new.                       */                            \
+            ::operator delete(p, std::align_val_t{::qb::io::async::detail::CoroutineFrameAllocator::kAlign}); \
+        }                                                                                                     \
     }
 
 /**

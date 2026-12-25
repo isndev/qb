@@ -79,7 +79,7 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
   `qb::io::async::cancelled_error` (`qb/src/qb/core/Actor.h:1508-1512`).
 - **Timeouts throw.** A relative `qb::duration` timeout that elapses throws
   `qb::io::async::timeout_error`. A `timeout <= 0` waits indefinitely (until reply or kill)
-  (`qb/src/qb/core/patterns/request.h:300-304`).
+  (`qb/src/qb/core/patterns/request.h:306-310`).
 - **A timeout costs the same whatever the others pending.** It is a deadline of the core's own
   clock: arming it puts it in the core's list, in order, when at most 4 of the list's deadlines fall
   after it -- requests that share one timeout, with or without one longer request armed before them,
@@ -109,42 +109,42 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::Request<Resp>` | `struct Request : qb::AskEvent { using response_type = Resp; Resp response{}; }` | `request.h:74-78` |
-| `qb::ask` | `ask_operation<E> ask(ScopedCoroContext ctx, ActorId target, E req, qb::duration timeout)` | `request.h:317-321` |
-| `qb::ask_operation<E>` | the exchange as an awaitable in the awaiting frame — `co_await` yields `E`; converts to `task<E>` (rvalue) | `request.h:110-180` |
-| `qb::ask<E>` (emplace) | `ask_emplace_operation<E, Args...> ask(ScopedCoroContext ctx, ActorId target, qb::duration timeout, Args... args)` — `E` explicit, the request is constructed in the pipe slot | `request.h:350-354` |
-| `qb::ask_emplace_operation<E, Args...>` | the emplace form's operation — holds the arguments, builds `E` in the slot at `await_suspend()` | `request.h:193-262` |
-| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(fn(e)))` | `request.h:469-476` |
-| `qb::deadline` | `struct deadline { std::uint64_t at_ns{0}; }` | `request.h:364-366` |
-| `qb::deadline_at` | `deadline deadline_at(qb::mono_time when) noexcept` (since 3.4) | `request.h:380-384` |
-| `qb::deadline_in` | `deadline deadline_in(ScopedCoroContext ctx, qb::duration dur) noexcept` | `request.h:387-390` |
-| `qb::remaining` | `qb::duration remaining(deadline dl, ScopedCoroContext ctx) noexcept` | `request.h:393-398` |
-| `qb::ask_by` | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, E req, deadline dl)` | `request.h:422-430` |
-| `qb::ask_by<E>` (emplace) | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, deadline dl, Args... args)` | `request.h:437-444` |
+| `qb::ask` | `ask_operation<E> ask(ScopedCoroContext ctx, ActorId target, E req, qb::duration timeout)` | `request.h:323-327` |
+| `qb::ask_operation<E>` | the exchange as an awaitable in the awaiting frame — `co_await` yields `E`; converts to `task<E>` (rvalue) | `request.h:110-183` |
+| `qb::ask<E>` (emplace) | `ask_emplace_operation<E, Args...> ask(ScopedCoroContext ctx, ActorId target, qb::duration timeout, Args... args)` — `E` explicit, the request is constructed in the pipe slot | `request.h:356-360` |
+| `qb::ask_emplace_operation<E, Args...>` | the emplace form's operation — holds the arguments, builds `E` in the slot at `await_suspend()` | `request.h:196-268` |
+| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(fn(e)))` | `request.h:475-482` |
+| `qb::deadline` | `struct deadline { std::uint64_t at_ns{0}; }` | `request.h:370-372` |
+| `qb::deadline_at` | `deadline deadline_at(qb::mono_time when) noexcept` (since 3.4) | `request.h:386-390` |
+| `qb::deadline_in` | `deadline deadline_in(ScopedCoroContext ctx, qb::duration dur) noexcept` | `request.h:393-396` |
+| `qb::remaining` | `qb::duration remaining(deadline dl, ScopedCoroContext ctx) noexcept` | `request.h:399-404` |
+| `qb::ask_by` | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, E req, deadline dl)` | `request.h:428-436` |
+| `qb::ask_by<E>` (emplace) | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, deadline dl, Args... args)` | `request.h:443-450` |
 
 - `ask` stamps a fresh correlation id, `push_to`s the request, and `co_await`s a single custom
   awaiter that handles correlation, timeout and cancel-on-kill with no detached helper
-  (`request.h:317-321`). Returns `task<E>` resolving to the filled response event; throws
-  `timeout_error` / `cancelled_error` (`request.h:299-308`).
-- `ask<E>(ctx, target, timeout, args...)` is the **emplace** form (`request.h:350-354`): `E` is named
+  (`request.h:323-327`). Returns `task<E>` resolving to the filled response event; throws
+  `timeout_error` / `cancelled_error` (`request.h:305-314`).
+- `ask<E>(ctx, target, timeout, args...)` is the **emplace** form (`request.h:356-360`): `E` is named
   explicitly and the request is constructed from `args` directly in the outgoing pipe slot —
   `ctx.push_to<E>(target, args...)` returns the slot, and only the correlation id is stamped after.
   Every `qb::Event` is cache-line aligned, so the by-value form moves a ≥ 64-byte object twice
   before it reaches the pipe (the caller's temporary into the operation, the operation into the slot),
   and the first of those copies reads back with 16-byte loads the header fields the constructor
-  just wrote with narrow stores — a store-forwarding stall on every ask (`request.h:338-345`).
+  just wrote with narrow stores — a store-forwarding stall on every ask (`request.h:344-351`).
   `Args` are taken **by value** and moved: a `task` is lazy, so a reference parameter would name the
-  caller's temporaries at a moment they may already be gone (`request.h:330-332`). Prefer it when
+  caller's temporaries at a moment they may already be gone (`request.h:336-338`). Prefer it when
   the request is built from a handful of values; keep the by-value form for a request you already
   hold (retry loops, fan-out). `ask_by<E>(ctx, target, dl, args...)` is its deadline twin
-  (`request.h:437-444`).
+  (`request.h:443-450`).
   Every one of these pattern coroutines opens with `qb::io::async::pin_frame_copy(req)`: clang older than 22 lays
   a never-written by-value parameter out at the wrong alignment on x86-64 Linux and Intel macOS (LLVM
   issue 159571) — the shield, and the rule for a coroutine of your own, are in
-  [the coroutine chapter](../3_qb_io/coroutines.md) (`request.h:269`, `coroutine/utils.h:399`). `qb::ask` itself
+  [the coroutine chapter](../3_qb_io/coroutines.md) (`request.h:275`, `coroutine/utils.h:399`). `qb::ask` itself
   is no coroutine since 3.2: it returns the exchange as an awaitable that lives in the awaiting frame —
   `ask_operation<E>` holds the context, the target, the request and the timeout, engages the `ask_awaiter` in
-  place at `await_suspend()` and hands the reply over with one move (`request.h:110-180`, the emplace form's
-  `ask_emplace_operation` at `request.h:193-262`). Nothing is sent until it is awaited, a cancelled scope sends
+  place at `await_suspend()` and hands the reply over with one move (`request.h:110-183`, the emplace form's
+  `ask_emplace_operation` at `request.h:196-268`). Nothing is sent until it is awaited, a cancelled scope sends
   nothing, and it converts to `task<E>` (rvalue) where a task is needed — `task<E> t = qb::ask(...)`, an
   `emplace_back` into a `std::vector<task<E>>` (the `ask_all` shape), while the variadic `when_all` / `when_any` /
   `race` and `coro_with_timeout` take it as is (`combinators.h:66`). What that removed, per ask: a pooled frame
@@ -154,9 +154,9 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
   type being exactly `task<E>`: a concept written that way silently selects a fallback.
 - `answer` is the responder helper. It first calls `self.resolve_ask(e)` (routing any reply to one of
   the responder's own pending asks, or discarding an obsolete own response, returning early in both cases), then sets `e.response = fn(e)` and
-  `reply()`s the same event back, preserving the correlation id (`request.h:469-476`). **`fn` must
+  `reply()`s the same event back, preserving the correlation id (`request.h:475-482`). **`fn` must
   not throw** — a throwing handler terminates the worker core; carry failure in the response payload
-  instead (`request.h:461-468`).
+  instead (`request.h:467-474`).
 - `deadline` is an **absolute** completion time on the monotonic clock: `at_ns` counts `qb::mono_now()`'s nanoseconds (since 3.4, Huly
   QB-1199; it was a date, and a step of the time of day spent or extended the budget). Build it with `deadline_in(ctx, d)` or
   `deadline_at(when)`, never `at_ns` from a date: that lies decades ahead and never expires (a debug build asserts on an
@@ -164,8 +164,8 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
   `deadline_at(mono_time::max())` pass). It is an instant of this boot: to hand a budget to another process or
   host, send what is left (`remaining`) and rebuild it there. Thread one `deadline` through a
   chain of `ask_by` calls to bound the *whole* chain end-to-end; each hop gets only the time the
-  previous hop left (`request.h:357-366`, `:400-430`). `ask_by` throws `timeout_error` immediately,
-  sending nothing, if the budget is already spent (`request.h:424-429`).
+  previous hop left (`request.h:363-372`, `:406-436`). `ask_by` throws `timeout_error` immediately,
+  sending nothing, if the budget is already spent (`request.h:430-435`).
 
 The asker routes replies by calling `resolve_ask(e)` in its own `on(E&)` handler
 (`qb/src/qb/core/Actor.h:1591-1614`); one actor can both ask and answer the same event type
@@ -262,7 +262,7 @@ sequenceDiagram
     Reg-->>Co: resume → returns filled E
     Note over Co: timeout → timeout_error · kill → cancelled_error
 ```
-<!-- Reflects qb/src/qb/core/patterns/request.h:317-321,469-476 and qb/src/qb/core/Actor.h:1591-1614 -->
+<!-- Reflects qb/src/qb/core/patterns/request.h:323-327,475-482 and qb/src/qb/core/Actor.h:1591-1614 -->
 
 ---
 
@@ -552,23 +552,23 @@ the asker drains them one at a time until end-of-stream.
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::StreamRequest<Chunk>` | `struct StreamRequest : qb::AskEvent { using chunk_type = Chunk; Chunk chunk{}; bool stream_done = false; }` | `streaming.h:59-64` |
-| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:253-291` |
+| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:256-294` |
 | `qb::stream_overflow_error` | `struct stream_overflow_error : std::runtime_error` | `streaming.h:90-93` |
-| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:315-341` |
-| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:351-358` |
-| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:367-373` |
+| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:318-344` |
+| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:354-361` |
+| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:370-376` |
 
 - `ask_stream` sends the request (its `correlation_id` is the stream id) and returns a `stream<E>`.
   Drain it with `while (auto c = co_await s.next()) use(c->chunk);` — `next()` yields each chunk in
-  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:293-341`).
+  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:296-344`).
 - The responder pushes chunks with `yield_answer(self, request, chunk)` and signals completion with
-  `end_stream(self, request)` (`streaming.h:343-373`). Chunks are `AskEvent`s, so the asker routes
-  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:307-313`). Live chunks enter the stream
+  `end_stream(self, request)` (`streaming.h:346-376`). Chunks are `AskEvent`s, so the asker routes
+  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:310-316`). Live chunks enter the stream
   buffer and waiter wakeups may be queued; obsolete own chunks are consumed without waking anyone.
 - `next()` throws `timeout_error` if no chunk arrives within the **per-chunk** timeout,
   `cancelled_error` on kill, and `stream_overflow_error` if the responder outran the buffer (a loud
-  failure, not a silent drop) (`streaming.h:275-285`, `:124-135`). Works inside `onInit()`
-  (`streaming.h:307-308`).
+  failure, not a silent drop) (`streaming.h:278-288`, `:124-135`). Works inside `onInit()`
+  (`streaming.h:310-311`).
 
 ### Example
 
@@ -991,8 +991,8 @@ qb::io::async::task<bool> onInit() override {
 
 | Goal | Pattern | Entry point |
 |---|---|---|
-| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:319,471`) |
-| Bound the total latency of a request chain | request/reply | `qb::ask_by` + `qb::deadline` (`request.h:424,364`) |
+| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:325,477`) |
+| Bound the total latency of a request chain | request/reply | `qb::ask_by` + `qb::deadline` (`request.h:430,370`) |
 | Ask many, need every reply | scatter-gather | `qb::ask_all` (`scatter.h:59`) |
 | Ask many, fan out without overwhelming a downstream | scatter-gather | `qb::ask_all(…, max_in_flight)` (`scatter.h:113`) |
 | Ask many, fastest reply wins (hedged) | scatter-gather | `qb::ask_any` (`scatter.h:143`) |
@@ -1004,7 +1004,7 @@ qb::io::async::task<bool> onInit() override {
 | Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:559,124`) |
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
-| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:317,353,369`) |
+| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:320,356,372`) |
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
@@ -1018,7 +1018,7 @@ qb::io::async::task<bool> onInit() override {
 
 - **`answer`'s `fn` must not throw.** A throwing actor handler terminates the worker core; there is no
   per-event exception containment on the steady-state dispatch path. Validate before `answer`, or
-  carry failure in the response payload (`request.h:461-468`).
+  carry failure in the response payload (`request.h:467-474`).
 - **Capture by value, never `this`.** The scope token bounds a coroutine's lifetime but does not make
   actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1519-1521`). The
   long-lived resilience helpers (`CircuitBreaker`, `rate_limiter`, `bulkhead`) are held by

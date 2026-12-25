@@ -1487,6 +1487,7 @@ public:
             state.serving   = nullptr;
             state.scheduler = nullptr;
             state.phase     = detail::thread_loop_phase::gone;
+            delete std::exchange(detail::wake_budget::standby, nullptr);
         }
     }
 
@@ -2093,7 +2094,12 @@ public:
         if (detail::is_gone_thread_listener(this)) [[unlikely]]
             detail::refuse_after_thread_loop("coro_scheduler()");
         if (!_coro_scheduler) {
-            _coro_scheduler = std::make_unique<CoroutineScheduler>();
+            if (_is_thread_current() && detail::wake_budget::standby) {
+                _coro_scheduler.reset(std::exchange(detail::wake_budget::standby, nullptr));
+                detail::track_live_scheduler(_coro_scheduler.get(), true);
+            } else {
+                _coro_scheduler = std::make_unique<CoroutineScheduler>();
+            }
             if (_is_thread_current())
                 detail::thread_loop().scheduler = _coro_scheduler.get();
             // Set as current for this thread
@@ -2180,8 +2186,15 @@ private:
         // resets the scheduler again from inside this teardown finds it dying, and does nothing: it used to free
         // the scheduler under its own destructor.
         _scheduler_dying = true;
-        delete _coro_scheduler.get();
-        (void) _coro_scheduler.release();
+        if (_is_thread_current() && detail::wake_budget::bound) {
+            // Hand-driven frames survive reset. Their next wake may be what
+            // binds the scheduler again, so keep its storage ready but unbound.
+            _coro_scheduler->close();
+            detail::wake_budget::standby = _coro_scheduler.release();
+        } else {
+            delete _coro_scheduler.get();
+            (void) _coro_scheduler.release();
+        }
         _scheduler_dying = false;
         if (_is_thread_current())
             detail::thread_loop().scheduler = nullptr;
