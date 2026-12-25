@@ -1054,9 +1054,9 @@ TEST(FormatUtcEdge, APrefixIsReadAsEachCLibraryReadsIt) {
         EXPECT_TRUE(qb::detail::begins_a_prefix(other)) << other;
     for (const reader library : {reader::microsoft, reader::glibc, reader::apple, reader::other})
         for (int c = 1; c < 128; ++c) {
-            const char one[2] = {static_cast<char>(c), 'z'};
-            if (qb::detail::read_strftime_prefix(library, one, one + 2).letter != one)
-                EXPECT_TRUE(qb::detail::begins_a_prefix(one[0])) << static_cast<int>(library) << ' ' << c;
+            const char one[2]   = {static_cast<char>(c), 'z'};
+            const bool prefixed = qb::detail::read_strftime_prefix(library, one, one + 2).letter != one;
+            EXPECT_TRUE(!prefixed || qb::detail::begins_a_prefix(one[0])) << static_cast<int>(library) << ' ' << c;
         }
     // Which conversions a library takes from the machine's zone under a prefix, whatever the broken-down time says.
     using qb::detail::zone_read_under_a_prefix;
