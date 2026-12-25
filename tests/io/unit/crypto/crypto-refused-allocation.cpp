@@ -19,7 +19,8 @@
  *     PBKDF2 a build without it falls back to, had no memory left to judge it;
  *   - a call OpenSSL refuses for want of memory leaves nothing in the thread's OpenSSL error queue, like any refusal;
  *   - an allocation of the program's refused while a failure's text is built leaves neither an entry nor a mark: the
- *     queue is emptied before the text is built.
+ *     queue is emptied before the text is built;
+ *   - the functions that return a string throw when there is no memory for it: declared `noexcept`, they ended the process.
  *
  * OpenSSL's allocator is replaced before OpenSSL allocates, and the global allocation functions are the shared
  * replacement (tests/shared/qb_test_global_allocation.h). Argon2 calls std::malloc() itself: the system refuses it the
@@ -635,6 +636,64 @@ TEST(CryptoRefusedAllocation, AFailureWhoseTextCannotBeBuiltLeavesNeitherEntryNo
                   << " of them after OpenSSL refused the call\n";
         EXPECT_GT(after_the_refusal, 0) << "no allocation was refused after OpenSSL refused the call: the case proves nothing";
     }
+}
+
+// Each allocation of the program's, in each function that returns a string, refused in turn: the call throws, the thread's
+// queue is as the program left it, and the same call made again is served.
+TEST(CryptoRefusedAllocation, AStringThereIsNoMemoryForIsThrownToTheCaller) {
+    const std::string  text(100, 'q'), in_base64 = crypto::base64::encode(text), in_hex = crypto::to_hex_string(text);
+    std::istringstream stream(text);
+    const auto         again = [&stream]() -> std::istream         &{
+        stream.clear();
+        stream.seekg(0);
+        return stream;
+    };
+    const std::pair<const char *, std::function<std::string()>> rows[] = {
+        {"base64::encode()", [&] { return crypto::base64::encode(text); }},
+        {"base64::decode()", [&] { return crypto::base64::decode(in_base64); }},
+        {"to_hex_string()", [&] { return crypto::to_hex_string(text); }},
+        {"hex_to_string()", [&] { return crypto::hex_to_string(in_hex); }},
+        {"evp()", [&] { return crypto::evp(again(), EVP_sha256()); }},
+        {"md5()", [&] { return crypto::md5(text); }},
+        {"md5(), a stream", [&] { return crypto::md5(again()); }},
+        {"sha1()", [&] { return crypto::sha1(text); }},
+        {"sha1(), a stream", [&] { return crypto::sha1(again()); }},
+        {"sha256()", [&] { return crypto::sha256(text, 2); }},
+        {"sha256(), a stream", [&] { return crypto::sha256(again(), 2); }},
+        {"sha512()", [&] { return crypto::sha512(text); }},
+        {"sha512(), a stream", [&] { return crypto::sha512(again()); }},
+        {"pbkdf2()", [&] { return crypto::pbkdf2("password", "salt", 2, 40); }},
+    };
+    long refused = 0;
+    for (auto const &row : rows) {
+        SCOPED_TRACE(row.first);
+        const std::string whole = row.second();
+        ASSERT_FALSE(whole.empty());
+        for (long n = 0;; ++n) {
+            ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
+            std::string made;
+            bool        threw = false;
+            of_program.arm(n);
+            try {
+                made = row.second();
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            of_program.disarm();
+            EXPECT_EQ(threw, of_program.refused) << "allocation " << n;
+            EXPECT_TRUE(the_programs_entries_are_there()) << "allocation " << n << " changed the queue";
+            ERR_clear_error();
+            if (!of_program.refused) {
+                EXPECT_TRUE(made == whole);
+                break; // every allocation of the program's in the call was refused once
+            }
+            ++refused;
+            EXPECT_TRUE(row.second() == whole) << "the call after a refusal, allocation " << n;
+            ASSERT_LT(n, 1000) << "the sweep does not end";
+        }
+    }
+    std::cout << "[  ALLOC   ] " << refused << " allocations refused in turn\n";
+    EXPECT_GT(refused, 10); // a standard library keeps the shortest digests in the string itself
 }
 #endif
 

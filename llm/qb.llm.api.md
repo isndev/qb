@@ -1098,22 +1098,23 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `enum class ECIESMode { STANDARD, AES_GCM, CHACHA20 };`
 *   `enum class EnvelopeFormat { RAW, JSON, BASE64 };`
 *   `struct Argon2Params { uint32_t t_cost; uint32_t m_cost; uint32_t parallelism; std::string salt; }` (defaults t_cost=3, m_cost=1<<16, parallelism=1).
-*   `class base64` (nested) — `static std::string encode(const std::string&) noexcept`, `static std::string decode(const std::string&) noexcept`.
+*   `class base64` (nested) — `static std::string encode(const std::string&)`, `static std::string decode(const std::string&)`.
 
 ### Random & encoding
+*   None of the functions of `qb::crypto` that return a string or a vector is `noexcept` (since 3.4 for `base64::encode/decode`, `to_hex_string`, `hex_to_string`, `evp`, `md5`, `sha1`, `sha256`, `sha512` and `pbkdf2`): with no memory for what they return, they throw `std::bad_alloc`.
 *   `[T<T = std::mt19937>] static auto random_generator()` — RNG seeded from random_device.
 *   `[T<T>] static std::string generate_random_string(std::size_t len, const T& range)` — non-cryptographic; `T` has `size()` and `operator[]` (`std::string_view`, `std::string`, `std::array<char, N>`).
 *   `[T<N>] static std::string generate_random_string(std::size_t len, const char (&range)[N])` — a string literal or a `char` array; a trailing NUL is the literal's terminator, never drawn. Both overloads throw `std::invalid_argument` on an empty alphabet, as `generate_secure_random_string` does.
 *   `range_byte` is the 256 byte values `0x00..0xFF` (built with its explicit length: its first character is a NUL).
 *   `static std::string generate_secure_random_string(std::size_t len, std::string_view range = range_alpha_numeric)` — RAND_bytes; throws `std::runtime_error` on RNG failure.
-*   `static std::string to_hex_string(const std::string& input, const std::string_view& range = range_hex_upper) noexcept`
-*   `static int hex_value(unsigned char) noexcept` (-1 if invalid), `static std::string hex_to_string(const std::string&) noexcept`.
+*   `static std::string to_hex_string(const std::string& input, const std::string_view& range = range_hex_upper)`
+*   `static int hex_value(unsigned char) noexcept` (-1 if invalid), `static std::string hex_to_string(const std::string&)`.
 *   `static std::string base64_encode(const unsigned char* data, size_t len)`, `static std::vector<unsigned char> base64_decode(const std::string&)`.
 *   `static std::string base64url_encode(const std::vector<unsigned char>&)`, `static std::vector<unsigned char> base64url_decode(const std::string&)`.
 
 ### Hashing & MAC
-*   `static std::string evp(std::istream&, const EVP_MD*) noexcept` — streaming digest → the raw digest octets, not hex (`to_hex_string()` encodes them); empty when OpenSSL refused the digest.
-*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1) noexcept` (+ `std::istream` overloads) — the raw digest octets. An empty string means the digest was not computed (OpenSSL refused it): refuse it when comparing two digests.
+*   `static std::string evp(std::istream&, const EVP_MD*)` — streaming digest → the raw digest octets, not hex (`to_hex_string()` encodes them); empty when OpenSSL refused the digest.
+*   `static std::string md5/sha1/sha256/sha512(const std::string& input, std::size_t iterations = 1)` (+ `std::istream` overloads) — the raw digest octets. An empty string means the digest was not computed (OpenSSL refused it): refuse it when comparing two digests.
 *   `static std::vector<unsigned char> sha256(const std::vector<unsigned char>& data)` — raw-bytes overload.
 *   `static std::vector<unsigned char> hash(const std::vector<unsigned char>& data, DigestAlgorithm)` — generic.
 *   `static std::vector<unsigned char> hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, DigestAlgorithm)`
@@ -1129,10 +1130,10 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   `static std::vector<unsigned char> decrypt(const std::vector<unsigned char>& ciphertext, const std::vector<unsigned char>& key, const std::vector<unsigned char>& iv, SymmetricAlgorithm, const std::vector<unsigned char>& aad = {})` — AEAD verifies tag (empty vector if auth fails).
 *   `static std::string encrypt_with_metadata(const std::vector<unsigned char>& plaintext, const std::vector<unsigned char>& key, const std::string& metadata, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)`
 *   `static std::optional<std::pair<std::vector<unsigned char>, std::string>> decrypt_with_metadata(const std::string& ciphertext, const std::vector<unsigned char>& key, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)` — `nullopt` only on a failure: an envelope sealed over an EMPTY plaintext opens to an empty vector.
-*   Lengths: every length `qb::crypto` hands an OpenSSL function with an `int` length goes through `qb::detail::for_each_openssl_chunk` — `encrypt`/`decrypt`, `generate_random_bytes`/`secure_random_fill` and the base64 codecs handle buffers past INT_MAX (4 GiB and more); a length that cannot be split (a PBKDF2 password, salt or key length, an HMAC key) throws `std::length_error` (`pbkdf2()`, `noexcept`, returns empty), never wraps.
+*   Lengths: every length `qb::crypto` hands an OpenSSL function with an `int` length goes through `qb::detail::for_each_openssl_chunk` — `encrypt`/`decrypt`, `generate_random_bytes`/`secure_random_fill` and the base64 codecs handle buffers past INT_MAX (4 GiB and more); a length that cannot be split (a PBKDF2 password, salt or key length, an HMAC key) throws `std::length_error` (`pbkdf2()` returns empty), never wraps.
 
 ### KDFs
-*   `static std::string pbkdf2(const std::string& password, const std::string& salt, int iterations, int key_size) noexcept`
+*   `static std::string pbkdf2(const std::string& password, const std::string& salt, int iterations, int key_size)` — empty when no key was derived.
 *   `static std::vector<unsigned char> argon2_kdf(const std::string& password, size_t key_length, const Argon2Params&, Argon2Variant = Argon2Variant::Argon2id)`
 *   `static std::vector<unsigned char> hkdf(const std::vector<unsigned char>& ikm, const std::vector<unsigned char>& salt, const std::vector<unsigned char>& info, size_t output_length, DigestAlgorithm = DigestAlgorithm::SHA256)`
 *   `static std::vector<unsigned char> derive_key(const std::string& password, const std::vector<unsigned char>& salt, size_t key_length, KdfAlgorithm = KdfAlgorithm::Argon2, int iterations = 10000, const Argon2Params& = Argon2Params())`
@@ -1148,10 +1149,10 @@ C++20 coroutines. Single-thread per scheduler; bridges to libev. From within an 
 *   X25519: `static std::pair<std::string,std::string> generate_x25519_keypair()` and `static std::pair<std::vector<unsigned char>,std::vector<unsigned char>> generate_x25519_keypair_bytes()` — both `{private, public}`; `x25519_key_exchange(...)` has raw-byte and PEM overloads.
 *   ECIES (X25519 + AEAD; **raw-byte keys only, there is no PEM/`std::string` overload and no `DigestAlgorithm` parameter**):
     *   `static std::pair<std::vector<unsigned char>,std::vector<unsigned char>> ecies_encrypt(const std::vector<unsigned char>& data, const std::vector<unsigned char>& recipient_public_key, const std::vector<unsigned char>& optional_shared_info = {}, ECIESMode = ECIESMode::AES_GCM)` → **`{ephemeral_public_key, ciphertext}`, in that order** — NOT `{ciphertext, ephemeral}`, which is what this line used to say. `ecies_decrypt` takes them the other way round (ciphertext first), so the pair is deliberately not in call order; feeding it straight through throws `Failed to create public key from raw bytes`. _(`crypto_asymmetric.cpp:438`)_
-    *   `static std::vector<unsigned char> ecies_decrypt(const std::vector<unsigned char>& encrypted_data, const std::vector<unsigned char>& ephemeral_public_key, const std::vector<unsigned char>& recipient_private_key, const std::vector<unsigned char>& optional_shared_info = {}, ECIESMode = ECIESMode::AES_GCM)`. _(`crypto.h:1123-1127`)_
-    *   `ECIESMode::STANDARD` is AES-256-CBC with **no MAC** — unauthenticated and malleable; it exists only for interop. Use the default `AES_GCM` or `CHACHA20`. _(`crypto.h:817-825`)_
-*   Envelope AEAD-with-metadata: `static std::string encrypt_with_metadata(const std::vector<unsigned char>& plaintext, const std::vector<unsigned char>& key, const std::string& metadata, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)`; `static std::optional<std::pair<std::vector<unsigned char>,std::string>> decrypt_with_metadata(const std::string& ciphertext, const std::vector<unsigned char>& key, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)` (empty optional if authentication fails). _(`crypto.h:1096-1113`)_
-*   The `EnvelopeFormat` enum (`RAW | JSON | BASE64`) exists but **no function consumes it** — there is no `envelope_encrypt`/`envelope_decrypt`, and no `ecdh_derive_secret`. For key agreement use `x25519_key_exchange` (raw-bytes and PEM overloads). _(`crypto.h:828`, `:1058`, `:1070`)_
+    *   `static std::vector<unsigned char> ecies_decrypt(const std::vector<unsigned char>& encrypted_data, const std::vector<unsigned char>& ephemeral_public_key, const std::vector<unsigned char>& recipient_private_key, const std::vector<unsigned char>& optional_shared_info = {}, ECIESMode = ECIESMode::AES_GCM)`. _(`crypto.h:1124-1128`)_
+    *   `ECIESMode::STANDARD` is AES-256-CBC with **no MAC** — unauthenticated and malleable; it exists only for interop. Use the default `AES_GCM` or `CHACHA20`. _(`crypto.h:818-826`)_
+*   Envelope AEAD-with-metadata: `static std::string encrypt_with_metadata(const std::vector<unsigned char>& plaintext, const std::vector<unsigned char>& key, const std::string& metadata, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)`; `static std::optional<std::pair<std::vector<unsigned char>,std::string>> decrypt_with_metadata(const std::string& ciphertext, const std::vector<unsigned char>& key, SymmetricAlgorithm = SymmetricAlgorithm::AES_256_GCM)` (empty optional if authentication fails). _(`crypto.h:1097-1114`)_
+*   The `EnvelopeFormat` enum (`RAW | JSON | BASE64`) exists but **no function consumes it** — there is no `envelope_encrypt`/`envelope_decrypt`, and no `ecdh_derive_secret`. For key agreement use `x25519_key_exchange` (raw-bytes and PEM overloads). _(`crypto.h:829`, `:1059`, `:1071`)_
 
 ### Encrypted tokens (NOT JWT)
 *   `static std::string generate_token(const std::string& payload, const std::vector<unsigned char>& key, qb::duration ttl = qb::duration::zero())` — AES-256-GCM-encrypted Base64URL token with `iat` and (if `ttl > 0`) `exp`. `ttl` is `qb::duration`; zero = no expiry (stored internally as Unix seconds).

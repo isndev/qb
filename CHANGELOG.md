@@ -655,6 +655,10 @@ policy.
 
 ### Changed
 
+- **The functions of `qb::crypto` that return a string are no longer `noexcept` (Huly QB-1284).** `base64::encode()` and
+  `decode()`, `to_hex_string()`, `hex_to_string()`, `evp()`, `md5()`, `sha1()`, `sha256()`, `sha512()` and `pbkdf2()` ask for
+  the memory of what they return. Refused, the program ended; `std::bad_alloc` now reaches the caller, and so does what a
+  stream read by a digest throws when it was told to (`std::ios::exceptions()`). An empty string still means what it meant.
 - **`CoroutineScheduler()` and `awaiter_base::register_suspended()` are no longer `noexcept` (Huly QB-1292).** Each asks for
   memory: the first for the places its coroutines are woken from, the second for the record of a coroutine that waits.
   Refused, the program ended; `std::bad_alloc` now reaches who builds the scheduler, or the `co_await` of an awaiter of the
