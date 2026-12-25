@@ -4581,6 +4581,48 @@ TEST(QuicAdapterServer, WhatASessionOfOnesOwnTypeKeepsIsGivenBackOnce) {
 }
 
 /**
+ * @test What a session of one's own type holds is given back once when its stream closes one half at a time
+ * @brief The close of one half lets the session go, and gives back what it holds unless its read ended: that was given
+ *        back at the end. The close of the whole stream, after it, finds no session. One the program took out of the
+ *        registry took its input with it: neither close gives any of it back.
+ */
+TEST(QuicAdapterServer, WhatASessionOfOnesOwnTypeHoldsIsGivenBackOnceAcrossTheClosesOfItsTwoHalves) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->reset_reports_close = false;
+    enum class is : std::uint8_t { going_on, ended, taken_out };
+    std::uint64_t stream_id = 0;
+    for (const auto it : {is::going_on, is::ended, is::taken_out}) {
+        SCOPED_TRACE(it == is::going_on ? "it goes on" : it == is::ended ? "its read ended" : "it was taken out");
+        const auto before = raw->extended_bytes;
+        static_cast<void>(server.register_stream_session(5, stream_id));
+        const auto session = server.session_handle(5, stream_id); // held past both closes
+        ASSERT_NE(session, nullptr);
+        session->keeps   = true;
+        session->at_read = [it](auto &) {
+            return it != is::ended;
+        };
+        quic_adapter_test::queue_stream_data(*raw, 5, stream_id, "ping");
+        server.poll();
+        EXPECT_EQ(raw->extended_bytes, before + (it == is::ended ? 4 : 0));
+        if (it == is::taken_out)
+            server.unregisterSession(5, stream_id);
+        for (const bool one_half : {true, false}) {
+            SCOPED_TRACE(one_half ? "the peer's half closes" : "the stream closes whole");
+            quic_adapter_test::queue_stream_closed(*raw, 5, stream_id, qb::io::quic::stream_close_reason::reset, one_half);
+            server.poll();
+            EXPECT_EQ(server.stream_session(5, stream_id), nullptr);
+            EXPECT_EQ(raw->extended_bytes, before + (it == is::taken_out ? 0 : 4));
+        }
+        EXPECT_EQ(session->pendingRead(), 4u) << "the case needs a session that keeps its input";
+        stream_id += 4;
+    }
+}
+
+/**
  * @test The output of a session of one's own type that a send refused leaves is still its output
  * @brief Huly QB-1284: the hand-over takes each chunk out of the output before its send. A session of qb's own base ends
  *        when the backend refuses one; a type of one's own has no end the registry knows of, and its stream goes on: the
