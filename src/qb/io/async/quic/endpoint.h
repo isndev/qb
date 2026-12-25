@@ -212,6 +212,9 @@ private:
     // backend).
     bool _socket_close_told    = false;
     bool _native_backend_owned = false;
+    // A set_backend() on a closed endpoint was refused the memory of its take-out: `_connected_peers` still lists the
+    // peers of the backend it replaced, each one's close owed (`tell_the_peers_closes()`, Huly QB-1284).
+    bool _peers_close_owed = false;
     // The listener's close's code space, beside its other remembered fields.
     qb::io::quic::close_code_space _listener_close_space = qb::io::quic::close_code_space::none;
     // The backend's event drains in a row that failed -- a server's events given back: the timer is armed no later than
@@ -284,6 +287,11 @@ private:
         [[nodiscard]] std::uint64_t
         sole() const noexcept {
             return ids.size() == 1 ? xor_of_ids : 0;
+        }
+        /// One of them, whichever: the set is not empty.
+        [[nodiscard]] std::uint64_t
+        any() const noexcept {
+            return *ids.begin();
         }
         /// The ids in ascending order: one sort, where the closes made from the set need their order.
         [[nodiscard]] std::vector<std::uint64_t>
@@ -666,6 +674,7 @@ private:
             _pending_closes.push_back(pending_close{std::move(made), false});
         }
         _connected_peers.clear();
+        _peers_close_owed = false;
     }
 
     /// Whether closes are left to tell. None kept is the answer of nearly every drain: read first, without the count.
@@ -770,7 +779,7 @@ private:
         // event.
         if (!_telling || _telling->batch != &_batch)
             _batch.clear();
-        _event_drain_failures = 0;
+        _event_drain_failures = _peers_close_owed ? 1 : 0; // owed: told first by the next pass
         tell_backend_replaced();
     }
 
@@ -1286,7 +1295,7 @@ private:
     /// close's handler put in place holds nothing of the socket being closed.
     void
     drain_events_under(const detail::endpoint_own_mark frame) {
-        if (!_backend && !closes_pending())
+        if (!_backend && !closes_pending() && !_peers_close_owed)
             return;
         // Non-reentrant event dispatch. A user handler reached from a dispatch() below may
         // synchronously call send_stream_data() / extend_stream_credit() / reset_stream(), each of
@@ -1370,7 +1379,7 @@ private:
                     if (owed || std::exchange(once_more, false))
                         _drain_events_again = true;
                 }
-            } while (_drain_events_again && (_backend || closes_pending()));
+            } while (_drain_events_again && (_backend || closes_pending() || _peers_close_owed));
             _draining_events = false; // clear BEFORE the reap below (the guard's dtor is a harmless re-clear)
             if (left_to_outer)
                 break; // the outer drain passes again after its hooks: closes wait
@@ -1397,14 +1406,18 @@ private:
         }
     }
 
-    /// What a pass tells after an event drain that failed (`_event_drain_failures`), out of line: the batch a failed
-    /// peer registration kept, from the event that failed -- nothing is asked of the backend before it is told --, else
-    /// the backend's events as any pass tells them. The streak ends as it returns; an ordinary pass reads the streak
-    /// and writes nothing -- it read a pointer to the kept batch at every drain. Returns whether it told a batch.
+    /// What a pass tells after an event drain that failed (`_event_drain_failures`), out of line: the closes a
+    /// set_backend() could not take out, else the batch a failed peer registration kept, from the event that failed --
+    /// nothing is asked of the backend before it is told --, else the backend's events as any pass tells them. The
+    /// streak ends as it returns; an ordinary pass reads the streak and writes nothing -- it read a pointer to the kept
+    /// batch at every drain. Returns whether it told anything.
     QB_NOINLINE QB_COLD bool
     tell_after_a_failed_drain(const detail::endpoint_own_mark frame) {
         bool told = false;
-        if (!_batch.empty()) {
+        if (_peers_close_owed) {
+            tell_the_peers_closes(frame);
+            told = true;
+        } else if (!_batch.empty()) {
             tell_batch(frame, _batch, _batch_at);
             _batch.clear();
             told = true;
@@ -1571,10 +1584,10 @@ private:
     /// A handler can start another generation. The drain then ends this batch, including any interrupted prefix.
     /// Keep a handler's exception and continue. If registering a peer fails, no handler has run for that event:
     /// retry it and its suffix before fetching any more events. The drain arms its usual retry on the way out.
-    /// During close(), an unlisted peer cannot be retried after the backend ends: omit its connected event so the
-    /// already-announced peers' closes and the listener's close can still be told. Out of line, and held there: in
-    /// line in the drain, a pass that told nothing ran the whole destructor of the batch it did not get, and g++ put it
-    /// in line or not from one edit of this file to the next.
+    /// During close(), an unlisted peer cannot be retried after the backend ends: omit its connected event, and every
+    /// other event of that peer, so the already-announced peers' closes and the listener's close can still be told.
+    /// Out of line, and held there: in line in the drain, a pass that told nothing ran the whole destructor of the batch
+    /// it did not get, and g++ put it in line or not from one edit of this file to the next.
     QB_NOINLINE void
     tell_batch(const detail::endpoint_own_mark frame, std::vector<qb::io::quic::backend_event> &batch, std::size_t at) {
         const auto  epoch = _transport_epoch;
@@ -1608,9 +1621,12 @@ private:
                 if (std::exchange(peer_not_listed, false)) {
                     // A close cannot retry a peer it never announced: its backend has already
                     // queued the closes of the announced peers. Drop this connected event and
-                    // carry on to those closes, as the pre-retained-batch close did.
-                    if (_closing_depth != 0)
+                    // carry on to those closes, as the pre-retained-batch close did -- and what
+                    // else is that peer's: the rest of the batch reads whose it is (told_after_an_end()).
+                    if (_closing_depth != 0) {
+                        row.until = first;
                         continue;
+                    }
                     keep_for_a_retry(row);
                     throw;
                 }
@@ -1643,10 +1659,16 @@ private:
     /// session mid-stream on the dead connection --: dropped. A server whose listener closed, or an endpoint whose own
     /// close() ran: what its batch still carries after that close is of the connections that ended with it -- each one's
     /// close is told, and nothing else (Huly QB-1283). A client's too: its close() from a handler left the rest of the
-    /// batch -- the closed connection's data, a `connected` -- told after it.
+    /// batch -- the closed connection's data, a `connected` -- told after it. A server still open is closing, and could
+    /// not list a peer: what is of a peer it never told `connected` is not told (Huly QB-1284).
     [[nodiscard]] bool
     told_after_an_end(qb::io::quic::backend_event const &event) const noexcept {
-        return !_transport_failed && (_state != state::closed || event.type == qb::io::quic::backend_event::kind::connection_closed);
+        using kind = qb::io::quic::backend_event::kind;
+        if (_transport_failed)
+            return false;
+        if (_state == state::closed)
+            return event.type == kind::connection_closed;
+        return !_server_role || event.connection_id == 0 || event.type == kind::connected || is_connected_peer(event.connection_id);
     }
 
     /// An event told, its filters read (`told_after_an_end()`): its kind's case, one jump.
@@ -1848,18 +1870,21 @@ public:
             try {
                 take_out_previous_generation(backend.get());
             } catch (...) {
-                // an allocation, or the old backend's own drain: noexcept, the replacement goes on, those closes untold
+                // An allocation, or the old backend's own drain: noexcept, the replacement goes on. The peers stay
+                // listed: each one's close is told from the list, which asks for no memory (tell_the_peers_closes()).
+                _peers_close_owed = !_connected_peers.empty();
                 qb::io::async::detail::log_handler_exception("a QUIC endpoint's take-out at set_backend()",
-                                                             "the closes the old backend held go untold");
+                                                             "the closes the old backend held are told with the listener's reason and code");
             }
             supersede_own_closes(); // the program replaced the backend itself: the endpoint's own close goes with it
-            if ((_draining_events || _drain_depth > 0) && closes_pending())
+            if ((_draining_events || _drain_depth > 0) && (_peers_close_owed || closes_pending()))
                 _drain_events_again = true;
         }
         backend.reset(); // the old backend, gone before the hook below, as when it was replaced in place
         _native_backend_owned = false;
         _backend_started      = false;
-        _connected_peers.clear();
+        if (!_peers_close_owed)
+            _connected_peers.clear();
         replaced_backend(); // the hook it tells runs under a frame of its own (tell_backend_replaced(), Huly QB-1284)
     }
 
@@ -3106,6 +3131,29 @@ private:
             // alone, and the facades' clearSessions() for it ends every session.
             _pending_closes.erase(_pending_closes.begin() + static_cast<std::ptrdiff_t>(before), _pending_closes.end());
         }
+    }
+
+    /// The closes a set_backend() was refused the memory to keep, told from the set of the peers itself, which asks for
+    /// none (Huly QB-1284): each made with the reason and the code of the listener's close, in no order. A start or a
+    /// set_backend() from one of their handlers takes the rest out as usual, and none is left here.
+    QB_NOINLINE QB_COLD void
+    tell_the_peers_closes(const detail::endpoint_own_mark frame) {
+        while (!_connected_peers.empty()) {
+            const auto peer = _connected_peers.any();
+            static_cast<void>(forget_connected_peer(peer));
+            try {
+                tell_a_close(frame, qb::io::async::quic::event::connection_closed{
+                                        peer,
+                                        _listener_close_reason == qb::io::quic::disconnect_reason::none
+                                            ? qb::io::quic::disconnect_reason::transport_error
+                                            : _listener_close_reason,
+                                        _listener_close_code, std::string{}, _listener_close_space
+                                    });
+            } catch (...) {
+                hold("a QUIC endpoint's on(connection_closed) of a close left to tell");
+            }
+        }
+        _peers_close_owed = false;
     }
 
     /// qb's registry of stream sessions (`io_handler`) takes the endpoint's own frames and calls, as the endpoint's
