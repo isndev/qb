@@ -12,6 +12,7 @@
 #   cmake -DPROGRAM=<executable> -DREPORT=<rule> [-DLIMIT=60] -P expect.cmake
 
 cmake_minimum_required(VERSION 3.24)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../../cmake/qbChildTimeout.cmake")
 set(_said_address "AddressSanitizer: heap-use-after-free")
 set(_said_undefined "runtime error: signed integer overflow")
 set(_said_vptr "which does not point to an object of type")
@@ -29,7 +30,8 @@ endif()
 
 function(_run rule)
     set(ENV{QB_SANITIZER_REPORT} "${rule}")
-    execute_process(COMMAND "${PROGRAM}" TIMEOUT ${LIMIT} RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    qb_child_timeout(_bound ${LIMIT} "sanitizer-report ${REPORT}")
+    execute_process(COMMAND "${PROGRAM}" ${_bound} RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
     if(_rc MATCHES "timeout")
         message(FATAL_ERROR "sanitizer-report ${REPORT}: DID NOT END -- the program ran for ${LIMIT} s")
     endif()

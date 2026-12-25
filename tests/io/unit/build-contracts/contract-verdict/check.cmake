@@ -26,6 +26,9 @@
 #   refusal, whatever error it printed before.
 # Every output planted is judged, and only those. The bound of the contracts themselves (tests/shared/bounded.cmake) is
 # held too, on one that does not end, one that ends and one that fails (hang.cmake).
+# Under a CMake whose timeout does not end what a child started (cmake/qbChildTimeout.cmake: 3.29 to 4.1) nothing that
+# does not end is planted -- nothing would stop it. What is held there, and under every other CMake by naming one of
+# those to the scripts, is that neither the verdict nor a contract gives a bound: each says so, and runs once.
 # The verdict's LANGUAGE=C cannot be held by a planted output (none is translated by it).
 # The fixture's generator: this build's when it is Ninja or GNU make (their `FAILED:` and `*** [...] Error 1` are no
 # error line); otherwise a Ninja found on the PATH -- MSBuild adds `error MSB8066` and NMake `fatal error U1077` to a
@@ -54,6 +57,13 @@ file(REMOVE_RECURSE "${WORK_DIR}/out" "${WORK_DIR}/build" "${WORK_DIR}/build-con
      "${WORK_DIR}/contract.alive" "${WORK_DIR}/contract.alive.on" "${WORK_DIR}/contract.alive.go")
 file(MAKE_DIRECTORY "${WORK_DIR}/out")
 unset(ENV{CMAKE_TOOLCHAIN_FILE}) # every fresh build tree takes it (3.21 on): the fixture has no language to cross-build
+qb_child_timeout(_ends 1 "build-contract-verdict") # whether a bound ends what was started, under this CMake
+set(_unending)
+set(_bounding)
+if(_ends)
+    set(_unending hanging)
+    set(_bounding 3.28.9 4.2.0)
+endif()
 set(ENV{CLICOLOR_FORCE} 1)
 
 set(_gen_args)
@@ -110,7 +120,9 @@ file(WRITE "${_out}/context.txt" "${_c} context\n" "unit.cpp: In instantiation o
 file(WRITE "${_out}/trailing.txt" "${_c} trailing\n" "unit.cpp:5:3: error: static assertion failed: ${_msg} \\\n"
      "unit.cpp:3:9: note: in expansion of macro 'REFUSE'\n")
 file(WRITE "${_out}/built.txt" "${_c} built\n" "${_expected}")
-file(WRITE "${_out}/hanging.txt" "${_c} hanging\n" "${_expected}")
+if(_ends)
+    file(WRITE "${_out}/hanging.txt" "${_c} hanging\n" "${_expected}")
+endif()
 file(WRITE "${_out}/twice.txt" "${_c} twice\n" "${_expected}" "${_expected}")
 file(WRITE "${_out}/beside.txt" "${_c} beside\n" "${_expected}"
      "unit.cpp:9:1: error: expected unqualified-id before 'return'\n")
@@ -173,7 +185,7 @@ endif()
 set(_wrong "") # a string, not a list: an output holds `;` and square brackets, which a list would split or keep open
 set(_judged)
 set(_bounds 2 8 25) # for what does not end, in seconds: the next one where a busy host had not begun it by then
-foreach(_case IN LISTS _accepted _refused ITEMS built hanging)
+foreach(_case IN LISTS _accepted _refused ITEMS built ${_unending})
     set(_limits 0) # the verdict's own
     if(_case STREQUAL "hanging")
         set(_limits ${_bounds})
@@ -310,7 +322,11 @@ set(_hang "${CMAKE_CURRENT_LIST_DIR}/hang.cmake")
 unset(ENV{QB_CONTRACT_UNDER_A_BOUND}) # this contract's own: a contract started here gets its own bound
 set(_why_pass "said: a;b[c")
 set(_why_fail "hang.cmake: failed (1), for what is said above")
-foreach(_case pass fail never)
+set(_ending)
+if(_ends)
+    set(_ending pass fail never)
+endif()
+foreach(_case IN LISTS _ending)
     set(_limits 60)
     if(_case STREQUAL "never")
         set(_limits ${_bounds})
@@ -333,15 +349,59 @@ foreach(_case pass fail never)
     endif()
 endforeach()
 # Both runs were stopped: a child of theirs that is still there now writes its file.
-file(TOUCH "${_out}/hanging.alive.go" "${WORK_DIR}/contract.alive.go")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
-foreach(_alive "${_out}/hanging.alive" "${WORK_DIR}/contract.alive")
-    if(NOT EXISTS "${_alive}.on")
-        string(APPEND _wrong "\n${_alive}.on: the run was stopped before it started a child, so its end proves nothing")
-    elseif(EXISTS "${_alive}")
-        string(APPEND _wrong "\n${_alive}: a child of a run that was stopped went on")
+if(_ends)
+    file(TOUCH "${_out}/hanging.alive.go" "${WORK_DIR}/contract.alive.go")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
+    foreach(_alive "${_out}/hanging.alive" "${WORK_DIR}/contract.alive")
+        if(NOT EXISTS "${_alive}.on")
+            string(APPEND _wrong "\n${_alive}.on: the run was stopped before it started a child, so its end proves "
+                                 "nothing")
+        elseif(EXISTS "${_alive}")
+            string(APPEND _wrong "\n${_alive}: a child of a run that was stopped went on")
+        endif()
+    endforeach()
+endif()
+# No bound where a timeout would not end what a child started: a contract runs once, as it is -- what it says of its
+# end is its own, not a bound's -- and the verdict judges as without one. Each says that it gives none. The first and
+# the last release that are named so, and one between; under a CMake that gives a bound, the releases on either side
+# too, which keep it.
+set(_no_bound "no bound of its own -- CMake")
+foreach(_as_of 3.29.0 3.31.6 4.1.9)
+    foreach(_case pass fail)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
+                                -DENDS=${_case} -P "${_hang}"
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+        string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
+        string(FIND "${_flat}" "hang.cmake: ${_no_bound}" _says)
+        string(FIND "${_flat}" "${_why_pass}" _says_its_own)
+        string(FIND "${_flat}" "for what is said above" _under_a_bound)
+        if(_says EQUAL -1 OR _says_its_own EQUAL -1 OR NOT _under_a_bound EQUAL -1
+           OR (_case STREQUAL "pass" AND NOT _rc EQUAL 0) OR (_case STREQUAL "fail" AND _rc EQUAL 0))
+            string(APPEND _wrong "\na contract that has no bound to give (as CMake ${_as_of}): ${_case} -- rc ${_rc}:\n"
+                                 "${_said}")
+        endif()
+    endforeach()
+endforeach()
+foreach(_as_of IN LISTS _bounding)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
+                            -DENDS=fail -P "${_hang}"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+    string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
+    string(FIND "${_flat}" "${_no_bound}" _says)
+    string(FIND "${_flat}" "${_why_fail}" _under_a_bound)
+    if(NOT _says EQUAL -1 OR _under_a_bound EQUAL -1 OR _rc EQUAL 0)
+        string(APPEND _wrong "\na contract that has a bound to give (as CMake ${_as_of}): fail -- rc ${_rc}:\n${_said}")
     endif()
 endforeach()
+list(GET _accepted 0 _case)
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${WORK_DIR}/build" "-DTARGET=${_case}" ${_config_arg}
+                        "-DMESSAGE=${_msg}" -DQB_CHILD_TIMEOUT_AS_OF=3.31.6 -P "${VERDICT}"
+                RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+string(FIND "${_said}" "check_build_contract: ${_no_bound} 3.31.6" _says)
+if(_says EQUAL -1 OR NOT _rc EQUAL 0)
+    string(APPEND _wrong "\nthe verdict that has no bound to give, on ${_case} (accepted above) -- rc ${_rc}:\n"
+                         "${_said}")
+endif()
 
 list(LENGTH _accepted _n_accepted)
 list(LENGTH _refused _n_refused)
@@ -349,6 +409,10 @@ list(LENGTH _judged _n_judged)
 if(NOT _wrong STREQUAL "")
     message(FATAL_ERROR "build-contract-verdict: the verdict judged wrong:${_wrong}")
 endif()
+set(_bound_check "`hanging` refused as a build that did not end, a contract's own bound held")
+if(NOT _ends)
+    set(_bound_check "nothing that does not end planted, CMake ${CMAKE_VERSION} giving no bound")
+endif()
 message(STATUS "build-contract-verdict: ${_n_judged} cases -- ${_n_accepted} accepted, ${_n_refused} refused for their "
-               "reason, `built` refused as built and `hanging` as a build that did not end, the fixture built with "
-               "${_fixture_generator}; ${_config_check}; a contract's own bound held")
+               "reason, `built` refused as built, the fixture built with ${_fixture_generator}; ${_config_check}; "
+               "${_bound_check}; no bound given where a timeout would not end what was started")

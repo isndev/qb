@@ -19,7 +19,8 @@
 # both sides the programs run. REQUIRE_CONTROL=ON (the sanitizer lane, whose compiler is such a clang)
 # fails where the control cannot be made.
 # LIMIT, 280 s where none is given, bounds the whole run, whoever starts it: a child that is still running then is
-# killed with its own, and the run says DID NOT END.
+# killed with its own, and the run says DID NOT END. Under a CMake whose timeout would not end what the child started
+# (cmake/qbChildTimeout.cmake) no child is given one: the run stops between two of them, and CTest ends one that hangs.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<a single-configuration generator>
 #         [-DMAKE_PROGRAM=..] [-DCXX_COMPILER=..] [-DREQUIRE_CONTROL=ON] [-DLIMIT=280] -P check.cmake
@@ -30,6 +31,7 @@ foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
         message(FATAL_ERROR "sanitize-consumer: ${_required} is required")
     endif()
 endforeach()
+include("${QB_CMAKE_MODULE_DIR}/qbChildTimeout.cmake")
 if(NOT LIMIT)
     set(LIMIT 280) # under the 300 s of CTest's entry
 endif()
@@ -45,7 +47,8 @@ function(_run)
     math(EXPR _left "${LIMIT} - (${_now} - ${_started})")
     set(_rc "timeout")
     if(_left GREATER 0)
-        execute_process(COMMAND ${ARGN} TIMEOUT ${_left} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        qb_child_timeout(_bound ${_left} "sanitize-consumer")
+        execute_process(COMMAND ${ARGN} ${_bound} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     endif()
     if(_rc MATCHES "timeout")
         list(JOIN ARGN " " _command)

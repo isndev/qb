@@ -28,7 +28,9 @@
 # last line's.
 #
 # All runs, the builds too, end within LIMIT seconds or the contract stops at the one that does not, "DID NOT END", its
-# children with it. The trees stand in a directory whose name has a space and an apostrophe.
+# children with it -- between two runs only, under a CMake whose timeout would not end what a run started
+# (cmake/qbChildTimeout.cmake): CTest ends one that hangs. The trees stand in a directory whose name has a space and an
+# apostrophe.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> -DCXX_COMPILER=..
 #         [-DCXX_COMPILER_ARG1=..] [-DMAKE_PROGRAM=..] [-DLIMIT=280] -P check.cmake
@@ -39,6 +41,7 @@ foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR CXX_COMPILER)
         message(FATAL_ERROR "sanitize-refused: ${_required} is required")
     endif()
 endforeach()
+include("${QB_CMAKE_MODULE_DIR}/qbChildTimeout.cmake")
 if(NOT LIMIT)
     set(LIMIT 280)
 endif()
@@ -60,7 +63,8 @@ function(_run directory)
     string(TIMESTAMP _now "%s")
     math(EXPR _left "${LIMIT} - (${_now} - ${_started})")
     if(_left GREATER 0)
-        execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${directory}" TIMEOUT ${_left} RESULT_VARIABLE _rc
+        qb_child_timeout(_bound ${_left} "sanitize-refused")
+        execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${directory}" ${_bound} RESULT_VARIABLE _rc
                         OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
     endif()
     if(_left LESS_EQUAL 0 OR _rc MATCHES "timeout")

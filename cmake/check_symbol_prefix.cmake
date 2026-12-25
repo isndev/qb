@@ -37,11 +37,13 @@ if(NOT EXISTS "${ARCHIVE}")
     message(FATAL_ERROR "check_symbol_prefix: no archive at ${ARCHIVE}")
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/qbChildTimeout.cmake")
+qb_child_timeout(_bound 50 "check_symbol_prefix")
 if(TOOL_KIND STREQUAL "nm")
-    execute_process(COMMAND "${TOOL}" -g --defined-only "${ARCHIVE}" TIMEOUT 50
+    execute_process(COMMAND "${TOOL}" -g --defined-only "${ARCHIVE}" ${_bound}
                     OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 elseif(TOOL_KIND STREQUAL "dumpbin")
-    execute_process(COMMAND "${TOOL}" /NOLOGO /LINKERMEMBER:1 "${ARCHIVE}" TIMEOUT 50
+    execute_process(COMMAND "${TOOL}" /NOLOGO /LINKERMEMBER:1 "${ARCHIVE}" ${_bound}
                     OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 else()
     message(FATAL_ERROR "check_symbol_prefix: TOOL_KIND must be nm or dumpbin, not ${TOOL_KIND}")

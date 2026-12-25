@@ -13,7 +13,9 @@
 #   cmake -DBUILD_DIR=<build tree> -DTARGET=<refused target> [-DCONFIG=<config>] -DMESSAGE=<regex> [-DLIMIT=280]
 #         -P check_build_contract.cmake
 #
-# A build that is not over after LIMIT seconds is stopped, and what it started with it: DID NOT END, no refusal.
+# A build that is not over after LIMIT seconds is stopped, and what it started with it: DID NOT END, no refusal. Under a
+# CMake whose timeout would not end what the build started (qbChildTimeout.cmake) the verdict gives no bound, and says
+# so: its entry's CTest TIMEOUT ends the build.
 #
 # Registered by qb_add_build_contract() (qbBuildContract.cmake). The nested build runs in ctest's environment with one
 # variable set, LANGUAGE=C: gettext's message language, which outranks LC_ALL, LC_MESSAGES and LANG for that alone and
@@ -57,9 +59,11 @@ endif()
 if(NOT LIMIT)
     set(LIMIT 280) # under the entries' CTest TIMEOUT (qbBuildContract.cmake)
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/qbChildTimeout.cmake")
+qb_child_timeout(_bc_bound "${LIMIT}" "check_build_contract")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env LANGUAGE=C --
                         "${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target "${TARGET}" ${_bc_config}
-                TIMEOUT ${LIMIT} RESULT_VARIABLE _bc_rc OUTPUT_VARIABLE _bc_out ERROR_VARIABLE _bc_out)
+                ${_bc_bound} RESULT_VARIABLE _bc_rc OUTPUT_VARIABLE _bc_out ERROR_VARIABLE _bc_out)
 message("${_bc_out}")
 if(_bc_rc MATCHES "timeout")
     message(FATAL_ERROR "check_build_contract: ${TARGET} DID NOT END -- its build was stopped after ${LIMIT} s")

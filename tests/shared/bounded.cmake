@@ -11,25 +11,34 @@
 #   include("<this file>")
 #   qb_bounded_contract(<seconds>)   # the script's first command: under the entry's CTest TIMEOUT
 #
-# The script runs once more, itself, in a child cmake given the same command line, under execute_process(TIMEOUT), which
-# ends the child and its descendants; the caller then returns with the child's verdict. What it prints is not captured: a
-# SKIP_REGULAR_EXPRESSION reads it as before. -DLIMIT=<seconds> takes the place of the bound. A contract started by one
-# that is bounded has that one's. A descendant whose parent has ended is out of reach.
+# The script runs once more, itself, in a child cmake given the same command line, under execute_process(TIMEOUT), where
+# that ends the child and its descendants (cmake/qbChildTimeout.cmake: not from CMake 3.29 to 4.1, with which the script
+# runs as it is, once, and says that it has no bound of its own); the caller then returns with the child's verdict. What
+# it prints is not captured: a SKIP_REGULAR_EXPRESSION reads it as before. -DLIMIT=<seconds> takes the place of the
+# bound. A contract started by one that is bounded has that one's. A descendant whose parent has ended is out of reach.
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/qbChildTimeout.cmake")
 macro(qb_bounded_contract _seconds)
     if(NOT DEFINED ENV{QB_CONTRACT_UNDER_A_BOUND})
-        set(ENV{QB_CONTRACT_UNDER_A_BOUND} 1)
-        _qb_run_bounded("${_seconds}")
-        return()
+        _qb_run_bounded("${_seconds}" _qb_contract_ran)
+        if(_qb_contract_ran)
+            return()
+        endif()
     endif()
 endmacro()
 
-function(_qb_run_bounded _seconds)
+function(_qb_run_bounded _seconds _ran)
     if(LIMIT)
         set(_seconds "${LIMIT}")
     endif()
     cmake_path(GET CMAKE_SCRIPT_MODE_FILE PARENT_PATH _name)
     cmake_path(GET CMAKE_SCRIPT_MODE_FILE FILENAME _file)
     cmake_path(GET _name FILENAME _name)
+    qb_child_timeout(_bound "${_seconds}" "${_name}/${_file}")
+    set(${_ran} "${_bound}" PARENT_SCOPE)
+    if(NOT _bound)
+        return()
+    endif()
+    set(ENV{QB_CONTRACT_UNDER_A_BOUND} 1)
     set(_words "[==[${CMAKE_COMMAND}]==]") # code, not a list: an argument may hold `;` and square brackets
     math(EXPR _last "${CMAKE_ARGC} - 1")
     foreach(_i RANGE 1 ${_last})
