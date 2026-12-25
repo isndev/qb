@@ -145,12 +145,17 @@ struct stream_limit_raised {
 /// the handler throws is held as the reap's.
 struct drained {};
 
+} // namespace qb::io::async::quic::event
+
+namespace qb::io::async::quic {
+
 /// The backend was replaced, or is started again after its close (`set_backend()`, a `connect()` or `listen()` on a closed
-/// endpoint): what named its connections is over (Huly QB-1283). Dispatched to the class that keeps something per
-/// connection id -- qb's facades clear their stream sessions there, an endpoint of one's own what it built --, `noexcept`
-/// as `set_backend()`, and told to no handler of the program: its connections' closes are what it hears.
+/// endpoint): what named its connections is over (Huly QB-1283). No event of `event`: no `on()` is told it, its connections'
+/// closes are what a program hears. It is for `endpoint::dispatch(backend_replaced const &) noexcept` alone, which a class
+/// derived from `endpoint` itself overrides to clear what it keeps per connection id; qb's facades clear their stream
+/// sessions there, `final`.
 struct backend_replaced {};
 
-} // namespace qb::io::async::quic::event
+} // namespace qb::io::async::quic
 
 #endif // QB_IO_ASYNC_QUIC_EVENTS_H_

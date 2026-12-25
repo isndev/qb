@@ -7881,7 +7881,7 @@ TEST(QuicAdapterServer, AListenersCloseAloneClearsTheSessionsOfEveryConnection) 
 
 /**
  * @test A server's backend replaced clears the server's sessions
- * @brief Huly QB-1283: the server facade's `event::backend_replaced` had no witness.
+ * @brief Huly QB-1283: the server facade's `backend_replaced` had no witness.
  */
 TEST(QuicAdapterServer, AServersBackendReplacedClearsItsSessions) {
     quic_adapter_test::reset_quic_witnesses();
@@ -11243,7 +11243,7 @@ struct DoomedEndpoint : qb::io::async::quic::endpoint {
 
 protected:
     void
-    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
+    dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
         run_once(at_replaced);
     }
 };
@@ -11546,7 +11546,7 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsWorkAfterADrainIsRefus
 
 /**
  * @test An endpoint destroyed from the hook told when its backend is replaced is refused
- * @brief Huly QB-1284: `set_backend()` told `event::backend_replaced` -- to the program's own endpoint, or to a facade that lets
+ * @brief Huly QB-1284: `set_backend()` told `backend_replaced` -- to the program's own endpoint, or to a facade that lets
  *        its sessions go -- under no frame of the endpoint: it now runs under one (`endpoint::handler_frame`).
  */
 TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsReplacementIsRefused) {

@@ -491,7 +491,7 @@ protected:
     virtual void
     dispatch(event::drained const &) {}
     virtual void
-    dispatch(event::backend_replaced const &) noexcept {}
+    dispatch(backend_replaced const &) noexcept {}
 
     [[nodiscard]] qb::io::quic::stream_direction
     stream_direction(std::uint64_t id) const noexcept {
@@ -584,7 +584,7 @@ private:
      *            started;
      *          - the rest is dropped: what else was held is of connections that are gone -- a backend started again
      *            told it on the next connection.
-     *          Then the epoch moves and `event::backend_replaced` clears what was built on the old connections -- for a
+     *          Then the epoch moves and `backend_replaced` clears what was built on the old connections -- for a
      *          backend started again too: the sessions of a close it superseded stayed in the registry --, and an owned
      *          native backend is replaced. The closes kept are told after the start's outcome
      *          (`tell_what_the_start_left()`).
@@ -758,7 +758,7 @@ private:
 
     /// The backend replaced, or started again after its close: what named its connections is over -- the epoch moves (a
     /// drain holding its batch stops, an operation under way acts on nothing more), and a facade clears what it built
-    /// on them (`event::backend_replaced`): a close() then connect() from a handler under a dispatch destroyed the old
+    /// on them (`backend_replaced`): a close() then connect() from a handler under a dispatch destroyed the old
     /// backend with its queued close, the rest of the old batch went into the registry, and its sessions named the new
     /// connection (Huly QB-1283).
     void
@@ -776,7 +776,7 @@ private:
         _event_drain_failures = _peers_close_owed ? 1 : 0; // owed: told first by the next pass
         // set_backend() opens no call: a frame of its own.
         own_frame frame{*this};
-        tell(frame.frame, event::backend_replaced{});
+        tell(frame.frame, backend_replaced{});
     }
 
     /// What a closed connection or listener left -- its socket, still bound, its watchers and the packets it had not
@@ -1839,7 +1839,7 @@ public:
     }
 
     /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
-    /// close is told -- `event::backend_replaced` is their end (`event::connection_closed` lists every end). The
+    /// close is told -- `backend_replaced` is their end (`event::connection_closed` lists every end). The
     /// endpoint stands as it was, its state and its bound socket, and serves the backend put in place: one handed over
     /// started is served, the caller's to close; one not started serves nobody -- `listen()` answers false, `close()` tells
     /// nothing, a `close()` then a `listen()` start it. On a closed one -- `close()` first -- what the old backend still
@@ -1849,7 +1849,7 @@ public:
     /// reported and the endpoint told hands its socket over: what that close left on it is written once, a refusal dropped,
     /// and the socket serves the new backend as any transport -- its failure told as that backend's. What named the old
     /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember as
-    /// ended (`event::backend_replaced`); an endpoint of one's own clears there what it built on them. The calls that address a
+    /// ended (`backend_replaced`); an endpoint of one's own clears there what it built on them. The calls that address a
     /// connection -- a send, a credit, a reset, a stop, a connection's close, close()'s close of the backend -- act only on a
     /// backend a start of its own returned on; reads, timeouts and drains serve whatever backend is in place.
     void

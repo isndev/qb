@@ -165,7 +165,7 @@ protected:
     /// Every stream session, and every stream remembered as ended, named the old backend's connections: cleared (Huly
     /// QB-1283). `final`, as the one before.
     void
-    dispatch(event::backend_replaced const &) noexcept final {
+    dispatch(backend_replaced const &) noexcept final {
         handler_type::clearSessions();
     }
 };
