@@ -140,7 +140,7 @@ BUILT = [
     ("a unit that goes on after a report", options("-fsanitize-recover=undefined"), None, "carries -fsanitize-recover="),
     ("recovery off for address alone", options("-fsanitize-recover=all", "-fno-sanitize-recover=address"), None,
      "carries -fsanitize-recover="),
-    ("a trap", options("-fsanitize-trap=undefined"), None, "carries -fsanitize-trap="),
+    ("a trap", options("-fsanitize-trap=signed-integer-overflow"), None, "carries -fsanitize-trap="),
     ("an ignore list", options("-fsanitize-ignorelist=${CMAKE_CURRENT_SOURCE_DIR}/ignore.txt"), None,
      "carries -fsanitize-ignorelist="),
     ("no check of use after scope", options("-fno-sanitize-address-use-after-scope"), None,
