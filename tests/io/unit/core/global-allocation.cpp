@@ -47,10 +47,12 @@ static_assert(qb::test::global_allocation::replaced,
 
 namespace global_allocation_test {
 
-thread_local bool        watching  = false; ///< admit() records this thread's allocations only while set.
-thread_local bool        refusing  = false; ///< admit() refuses them while set.
-thread_local std::size_t admitted  = 0;     ///< Allocations shown to admit() while watching.
-thread_local std::size_t last_size = 0;     ///< The size the last of them asked for.
+// volatile: clang holds that an operator new changes nothing the program can see, and at -O2 a count read after one is the
+// value stored before it.
+thread_local bool volatile watching         = false; ///< admit() records this thread's allocations only while set.
+thread_local bool volatile refusing         = false; ///< admit() refuses them while set.
+thread_local std::size_t volatile admitted  = 0;     ///< Allocations shown to admit() while watching.
+thread_local std::size_t volatile last_size = 0;     ///< The size the last of them asked for.
 
 /// Watches this thread's allocations for its lifetime -- nothing a case asserts allocates inside it.
 struct Watch {
@@ -101,6 +103,10 @@ struct alignas(256) Line {
     unsigned char bytes[256];
 };
 
+/// Where each block goes that a new-expression or a std::allocator gave: the language lets a compiler remove such an
+/// allocation when it sees all that is done with it, and clang does at -O2.
+void const *volatile seen_elsewhere = nullptr;
+
 } // namespace global_allocation_test
 
 bool
@@ -108,7 +114,7 @@ qb::test::global_allocation::admit(std::size_t const size) noexcept {
     using namespace global_allocation_test;
     if (!watching)
         return true;
-    ++admitted;
+    admitted  = admitted + 1;
     last_size = size;
     return !refusing;
 }
@@ -230,8 +236,10 @@ TEST(GlobalAllocation, TheStandardLibrarysOwnAllocationsComeThroughIt) {
         Line *const                   five  = allocator.allocate(5);
         lines                               = global_allocation_test::admitted;
         for (void const *block :
-             {static_cast<void const *>(one.get()), static_cast<void const *>(three.get()), static_cast<void const *>(five)})
-            at_its_alignment = at_its_alignment && reinterpret_cast<std::uintptr_t>(block) % alignof(Line) == 0;
+             {static_cast<void const *>(one.get()), static_cast<void const *>(three.get()), static_cast<void const *>(five)}) {
+            global_allocation_test::seen_elsewhere = block;
+            at_its_alignment                       = at_its_alignment && reinterpret_cast<std::uintptr_t>(block) % alignof(Line) == 0;
+        }
         allocator.deallocate(five, 5);
     }
     EXPECT_EQ(lines, 3u) << "an over-aligned type's allocations were not each shown to admit()";

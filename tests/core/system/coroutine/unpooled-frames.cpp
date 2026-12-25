@@ -26,8 +26,9 @@
 
 namespace unpooled_frames_control_test {
 
-qb::io::async::task<int>
-answer(int const value) {
+/// Not inlined: clang, optimising, puts the frame of a task it sees end inside its caller's, and none is allocated.
+QB_NOINLINE auto
+answer(int const value) -> qb::io::async::task<int> {
     co_return value;
 }
 
