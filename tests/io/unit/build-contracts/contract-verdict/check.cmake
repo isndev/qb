@@ -382,6 +382,28 @@ foreach(_as_of 3.29.0 3.31.6 4.1.9)
         endif()
     endforeach()
 endforeach()
+# A contract that starts a contract: the question is asked once for both and said once, and it leaves nothing in the
+# scope of either -- a contract may judge its scope (installed-quic-openssl's consumers do, by the names qb's own
+# variables begin with). With no bound to give, as with one.
+foreach(_as_of 3.29.0 3.31.6 4.1.9 ${_bounding})
+    execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
+                            -DENDS=starts-one -P "${_hang}"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+    string(REGEX MATCHALL "${_no_bound}" _times "${_said}")
+    list(LENGTH _times _times)
+    string(REGEX MATCHALL "left: \\[\\]" _clean "${_said}")
+    list(LENGTH _clean _clean)
+    string(FIND "${_said}" "said: second" _second)
+    set(_once 1)
+    if(_as_of IN_LIST _bounding)
+        set(_once 0)
+    endif()
+    if(NOT _rc EQUAL 0 OR NOT _times EQUAL _once OR NOT _clean EQUAL 2 OR _second EQUAL -1)
+        string(APPEND _wrong "\na contract that starts a contract (as CMake ${_as_of}): said ${_times} time(s) that it "
+                             "gives no bound, ${_once} wanted; ${_clean} scope(s) of 2 left clean -- rc ${_rc}:\n"
+                             "${_said}")
+    endif()
+endforeach()
 foreach(_as_of IN LISTS _bounding)
     execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
                             -DENDS=fail -P "${_hang}"

@@ -19,9 +19,11 @@
 #
 # <variable> holds `TIMEOUT;<seconds>`, or nothing. -DQB_CHILD_TIMEOUT_AS_OF=<version> is judged beside the CMake that
 # runs, and one that does not end what a child started is enough for no bound: the control of that answer under a CMake
-# that gives the other (qb-io-test-unit-build-contract-verdict).
+# that gives the other (qb-io-test-unit-build-contract-verdict). The environment variable of that name does it for a
+# whole run, every script of it and what they start: `QB_CHILD_TIMEOUT_AS_OF=3.31.6 ctest ...` is the suite as such a
+# CMake runs it.
 function(qb_child_timeout _variable _seconds _who)
-    foreach(_version IN ITEMS "${CMAKE_VERSION}" ${QB_CHILD_TIMEOUT_AS_OF})
+    foreach(_version IN ITEMS "${CMAKE_VERSION}" ${QB_CHILD_TIMEOUT_AS_OF} $ENV{QB_CHILD_TIMEOUT_AS_OF})
         if(NOT _version VERSION_LESS 3.29 AND _version VERSION_LESS 4.2)
             set(${_variable} "" PARENT_SCOPE)
             get_property(_said GLOBAL PROPERTY QB_CHILD_TIMEOUT_SAID)

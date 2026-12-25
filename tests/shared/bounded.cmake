@@ -15,7 +15,9 @@
 # that ends the child and its descendants (cmake/qbChildTimeout.cmake: not from CMake 3.29 to 4.1, with which the script
 # runs as it is, once, and says that it has no bound of its own); the caller then returns with the child's verdict. What
 # it prints is not captured: a SKIP_REGULAR_EXPRESSION reads it as before. -DLIMIT=<seconds> takes the place of the
-# bound. A contract started by one that is bounded has that one's. A descendant whose parent has ended is out of reach.
+# bound. A contract started by one that is bounded has that one's, and one started by a contract that has none of its
+# own has none either: neither asks again, nor says it again. The question leaves nothing in the contract's scope, which
+# a contract may judge. A descendant whose parent has ended is out of reach.
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/qbChildTimeout.cmake")
 macro(qb_bounded_contract _seconds)
     if(NOT DEFINED ENV{QB_CONTRACT_UNDER_A_BOUND})
@@ -23,6 +25,7 @@ macro(qb_bounded_contract _seconds)
         if(_qb_contract_ran)
             return()
         endif()
+        unset(_qb_contract_ran)
     endif()
 endmacro()
 
@@ -36,6 +39,7 @@ function(_qb_run_bounded _seconds _ran)
     qb_child_timeout(_bound "${_seconds}" "${_name}/${_file}")
     set(${_ran} "${_bound}" PARENT_SCOPE)
     if(NOT _bound)
+        set(ENV{QB_CONTRACT_UNDER_A_BOUND} 0) # none of its own, said above: what this one starts does not ask again
         return()
     endif()
     set(ENV{QB_CONTRACT_UNDER_A_BOUND} 1)
