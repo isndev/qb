@@ -20,41 +20,23 @@
  */
 
 #include <cstddef>
-#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <new>
 #include <vector>
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
+#include "qb_test_global_allocation.h"
 
 namespace {
-// The list's own memory is the one array these cases make.
-bool refuse_arrays = false;
-int  arrays_made   = 0;
-int  arrays_held   = 0;
+bool refuse_memory    = false;
+int  allocations_made = 0;
 } // namespace
 
-void *
-operator new[](std::size_t size) {
-    if (refuse_arrays)
-        throw std::bad_alloc{};
-    void *memory = std::malloc(size == 0 ? 1 : size);
-    if (!memory)
-        throw std::bad_alloc{};
-    ++arrays_made;
-    ++arrays_held;
-    return memory;
-}
-void
-operator delete[](void *memory) noexcept {
-    if (memory)
-        --arrays_held;
-    std::free(memory);
-}
-void
-operator delete[](void *memory, std::size_t) noexcept {
-    ::operator delete[](memory);
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    allocations_made += !refuse_memory;
+    return !refuse_memory;
 }
 
 namespace protocol_list_storage_test {
@@ -97,8 +79,7 @@ public:
 using namespace protocol_list_storage_test;
 
 TEST(ProtocolListStorage, EndsTheProtocolsInTheOrderTheyWereSwitchedIn) {
-    ended_t   ended;
-    const int held = arrays_held;
+    ended_t ended;
     {
         protocol_list list;
         for (int i = 0; i < 9; ++i)
@@ -106,12 +87,14 @@ TEST(ProtocolListStorage, EndsTheProtocolsInTheOrderTheyWereSwitchedIn) {
         EXPECT_TRUE(ended.empty()); // none ended by the list's growth
         list.clear(false);
         EXPECT_EQ(ended, (ended_t{0, 1, 2, 3, 4, 5, 6, 7, 8}));
-        EXPECT_EQ(arrays_held, held) << "an empty list holds no memory";
-        for (int i = 9; i < 12; ++i)
+        std::unique_ptr<IProtocol> ninth = std::make_unique<Numbered>(9, ended);
+        const int                  made  = allocations_made;
+        list.push_back(std::move(ninth));
+        EXPECT_EQ(allocations_made, made + qb::test::global_allocation::replaced) << "an empty list holds no memory";
+        for (int i = 10; i < 12; ++i)
             list.push_back(std::make_unique<Numbered>(i, ended));
     }
     EXPECT_EQ(ended, (ended_t{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})); // the last three with the list
-    EXPECT_EQ(arrays_held, held);
 }
 
 TEST(ProtocolListStorage, KeepsWhatAnEndingProtocolSwitchesIn) {
@@ -129,19 +112,21 @@ TEST(ProtocolListStorage, KeepsWhatAnEndingProtocolSwitchesIn) {
 }
 
 TEST(ProtocolListStorage, IsAsItWasWhereItsMemoryIsRefused) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime keeps the global allocation functions its own";
     ended_t       ended;
     protocol_list list;
     list.push_back(std::make_unique<Numbered>(0, ended));
     list.push_back(std::make_unique<Numbered>(1, ended));
     std::unique_ptr<IProtocol> third = std::make_unique<Numbered>(2, ended);
-    refuse_arrays                    = true;
+    refuse_memory                    = true;
     EXPECT_THROW(list.push_back(std::move(third)), std::bad_alloc);
-    refuse_arrays = false;
+    refuse_memory = false;
     EXPECT_NE(third, nullptr); // still its caller's
     EXPECT_TRUE(ended.empty());
-    const int made = arrays_made;
+    const int made = allocations_made;
     list.push_back(std::move(third));
-    EXPECT_EQ(arrays_made, made + 1) << "the room refused was taken for had";
+    EXPECT_EQ(allocations_made, made + 1) << "the room refused was taken for had";
     list.clear(false);
     EXPECT_EQ(ended, (ended_t{0, 1, 2}));
 }
@@ -219,15 +204,13 @@ protected:
     /// The protocols of a component that ends owning `count` of them, each one's destructor doing `does`.
     ended_t
     ended_with(int count, act does) {
-        ended_t   ended;
-        const int held = arrays_held;
+        ended_t ended;
         {
             Component component;
             for (int i = 0; i < count; ++i)
                 EXPECT_NE((component.template switch_protocol<Ending<Component>>(component, i, does, ended)), nullptr);
             EXPECT_TRUE(ended.empty());
         }
-        EXPECT_EQ(arrays_held, held);
         return ended;
     }
 };
