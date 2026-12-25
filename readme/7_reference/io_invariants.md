@@ -34,7 +34,7 @@ or function, that symbol is named so you can verify it directly.
 
 - Each thread owns **exactly one** `qb::io::async::listener`, reachable through
   the `thread_local` static member `listener::current`
-  (`src/qb/io/async/listener.h:260,286`). Under `qb-core`, every `VirtualCore`
+  (`src/qb/io/async/listener.h:262,288`). Under `qb-core`, every `VirtualCore`
   worker thread has its own `listener::current`; the worker installs it before
   any I/O object is constructed on that core.
 - Every async object — `async::input<>`, `async::output<>`, `async::io<>`,
@@ -46,7 +46,7 @@ or function, that symbol is named so you can verify it directly.
   destroyed on the same thread**; the libev watcher is not cross-thread safe.
 - The listener is **never locked**. All event handlers (`on()` methods) run
   sequentially on the listener's own thread, so I/O state needs no mutex or
-  atomic (`src/qb/io/async/listener.h:243-245`). This is a strictly stronger and
+  atomic (`src/qb/io/async/listener.h:245-247`). This is a strictly stronger and
   strictly single-threaded guarantee than `std::thread`-safety: `qb-io` objects
   are *not* `std::thread`-safe, they are *thread-confined*.
 - To reach an I/O object from another thread, go through the actor mailbox
@@ -54,7 +54,7 @@ or function, that symbol is named so you can verify it directly.
   destination core dequeues and dispatches the event on its own thread.
 - On Windows, the libev epoll backend is wepoll (IOCP). The loop must not run
   on one thread while another thread closes the same loop or its epoll handle
-  (`src/qb/io/async/listener.h:248-250`). One thread per listener satisfies this
+  (`src/qb/io/async/listener.h:250-252`). One thread per listener satisfies this
   contract; do not break it on Windows even for "read-only" access.
 
 Moving an async object is also forbidden. `async::base` declares no move
@@ -69,7 +69,7 @@ registry, or as a member — never relocate them.
 ## 2. `async::init()` and listener teardown
 
 - `qb::io::async::init()` is a deliberate **no-op**
-  (`src/qb/io/async/listener.h:2351-2354`). `listener::current` is a
+  (`src/qb/io/async/listener.h:2355-2358`). `listener::current` is a
   self-initializing `thread_local`; `init()` exists only as an explicit
   "this thread uses qb-io" marker. It must **not** clear the listener: it is
   called from multi-threaded test fixtures that have already constructed objects
@@ -78,20 +78,20 @@ registry, or as a member — never relocate them.
 - To reset event-loop state (for example in a unit-test teardown), call
   `listener::current.clear()` directly — never via `init()`.
 - `listener::clear()` (and the destructor) **detach** watchers without
-  **deleting** them (`src/qb/io/async/listener.h:1336,1368-1369,1412-1414`). Each `async::base`
+  **deleting** them (`src/qb/io/async/listener.h:1340,1372-1373,1416-1418`). Each `async::base`
   still holds a reference to its embedded event, so the owning object's
   destructor performs the final unregister and delete. Deleting in `clear()`
   would leave a dangling `_async_event`.
 - `clear()` runs the loop four times with `EVRUN_NOWAIT`, not `EVRUN_ONCE`,
   because under a monotonic-clock + timerfd libev build the loop can pick a
   multi-million-second wait time when `timercnt == 0`, which would wedge thread
-  teardown (`src/qb/io/async/listener.h:1422-1427`). This is intentional; do not
+  teardown (`src/qb/io/async/listener.h:1426-1431`). This is intentional; do not
   "simplify" it to a single `EVRUN_ONCE`.
 - `clear()` runs no deferred callback. It holds the queue for the whole
   call and drops it on entry and again on exit, so work deferred while it
   tears down — by a released closure, by the capture of a loop-owned timer it
   destroys, by a coroutine its flush passes resume — is dropped and its captured
-  state released, never run (`src/qb/io/async/listener.h:1348-1359,1430`; Huly
+  state released, never run (`src/qb/io/async/listener.h:1352-1363,1434`; Huly
   QB-276). Called from a deferred callback, it also ends that drain — and every
   drain on the stack, when that callback runs under a turn another one opened
   (section 3): what it drops counts as taken off the queue, which is what each
@@ -111,7 +111,7 @@ registry, or as a member — never relocate them.
   coroutine body or an actor handler that is already executing under
   `CoroutineScheduler::run_ready()`. `ensure_not_inside_ready_drain()` asserts
   in debug builds and throws `std::logic_error` in release
-  (`src/qb/io/async/listener.h:2371`).
+  (`src/qb/io/async/listener.h:2375`).
 - The same applies to the synchronous coroutine bridges `run_sync()` and
   `run_for()` (`src/qb/io/async/coroutine/utils.h:302`, `:228`): they are for
   test setup/teardown and non-coroutine entry points only. Each calls
@@ -184,7 +184,7 @@ registry, or as a member — never relocate them.
 > Built with `-DQB_EV_USE_TIMERFD=ON` and with only `ev_io` watchers active
 > (no heap timers, `timercnt == 0`), a single `run_once()` can block for libev's
 > internal maximum wait time. Drive manual pumps with `run_until(...)` or
-> `run(EVRUN_NOWAIT)` instead (`src/qb/io/async/listener.h:2434-2437`).
+> `run(EVRUN_NOWAIT)` instead (`src/qb/io/async/listener.h:2438-2441`).
 
 ---
 
@@ -206,12 +206,12 @@ registry, or as a member — never relocate them.
 - `Timeout` and `RegisteredKernelEvent` use per-instantiation, thread-local LIFO
   freelists (custom `operator new` / `operator delete`). A steady-state
   `callback()` performs **zero** `malloc`/`free` once the pool is warm
-  (`src/qb/io/async/io.h:1714-1732,1752-1754` and `src/qb/io/async/listener.h:403-411,423-425`). At the thread's exit an RAII owner
+  (`src/qb/io/async/io.h:1714-1732,1752-1754` and `src/qb/io/async/listener.h:405-413,425-427`). At the thread's exit an RAII owner
   marks the pool unavailable and releases every parked aligned block. A later
   delete observes that mark and falls back to global aligned delete, so it never
   parks a block nothing would release. `ScopedTimeout` itself has no separate
   object pool; its registered watcher uses the watcher pool.
-  (`src/qb/io/async/io.h:1680-1717,1740-1754`; `src/qb/io/async/listener.h:357-400,413-425`)
+  (`src/qb/io/async/io.h:1680-1717,1740-1754`; `src/qb/io/async/listener.h:359-402,415-427`)
 - All timeout, interval, and delay parameters in this layer are
   `qb::duration` (`std::chrono::nanoseconds`); the only raw `double` is libev's
   `ev_tstamp` (seconds) at the `qb::detail::to_ev_seconds` /

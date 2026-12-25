@@ -768,7 +768,7 @@ after a -1 only (3.4, Huly QB-1270) -- and which says, while a handshake is unde
 that its next step is this side's to send: the first message of a connection it opened, or
 one the socket refused, to the program's own step on `ssl_handle()` too (3.4, Huly QB-1284).
 
-<!-- src: qb/src/qb/io/async/io.h:6971-6972,7027 (async::io: nothing fed under a suspension), :3135,6979 (async::input), :4861-4878 (the resume asks for what was retained), :4831-4836 (the transport's own reads), :4942-4943 (a handshake a suspended read began), :4986-4987 (a read that waits to write, or a suspended component's empty arm); qb/src/qb/io/tcp/ssl/socket.h:844-846 (handshaking); qb/src/qb/io/tcp/ssl/socket.cpp:1401-1406 (read_wants_write lowered by every read) -->
+<!-- src: qb/src/qb/io/async/io.h:6971-6972,7027 (async::io: nothing fed under a suspension), :3135,6995 (async::input), :4861-4878 (the resume asks for what was retained), :4831-4836 (the transport's own reads), :4942-4943 (a handshake a suspended read began), :4986-4987 (a read that waits to write, or a suspended component's empty arm); qb/src/qb/io/tcp/ssl/socket.h:844-846 (handshaking); qb/src/qb/io/tcp/ssl/socket.cpp:1401-1406 (read_wants_write lowered by every read) -->
 
 Until 3.4 a read asked for a whole 64 KiB bucket, larger than any record, or was refused:
 nothing could be left behind -- the second read `stcp::read()` then made of `SSL_pending()`
