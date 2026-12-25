@@ -6,7 +6,13 @@
 cmake_minimum_required(VERSION 3.24)
 if(CONTRACT)
     include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
+    get_cmake_property(_had VARIABLES)
     qb_bounded_contract(${CONTRACT})
+    get_cmake_property(_left VARIABLES) # a contract with no bound goes on in the scope that asked for one
+    list(REMOVE_ITEM _left _had ${_had})
+    if(_left)
+        message(FATAL_ERROR "the bound left variables in the contract: ${_left}")
+    endif()
 endif()
 if(CHILD)
     file(TOUCH "${ALIVE}.on")

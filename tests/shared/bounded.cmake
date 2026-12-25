@@ -24,6 +24,7 @@ macro(qb_bounded_contract _seconds)
         if(_qb_contract_ran)
             return()
         endif()
+        unset(_qb_contract_ran) # no bound: the script goes on in this very scope, which some contracts take stock of
     endif()
 endmacro()
 
