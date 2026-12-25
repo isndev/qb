@@ -149,7 +149,7 @@ Each `listener` (one per thread/`VirtualCore`) runs a libev loop whose backend i
 
 `select` is never the default: it is O(number of fds) per poll and capped at `FD_SETSIZE` (~1024), so it cannot scale to a real connection count. `epoll`/`kqueue`/`wepoll` report only the *ready* fds, staying flat as idle connections grow.
 
-For testing, benchmarking, or debugging a backend-specific issue, force a backend with the `QB_EV_BACKEND` environment variable (read once when the thread's `listener` is constructed):
+For testing, benchmarking, or debugging a backend-specific issue, force a backend with the `QB_EV_BACKEND` environment variable (read as a loop is made: at the first use of `listener::current` that needs one, in the constructor of a listener of your own):
 
 ```sh
 QB_EV_BACKEND=epoll   ./my_app      # select | poll | epoll | kqueue | iouring | linuxaio | auto
