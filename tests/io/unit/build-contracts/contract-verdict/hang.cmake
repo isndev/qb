@@ -27,10 +27,7 @@ if(CHILD)
 endif()
 message("said: ${SAYS}")
 if(ENDS MATCHES "^(starts-one|started)$")
-    # A contract that starts a contract, and what the bound's question left in the scope of each.
-    get_cmake_property(_left VARIABLES)
-    list(FILTER _left INCLUDE REGEX "^_qb_")
-    message("left: [${_left}]")
+    # A contract that starts a contract: the second is told what the first was, and asks nothing.
     if(ENDS STREQUAL "starts-one")
         set(_as_of "")
         if(QB_CHILD_TIMEOUT_AS_OF)

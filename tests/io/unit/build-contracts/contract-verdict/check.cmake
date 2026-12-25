@@ -383,26 +383,39 @@ foreach(_as_of 3.29.0 3.31.6 4.1.9 Windows)
         endif()
     endforeach()
 endforeach()
-# A contract that starts a contract: the question is asked once for both and said once, and it leaves nothing in the
-# scope of either -- a contract may judge its scope (installed-quic-openssl's consumers do, by the names qb's own
-# variables begin with). With no bound to give, as with one.
-foreach(_as_of 3.29.0 3.31.6 4.1.9 ${_bounding})
+# The same, named in the environment, as a whole run names it (`QB_CHILD_TIMEOUT_AS_OF=<version> ctest ...`): a
+# release that does not exist, so that no CMake that runs is taken for it.
+set(_run_as_of "$ENV{QB_CHILD_TIMEOUT_AS_OF}")
+set(ENV{QB_CHILD_TIMEOUT_AS_OF} 4.1.9)
+execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 "-DSAYS=a;b[c" -DENDS=pass -P "${_hang}"
+                RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
+unset(ENV{QB_CHILD_TIMEOUT_AS_OF})
+if(_run_as_of)
+    set(ENV{QB_CHILD_TIMEOUT_AS_OF} "${_run_as_of}")
+endif()
+string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_said}")
+string(FIND "${_flat}" "hang.cmake: ${_no_bound} 4.1.9 " _says)
+if(_says EQUAL -1 OR NOT _rc EQUAL 0)
+    string(APPEND _wrong "\na contract whose run is named a CMake that gives no bound (4.1.9, in the environment) -- "
+                         "rc ${_rc}:\n${_said}")
+endif()
+# A contract that starts a contract: the question is asked once for both and said once -- what a contract started says
+# is read by the one that started it (installed-quic-openssl's consumers) -- and it leaves nothing in the scope of
+# either, which hang.cmake refuses by itself. With no bound to give, as with one.
+foreach(_as_of 3.29.0 3.31.6 4.1.9 Windows ${_bounding})
     execute_process(COMMAND "${CMAKE_COMMAND}" -DCONTRACT=60 -DQB_CHILD_TIMEOUT_AS_OF=${_as_of} "-DSAYS=a;b[c"
                             -DENDS=starts-one -P "${_hang}"
                     RESULT_VARIABLE _rc OUTPUT_VARIABLE _said ERROR_VARIABLE _said)
     string(REGEX MATCHALL "${_no_bound}" _times "${_said}")
     list(LENGTH _times _times)
-    string(REGEX MATCHALL "left: \\[\\]" _clean "${_said}")
-    list(LENGTH _clean _clean)
     string(FIND "${_said}" "said: second" _second)
     set(_once 1)
     if(_as_of IN_LIST _bounding)
         set(_once 0)
     endif()
-    if(NOT _rc EQUAL 0 OR NOT _times EQUAL _once OR NOT _clean EQUAL 2 OR _second EQUAL -1)
-        string(APPEND _wrong "\na contract that starts a contract (as CMake ${_as_of}): said ${_times} time(s) that it "
-                             "gives no bound, ${_once} wanted; ${_clean} scope(s) of 2 left clean -- rc ${_rc}:\n"
-                             "${_said}")
+    if(NOT _rc EQUAL 0 OR NOT _times EQUAL _once OR _second EQUAL -1)
+        string(APPEND _wrong "\na contract that starts a contract (as ${_as_of}): said ${_times} time(s) that it gives "
+                             "no bound, ${_once} wanted -- rc ${_rc}:\n${_said}")
     endif()
 endforeach()
 foreach(_as_of IN LISTS _bounding)
