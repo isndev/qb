@@ -1947,7 +1947,7 @@ public:
 protected:
     using GenerationServer::dispatch;
     void
-    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
+    dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
         if (std::exchange(called, true))
             return;
         try {
@@ -2022,7 +2022,7 @@ class ReplacedServer : public GenerationServer {
 protected:
     using GenerationServer::dispatch;
     void
-    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
+    dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
         told.push_back("replaced");
     }
 };
@@ -2030,7 +2030,7 @@ protected:
 } // namespace quic_endpoint_loop_generation_test
 
 /**
- * @test A backend replaced on a live server ends its connections with no close told -- `event::backend_replaced` is their end,
+ * @test A backend replaced on a live server ends its connections with no close told -- `backend_replaced` is their end,
  *       told once --; the endpoint still answers that it listens on its bound socket, `listen()` answers false and
  *       `close()` tells nothing; a `close()` then a `listen()` start it again, and the next generation's ids start at 1.
  *       The contract `set_backend()` and `event::connection_closed` document, pinned: a change of it is a decision.
