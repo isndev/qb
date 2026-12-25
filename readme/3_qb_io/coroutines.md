@@ -218,7 +218,7 @@ What it does **not** give you is cancellation-awareness. A coroutine parked in a
 <!-- src: qb/src/qb/io/async/coroutine/awaiter.h:30-35, :403-418 (await_resume stops the watcher), :428-452 (destructor) -->
 
 > Nor is one copied. Since 3.3 the connect awaiters, `select`'s and `when_all` / `when_any`'s are neither copyable nor movable, as `timeout_awaiter` and `awaiter_base` already were: each destructor deactivates, resolves or reclaims through a state a copy shared, so the copy destroyed first -- a temporary, a vector's old storage -- left the live awaiter never resuming (Huly QB-302). So is every other awaiter of qb whose destructor undoes what it registered -- a channel's send and receive, the eight of `sync.h`, the cancellation ones, `coroutine_scope`'s joins, `shared_task`'s, `async_generator::next()`'s, the quorum's: a copy destroyed first retracted the live wait or gave a permit or a lock back twice (Huly QB-1000). `co_await` what the factory returns, or name it once (`auto op = tcp::connect(u, 5s); co_await op;`) and `co_await` the name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to that rule.
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1227-1230, qb/src/qb/io/async/coroutine/combinators.h:193-196, qb/src/qb/io/async/coroutine/channel.h:1601-1604; qb/src/qb/io/async/coroutine/channel.h:258-261, qb/src/qb/io/async/coroutine/sync.h:125-128 (copy and move deleted) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1295-1298, qb/src/qb/io/async/coroutine/combinators.h:193-196, qb/src/qb/io/async/coroutine/channel.h:1601-1604; qb/src/qb/io/async/coroutine/channel.h:258-261, qb/src/qb/io/async/coroutine/sync.h:125-128 (copy and move deleted) -->
 
 ### Awaiting a TCP connect
 
@@ -242,12 +242,12 @@ task<void> connect_to(qb::io::uri remote) {
 ```
 
 `connect<Transport>(uri remote, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)` defaults to `transport::tcp`. A zero timeout means no deadline.
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1315-1319 (connect factory), :1272-1273 (await_resume std::optional<Socket_>) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1383-1387 (connect factory), :1340-1341 (await_resume std::optional<Socket_>) -->
 
 A connect that failed resumes with an empty optional, and since 3.4 its awaiter says why. `error()` is what the socket recorded for a TLS handshake that failed, the resolver's answer for a name with no address, else the system's error of the attempt that ended the run -- a refusal, ETIMEDOUT, ECONNRESET --, and it is empty when the connect succeeded or before it was awaited. `message()` is OpenSSL's reason for that error, or on POSIX the resolver's sentence, and empty for a system code: `error().message()` reads one on every platform. Both are read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op;`).
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1287-1297 (error), :1299-1304 (message) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1355-1365 (error), :1367-1372 (message) -->
 
-**Every address, in order (3.3).** A hostname URI resolves to every address of its family -- IPv4 unless the URI says otherwise -- and the connector tries them in the resolver's order. One that refuses, fails or does not answer within its share of the deadline is closed and the next is tried; the deadline stays the whole connect's, and a TLS failure on an address that answered is final: the next would present the same server (`src/qb/io/async/tcp/connector.h:150-156`). The share is `tcp::connect_attempt_budget`: the time left over the addresses left, never under two seconds unless less is left, so a dead first address in a DNS round-robin no longer eats the deadline (`src/qb/io/tcp/socket.cpp:134-141`). `connect<Transport>(std::vector<qb::io::endpoint> endpoints, std::string host, timeout, verify_peer)` runs the same over addresses you resolved yourself -- on the [offload pool](#offloading-blocking-work), from a cache -- with `host` the name TLS verifies (`src/qb/io/async/tcp/connector.h:1340`).
+**Every address, in order (3.3).** A hostname URI resolves to every address of its family -- IPv4 unless the URI says otherwise -- and the connector tries them in the resolver's order. One that refuses, fails or does not answer within its share of the deadline is closed and the next is tried; the deadline stays the whole connect's, and a TLS failure on an address that answered is final: the next would present the same server (`src/qb/io/async/tcp/connector.h:160-166`). The share is `tcp::connect_attempt_budget`: the time left over the addresses left, never under two seconds unless less is left, so a dead first address in a DNS round-robin no longer eats the deadline (`src/qb/io/tcp/socket.cpp:139-146`). `connect<Transport>(std::vector<qb::io::endpoint> endpoints, std::string host, timeout, verify_peer)` runs the same over addresses you resolved yourself -- on the [offload pool](#offloading-blocking-work), from a cache -- with `host` the name TLS verifies (`src/qb/io/async/tcp/connector.h:1408`).
 
 ## Offloading blocking work
 
@@ -405,7 +405,7 @@ Everything else. Grouped by what they park on, because that determines what *doe
 | `co_await sleep(d)` | `timer_awaiter`, i.e. a `ev_timer` (`awaiter.h:312`); `d <= 0` is a bare re-enqueue with no timer at all | the timer |
 | `co_await wait_readable(fd)` / `wait_writable(fd)` / `wait_for_io(fd, ev)` | `socket_awaiter`, i.e. a `ev_io` watcher (`awaiter.h:514`) | fd readiness |
 | `co_await async_awaiter<T>(op)` | your callback (`awaiter.h:673`) | your callback |
-| `co_await tcp::connect(uri, timeout)` | the callback connector (`async/tcp/connector.h:1187`) | connect success, failure, or the connector's own deadline |
+| `co_await tcp::connect(uri, timeout)` | the callback connector (`async/tcp/connector.h:1255`) | connect success, failure, or the connector's own deadline |
 | `co_await offload(fn, args...)` | the thread's offload port: an `ev_async` the pool sends (`offload.h:49-59`) | the call returning on a pool thread — a running call is never interrupted |
 | `co_await innerTask` | the inner coroutine, by **symmetric transfer** (`task.h:822`) | the inner coroutine finishing |
 | `co_await sharedTask` | the shared state's waiter list (`shared_task.h:154`) | the one computation finishing |

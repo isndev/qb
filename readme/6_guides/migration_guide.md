@@ -200,12 +200,12 @@ Cross-core `push` is delivered over a lock-free queue; the code above is unchang
 ### Pitfalls
 
 - **Do not block inside a handler.** A handler holds its core's event-loop thread until it returns; blocking stalls every actor on that core.
-  The `callback` overloads invoke inline or schedule on the current thread's loop; neither offloads a blocking call. _(`qb/src/qb/io/async/io.h:1342-1378`)_
+  The `callback` overloads invoke inline or schedule on the current thread's loop; neither offloads a blocking call. _(`qb/src/qb/io/async/io.h:1794-1830`)_
   Use a non-blocking API, `co_await ctx.offload(fn, copied_values...)` from an actor coroutine, or a worker actor explicitly placed on another core that returns a result event. See [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md). _(`qb/src/qb/core/Actor.h:2412-2442`.)_
 - **Do not share an actor's state with other threads.** The no-lock guarantee holds only because one core touches the state. Reintroducing a raw pointer, a `std::shared_ptr` to mutable data, or a global shared with non-actor code reintroduces the data race. Communicate by sending events.
 - **`addActor` can fail — and *how* depends on the path.** The pre-start `Main::addActor<T>(coreId, …)` overload does **not** run `onInit()`; it returns `qb::ActorId::NotFound` (the default-constructed, invalid ID) only when the pre-start ordinary ID reservation reaches its limit or a duplicate service `Tag` is registered. An `onInit()` that returns `false` for a pre-start actor is detected at startup: the engine flags that core `VirtualCore::Error::BadActorInit`, the core fails to start, and you observe it via `hasError()` after the run — not through the returned ID. The runtime `addRefActor` / `addActor(…)` path starts `onInit()` at add time: a synchronous `false` gives an invalid result; a suspended init first yields a valid ID or handle, then can fail asynchronously (`ready_async()` returns false and `get()` becomes null). Since 3.3 a core with no actor slot left refuses construction before `onInit()`. Guard every returned ID with `is_valid()`, and gate startup with `hasError()`. _(`qb/src/qb/core/Main.h:1207-1239`, `qb/src/qb/core/Main.h:1248-1252`; `qb/src/qb/core/Main.cpp:707-741`; `qb/src/qb/core/VirtualCore.h:138`; `qb/src/qb/core/VirtualCore.cpp:1259-1293`; `qb/src/qb/core/VirtualCore.h:1489-1493`; `qb/src/qb/core/ActorId.h:435,536-537`; [Error handling](./error_handling.md).)_
 - **Add every actor before `start()`.** Actors are constructed on their worker thread when the engine starts; `addActor` must be called beforehand.
-- **A periodic task is not a `sleep` loop.** Replace a polling thread with `qb::ICallback` (`on(qb::LoopEvent const&)` runs once per loop iteration), or schedule a one-shot callback with a **positive** `qb::duration`. Both execute on the owning core; their bodies must return quickly and never block. `callback(fn)` without a delay calls `fn` inline instead of scheduling it. _(`qb/src/qb/core/ICallback.h:170` is the `on(qb::LoopEvent const&)` hook, `:94` says it runs on every loop iteration, `:16-19` is the non-blocking contract; `qb/src/qb/io/async/io.h:1342-1363,1366-1378` distinguishes the callback overloads.)_
+- **A periodic task is not a `sleep` loop.** Replace a polling thread with `qb::ICallback` (`on(qb::LoopEvent const&)` runs once per loop iteration), or schedule a one-shot callback with a **positive** `qb::duration`. Both execute on the owning core; their bodies must return quickly and never block. `callback(fn)` without a delay calls `fn` inline instead of scheduling it. _(`qb/src/qb/core/ICallback.h:170` is the `on(qb::LoopEvent const&)` hook, `:94` says it runs on every loop iteration, `:16-19` is the non-blocking contract; `qb/src/qb/io/async/io.h:1794-1815,1818-1830` distinguishes the callback overloads.)_
 
 ## Part 2 — From the pre-2.0 time types to the chrono model
 
@@ -304,7 +304,7 @@ std::int64_t  exp_s  = qb::unix_seconds(expiry);      // for a JWT exp claim, sa
 The migration matters because the framework's own surfaces take these types. A few you will meet immediately:
 
 - `CoreInitializer::setLatency(qb::duration latency = qb::duration::zero())` — the maximum the event loop waits when idle; the default `zero()` is the busy-spin, lowest-latency mode (100% CPU on the core), and a positive value lets the idle core park to trade latency for CPU, a second at most per park since 3.4. _(`qb/src/qb/core/Main.h:292-315`.)_
-- Socket and async timeouts take `qb::duration` (for example `tcp::socket::connect(qb::io::endpoint const &ep, qb::duration wtimeout)`); a non-positive value is clamped to a single poll, not "wait forever." _(`qb/src/qb/io/tcp/socket.h:161-164`; the clamp is `qb/src/qb/io/system/sys__socket.cpp:849`.)_
+- Socket and async timeouts take `qb::duration` (for example `tcp::socket::connect(qb::io::endpoint const &ep, qb::duration wtimeout)`); a non-positive value is clamped to a single poll, not "wait forever." _(`qb/src/qb/io/tcp/socket.h:161-164`; the clamp is `qb/src/qb/io/system/sys__socket.cpp:1005`.)_
 - `qb::SpinLock::trylock_for(qb::duration)` and `trylock_until(qb::mono_time)`. _(`qb/src/qb/system/lockfree/spinlock.h:135-136,171-172`.)_
 
 ### Pitfalls
@@ -673,7 +673,7 @@ such option — `setsockopt(SOL_SOCKET, MSG_NOSIGNAL, …)` returns `-1`/`ENOPRO
 
 Behavior changes on no platform: both of qb's own call sites already guarded with `!defined(__linux__)`,
 and qb applies the option at descriptor acquisition where it is real
-(`qb/src/qb/io/system/sys__socket.cpp:117-121`). Only code that *named* the macro on Linux breaks:
+(`qb/src/qb/io/system/sys__socket.cpp:111-115`). Only code that *named* the macro on Linux breaks:
 
 ```
 error: 'SO_NOSIGPIPE' undeclared

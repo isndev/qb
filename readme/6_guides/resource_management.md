@@ -38,9 +38,9 @@ qb adds owners for the resources it introduces. The key invariant for every one 
 | TLS listener | `qb::io::tcp::ssl::listener` | `src/qb/io/tcp/ssl/listener.h` | Move-only; **takes ownership of the `SSL_CTX`** you pass to `init()` — it is transferred into the listener's value-semantic, reference-counted `qb::io::ssl::Context` member, which frees it when the last copy (and the last `SSL` minted from it) is gone. Not a `std::unique_ptr`. |
 
 <!-- src: src/qb/io/system/file.h:78-79 (copy deleted), :85 (move ctor), :91 (move assign), :99 (~file) -->
-<!-- src: src/qb/io/system/sys__socket.h:884,892,906,912 (copy deleted / move kept), :927 (~socket) -->
+<!-- src: src/qb/io/system/sys__socket.h:938,946,960,966 (copy deleted / move kept), :981 (~socket) -->
 <!-- src: src/qb/io/tcp/socket.h:100 (copy deleted), :105 (move ctor), :111 (move assign) -->
-<!-- src: src/qb/io/tcp/ssl/socket.h:365 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:49 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
+<!-- src: src/qb/io/tcp/ssl/socket.h:369 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:49 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
 
 ### The actor destruction guarantee
 
@@ -167,12 +167,12 @@ If the parent needs its referenced children gone when it stops, it must send eac
 `SSL_CTX` is the one place where ownership splits, so it deserves explicit attention.
 
 - **Helper-created contexts are caller-owned.** `qb::io::ssl::create_client_context(method)` and `qb::io::ssl::create_server_context(method, cert_path, key_path)` each return a raw `SSL_CTX*` (or `nullptr` on failure) that **you must free with `SSL_CTX_free()`** unless you hand the context off (see below). (`src/qb/io/tcp/ssl/socket.h:82-85`, `:94-97`)
-- **A listener you hand it to takes ownership.** `qb::io::tcp::ssl::listener::init(SSL_CTX*)` transfers your single reference into the listener's value-semantic `qb::io::ssl::Context` member (`Context::adopt`, no up-ref), which frees the `SSL_CTX` when the last copy of it is gone. Once you call `init()`, do **not** call `SSL_CTX_free()` yourself — that is a double-free. Call `init()` before `listen()`. Prefer the `init(qb::io::ssl::Context)` overload: no raw context lifetime to manage at all. (`src/qb/io/tcp/ssl/listener.h:102-108`, `:119`; `src/qb/io/tcp/ssl/listener.cpp:38-42`)
+- **A listener you hand it to takes ownership.** `qb::io::tcp::ssl::listener::init(SSL_CTX*)` transfers your single reference into the listener's value-semantic `qb::io::ssl::Context` member (`Context::adopt`, no up-ref), which frees the `SSL_CTX` when the last copy of it is gone. Once you call `init()`, do **not** call `SSL_CTX_free()` yourself — that is a double-free. Call `init()` before `listen()`. Prefer the `init(qb::io::ssl::Context)` overload: no raw context lifetime to manage at all. (`src/qb/io/tcp/ssl/listener.h:102-108`, `:119`; `src/qb/io/tcp/ssl/listener.cpp:39-43`)
 
 The transport-based server pattern below is the common case, and the suite itself uses the value-semantic form: the context is passed straight into the transport's listener, which shares it with every accepted connection.
 
 ```cpp
-// src: qb/tests/io/system/session/text-session-loopback.cpp:287
+// src: qb/tests/io/system/session/text-session-loopback.cpp:270
 #include <qb/io/tcp/ssl/socket.h>
 #include <qb/io/tcp/ssl/listener.h>
 
@@ -196,12 +196,12 @@ client.transport().set_insecure();
 
 Two further facts shape correct TLS lifetime management:
 
-- **TLS is secure by default.** When qb-io builds the client `SSL_CTX` itself, it loads the system trust store, enables `SSL_VERIFY_PEER`, and verifies the server certificate against the hostname or IP. `set_insecure()` must be called *before* `connect()`/`n_connect()` to opt out, and disables MITM protection. `init(SSL*)` adopts the handle; on a fresh socket, later client setup still applies peer mode and hostname verification. qb passes a null callback while changing the mode; the statement that an installed callback is retained is an inference from OpenSSL's `SSL_set_verify` contract. (`src/qb/io/tcp/ssl/socket.cpp:734-748,807-825,1084-1088,655-658`)
-- **A TLS session you extract is yours to free.** A `qb::io::ssl::Session` obtained from `socket::get_session()` must be released with `qb::io::ssl::free_session()` when no longer needed. (`src/qb/io/tcp/ssl/socket.h:1111-1112`)
+- **TLS is secure by default.** When qb-io builds the client `SSL_CTX` itself, it loads the system trust store, enables `SSL_VERIFY_PEER`, and verifies the server certificate against the hostname or IP. `set_insecure()` must be called *before* `connect()`/`n_connect()` to opt out, and disables MITM protection. `init(SSL*)` adopts the handle; on a fresh socket, later client setup still applies peer mode and hostname verification. qb passes a null callback while changing the mode; the statement that an installed callback is retained is an inference from OpenSSL's `SSL_set_verify` contract. (`src/qb/io/tcp/ssl/socket.cpp:738-752,811-829,1155-1164,658-661`)
+- **A TLS session you extract is yours to free.** A `qb::io::ssl::Session` obtained from `socket::get_session()` must be released with `qb::io::ssl::free_session()` when no longer needed. (`src/qb/io/tcp/ssl/socket.h:1152-1153`)
 
 ### `qb::io::use<>` ties transport lifetime to the actor
 
-When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:2418-2419,4853-4866,5475-5485,5339-5342,3800-3835`)
+When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:2919-2920,5697-5710,6339-6349,6179-6182,4619-4654`)
 
 See [Networking with qb-io](../3_qb_io/README.md) for the transport hierarchy.
 

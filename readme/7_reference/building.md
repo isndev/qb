@@ -219,14 +219,14 @@ cmake --build build --parallel
 cmake --install build --prefix /your/prefix    # omit --prefix for the system default
 ```
 
-The install (`CMakeLists.txt:324-484`) lays out. It records the resolved
+The install (`CMakeLists.txt:324-487`) lays out. It records the resolved
 `QB_BUILD_SHARED_LIBS` choice in its ABI fingerprint and honours `DESTDIR` staging for that
-file (`CMakeLists.txt:429-476`). Every rule below is emitted by the one shared
+file (`CMakeLists.txt:432-479`). Every rule below is emitted by the one shared
 helper `qb_install_package()` (`cmake/qbPackage.cmake:92-233`), which each qbm module calls with
 the same arguments shape:
 
 - **Libraries** under `${CMAKE_INSTALL_LIBDIR}`, **runtime** under `${CMAKE_INSTALL_BINDIR}`, **headers** under `${CMAKE_INSTALL_INCLUDEDIR}` (GNU install dirs). The export set bundles `qb-io`, `qb-core`, and the bundled `qev`/`stduuid` targets so their names are rewritten under the `qb::` namespace in the dependency graph.
-- **CMake package files** under `${CMAKE_INSTALL_LIBDIR}/cmake/qb`: `qbTargets.cmake` (namespaced `qb::`), `qbConfig.cmake`, and a `qbConfigVersion.cmake` written with `COMPATIBILITY SameMajorVersion` (`CMakeLists.txt:402-413`, generated at `cmake/qbPackage.cmake:211-227`).
+- **CMake package files** under `${CMAKE_INSTALL_LIBDIR}/cmake/qb`: `qbTargets.cmake` (namespaced `qb::`), `qbConfig.cmake`, and a `qbConfigVersion.cmake` written with `COMPATIBILITY SameMajorVersion` (`CMakeLists.txt:405-416`, generated at `cmake/qbPackage.cmake:211-227`).
 - **Find modules for consumers:** `FindArgon2.cmake` is installed when the build resolved Argon2 (`QB_HAS_ARGON2`), `FindNgtcp2.cmake` when QUIC was enabled (`QB_HAS_QUIC`), `FindZstd.cmake` and `FindBrotli.cmake` with their codecs (`QB_HAS_ZSTD`, `QB_HAS_BROTLI`), so a downstream `find_package(qb)` can recreate the imported targets `qb::io` links transitively; `qbFoundLibraries.cmake` always, with which `qbConfig.cmake` searches again a library an update removed from the consumer's build directory (`CMakeLists.txt:357-372`; Huly QB-1201, see [cmake_dependencies.md](./cmake_dependencies.md)).
 
 Downstream then consumes the installed copy with `find_package`:
@@ -238,12 +238,12 @@ target_link_libraries(my_app PRIVATE qb::core qb::io)
 
 The two supported integration modes — embed via `add_subdirectory(qb)` or consume an installed copy via `find_package(qb)` — both expose `qb::core` and `qb::io` (`CMakeLists.txt:24-28`). The embed mode is covered in [INSTALL.md](../../INSTALL.md#embed-the-source-tree).
 For an embedded consumer, qb also exports the **resolved** `QB_HAS_ZSTD` and
-`QB_HAS_BROTLI` flags to the parent (`CMakeLists.txt:530-534`). Thus a parent
+`QB_HAS_BROTLI` flags to the parent (`CMakeLists.txt:533-537`). Thus a parent
 `qb_add_executable(... REQUIRES zstd)` or `REQUIRES brotli` is registered when
 the corresponding codec was built, and omitted when it was not
 (`cmake/qbFunctions.cmake:425-435`).
 The installed `qbConfig.cmake`, generated from the
-[feature template](../../cmake/qbConfig.cmake.in) (`CMakeLists.txt:407-411`),
+[feature template](../../cmake/qbConfig.cmake.in) (`CMakeLists.txt:410-414`),
 supplies the same feature answers to `find_package(qb)` consumers.
 
 ### Link-time configuration fingerprint
