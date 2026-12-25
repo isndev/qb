@@ -15,7 +15,7 @@ that starts its guard -- there is one bound, the outer one's. QB_GUARD_LIMIT, in
 the script gives.
 
 A process that leaves the session (setsid) is out of reach. Without os.fork (Windows), the run itself ends at the bound,
-its children do not.
+its children do not, and the line says that.
 """
 
 from __future__ import annotations
@@ -51,11 +51,11 @@ def bounded(run: Callable[[], int], limit: int) -> int:
         return run()
     limit = int(os.environ.get("QB_GUARD_LIMIT") or limit)
     os.environ[UNDER] = "1"
-    line = f"::error::{os.path.basename(sys.argv[0])}: DID NOT END -- {limit} s are over; stopped, its children with it"
+    line = f"::error::{os.path.basename(sys.argv[0])}: DID NOT END -- {limit} s are over; stopped, "
     sys.stdout.flush()
     if not hasattr(os, "fork"):
         def stop() -> None:
-            print(line, flush=True)
+            print(line + "what it started may go on", flush=True)
             os._exit(DID_NOT_END)
 
         timer = threading.Timer(limit, stop)
@@ -105,7 +105,7 @@ def bounded(run: Callable[[], int], limit: int) -> int:
         time.sleep(0.005)
     end(True)
     os.waitpid(pid, 0)
-    print(line, flush=True)
+    print(line + "its children with it", flush=True)
     return DID_NOT_END
 
 

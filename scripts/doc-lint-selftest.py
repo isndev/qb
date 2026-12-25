@@ -74,6 +74,15 @@ def bound(work: str) -> list[tuple[str, bool, str]]:
         fh.write(BOUND)
     env = {k: v for k, v in ENV.items() if not k.startswith("QB_GUARD_")}
 
+    def without_fork() -> tuple[str, bool, str]:
+        """As on Windows: the run ends, and does not say that what it started has."""
+        run = subprocess.run([sys.executable, "-c", "import os, time; del os.fork\nfrom bounded import bounded\n"
+                              "bounded(lambda: time.sleep(30), 1)"], cwd=work, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        return ("a run that hangs, where there is no fork", run.returncode == 3 and
+                "DID NOT END -- 1 s are over; stopped, what it started may go on" in run.stdout,
+                f"exit {run.returncode}: {run.stdout[-600:]}")
+
     def one(case: tuple[str, int, int, str]) -> tuple[str, bool, str]:
         how, limit, status, said = case
         alive = os.path.join(work, how + ".alive")
@@ -97,11 +106,12 @@ def bound(work: str) -> list[tuple[str, bool, str]]:
                 f"{'went on' if left else 'ended' if began else 'had not begun'}: {text[-600:]}")
 
     with ThreadPoolExecutor(8) as pool:
-        return list(pool.map(one, (
+        return [without_fork(), *pool.map(one, (
             ("ends", 20, 7, ""), ("says", 20, 1, "why"), ("raises", 20, 1, "RuntimeError: why"),
-            ("dies", 20, 128 + signal.SIGKILL, ""), ("hangs", 1, 3, "DID NOT END -- {limit} s are over"),
+            ("dies", 20, 128 + signal.SIGKILL, ""),
+            ("hangs", 1, 3, "DID NOT END -- {limit} s are over; stopped, its children with it"),
             ("waits", 20, 3, "DID NOT END -- 1 s for one child: sleep 30"), ("under", 2, 3, "DID NOT END -- {limit} s are over"),
-            ("stopped", 20, 128 + signal.SIGTERM, ""))))
+            ("stopped", 20, 128 + signal.SIGTERM, "")))]
 
 
 def main() -> int:

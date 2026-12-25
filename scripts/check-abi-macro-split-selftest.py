@@ -541,6 +541,8 @@ def derived_macros(r: Control) -> None:
                         ("a value behind the one cast to void", "#define QB_LOG(X) (void) (X), int(%s)" % level),
                         ("a value beside it", "#define QB_LOG(X) (void) (X) + (%s)" % level),
                         ("a cast to a type that is not void", "#define QB_LOG(X) (void *) (%s + X)" % level),
+                        ("a value written in one cast to void", "#define QB_LOG(X) (void) (X = %s)" % level),
+                        ("a value added in one cast to void", "#define QB_LOG(X) (void) (X += %s)" % level),
                         ("DEBUG alone in one cast to void", "#define QB_LOG(X) (void) (DEBUG + X)"),
                         ("NDEBUG behind :: in one cast to void", "#define QB_LOG(X) (void) (Level::NDEBUG + X)")):
         r.refused("near it: " + label, {"src/a.h": text + "\nint i = QB_LOG(1);\n"}, {"src/a.h": [own(2, "QB_LOG")]},
@@ -1551,7 +1553,11 @@ def counted_alike(r: Control) -> None:
             r.skip("a header that is %s ends the count" % label, "no pipe has a name here")
             continue
         top = r.tree({"src/a.h": text})
-        make(os.path.join(top, "src", "b.h"))
+        try:
+            make(os.path.join(top, "src", "b.h"))
+        except OSError as exc:
+            r.skip("a header that is %s ends the count" % label, "none can be made here: %s" % exc)
+            continue
         try:
             census(os.path.join(top, "src"))
             said = "counted"

@@ -39,7 +39,8 @@ is `A::ALT`. Every branch of a governing conditional is governed, `#else` too, a
     parameters aside, which stand for the arguments, read on the line that writes them --; a conditional on a derived
     macro governs. Two exceptions. A logging level's name, `LogLevel::DEBUG`, in a replacement that is whole one
     parenthesis cast to `void`, `(void) (...)`: the expansion has no value, so the name selects none (the four logging
-    macros of qbm-http's logger.h are all it answers). And `EV_FEATURES` derives nothing by the two `#define` lines
+    macros of qbm-http's logger.h are all it answers); where an operator in it writes, `(void) (n = Mode::DEBUG)`,
+    what it writes is a value, and the name counts. And `EV_FEATURES` derives nothing by the two `#define` lines
     of src/qb/ev/ev.h's fallback under `__OPTIMIZE_SIZE__`, and only while the two units holding them carry the digests
     this script pins (below); by any other line, in any file, it derives as any macro does.
   * Outside every governed branch, a line of code that names a derived macro, a build-mode macro or the identifier
@@ -999,11 +1000,11 @@ def replacement(rest: str) -> str:
 def replaced_names(rest: str) -> set[str]:
     """The names a macro is replaced with: its replacement's, less its parameters, which stand for the arguments the
     line that uses it holds. A replacement that is one parenthesis cast to `void` has no value, and a logging level's
-    name in it, `LogLevel::DEBUG`, selects none: it is not counted."""
+    name in it, `LogLevel::DEBUG`, selects none where nothing in it writes: it is not counted."""
     body = replacement(rest)
     parameters = names(rest[:len(rest) - len(body)])
     cast = CAST_TO_VOID.match(body)
-    if cast and not body[closing(body, cast.end() - 1) + 1:].strip():
+    if cast and not WRITES.search(body) and not body[closing(body, cast.end() - 1) + 1:].strip():
         body = LEVEL.sub(r"\1", body)
     return names(body) - parameters
 

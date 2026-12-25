@@ -70,8 +70,9 @@ headline of another entry. The script asks nothing of git (`-z` ends each messag
 An entry and its headline are read as dev/agent/release-gate.sh's release_notes() reads them to write the release
 body -- the section runs from `## [Unreleased]` to the next `## [`, its `### ` subsections split it, an entry opens
 with a line `- `, its headline is the `**...**` it opens with -- and `--headlines` lists them (path, line, `bold` or
-`none`, the headline), for the superproject's battery to compare with what release_notes() publishes. This is not
-the release gate: the length of a headline and the size of the release body are the gate's to judge.
+`none`, the headline), for the superproject's battery to compare with what release_notes() publishes: nothing, and exit
+0, where [Unreleased] holds no entry. This is not the release gate: the length of a headline and the size of the release
+body are the gate's to judge.
 
 Exit 0 = clean, 1 = at least one finding, 2 = nothing to check: a missing file, one that is no UTF-8 text, or one with
 no [Unreleased] section or no paragraph in it, or a base with no [Unreleased]; 3 = the run did not end within its bound.
@@ -191,10 +192,10 @@ def headings(path, text):
     for number, line, kind, _ in lines_of(text)[0]:
         if kind == "block":
             name = BLOCK.match(line).group(1)
-            if name.casefold() in seen and name != "Unreleased":
-                findings.append(f"{path}:{number}: a second block `## [{name}]`, the first at line "
-                                f"{seen[name.casefold()]}: each is read by its name")
-            seen.setdefault(name.casefold(), number)
+            first, at = seen.setdefault(name.casefold(), (name, number))
+            if at != number and {first, name} != {"Unreleased"}:  # [Unreleased] twice is check()'s to say
+                findings.append(f"{path}:{number}: a second block `## [{name}]`, the first at line {at}: each is read "
+                                f"by its name")
         elif kind not in ("fence", "comment") and SHOWN.match(line) and not WRITTEN.match(line):
             findings.append(f"{path}:{number}: UNREADABLE, a heading written in a way no reader of this file knows (a "
                             f"block is `## [name]`, a section `### Title`, at the margin, one blank): {line[:70]}")

@@ -33,7 +33,7 @@ Verified by grep across all six repositories, not by filename.
 | `check-changelog.py` | `doc-lint.sh` §5; the superproject's `dev/agent/verify.sh`, for the CHANGELOGs of qb-examples and qev |
 | `check-changelog-selftest.py` | `.github/workflows/doc-lint.yml` (negative controls for the above: what it reads, the section titles, `--base`) |
 | `doc-lint-selftest.py` | `.github/workflows/doc-lint.yml` (negative controls for `doc-lint.sh`'s own verdict on the CHANGELOG, in a copy of the repository, and for `bounded.py`) |
-| `bounded.py` | every guard here that starts a program, and their self-tests, which import it: the run ends within a bound, what it started with it, exit 3 and `DID NOT END`; `bounded.py <seconds> <command> ..` for a script that is none of Python's |
+| `bounded.py` | every guard here that starts a program, and their self-tests, which import it: the run ends within a bound, what it started with it (on Windows the run alone), exit 3 and `DID NOT END`; `bounded.py <seconds> <command> ..` for a script that is none of Python's |
 | `llm-guard.py` | `doc-lint.sh` §1c |
 | `gen-llms-txt.py` | `doc-lint.sh` §1d |
 | `llm-guard.baseline`, `llm-cite-digest.baseline` | data for `llm-guard.py`; both are `paths:` triggers in `doc-lint.yml` |

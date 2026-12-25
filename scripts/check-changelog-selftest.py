@@ -192,6 +192,10 @@ def reading(c: Control) -> None:
            entry.replace("One", "Two") + "\n" + CLEAN[last:], ("a second section `### STRASSE`",))
     c.case("a release that stands twice", CLEAN + "\n## [2.0.0]\n\n" + entry, ("a second block `## [2.0.0]`",))
     c.case("[Unreleased] twice", CLEAN + "\n## [Unreleased]\n\n" + entry, ("2 [Unreleased] sections",))
+    small, block = f"## [unreleased]\n\n{entry}\n", "## [Unreleased]"
+    c.case("[unreleased] after [Unreleased]", CLEAN + "\n" + small, ("a second block `## [unreleased]`",))
+    c.case("[unreleased] before [Unreleased]", CLEAN.replace(block, small + block, 1),
+           ("a second block `## [Unreleased]`",))
 
     print("a file is UTF-8 text:")
     c.passes("with the mark some editors put before it", "\ufeff" + CLEAN[len("# Changelog\n\n"):])
@@ -239,6 +243,8 @@ def each_rule(c: Control) -> None:
     rc, out = c.run(path)
     c.verdict(rc == 2 and "no paragraph in [Unreleased]" in out, "CAUGHT", "an [Unreleased] that holds nothing",
               f"exit {rc}, {out!r}")
+    rc, out = c.run("--headlines", path)
+    c.verdict(rc == 0 and not out, "CONFIRMED", "--headlines of one that holds nothing", f"exit {rc}, {out!r}")
     with open(c.guard, encoding="utf-8") as fh:
         source = fh.read()
     if source.count("LIMIT = 120 ") != 1:
