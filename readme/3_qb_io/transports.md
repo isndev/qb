@@ -130,9 +130,9 @@ The fix is the same in every composition, and it is a **destructor body**, becau
     this->_async_event.stop();
 }
 ```
-<!-- src: qb/src/qb/io/async/tcp/client.h:327-329 -->
+<!-- src: qb/src/qb/io/async/tcp/client.h:328-330 -->
 
-Every combination in the tree carries it, each with the reasoning written next to it: `tcp::client` in both its server-associated and standalone forms (`src/qb/io/async/tcp/client.h:183-185`, `:327-329`), `udp::server` (`src/qb/io/async/udp/server.h:94-96`), and the acceptor, whose `_Prot` base owns the *listening* socket and whose destructor stops `_async_event` for the same reason (`src/qb/io/async/tcp/acceptor.h:116-118`). Stopping an already-stopped or never-started watcher is a no-op, so the call is unconditional.
+Every combination in the tree carries it, each with the reasoning written next to it: `tcp::client` in both its server-associated and standalone forms (`src/qb/io/async/tcp/client.h:183-185`, `:328-330`), `udp::server` (`src/qb/io/async/udp/server.h:94-96`), and the acceptor, whose `_Prot` base owns the *listening* socket and whose destructor stops `_async_event` for the same reason (`src/qb/io/async/tcp/acceptor.h:116-118`). Stopping an already-stopped or never-started watcher is a no-op, so the call is unconditional.
 
 **If you write your own composition of an `async::io`/`input`/`output` base with a transport, you owe it that destructor.** Nothing in the type system asks for it. Server-associated sessions are the most exposed case: one destroyed while still connected — its server torn down under it — has had no `dispose()` to stop its watcher, so without the destructor the watcher outlives its fd. (`dispose()` itself stops a session's watcher since 3.4, `src/qb/io/async/io.h:6822-6852`: through 3.3 it did not — the server owns that lifecycle — and a disposed session that something still held was dispatched on every loop pass, Huly QB-1270.)
 
