@@ -8643,6 +8643,37 @@ TEST(QuicAdapterServer, AServerThatListensAgainFromItsWorkAfterADrainIsToldTheCl
 }
 
 /**
+ * @test What a server's work after a drain throws goes on once the closes of what that work started again are told
+ * @brief Huly QB-1284: held as what any other handler throws, and let go by the call: let go at once, the drain did not
+ *        pass again, and the closes waited for the next one.
+ */
+TEST(QuicAdapterServer, WhatAServersWorkAfterADrainThrowsGoesOnOnceTheClosesItsStartKeptAreTold) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                                   *raw = nullptr;
+    quic_adapter_generation_test::RestartingQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    quic_adapter_generation_test::queue_connected(*raw, 5);
+    server.poll();
+    server.drained_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+        s.close();
+        quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
+        quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
+        static_cast<void>(s.listen_again());
+        throw std::runtime_error("the work after the drain");
+    };
+    std::string heard;
+    try {
+        server.poll();
+    } catch (std::runtime_error const &e) {
+        heard = e.what();
+    }
+    EXPECT_EQ(heard, "the work after the drain");
+    EXPECT_EQ(server.log, (std::vector<std::string>{"connected 5", "started again", "closed 5 five ended"}));
+    EXPECT_NO_THROW(server.poll());
+    EXPECT_EQ(server.current_state(), qb::io::async::quic::endpoint::state::listening);
+}
+
+/**
  * @test A close the backend reported twice is told once, and the closes a start takes out are told as they came
  * @brief Huly QB-1283: the take-out's two rules had no witness -- a connection's close found both in
  *        the rest of the drain's batch and in what the backend still holds is told once (the first; the take-out
