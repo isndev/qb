@@ -106,6 +106,10 @@ struct awaiter_base {
      */
     bool resumed_{false};
 
+protected:
+    detail::foreign_wait foreign_{};
+
+public:
     /**
      * @brief Once the wait has queued the coroutine: its place in the ready queue of `scheduler_`
      */
@@ -156,6 +160,14 @@ struct awaiter_base {
      *       that leaves an `await_suspend` returning `void`: it destroys objects not yet constructed.
      */
     virtual void await_suspend(std::coroutine_handle<> h) = 0;
+
+    // Keep the promise type even when the caller holds an awaiter_base reference.
+    template <typename Promise>
+    bool
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: the virtual override records the wait
+        foreign_.start(h, [this](std::coroutine_handle<> erased) { await_suspend(erased); });
+        return true;
+    }
 
     /**
      * @brief Resume the coroutine
@@ -238,7 +250,7 @@ struct awaiter_base {
      * as waiting for an event.
      */
     void
-    register_suspended() noexcept {
+    register_suspended() {
         if (scheduler_ && handle_) {
             scheduler_->register_suspended(handle_);
         }
@@ -371,18 +383,17 @@ struct timer_awaiter : awaiter_base {
     void
     await_suspend(std::coroutine_handle<> h) override {
         detail::track_suspension(h.address(), qb_suspension_kind);
+        auto &scheduler = CoroutineScheduler::current();
+        if (!yield_only_)
+            scheduler.register_suspended(h);
         handle_    = h;
-        scheduler_ = CoroutineScheduler::current_ptr();
-        if (!scheduler_) {
-            // Fallback: create/get the current scheduler
-            scheduler_ = &CoroutineScheduler::current();
-        }
+        scheduler_ = &scheduler;
         if (yield_only_) {
             scheduler_->enqueue_for_later(h);
             place_ = scheduler_->last_place();
             return;
         }
-        register_suspended(); // Track this coroutine as suspended
+
         // libev caches the current monotonic time in `mn_now`
         // at loop iteration boundaries. If the worker thread has been out of
         // the loop for a while (e.g. a blocking `std::this_thread::sleep_for`
@@ -400,7 +411,7 @@ struct timer_awaiter : awaiter_base {
     template <typename Promise>
     bool
     await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
-        timer_awaiter::await_suspend(std::coroutine_handle<>(h));
+        foreign_.start(h, [this](std::coroutine_handle<> erased) { timer_awaiter::await_suspend(erased); });
         return true;
     }
 
@@ -586,12 +597,11 @@ struct socket_awaiter : awaiter_base {
     void
     await_suspend(std::coroutine_handle<> h) override {
         detail::track_suspension(h.address(), qb_suspension_kind);
+        auto &scheduler = CoroutineScheduler::current();
+        scheduler.register_suspended(h);
         handle_    = h;
-        scheduler_ = CoroutineScheduler::current_ptr();
-        if (!scheduler_) {
-            scheduler_ = &CoroutineScheduler::current();
-        }
-        register_suspended(); // Track this coroutine as suspended
+        scheduler_ = &scheduler;
+
         ev_io_start(loop_, &watcher_);
         started_ = true;
     }
@@ -600,7 +610,7 @@ struct socket_awaiter : awaiter_base {
     template <typename Promise>
     bool
     await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
-        socket_awaiter::await_suspend(std::coroutine_handle<>(h));
+        foreign_.start(h, [this](std::coroutine_handle<> erased) { socket_awaiter::await_suspend(erased); });
         return true;
     }
 
@@ -734,31 +744,42 @@ struct async_awaiter : awaiter_base {
     void
     await_suspend(std::coroutine_handle<> h) override {
         detail::track_suspension(h.address(), qb_suspension_kind);
+        auto &scheduler = CoroutineScheduler::current();
+        scheduler.register_suspended(h);
         handle_    = h;
-        scheduler_ = CoroutineScheduler::current_ptr();
-        if (!scheduler_) {
-            scheduler_ = &CoroutineScheduler::current();
+        scheduler_ = &scheduler;
+
+        try {
+            valid_                      = std::make_shared<bool>(true);
+            std::shared_ptr<bool> valid = valid_;
+            callback_                   = [this, valid](ResultType result) {
+                if (!*valid)
+                    return;
+                result_ = std::move(result);
+                ready_  = true;
+                on_event_ready();
+            };
+
+            async_op_(callback_);
+        } catch (...) {
+            if (valid_)
+                *valid_ = false;
+            unschedule();
+            handle_    = {};
+            scheduler_ = nullptr;
+            ready_     = false;
+            result_.reset();
+            callback_ = {};
+            valid_.reset();
+            throw;
         }
-        register_suspended();
-
-        valid_                      = std::make_shared<bool>(true);
-        std::shared_ptr<bool> valid = valid_;
-        callback_                   = [this, valid](ResultType result) {
-            if (!*valid)
-                return;
-            result_ = std::move(result);
-            ready_  = true;
-            on_event_ready();
-        };
-
-        async_op_(callback_);
     }
 
     /// What `co_await` calls: the same, returning `true` (see awaiter_base::await_suspend).
     template <typename Promise>
     bool
     await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
-        async_awaiter::await_suspend(std::coroutine_handle<>(h));
+        foreign_.start(h, [this](std::coroutine_handle<> erased) { async_awaiter::await_suspend(erased); });
         return true;
     }
 

@@ -293,9 +293,11 @@ public:
 
         // Only parks: await_ready() has just found nobody to take the value, and nothing can run in between. The
         // entry carries the value itself: the wake that finds room for it hands it over (wake_one_sender()).
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            _wait.foreign.prepare(h);
             _wait.handle     = h;
             _entry.wait      = &_wait;
             _entry.value     = std::addressof(value);
@@ -411,9 +413,11 @@ public:
             return false;
         }
 
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            _wait.foreign.prepare(h);
             _wait.handle = h;
             if (!ch._buffer.empty()) {
                 _result = std::move(ch._buffer.front());
@@ -803,6 +807,12 @@ public:
                     state.wake(h);
                     return true;
                 }
+                if (timeout_ms.count() > 0) {
+                    auto &scheduler = CoroutineScheduler::current();
+                    scheduler.register_suspended(h);
+                    _handle    = h;
+                    _scheduler = &scheduler;
+                }
                 state.outer = h;
                 entry.state = &state;
                 entry.index = 0;
@@ -821,11 +831,6 @@ public:
                 }
                 // Parked on a watcher: in the scheduler's suspended set while armed, as timer_awaiter is -- so
                 // active_count(), dump(), the abandoned-frame report and destroy_all_suspended() see the wait.
-                _handle    = h;
-                _scheduler = CoroutineScheduler::current_ptr();
-                if (!_scheduler)
-                    _scheduler = &CoroutineScheduler::current();
-                _scheduler->register_suspended(h);
                 // A stale loop clock would compute the expiry in the past and fire at once: refresh it first,
                 // the fix timer_awaiter and async::callback carry.
                 ev_now_update(static_cast<struct ev_loop *>(loop));
@@ -994,6 +999,11 @@ public:
             bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "channel send");
+                if (timeout_ms.count() > 0) {
+                    auto &scheduler = CoroutineScheduler::current();
+                    scheduler.register_suspended(h);
+                    _scheduler = &scheduler;
+                }
                 _wait.handle     = h;
                 _entry.wait      = &_wait;
                 _entry.guard     = &_guard;
@@ -1008,10 +1018,6 @@ public:
                     _wait.yield();
                     return true;
                 }
-                _scheduler = CoroutineScheduler::current_ptr(); // registered while armed: see timed_recv_awaiter
-                if (!_scheduler)
-                    _scheduler = &CoroutineScheduler::current();
-                _scheduler->register_suspended(h);
                 ev_now_update(static_cast<struct ev_loop *>(loop)); // see timed_recv_awaiter: never arm on a stale loop clock
                 ev_timer_start(loop, &watchdog);
                 _armed = true;
@@ -1639,9 +1645,11 @@ public:
         return try_immediate();
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        _state.wait.foreign.prepare(h);
         if (_state.resolved) {
             _state.wake(h);
             return true;
@@ -1742,9 +1750,11 @@ public:
         return false;
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        _state.wait.foreign.prepare(h);
         if (_state.resolved) {
             _state.wake(h);
             return true;

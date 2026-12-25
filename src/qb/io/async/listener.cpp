@@ -81,6 +81,15 @@ detail::bind_thread_scheduler() {
     return sched;
 }
 
+// A first wake can bind the thread scheduler with no allocation. Its
+// listener owns this storage even if the thread never binds it.
+void
+detail::prepare_thread_scheduler() {
+    (void) listener::current;
+    wake_budget::standby = new CoroutineScheduler;
+    track_live_scheduler(wake_budget::standby, false);
+}
+
 // The named stop of every request made after the thread's `listener::current` is destroyed. Written to `stderr`
 // with `fputs`, not through `qb::io::cerr()`: it runs among the destructors of the objects with static storage and
 // is the last thing the process says, so it takes no lock and builds no stream. Until 3.4 these requests read the

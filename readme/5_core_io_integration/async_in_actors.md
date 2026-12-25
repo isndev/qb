@@ -120,7 +120,7 @@ spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
 });
 ```
 
-`Actor::has_active_coroutines()` and `active_coroutine_count()` report whether suspended coroutines are still outstanding — useful before deciding to `kill()`. The coroutine scheduler is owned by the core's `listener`, one per `VirtualCore`, but it is **not** built when the listener is: `listener::coro_scheduler()` creates it on first access. `spawn` / `spawn_detached` bind to whichever scheduler is current on the calling thread and, when none is, bind that accessor's as current — none exists yet, or a `reset_coro_scheduler()` left none (3.4, Huly QB-1220: the actor kept the scheduler it had cached, which the reset destroyed, or one it found unbound) — so both require no setup beyond running inside the engine. <!-- src: qb/src/qb/core/Actor.h:1577-1579,1620-1621; qb/src/qb/io/async/listener.h:2083,2088-2102; qb/src/qb/core/Actor.cpp:784-807; qb/src/qb/io/async/coroutine/scheduler.h:1086-1090 -->
+`Actor::has_active_coroutines()` and `active_coroutine_count()` report whether suspended coroutines are still outstanding — useful before deciding to `kill()`. The coroutine scheduler is owned by the core's `listener`, one per `VirtualCore`, but it is **not** built when the listener is: `listener::coro_scheduler()` creates it on first access. `spawn` / `spawn_detached` bind to whichever scheduler is current on the calling thread and, when none is, bind that accessor's as current — none exists yet, or a `reset_coro_scheduler()` left none (3.4, Huly QB-1220: the actor kept the scheduler it had cached, which the reset destroyed, or one it found unbound) — so both require no setup beyond running inside the engine. <!-- src: qb/src/qb/core/Actor.h:1577-1579,1620-1621; qb/src/qb/io/async/listener.h:2084,2089-2108; qb/src/qb/core/Actor.cpp:784-807; qb/src/qb/io/async/coroutine/scheduler.h:1201-1205 -->
 
 What a `kill()` does to a coroutine that is already parked is on [Writing actors](../4_qb_core/actor.md#killed-while-parked) (the actor-lifecycle half) and [C++20 coroutines](../3_qb_io/coroutines.md#safe-integration-with-qbactor) (which awaiters are cancellation-aware).
 
@@ -135,7 +135,7 @@ namespace qb::io::async {
     void defer(_Func &&func);          // tail of this loop turn — never re-entrant
 }
 ```
-<!-- src: qb/src/qb/io/async/listener.h:2429 (async::defer); qb/src/qb/io/async/listener.h:1801 (listener::defer) -->
+<!-- src: qb/src/qb/io/async/listener.h:2442 (async::defer); qb/src/qb/io/async/listener.h:1802 (listener::defer) -->
 
 Captured state is released when the callback fires or when the loop is torn down, whichever comes first, so a `shared_ptr` capture is leak-free. Same-thread only. `defer()` does **not** keep the actor alive: the same capture-lifetime rule applies as for a delayed `callback`. A check through a captured raw `this` cannot make either closure safe.
 
@@ -437,7 +437,7 @@ public:
 
 Synchronous file I/O (`qb::io::sys::file::read` / `write`) blocks the calling thread, and an actor's thread is its whole `VirtualCore`. This is a genuine capability gap rather than an oversight — `async::file` watches metadata — inotify-woken on a local Linux filesystem, polled everywhere else — and then performs a blocking read, and [what has no coroutine form](../3_qb_io/gaps.md#file-io-is-watched-metadata-plus-a-blocking-read) explains why. Choose how to keep the actors that need to stay responsive running:
 
-1. **Offload the blocking call to the pool.** From an actor coroutine, `co_await ctx.offload(fn, copied_values...)` runs `fn` on a pool thread and resumes on the actor's core. Copy values in and return values out; the pool callable must not touch actor state or a qb-io object. <!-- src: qb/src/qb/core/Actor.h:2413-2443; qb/src/qb/io/async/coroutine/offload.h:308-313 -->
+1. **Offload the blocking call to the pool.** From an actor coroutine, `co_await ctx.offload(fn, copied_values...)` runs `fn` on a pool thread and resumes on the actor's core. Copy values in and return values out; the pool callable must not touch actor state or a qb-io object. <!-- src: qb/src/qb/core/Actor.h:2413-2443; qb/src/qb/io/async/coroutine/offload.h:310-315 -->
 
    The `qb-example-services-file-pipeline` worker instead calls the **no-delay** `async::callback` around its read: that invokes the lambda inline in its handler. It does not offload or defer the call. Its responsiveness comes from the dedicated worker cores in option 2, not from `callback`. <!-- src: examples/05-services/03-file-pipeline/file_worker.h:112; qb/src/qb/io/async/io.h:1810-1831 -->
 

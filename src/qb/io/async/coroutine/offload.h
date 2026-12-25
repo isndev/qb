@@ -247,11 +247,11 @@ public:
     void
     await_suspend(std::coroutine_handle<> h) override {
         detail::track_suspension(h.address(), qb_suspension_kind);
+        auto &scheduler = CoroutineScheduler::current();
+        scheduler.register_suspended(h);
         handle_    = h;
-        scheduler_ = CoroutineScheduler::current_ptr();
-        if (!scheduler_)
-            scheduler_ = &CoroutineScheduler::current();
-        register_suspended();
+        scheduler_ = &scheduler;
+
         job_->awaiter = this;
         try {
             detail::offload_submit(job_);
@@ -260,6 +260,8 @@ public:
             // `await_suspend` resumes the coroutine), so it must not stay in the suspended set.
             job_->awaiter = nullptr;
             unregister_suspended();
+            handle_    = {};
+            scheduler_ = nullptr;
             throw;
         }
     }
@@ -268,7 +270,7 @@ public:
     template <typename Promise>
     bool
     await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
-        offload_awaiter::await_suspend(std::coroutine_handle<>(h));
+        foreign_.start(h, [this](std::coroutine_handle<> erased) { offload_awaiter::await_suspend(erased); });
         return true;
     }
 

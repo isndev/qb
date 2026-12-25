@@ -163,6 +163,7 @@ struct stream_next_awaiter {
     qb::duration                                   timeout;
     qb::detail::request_deadline                   deadline{};
     bool                                           timed_out = false;
+    qb::io::async::detail::foreign_wait            foreign{};
     qb::io::async::cancellation_token::cancel_hook _hook{&on_timeout, this};
     std::coroutine_handle<>                        parked{}; ///< handle we stored in st->waiter (cleared on teardown)
 
@@ -177,9 +178,11 @@ struct stream_next_awaiter {
         return !st->queue.empty() || st->done || st->token.is_cancelled();
     }
 
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        foreign.prepare(h);
         st->waiter = h;
         parked     = h;
         if (timeout.count() > 0)

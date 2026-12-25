@@ -233,7 +233,13 @@ public:
         _impl->tasks.push_back(state);
         ++_impl->active_count;
         QB_SCOPE_TRACE("spawn impl=%p active=%zu", (void *) _impl.get(), _impl->active_count);
-        coro_scheduler().spawn(run_wrapped(_impl, std::move(state), std::move(t)));
+        try {
+            coro_scheduler().spawn(run_wrapped(_impl, std::move(state), std::move(t)));
+        } catch (...) {
+            --_impl->active_count;
+            _impl->tasks.pop_back();
+            throw;
+        }
     }
 
     /**

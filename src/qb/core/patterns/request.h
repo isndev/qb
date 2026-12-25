@@ -114,6 +114,7 @@ class ask_operation {
     qb::ActorId                               _target;
     qb::duration                              _timeout;
     E                                         _req;
+    qb::io::async::detail::foreign_wait       _foreign{};
     std::optional<qb::detail::ask_awaiter<E>> _aw; ///< engaged by `await_suspend()`; address-stable from there
 
 public:
@@ -141,9 +142,11 @@ public:
     await_ready() const noexcept {
         return _ctx.token().is_cancelled(); // a cancelled scope sends nothing: await_resume() throws
     }
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        _foreign.prepare(h);
         if (_target == _ctx.id()) [[unlikely]] { // a self-ask (Huly QB-1100), engaged out of line
             if (!engage_self(h))
                 return true; // refused: nothing sent, resumed with the error
@@ -197,6 +200,7 @@ class ask_emplace_operation {
     qb::ActorId                               _target;
     qb::duration                              _timeout;
     std::tuple<Args...>                       _args;
+    qb::io::async::detail::foreign_wait       _foreign{};
     std::optional<qb::detail::ask_awaiter<E>> _aw; ///< engaged by `await_suspend()`; address-stable from there
 
 public:
@@ -224,9 +228,11 @@ public:
     await_ready() const noexcept {
         return _ctx.token().is_cancelled(); // a cancelled scope sends nothing: await_resume() throws
     }
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+        _foreign.prepare(h);
         if (_target == _ctx.id()) [[unlikely]] { // a self-ask (Huly QB-1100), engaged out of line
             if (!engage_self(h))
                 return true; // refused: nothing sent, resumed with the error

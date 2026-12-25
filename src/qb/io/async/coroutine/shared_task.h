@@ -107,9 +107,9 @@ class shared_task {
     private:
         void
         flush() {
-            auto w = std::move(_waiters);
-            for (auto h : w)
+            for (auto h : _waiters)
                 schedule_via_current(h);
+            _waiters.clear();
         }
     };
 
@@ -157,6 +157,10 @@ public:
         std::shared_ptr<state>  s;
         std::coroutine_handle<> _parked{}; ///< set when queued in s->_waiters
 
+    private:
+        detail::foreign_wait foreign{};
+
+    public:
         explicit awaiter(std::shared_ptr<state> st)
             : s(std::move(st)) {}
 
@@ -172,6 +176,8 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
+            if (foreign.counted && _parked)
+                forget_frame_if_current(_parked);
             if (!_parked || !s)
                 return;
             auto &w = s->_waiters;
@@ -192,9 +198,11 @@ public:
             return s ? s->is_done() : false;
         }
 
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            foreign.prepare(h);
             // Same safety check — if the state is null, the caller
             // `co_await`ed an invalid handle. Fail loudly rather than
             // silently corrupt.
@@ -202,13 +210,14 @@ public:
                 throw std::logic_error("co_await on default-constructed shared_task<T>");
             }
             if (s->is_done()) {
+                _parked = h;
                 schedule_via_current(h);
                 return true;
             }
             // Pre-reserved capacity (see state::state) makes push_back
             // effectively noexcept for the common case.
-            _parked = h;
             s->_waiters.push_back(h);
+            _parked = h;
             return true;
         }
 
@@ -271,9 +280,9 @@ class shared_task<void> {
     private:
         void
         flush() {
-            auto w = std::move(_waiters);
-            for (auto h : w)
+            for (auto h : _waiters)
                 schedule_via_current(h);
+            _waiters.clear();
         }
     };
 
@@ -313,6 +322,10 @@ public:
         std::shared_ptr<state>  s;
         std::coroutine_handle<> _parked{}; ///< set when queued in s->_waiters
 
+    private:
+        detail::foreign_wait foreign{};
+
+    public:
         explicit awaiter(std::shared_ptr<state> st)
             : s(std::move(st)) {}
 
@@ -325,6 +338,8 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
+            if (foreign.counted && _parked)
+                forget_frame_if_current(_parked);
             if (!_parked || !s)
                 return;
             auto &w = s->_waiters;
@@ -341,18 +356,21 @@ public:
             // The same null-state guard as shared_task<T>.
             return s ? s->is_done() : false;
         }
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
+            foreign.prepare(h);
             if (!s) {
                 throw std::logic_error("co_await on default-constructed shared_task<void>");
             }
             if (s->is_done()) {
+                _parked = h;
                 schedule_via_current(h);
                 return true;
             }
-            _parked = h;
             s->_waiters.push_back(h);
+            _parked = h;
             return true;
         }
         void
