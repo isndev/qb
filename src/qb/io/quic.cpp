@@ -873,9 +873,10 @@ public:
             if (auto *child = server_connection(connection_id)) {
                 if (const auto rv = child->grant_credit(stream_id, bytes); rv != 0) [[unlikely]] {
                     access(*child)->write_connection_close(rv, "QUIC stream flow-control credit update failed");
-                } else if (!child->_expiry_link) {
-                    // A credit changes neither statistics nor RTT. When the read already left this
-                    // connection ready to write with a pending deadline, the listener has no work.
+                } else if (!child->_expiry_link || !child->_counted_wants) {
+                    // A credit changes neither statistics nor RTT. When a read already left this connection
+                    // counted as ready to write, its deadline deferred, the listener has no work. A reset or a
+                    // stop defers the deadline too, and is not counted: the credit is (Huly QB-1284).
                     settle(*child);
                 }
             }
