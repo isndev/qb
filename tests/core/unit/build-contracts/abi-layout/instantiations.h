@@ -505,6 +505,11 @@ template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, 
 template class qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::handing_over;
 template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub,
                                                 qb_abi_reach::quic_session_stub>::qb_registry_::framed_callable<qb_abi_reach::callable_stub>;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub,
+                                                qb_abi_reach::quic_session_stub>::qb_registry_::sends_itself<int>;
+template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>::qb_registry_::sends_itself<
+    qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub,
+                                    qb_abi_reach::quic_session_stub>::qb_registry_::endpoints_send<qb::io::async::quic::endpoint>>;
 template struct qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>::state_t;
