@@ -174,15 +174,19 @@ constexpr bool kStlAllocatesInNoexcept =
 /// The size this standard library allocates for a `std::string` made from `text`, as the backend makes a close's event
 /// text (`std::string(reason)`): libc++ and MSVC's library round a buffer up (80 bytes for 77 characters), libstdc++
 /// asks for the characters and their terminator (78) -- read from the library, never a constant one of them decides.
+/// The string is made by a call the compiler cannot see through: clang makes none that nobody reads, and takes an
+/// allocation for one that reads and writes no variable of the program, the two below included.
 inline std::size_t
 string_buffer_size(std::string_view text) {
+    std::string (*volatile make)(std::string_view) = [](std::string_view characters) {
+        return std::string(characters);
+    };
     t_first_size  = 0;
     t_record_size = true;
     {
-        const std::string made(text);
-        static_cast<void>(made);
+        const std::string made = make(text);
+        t_record_size          = false;
     }
-    t_record_size = false;
     return t_first_size;
 }
 
