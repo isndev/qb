@@ -96,6 +96,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
 #include <qb/io/protocol/text.h>
+#include <qb/system/cpu.h>
 
 #include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
@@ -8153,9 +8154,9 @@ public:
     void
     on(qb::io::async::quic::event::drained const &) {
         ++drained_depth;
+        const auto left = qb::scope_guard([this] { --drained_depth; }); // a step may throw
         if (drained_step)
             std::exchange(drained_step, nullptr)(*this);
-        --drained_depth;
     }
 };
 
