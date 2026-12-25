@@ -292,14 +292,10 @@ VerifyContext::current_certificate() const {
     X509 *cert = X509_STORE_CTX_get_current_cert(_raw); // borrowed; do not free
     if (!cert)
         return ret;
-    if (char *line = X509_NAME_oneline(X509_get_subject_name(cert), nullptr, 0)) {
-        ret.subject = line;
-        OPENSSL_free(line);
-    }
-    if (char *line = X509_NAME_oneline(X509_get_issuer_name(cert), nullptr, 0)) {
-        ret.issuer = line;
-        OPENSSL_free(line);
-    }
+    if (const qb::detail::openssl_ptr<char> line{X509_NAME_oneline(X509_get_subject_name(cert), nullptr, 0)})
+        ret.subject = line.get();
+    if (const qb::detail::openssl_ptr<char> line{X509_NAME_oneline(X509_get_issuer_name(cert), nullptr, 0)})
+        ret.issuer = line.get();
     ret.version = X509_get_version(cert);
     return ret;
 }
@@ -339,18 +335,24 @@ Context::usable() const noexcept {
 
 void
 Context::fail(std::string message) noexcept {
-    if (_error.empty())
-        _error = std::move(message);
+    if (_error)
+        return;
+    try {
+        const auto text = std::make_shared<std::string const>(std::move(message));
+        _error          = std::shared_ptr<char const>(text, text->c_str());
+    } catch (...) {
+        _error = std::shared_ptr<char const>(std::shared_ptr<void>{}, "out of memory"); // the text is lost, the failure is not
+    }
 }
 
 bool
 Context::ok() const noexcept {
-    return _ctx != nullptr && _error.empty();
+    return _ctx != nullptr && _error == nullptr;
 }
 
 std::string
 Context::error() const {
-    return _error;
+    return _error ? std::string(_error.get()) : std::string();
 }
 
 SSL_CTX *
@@ -405,7 +407,7 @@ Context::server(std::filesystem::path cert, std::filesystem::path key) {
 }
 
 Context
-Context::adopt(SSL_CTX *raw) noexcept {
+Context::adopt(SSL_CTX *raw) {
     if (!raw)
         return {};
     // TRANSFER: take over the caller's single reference (no up-ref). Attach our ex-data state if the
@@ -414,7 +416,7 @@ Context::adopt(SSL_CTX *raw) noexcept {
 }
 
 Context
-Context::share(SSL_CTX *raw) noexcept {
+Context::share(SSL_CTX *raw) {
     if (!raw)
         return {};
     // SHARE: take a NEW reference; the caller keeps and must still free their own.
@@ -552,26 +554,24 @@ Context::dh_params(std::filesystem::path pem) {
     const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
-    const auto native = qb::io::sys::resolve_resource(pem).string();
-    BIO       *bio    = BIO_new_file(native.c_str(), "r");
+    const auto                         native = qb::io::sys::resolve_resource(pem).string();
+    const qb::detail::openssl_ptr<BIO> bio{BIO_new_file(native.c_str(), "r")};
     if (!bio) {
         fail(ctx_with_reason(errors, "dh_params: cannot open " + native));
         return *this;
     }
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    EVP_PKEY *pkey = PEM_read_bio_Parameters(bio, nullptr);
-    BIO_free(bio);
+    qb::detail::openssl_ptr<EVP_PKEY> pkey{PEM_read_bio_Parameters(bio.get(), nullptr)};
     if (!pkey) {
         fail(ctx_with_reason(errors, "dh_params: PEM_read_bio_Parameters failed for " + native));
         return *this;
     }
-    if (SSL_CTX_set0_tmp_dh_pkey(_ctx.get(), pkey) != 1) {
-        EVP_PKEY_free(pkey);
+    if (SSL_CTX_set0_tmp_dh_pkey(_ctx.get(), pkey.get()) == 1)
+        static_cast<void>(pkey.release()); // the context's from here
+    else
         fail(ctx_with_reason(errors, "dh_params: SSL_CTX_set0_tmp_dh_pkey failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
 #else
-    DH *dh = PEM_read_bio_DHparams(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
+    DH *dh = PEM_read_bio_DHparams(bio.get(), nullptr, nullptr, nullptr);
     if (!dh) {
         fail(ctx_with_reason(errors, "dh_params: PEM_read_bio_DHparams failed for " + native));
         return *this;

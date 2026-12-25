@@ -200,7 +200,7 @@ public:
          *         successfully created by this builder instance up to the point of calling, in the order of creation.
          *         If `valid()` is false, this list may not contain all attempted actors or may be incomplete.
          */
-        [[nodiscard]] ActorIdList idList() const noexcept;
+        [[nodiscard]] ActorIdList idList() const;
     };
 
 private:

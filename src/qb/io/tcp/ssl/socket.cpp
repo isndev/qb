@@ -37,8 +37,6 @@
 #include <fstream>          // For reading DH parameters file if needed
 #include <ctime>
 #include <vector>
-#include <iomanip> // For std::hex, std::setw, std::setfill
-#include <sstream> // For std::ostringstream
 #include <string_view>
 
 namespace {
@@ -64,16 +62,24 @@ asn1_time_to_time_t(const ASN1_TIME *time) {
     return utc_tm_to_time_t(&t);
 }
 static std::size_t asn1_string_length(const ASN1_STRING *s); // ASN1_STRING_length() is deprecated from OpenSSL 4.1: see the end of the file
+// An octet as two hexadecimal digits. Into a string, never through a stream: a stream keeps a refused allocation to
+// itself, and the text comes out cut short as if it were whole (Huly QB-1284).
+static void
+append_hex(std::string &text, const unsigned char octet) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    text += digits[octet >> 4];
+    text += digits[octet & 0x0F];
+}
 // Helper to convert ASN1_INTEGER to hex string
 static std::string
 asn1_integer_to_hex_string(const ASN1_INTEGER *bs) {
+    std::string text;
     if (!bs)
-        return "";
-    std::ostringstream   oss;
+        return text;
     const unsigned char *data = ASN1_STRING_get0_data(bs); // ASN1_STRING is opaque from OpenSSL 4.0: accessors only
     for (std::size_t i = 0, length = asn1_string_length(bs); i < length; ++i)
-        oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
-    return oss.str();
+        append_hex(text, data[i]);
+    return text;
 }
 
 namespace qb::io::ssl {
@@ -103,89 +109,82 @@ attach_socket(SSL *ssl, ::socket_type native_socket) {
     return SSL_set_fd(ssl, fd) == 1;
 }
 
-Certificate
-get_certificate(SSL *ssl) {
-    X509 *cert = nullptr;
-    if (ssl)
-        cert = SSL_get_peer_certificate(ssl);
+namespace {
 
-    Certificate ret{};
-    if (!cert && ssl) {
-        return ret;
-    } else if (!cert && !ssl) {
-        return ret;
+/// The owner of what this file alone makes; `qb::detail::openssl_ptr`'s for the rest.
+struct tls_free {
+    void
+    operator()(SSL_CTX *p) const noexcept {
+        SSL_CTX_free(p);
     }
+    void
+    operator()(GENERAL_NAMES *p) const noexcept {
+        GENERAL_NAMES_free(p);
+    }
+};
 
-    char *line;
-    if (cert != nullptr) {
-        line = X509_NAME_oneline(X509_get_subject_name(cert), nullptr, 0);
-        if (line) {
-            ret.subject = line;
-            OPENSSL_free(line);
-        }
-        line = X509_NAME_oneline(X509_get_issuer_name(cert), nullptr, 0);
-        if (line) {
-            ret.issuer = line;
-            OPENSSL_free(line);
-        }
-        ret.version = X509_get_version(cert);
+std::string
+one_line(X509_NAME const *name) {
+    const qb::detail::openssl_ptr<char> line{X509_NAME_oneline(name, nullptr, 0)};
+    return line ? std::string(line.get()) : std::string();
+}
 
-        const ASN1_INTEGER *serial = X509_get_serialNumber(cert);
-        ret.serial_number          = asn1_integer_to_hex_string(serial);
-
-        const ASN1_TIME *not_before_asn1 = X509_get0_notBefore(cert);
-        ret.not_before                   = asn1_time_to_time_t(not_before_asn1);
-
-        const ASN1_TIME *not_after_asn1 = X509_get0_notAfter(cert);
-        ret.not_after                   = asn1_time_to_time_t(not_after_asn1);
-
-        int         sig_nid       = X509_get_signature_nid(cert);
-        const char *sig_algo_name = OBJ_nid2ln(sig_nid);
-        if (sig_algo_name)
-            ret.signature_algorithm = sig_algo_name;
-
-        GENERAL_NAMES *sans = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
-        if (sans) {
-            for (int i = 0, count = sk_GENERAL_NAME_num(sans); i < count; ++i) {
-                GENERAL_NAME *san = sk_GENERAL_NAME_value(sans, i);
-                std::string   san_str;
-                if (san->type == GEN_DNS) {
-                    const ASN1_IA5STRING *dns_name = san->d.dNSName; // ASN1_STRING is opaque from OpenSSL 4.0: accessors only
-                    const std::size_t     dns_len  = dns_name ? asn1_string_length(dns_name) : 0;
-                    if (const unsigned char *dns = dns_len > 0 ? ASN1_STRING_get0_data(dns_name) : nullptr) {
-                        san_str = "DNS:" + std::string(reinterpret_cast<const char *>(dns), dns_len);
-                    }
-                } else if (san->type == GEN_IPADD) {
-                    const ASN1_OCTET_STRING *ip_addr = san->d.iPAddress;
-                    if (const unsigned char *ip = ip_addr ? ASN1_STRING_get0_data(ip_addr) : nullptr) {
-                        san_str = "IP:";
-                        if (const std::size_t ip_length = asn1_string_length(ip_addr); ip_length == 4) { // IPv4
-                            std::ostringstream oss;
-                            oss << static_cast<int>(ip[0]) << "." << static_cast<int>(ip[1]) << "." << static_cast<int>(ip[2]) << "."
-                                << static_cast<int>(ip[3]);
-                            san_str += oss.str();
-                        } else if (ip_length == 16) { // IPv6
-                            std::ostringstream oss;
-                            for (std::size_t j = 0; j < ip_length; ++j) {
-                                oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(ip[j]);
-                                if (j % 2 == 1 && j < ip_length - 1)
-                                    oss << ":";
-                            }
-                            san_str += oss.str();
-                        }
-                    }
-                }
-                if (!san_str.empty()) {
-                    ret.subject_alternative_names.push_back(san_str);
+/// A subject alternative name, "DNS:..." or "IP:..."; empty for one of another kind.
+std::string
+alternative_name(GENERAL_NAME const *name) {
+    // ASN1_STRING is opaque from OpenSSL 4.0: accessors only
+    if (name->type == GEN_DNS) {
+        const ASN1_IA5STRING *dns_name = name->d.dNSName;
+        const std::size_t     dns_len  = dns_name ? asn1_string_length(dns_name) : 0;
+        if (const unsigned char *dns = dns_len > 0 ? ASN1_STRING_get0_data(dns_name) : nullptr)
+            return "DNS:" + std::string(reinterpret_cast<const char *>(dns), dns_len);
+    } else if (name->type == GEN_IPADD) {
+        const ASN1_OCTET_STRING *ip_addr = name->d.iPAddress;
+        if (const unsigned char *ip = ip_addr ? ASN1_STRING_get0_data(ip_addr) : nullptr) {
+            std::string text = "IP:";
+            if (const std::size_t ip_length = asn1_string_length(ip_addr); ip_length == 4) { // IPv4
+                for (std::size_t j = 0; j < ip_length; ++j)
+                    text.append(j == 0 ? "" : ".").append(std::to_string(static_cast<int>(ip[j])));
+            } else if (ip_length == 16) { // IPv6
+                for (std::size_t j = 0; j < ip_length; ++j) {
+                    if (j != 0 && j % 2 == 0)
+                        text += ':';
+                    append_hex(text, ip[j]);
                 }
             }
-            GENERAL_NAMES_free(sans); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return text;
         }
-
-        X509_free(cert);
     }
+    return {};
+}
 
+/// What @p cert says of itself: the one reading of a peer's certificate and of each one of its chain.
+Certificate
+certificate_details(X509 *cert) {
+    Certificate ret{};
+    ret.subject       = one_line(X509_get_subject_name(cert));
+    ret.issuer        = one_line(X509_get_issuer_name(cert));
+    ret.version       = X509_get_version(cert);
+    ret.serial_number = asn1_integer_to_hex_string(X509_get_serialNumber(cert));
+    ret.not_before    = asn1_time_to_time_t(X509_get0_notBefore(cert));
+    ret.not_after     = asn1_time_to_time_t(X509_get0_notAfter(cert));
+    if (const char *algorithm = OBJ_nid2ln(X509_get_signature_nid(cert)))
+        ret.signature_algorithm = algorithm;
+
+    const std::unique_ptr<GENERAL_NAMES, tls_free> names{static_cast<GENERAL_NAMES *>(
+        X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr))};
+    for (int i = 0, count = names ? sk_GENERAL_NAME_num(names.get()) : 0; i < count; ++i)
+        if (std::string name = alternative_name(sk_GENERAL_NAME_value(names.get(), i)); !name.empty())
+            ret.subject_alternative_names.push_back(std::move(name));
     return ret;
+}
+
+} // namespace
+
+Certificate
+get_certificate(SSL *ssl) {
+    const qb::detail::openssl_ptr<X509> cert{ssl ? SSL_get_peer_certificate(ssl) : nullptr};
+    return cert ? certificate_details(cert.get()) : Certificate{};
 }
 
 SSL_CTX *
@@ -195,24 +194,18 @@ create_client_context(const SSL_METHOD *method) {
 
 SSL_CTX *
 create_server_context(const SSL_METHOD *method, std::filesystem::path cert_path, std::filesystem::path key_path) {
-    SSL_CTX *ctx = nullptr;
     // Resolve relative cert/key paths against the working directory, then the executable's
     // own directory, so a server shipped next to its certificates loads them from any cwd.
     cert_path = qb::io::sys::resolve_resource(cert_path);
     key_path  = qb::io::sys::resolve_resource(key_path);
-    if (!method)
-        goto error;
-    ctx = SSL_CTX_new(method);
+    // Owned: a path made into a string allocates, and may be refused.
+    std::unique_ptr<SSL_CTX, tls_free> ctx{method ? SSL_CTX_new(method) : nullptr};
     // The whole PEM chain, leaf first, as Context::identity loads it (Huly QB-611).
-    if (!ctx || SSL_CTX_use_certificate_chain_file(ctx, cert_path.string().c_str()) != 1
-        || SSL_CTX_use_PrivateKey_file(ctx, key_path.string().c_str(), SSL_FILETYPE_PEM) <= 0 || SSL_CTX_check_private_key(ctx) <= 0)
-        goto error;
-
-    return ctx;
-error:
-    if (ctx)
-        SSL_CTX_free(ctx);
-    return nullptr;
+    if (!ctx || SSL_CTX_use_certificate_chain_file(ctx.get(), cert_path.string().c_str()) != 1
+        || SSL_CTX_use_PrivateKey_file(ctx.get(), key_path.string().c_str(), SSL_FILETYPE_PEM) <= 0
+        || SSL_CTX_check_private_key(ctx.get()) <= 0)
+        return nullptr;
+    return ctx.release();
 }
 
 bool
@@ -432,26 +425,18 @@ configure_dh_parameters_server(SSL_CTX *ctx, const std::filesystem::path &dh_par
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L // OpenSSL 3.0+
     // Use modern EVP_PKEY approach for OpenSSL 3.0+
-    BIO *bio = BIO_new_file(native.c_str(), "r");
+    const qb::detail::openssl_ptr<BIO> bio{BIO_new_file(native.c_str(), "r")};
     if (!bio) {
         // Consider logging ERR_get_error()
         return false;
     }
 
-    EVP_PKEY *pkey = PEM_read_bio_Parameters(bio, nullptr);
-    BIO_free(bio); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-
-    if (!pkey) {
+    qb::detail::openssl_ptr<EVP_PKEY> pkey{PEM_read_bio_Parameters(bio.get(), nullptr)};
+    if (!pkey || SSL_CTX_set0_tmp_dh_pkey(ctx, pkey.get()) != 1) {
         // Consider logging ERR_get_error()
         return false;
     }
-
-    if (SSL_CTX_set0_tmp_dh_pkey(ctx, pkey) != 1) {
-        EVP_PKEY_free(pkey); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        // Consider logging ERR_get_error()
-        return false;
-    }
-    // SSL_CTX_set0_tmp_dh_pkey takes ownership of pkey, so don't free it on success
+    static_cast<void>(pkey.release()); // the context's from here
 
 #else
     // Legacy approach for older OpenSSL versions
@@ -605,8 +590,30 @@ apply_sni_hostname(SSL *ssl_handle, const std::string &hostname) noexcept {
     return hostname.empty() || SSL_set_tlsext_host_name(ssl_handle, hostname.c_str()) == 1;
 }
 
+/// A setting there is no memory for, refused as OpenSSL refuses one: false, the reason in the thread's queue.
+QB_NOINLINE QB_COLD bool
+no_memory_for_a_setting() noexcept {
+    ERR_raise(ERR_LIB_SSL, ERR_R_MALLOC_FAILURE);
+    return false;
+}
+
+/// Keeps a copy of @p setting in @p into, unchanged when there is no memory for it.
+template <typename Setting>
 bool
-apply_alpn_protocols(SSL *ssl_handle, const std::vector<std::string> &protocols) noexcept {
+keep_setting(Setting &into, Setting const &setting) noexcept {
+    try {
+        if constexpr (std::is_same_v<Setting, std::string>)
+            into = setting; // all of it or nothing, in the room it has
+        else
+            Setting(setting).swap(into);
+        return true;
+    } catch (...) {
+        return no_memory_for_a_setting();
+    }
+}
+
+bool
+apply_alpn_protocols(SSL *ssl_handle, const std::vector<std::string> &protocols) noexcept try {
     if (protocols.empty())
         return true;
 
@@ -615,6 +622,8 @@ apply_alpn_protocols(SSL *ssl_handle, const std::vector<std::string> &protocols)
         return false;
 
     return SSL_set_alpn_protos(ssl_handle, serialized.data(), static_cast<unsigned int>(serialized.size())) == 0;
+} catch (...) {
+    return no_memory_for_a_setting();
 }
 
 // Install the per-connection hostname/IP verification target on `ssl` (no-op for an empty hostname,
@@ -1042,7 +1051,7 @@ socket::connect(endpoint const &ep, std::string const &hostname, qb::duration wt
 }
 
 int
-socket::connect(uri const &u) noexcept {
+socket::connect(uri const &u) noexcept try {
     begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
@@ -1054,10 +1063,12 @@ socket::connect(uri const &u) noexcept {
             return connect(endpoint().as_un(path.c_str()));
     }
     return fail_with_(EAFNOSUPPORT); // a family the URI names that this socket does not connect
+} catch (...) {
+    return fail_with_(qb::io::socket_error_no_memory); // the URI's name could not be copied: an allocation
 }
 
 int
-socket::connect(uri const &u, qb::duration wtimeout) noexcept {
+socket::connect(uri const &u, qb::duration wtimeout) noexcept try {
     begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
@@ -1068,6 +1079,8 @@ socket::connect(uri const &u, qb::duration wtimeout) noexcept {
             return connect(endpoint().as_un(path.c_str()), "", wtimeout);
     }
     return fail_with_(EAFNOSUPPORT);
+} catch (...) {
+    return fail_with_(qb::io::socket_error_no_memory); // the URI's name could not be copied: an allocation
 }
 
 int
@@ -1146,9 +1159,7 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
         _read_wants_write = write_first::first_step; // which this side begins
         _stream_cut       = false;                   // another connection, another stream
         _failure_kind     = failure_none;            // and its own failure
-        if (!hostname.empty())
-            _pending_sni_hostname = hostname;
-        if (!apply_pending_client_settings()) {
+        if ((!hostname.empty() && !keep_setting(_pending_sni_hostname, hostname)) || !apply_pending_client_settings()) {
             how = setup_setting_refused;
             return false;
         }
@@ -1274,7 +1285,7 @@ socket::handshake_complete() const noexcept {
 }
 
 int
-socket::n_connect(uri const &u) noexcept {
+socket::n_connect(uri const &u) noexcept try {
     begin_connect_(); // a record speaks of the connect that carries it
     switch (u.af()) {
         case AF_INET:
@@ -1286,6 +1297,8 @@ socket::n_connect(uri const &u) noexcept {
             return n_connect(endpoint().as_un(path.c_str()));
     }
     return fail_with_(EAFNOSUPPORT);
+} catch (...) {
+    return fail_with_(qb::io::socket_error_no_memory); // the URI's name could not be copied: an allocation
 }
 
 int
@@ -1570,7 +1583,7 @@ socket::ssl_handle() const noexcept {
 }
 
 qb::io::ssl::Certificate
-socket::get_peer_certificate_details() const noexcept {
+socket::get_peer_certificate_details() const {
     if (!_connected || !_ssl_handle) {
         return {};
     }
@@ -1578,31 +1591,30 @@ socket::get_peer_certificate_details() const noexcept {
 }
 
 std::vector<unsigned char>
-socket::tls_server_end_point() const noexcept {
+socket::tls_server_end_point() const {
     if (!_ssl_handle)
         return {};
-    X509 *cert = SSL_get_peer_certificate(ssl_handle());
+    const qb::detail::openssl_ptr<X509> cert{SSL_get_peer_certificate(ssl_handle())};
     if (!cert)
         return {};
     std::vector<unsigned char> out;
     // RFC 5929 §4.1: the digest of the signature as OpenSSL reads it (RSA-PSS names it in its parameters: QB-1283), else its OID's.
     int        md_nid = NID_undef;
-    const bool read   = X509_get_signature_info(cert, &md_nid, nullptr, nullptr, nullptr) == 1
-                        || OBJ_find_sigid_algs(X509_get_signature_nid(cert), &md_nid, nullptr) == 1;
+    const bool read   = X509_get_signature_info(cert.get(), &md_nid, nullptr, nullptr, nullptr) == 1
+                        || OBJ_find_sigid_algs(X509_get_signature_nid(cert.get()), &md_nid, nullptr) == 1;
     if (md_nid == NID_md5 || md_nid == NID_sha1)
         md_nid = NID_sha256; // upgraded. No digest of its own (Ed25519, Ed448), an algorithm neither reading knows: NO hash
     if (const EVP_MD *md = read && md_nid != NID_undef ? EVP_get_digestbynid(md_nid) : nullptr) {
         unsigned char buf[EVP_MAX_MD_SIZE];
         unsigned int  len = 0;
-        if (X509_digest(cert, md, buf, &len) == 1)
+        if (X509_digest(cert.get(), md, buf, &len) == 1)
             out.assign(buf, buf + len);
     }
-    X509_free(cert);
     return out;
 }
 
 std::string
-socket::get_negotiated_cipher_suite() const noexcept {
+socket::get_negotiated_cipher_suite() const {
     if (!_connected || !_ssl_handle) {
         return "";
     }
@@ -1611,7 +1623,7 @@ socket::get_negotiated_cipher_suite() const noexcept {
 }
 
 std::string
-socket::get_negotiated_tls_version() const noexcept {
+socket::get_negotiated_tls_version() const {
     if (!_connected || !_ssl_handle) {
         return "";
     }
@@ -1620,7 +1632,7 @@ socket::get_negotiated_tls_version() const noexcept {
 }
 
 std::string
-socket::get_alpn_selected_protocol() const noexcept {
+socket::get_alpn_selected_protocol() const {
     if (!_connected || !_ssl_handle) {
         return "";
     }
@@ -1634,7 +1646,7 @@ socket::get_alpn_selected_protocol() const noexcept {
 }
 
 std::string
-socket::get_last_ssl_error_string() const noexcept {
+socket::get_last_ssl_error_string() const {
     if (!_ssl_handle) {
         return "No SSL handle";
     }
@@ -1683,7 +1695,7 @@ socket::request_ocsp_stapling(bool enable) noexcept {
 }
 
 std::vector<qb::io::ssl::Certificate>
-socket::get_peer_certificate_chain() const noexcept {
+socket::get_peer_certificate_chain() const {
     std::vector<qb::io::ssl::Certificate> chain_info;
     if (!_connected || !_ssl_handle) {
         return chain_info;
@@ -1694,79 +1706,9 @@ socket::get_peer_certificate_chain() const noexcept {
         return chain_info;
     }
 
-    for (int i = 0, count = sk_X509_num(cert_stack); i < count; ++i) {
-        X509 *cert = sk_X509_value(cert_stack, i);
-        if (cert) {
-            qb::io::ssl::Certificate cert_details;
-            char                    *line;
-
-            line = X509_NAME_oneline(X509_get_subject_name(cert), nullptr, 0);
-            if (line) {
-                cert_details.subject = line;
-                OPENSSL_free(line);
-            }
-            line = X509_NAME_oneline(X509_get_issuer_name(cert), nullptr, 0);
-            if (line) {
-                cert_details.issuer = line;
-                OPENSSL_free(line);
-            }
-            cert_details.version = X509_get_version(cert);
-
-            const ASN1_INTEGER *serial = X509_get_serialNumber(cert);
-            cert_details.serial_number = asn1_integer_to_hex_string(serial);
-
-            const ASN1_TIME *not_before_asn1 = X509_get0_notBefore(cert);
-            cert_details.not_before          = asn1_time_to_time_t(not_before_asn1);
-
-            const ASN1_TIME *not_after_asn1 = X509_get0_notAfter(cert);
-            cert_details.not_after          = asn1_time_to_time_t(not_after_asn1);
-
-            int         sig_nid       = X509_get_signature_nid(cert);
-            const char *sig_algo_name = OBJ_nid2ln(sig_nid);
-            if (sig_algo_name)
-                cert_details.signature_algorithm = sig_algo_name;
-
-            GENERAL_NAMES *sans = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
-            if (sans) {
-                for (int j = 0, count = sk_GENERAL_NAME_num(sans); j < count; ++j) {
-                    GENERAL_NAME *san_entry = sk_GENERAL_NAME_value(sans, j);
-                    std::string   san_str_entry;
-                    if (san_entry->type == GEN_DNS) {
-                        // ASN1_STRING is opaque from OpenSSL 4.0: read through the accessors, as get_certificate() does.
-                        const ASN1_IA5STRING *dns_name = san_entry->d.dNSName;
-                        const std::size_t     dns_len  = dns_name ? asn1_string_length(dns_name) : 0;
-                        if (const unsigned char *dns = dns_len > 0 ? ASN1_STRING_get0_data(dns_name) : nullptr) {
-                            san_str_entry = "DNS:" + std::string(reinterpret_cast<const char *>(dns), dns_len);
-                        }
-                    } else if (san_entry->type == GEN_IPADD) {
-                        const ASN1_OCTET_STRING *ip_addr = san_entry->d.iPAddress;
-                        if (const unsigned char *ip = ip_addr ? ASN1_STRING_get0_data(ip_addr) : nullptr) {
-                            san_str_entry = "IP:";
-                            if (const std::size_t ip_length = asn1_string_length(ip_addr); ip_length == 4) { // IPv4
-                                std::ostringstream oss_ip;
-                                oss_ip << static_cast<int>(ip[0]) << "." << static_cast<int>(ip[1]) << "." << static_cast<int>(ip[2]) << "."
-                                       << static_cast<int>(ip[3]);
-                                san_str_entry += oss_ip.str();
-                            } else if (ip_length == 16) { // IPv6
-                                std::ostringstream oss_ip;
-                                for (std::size_t k = 0; k < ip_length; ++k) {
-                                    oss_ip << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(ip[k]);
-                                    if (k % 2 == 1 && k < ip_length - 1)
-                                        oss_ip << ":";
-                                }
-                                san_str_entry += oss_ip.str();
-                            }
-                        }
-                    }
-                    if (!san_str_entry.empty()) {
-                        cert_details.subject_alternative_names.push_back(san_str_entry);
-                    }
-                }
-                GENERAL_NAMES_free(sans); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            }
-            chain_info.push_back(cert_details);
-        }
-    }
+    for (int i = 0, count = sk_X509_num(cert_stack); i < count; ++i)
+        if (X509 *cert = sk_X509_value(cert_stack, i)) // borrowed: the session keeps its chain
+            chain_info.push_back(qb::io::ssl::certificate_details(cert));
     return chain_info;
 }
 
@@ -1820,8 +1762,7 @@ socket::set_sni_hostname(const std::string &hostname) noexcept {
     if (hostname.empty())
         return false;
 
-    _pending_sni_hostname = hostname;
-    return !_ssl_handle || apply_sni_hostname(_ssl_handle.get(), _pending_sni_hostname);
+    return keep_setting(_pending_sni_hostname, hostname) && (!_ssl_handle || apply_sni_hostname(_ssl_handle.get(), _pending_sni_hostname));
 }
 
 bool
@@ -1829,8 +1770,8 @@ socket::set_alpn_protocols(const std::vector<std::string> &protocols) noexcept {
     if (protocols.empty())
         return false;
 
-    _pending_alpn_protocols = protocols;
-    return !_ssl_handle || apply_alpn_protocols(_ssl_handle.get(), _pending_alpn_protocols);
+    return keep_setting(_pending_alpn_protocols, protocols)
+           && (!_ssl_handle || apply_alpn_protocols(_ssl_handle.get(), _pending_alpn_protocols));
 }
 
 bool

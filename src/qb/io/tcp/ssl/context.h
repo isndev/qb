@@ -189,15 +189,17 @@ public:
      * @note This matches the historical `listener::init(SSL_CTX*)` / socket ownership contract. A raw
      *       context with no qb state attached is treated as **client-role** by a later `alpn()` — for a
      *       server context, set ALPN before wrapping (or via the raw `qb::io::ssl::` helpers / `native()`).
+     * @throws std::bad_alloc when there is no memory to wrap it: @p raw is freed, its reference was handed over.
      */
-    static Context adopt(SSL_CTX *raw) noexcept;
+    static Context adopt(SSL_CTX *raw);
 
     /**
      * @brief ESCAPE HATCH (SHARE): wrap a raw `SSL_CTX`, taking a NEW reference (`SSL_CTX_up_ref`).
      *        The caller keeps and must still free their own reference.
      * @param raw A raw `SSL_CTX*` co-owned with the caller.
+     * @throws std::bad_alloc when there is no memory to wrap it: the caller's reference is as it was.
      */
-    static Context share(SSL_CTX *raw) noexcept;
+    static Context share(SSL_CTX *raw);
 
     Context(const Context &) noexcept            = default; ///< Share the same `SSL_CTX` (cheap).
     Context(Context &&) noexcept                 = default;
@@ -284,8 +286,8 @@ private:
     /** @brief Record the first configuration error (subsequent setters become no-ops). */
     void fail(std::string message) noexcept;
 
-    std::shared_ptr<SSL_CTX> _ctx;   ///< Owning, shared handle (deleter = `SSL_CTX_free`).
-    std::string              _error; ///< First recorded config error; empty means healthy.
+    std::shared_ptr<SSL_CTX>    _ctx;   ///< Owning, shared handle (deleter = `SSL_CTX_free`).
+    std::shared_ptr<char const> _error; ///< First recorded config error, the copies' too: a copy asks for no memory. Null means healthy.
 };
 
 } // namespace qb::io::ssl

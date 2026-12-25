@@ -203,6 +203,7 @@ public:
      * @param token JWT token to verify
      * @param options Options for verifying the token
      * @return ValidationResult containing error code and payload if valid
+     * @throws std::bad_alloc if there is no memory to judge the token: it is not refused then
      */
     static ValidationResult verify(const std::string &token, const VerifyOptions &options);
 

@@ -104,8 +104,10 @@ public:
      * @note Call it before `listen()`. Prefer the `init(qb::io::ssl::Context)` overload below —
      *       no raw context lifetime to manage — and `reload_context()` to replace the context of a
      *       listener that is already accepting.
+     * @throws std::bad_alloc when there is no memory to wrap it (`Context::adopt()`): @p ctx is freed, the
+     *         listener's own context is as it was.
      */
-    void init(SSL_CTX *ctx) noexcept;
+    void init(SSL_CTX *ctx);
 
     /**
      * @brief Initialize the listener's TLS context from a value-semantic `qb::io::ssl::Context`.

@@ -36,7 +36,7 @@ listener::listener(qb::io::ssl::Context ctx) noexcept
     : _ctx(std::move(ctx)) {}
 
 void
-listener::init(SSL_CTX *ctx) noexcept {
+listener::init(SSL_CTX *ctx) {
     // TRANSFER the caller's single reference into the value-semantic context (matches the historical
     // `reset(ctx)` ownership: the listener frees it on teardown; the caller must not).
     _ctx = qb::io::ssl::Context::adopt(ctx);

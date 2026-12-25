@@ -78,12 +78,12 @@ llm/qb.llm.api.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_c
 llm/qb.llm.api.md	coroutine/cancellation.h:646-667	e827eda2278d	inline cancellation_token
 llm/qb.llm.api.md	coroutine/cancellation.h:972-972	ffff25485ea6	state->result.emplace(co_await state->inner_task);
 llm/qb.llm.api.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
-llm/qb.llm.api.md	crypto.h:1059-1059	9613fb7d2235	static std::vector<unsigned char> x25519_key_exchange(const std::vect...
-llm/qb.llm.api.md	crypto.h:1071-1071	d0e7c7fb5535	static std::vector<unsigned char> x25519_key_exchange(const std::stri...
-llm/qb.llm.api.md	crypto.h:1097-1114	1893285b514b	static std::string encrypt_with_metadata(const std::vector<unsigned c...
-llm/qb.llm.api.md	crypto.h:1124-1128	b836147352c8	static std::vector<unsigned char> ecies_decrypt(const std::vector<uns...
-llm/qb.llm.api.md	crypto.h:818-826	8e21780c7681	* @brief Operation modes for elliptic curve encryption.
-llm/qb.llm.api.md	crypto.h:829-829	9e7269fef498	enum class EnvelopeFormat {
+llm/qb.llm.api.md	crypto.h:1068-1068	9613fb7d2235	static std::vector<unsigned char> x25519_key_exchange(const std::vect...
+llm/qb.llm.api.md	crypto.h:1080-1080	d0e7c7fb5535	static std::vector<unsigned char> x25519_key_exchange(const std::stri...
+llm/qb.llm.api.md	crypto.h:1106-1124	b610ef2f9899	static std::string encrypt_with_metadata(const std::vector<unsigned c...
+llm/qb.llm.api.md	crypto.h:1134-1138	b836147352c8	static std::vector<unsigned char> ecies_decrypt(const std::vector<uns...
+llm/qb.llm.api.md	crypto.h:826-834	8e21780c7681	* @brief Operation modes for elliptic curve encryption.
+llm/qb.llm.api.md	crypto.h:837-837	9e7269fef498	enum class EnvelopeFormat {
 llm/qb.llm.api.md	crypto_asymmetric.cpp:438-438	0ac40dcef3d3	return std::make_pair(ephemeral_pub_key, encrypted_data);
 llm/qb.llm.api.md	destructible.h:477-502	ecdf5298240e	template <typename T>
 llm/qb.llm.api.md	generator.h:114-114	3afa8eb31568	promise_type() noexcept = default;
@@ -107,7 +107,7 @@ llm/qb.llm.api.md	metrics_registry.h:178-178	33a57aecca79	class Registry final :
 llm/qb.llm.api.md	metrics_registry.h:201-201	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
 llm/qb.llm.api.md	metrics_registry.h:72-72	1bd56c0e9f46	using source = std::function<void(snapshot &)>;
 llm/qb.llm.api.md	metrics_registry.h:94-94	f5d4ae0baac2	class source_handle {
-llm/qb.llm.api.md	offload.h:107-130	1896a5a8a473	struct offload_stats {
+llm/qb.llm.api.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.api.md	offload.h:124-124	f009c11da3b1	bool set_offload_threads(std::size_t n) noexcept;
 llm/qb.llm.api.md	offload.h:240-240	2c8069f7c8d0	class offload_awaiter final : public awaiter_base {
 llm/qb.llm.api.md	offload.h:312-312	fec5045b6b24	offload(F &&fn, Args &&...args) {
@@ -300,8 +300,8 @@ llm/qb.llm.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noe
 llm/qb.llm.md	crypto.h:105-116	51e14a279751	template <typename Step>
 llm/qb.llm.md	crypto.h:122-127	d1e0d208ae9b	inline int
 llm/qb.llm.md	crypto.h:33-44	0e90de8e08fe	// This header used to `#error "missing OpenSSL Library"` when QB_HAS...
-llm/qb.llm.md	crypto.h:667-669	951a022022dd	* @return Vector containing the decrypted data or empty if authentica...
-llm/qb.llm.md	crypto.h:909-915	225ca9a0d77c	* Returns an empty string if the token is invalid or expired.
+llm/qb.llm.md	crypto.h:675-677	951a022022dd	* @return Vector containing the decrypted data or empty if authentica...
+llm/qb.llm.md	crypto.h:917-924	96db65a74a74	* Returns an empty string if the token is invalid or expired.
 llm/qb.llm.md	destructible.h:253-297	a43cd5c622da	class frame {
 llm/qb.llm.md	destructible.h:477-502	ecdf5298240e	template <typename T>
 llm/qb.llm.md	ev++.h:785-785	ff2366882bf0	set(const char *path, ev_tstamp interval = 0.) EV_NOEXCEPT {
@@ -366,7 +366,7 @@ llm/qb.llm.md	metrics.h:208-208	7a5b17981653	class snapshot {
 llm/qb.llm.md	metrics.h:283-283	c90dbf2c7516	void describe_dispatch(snapshot &snap, qb::TimingStats const &stats, ...
 llm/qb.llm.md	metrics_registry.h:178-178	33a57aecca79	class Registry final : public detail::basic_registry<detail::registry...
 llm/qb.llm.md	metrics_registry.h:201-201	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
-llm/qb.llm.md	offload.h:107-130	1896a5a8a473	struct offload_stats {
+llm/qb.llm.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.md	offload.h:202-213	2f7b9e7ef6cd	run() noexcept override {
 llm/qb.llm.md	offload.h:24-40	d6f92fe8755f	* THE CONTRACT, IN FOUR RULES
 llm/qb.llm.md	offload.h:312-312	fec5045b6b24	offload(F &&fn, Args &&...args) {
@@ -390,7 +390,7 @@ llm/qb.llm.md	scheduler.h:910-939	2673fad18211	* @brief Spawn a callable (lambda
 llm/qb.llm.md	scheduler.h:947-947	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
 llm/qb.llm.md	scheduler.h:969-969	d4378b7b6e55	bool set_suspension_tracking(bool on);
 llm/qb.llm.md	scheduler.h:983-983	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.md	socket.cpp:1381-1388	431f09f97668	socket::release_handle() noexcept {
+llm/qb.llm.md	socket.cpp:1394-1401	431f09f97668	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
@@ -417,21 +417,21 @@ llm/qb.llm.md	src/qb/io/quic.cpp:3559-3567	99c16e7ef430	std::optional<qb::durati
 llm/qb.llm.md	src/qb/io/quic.cpp:603-610	5fc843a799f5	wants_write() const noexcept override {
 llm/qb.llm.md	src/qb/io/quic.cpp:871-904	b0d127f957c1	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
 llm/qb.llm.md	src/qb/io/quic/backend.h:109-113	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
-llm/qb.llm.md	src/qb/io/stream.h:237-242	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
+llm/qb.llm.md	src/qb/io/stream.h:238-243	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
 llm/qb.llm.md	src/qb/io/system/sys__socket.h:1310-1321	d3c84ce551f8	/**
-llm/qb.llm.md	ssl/context.cpp:492-492	6a5ed66e2196	if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
+llm/qb.llm.md	ssl/context.cpp:494-494	6a5ed66e2196	if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
 llm/qb.llm.md	ssl/context.h:157-157	3b96c5ab4fe6	class QB_API Context {
-llm/qb.llm.md	ssl/context.h:236-244	77b1eca342a4	// --- typed callbacks (no raw C function pointer, no void* arg) ---
-llm/qb.llm.md	ssl/context.h:253-264	8f8ec340851e	/**
+llm/qb.llm.md	ssl/context.h:238-246	77b1eca342a4	// --- typed callbacks (no raw C function pointer, no void* arg) ---
+llm/qb.llm.md	ssl/context.h:255-266	8f8ec340851e	/**
 llm/qb.llm.md	ssl/listener.cpp:285-285	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
-llm/qb.llm.md	ssl/listener.h:121-149	568219875e9c	/**
-llm/qb.llm.md	ssl/socket.cpp:1265-1274	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1322-1361	f394ba24d149	socket::end_session_(session_end how) noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1366-1376	c8ee58ce5bff	socket::close_notify() noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1422-1486	d71eb13c0c8e	case SSL_ERROR_WANT_READ:
-llm/qb.llm.md	ssl/socket.cpp:1507-1565	79e149f1ea49	case SSL_ERROR_WANT_WRITE:
-llm/qb.llm.md	ssl/socket.cpp:886-916	4868fd754a64	_handshake_retry  = false;
-llm/qb.llm.md	ssl/socket.h:1245-1245	0e2c7a135bf8	void set_insecure() noexcept;
+llm/qb.llm.md	ssl/listener.h:123-151	568219875e9c	/**
+llm/qb.llm.md	ssl/socket.cpp:1276-1285	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1335-1374	f394ba24d149	socket::end_session_(session_end how) noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1379-1389	c8ee58ce5bff	socket::close_notify() noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1435-1499	d71eb13c0c8e	case SSL_ERROR_WANT_READ:
+llm/qb.llm.md	ssl/socket.cpp:1520-1578	79e149f1ea49	case SSL_ERROR_WANT_WRITE:
+llm/qb.llm.md	ssl/socket.cpp:895-925	4868fd754a64	_handshake_retry  = false;
+llm/qb.llm.md	ssl/socket.h:1249-1249	0e2c7a135bf8	void set_insecure() noexcept;
 llm/qb.llm.md	ssl/socket.h:578-612	8fa0eee2cbb2	/**
 llm/qb.llm.md	ssl/socket.h:767-767	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
 llm/qb.llm.md	ssl/socket.h:786-805	0cb521f2f701	*          and a read made again on a writable socket is made at once...
@@ -447,7 +447,7 @@ llm/qb.llm.md	tcp/connector.h:1412-1412	d4b230dd3d26	connect(std::vector<qb::io:
 llm/qb.llm.md	tcp/connector.h:160-199	d1fecada12c1	* **Fallback through the addresses (3.3, Huly QB-164).** A host name ...
 llm/qb.llm.md	tcp/connector.h:509-509	9a7708fc4abe	pending_handshake_events() const noexcept {
 llm/qb.llm.md	tcp/listener.h:32-46	d52de035dbc3	/**
-llm/qb.llm.md	tcp/socket.cpp:113-132	bef7755209fd	resolve_endpoints(int const af, std::string const &host, uint16_t con...
+llm/qb.llm.md	tcp/socket.cpp:115-134	bef7755209fd	resolve_endpoints(int const af, std::string const &host, uint16_t con...
 llm/qb.llm.md	teardown.h:131-168	8f924c18e6f2	end_on_handler_exception(Io &io, char const *handler, int reason_befo...
 llm/qb.llm.md	teardown.h:218-253	6e412d0d6447	run_session_handler([[maybe_unused]] Io &io, char const *handler, Run...
 llm/qb.llm.md	teardown.h:273-279	31d874fc4ef0	close_bound(bool datagram, int reason, qb::duration linger) noexcept {

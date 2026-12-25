@@ -327,14 +327,21 @@ offload_submit(offload_job *job) {
 
 namespace qb::io::async {
 
+// The pool is made by the first call that asks for it, with its queue, which some standard libraries allocate for: one
+// there is no memory for is not made, and the next call tries again.
+
 bool
-set_offload_threads(std::size_t n) noexcept {
+set_offload_threads(std::size_t n) noexcept try {
     return detail::pool().set_threads(n);
+} catch (...) {
+    return false; // not taken
 }
 
 offload_stats
-current_offload_stats() noexcept {
+current_offload_stats() noexcept try {
     return detail::pool().stats();
+} catch (...) {
+    return {}; // no pool yet: nothing was ever submitted
 }
 
 } // namespace qb::io::async

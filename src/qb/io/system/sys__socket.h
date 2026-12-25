@@ -1732,6 +1732,9 @@ namespace qb::detail {
 /// The address of the Unix socket at `path`. False for a name the system cannot take, the last error saying so: EINVAL,
 /// WSAEINVAL on Windows. A path too long makes an endpoint that says it (`path_too_long()`).
 QB__DECL bool unix_address(const std::filesystem::path &path, qb::io::endpoint &at) noexcept;
+/// -1, the last error ENOMEM (`qb::io::socket_error_no_memory`): what a socket's call answers when there is no memory for
+/// the name it copies or for the addresses it resolves.
+QB__DECL int no_memory_for_a_name() noexcept;
 } // namespace qb::detail
 
 namespace std { // VS2013 the operator must be at namespace std
