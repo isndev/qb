@@ -158,13 +158,14 @@ public:
         // if the frame is reclaimed before it resumes (Huly QB-287); there is none. Out of line: inlined into the
         // frame body of every acquirer, this park half made the free path (await_ready) save and restore two more
         // callee-saved registers on every acquire that never parks (Huly QB-287).
-        QB_NOINLINE void
+        QB_NOINLINE bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             node.wait.handle = h;
             _sem_alive       = sem.park_alive();
             _parked          = true;
             sem._waiters.push_back(&node);
+            return true;
         }
 
         void
@@ -232,7 +233,7 @@ public:
         // Only parks: await_ready() has just found the token live and no permit, and nothing can run between the two
         // calls (one thread; a token is cancelled on its own thread only) -- see acquire_awaiter::await_suspend,
         // out of line for the same reason.
-        QB_NOINLINE void
+        QB_NOINLINE bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             node.wait.handle = h;
@@ -242,6 +243,7 @@ public:
             // `cancel()` fires on_token_cancelled: unless a permit came first, it retracts the node so release() will
             // not hand it a permit, and wakes the coroutine, which throws `cancelled_error`.
             (void) token.link(_hook);
+            return true;
         }
 
         void
@@ -506,12 +508,13 @@ public:
         }
 
         // Only parks: await_ready() has just found the mutex held, and nothing can run between the two calls.
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             _mtx_alive     = mtx.park_alive();
             _parked.handle = h;
             mtx._waiters.push_back(&_parked);
+            return true;
         }
 
         void
@@ -746,12 +749,13 @@ public:
         }
 
         // Only parks: await_ready() has just found the read lock unavailable, and nothing can run in between.
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             _rw_alive      = rw.park_alive();
             _parked.handle = h;
             rw._read_waiters.push_back(&_parked);
+            return true;
         }
 
         void
@@ -804,12 +808,13 @@ public:
         }
 
         // Only parks: await_ready() has just found the lock held, and nothing can run in between.
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             _rw_alive      = rw.park_alive();
             _parked.handle = h;
             rw._write_waiters.push_back(&_parked);
+            return true;
         }
 
         void
@@ -1063,7 +1068,7 @@ public:
             return b._remaining == 0;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             // Help users spot barriers that were not reset
@@ -1072,7 +1077,7 @@ public:
             if (b._remaining == 0) {
                 _parked.handle = h;
                 _parked.wake();
-                return;
+                return true;
             }
 
             _b_alive       = b.park_alive();
@@ -1084,6 +1089,7 @@ public:
                     waiter->wake();
                 b._waiters.clear();
             }
+            return true;
         }
 
         void
@@ -1233,7 +1239,7 @@ public:
             return false;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             if (_ev._signaled) {
@@ -1246,6 +1252,7 @@ public:
                 _parked.handle = h;
                 _ev._waiters.push_back(&_parked);
             }
+            return true;
         }
 
         void
@@ -1425,7 +1432,7 @@ public:
         await_ready() const noexcept {
             return _latch._count == 0;
         }
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
             _parked.handle = h;
@@ -1435,6 +1442,7 @@ public:
                 _latch_alive = _latch.park_alive();
                 _latch._waiters.push_back(&_parked);
             }
+            return true;
         }
         void
         await_resume() noexcept {

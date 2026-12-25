@@ -209,11 +209,12 @@ public:
         return N == 0;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation = h;
         start_all(std::make_index_sequence<N>{});
+        return true;
     }
 
     result_type
@@ -272,7 +273,7 @@ public:
         return _state->tasks.empty();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation           = h;
@@ -283,6 +284,7 @@ public:
         for (size_t i = 0; i < n; ++i) {
             state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({state, state->branch_handles[i]}, i, n));
         }
+        return true;
     }
 
     result_type
@@ -590,11 +592,12 @@ public:
         return N == 0;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation = h;
         start_all(std::make_index_sequence<N>{});
+        return true;
     }
 
     result_type
@@ -649,7 +652,7 @@ public:
         return _state->tasks.empty();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation           = h;
@@ -661,6 +664,7 @@ public:
         for (size_t i = 0; i < n; ++i) {
             state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({state, state->branch_handles[i]}, i, n));
         }
+        return true;
     }
 
     result_type
@@ -909,7 +913,7 @@ public:
         return false;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation  = h;
@@ -925,6 +929,7 @@ public:
         ev_timer_start(loop, &_state->timer);
         _state->timer_started = true;
         _state->timer_loop    = static_cast<struct ev_loop *>(loop);
+        return true;
     }
 
     T
@@ -1070,7 +1075,7 @@ public:
         return false;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->continuation  = h;
@@ -1082,6 +1087,7 @@ public:
         ev_timer_start(loop, &_state->timer);
         _state->timer_started = true;
         _state->timer_loop    = static_cast<struct ev_loop *>(loop);
+        return true;
     }
 
     void

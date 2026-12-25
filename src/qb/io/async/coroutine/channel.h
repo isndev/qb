@@ -286,7 +286,7 @@ public:
 
         // Only parks: await_ready() has just found nobody to take the value, and nothing can run in between. The
         // entry carries the value itself: the wake that finds room for it hands it over (wake_one_sender()).
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             _wait.handle     = h;
@@ -296,6 +296,7 @@ public:
             if constexpr (!handoff_nothrow)
                 _entry.handoff_failure = &this->_handoff_failure;
             ch.link_sender(_entry);
+            return true;
         }
 
         QB_GNU_ALWAYS_INLINE void
@@ -403,7 +404,7 @@ public:
             return false;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             _wait.handle = h;
@@ -420,6 +421,7 @@ public:
                 // wake one -- the wake hands its value straight to this newly parked receiver.
                 ch.wake_one_sender();
             }
+            return true;
         }
 
         QB_GNU_ALWAYS_INLINE
@@ -787,12 +789,12 @@ public:
                 return state.resolved;
             }
 
-            void
+            bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "channel recv");
                 if (state.resolved) {
                     state.wake(h);
-                    return;
+                    return true;
                 }
                 state.outer = h;
                 entry.state = &state;
@@ -802,13 +804,13 @@ public:
                 // to this recv_for waiter. Mirrors register_select_waiter / recv_awaiter::await_suspend.
                 ch.wake_one_sender();
                 if (state.resolved)
-                    return; // the wake handed a value over (and scheduled us): no watchdog to arm
+                    return true; // the wake handed a value over (and scheduled us): no watchdog to arm
                 if (timeout_ms.count() <= 0) {
                     // A zero or negative timeout is one cooperative turn, not a kernel timer (timer_awaiter's
                     // rule): back of the ready queue; still unresolved when we resume = timed out.
                     state.wait.handle = h;
                     state.wait.yield();
-                    return;
+                    return true;
                 }
                 // Parked on a watcher: in the scheduler's suspended set while armed, as timer_awaiter is -- so
                 // active_count(), dump(), the abandoned-frame report and destroy_all_suspended() see the wait.
@@ -822,6 +824,7 @@ public:
                 ev_now_update(static_cast<struct ev_loop *>(loop));
                 ev_timer_start(loop, &watchdog);
                 _armed = true;
+                return true;
             }
 
             std::optional<T>
@@ -981,7 +984,7 @@ public:
                 return false;
             }
 
-            void
+            bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "channel send");
                 _wait.handle     = h;
@@ -996,7 +999,7 @@ public:
                     // One cooperative turn, not a kernel timer (timer_awaiter's rule): a wake in that turn still
                     // hands `val` over; still parked when we resume = timed out.
                     _wait.yield();
-                    return;
+                    return true;
                 }
                 _scheduler = CoroutineScheduler::current_ptr(); // registered while armed: see timed_recv_awaiter
                 if (!_scheduler)
@@ -1005,6 +1008,7 @@ public:
                 ev_now_update(static_cast<struct ev_loop *>(loop)); // see timed_recv_awaiter: never arm on a stale loop clock
                 ev_timer_start(loop, &watchdog);
                 _armed = true;
+                return true;
             }
 
             // True when the wake that resumed us handed the value over (Huly QB-272: the hand-off happens at the wake,
@@ -1628,15 +1632,16 @@ public:
         return try_immediate();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_state.resolved) {
             _state.wake(h);
-            return;
+            return true;
         }
         _state.outer = h;
         register_all(std::make_index_sequence<sizeof...(Ts)>{});
+        return true;
     }
 
     QB_GNU_ALWAYS_INLINE select_result
@@ -1730,12 +1735,12 @@ public:
         return false;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_state.resolved) {
             _state.wake(h);
-            return;
+            return true;
         }
         _state.outer = h;
         _slots.reserve(_channels.size()); // the one allocation: before any registration, so a throw here registers nothing
@@ -1744,6 +1749,7 @@ public:
             _slots.emplace_back().alive = ch->liveness(); // the token first (Huly QB-273): a throwing wake below still finds it
             ch->register_select_waiter(_slots.back().entry, _state, i);
         }
+        return true;
     }
 
     QB_GNU_ALWAYS_INLINE select_result

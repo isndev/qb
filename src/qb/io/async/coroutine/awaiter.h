@@ -150,6 +150,10 @@ struct awaiter_base {
      *
      * Derived classes must implement this to register with libev.
      * The implementation must store the handle and start the watcher.
+     *
+     * @note An implementation that can throw needs an overload beside it for `co_await`, a template on the promise that
+     *       calls it and returns `true`, as the awaiters below have. MSVC unwinds a coroutine wrongly for an exception
+     *       that leaves an `await_suspend` returning `void`: it destroys objects not yet constructed.
      */
     virtual void await_suspend(std::coroutine_handle<> h) = 0;
 
@@ -392,6 +396,14 @@ struct timer_awaiter : awaiter_base {
         started_ = true;
     }
 
+    /// What `co_await` calls: the same, returning `true` (see awaiter_base::await_suspend).
+    template <typename Promise>
+    bool
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
+        timer_awaiter::await_suspend(std::coroutine_handle<>(h));
+        return true;
+    }
+
     /**
      * @brief Stop timer on resume
      *
@@ -584,6 +596,14 @@ struct socket_awaiter : awaiter_base {
         started_ = true;
     }
 
+    /// What `co_await` calls: the same, returning `true` (see awaiter_base::await_suspend).
+    template <typename Promise>
+    bool
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
+        socket_awaiter::await_suspend(std::coroutine_handle<>(h));
+        return true;
+    }
+
     /**
      * @brief Stop watcher on resume
      *
@@ -732,6 +752,14 @@ struct async_awaiter : awaiter_base {
         };
 
         async_op_(callback_);
+    }
+
+    /// What `co_await` calls: the same, returning `true` (see awaiter_base::await_suspend).
+    template <typename Promise>
+    bool
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
+        async_awaiter::await_suspend(std::coroutine_handle<>(h));
+        return true;
     }
 
     ResultType

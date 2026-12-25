@@ -322,7 +322,7 @@ class Session : public qb::io::async::with_timeout<Session> {
 A coroutine suspends only at `co_await`. A call that BLOCKS — a cold file read, `getaddrinfo`, a KDF
 sized for a login endpoint, the compression of megabytes — holds the loop thread, and under `qb-core`
 every actor of the core with it. Run it on the offload pool instead; the coroutine resumes on its own
-loop, which keeps turning meanwhile. _(offload.h:24-40, :302)_
+loop, which keeps turning meanwhile. _(offload.h:24-40, :310)_
 
 ```cpp
 #include <qb/io/async.h>
@@ -340,7 +340,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
 - **A running call is never interrupted.** A frame destroyed while its call runs (a `when_any` loser, a
   cancelled scope, a killed actor's `ctx.offload`) is not resumed: the result is destroyed on the loop and
   counted in `offload_stats::discarded`. A bare `offload` inside an actor is NOT woken by a kill — it
-  waits on, as a bare `sleep` does — so inside an actor write `ctx.offload`. _(Actor.h:2439-2442)_
+  waits on, as a bare `sleep` does — so inside an actor write `ctx.offload`. _(Actor.h:2440-2443)_
 - The pool is process-wide and starts with the first `offload` (no thread before it), two threads unless
   `qb::io::async::set_offload_threads(n)` ran first (`false` once started);
   `qb::io::async::current_offload_stats()` reads `threads` / `submitted` / `completed` / `discarded` /
@@ -351,7 +351,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:160-199, :1408; tcp/socket.cpp:113-132)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:160-199, :1409; tcp/socket.cpp:113-132)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
@@ -372,7 +372,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1295; combinators.h:193; channel.h:1601)_
+  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1295; combinators.h:193; channel.h:1605)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
   given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
@@ -431,6 +431,11 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
 - **An awaitable of your own labels itself**: `qb::io::async::track_suspension(h, "my queue")` first in its
   `await_suspend`. One that does not leaves the coroutine with the record of its PREVIOUS wait, ageing.
   `scripts/check-awaiter-tracking.py` holds every awaiter of qb and of the modules to it. _(tracking.h:209)_
+- **An `await_suspend` that can throw returns `bool`, never `void`** (`return true;` = stays suspended): MSVC,
+  optimising, unwinds a coroutine wrongly for an exception that leaves the `void` form, and destroys objects never
+  constructed. A class deriving from `awaiter_base` keeps its `void` override and adds beside it
+  `template <typename Promise> bool await_suspend(std::coroutine_handle<Promise> h)`, which calls it and returns `true`.
+  `scripts/check-awaiter-return.py` holds qb, the modules and the examples to it. _(awaiter.h:158)_
 - **An awaitable whose destructor undoes something is not copyable**: one that registers a queue node, a parked
   handle, an `on_cancel` id or a timer for its coroutine, and undoes it in its destructor, deletes its copy, move and
   both assignments -- as `channel<T>::send_awaiter` does -- or a copy destroyed first undoes it for the live one (a wait
@@ -626,18 +631,18 @@ actor can be destroyed, and the coroutine frame outlives it. So:
 - **A lazy coroutine that accepts `task<T>&&` can outlive its operand.** `with_deadline` takes
   ownership at the call, so a temporary operation remains alive when the returned wrapper is
   stored and awaited later. When writing another wrapper coroutine, take a task parameter by
-  value or move it into an owning frame before returning. _(coroutine/cancellation.h:1374,1432-1433)_
+  value or move it into an owning frame before returning. _(coroutine/cancellation.h:1380,1438-1439)_
 
 `qb::ScopedCoroContext` is a superset of `qb::CoroContext`. On top of `push`/`push_to`/`broadcast`/
 `id`/`time` it adds the cancellation-aware surface: `sleep(qb::duration)`, `cancellation_point()`,
 `until_cancelled()`, `cancellable(task<T>&&)`, `offload(fn, args...)` (3.3: a blocking call on the
 offload pool, whose wait a kill ends — see "A call that blocks"), `child_token()`, `token()`,
-`cancelled()`. A `child_token()` can be cancelled independently and detaches from the parent on child cancellation or destruction; public cancel hooks run before descendant propagation. _(Actor.h:2332-2443; coroutine/cancellation.h:287-304,399-400,417-432)_
+`cancelled()`. A `child_token()` can be cancelled independently and detaches from the parent on child cancellation or destruction; public cancel hooks run before descendant propagation. _(Actor.h:2333-2444; coroutine/cancellation.h:287-304,399-400,417-432)_
 
 `Actor::context()` returns that same `ScopedCoroContext` **wherever you hold the actor** — most
 importantly inside `onInit()`, which is itself a coroutine (`task<bool>`) and gets no `ctx`
 parameter. It is also what you pass to the free functions of the patterns library:
-`co_await qb::ask(context(), target, req, 500ms)`. _(Actor.h:1555-1571, :2451-2454)_
+`co_await qb::ask(context(), target, req, 500ms)`. _(Actor.h:1555-1571, :2452-2455)_
 
 **When `spawn_detached()` is the right tool — and only then.** It is the low-level form: the lambda
 receives a plain `qb::CoroContext` (no scope token), and killing the actor does **not** cancel the
@@ -683,7 +688,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `qb::ActorHandle<T>` (alias `RefActorHandle<T>`); `get()` resolves the live actor on demand
   and yields `nullptr` while the child is Activating, after a failed init, or once it died — never a
   dangling pointer. `operator->` requires `ready()` and asserts in debug when unavailable
-  (`Actor.h:2623-2628`). It retains the exact incarnation and never resolves a replacement within the run.
+  (`Actor.h:2624-2629`). It retains the exact incarnation and never resolves a replacement within the run.
   `ready_async()` captures that ID at the call, even if the handle changes before awaiting its task.
   Check `handle.valid()` before sending to its id; gate direct calls on `handle.ready()`.
   `addRefHandle<Child>()` is `addRefActor` marked `[[nodiscard]]` — same handle type, not a stronger or
@@ -693,10 +698,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   (`qb::AskEvent`/`qb::Request<Resp>`, responder `qb::answer`, asker `resolve_ask`) over hand-rolled
   pending-state. `qb::ask` is a **free function** and its first parameter is a `qb::ScopedCoroContext` —
   the `ctx` of a `spawn()` body, or `context()` anywhere else. A `CoroContext` from `spawn_detached`
-  does not convert and will not compile. _(patterns/request.h:317)_ When the request is built from
+  does not convert and will not compile. _(patterns/request.h:319)_ When the request is built from
   a handful of values, use the **emplace** form `co_await qb::ask<E>(ctx, target, timeout, args...)`
   (`E` explicit; `ask_by<E>(ctx, target, dl, args...)` likewise): it constructs the event in the
-  pipe slot instead of copying a cache-line-aligned temporary three times. _(patterns/request.h:350,437)_
+  pipe slot instead of copying a cache-line-aligned temporary three times. _(patterns/request.h:352,439)_
   The target may be the asker itself — a scatter over every core's registry includes its own: the actor's own
   handler answers the request (Huly QB-1100). Not from `onInit()`: a self-ask before `onInit()` completes throws
   `std::logic_error` at once, since the handlers run only afterwards.
@@ -714,7 +719,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   operation (`qb::ask_operation<E>`; `qb::ask_emplace_operation<E, Args...>` for the emplace form) is built in your
   frame, sends nothing until awaited, and converts to `task<E>` where a task is needed (`task<E> t = qb::ask(...)`,
   `emplace_back` into a `std::vector<task<E>>`; the variadic `when_all` / `when_any` / `race` and `coro_with_timeout`
-  take it as is). Never constrain on the return type being exactly `task<E>`. _(request.h:110, :192; combinators.h:66)_
+  take it as is). Never constrain on the return type being exactly `task<E>`. _(request.h:110, :193; combinators.h:66)_
 - **Patterns library** (`<qb/core/patterns.h>`, header-only over the kernel — narrative home
   `qb/readme/4_qb_core/patterns_library.md`; signatures in qb.llm.api.md "Patterns"; recipes in the
   cookbook) — request/response (`ask`, `answer`, `ask_by`/`deadline`), discovery (`ping`,
@@ -768,7 +773,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the **same** core. Neither makes a blocking call non-blocking. Prefer a non-blocking API or
   `co_await ctx.offload(fn, copied_values...)` inside an actor coroutine; a worker actor is another
   option only when placed on a different core and returning the result by event. _(io.h:1794-1830;
-  Actor.h:2412-2442; offload.h:302)_
+  Actor.h:2413-2443; offload.h:310)_
 
 ## Invariants & gotchas (cite-backed; violating these = UB, terminate, or miscompile)
 
@@ -809,7 +814,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   a qb-io object or a reference into the loop's state is a data race with the loop that owns it; hand
   the call values and take its result back by `co_await`. A running call cannot be interrupted, and a
   bare `offload` in an actor's coroutine is not woken by the actor's kill: `ctx.offload` is.
-  _(offload.h:24-40; Actor.h:2439-2442)_
+  _(offload.h:24-40; Actor.h:2440-2443)_
 - **`push`/`send`/`broadcast` and the messaging hot path are `noexcept`.** A throw across that boundary
   (e.g. OOM growing the pipe, or a throwing event constructor) calls `std::terminate()`. Keep events
   small and allocation-light. _(Actor.h:1124-1130; Pipe.h:148-163)_
@@ -870,7 +875,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   a child. `get()` revalidates the ID without writing through a const handle and returns `nullptr` while Activating, after failed init or after death;
   `operator->` requires `ready()` and asserts in debug if unavailable. Send to a valid `handle.id()`;
   gate direct calls on `handle.ready()`. Cross-thread deref of a `RefActorHandle` is a logic error.
-  _(Actor.h:1396-1401, :1422, :2569-2589, :2623-2628)_
+  _(Actor.h:1396-1401, :1422, :2570-2590, :2624-2629)_
 - **`getService<T>()` is the ONE lookup that is not phase-gated: it hands back a service whose async
   `onInit()` is still in flight AND one that has been `kill()`ed but not yet reaped.** Deliberate — it
   is what lets a service look itself or a peer up from inside its own `onInit()`, and what keeps a
@@ -899,7 +904,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   older than 22 on x86-64 Linux / Intel macOS folds the copy into the caller's `byval` slot and spills it into the frame
   at alignment 8 while reading it at 64 (LLVM issue 159571): a layout-dependent crash at `-O2`/`-O3` that `-O0` and the
   sanitizers never show. The call emits no instruction and is a no-op on GCC, MSVC and clang-cl; every `qb::ask*` pattern
-  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:399; request.h:267, resilience.h:468)_
+  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:399; request.h:269, resilience.h:468)_
 - **An over-aligned object in a coroutine frame is at its alignment only if the frame's `operator new` returns blocks
   aligned for it** — C++20 does not align a frame: GCC, clang and clang-cl lay it out from what `operator new(size)`
   returns (16-aligned by default; MSVC realigns). `task<T>` and `async_generator<T>` take the cache-line-aligned blocks

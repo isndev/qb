@@ -404,15 +404,16 @@ public:
                 return impl->active_count == 0;
             }
 
-            void
+            bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "scope join");
                 if (impl->active_count == 0) {
                     schedule_via_current(h);
-                    return;
+                    return true;
                 }
                 *slot = h;
                 impl->join_all_waiter_slots.push_back(slot);
+                return true;
             }
 
             void
@@ -486,15 +487,16 @@ public:
                 return resolved();
             }
 
-            void
+            bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "scope join");
                 if (resolved()) {
                     schedule_via_current(h);
-                    return;
+                    return true;
                 }
                 *slot = h;
                 impl->join_any_waiter_slots.push_back(slot);
+                return true;
             }
 
             size_t
@@ -572,18 +574,19 @@ public:
                 return impl->active_count == 0;
             }
 
-            void
+            bool
             await_suspend(std::coroutine_handle<> h) {
                 ::qb::io::async::detail::track_suspension(h.address(), "scope join");
                 if (impl->active_count == 0) {
                     schedule_via_current(h);
-                    return;
+                    return true;
                 }
                 *slot = h;
                 impl->join_all_waiter_slots.push_back(slot);
                 // Timer also holds the slot; reads *slot on expiry. spawn_tracked so the dtor can
                 // reclaim it the instant the join resolves first.
                 *timer_slot = coro_scheduler().spawn_tracked(join_all_timer(slot, {timer_slot, *timer_slot}, timeout_ms));
+                return true;
             }
 
             bool

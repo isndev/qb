@@ -241,6 +241,9 @@ endif ()
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME over-aligned-promise        SOURCES coroutine/over-aligned-promise.cpp        DEPENDS ${PROJECT_NAME} LABELS coroutine)
+# await-suspend-throws: an exception that leaves an await_suspend ends what the coroutine began and nothing else. MSVC gets
+# the void form of it wrong, so qb-io's awaiters return bool (Huly QB-1284).
+qb_add_test(MODULE qb-io TIER unit NAME await-suspend-throws        SOURCES coroutine/await-suspend-throws.cpp        DEPENDS ${PROJECT_NAME} LABELS coroutine)
 # promise-operands: what co_yield and co_return accept and do, for the three promise types (Huly QB-1246).
 qb_add_test(MODULE qb-io TIER unit NAME promise-operands            SOURCES coroutine/promise-operands.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-abandoned-frames  SOURCES coroutine/scheduler-abandoned-frames.cpp  DEPENDS ${PROJECT_NAME} LABELS coroutine)

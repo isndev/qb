@@ -2063,12 +2063,12 @@ struct ask_awaiter {
         return token.is_cancelled();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) { // awaiter-tracking: inner -- qb::ask's awaiters (request.h) record "ask" first
         cont = h;
         if (token.is_cancelled()) { // outcome stays `pending` → await_resume throws cancelled.
             qb::io::async::schedule_via_current(h);
-            return;
+            return true;
         }
         if (timeout.count() > 0)
             deadline_arm(deadline, timeout, &ask_awaiter::on_timeout, this);
@@ -2079,6 +2079,7 @@ struct ask_awaiter {
         hook.fire = &ask_awaiter::on_cancel_hook;
         hook.ctx  = this;
         token.link(hook);
+        return true;
     }
 
     E

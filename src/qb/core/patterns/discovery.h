@@ -115,13 +115,14 @@ struct discovery_awaiter {
     await_ready() const noexcept {
         return st->token.is_cancelled() || st->done;
     }
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         st->waiter = h;
         if (timeout.count() > 0)
             qb::detail::deadline_arm(deadline, timeout, &discovery_awaiter::on_timeout, this);
         (void) st->token.link(_hook); // O(1), nothing built: cancel() wakes it as the window's end does
+        return true;
     }
     void
     await_resume() {

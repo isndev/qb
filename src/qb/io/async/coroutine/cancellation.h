@@ -725,11 +725,12 @@ struct cancellation_awaiter {
         return token.is_cancelled();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         wait.handle = h;
         (void) token.link(_hook);
+        return true;
     }
 
     QB_GNU_ALWAYS_INLINE void
@@ -784,11 +785,12 @@ struct yield_awaiter {
         return false;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         wait.handle = h;
         wait.yield();
+        return true;
     }
 
     void
@@ -896,13 +898,14 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
-        QB_GNU_ALWAYS_INLINE void
+        QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
+            return true;
         }
 
         // `cancel()` fired the hook. The shared_state is copied (it outlives the awaiter), never a bare handle,
@@ -1045,13 +1048,14 @@ public:
             return token.is_cancelled() && throw_on_cancel;
         }
 
-        QB_GNU_ALWAYS_INLINE void
+        QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
+            return true;
         }
 
         // See the non-void specialization: the task_done guard keeps a wake-up from double-resuming, and the detached
@@ -1173,11 +1177,12 @@ struct sleep_or_cancel {
     }
 
     // awaiter-tracking: delegates to timer_awaiter::await_suspend, which records the suspension
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         timer.emplace(duration, detail::thread_listener_loop());
         timer->await_suspend(h);
         (void) token.link(_hook);
+        return true;
     }
 
     [[nodiscard]] bool
@@ -1297,7 +1302,7 @@ struct with_deadline_timeout_awaiter {
         return false;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         state->wait.handle = h;
@@ -1311,12 +1316,13 @@ struct with_deadline_timeout_awaiter {
                 state->result    = 0;
                 state->wait.wake();
             }
-            return;
+            return true;
         }
 
         // spawn_tracked (not spawn) so the dtor / cancel hook can reclaim the detached
         // timer the instant another path resolves this branch.
         state->timer_handle = coro_scheduler().spawn_tracked(deadline_timer_task({state, state->timer_handle}, remaining));
+        return true;
     }
 
     int

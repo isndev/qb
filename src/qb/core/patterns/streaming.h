@@ -177,7 +177,7 @@ struct stream_next_awaiter {
         return !st->queue.empty() || st->done || st->token.is_cancelled();
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         st->waiter = h;
@@ -186,6 +186,7 @@ struct stream_next_awaiter {
             qb::detail::deadline_arm(deadline, timeout, &stream_next_awaiter::on_timeout, this);
         // O(1), nothing built: cancel() wakes it (already cancelled: at once); await_resume sees it and throws.
         (void) st->token.link(_hook);
+        return true;
     }
 
     std::optional<E>
