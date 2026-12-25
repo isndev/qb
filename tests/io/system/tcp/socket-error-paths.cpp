@@ -80,6 +80,7 @@
 // For the SIGPIPE-containment cases at the bottom of this file: they fork a child,
 // reset the signal disposition and observe the wait status.
 #include <csignal>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -615,12 +616,19 @@ struct socket_pair {
         ::close(fd[0]);
         ::close(fd[1]);
     }
-    /// Fills `fd[0]`'s way out: the next send has no room.
+    /// Fills `fd[0]`'s way out to the last octet, its mode left as it was: the next send has no room. The descriptor itself
+    /// is non-blocking meanwhile: under MSG_DONTWAIT alone, macOS's send() waits for room.
     void
     fill() const {
+        int const mode = ::fcntl(fd[0], F_GETFL);
+        ASSERT_NE(mode, -1);
+        ASSERT_EQ(::fcntl(fd[0], F_SETFL, mode | O_NONBLOCK), 0);
         std::vector<char> const many(4096);
-        while (::send(fd[0], many.data(), many.size(), MSG_DONTWAIT) > 0) {
-        }
+        for (std::size_t const size : {many.size(), std::size_t{1}})
+            while (::send(fd[0], many.data(), size, 0) > 0) {
+            }
+        EXPECT_TRUE(qb::io::socket::not_send_error(errno)) << errno;
+        ASSERT_EQ(::fcntl(fd[0], F_SETFL, mode), 0);
     }
     /// Takes all that `fd[1]` holds. Nothing here allocates: a signal handler and a forked child call it.
     void
