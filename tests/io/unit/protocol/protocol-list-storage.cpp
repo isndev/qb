@@ -26,6 +26,7 @@
 #include <vector>
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
+#include <qb/system/cpu.h>
 #include "qb_test_global_allocation.h"
 
 namespace {
@@ -119,9 +120,14 @@ TEST(ProtocolListStorage, IsAsItWasWhereItsMemoryIsRefused) {
     list.push_back(std::make_unique<Numbered>(0, ended));
     list.push_back(std::make_unique<Numbered>(1, ended));
     std::unique_ptr<IProtocol> third = std::make_unique<Numbered>(2, ended);
-    refuse_memory                    = true;
-    EXPECT_THROW(list.push_back(std::move(third)), std::bad_alloc);
-    refuse_memory = false;
+    // Refused to the call alone: EXPECT_THROW makes a string of its own, which MSVC's debug library allocates for.
+    EXPECT_THROW(
+        {
+            refuse_memory      = true;
+            const auto granted = qb::scope_guard([] { refuse_memory = false; });
+            list.push_back(std::move(third));
+        },
+        std::bad_alloc);
     EXPECT_NE(third, nullptr); // still its caller's
     EXPECT_TRUE(ended.empty());
     const int made = allocations_made;
