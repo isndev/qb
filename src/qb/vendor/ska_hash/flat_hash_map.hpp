@@ -786,7 +786,7 @@ public:
 #endif
     convertible_to_iterator
     erase(const_iterator to_erase) {
-        if constexpr (leaves_its_slot_to_die) {
+        if constexpr (leaves_its_slot_to_die()) {
             T dying(std::move(to_erase.current->value));
             take_out(to_erase.current);
             return {to_erase.current};
@@ -1053,9 +1053,13 @@ private:
         return std::max(num_buckets, static_cast<size_t>(std::ceil(num_elements / static_cast<double>(_max_load_factor))));
     }
 
-    // qb local modification (Huly QB-1284): whether erase() moves a value out of its slot to die.
-    static constexpr bool leaves_its_slot_to_die =
-        !qb::detail::dies_quietly_v<T> && std::is_nothrow_move_constructible_v<T> && std::is_nothrow_destructible_v<T>;
+    // qb local modification (Huly QB-1284): whether erase() moves a value out of its slot to die. (A function, whose body
+    // is instantiated where erase() is: cl evaluates a constant of the class with the class, and a table may be a member
+    // of the very type of its values, not complete yet there.)
+    static constexpr bool
+    leaves_its_slot_to_die() noexcept {
+        return !qb::detail::dies_quietly_v<T> && std::is_nothrow_move_constructible_v<T> && std::is_nothrow_destructible_v<T>;
+    }
 
     // The value of `current` destroyed and its slot empty, the entries that stood past their own slot one slot back. (In
     // the body of each erase, as 3.3.0 had it: a call would be an instruction or ten more.)

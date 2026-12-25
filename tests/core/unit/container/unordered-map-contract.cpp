@@ -112,12 +112,14 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
 #include <qb/system/container/unordered_set.h>
@@ -5810,4 +5812,155 @@ TYPED_TEST(TableHands, ATableMayChangeHandsWhileItsValuesDie) {
                             return;
                     }
                 }
+}
+
+// A table may be a member of the type its values are of, or of a class that only names it: its class asks nothing of the
+// type until a member of the table is called, as in 3.3.0 -- a JSON value holds the map of its members, a tree its
+// branches. A question about the type in the class's own body would keep the programs below from compiling.
+namespace unordered_map_of_its_own_test {
+
+struct in_nodes {
+    template <typename Value>
+    using map = qb::unordered_map<std::string, Value>;
+    template <typename Value, typename Hash, typename Equal>
+    using set = qb::unordered_set<Value, Hash, Equal>;
+};
+struct in_slots {
+    template <typename Value>
+    using map = qb::unordered_flat_map<std::string, Value>;
+    template <typename Value, typename Hash, typename Equal>
+    using set = qb::unordered_flat_set<Value, Hash, Equal>;
+};
+
+template <typename Table>
+struct json {
+    using object = typename Table::template map<json>;
+    std::variant<std::nullptr_t, double, std::string, std::vector<json>, object> data;
+};
+
+template <typename Table>
+struct tree {
+    typename Table::template map<tree>                branches;
+    std::optional<typename Table::template map<tree>> pruned;
+    int                                               leaves = 0;
+};
+
+// The destructor throws, as far as the compiler knows: the table keeps the first exception.
+template <typename Table>
+struct throwing_tree {
+    typename Table::template map<throwing_tree> branches;
+    int                                         leaves = 0;
+    throwing_tree()                                    = default;
+    throwing_tree(throwing_tree const &)               = default;
+    throwing_tree(throwing_tree &&)                    = default;
+    throwing_tree &operator=(throwing_tree const &)    = default;
+    throwing_tree &operator=(throwing_tree &&)         = default;
+    ~throwing_tree() noexcept(false) {}
+};
+
+struct node_hash {
+    template <typename Node>
+    std::size_t
+    operator()(Node const &node) const noexcept(noexcept(std::size_t(node.id))) {
+        return std::size_t(node.id);
+    }
+};
+struct node_equal {
+    template <typename Node>
+    bool
+    operator()(Node const &a, Node const &b) const noexcept {
+        return a.id == b.id;
+    }
+};
+template <typename Table>
+struct node {
+    typename Table::template set<node, node_hash, node_equal> next;
+    int                                                       id = 0;
+};
+
+// A class that names the table, whose values' type only its source file completes.
+struct entry;
+template <typename Table>
+struct registry {
+    typename Table::template map<entry> entries;
+    registry();
+    registry(registry const &);
+    ~registry();
+};
+struct entry {
+    int rank = 0;
+};
+template <typename Table>
+registry<Table>::registry() = default;
+template <typename Table>
+registry<Table>::registry(registry const &) = default;
+template <typename Table>
+registry<Table>::~registry() = default;
+
+template <typename Table>
+class TableOfItsOwn : public ::testing::Test {};
+using tables = ::testing::Types<in_nodes, in_slots>;
+
+} // namespace unordered_map_of_its_own_test
+
+using unordered_map_of_its_own_test::TableOfItsOwn;
+TYPED_TEST_SUITE(TableOfItsOwn, unordered_map_of_its_own_test::tables);
+
+TYPED_TEST(TableOfItsOwn, AVariantHoldsATableOfTheTypeThatHoldsIt) {
+    using value  = unordered_map_of_its_own_test::json<TypeParam>;
+    using object = typename value::object;
+    value outer;
+    outer.data                                = object{};
+    std::get<object>(outer.data)["list"].data = std::vector<value>(3);
+    std::get<object>(outer.data)["name"].data = std::string{"x"};
+    const value copy                          = outer;
+    outer                                     = value{};
+    ASSERT_TRUE(std::holds_alternative<object>(copy.data));
+    const object &members = std::get<object>(copy.data);
+    ASSERT_EQ(members.size(), 2u);
+    EXPECT_EQ(std::get<std::vector<value>>(members.at("list").data).size(), 3u);
+    EXPECT_EQ(std::get<std::string>(members.at("name").data), "x");
+}
+
+TYPED_TEST(TableOfItsOwn, AMemberIsATableOfItsClass) {
+    unordered_map_of_its_own_test::tree<TypeParam> root;
+    root.branches["a"].branches["b"].leaves = 3;
+    root.pruned.emplace()["c"].leaves       = 4;
+    auto copy                               = root;
+    root                                    = {};
+    EXPECT_EQ(copy.branches.at("a").branches.at("b").leaves, 3);
+    EXPECT_EQ(copy.pruned->at("c").leaves, 4);
+    EXPECT_EQ(copy.branches.erase("a"), 1u);
+    EXPECT_TRUE(copy.branches.empty());
+}
+
+TYPED_TEST(TableOfItsOwn, AMemberIsATableOfItsClassWhoseDestructorMayThrow) {
+    unordered_map_of_its_own_test::throwing_tree<TypeParam> root;
+    root.branches["a"].branches["b"].leaves = 3;
+    auto copy                               = root;
+    root.branches.clear();
+    EXPECT_TRUE(root.branches.empty());
+    EXPECT_EQ(copy.branches.at("a").branches.at("b").leaves, 3);
+    copy.branches.erase(copy.branches.begin(), copy.branches.end());
+    EXPECT_TRUE(copy.branches.empty());
+}
+
+TYPED_TEST(TableOfItsOwn, AMemberIsASetOfItsClass) {
+    unordered_map_of_its_own_test::node<TypeParam> first, second;
+    second.id = 2;
+    first.next.insert(second);
+    first.next.insert(second);
+    const auto copy = first;
+    first           = {};
+    EXPECT_EQ(copy.next.size(), 1u);
+    EXPECT_TRUE(copy.next.contains(second));
+}
+
+TYPED_TEST(TableOfItsOwn, AClassNamesATableWhoseValuesAreCompletedLater) {
+    unordered_map_of_its_own_test::registry<TypeParam> all;
+    all.entries["a"].rank = 7;
+    const auto copy       = all;
+    all.entries.clear();
+    EXPECT_EQ(copy.entries.at("a").rank, 7);
+    EXPECT_TRUE(all.entries.empty());
 }

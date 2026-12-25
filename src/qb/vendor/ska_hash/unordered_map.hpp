@@ -936,16 +936,21 @@ private:
 
     // With cl a try block keeps the walk of take_array_of() in memory, 8 instructions an entry: the walk has none there
     // when nothing can throw -- a hash declared noexcept, under one of the three policies here; a program may write its
-    // own. g++ and clang pay nothing for the try.
+    // own. g++ and clang pay nothing for the try. (A function, whose body is instantiated where the table grows: cl
+    // evaluates a constant of the class with the class, and the hash may ask what the key's type does, not complete yet
+    // there.)
+    static constexpr bool
+    moves_without_a_try() noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
-    static constexpr bool moves_without_a_try =
-        std::is_nothrow_invocable_v<ArgumentHash &, FindKey const &> && std::is_nothrow_invocable_v<ArgumentHash const &, FindKey const &>
-        && (std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, fibonacci_hash_policy>
-            || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, power_of_two_hash_policy>
-            || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, prime_number_hash_policy>);
+        return std::is_nothrow_invocable_v<ArgumentHash &, FindKey const &>
+               && std::is_nothrow_invocable_v<ArgumentHash const &, FindKey const &>
+               && (std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, fibonacci_hash_policy>
+                   || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, power_of_two_hash_policy>
+                   || std::is_same_v<typename HashPolicySelector<ArgumentHash>::type, prime_number_hash_policy>);
 #else
-    static constexpr bool moves_without_a_try = false;
+        return false;
 #endif
+    }
 
     // The table on an array of `num_buckets` slots, the size of `policy`, every entry in it; whatever throws leaves the
     // table as it was.
@@ -965,7 +970,7 @@ private:
         else
             holds_an_array = entries != Entry::empty_pointer();
         if (holds_an_array) {
-            if constexpr (moves_without_a_try) {
+            if constexpr (moves_without_a_try()) {
                 for (EntryPointer *it = entries, *const end = it + static_cast<ptrdiff_t>(num_slots_minus_one + 1); it != end; ++it) {
                     for (EntryPointer e = *it; e;) {
                         EntryPointer  next     = e->next;
@@ -1336,18 +1341,21 @@ private:
     }
 
     // The entries of a chain no table holds any more, let go from its head. A destructor that throws stops nothing: every
-    // entry dies. The first exception is the caller's to throw again.
-    using kept_exception = std::conditional_t<std::is_nothrow_destructible_v<T>, std::nullptr_t, std::exception_ptr>;
+    // entry dies. The first exception is the caller's to throw again. (Its type is asked in the bodies alone: a table may
+    // be a member of the very type of its values, not complete yet where the table's class is instantiated.)
+    template <typename Value>
+    using kept_exception = std::conditional_t<std::is_nothrow_destructible_v<Value>, std::nullptr_t, std::exception_ptr>;
+    template <typename Kept>
     static void
-    throw_again([[maybe_unused]] kept_exception const &first) {
-        if constexpr (!std::is_nothrow_destructible_v<T>) {
+    throw_again([[maybe_unused]] Kept const &first) {
+        if constexpr (!std::is_same_v<Kept, std::nullptr_t>) {
             if (first)
                 std::rethrow_exception(first);
         }
     }
-    static kept_exception
+    static auto
     let_chain_go(EntryAlloc &destroyer, EntryAlloc &memory, EntryPointer chain) {
-        kept_exception first = nullptr;
+        kept_exception<T> first = nullptr;
         do {
             EntryPointer const e = chain;
             chain                = e->next;
@@ -1371,7 +1379,7 @@ private:
     SKA_NOINLINE(static void)
     end_left_array(EntryAlloc &memory, BucketAllocator &slots_memory, EntryPointer *array, EntryPointer *end,
                    EntryPointer rest, bool outer) {
-        kept_exception first = nullptr;
+        kept_exception<T> first = nullptr;
         if (rest != left_array_mark()) {
             array[-1] = left_array_mark();
             first     = let_chain_go(memory, memory, rest);
