@@ -40,12 +40,17 @@ vptr() {
     return static_cast<Derived *>(seen)->number;
 }
 
+// The runtime takes what lies on the stack or in a register for a pointer, and an unoptimised build leaves copies there:
+// they are the last block's.
 int
 leak() {
-    int *volatile lost = new int[64];
-    lost[0]            = 1;
-    const int got      = lost[0];
-    lost               = nullptr;
+    int got = 0;
+    for (int block = 0; block < 16; ++block) {
+        int *volatile lost = new int[64];
+        lost[0]            = 1;
+        got += lost[0];
+        lost = nullptr;
+    }
     return got;
 }
 
