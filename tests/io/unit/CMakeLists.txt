@@ -504,13 +504,13 @@ set(_qb_quic_verdict_args
 add_test(NAME qb-io-test-unit-quic-openssl-verdict
          COMMAND "${CMAKE_COMMAND}" ${_qb_quic_verdict_args}
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/quic-openssl-verdict/check.cmake")
-# Its timeout and found-libraries' below: the longest measured, two copies pinned to one core (Linux, CMake 3.31.6),
-# times 5 or more, rounded up to a tier's: 19 s here, 6 s there -- before QB-1201's consumer cases, which make
-# found-libraries take 2 to 3 times as long (the two versions back to back on one macOS host, at load averages of 12 to
-# 30; not re-measured on Linux): 12 to 18 s by that ratio, five times which is 60 s or more, so 120 s there too (27
-# to 65 s measured on a macOS host under load). Not serial: they share no file, port or lock, and contend for the
-# processor only, which those two copies measure.
-set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 120)
+# Its timeout and found-libraries' below: the tier above three times the longest pass that ended on the slowest host
+# that runs them, the hosted macOS runner, where both run beside the whole suite: of nine passes this one read 72.9 to
+# 94.7 s in eight and did not end in 110 s in one, found-libraries 51.3 to 95.6 s (on Linux, two copies pinned to one
+# core: 19 s here, 6 s there before QB-1201's consumer cases). A bound that a slow pass reaches reports a hang where
+# there is none (Huly QB-1284). Not serial: they share no file, port or lock, and contend for the processor only,
+# which those passes measure.
+set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 300)
 unset(_qb_quic_verdict_args)
 # found-libraries (Huly QB-1192): the searches qbDependencies.cmake runs for Argon2, zlib, zstd and brotli
 # (cmake/qbFoundLibraries.cmake) on libraries planted in a scratch root, through a languageless fixture: a library found
@@ -566,7 +566,7 @@ unset(_qb_found_inputs)
 add_test(NAME qb-io-test-unit-found-libraries
          COMMAND "${CMAKE_COMMAND}" ${_qb_found_libraries_args}
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/found-libraries/check.cmake")
-set_tests_properties(qb-io-test-unit-found-libraries PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 120)
+set_tests_properties(qb-io-test-unit-found-libraries PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 300)
 unset(_qb_found_libraries_args)
 # installed-quic-openssl (Huly QB-1183, QB-1256): qbConfig.cmake, generated from cmake/qbConfig.cmake.in as an install
 # does with a QUIC build's values, reports qb not found to a consumer whose OpenSSL, or whose libngtcp2's, is another

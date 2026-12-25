@@ -37,7 +37,7 @@
 
 cmake_minimum_required(VERSION 3.24)
 include("${CMAKE_CURRENT_LIST_DIR}/../../../../shared/bounded.cmake")
-qb_bounded_contract(110)
+qb_bounded_contract(280)
 
 foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
     if(NOT ${_required})
