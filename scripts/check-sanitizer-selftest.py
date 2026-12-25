@@ -100,6 +100,14 @@ def by_hand(tree: "Tree") -> None:
                    cwd=tree.top, check=True)
 
 
+def no_object(tree: "Tree") -> None:
+    """The tree as its configure left it, for a build that builds nothing of it."""
+    for where, _, names in os.walk(tree.build):
+        for name in names:
+            if name.endswith(".o"):
+                os.remove(os.path.join(where, name))
+
+
 def touched(tree: "Tree") -> None:
     after = os.path.getmtime(os.path.join(tree.build, ".ninja_log")) + 5
     os.utime(os.path.join(tree.top, "part.cpp"), (after, after))
@@ -156,6 +164,9 @@ BUILT = [
      "more.o: does not check"),
     ("a compile and link in one", command(f'{CXX} "${{CMAKE_CURRENT_SOURCE_DIR}}/plain.c" '
                                           '"-fsanitize=${LIST}" -o more.o'), None, "more.o: carries -fsanitize-recover="),
+    ("a compile behind a launcher's own options", command('"${CMAKE_COMMAND}" -E env A=1 ' + CXX +
+                                                         ' -c "${CMAKE_CURRENT_SOURCE_DIR}/own.cpp" -o more.o'), None,
+     "more.o: does not check"),
     ("a compiler inside a word", command(f'sh -c "${{CMAKE_CXX_COMPILER}} -c \'${{CMAKE_CURRENT_SOURCE_DIR}}/own.cpp\' '
                                          '-o more.o"'), None, "more.o: UNREADABLE, a compiler inside a word"),
     ("a word the shell expands", command(f'{CXX} -c "${{CMAKE_CURRENT_SOURCE_DIR}}/own.cpp" "-DA=\\$HOME" -o more.o'), None,
@@ -178,6 +189,8 @@ BUILT = [
      "holds the name ASAN_OPTIONS"),
     ("an object written by another command", "", by_hand, "unit.cpp.o: its object does not call"),
     ("a source newer than its object", "", touched, "the tree is not built"),
+    ("a tree nothing of which is built",
+     "set_target_properties(part shared unit report PROPERTIES EXCLUDE_FROM_ALL ON)\n", no_object, "nothing was built"),
     ("a graph with no unit", "", unbuilt, "0 compiles and 0 links"),
     ("a graph with no compile", "", dropped("COMPILER__"), "error::0 compiles and "),
     ("a graph with no link", "", dropped("[A-Z_]*LINKER__"), " compiles and 0 links in the build graph"),
@@ -192,6 +205,12 @@ BUILT = [
     ("a compile and link in one, with the checks",
      command(f'{CXX} "${{CMAKE_CURRENT_SOURCE_DIR}}/plain.c" "-fsanitize=${{LIST}}" -fno-sanitize-recover=all -o more.o'), None, ""),
     ("a compiler launcher", "set_property(TARGET unit PROPERTY CXX_COMPILER_LAUNCHER /usr/bin/env)\n", None, ""),
+    ("a compiler launcher with options",
+     'set_property(TARGET unit PROPERTY CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env A=1)\n', None, ""),
+    ("a path that is named like a check", options("-fdebug-prefix-map=/build/sanitize=."), None, ""),
+    ("a compiler that is a word of another program's",
+     command('"${CMAKE_COMMAND}" -E touch more.o COMMAND "${CMAKE_COMMAND}" -E echo --with ' + CXX + ' CXX=' + CXX[1:-1]),
+     None, ""),
     ("an assembly file", "target_sources(unit PRIVATE a.S)\n", None, ""),
     ("an assembly file the preprocessor leaves alone", "target_sources(unit PRIVATE b.s)\n", None, ""),
     ("a compiler named to another program, and two commands",
@@ -221,6 +240,12 @@ RAN: list[tuple[str, str, dict[str, str], "list[str] | None", str]] = [
     ("a test that fails", "add_test(NAME fails COMMAND \"${CMAKE_COMMAND}\" -E false)\n", {}, [], "1 tests failed: fails"),
     ("no report on the lane's list", "list(REMOVE_ITEM REPORTS vptr)\n", {}, [], "sanitizer-report-vptr: not there"),
     ("a report's test disabled", the_report("address", "DISABLED TRUE"), {}, [], "sanitizer-report-address: disabled"),
+    ("a report's test skipped", the_report("address", "SKIP_RETURN_CODE 0"), {}, [],
+     "sanitizer-report-address: notrun"),
+    ("two tests of one name, one disabled",
+     'file(WRITE "${CMAKE_BINARY_DIR}/more/CMakeLists.txt" "add_test(NAME unit COMMAND unit)\\n'
+     'set_tests_properties(unit PROPERTIES DISABLED ON)\\n")\nadd_subdirectory("${CMAKE_BINARY_DIR}/more" more)\n',
+     {}, [], "2 tests are named unit"),
     ("a report's test with its own environment", the_report("address", "ENVIRONMENT \"ASAN_OPTIONS=abort_on_error=1\""),
      {}, [], "says nothing of the lane's"),
     # In a program with both checks UBSAN_OPTIONS is read second, and what it says of the exit counts for ASan too.
@@ -259,6 +284,10 @@ RAN: list[tuple[str, str, dict[str, str], "list[str] | None", str]] = [
     ("the variable in a test's script",
      'add_test(NAME more COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/sets.cmake")\n', {}, [],
      "sets.cmake:1 names ASAN_OPTIONS"),
+    ("the variable in a script of the directory the test runs in",
+     'configure_file(sets.cmake "${CMAKE_BINARY_DIR}/there/there.cmake" COPYONLY)\nadd_test(NAME more COMMAND '
+     '"${CMAKE_COMMAND}" -P there.cmake WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/there")\n', {}, [],
+     "there.cmake:1 names ASAN_OPTIONS"),
     ("the variable in a test's shell script",
      'add_test(NAME more COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/wrapped.sh")\n', {}, [], "wrapped.sh:1 names UBSAN_OPTIONS"),
     ("the variable in a script's comment",
@@ -381,9 +410,10 @@ class Tree:
 
     def seen(self) -> str:
         """What a plant can change: the graph, the tests, the files under the build tree by their time."""
-        unit = os.path.join(self.build, "CMakeFiles/unit.dir/unit.cpp.o")
-        with open(unit, "rb") as fh:
-            code = str(hash(fh.read()))
+        unit, code = os.path.join(self.build, "CMakeFiles/unit.dir/unit.cpp.o"), "none"
+        if os.path.isfile(unit):
+            with open(unit, "rb") as fh:
+                code = str(hash(fh.read()))
         return (left_to_build(self.build) + self.run("ninja", "-C", self.build, "-t", "compdb").stdout
                 + self.run("ctest", "--test-dir", self.build, "--show-only=json-v1").stdout + code)
 
@@ -422,7 +452,7 @@ def main(argv: list[str]) -> int:
             print(f"  as wanted  a quote that never closes: {why}")
         for lane, built, ran in (("address", BUILT, RAN), ("thread", THREAD_BUILT, THREAD_RAN)):
             checks, reports = LANES[lane]
-            env = {**os.environ, **ENVIRONMENT}
+            env = {**os.environ, **ENVIRONMENT, "NINJA_STATUS": "[%p] "}  # a line of Ninja's that is not its own
 
             def answered(what: str, wrong: str) -> None:
                 nonlocal cases

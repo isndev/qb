@@ -9,7 +9,8 @@ no workflow, preset or source: what counts is the run.
 
 Of the run:
   * the result file is there, was written after the last build, and holds every test the tree registers (`ctest
-    --show-only`) and no other: neither a listing (`ctest -N`) nor a selection is the run;
+    --show-only`) and no other: neither a listing (`ctest -N`) nor a selection is the run. No two have one name: the
+    file tells them apart by nothing else;
   * no test is disabled, none failed, and as many ran, skipped ones aside, as the third argument says at least.
 
 Of the reports: for each one named, the test qb-core-test-unit-sanitizer-report-<report> ran in that run. It starts a
@@ -22,9 +23,9 @@ SIGNAL. CTest fails a test that ends so whatever its properties are, where an ex
 Of the tests that do not run in that environment: one with variables of its own for a sanitizer's runtime (ENVIRONMENT,
 ENVIRONMENT_MODIFICATION) is held by the same programs, started here with what CTest would give it: a report has to end
 them, and by a signal too where the test has a property that reads an exit code or a text (JUDGED). One whose
-command, or a script its command names (.cmake, .sh, .py), writes such a variable is UNREADABLE: this script follows no
-script, so the variable is ENVIRONMENT's to give. A comment that names one is no matter; a line that begins with `#` is
-one.
+command, or a script its command names (.cmake, .sh, .py, from the directory the test runs in), writes such a variable
+is UNREADABLE: this script follows no script, so the variable is ENVIRONMENT's to give. A comment that names one is no
+matter; a line that begins with `#` is one.
 
 What it does not see: a report the lane's own ctest turned into a pass by trying again (`--repeat until-pass`), and what
 a script starts by another script. A step taken out of the workflow is not seen by the steps left in it: this one gone,
@@ -43,6 +44,7 @@ import shlex
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 from bounded import bounded
 
@@ -86,13 +88,15 @@ def environment(test: dict) -> dict[str, str]:
     return found
 
 
-def written(test: dict) -> None:
+def written(test: dict, build: str) -> None:
     """Refuses a test whose command, or a script it names, writes a sanitizer's variable."""
+    where = next((p["value"] for p in test.get("properties", []) if p["name"] == "WORKING_DIRECTORY"), build)
     for word in test.get("command", []):
         if RUNTIME.search(word):
             raise Unreadable(f"its command names {RUNTIME.search(word).group()}")
-        if word.endswith((".cmake", ".sh", ".py")) and os.path.isfile(word):
-            with open(word, encoding="utf-8", errors="replace") as fh:
+        script = os.path.join(where, word)
+        if word.endswith((".cmake", ".sh", ".py")) and os.path.isfile(script):
+            with open(script, encoding="utf-8", errors="replace") as fh:
                 for number, line in enumerate(fh, 1):
                     if RUNTIME.search(line) and not line.lstrip().startswith("#"):
                         raise Unreadable(f"{word}:{number} names {RUNTIME.search(line).group()}")
@@ -137,18 +141,21 @@ def main(argv: list[str]) -> int:
         said[case.get("name", "")] = case.findtext("system-out", "")
     listed = subprocess.run(["ctest", "--test-dir", build, "--show-only=json-v1"], check=True, stdout=subprocess.PIPE,
                             text=True)
-    tests = {test["name"]: test for test in json.loads(listed.stdout)["tests"]}
-    errors = judged_run(results, set(tests), fewest)
+    listing = json.loads(listed.stdout)["tests"]
+    tests = {test["name"]: test for test in listing}
+    errors = [f"{times} tests are named {name}: the result file does not tell them apart"
+              for name, times in Counter(test["name"] for test in listing).items() if times > 1]
+    errors += judged_run(results, set(tests), fewest)
     for report in wanted:
         name = TEST + report
-        if not ended(said.get(name, ""), signal=True):
+        if results.get(name) != "run" or not ended(said.get(name, ""), signal=True):
             errors.append(f"{name}: {results.get(name, 'not there')}; a report has to end the program by a signal, and "
                           f"it said: {' '.join(said.get(name, 'nothing').split())[:300]}")
 
     held: dict[tuple, list[str]] = {}  # an environment -> the reports that do not end the program there
     for name, test in tests.items():
         try:
-            written(test)
+            written(test, build)
             own = environment(test)
         except Unreadable as why:
             errors.append(f"{name}: UNREADABLE, {why}: give the variable by ENVIRONMENT")

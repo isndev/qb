@@ -30,7 +30,8 @@ programs no build makes but a test's (a contract that something does not compile
 
 UNREADABLE, and red like the rest, is a command that names a compiler in a way not covered here: with a shell operator
 other than `&&`, an expansion, inside another word (`sh -c`), or a compiler that is no clang. A launcher
-(`ccache clang++ ..`) is read past; an assembly file has nothing to check.
+(`ccache clang++ ..`, `cmake -E env A=1 clang++ ..`) is read past; an assembly file has nothing to check. A tree that
+holds none of its objects is refused: its commands say what would be built.
 
 What it does not see: an attribute in the source (`no_sanitize`), and a program no command of the graph compiled.
 Its controls are check-sanitizer-selftest.py's.
@@ -72,8 +73,9 @@ def checks(job: list[str]) -> set[str]:
 
 
 def others(job: list[str]) -> set[str]:
-    """A job's words on the sanitizers but the checks, and how their calls are merged, which changes no verdict."""
-    return {w for w in job if "sanitize" in w and w.startswith("-f")
+    """A job's words on the sanitizers but the checks, and how their calls are merged, which changes no verdict. What
+    an option is given is no word on them: `-fdebug-prefix-map=build/sanitize=.`."""
+    return {w for w in job if "sanitize" in w.split("=", 1)[0] and w.startswith("-f")
             and not w.startswith(("-fsanitize=", "-fsanitize-merge=", "-fno-sanitize-merge="))}
 
 
@@ -155,6 +157,8 @@ def main(argv: list[str]) -> int:
         return measures[key]
 
     written = next((o for o, _, where in compiles if os.path.isfile(os.path.join(where, o))), "")
+    if compiles and not written:
+        errors.append(f"none of the objects of {len(compiles)} compiles is there: nothing was built")
     marks = [MARK[name] for name in lane.split(",") if name in MARK]
     counted = {"compile": 0, "assembly": 0, "link": 0, "object": 0}
     print(f"the lane's list, as {compiles[0][1][0] if compiles else 'no compiler'} resolves it: "
