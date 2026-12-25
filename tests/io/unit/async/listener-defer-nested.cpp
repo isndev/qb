@@ -994,9 +994,9 @@ TEST_F(ListenerDeferNested, AKeptBreakDoesNotKeepAPumpUnderItsRunFromPolling) {
                     fed->waiting  = &waiting;
                     async::coro_scheduler().spawn(feeds_every_pass(fed, clock::now() + 1500ms));
                     FedAtEveryPass::feed(fed); // the first pass
-                    const auto armed_at = clock::now();
-                    fed->due            = armed_at + 22ms; // the timer's 20 ms, and 2 for two clocks read apart
                     async::callback([&waiting] { waiting = false; }, 20ms);
+                    const auto armed_at = clock::now();    // read once the timer is armed: a thread suspended before is not late
+                    fed->due            = armed_at + 22ms; // the timer's 20 ms, and 2 for two clocks read apart
                     async::run_until(waiting);
                     took               = clock::now() - armed_at;
                     fed_until_it_fired = !fed->ended;
