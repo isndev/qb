@@ -425,7 +425,7 @@ public:
 protected:
     /// The streams that sessions taken out of the registry left unended -- destroyed by their holder, disposed of
     /// outside their end -- settled (`settle_taken_out()`). qb's facades call it after each drain of their endpoint
-    /// (`endpoint::drained()`); a facade of one's own calls it after its own (Huly QB-1283).
+    /// (`event::drained`); a facade of one's own calls it after its own (Huly QB-1283).
     template <typename Endpoint>
     QB_GNU_ALWAYS_INLINE void
     __settle_taken_out_streams__(Endpoint &ep, bool server_role) {
@@ -800,7 +800,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     taken_out_map_t _taken_out;
     // How many taken-out sessions left their streams unended since the last settlement: counted by a session's
     // destruction (`session_base::_taken_out_notice`) and by a disposal outside its end; read by settle_taken_out()
-    // after each drain of the facade's endpoint (`endpoint::drained()`). Created at the first take-out
+    // after each drain of the facade's endpoint (`event::drained`). Created at the first take-out
     // (atomic -- a session is still destroyed on its loop's thread only, as every session). The first of two counts: the
     // second is read by nobody. A session let go that is not counted any more points there: its notice says whether the
     // registry still is (`outlived()`).
@@ -1735,7 +1735,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// The taken-out sessions that left their streams unended since the last call -- counted at their destruction or at
     /// a disposal outside their end -- settled (`abandon_taken_out()`), not only at their own stream's next event,
     /// which may never come. Run after each drain of the facade's endpoint's events
-    /// (`endpoint::drained()`): a read, the timer, a call that sends, credits, resets or stops -- never under a call
+    /// (`event::drained`): a read, the timer, a call that sends, credits, resets or stops -- never under a call
     /// that holds a session it has not kept alive. One call of the endpoint: what a handler under its resets throws goes
     /// on from it. It allocates the list of the entries to settle and each stream's mark as ended (a list it cannot make
     /// counts one more death); one whose reset or credit fails is logged, and the others are settled.
@@ -3384,16 +3384,16 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     static constexpr bool dispatches_by = requires { typename std::integral_constant<void (Facade::*)(Event const &), &Derived::dispatch>; };
     template <typename Facade, typename... Events>
     static constexpr bool dispatches_all_by = (dispatches_by<Facade, Events> && ...);
-    /// Whether the program's class leaves a drain to one of qb's facades: its hooks and its dispatches, the members its names
-    /// find. A name of its own there, whatever it is and whoever may reach it, reads as one that replaces it. The hooks come
-    /// first: they name the facade, and no question of the other one, a class the program's is not made from, is asked.
+    /// Whether the program's class leaves a drain to one of qb's facades: its hook and its dispatches, the members its names
+    /// find. A name of its own there, whatever it is and whoever may reach it, reads as one that replaces it. The facade comes
+    /// first: no question of the other one, a class the program's is not made from, is asked.
     template <typename Facade>
     static constexpr bool drains_by = requires {
-        requires std::is_same_v<decltype(&Derived::settled), void (Facade::*)()>;
+        requires std::is_base_of_v<Facade, Derived>;
         requires std::is_same_v<decltype(&Derived::after_dispatch_events), void (endpoint::*)()>;
         requires dispatches_all_by<Facade, event::connected, event::connection_closed, event::stream_started, event::stream_data,
                                    event::stream_data_acked, event::stream_closed, event::datagram, event::stream_limit_raised,
-                                   event::peer_stop_sending>;
+                                   event::peer_stop_sending, event::drained>;
     };
     /// Whether a drain runs the program's code from qb's facades alone, each of which says so first (`__tells__()`): the
     /// program's class replaces nothing of it, and the object is of that class, not of one derived from it, which may. The

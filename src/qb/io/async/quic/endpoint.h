@@ -193,7 +193,7 @@ private:
     // only such a backend -- closed after a start that did not start, a fresh native one reported the close of a
     // connection it never had (Huly QB-1283).
     bool _backend_started = false;
-    bool _starting        = false; ///< A start owns the transport until its outcome is known, including under backend_replaced().
+    bool _starting        = false; ///< A start owns the transport until its outcome is known, including under `dispatch(backend_replaced)`.
     // The packet drains that failed since one last completed: a failure that follows a failure leaves its retry to the
     // timer -- asked of the writable event, a drain failing again before anything moved spun (Huly QB-1283) --,
     // armed no later than a backoff this count lengthens (`packet_drain_retry()`): left to the backend's expiry
@@ -359,8 +359,8 @@ private:
     };
     telling      *_telling             = nullptr;
     std::uint64_t _listener_close_code = 0;
-    // Drains of this endpoint on the stack, their reap and drained()
-    // included: what a start from those hooks keeps, or a start under a drain
+    // Drains of this endpoint on the stack, their reap and `drained`
+    // included: what a start from those handlers keeps, or a start under a drain
     // run from them, is the outermost drain's, which passes again after them.
     std::uint32_t _drain_depth = 0;
     std::uint32_t _call_depth  = 0; ///< the calls open on the endpoint (_held, below)
@@ -488,16 +488,10 @@ protected:
     dispatch(event::datagram const &) {}
     virtual void
     after_dispatch_events() {}
-    /// After each drain of the backend's events, its reap done and outside its guard: a derived class may send here
-    /// (the reap may not). What it throws is held as the reap's. qb's facades settle there the streams that sessions
-    /// taken out of their registry left unended (Huly QB-1283), then call their own `settled()`.
     virtual void
-    drained() {}
-    /// The backend was replaced, or is started again after its close (`set_backend()`, a `connect()` or `listen()` on a
-    /// closed endpoint): what named its connections is over. qb's facades clear their stream sessions there (Huly
-    /// QB-1283); noexcept, as `set_backend()`.
+    dispatch(event::drained const &) {}
     virtual void
-    backend_replaced() noexcept {}
+    dispatch(event::backend_replaced const &) noexcept {}
 
     [[nodiscard]] qb::io::quic::stream_direction
     stream_direction(std::uint64_t id) const noexcept {
@@ -590,7 +584,7 @@ private:
      *            started;
      *          - the rest is dropped: what else was held is of connections that are gone -- a backend started again
      *            told it on the next connection.
-     *          Then the epoch moves and `backend_replaced()` clears what was built on the old connections -- for a
+     *          Then the epoch moves and `event::backend_replaced` clears what was built on the old connections -- for a
      *          backend started again too: the sessions of a close it superseded stayed in the registry --, and an owned
      *          native backend is replaced. The closes kept are told after the start's outcome
      *          (`tell_what_the_start_left()`).
@@ -710,7 +704,7 @@ private:
      *        its outcome is known -- the endpoint's own close among it unless its backend started
      *        (`supersede_own_closes()`).
      * @details Here, with no drain of this endpoint on the stack, else by that drain: in its loop, or by its pass after
-     *          its reap and `drained()`. A start from their handlers is taken, as under a drain: only
+     *          its reap and `event::drained`. A start from their handlers is taken, as under a drain: only
      *          the endpoint's own `close()` refuses one (a start's failure queued behind kept closes was
      *          told here with starts refused, and the book's reconnect from its handler said false).
      */
@@ -764,7 +758,7 @@ private:
 
     /// The backend replaced, or started again after its close: what named its connections is over -- the epoch moves (a
     /// drain holding its batch stops, an operation under way acts on nothing more), and a facade clears what it built
-    /// on them (`backend_replaced()`): a close() then connect() from a handler under a dispatch destroyed the old
+    /// on them (`event::backend_replaced`): a close() then connect() from a handler under a dispatch destroyed the old
     /// backend with its queued close, the rest of the old batch went into the registry, and its sessions named the new
     /// connection (Huly QB-1283).
     void
@@ -780,7 +774,9 @@ private:
         if (!_telling || _telling->batch != &_batch)
             _batch.clear();
         _event_drain_failures = _peers_close_owed ? 1 : 0; // owed: told first by the next pass
-        tell_backend_replaced();
+        // set_backend() opens no call: a frame of its own.
+        own_frame frame{*this};
+        tell(frame.frame, event::backend_replaced{});
     }
 
     /// What a closed connection or listener left -- its socket, still bound, its watchers and the packets it had not
@@ -1324,7 +1320,7 @@ private:
             do {
                 _drain_events_again = false;
                 // What a start after a close kept of the generation before: first, told by the outermost
-                // drain. A drain run from the reap or drained() of a drain on the stack stops where closes wait, whole
+                // drain. A drain run from the reap or `drained` of a drain on the stack stops where closes wait, whole
                 // -- nothing more dispatched, no hook run -- and leaves them, and what follows them, to that drain,
                 // which passes again after its hooks: run on, it told them under the hook (Huly QB-1283; so did
                 // a drain begun there with nothing waiting, whose handler then started again).
@@ -1394,12 +1390,12 @@ private:
             }
             if (_backend) {
                 try {
-                    tell_drained(frame);
+                    tell(frame, event::drained{});
                 } catch (...) {
-                    hold("a QUIC endpoint's drained()");
+                    hold("a QUIC endpoint's dispatch(event::drained)");
                 }
             }
-            // A start from the reap or drained() kept closes of the generation before: told by another pass, once
+            // A start from the reap or `drained` kept closes of the generation before: told by another pass, once
             // those hooks returned -- never under them (Huly QB-1283).
             if (!closes_pending())
                 break;
@@ -1843,7 +1839,7 @@ public:
     }
 
     /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
-    /// close is told -- its hook, `backend_replaced()`, is their end (`event::connection_closed` lists every end). The
+    /// close is told -- `event::backend_replaced` is their end (`event::connection_closed` lists every end). The
     /// endpoint stands as it was, its state and its bound socket, and serves the backend put in place: one handed over
     /// started is served, the caller's to close; one not started serves nobody -- `listen()` answers false, `close()` tells
     /// nothing, a `close()` then a `listen()` start it. On a closed one -- `close()` first -- what the old backend still
@@ -1853,7 +1849,7 @@ public:
     /// reported and the endpoint told hands its socket over: what that close left on it is written once, a refusal dropped,
     /// and the socket serves the new backend as any transport -- its failure told as that backend's. What named the old
     /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember as
-    /// ended (`backend_replaced()`); an endpoint of one's own clears there what it built on them. The calls that address a
+    /// ended (`event::backend_replaced`); an endpoint of one's own clears there what it built on them. The calls that address a
     /// connection -- a send, a credit, a reset, a stop, a connection's close, close()'s close of the backend -- act only on a
     /// backend a start of its own returned on; reads, timeouts and drains serve whatever backend is in place.
     void
@@ -1885,7 +1881,7 @@ public:
         _backend_started      = false;
         if (!_peers_close_owed)
             _connected_peers.clear();
-        replaced_backend(); // the hook it tells runs under a frame of its own (tell_backend_replaced(), Huly QB-1284)
+        replaced_backend(); // the event it tells runs under a frame of its own (Huly QB-1284)
     }
 
 private:
@@ -2958,22 +2954,11 @@ private:
         dispatch(event); // a named event: the handler itself
     }
 
-    /// The hooks a drain runs, and the one a replaced backend tells: the frame's mark read as each returns (Huly QB-1284).
+    /// The hook a drain runs: the frame's mark read as it returns (Huly QB-1284).
     void
     tell_after_dispatch_events(const detail::endpoint_own_mark frame) {
         const programs_code under{frame};
         after_dispatch_events();
-    }
-    void
-    tell_drained(const detail::endpoint_own_mark frame) {
-        const programs_code under{frame};
-        drained();
-    }
-    void
-    tell_backend_replaced() noexcept {
-        own_frame           frame{*this}; // set_backend() opens no call: a frame of its own
-        const programs_code under{frame.frame};
-        backend_replaced();
     }
 
     detail::endpoint_frame *_frames     = nullptr; ///< the chain of the frames the program built, the latest first

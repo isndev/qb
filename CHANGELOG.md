@@ -1818,7 +1818,7 @@ policy.
   scope, since what a dispatch under a call throws is held and goes on from the outermost call; and the rest are the
   tests those rules read on every drain: the closes a restart kept, the backend read again after code of the program
   ran, the socket still open before the timer is armed, a told client's deadline and a failed drain's backoff, the
-  streaks of failed drains, whether a pass told something -- a packet drain follows it -- and `drained()`.
+  streaks of failed drains, whether a pass told something -- a packet drain follows it -- and `event::drained`.
   `after_dispatch_events()` is called after every drain, an empty one included, as in 3.3.0. A send made under a handler
   costs 207 against 170; an acknowledgement told by `poll()` 85 against 65, a stream's data told 520 against 503 -- of
   which 2.6 an event are the packet drain that follows a batch and the events asked once more after it (the read order,
@@ -3299,9 +3299,9 @@ policy.
     stream is ours (`__taken_out_count__()`, new, counts them) and tells it when the stream closes whole; data for such
     a stream admits no second session. A session held past its registry's entry whose stream is gone sends and takes
     nothing more (`publish()` and `operator<<` refuse it); one left unended -- dropped by its holder, or disposed of
-    outside its end -- is settled after the endpoint's next drain of its events. qb's facades settle in
-    `endpoint::drained()` (protected, new; `final` in the facades), and a derived class puts its own work after a
-    drain, sends included, in `settled()` (protected, new); a facade of one's own calls
+    outside its end -- is settled after the endpoint's next drain of its events. qb's facades settle at
+    `event::drained` (new), which the endpoint dispatches after each drain, then tell it to the class: its own work after
+    a drain, sends included, goes in `on(event::drained const &)`; a facade of one's own calls
     `io_handler::__settle_taken_out_streams__()` (protected, new) after its own. An operation that began on a connection
     acts on nothing of it once its transport ended under it (`endpoint::transport_epoch()`, new).
     `io_handler::drain_stream_output()` (protected, for a facade of one's own) returns what it left of the session
@@ -3644,7 +3644,7 @@ policy.
     the start (`qb::io::async::defer()`). Only that close refuses one.
   - `transport_epoch()` (new) moves at each end of what the connection ids name -- the transport's failure, a client's
     close, a backend replaced or started again after its close --: what an operation began on one connection acts on
-    nothing of the next. `backend_replaced()` (new, protected, `noexcept`) is called then, and qb's facades clear their
+    nothing of the next. `event::backend_replaced` (new) is dispatched then, `noexcept`, and qb's facades clear their
     stream sessions there. A facade of one's own clears there what it built on the old connections, clears its
     registry at the listener's close, and tells its handlers nothing of an event once `transport_epoch()` moved under
     it. A session type of one's own that the application holds past its connection's end is the application's to

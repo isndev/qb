@@ -44,11 +44,11 @@ struct connected {
 ///   told its close, in the order of their ids -- in no order where that `set_backend()` was refused the memory to keep
 ///   them --, before the next generation's first `connected`;
 /// - two the endpoint does NOT tell: a backend replaced on a live endpoint (`set_backend()`), and `close()` on a
-///   backend handed over STARTED, the caller's to close: `backend_replaced()` at the next start is their end, where a
+///   backend handed over STARTED, the caller's to close: `backend_replaced` at the next start is their end, where a
 ///   facade clears what it keeps per connection id -- the next generation's ids start again at 1.
 /// In the first three, whatever a facade keeps per connection ends at connection 0's close at the latest -- but for a
 /// start made from the handler of one of a failed transport's peer closes: connection 0's close is then superseded by
-/// that start, never told, `backend_replaced()` is the generation's end, and the peers' closes not yet told are told
+/// that start, never told, `backend_replaced` is the generation's end, and the peers' closes not yet told are told
 /// after it, before the next generation's first `connected`. Every close is told under a drain, its hooks after it, and
 /// nothing of a connection is told after its close (Huly QB-1284). A transport fails once: `fail_transport()` called
 /// again before a start returns tells nothing, on a client as on a server -- connection 0's close is told once.
@@ -137,6 +137,19 @@ struct stream_limit_raised {
     qb::io::quic::stream_direction direction     = qb::io::quic::stream_direction::bidirectional;
     std::uint64_t                  limit         = 0;
 };
+
+/// The endpoint's events are drained -- after a read, the timer, a call that sends, credits, resets or stops --, its reap
+/// done and outside its guard: work that follows a drain goes in its handler, sends included, which
+/// `after_dispatch_events()` may not make (Huly QB-1283). A send there drains again, and that drain tells it too. qb's
+/// facades settle the streams that sessions taken out of their registry left unended first, then tell their class. What
+/// the handler throws is held as the reap's.
+struct drained {};
+
+/// The backend was replaced, or is started again after its close (`set_backend()`, a `connect()` or `listen()` on a closed
+/// endpoint): what named its connections is over (Huly QB-1283). Dispatched to the class that keeps something per
+/// connection id -- qb's facades clear their stream sessions there, an endpoint of one's own what it built --, `noexcept`
+/// as `set_backend()`, and told to no handler of the program: its connections' closes are what it hears.
+struct backend_replaced {};
 
 } // namespace qb::io::async::quic::event
 
