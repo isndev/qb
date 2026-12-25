@@ -4310,20 +4310,21 @@ public:
         if (own_eos_hook)
             own_eos_hook(*this);
     }
-    /// Its input, which the io handler feeds: `process()` takes all of it and answers what the case armed, or throws when
-    /// asked -- a type of one's own owes no `noexcept` there.
+    /// Its input, which the io handler feeds: `process()` takes all of it, or none when the case says it keeps it, and
+    /// answers what the case armed, or throws when asked -- a type of one's own owes no `noexcept` there.
     bool
     append(std::string_view data) {
-        if (refuses)
+        if (refuses && !keeps)
             return false;
         std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
-        return true;
+        return !refuses;
     }
     bool
     process() {
         if (throw_in_process)
             throw std::runtime_error("an own-type session's process() threw");
-        _in.reset();
+        if (!keeps)
+            _in.reset();
         return at_read ? at_read(*this) : true;
     }
     [[nodiscard]] std::size_t
@@ -4332,7 +4333,8 @@ public:
     }
 
     bool                                        throw_in_process = false;
-    bool                                        refuses          = false; ///< its append() takes nothing
+    bool                                        refuses          = false; ///< its append() says no
+    bool                                        keeps            = false; ///< its input stays what it was given
     std::function<bool(OwnQuicStreamSession &)> at_read;                  ///< run by its read: whether the session goes on
     int                                         disposed = 0;
     mutable int                                 asked    = 0; ///< the program's own members, called
@@ -4521,6 +4523,61 @@ TEST(QuicAdapterServer, ASessionOfOnesOwnTypeIsServedAsBeforeWhateverItSaysOfIts
         EXPECT_EQ(raw->reset_stream_calls, 2) << "it was reset again";
         EXPECT_EQ(raw->extended_bytes, 20u);
     }
+}
+
+/**
+ * @test What a session of one's own type was given is given back once, whatever of it the session keeps
+ * @brief A type of one's own may leave its input as it was when its read ends or its `append()` refuses the data: the
+ *        registry gives the stream's bytes back then, after the reset, and holds the session until the stream closes,
+ *        which gives nothing of them again. A refusal gives back what the input held before the data and the data, stored
+ *        or not. What one that goes on holds is given back at its stream's close.
+ */
+TEST(QuicAdapterServer, WhatASessionOfOnesOwnTypeKeepsIsGivenBackOnce) {
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::own_eos_hook             = nullptr;
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_test::OwnSessionQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    raw->reset_reports_close = false;
+    const auto reads         = [&server, raw](std::uint64_t stream_id) {
+        quic_adapter_test::queue_stream_data(*raw, 5, stream_id, "ping");
+        server.poll();
+    };
+    const auto closes = [&server, raw](std::uint64_t stream_id) {
+        quic_adapter_test::queue_stream_closed(*raw, 5, stream_id, qb::io::quic::stream_close_reason::reset);
+        server.poll();
+        EXPECT_EQ(server.stream_session(5, stream_id), nullptr);
+    };
+    std::uint64_t stream_id = 0;
+    for (const bool refuses : {false, true}) {
+        SCOPED_TRACE(refuses ? "its append() refuses the data" : "its read ends");
+        const auto before = raw->extended_bytes;
+        static_cast<void>(server.register_stream_session(5, stream_id));
+        const auto session = server.session_handle(5, stream_id);
+        ASSERT_NE(session, nullptr);
+        session->keeps = true;
+        reads(stream_id);
+        EXPECT_EQ(raw->extended_bytes, before) << "given back while the session holds it and goes on";
+        session->refuses = refuses;
+        session->at_read = [](auto &) {
+            return false;
+        };
+        reads(stream_id);
+        EXPECT_EQ(session->pendingRead(), 8u) << "the case needs a session that keeps its input";
+        EXPECT_EQ(raw->extended_bytes, before + 8) << "given back at its end";
+        closes(stream_id);
+        EXPECT_EQ(raw->extended_bytes, before + 8) << "given back again at its stream's close";
+        stream_id += 4;
+    }
+    static_cast<void>(server.register_stream_session(5, stream_id));
+    const auto going_on = server.session_handle(5, stream_id);
+    ASSERT_NE(going_on, nullptr);
+    going_on->keeps   = true;
+    const auto before = raw->extended_bytes;
+    reads(stream_id);
+    EXPECT_EQ(raw->extended_bytes, before);
+    closes(stream_id);
+    EXPECT_EQ(raw->extended_bytes, before + 4) << "what a session that went on held is not given back at the close";
 }
 
 /**

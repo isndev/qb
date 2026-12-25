@@ -1018,7 +1018,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 else if constexpr (tracks_stream()) {
                     if (!tracked(*at->second).qb_buffered_io_._input_returned)
                         unread = input_of(*at->second);
-                } else if (!disposed(*at->second))
+                } else if (!marked_before && !disposed(*at->second)) // one its read ended was given back then
                     unread = input_of(*at->second);
             }
             if (whole)
@@ -1269,9 +1269,9 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// The read of a session of a type of one's own, on no io base of qb's, as 3.3.0 made it: its `append()`, its
     /// `process()`, and its `dispose()` when the read says it ends with nothing left to write. Nothing else is asked of
     /// it: what else it has under a name of qb's bases is the program's (`detail::has_qbs_state`). Its stream is the
-    /// registry's to settle, under the key the data came with -- whatever ids its type says, or none: remembered as
-    /// ended when its read refuses the data or ends, what its input holds given back after the reset. One the registry
-    /// let go of under its own read left its stream to another session, or to none: nothing is reset for it.
+    /// registry's to settle, under the key the data came with, whatever ids its type says: remembered as ended when its
+    /// read refuses the data or ends, what its input holds given back after the reset, and not at the close, whatever it
+    /// keeps. One let go of under its own read left its stream to another session, or to none: nothing is reset for it.
     template <typename Credit>
     [[nodiscard]] static fed
     feed_one_of_ones_own(io_handler &self, event::stream_data const &ev, std::shared_ptr<StreamSession> const &held, Credit &credit,
@@ -1282,7 +1282,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             const std::size_t before = input_of(session);
             if (!session.append(ev.payload)) {
                 if (keeps_its_stream(self, key, session)) {
-                    later += input_of(session);
+                    later += before; // and the data itself, whether the refusal stored it or not (fed::refused)
                     mark_ended(self, key, ended_stream::reset);
                 }
                 return fed::refused;
