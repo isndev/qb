@@ -140,7 +140,7 @@ qb caps inbound work per connection to resist oversized-message denial of servic
 
 Every protocol-driven I/O component carries a `_max_message_size`, initialized to `QB_MAX_MESSAGE_SIZE` (**100 MB** by default — note that a stale doc comment on `max_message_size()` in `qb/io/async/io.h` says 10 MB; the macro definition in `config.h` is the source of truth). A frame larger than the limit marks the protocol invalid and disconnects with reason `-2` ("message too large").
 
-<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1979,2359,4529 (_max_message_size members), :3007-3010,:6034-6037 (reason -2, message too large) -->
+<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1995,2375,4545 (_max_message_size members), :3023-3026,:6050-6053 (reason -2, message too large) -->
 
 100 MB is generous for most services. Lower it per component to match the largest legitimate message you accept:
 
@@ -151,7 +151,7 @@ this->set_max_message_size(1 * 1024 * 1024);
 
 You can read the active limit back with `max_message_size()`. Setting it too low rejects legitimate traffic; too high re-opens the DoS surface — size it to the workload.
 
-<!-- src: qb/src/qb/io/async/io.h:2727-2730 (max_message_size), :2754-2755 (set_max_message_size); the second copy lives on the bidirectional base, :5506-5508, :5537-5538 -->
+<!-- src: qb/src/qb/io/async/io.h:2743-2746 (max_message_size), :2770-2771 (set_max_message_size); the second copy lives on the bidirectional base, :5522-5524, :5553-5554 -->
 
 The framework also defines input/output buffer ceilings in the same header for the same reason; see [config.h](../../src/qb/io/config.h) for `QB_MAX_MESSAGE_SIZE` and the buffer-limit macros, all overridable at compile time with `-D`.
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:896-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:3007-3010,6034-6037 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1034,1077,1052 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:896-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:3023-3026,6050-6053 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1034,1077,1052 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 
