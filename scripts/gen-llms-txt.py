@@ -143,13 +143,15 @@ REPO = {
 }
 
 # Anti-vacuous floors, per project: (min links, min llms-full bytes, min lead bytes).
-# Measured counts are in the comment beside each; the floors sit just under.
+# Measured counts are in the comment beside each; the floors sit just under. A byte floor
+# sits ABOVE what llms-full.txt is left with when either page of the llm/ pair is emptied:
+# under that, an emptied page passes -- measure again when a page grows.
 FLOORS = {
     #              links  full-bytes  lead-bytes
-    "qb/":          (60,     125000,       2000),   # 67 / 135_990 / 2627
-    "qbm/http/":    (26,     110000,       2000),   # 29 / 121_506 / 2357
-    "qbm/pgsql/":   (13,      62000,       2000),   # 15 /  71_140 / 2507
-    "qbm/redis/":   (30,      80000,       2000),   # 33 /  88_711 / 2748
+    "qb/":          (65,     420000,       2000),   # 73 / 468_948 / 3163
+    "qbm/http/":    (29,     298000,       2000),   # 33 / 331_410 / 2656
+    "qbm/pgsql/":   (16,     140000,       2000),   # 18 / 156_243 / 2523
+    "qbm/redis/":   (31,     123000,       2000),   # 35 / 136_804 / 3668
 }
 
 # The published ref.  Every AI-docs channel (GitMCP,
