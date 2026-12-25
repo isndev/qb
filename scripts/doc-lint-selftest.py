@@ -14,7 +14,8 @@ their own, one thing is changed in its CHANGELOG and committed, and doc-lint.sh 
 And the bound it runs under is asked, scripts/bounded.py's, which every guard of this directory shares: a run that ends
 keeps its status, whatever way it gives it; one that hangs, or whose child does, ends with 3 and DID NOT END; and what a
 run started -- a child of its child, that would write a file three seconds on -- is gone with it: at the bound, at the end
-of a run that ends, and when the bound itself is told to stop.
+of a run that ends, and when the bound itself is told to stop. Those are asked where there is os.fork; without it (Windows)
+the bound is one of the run alone, and it is that one the self-test asks, and says so.
 
 USAGE: python3 scripts/doc-lint-selftest.py
 
@@ -76,7 +77,7 @@ def bound(work: str) -> list[tuple[str, bool, str]]:
 
     def without_fork() -> tuple[str, bool, str]:
         """As on Windows: the run ends, and does not say that what it started has."""
-        run = subprocess.run([sys.executable, "-c", "import os, time; del os.fork\nfrom bounded import bounded\n"
+        run = subprocess.run([sys.executable, "-c", "import os, time; vars(os).pop('fork', None)\nfrom bounded import bounded\n"
                               "bounded(lambda: time.sleep(30), 1)"], cwd=work, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True)
         return ("a run that hangs, where there is no fork", run.returncode == 3 and
@@ -105,6 +106,9 @@ def bound(work: str) -> list[tuple[str, bool, str]]:
                 f"exit {run.returncode}, wanted {status} and `{said}`; what it started "
                 f"{'went on' if left else 'ended' if began else 'had not begun'}: {text[-600:]}")
 
+    if not hasattr(os, "fork"):
+        print("  not asked  a run and what it started, ended together: this system has no os.fork", flush=True)
+        return [without_fork()]
     with ThreadPoolExecutor(8) as pool:
         return [without_fork(), *pool.map(one, (
             ("ends", 20, 7, ""), ("says", 20, 1, "why"), ("raises", 20, 1, "RuntimeError: why"),
