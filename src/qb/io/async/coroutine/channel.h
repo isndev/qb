@@ -111,6 +111,13 @@ struct channel_waiter_census {
     std::size_t selects{0};   ///< parked `select()` and `recv_for()` registrations
 };
 
+namespace detail {
+/// Whether the move of a `T` that hands over a parked sender's value cannot throw. Not a constant of `channel<T>`: MSVC
+/// evaluates such a constant with the class, and a class may name a `channel<T>` whose `T` is completed later.
+template <typename T>
+inline constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
+} // namespace detail
+
 /**
  * @brief Multi-Producer Single-Consumer channel
  * @tparam T Type of values passed through the channel. A copy or a move of `T` that throws while a value is handed
@@ -189,8 +196,8 @@ public:
      */
     /// A parked sender's value is handed over by a move of `T` (into a receiver's result, the buffer, a select waiter's
     /// `std::any`). When that move can throw, a sender's node and awaiter also carry where that sender is told its own
-    /// failure (`wake_one_sender`); for a `T` that moves without throwing they carry nothing more.
-    static constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
+    /// failure (`wake_one_sender`); for a `T` that moves without throwing they carry nothing more
+    /// (`detail::handoff_nothrow`).
     struct no_handoff_failure {};
     struct handoff_failure_slot {
         std::exception_ptr *handoff_failure{nullptr}; ///< the node's: where its sender is told
@@ -199,7 +206,7 @@ public:
         std::exception_ptr _handoff_failure; ///< the awaiter's: what the hand-off of its own value threw
     };
 
-    struct send_waiter_entry : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_slot> {
+    struct send_waiter_entry : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_slot> {
         detail::queued_wait *wait{nullptr};      // the parked sender keeps the place of its wake
         bool                *guard{nullptr};     // send_for only: the awaiter's own flag, set by the wake, the watchdog, close()
         T                   *value{nullptr};     // the parked sender's value, handed over by wake_one_sender()
@@ -231,7 +238,7 @@ public:
      * Fast path: await_ready() returns true when send can complete without
      * suspending (buffer has space or a receiver is waiting).
      */
-    struct send_awaiter : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_held> {
+    struct send_awaiter : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_held> {
         static constexpr char const *qb_suspension_kind = "channel send"; ///< suspension tracking (coroutine/tracking.h)
 
         channel              &ch;
@@ -293,7 +300,7 @@ public:
             _entry.wait      = &_wait;
             _entry.value     = std::addressof(value);
             _entry.delivered = &_completed;
-            if constexpr (!handoff_nothrow)
+            if constexpr (!detail::handoff_nothrow<T>)
                 _entry.handoff_failure = &this->_handoff_failure;
             ch.link_sender(_entry);
             return true;
@@ -303,7 +310,7 @@ public:
         await_resume() {
             _wait.leave();
             // The wake's hand-off of our value threw: ours to know, and no one else's (the room went to the next sender).
-            if constexpr (!handoff_nothrow)
+            if constexpr (!detail::handoff_nothrow<T>)
                 if (this->_handoff_failure)
                     std::rethrow_exception(this->_handoff_failure);
             // Delivered -- at once, or by the wake that resumed us (the value moved into the channel or straight to a
@@ -913,7 +920,7 @@ public:
         // (wake_one_sender), the watchdog, close(), the destructor -- so the others do nothing; the watchdog is
         // stopped when the wait ends and the node unlinked from the channel's sender list by the timeout or the destructor
         // while the channel lives. No shared flag, no spawned timer coroutine, no allocation.
-        struct timed_send_awaiter : std::conditional_t<handoff_nothrow, no_handoff_failure, handoff_failure_held> {
+        struct timed_send_awaiter : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_held> {
             channel<T>           &ch;
             T                     val;
             qb::duration          timeout_ms;
@@ -992,7 +999,7 @@ public:
                 _entry.guard     = &_guard;
                 _entry.value     = std::addressof(val);
                 _entry.delivered = &_delivered;
-                if constexpr (!handoff_nothrow)
+                if constexpr (!detail::handoff_nothrow<T>)
                     _entry.handoff_failure = &this->_handoff_failure;
                 ch.link_sender(_entry);
                 if (timeout_ms.count() <= 0) {
@@ -1016,7 +1023,7 @@ public:
             // buffer). Resumed without it: the watchdog fired, close() woke us, or the channel was destroyed -- false,
             // and nothing of the channel is touched (it may already be gone).
             bool
-            await_resume() noexcept(handoff_nothrow) {
+            await_resume() noexcept(detail::handoff_nothrow<T>) {
                 disarm();
                 unregister_suspended();
                 _wait.leave();
@@ -1026,7 +1033,7 @@ public:
                     _guard = true;
                     unregister();
                 }
-                if constexpr (!handoff_nothrow)
+                if constexpr (!detail::handoff_nothrow<T>)
                     if (this->_handoff_failure) // the wake's hand-off of our value threw: ours to know
                         std::rethrow_exception(this->_handoff_failure);
                 return _delivered;
@@ -1202,7 +1209,7 @@ private:
      */
     QB_NOINLINE void
     wake_one_sender() {
-        if constexpr (!handoff_nothrow) // a move of T may throw: each failure told to its own sender, at the end of the file
+        if constexpr (!detail::handoff_nothrow<T>) // a move of T may throw: each failure told to its own sender, at the end of the file
             return wake_one_sender_telling_failures();
         while (auto *entry = _send_head) {
             if (entry->guard && *entry->guard) {
@@ -1221,7 +1228,7 @@ private:
     }
 
     void wake_one_sender_telling_failures()
-    requires(!handoff_nothrow); // an explicit instantiation skips it otherwise
+    requires(!detail::handoff_nothrow<T>); // an explicit instantiation skips it otherwise
 
     /// The pop sites' wake: see `wake_one_sender` for why the test is inline on GCC and Clang and not on MSVC.
     void
@@ -1772,7 +1779,7 @@ select(std::vector<channel<T> *> chs) {
 template <typename T>
 void
 channel<T>::wake_one_sender_telling_failures()
-requires(!handoff_nothrow)
+requires(!detail::handoff_nothrow<T>)
 {
     while (auto *entry = _send_head) {
         if (entry->guard && *entry->guard) {

@@ -1745,3 +1745,46 @@ TEST_F(ChannelLoopOps, AReceiverResumedByHandLeavesTheNextWakeBehindTheSecondRec
 INSTANTIATE_TEST_SUITE_P(Each, AServedWait, ::testing::Bool(), [](auto const &info) { return info.param ? "Named" : "Temporary"; });
 
 } // namespace channel_sync_ops_test
+
+// A class may name the channel of a type it only declares, as in 3.3.0: the channel's class asks nothing of the type
+// until one of its members is called.
+namespace channel_of_a_later_type_test {
+
+struct letter;
+struct parcel;
+struct office {
+    channel<letter> letters; // moves without throwing
+    channel<parcel> parcels; // its move may throw
+    office();
+    ~office();
+};
+struct letter {
+    std::unique_ptr<int> stamp;
+};
+struct parcel {
+    int weight = 0;
+    explicit parcel(int kilos)
+        : weight(kilos) {}
+    parcel(parcel const &other)
+        : weight(other.weight) {}
+};
+office::office()
+    : letters(2)
+    , parcels(1) {}
+office::~office() = default;
+
+TEST(ChannelOfALaterType, AClassNamesTheChannelOfATypeItOnlyDeclares) {
+    qb::io::test::reset_async_context();
+    office post;
+    EXPECT_TRUE(post.letters.try_send(letter{std::make_unique<int>(3)}));
+    EXPECT_TRUE(post.parcels.try_send(parcel{4}));
+    EXPECT_FALSE(post.parcels.try_send(parcel{5}));
+    auto read = post.letters.try_recv();
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(*read->stamp, 3);
+    auto held = post.parcels.try_recv();
+    ASSERT_TRUE(held.has_value());
+    EXPECT_EQ(held->weight, 4);
+}
+
+} // namespace channel_of_a_later_type_test
