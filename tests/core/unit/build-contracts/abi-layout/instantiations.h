@@ -545,6 +545,7 @@ template struct qb::io::async::quic::io_handler<qb_abi_reach::quic_server_stub, 
 template struct qb::io::async::tcp::connect_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::connect_with_socket_awaiter<qb::io::tcp::socket>::state_t;
 template struct qb::io::async::tcp::starttls_connect_awaiter<qb::io::tcp::socket, qb::io::async::tcp::no_negotiation>::state_t;
+template struct qb::allocator::base_pipe<char>::copy_places;
 template struct qb::allocator::segmented_pipe<int>::fence;
 template class qb::router::mesh<qb_abi_reach::router_event_stub, qb_abi_reach::router_handler_stub>::IEventResolver;
 template class qb::router::mesh<qb_abi_reach::router_event_stub,
