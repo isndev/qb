@@ -3854,11 +3854,11 @@ struct sorting_host : quic::server<sorting_host<Session>, Session> {
         ++raised;
     }
 };
-/// One with a template for what it does not name, and a handler for each of the two events that came after 3.3.0.
+/// One with a template for what it does not name, and a handler for each of the three events that came after 3.3.0.
 template <typename Session>
 struct reader_host : quic::server<reader_host<Session>, Session> {
     using quic::server<reader_host<Session>, Session>::server;
-    int any = 0, raised = 0, stopped = 0;
+    int any = 0, raised = 0, stopped = 0, drains = 0;
     template <typename Event>
     void
     on(Event const &) {
@@ -3871,6 +3871,28 @@ struct reader_host : quic::server<reader_host<Session>, Session> {
     void
     on(quic::event::peer_stop_sending event) { // by value
         stopped += event.id == 4 ? 1 : 100;
+    }
+    void
+    on(quic::event::drained const &) {
+        ++drains;
+    }
+};
+/// One whose own functions bear the names of what a facade does at a drain and at a backend's replacement.
+template <typename Session>
+struct namesake_host : quic::server<namesake_host<Session>, Session> {
+    using quic::server<namesake_host<Session>, Session>::server;
+    int called = 0;
+    void
+    drained() {
+        ++called;
+    }
+    void
+    settled() {
+        ++called;
+    }
+    void
+    backend_replaced() {
+        ++called;
     }
 };
 
@@ -4011,9 +4033,9 @@ TEST(ProgramNames, AServersOwnFunctionThatTakesASessionIsToldNoEnd) {
 }
 
 /**
- * @test A handler of the program's that takes any type is not told the two events that came after 3.3.0; one written for
- *       them is, by a class that has such a template too
- * @brief Huly QB-1284: a journal of 3.3.0's seven events in one template did not compile, the two new events told to it.
+ * @test A handler of the program's that takes any type is not told the three events that came after 3.3.0; one written
+ *       for them is, by a class that has such a template too; a function that bears an event's name is no handler of it
+ * @brief Huly QB-1284: a journal of 3.3.0's seven events in one template did not compile, the new events told to it.
  */
 TEST(ProgramNames, AQuicHandlerOfAnyTypeIsNotToldTheEventsThatCameAfterIt) {
     namespace n = program_names_test::asked_by_name;
@@ -4060,6 +4082,14 @@ TEST(ProgramNames, AQuicHandlerOfAnyTypeIsNotToldTheEventsThatCameAfterIt) {
         EXPECT_EQ(rig.host.any, any);
         EXPECT_EQ(rig.host.raised, 1);
         EXPECT_EQ(rig.host.stopped, 1);
+        EXPECT_GE(rig.host.drains, 1);
+    }
+    {
+        t::quic_rig<n::walker, n::namesake_host> rig;
+        n::tells_the_new_events(*rig.raw, rig.host, 5);
+        qb::io::test::FakeQuicBackend *next = nullptr;
+        rig.host.set_backend(t::fake_backend(next));
+        EXPECT_EQ(rig.host.called, 0);
     }
     {
         t::quic_rig<n::walker, n::ledger_host> rig;

@@ -6867,7 +6867,7 @@ TEST(QuicAdapterServer, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWithout
 
 /**
  * @test A connector's taken-out session dropped is settled after its next drain too
- * @brief Huly QB-1283: the connector settles in its own `drained()`, as the server does.
+ * @brief Huly QB-1283: the connector settles at its own `event::drained`, as the server does.
  */
 TEST(QuicAdapterConnector, ATakenOutSessionDroppedIsSettledAfterTheNextDrainWithoutAnyEvent) {
     quic_adapter_test::reset_quic_witnesses();
@@ -7375,23 +7375,22 @@ public:
     }
 };
 
-/// A server whose work after each drain -- `settled()`, declared without `override`: a build without the hook compiles
-/// it and never calls it -- records what the settlement left, and sends.
+/// A server whose work after each drain -- `on(event::drained)` -- records what the settlement left, and sends.
 class SettledQuicServer
     : public qb::io::async::quic::server<SettledQuicServer, ThrowingQuicStreamSession>
     , public ThrowingHooks<SettledQuicServer> {
 public:
     using server::server;
 
-    int         settled_calls        = 0;
-    std::size_t taken_out_at_settled = ~std::size_t{0};
+    int         drained_told         = 0;
+    std::size_t taken_out_at_drained = ~std::size_t{0};
     bool        send_once            = true;
 
     void
-    settled() {
-        ++settled_calls;
-        taken_out_at_settled = __taken_out_count__();
-        if (std::exchange(send_once, false)) // a send drains again, and settled() follows that drain too: once
+    on(qb::io::async::quic::event::drained const &) {
+        ++drained_told;
+        taken_out_at_drained = __taken_out_count__();
+        if (std::exchange(send_once, false)) // a send drains again, and that drain tells it too: once
             send_datagram(std::string_view{"late"});
     }
     void
@@ -7590,8 +7589,8 @@ TEST(QuicAdapterConnector, ASessionThatEndsUnderItsReadWithOutputQueuedItsSessio
 
 /**
  * @test A facade's work after a drain runs after its settlement, and may send
- * @brief Huly QB-1283: drained() is the facades' own (`final`), and after_dispatch_events() may not
- *        send and runs before the settlement: a derived class had no hook after it. `settled()`.
+ * @brief Huly QB-1283: after_dispatch_events() may not send and runs before the settlement: a class had nothing told it
+ *        after the settlement. `event::drained`.
  */
 TEST(QuicAdapterServer, AFacadesWorkAfterADrainRunsAfterItsSettlementAndMaySend) {
     quic_adapter_test::reset_quic_witnesses();
@@ -7601,10 +7600,10 @@ TEST(QuicAdapterServer, AFacadesWorkAfterADrainRunsAfterItsSettlementAndMaySend)
     quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
     server.poll();
     server.unregisterSession(5, 0); // nobody holds it: it dies unended, settled after the next drain
-    server.settled_calls = 0;
+    server.drained_told = 0;
     server.poll();
-    EXPECT_GE(server.settled_calls, 1) << "settled() was not called after the drain";
-    EXPECT_EQ(server.taken_out_at_settled, 0u) << "settled() ran before the settlement";
+    EXPECT_GE(server.drained_told, 1) << "the drain was not told";
+    EXPECT_EQ(server.taken_out_at_drained, 0u) << "the drain was told before the settlement";
     EXPECT_GE(raw->send_datagram_calls, 1);
 }
 
@@ -7774,22 +7773,34 @@ TEST(QuicAdapterConnector, DataWhoseSessionsHandlerEndedTheTransportIsNotToldToT
 
 namespace quic_adapter_test {
 
-/// A connector whose work after each drain -- `settled()`, declared without `override` -- is counted.
+/// A connector whose work after each drain -- `on(event::drained)` -- is counted.
 class SettledQuicConnector
     : public qb::io::async::quic::connector<SettledQuicConnector, ThrowingQuicStreamSession>
     , public ThrowingHooks<SettledQuicConnector> {
 public:
     using connector::connector;
 
-    int settled_calls = 0;
+    int drained_told = 0;
 
     void
-    settled() {
-        ++settled_calls;
+    on(qb::io::async::quic::event::drained const &) {
+        ++drained_told;
     }
     void
     on(ThrowingQuicStreamSession &session) {
         created(session);
+    }
+};
+/// The same on the connector that keeps no sessions.
+class DrainedQuicConnector : public qb::io::async::quic::connector<DrainedQuicConnector> {
+public:
+    using connector::connector;
+
+    int drained_told = 0;
+
+    void
+    on(qb::io::async::quic::event::drained const &) {
+        ++drained_told;
     }
 };
 
@@ -7870,7 +7881,7 @@ TEST(QuicAdapterServer, AListenersCloseAloneClearsTheSessionsOfEveryConnection) 
 
 /**
  * @test A server's backend replaced clears the server's sessions
- * @brief Huly QB-1283: the server facade's backend_replaced() had no witness.
+ * @brief Huly QB-1283: the server facade's `event::backend_replaced` had no witness.
  */
 TEST(QuicAdapterServer, AServersBackendReplacedClearsItsSessions) {
     quic_adapter_test::reset_quic_witnesses();
@@ -7947,16 +7958,21 @@ TEST(QuicAdapterServer, AServerWhoseBackendReportedItsListenersCloseListensAgain
 
 /**
  * @test A connector's work after a drain runs
- * @brief Huly QB-1283: the connector's settled() call had no witness.
+ * @brief Huly QB-1283: the connector's `event::drained` had no witness.
  */
 TEST(QuicAdapterConnector, AConnectorsWorkAfterADrainRuns) {
     quic_adapter_test::reset_quic_witnesses();
     FakeQuicBackend                        *raw = nullptr;
     quic_adapter_test::SettledQuicConnector client{make_fake(raw)};
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-    client.settled_calls = 0;
+    client.drained_told = 0;
     client.poll();
-    EXPECT_GE(client.settled_calls, 1) << "settled() was not called after the drain";
+    EXPECT_GE(client.drained_told, 1) << "the drain was not told";
+    quic_adapter_test::DrainedQuicConnector bare{make_fake(raw)};
+    ASSERT_TRUE(bare.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    bare.drained_told = 0;
+    bare.poll();
+    EXPECT_GE(bare.drained_told, 1) << "the drain was not told by the facade with no sessions";
 }
 
 /**
@@ -8100,8 +8116,8 @@ public:
     std::vector<std::uint64_t>                   codes;             ///< each close's error code, in order
     std::function<void(RestartingQuicServer &)>  data_step;         ///< run once from the data handler
     std::function<void(RestartingQuicServer &)>  close_step;        ///< run once from the next close's handler
-    std::function<void(RestartingQuicServer &)>  settled_step;      ///< run once from the work after a drain (settled())
-    int                                          settled_depth = 0; ///< settled() calls on the stack (a drain inside one calls it again)
+    std::function<void(RestartingQuicServer &)>  drained_step;      ///< run once from the work after a drain (event::drained)
+    int                                          drained_depth = 0; ///< its handlers on the stack (a drain inside one tells it again)
 
     /// What a handler rotating its certificate does: listen again. The log says whether it did.
     bool
@@ -8127,19 +8143,19 @@ public:
     }
     void
     on(qb::io::async::quic::event::connection_closed const &ev) {
-        log.push_back("closed " + std::to_string(ev.connection_id) + " " + ev.reason_phrase + (settled_depth > 0 ? " (under settled)" : ""));
+        log.push_back("closed " + std::to_string(ev.connection_id) + " " + ev.reason_phrase + (drained_depth > 0 ? " (under drained)" : ""));
         reasons.push_back(ev.reason);
         codes.push_back(ev.error_code);
         if (close_step)
             std::exchange(close_step, nullptr)(*this);
     }
-    /// The server facade's work after each drain (`settled()`, declared without `override`, as SettledQuicServer's).
+    /// The class's work after each drain, as SettledQuicServer's.
     void
-    settled() {
-        ++settled_depth;
-        if (settled_step)
-            std::exchange(settled_step, nullptr)(*this);
-        --settled_depth;
+    on(qb::io::async::quic::event::drained const &) {
+        ++drained_depth;
+        if (drained_step)
+            std::exchange(drained_step, nullptr)(*this);
+        --drained_depth;
     }
 };
 
@@ -8601,8 +8617,8 @@ TEST(QuicAdapterServer, AServerThatReplacesItsBackendAfterItsCloseIsToldTheClose
 /**
  * @test A server that listens again from its work after a drain is told the closes after that work
  * @brief Huly QB-1283: "the top level" was read as "no batch being told" -- false during the drain's
- *        reap and its work after it (settled()): a start from there told the closes it kept inline, under the handler
- *        that started again, and ran the reap and settled() again inside it. The drain passes again after that work.
+ *        reap and its work after it (`event::drained`): a start from there told the closes it kept inline, under the
+ *        handler that started again, and ran the reap and that work again inside it. The drain passes again after that work.
  */
 TEST(QuicAdapterServer, AServerThatListensAgainFromItsWorkAfterADrainIsToldTheClosesAfterThatWork) {
     quic_adapter_test::reset_quic_witnesses();
@@ -8612,7 +8628,7 @@ TEST(QuicAdapterServer, AServerThatListensAgainFromItsWorkAfterADrainIsToldTheCl
     quic_adapter_generation_test::queue_connected(*raw, 5);
     quic_adapter_generation_test::queue_connected(*raw, 6);
     server.poll();
-    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+    server.drained_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
         s.close();
         quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
         quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
@@ -9002,9 +9018,9 @@ TEST(QuicAdapterServer, AServersCloseWritesTheConnectionCloseOfEveryPeerPastOneT
 /**
  * @test A drain from a drain's work after it does not tell the kept closes under that work
  * @brief Huly QB-1283: the drain's re-entry guard read only "a batch is being told": a call that
- *        drains, made from the reap or settled() after a start there, ran a whole drain inside it, and told the kept
- *        closes under the hook. While closes wait, such a drain is the outer drain's, which passes again after its
- *        hooks.
+ *        drains, made from the reap or the work after it once a start was made there, ran a whole drain inside it, and
+ *        told the kept closes under that work. While closes wait, such a drain is the outer drain's, which passes
+ *        again after its hooks.
  */
 TEST(QuicAdapterServer, ADrainFromADrainsWorkAfterItDoesNotTellTheKeptClosesUnderThatWork) {
     quic_adapter_test::reset_quic_witnesses();
@@ -9013,7 +9029,7 @@ TEST(QuicAdapterServer, ADrainFromADrainsWorkAfterItDoesNotTellTheKeptClosesUnde
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     quic_adapter_generation_test::queue_connected(*raw, 5);
     server.poll();
-    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+    server.drained_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
         s.close();
         quic_adapter_generation_test::queue_close(*raw, 0, "listener closed");
         quic_adapter_generation_test::queue_close(*raw, 5, "five ended");
@@ -9179,7 +9195,7 @@ TEST(QuicAdapterServer, TheEndpointsOwnCloseAStartKeepsIsToldAfterTheClosesAnOld
 
 /**
  * @test A drain begun under a drain's work after it does not tell the kept closes under that work
- * @brief Huly QB-1283: a drain was once checked at its beginning only. A drain run from settled()
+ * @brief Huly QB-1283: a drain was once checked at its beginning only. A drain run from a drain's work after it
  *        with nothing waiting, whose handler then closed and listened again, told the closes that start kept in its
  *        own next pass -- under the work after the outer drain. It stops where closes wait and leaves them to that
  *        drain.
@@ -9191,7 +9207,7 @@ TEST(QuicAdapterServer, ADrainBegunUnderADrainsWorkAfterItDoesNotTellTheKeptClos
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     quic_adapter_generation_test::queue_connected(*raw, 5);
     server.poll();
-    server.settled_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
+    server.drained_step = [raw](quic_adapter_generation_test::RestartingQuicServer &s) {
         quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
         s.data_step = [raw](quic_adapter_generation_test::RestartingQuicServer &d) {
             d.close();
@@ -11161,7 +11177,7 @@ public:
 
     step                       at_close;   ///< from the next on(connection_closed)
     step                       at_session; ///< from the next creation hook
-    step                       at_settled; ///< from the next settled(), the facade's work after a drain
+    step                       at_drained; ///< from the next work after a drain
     std::vector<std::uint64_t> closes;     ///< the ids told closed, in order
 
     void
@@ -11174,8 +11190,8 @@ public:
         run_once(at_session);
     }
     void
-    settled() {
-        run_once(at_settled);
+    on(qb::io::async::quic::event::drained const &) {
+        run_once(at_drained);
     }
 
     /// The registry's two protected helpers, called from the class's own code outside any dispatch -- as a facade of
@@ -11227,7 +11243,7 @@ struct DoomedEndpoint : qb::io::async::quic::endpoint {
 
 protected:
     void
-    backend_replaced() noexcept override {
+    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
         run_once(at_replaced);
     }
 };
@@ -11511,7 +11527,7 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromACloseItsStartKeptIsRefus
 
 /**
  * @test A server destroyed from the work after a drain is refused
- * @brief Huly QB-1284: the drain's hooks (`after_dispatch_events()`, `drained()`, the facade's `settled()`) run inside it.
+ * @brief Huly QB-1284: the drain's hooks (`after_dispatch_events()`, `event::drained`) run inside it.
  */
 TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsWorkAfterADrainIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -11519,7 +11535,7 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsWorkAfterADrainIsRefus
     EXPECT_DEATH(([] {
                      std::unique_ptr<t::DoomedServer> server;
                      t::a_server(server);
-                     server->at_settled = [&server] {
+                     server->at_drained = [&server] {
                          server.reset();
                      };
                      server->poll();
@@ -11530,8 +11546,8 @@ TEST(QuicAdapterLifetimeDeathTest, AServerDestroyedFromItsWorkAfterADrainIsRefus
 
 /**
  * @test An endpoint destroyed from the hook told when its backend is replaced is refused
- * @brief Huly QB-1284: `set_backend()` ran `backend_replaced()` -- the program's own, or a facade's that lets its sessions
- *        go -- under no frame of the endpoint: it now runs under one (`endpoint::handler_frame`).
+ * @brief Huly QB-1284: `set_backend()` told `event::backend_replaced` -- to the program's own endpoint, or to a facade that lets
+ *        its sessions go -- under no frame of the endpoint: it now runs under one (`endpoint::handler_frame`).
  */
 TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromTheHookOfItsBackendsReplacementIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -11931,7 +11947,7 @@ protected:
         told.push_back("[reap]");
     }
     void
-    drained() override {
+    dispatch(qb::io::async::quic::event::drained const &) override {
         told.push_back("[drained]");
     }
 };
@@ -12268,7 +12284,7 @@ TEST(QuicAdapterKill, AServersOwnFailedTransportTellsEachPeersCloseThenItsOwnBef
 /**
  * @test A client killed, and a server with no peer killed, are told their close under a drain: its hooks after it
  * @brief Huly QB-1284: the kill's close of a client, and of a server with no connected peer, was told outside any drain:
- *        no `after_dispatch_events()`, no `drained()`. Every failed transport's close is told under a drain, as every
+ *        no `after_dispatch_events()`, no `event::drained`. Every failed transport's close is told under a drain, as every
  *        other event, its hooks once after it.
  */
 TEST(QuicAdapterKill, AClientOrAServerWithNoPeerKilledIsToldItsCloseUnderADrain) {
@@ -13152,7 +13168,7 @@ TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedUnderACallOrADrainGuardOfI
  *        event by reference -- one the endpoint names runs its handler under the frame as one built in place does; a
  *        `dispatch(named)` written at a site bound the handler bare, around the frame. A class derived from the endpoint
  *        that dispatches an event of its own, built in place and outside every call, gets a frame of its own: the
- *        outermost of its stack. The reap (`after_dispatch_events()`) is read at its return as `drained()` is.
+ *        outermost of its stack. The reap (`after_dispatch_events()`) is read at its return as a handler is.
  */
 TEST(QuicAdapterLifetimeDeathTest, AnEndpointDestroyedFromANamedEventsHandlerOrItsClassesOwnDispatchOrItsReapIsRefused) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -17177,6 +17193,11 @@ public:
     on(qb::io::async::quic::event::peer_stop_sending const &) {
         heard('p');
     }
+    /// The class's own work after each drain, and after each batch of events (below).
+    void
+    on(qb::io::async::quic::event::drained const &) {
+        passed('t');
+    }
     void
     on(Session<Facade> &session) {
         if (the().framed)
@@ -17184,14 +17205,9 @@ public:
     }
 
 protected:
-    /// The class's own work after each batch of events, and after each drain.
     void
     after_dispatch_events() override {
         passed('b');
-    }
-    void
-    settled() override {
-        passed('t');
     }
 
 public:
@@ -18280,8 +18296,8 @@ struct Armed {
             std::exchange(step, nullptr)();
     }
 };
-/// Servers that hear nothing of a stream's acks, and run the step where a drain runs their code: in its last hook, in the
-/// facade's, in a dispatch they replace; then the same two hooks replaced by a class derived from the server's own.
+/// Servers that hear nothing of a stream's acks, and run the step where a drain runs their code: in its hook, in their
+/// handler of its end, in a dispatch they replace; then the hook replaced by a class derived from the server's own.
 struct AfterEvents
     : qb::io::async::quic::server<AfterEvents, Session>
     , Armed {
@@ -18291,12 +18307,12 @@ struct AfterEvents
         run();
     }
 };
-struct Settling
-    : qb::io::async::quic::server<Settling, Session>
+struct AtDrained
+    : qb::io::async::quic::server<AtDrained, Session>
     , Armed {
     using server::server;
     void
-    settled() override {
+    on(qb::io::async::quic::event::drained const &) {
         run();
     }
 };
@@ -18322,14 +18338,7 @@ struct DerivedAfterEvents : Plain {
         run();
     }
 };
-struct DerivedSettling : Plain {
-    using Plain::Plain;
-    void
-    settled() override {
-        run();
-    }
-};
-/// One whose names there are its own business: overridden in private, beside other functions of the same name.
+/// One whose name there is its own business: overridden in private, beside other functions of the same name.
 class Overloading
     : public qb::io::async::quic::server<Overloading, Session>
     , public Armed {
@@ -18337,13 +18346,12 @@ public:
     using server::server;
 
 private:
-    using server::after_dispatch_events;
     void
-    settled() override {
+    after_dispatch_events() override {
         run();
     }
     void
-    settled(int) {}
+    after_dispatch_events(int) {}
     template <typename T>
     void
     after_dispatch_events(T) {}
@@ -18465,12 +18473,12 @@ TEST(QuicAdapterServer, AStreamItsBytesCloseIsNotFinished) {
 
 /**
  * @test The packets of a finish's bytes go out when the program's code ends the finish there
- * @brief Huly QB-1284: a finish drains its packets once, after its FIN. A hook of the server's own that clears its sessions
- *        when the bytes were given leaves no FIN to send, and the bytes were the backend's by then.
+ * @brief Huly QB-1284: a finish drains its packets once, after its FIN. A handler of the server's own that clears its
+ *        sessions when the bytes were given leaves no FIN to send, and the bytes were the backend's by then.
  */
 TEST(QuicAdapterServer, AFinishAHookEndsDrainsThePacketsOfWhatItGave) {
-    FakeQuicBackend                       *raw = nullptr;
-    quic_adapter_tells_last_test::Settling server{make_fake(raw)};
+    FakeQuicBackend                        *raw = nullptr;
+    quic_adapter_tells_last_test::AtDrained server{make_fake(raw)};
     ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
     auto *const session = server.register_stream_session(5, 0);
     ASSERT_NE(session, nullptr);
@@ -18581,8 +18589,8 @@ TEST(QuicAdapterServer, AFlushReadsItsSessionAgainWhereverItsDrainRanThePrograms
         flushes(std::type_identity<t::AfterEvents>{});
     }
     {
-        SCOPED_TRACE("settled()");
-        flushes(std::type_identity<t::Settling>{});
+        SCOPED_TRACE("on(event::drained)");
+        flushes(std::type_identity<t::AtDrained>{});
     }
     {
         SCOPED_TRACE("dispatch()");
@@ -18593,11 +18601,7 @@ TEST(QuicAdapterServer, AFlushReadsItsSessionAgainWhereverItsDrainRanThePrograms
         flushes(std::type_identity<t::DerivedAfterEvents>{});
     }
     {
-        SCOPED_TRACE("settled() of a class derived from the server's");
-        flushes(std::type_identity<t::DerivedSettling>{});
-    }
-    {
-        SCOPED_TRACE("a private settled() among others of the name");
+        SCOPED_TRACE("a private after_dispatch_events() among others of the name");
         flushes(std::type_identity<t::Overloading>{});
     }
 }

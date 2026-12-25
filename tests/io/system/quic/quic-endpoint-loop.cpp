@@ -1135,7 +1135,7 @@ protected:
             drain_of_peers_close = drains;
     }
     void
-    drained() override {
+    dispatch(qb::io::async::quic::event::drained const &) override {
         ++drains;
     }
 };
@@ -1945,8 +1945,9 @@ public:
     }
 
 protected:
+    using GenerationServer::dispatch;
     void
-    backend_replaced() noexcept override {
+    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
         if (std::exchange(called, true))
             return;
         try {
@@ -2019,8 +2020,9 @@ namespace quic_endpoint_loop_generation_test {
 /// A GenerationServer that writes "replaced" where it is told its backend was replaced.
 class ReplacedServer : public GenerationServer {
 protected:
+    using GenerationServer::dispatch;
     void
-    backend_replaced() noexcept override {
+    dispatch(qb::io::async::quic::event::backend_replaced const &) noexcept override {
         told.push_back("replaced");
     }
 };
@@ -2028,7 +2030,7 @@ protected:
 } // namespace quic_endpoint_loop_generation_test
 
 /**
- * @test A backend replaced on a live server ends its connections with no close told -- `backend_replaced()` is their end,
+ * @test A backend replaced on a live server ends its connections with no close told -- `event::backend_replaced` is their end,
  *       told once --; the endpoint still answers that it listens on its bound socket, `listen()` answers false and
  *       `close()` tells nothing; a `close()` then a `listen()` start it again, and the next generation's ids start at 1.
  *       The contract `set_backend()` and `event::connection_closed` document, pinned: a change of it is a decision.
@@ -2309,7 +2311,7 @@ struct own_state {
     }
 };
 
-/// A class on one of qb's two facades that hears every event kind the facade dispatches, and its two hooks of a drain.
+/// A class on one of qb's two facades that hears every event kind the facade dispatches, the drain's end among them, and its hook of a drain.
 template <template <typename, typename> class Of>
 class Hearing
     : public Of<Hearing<Of>, ResettingSession<Hearing<Of>>>
@@ -2351,15 +2353,15 @@ public:
     on(qb::io::async::quic::event::peer_stop_sending const &) {
         heard('p');
     }
+    void
+    on(qb::io::async::quic::event::drained const &) {
+        heard('t');
+    }
 
 protected:
     void
     after_dispatch_events() override {
         heard('b');
-    }
-    void
-    settled() override {
-        heard('t');
     }
 };
 
