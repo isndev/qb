@@ -192,7 +192,7 @@ public:
             return s ? s->is_done() : false;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             // Same safety check — if the state is null, the caller
@@ -203,12 +203,13 @@ public:
             }
             if (s->is_done()) {
                 schedule_via_current(h);
-                return;
+                return true;
             }
             // Pre-reserved capacity (see state::state) makes push_back
             // effectively noexcept for the common case.
             _parked = h;
             s->_waiters.push_back(h);
+            return true;
         }
 
         T
@@ -340,7 +341,7 @@ public:
             // The same null-state guard as shared_task<T>.
             return s ? s->is_done() : false;
         }
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             if (!s) {
@@ -348,10 +349,11 @@ public:
             }
             if (s->is_done()) {
                 schedule_via_current(h);
-                return;
+                return true;
             }
             _parked = h;
             s->_waiters.push_back(h);
+            return true;
         }
         void
         await_resume() {

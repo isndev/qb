@@ -141,12 +141,12 @@ public:
     await_ready() const noexcept {
         return _ctx.token().is_cancelled(); // a cancelled scope sends nothing: await_resume() throws
     }
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_target == _ctx.id()) [[unlikely]] { // a self-ask (Huly QB-1100), engaged out of line
             if (!engage_self(h))
-                return; // refused: nothing sent, resumed with the error
+                return true; // refused: nothing sent, resumed with the error
         } else {
             _aw.emplace(_ctx.id(), _timeout, _ctx.token()); // takes (and binds) the registry entry
         }
@@ -154,6 +154,7 @@ public:
         _req.correlation_id = aw.id;
         _ctx.template push_to<E>(_target, std::move(_req)); // send to target, source = asker
         aw.await_suspend(h);                                // deadline + scope cancel hook (or resume at once if cancelled)
+        return true;
     }
     E
     await_resume() {
@@ -223,12 +224,12 @@ public:
     await_ready() const noexcept {
         return _ctx.token().is_cancelled(); // a cancelled scope sends nothing: await_resume() throws
     }
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         if (_target == _ctx.id()) [[unlikely]] { // a self-ask (Huly QB-1100), engaged out of line
             if (!engage_self(h))
-                return; // refused: nothing sent, resumed with the error
+                return true; // refused: nothing sent, resumed with the error
         } else {
             _aw.emplace(_ctx.id(), _timeout, _ctx.token()); // takes (and binds) the registry entry
         }
@@ -237,6 +238,7 @@ public:
                                         _args); // built in the pipe slot
         req.correlation_id = aw.id;
         aw.await_suspend(h); // deadline + scope cancel hook (or resume at once if cancelled)
+        return true;
     }
     E
     await_resume() {

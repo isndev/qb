@@ -264,6 +264,14 @@ public:
         }
     }
 
+    /// What `co_await` calls: the same, returning `true` (see awaiter_base::await_suspend).
+    template <typename Promise>
+    bool
+    await_suspend(std::coroutine_handle<Promise> h) { // awaiter-tracking: recorded by the overload it calls
+        offload_awaiter::await_suspend(std::coroutine_handle<>(h));
+        return true;
+    }
+
     R
     await_resume() {
         unregister_suspended();

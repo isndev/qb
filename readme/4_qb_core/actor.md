@@ -66,7 +66,7 @@ Single-writer, single-reader, both always on the one owning thread — remote se
 |---|---|---|
 | `id()` | `qb::ActorId` | exact instance identity within the engine run; valid from the constructor body onward |
 | `getIndex()` | `qb::CoreId` | the `VirtualCore` hosting this actor |
-| `getName()` | `std::string_view` | demangled class name on GCC/Clang, mangled elsewhere; the pointer is deliberately immortal (`src/qb/core/Actor.h:2713-2762`) |
+| `getName()` | `std::string_view` | demangled class name on GCC/Clang, mangled elsewhere; the pointer is deliberately immortal (`src/qb/core/Actor.h:2714-2763`) |
 | `getCoreSet()` | `const qb::CoreIdSet&` | every core the engine was started with |
 | `getCoreStats()` | `qb::CoreStats` | a copy of the hosting core's cumulative counters — received, published to other cores, blocked, dropped, io, passes; the caller's core only ([the engine](./engine.md#counting-what-a-core-has-done)) |
 | `time()` | `uint64_t` | nanoseconds since the epoch, **cached once per loop pass** |
@@ -169,7 +169,7 @@ qb::io::async::task<bool> onInit() override {
 
 `co_return true` activates the actor; `co_return false` **or an uncaught exception** fails it. A failed init never replays its stashed inbound unicast business events; control broadcasts, `KillEvent` and replies to an ask inside `onInit()` may still be processed during activation (`src/qb/core/VirtualCore.cpp:336-375`, `:703-740`, `:847-878`). Both failure paths are pinned by `InitLifecycle.SyncOnInitReturnsFalseWithoutCoAwait`, `…SyncOnInitThrowsWithoutCoAwait`, `…AsyncInitFailureRemovesActor` and `…ExceptionAfterSuspensionFailsInit` (`qb/tests/core/system/init/init-lifecycle.cpp`).
 
-Use `context()` rather than a bare `qb::io::async::sleep`. It returns a `qb::ScopedCoroContext` carrying this actor's cancellation scope, so a kill during init throws `cancelled_error` and unwinds the frame cleanly instead of leaving it parked (`src/qb/core/Actor.h:1555-1571`, `:2331-2335`).
+Use `context()` rather than a bare `qb::io::async::sleep`. It returns a `qb::ScopedCoroContext` carrying this actor's cancellation scope, so a kill during init throws `cancelled_error` and unwinds the frame cleanly instead of leaving it parked (`src/qb/core/Actor.h:1555-1571`, `:2332-2336`).
 
 `__drive_init__` resumes `onInit()` for the first time without binding a scheduler. A `sleep(0)`, a negative sleep or a callback completed inline that queues its continuation during that resume reaches `CoroutineScheduler::current()` or `schedule_via_current()`, whose cold path binds the core's listener scheduler, so the continuation lands on the scheduler the loop will drain (`src/qb/core/VirtualCore.cpp:709-721`; `src/qb/io/async/coroutine/scheduler.h:1086-1090`). The scheduler is allocated once per core, on that cold path (`src/qb/io/async/listener.h:2050-2066`); a core whose actors never suspend never creates one, and its loop pass asks no scheduler for work. A synchronous `co_return` still frees its frame immediately and skips the activation map (`src/qb/core/VirtualCore.cpp:723-739`).
 
@@ -199,7 +199,7 @@ The surfaces that observe the phase do **not** all behave the same, and that is 
 | Surface | Consults | While the target is *Activating* |
 |---|---|---|
 | `VirtualCore::findActor<T>(id)` | `is_active()` | **withheld** — `nullptr` |
-| `ActorHandle<T>::get()` / `ready()` / `operator bool` | `findActor` | **withheld** — `nullptr` / `false`; `operator->` / `operator*` require readiness and assert in debug (`Actor.h:2623-2637`) |
+| `ActorHandle<T>::get()` / `ready()` / `operator bool` | `findActor` | **withheld** — `nullptr` / `false`; `operator->` / `operator*` require readiness and assert in debug (`Actor.h:2624-2638`) |
 | `is_actor_alive(id)` | `is_active()` | **withheld** — `false` |
 | `is_actor_alive_or_activating(id)` | `is_alive()`, the activation | **kept** — `true`, unless the activation has failed |
 | `is_active()` | `_alive && _activated` | `false` |
@@ -375,7 +375,7 @@ if (helper.ready())                             // sync-init child: ready at onc
     helper->doSomething();
 ```
 
-The handle never dangles. Check `valid()` before using its id: terminal core teardown refuses `addRefActor` before running the child's constructor and returns an empty handle. A valid handle stores the `ActorId` and resolves the pointer **on demand** through `VirtualCore::findActor<T>()`; `get()` is read-only and never trusts or updates its reserved pointer cache. It returns `nullptr` while the child is Activating, after a failed init, or after destruction. Check `ready()` before `operator->` or `operator*`: both assert in debug when unresolved, and dereference is invalid in release (`src/qb/core/VirtualCore.h:1495-1509`, `:1160-1163`; `src/qb/core/Actor.h:2623-2636`).
+The handle never dangles. Check `valid()` before using its id: terminal core teardown refuses `addRefActor` before running the child's constructor and returns an empty handle. A valid handle stores the `ActorId` and resolves the pointer **on demand** through `VirtualCore::findActor<T>()`; `get()` is read-only and never trusts or updates its reserved pointer cache. It returns `nullptr` while the child is Activating, after a failed init, or after destruction. Check `ready()` before `operator->` or `operator*`: both assert in debug when unresolved, and dereference is invalid in release (`src/qb/core/VirtualCore.h:1495-1509`, `:1160-1163`; `src/qb/core/Actor.h:2624-2637`).
 
 | Member | Behaviour |
 |---|---|
@@ -383,18 +383,18 @@ The handle never dangles. Check `valid()` before using its id: terminal core tea
 | `valid()` | the handle was constructed from a non-null actor; false when terminal teardown refused creation |
 | `get()` / `operator bool` / `ready()` | the pointer, or `nullptr`/`false` unless the actor is **active** |
 | `operator->` / `operator*` | `get()` with a debug `assert` that it resolved |
-| `ready_async(ctx, timeout = 5s)` | `co_await`-able, event-driven: `true` only if the ID currently resolves to an active actor when the waiter resumes; `false` on timeout, init failure or an unresolved ID. A later actor never answers for it: the ID is one incarnation. It snapshots the ID before the lazy coroutine starts, so the handle may die while waiting (`src/qb/core/Actor.h:2528-2550`, `:2618-2622`) |
+| `ready_async(ctx, timeout = 5s)` | `co_await`-able, event-driven: `true` only if the ID currently resolves to an active actor when the waiter resumes; `false` on timeout, init failure or an unresolved ID. A later actor never answers for it: the ID is one incarnation. It snapshots the ID before the lazy coroutine starts, so the handle may die while waiting (`src/qb/core/Actor.h:2529-2551`, `:2619-2623`) |
 
 The handle stores the complete instance ID and re-resolves it on every access; a reused slot never makes an old handle resolve the replacement within the engine run. `ready_async()` captures that instance at the moment you call it, before the helper coroutine suspends. Moving, reassigning or destroying the handle before awaiting the returned task does not change what that task waits for. Source: `src/qb/core/Actor.h` (`ActorHandle::ready_async`, `ready_async_impl`), `src/qb/core/VirtualCore.h` (`ActorHandle::get`, `__actor_slot__`).
 
 Two rules the type cannot enforce:
 
-- **Only dereference from the owning core's thread.** `get()` reads the `thread_local` `VirtualCore::_handler`, which is null off any worker thread and points at the *wrong* core elsewhere, so it simply returns `nullptr` (`src/qb/core/VirtualCore.h:1495-1509`). There is no thread-identity check anywhere: what `operator->` and `operator*` carry is a generic non-null debug `assert` that also fires after the actor dies, and release builds carry nothing at all — so cross-thread misuse is a silent null dereference (`src/qb/core/Actor.h:2623-2637`).
+- **Only dereference from the owning core's thread.** `get()` reads the `thread_local` `VirtualCore::_handler`, which is null off any worker thread and points at the *wrong* core elsewhere, so it simply returns `nullptr` (`src/qb/core/VirtualCore.h:1495-1509`). There is no thread-identity check anywhere: what `operator->` and `operator*` carry is a generic non-null debug `assert` that also fires after the actor dies, and release builds carry nothing at all — so cross-thread misuse is a silent null dereference (`src/qb/core/Actor.h:2624-2638`).
 - **Prefer `push(handle.id(), …)` over `handle->method()`.** A direct call bypasses the mailbox, the ordering guarantee and the one-event-at-a-time discipline the whole model rests on.
 
 ## Services: one per core, per tag
 
-`qb::ServiceActor<Tag>` is a singleton per `VirtualCore` per `Tag`. The `Tag` must be a **complete** type — `struct MyTag {};` first, because `ServiceActor<struct MyTag>` only *declares* it and the index reaches `typeid(Tag)` (`src/qb/core/Actor.h:2468-2491`).
+`qb::ServiceActor<Tag>` is a singleton per `VirtualCore` per `Tag`. The `Tag` must be a **complete** type — `struct MyTag {};` first, because `ServiceActor<struct MyTag>` only *declares* it and the index reaches `typeid(Tag)` (`src/qb/core/Actor.h:2469-2492`).
 
 ```cpp
 // src: derived from qb/tests/core/system/actor/actor-add.cpp (TestServiceActor / CheckServiceActor)
@@ -482,7 +482,7 @@ Whether the signal actually reaches the coroutine is a property of the awaiter i
 
 Either way the coroutine frame can survive its actor safely while the same core is running: it owns the closure, context and census cell; the scoped form also holds the cancellation token. A detached task does **not** keep the core alive; if the last actor dies, the loop exits before a pending timer or continuation is guaranteed to run. Keep a same-core actor alive until a completion event when that work must finish. An event pushed to an actor already gone is disposed, rather than delivered into freed memory. <!-- src: qb/src/qb/core/VirtualCore.cpp:1081-1083; qb/tests/core/system/coroutine/coroutine-detached.cpp:878-938 -->
 
-`Actor::context()` gives you the same `ScopedCoroContext` a `spawn` body receives, wherever you hold the actor — most usefully inside `onInit()`, which is what makes a `co_await` during init cancellable (`src/qb/core/Actor.h:2451-2455`). The scope itself is allocated lazily on first use, so an actor that never spawns a scoped coroutine pays nothing (`src/qb/core/Actor.h:1681-1690`).
+`Actor::context()` gives you the same `ScopedCoroContext` a `spawn` body receives, wherever you hold the actor — most usefully inside `onInit()`, which is what makes a `co_await` during init cancellable (`src/qb/core/Actor.h:2452-2456`). The scope itself is allocated lazily on first use, so an actor that never spawns a scoped coroutine pays nothing (`src/qb/core/Actor.h:1681-1690`).
 
 ## Pitfalls
 
@@ -492,7 +492,7 @@ Either way the coroutine frame can survive its actor safely while the same core 
 - **Assuming `kill()` destroys.** It flags. The destructor runs at the reap, later in the same pass — or later still if an `onInit()` frame is suspended.
 - **Sending events from `~Actor()`.** The actor is being torn down and its instance is being retired.
 - **Trusting a non-null `getService<T>()`.** It is not phase-gated: the service may be mid-`onInit()` or already killed. Ask it, do not read it.
-- **Calling `operator->` on a handle you have not checked.** `get()` returns `nullptr` while Activating, after a failed init, after death, and from the wrong thread; `operator->` asserts in debug and dereferencing without readiness is invalid (`Actor.h:2623-2628`). Check `ready()` first, or `co_await ready_async(context())`.
+- **Calling `operator->` on a handle you have not checked.** `get()` returns `nullptr` while Activating, after a failed init, after death, and from the wrong thread; `operator->` asserts in debug and dereferencing without readiness is invalid (`Actor.h:2624-2629`). Check `ready()` first, or `co_await ready_async(context())`.
 - **Treating `time()` as a live clock.** It is cached per loop pass. Use `qb::unix_nanos(qb::wall_now())` for a fresh reading.
 - **Blocking in a handler or an `on(qb::LoopEvent const&)` tick.** One thread serves every actor on the core, and nothing diagnoses it — see [Async in actors](../5_core_io_integration/async_in_actors.md).
 - **Using a received event after `reply()` or `forward()`.** Both consume it, and both need `void on(E&)`.

@@ -1848,6 +1848,18 @@ policy.
 
 ### Fixed
 
+- **An awaited operation that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** An
+  exception that leaves `await_suspend` ends the coroutine's objects and goes to its caller. MSVC 19.51, optimising,
+  got it wrong for an `await_suspend` that returns `void`: it could destroy objects declared after the `co_await`,
+  which nothing had constructed, an access violation for a `std::string` or a `std::shared_ptr`. Seen on a
+  coroutine that awaited `async_awaiter` over an operation that throws, and on one that awaited a `shared_task` with no
+  state; in 3.3.0 as well. Every awaiter of qb whose suspension can throw -- the channel's, the locks', the scopes', the
+  requests' where an allocation is refused -- now returns `bool`, always `true`, which means the same and is unwound
+  rightly. The virtual `awaiter_base::await_suspend` is unchanged: `timer_awaiter`, `socket_awaiter`, `async_awaiter`
+  and `offload_awaiter` give `co_await` an overload beside it. An awaitable of your own has the same defect of the
+  compiler to avoid: `readme/3_qb_io/coroutines.md` says how. Witnessed in `qb-io-test-unit-await-suspend-throws`, held
+  by `scripts/check-awaiter-return.py`.
+
 - **Replacing a TLS `Context` callback that was the last owner of the object the Context lives in no longer reads the
   Context after it (Huly QB-1284).** `Context::on_keylog()`, `on_verify()`, `on_sni()`, `on_ocsp_staple()` and
   `on_ocsp_response()` assign the callback into the state their `SSL_CTX` carries, then read the Context again to

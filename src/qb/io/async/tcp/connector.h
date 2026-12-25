@@ -1302,7 +1302,7 @@ public:
         return _state->ready;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->handle = h;
@@ -1335,6 +1335,7 @@ public:
             ::qb::io::async::tcp::connect<Socket_>(std::move(_endpoints), std::move(_host), std::move(on_connect), _timeout, _verify_peer);
         else
             ::qb::io::async::tcp::connect<Socket_>(_remote, std::move(on_connect), _timeout, _verify_peer);
+        return true;
     }
 
     [[nodiscard]] std::optional<Socket_>
@@ -1451,7 +1452,7 @@ public:
         return _state->ready;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->handle = h;
@@ -1483,6 +1484,7 @@ public:
                     ::qb::io::async::schedule_via_current(state->handle);
             },
             _timeout);
+        return true;
     }
 
     [[nodiscard]] std::optional<Socket_>
@@ -1579,7 +1581,7 @@ public:
         return _state->ready;
     }
 
-    void
+    bool
     await_suspend(std::coroutine_handle<> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
         _state->handle = h;
@@ -1610,6 +1612,7 @@ public:
                     ::qb::io::async::schedule_via_current(state->handle);
             },
             _timeout, _verify_peer);
+        return true;
     }
 
     [[nodiscard]] std::optional<Socket_>
