@@ -129,9 +129,14 @@ struct immediate_upgrade_negotiator {
     }
 };
 
-// What it throws. Its text is asked for as the exception is logged: a call made there writes the thread's last error.
+// What it throws. Its text is asked for as the exception is logged: a call made there writes the thread's last error. So
+// does its end, after the connector's handler, as that of a process's first std::runtime_error does on macOS (Huly QB-1364).
 struct negotiator_threw : std::runtime_error {
     using std::runtime_error::runtime_error;
+    negotiator_threw(negotiator_threw const &) = default;
+    ~negotiator_threw() override {
+        qb::io::socket::set_last_errno(ENOENT);
+    }
     char const *
     what() const noexcept override {
         qb::io::socket::set_last_errno(0);

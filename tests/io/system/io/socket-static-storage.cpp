@@ -27,6 +27,7 @@
  * shared library it is, by the library's own initialisation, and the cases are skipped.
  */
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ostream>
@@ -74,9 +75,14 @@ struct connection {
     [[nodiscard]] std::string
     exchange() const {
         char read[4] = {};
-        if (near_end.write("ping", 4) != 4 || far_end.read(read, sizeof read) != 4)
+        if (near_end.write("ping", 4) != 4)
             return refused();
-        return "read " + std::string(read, sizeof read);
+        // What was written may not be readable yet on a loopback connection (macOS): a would-block is asked again.
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        int        got = far_end.read(read, sizeof read);
+        while (got < 0 && qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()) && std::chrono::steady_clock::now() < end)
+            got = far_end.read(read, sizeof read);
+        return got == 4 ? "read " + std::string(read, sizeof read) : refused();
     }
 };
 

@@ -950,13 +950,17 @@ private:
         if (static_cast<std::size_t>(ret) > room) // an error casts past it
             return not_delivered(ret);
         if (ret > 0) {
+            char *kept = nullptr;
             try {
-                std::memcpy(_in_buffer.allocate_back(static_cast<std::size_t>(ret)), datagram.data(), static_cast<std::size_t>(ret));
-            } catch (...) {
+                kept = _in_buffer.allocate_back(static_cast<std::size_t>(ret));
+            } catch (...) { // told below: the exception's end may write the thread's error (Huly QB-1364)
+            }
+            if (kept == nullptr) {
                 qb::io::socket::set_last_errno(qb::io::socket_error_no_memory);
                 ++_dropped_reads;
                 return ErrDatagramDropped;
             }
+            std::memcpy(kept, datagram.data(), static_cast<std::size_t>(ret));
         }
         return delivered(ret);
     }
@@ -1533,10 +1537,12 @@ public:
         }
 
         assert(!a_put_runs() && "an operand's put touched the transport it is put into: a publish_to() that queues behind its record");
-        pushed_message *record;
+        pushed_message *record = nullptr;
         try {
             record = &_out_buffer.allocate_size<pushed_message>(required - sizeof(pushed_message));
-        } catch (...) {
+        } catch (...) { // told below: the exception's end may write the thread's error (Huly QB-1364)
+        }
+        if (record == nullptr) {
             qb::io::socket::set_last_errno(qb::io::socket_error_no_memory);
             return nullptr;
         }

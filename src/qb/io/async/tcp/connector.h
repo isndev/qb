@@ -958,16 +958,20 @@ public:
             // leaves there is its own failing call's -- never an earlier call's, another connection's, a sleep's
             // (the concept's contract says it).
             qb::io::socket::set_last_errno(0);
-            starttls_action next = starttls_action::fail;
+            starttls_action next  = starttls_action::fail;
+            bool            threw = false;
+            int             error = 0;
             try {
                 next = neg_.advance(static_cast<qb::io::tcp::socket &>(socket_), event._revents);
             } catch (...) {
                 // Contained here, not by the loop: the watcher is still armed and the connect not answered (Huly QB-1353).
                 // It is a `fail`, told its own failing call's error if there is one: kept across the log line.
-                const int error = qb::io::socket::get_last_errno();
+                threw = true;
+                error = qb::io::socket::get_last_errno();
                 ::qb::io::async::detail::log_handler_exception("a STARTTLS negotiator's advance()", "the connect fails");
-                qb::io::socket::set_last_errno(error);
             }
+            if (threw) // past the block: the exception ends with it, and its end may write the thread's error (Huly QB-1364)
+                qb::io::socket::set_last_errno(error);
             switch (next) {
                 case starttls_action::want_write:
                     mutable_event.set(EV_WRITE);
