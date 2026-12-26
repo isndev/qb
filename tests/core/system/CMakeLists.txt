@@ -57,10 +57,10 @@ qb_add_test(MODULE qb-core TIER system NAME actor-udp-datagrams SOURCES engine/a
 # temp path with qb::io::log::init() and reads the rolled files back. That namespace, and nanolog
 # behind it, only exist when QB_WITH_LOGGING is ON, and the test uses them unguarded, so with
 # logging off it does not compile: 14 x "'log' is not a class, namespace, or enumeration" plus
-# 3 x "use of undeclared identifier 'nanolog'". Nothing caught that, because no preset and no CI
-# lane builds with QB_WITH_LOGGING=OFF -- the libraries and all three qbm modules DO build in that
-# configuration; only this test does not. Registering it conditionally is the honest fix: with the
-# backend compiled out there is nothing here to smoke-test.
+# 3 x "use of undeclared identifier 'nanolog'". Nothing caught that: no preset and no CI lane built
+# with QB_WITH_LOGGING=OFF -- the `cmake` workflow's `nolog` row does now (Huly QB-1284). Registering it
+# conditionally is the honest fix: with the backend compiled out there is nothing here to smoke-test.
+#
 if (QB_WITH_LOGGING)
     qb_add_test(MODULE qb-core TIER system NAME engine-io-smoke  SOURCES runtime/engine-io-smoke.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 endif ()

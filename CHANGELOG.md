@@ -281,6 +281,9 @@ policy.
   default of Ubuntu 24.04, and no row of the `cmake` workflow built qb with it: `ubuntu-gcc13-cxx20-release` does. QUIC is
   built with it by `quic-static-vcpkg`.
 
+- **CI builds qb without its logger too, and runs its suite (Huly QB-1284).** `QB_WITH_LOGGING=OFF` was built by no row:
+  `ubuntu-clang-cxx20-release-nolog` does. A name that only a log line reads (one in 3.3.0) warned there, and does not.
+
 - **Where qb's own CI runs qb-io's QUIC cases: the macOS row of the `cmake` workflow, and on Linux the
   `quic-static-vcpkg` workflow alone (Huly QB-1284).** What this release says of QUIC is witnessed where QUIC is
   built. The macOS row of `cmake` builds it, with Homebrew's libngtcp2, and runs the QUIC suites; since this release

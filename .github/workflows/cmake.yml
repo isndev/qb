@@ -145,6 +145,19 @@ jobs:
             cxx_standard: 20
             benchmarks: 'OFF'
 
+          # qb built without its logger (QB_WITH_LOGGING, ON by default): every QB_LOG_* line is then no code at all, and what
+          # only such a line reads is unused. No row built it (Huly QB-1284). Warnings are errors in the library too here, not
+          # in the tests alone: an unused name is all this configuration has to say of it.
+          - name: ubuntu-clang-cxx20-release-nolog
+            os: ubuntu-24.04
+            c_compiler: clang-22
+            cpp_compiler: clang++-22
+            build_type: Release
+            cxx_standard: 20
+            logging: 'OFF'
+            library_werror: 'ON'
+            benchmarks: 'OFF'
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -199,6 +212,8 @@ jobs:
             -DQB_USE_SYSTEM_GTEST=ON
             # OFF but on the timerfd row; the step after Configure asserts the generated loop header agrees.
             -DQB_EV_USE_TIMERFD=${{ matrix.ev_timerfd || 'OFF' }}
+            -DQB_WITH_LOGGING=${{ matrix.logging || 'ON' }}
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=${{ matrix.library_werror || 'OFF' }}
             # The suite can otherwise pass with TLS tests silently unregistered when OpenSSL
             # is unavailable: QB_WITH_SSL defaults to ON but its historical fallback is OFF.
             # QUIC stays AUTO: an absent ngtcp2 OpenSSL helper does not fail this matrix (one on another major would).

@@ -1,0 +1,11 @@
+# ubuntu-clang-cxx20-release-nolog: the cases this row skips, measured from a run (each reason: the run's [skip] lines)
+DeadlockRecovery.QoS1HighBackpressureNoLivelock
+LoggerForkExit.NeedsLoggingAndFork
+QuicAdapterConnector.APacketDrainWhoseFlushFailedEndsWhereAHandlerUnderItLeftTheEndpointNoBackend
+SagaCompensation.ACompensationThatThrowsIsLoggedAndTheRollbackGoesOn
+TlsCloseNotify.AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel
+TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
+ctest:qb-core-test-system-qos1-backpressure
+ctest:qb-io-test-system-logger-fork-exit
+disabled:qb-io-test-unit-compression-codec:2
+disabled:qb-io-test-unit-crypto-primitives:3
