@@ -523,15 +523,15 @@ TEST_F(CloseAfterPeer, TheHooksKeepTheirTimingAndTheBoundClosesTheDescriptorOfAS
     ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
     const auto handle = client.transport().native_handle();
     client.set_linger(400ms);
+    const auto asked = steady::now(); // before the bound is armed: the floor below is the bound itself
     client.disconnect();
     ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }));
-    const auto disposed = steady::now();
     EXPECT_EQ(client.dispose_events, 1u) << "on(event::dispose&&) must run in the dispose() that ran on(event::disconnected&&)";
     EXPECT_TRUE(client.descriptor_open_in_dispose) << "the descriptor is the loop's now, and still open: the peer has not closed";
     EXPECT_EQ(client.closing_in_dispose, 1u);
     ASSERT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the bound never closed the descriptor";
-    const double closed_ms = ms_since(disposed);
-    EXPECT_GE(closed_ms, 300.) << "the descriptor closed before the bound although the peer neither closed nor failed";
+    const double closed_ms = ms_since(asked);
+    EXPECT_GE(closed_ms, 400.) << "the descriptor closed before the bound although the peer neither closed nor failed";
     EXPECT_EQ(closing(), 0u);
     EXPECT_EQ(read_all(pair.peer, 2000ms).end, "EOF");
 }

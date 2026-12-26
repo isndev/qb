@@ -37,7 +37,12 @@
  * tier=system. Every in-actor observation is mirrored to a post-`join()` atomic so a never-scheduled
  * parent cannot pass the test vacuously; every timing assertion is a generous bound on a mechanism
  * that is deterministic (a pass count, a wall-clock ceiling an order of magnitude above the event),
- * never a measurement of speed.
+ * never a measurement of speed. The two floors -- a wait cannot end before the child's sleep, nor
+ * before the activation deadline -- count from a reading taken BEFORE the child is added, hence before
+ * its timer or its deadline is armed: a reading taken after it also counts out the time this core's
+ * thread waits for its processor in between -- core 0 of every engine is pinned to one processor by
+ * default and `ctest -j` runs several at once -- and a deadline that fired on time read 20 ms short
+ * (Huly QB-1284).
  *
  * LeakSanitizer runs it in the `sanitize` lane, like the rest of the suite (Huly QB-1246).
  */
@@ -145,8 +150,8 @@ class FailWaitingParent : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
+        const auto t0    = clock::now(); // before the child's sleep is armed, inside addRefActor
         auto       child = addRefActor<FailingChild>();
-        const auto t0    = clock::now();
         const bool ok    = co_await child.ready_async(context(), 10s); // the poll would wait these 10 s
         g_p2_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
         g_p2_result.store(ok);
@@ -167,7 +172,7 @@ TEST(InitReadyAsync, FailedInitReportedAtOnce) {
     ASSERT_TRUE(g_p2_ran.load());
     EXPECT_FALSE(g_p2_result.load()) << "a failed init must resolve ready_async to false";
     EXPECT_LT(g_p2_wait_ms.load(), 3000) << "reported through the waiter's 10 s timeout, not when the init failed";
-    EXPECT_GE(g_p2_wait_ms.load(), 15) << "the child's 20 ms Activating window was not waited for";
+    EXPECT_GE(g_p2_wait_ms.load(), 20) << "the child's 20 ms Activating window was not waited for";
     EXPECT_FALSE(main.hasError());
 }
 
@@ -222,6 +227,7 @@ TEST(InitReadyAsync, ThrowingInitReportedAtOnce) {
 std::atomic<bool>         g_p4_ran{false};
 std::atomic<bool>         g_p4_result{true};
 std::atomic<std::int64_t> g_p4_wait_ms{-1};
+constexpr std::int64_t    k_p4_deadline_ms = 50;
 
 class StuckChild : public qb::Actor {
 public:
@@ -239,9 +245,9 @@ class DeadlineWaitingParent : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
-        auto child = addRefActor<StuckChild>();
-        spawn([child](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const auto t0 = clock::now();
+        const auto t0    = clock::now(); // before the child's deadline is armed, inside addRefActor
+        auto       child = addRefActor<StuckChild>();
+        spawn([child, t0](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const bool ok = co_await child.ready_async(ctx, 10s); // longer than the deadline
             g_p4_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
             g_p4_result.store(ok);
@@ -257,7 +263,7 @@ TEST(InitReadyAsync, ActivationDeadlineReportedAtOnce) {
     g_p4_result.store(true);
     g_p4_wait_ms.store(-1);
     const auto saved                        = qb::VirtualCore::activation_deadline_ns;
-    qb::VirtualCore::activation_deadline_ns = 50ull * 1000u * 1000u; // 50 ms
+    qb::VirtualCore::activation_deadline_ns = static_cast<std::uint64_t>(k_p4_deadline_ms) * 1000u * 1000u;
     {
         qb::Main main;
         main.addActor<DeadlineWaitingParent>(0);
@@ -269,7 +275,7 @@ TEST(InitReadyAsync, ActivationDeadlineReportedAtOnce) {
     ASSERT_TRUE(g_p4_ran.load());
     EXPECT_FALSE(g_p4_result.load()) << "a child failed by the activation deadline must resolve to false";
     EXPECT_LT(g_p4_wait_ms.load(), 3000) << "reported at the waiter's 10 s timeout instead of the 50 ms deadline";
-    EXPECT_GE(g_p4_wait_ms.load(), 40) << "resolved before the deadline could have fired";
+    EXPECT_GE(g_p4_wait_ms.load(), k_p4_deadline_ms) << "resolved before the deadline could have fired";
 }
 
 // ===========================================================================

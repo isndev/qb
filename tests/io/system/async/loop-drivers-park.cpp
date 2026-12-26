@@ -205,19 +205,20 @@ TEST_F(LoopDriversParkTest, RunUntilWakesAnIdleLoopAtMostTwiceAMillisecond) {
     auto       &idle = async::listener::current.registerEvent<async::event::io>(watcher, client.sock.native_handle(), EV_READ);
     idle.start();
 
-    // The status is flipped on the loop thread, by a timer the loop runs.
-    bool running = true;
+    // The status is flipped on the loop thread, by a timer the loop runs. The reading is taken before the timer is
+    // armed: the floor below is then the timer's own delay, however this thread is scheduled in between.
+    bool       running = true;
+    const auto t0      = std::chrono::steady_clock::now();
     async::callback([&running] { running = false; }, 200ms);
 
     const auto before = async::listener::current.loop().iteration();
-    const auto t0     = std::chrono::steady_clock::now();
     async::run_until(running);
     const double   ms         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const unsigned iterations = async::listener::current.loop().iteration() - before;
 
     async::listener::current.unregisterEvent(idle._interface);
 
-    EXPECT_GE(ms, 199.0);
+    EXPECT_GE(ms, 200.0);
     EXPECT_LE(static_cast<double>(iterations), 2.0 * ms + 10.0)
         << iterations << " loop iterations in " << ms << " ms: the idle pass slept blind (or spun) instead of parking";
 }
