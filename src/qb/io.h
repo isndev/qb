@@ -125,7 +125,8 @@ public:
      * thread-safe manner, in one insertion -- a line cut short (an exception thrown since it was built still in flight,
      * or a failed stream) ended where it was cut with ` [cut]` and a newline, a cut that left no line unended marked by
      * the line `[cut]` (Huly QB-1283). Best-effort: it never throws -- a line that cannot be written (a failing stream
-     * with exceptions enabled, a lock or an allocation failure) is lost, the process is not (Huly QB-388).
+     * with exceptions enabled, a failed lock) is lost, the process is not (Huly QB-388); one there is no memory to copy
+     * leaves the line `[cut]` in its place.
      */
     ~cout();
 

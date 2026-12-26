@@ -10,8 +10,6 @@
 #include <sys/sysctl.h>
 
 #elif defined(unix) || defined(__unix) || defined(__unix__)
-#include <fstream>
-#include <regex>
 #include <unistd.h>
 #if defined(__linux__)
 #include <pthread.h>
@@ -34,28 +32,90 @@
 #include <cerrno>
 #include <charconv>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include <memory>
+#include <new>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
 
 namespace {
 
 // ---- Linux sysfs topology (qb::detail::linux_physical_cores) -- portable C++, so the tests feed it fixture trees
 // on every platform; only CPU::TotalCores() on Linux points it at /sys/devices/system/cpu (Huly QB-325).
 
+// The lines of a file. Not `std::getline()`, which keeps a refused allocation to itself and reads as the end of the file.
+class lines {
+    struct closer {
+        void
+        operator()(std::FILE *file) const noexcept {
+            std::fclose(file);
+        }
+    };
+    std::unique_ptr<std::FILE, closer> _file;
+
+public:
+    explicit lines(std::filesystem::path const &path) {
+        errno = 0;
+#ifdef _WIN32
+        _file.reset(::_wfopen(path.c_str(), L"r"));
+#else
+        _file.reset(std::fopen(path.c_str(), "r"));
+#endif
+        if (!_file && errno == ENOMEM)
+            throw std::bad_alloc{};
+    }
+
+    bool
+    next(std::string &line) {
+        if (!_file)
+            return false;
+        line.clear();
+        errno = 0;
+        for (;;) {
+            const int c = std::fgetc(_file.get());
+            if (c == EOF) {
+                if (std::ferror(_file.get()) && errno == ENOMEM)
+                    throw std::bad_alloc{};
+                return std::feof(_file.get()) && !line.empty();
+            }
+            if (c == '\n')
+                return true;
+            line.push_back(static_cast<char>(c));
+        }
+    }
+};
+
+#if !defined(__APPLE__) && !defined(_WIN32)
+std::optional<std::string>
+cpu_field(std::string_view key) {
+    lines       file("/proc/cpuinfo");
+    std::string line;
+    while (file.next(line)) {
+        if (line.starts_with(key)) {
+            const auto sep = line.rfind(": ");
+            if (sep != std::string::npos)
+                return line.substr(sep + 2);
+        }
+    }
+    return std::nullopt;
+}
+#endif
+
 // The first line of a small sysfs attribute, trimmed; nullopt when it cannot be opened or is empty.
 std::optional<std::string>
 read_attribute(std::filesystem::path const &path) {
-    std::ifstream in(path);
-    if (!in)
-        return std::nullopt;
     std::string line;
-    std::getline(in, line);
+    if (!lines(path).next(line))
+        return std::nullopt;
     std::size_t b = 0, e = line.size();
     while (b < e && std::isspace(static_cast<unsigned char>(line[b])))
         ++b;
@@ -160,19 +220,7 @@ CPU::Architecture() {
     return "<unknown>";
 
 #elif defined(unix) || defined(__unix) || defined(__unix__)
-    static const std::regex pattern(R"(model name(.*): (.*))");
-
-    std::ifstream stream("/proc/cpuinfo");
-    std::string   line;
-
-    while (std::getline(stream, line)) {
-        std::smatch matches;
-        if (std::regex_match(line, matches, pattern)) {
-            return matches[2].str();
-        }
-    }
-
-    return "<unknown>";
+    return cpu_field("model name").value_or("<unknown>");
 
 #elif defined(_WIN32) || defined(_WIN64)
     HKEY hkey_processor = nullptr;
@@ -330,19 +378,8 @@ CPU::ClockSpeed() {
     return -1;
 
 #elif defined(unix) || defined(__unix) || defined(__unix__)
-    static const std::regex pattern(R"(cpu MHz(.*): (.*))");
-
-    std::ifstream stream("/proc/cpuinfo");
-    std::string   line;
-
-    while (std::getline(stream, line)) {
-        std::smatch matches;
-        if (std::regex_match(line, matches, pattern)) {
-            const std::string mhz = matches[2].str();
-            return static_cast<std::int64_t>(qb::to_number_prefix<double>(mhz).value_or(0.0) * 1000000.0);
-        }
-    }
-
+    if (const auto mhz = cpu_field("cpu MHz"))
+        return static_cast<std::int64_t>(qb::to_number_prefix<double>(*mhz).value_or(0.0) * 1000000.0);
     return -1;
 
 #elif defined(_WIN32) || defined(_WIN64)
@@ -430,16 +467,48 @@ linux_physical_cores(std::string const &cpu_root) {
         cpus = std::move(*parsed);
     } else {
         // No `online` file: every cpu<N> directory counts (`cpufreq`, `cpuidle`, ... are not CPUs).
-        std::error_code ec;
-        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-            const std::string name   = it->path().filename().string();
-            bool              digits = name.size() > 3 && name.size() <= 9 && name.compare(0, 3, "cpu") == 0;
-            for (std::size_t i = 3; digits && i < name.size(); ++i)
-                digits = std::isdigit(static_cast<unsigned char>(name[i])) != 0;
-            if (digits)
-                cpus.push_back(std::stoi(name.substr(3)));
+        const auto add = [&](auto name) {
+            if (name.size() <= 3 || name.size() > 9 || name[0] != 'c' || name[1] != 'p' || name[2] != 'u')
+                return;
+            int cpu = 0;
+            for (auto digit : name.substr(3)) {
+                if (digit < '0' || digit > '9')
+                    return;
+                cpu = cpu * 10 + (digit - '0');
+            }
+            cpus.push_back(cpu);
+        };
+#ifdef _WIN32
+        std::error_code error;
+        for (fs::directory_iterator it(root, error), end; it != end; it.increment(error))
+            add(std::wstring_view(it->path().filename().native()));
+        if (error == std::errc::not_enough_memory)
+            throw std::bad_alloc{};
+        if (error)
+            return -1;
+#else
+        // Not `std::filesystem`: libstdc++ builds the path of each entry inside a function that may not throw.
+        auto close = [](DIR *dir) {
+            ::closedir(dir);
+        };
+        std::unique_ptr<DIR, decltype(close)> dir(::opendir(root.c_str()), close);
+        if (!dir && errno == ENOMEM)
+            throw std::bad_alloc{};
+        if (!dir)
+            return -1;
+        for (;;) {
+            errno             = 0;
+            const auto *entry = ::readdir(dir.get());
+            if (!entry)
+                break;
+            add(std::string_view(entry->d_name));
         }
-        if (ec || cpus.empty())
+        if (errno == ENOMEM)
+            throw std::bad_alloc{};
+        if (errno)
+            return -1;
+#endif
+        if (cpus.empty())
             return -1;
     }
     std::set<std::string> cores;
@@ -484,11 +553,11 @@ inherited_cpus() {
 
 unsigned
 cgroup_cpu_limit(std::string const &self_cgroup, std::string const &cgroup_root) {
-    std::ifstream membership(self_cgroup);
-    std::string   line;
-    std::string   path;
-    bool          unified = false;
-    while (std::getline(membership, line)) {
+    lines       membership(self_cgroup);
+    std::string line;
+    std::string path;
+    bool        unified = false;
+    while (membership.next(line)) {
         if (line.rfind("0::", 0) == 0) {
             path    = line.substr(3);
             unified = true;
