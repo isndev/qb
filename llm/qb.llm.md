@@ -927,7 +927,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   older than 22 on x86-64 Linux / Intel macOS folds the copy into the caller's `byval` slot and spills it into the frame
   at alignment 8 while reading it at 64 (LLVM issue 159571): a layout-dependent crash at `-O2`/`-O3` that `-O0` and the
   sanitizers never show. The call emits no instruction and is a no-op on GCC, MSVC and clang-cl; every `qb::ask*` pattern
-  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:399; request.h:286, resilience.h:469)_
+  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:404; request.h:286, resilience.h:469)_
 - **Handle memory refusal at creation and suspension.** A new system block for a task or async generator reserves
   room for its wake on every scheduler on that thread. A refused reserve throws `std::bad_alloc` from creation or
   from construction of a later scheduler. For a program's own promise, the first qb wait that can queue the frame
@@ -1018,7 +1018,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   cap only bounds a wait nothing ends (they used to sleep blind — 50 µs, 1 ms, 1 ms — and a sub-millisecond
   sleep is served at the millisecond on Windows, so a reply sat unread for 1–2.5 ms). The `status` of
   `run_until` is read unsynchronised: flip it on the loop thread, from a handler, a callback or a coroutine
-  the loop runs — never from another thread. _(listener.h:2475; coroutine/utils.h:228, :302)_
+  the loop runs — never from another thread. _(listener.h:2475; coroutine/utils.h:233, :307)_
 - **`async::init()` is a no-op** (the listener is a self-initializing `thread_local`). Do **not**
   `listener::current.clear()` to "re-init" — it destroys live objects' kernel watchers and dangles
   them. _(listener.h:2367-2379)_

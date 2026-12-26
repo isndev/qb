@@ -113,11 +113,11 @@ registry, or as a member — never relocate them.
   in debug builds and throws `std::logic_error` in release
   (`src/qb/io/async/listener.h:2388`).
 - The same applies to the synchronous coroutine bridges `run_sync()` and
-  `run_for()` (`src/qb/io/async/coroutine/utils.h:302`, `:228`): they are for
+  `run_for()` (`src/qb/io/async/coroutine/utils.h:307`, `:233`): they are for
   test setup/teardown and non-coroutine entry points only. Each calls
   `ensure_not_inside_ready_drain()` on entry, so a re-entrant call asserts in
   debug and throws `std::logic_error` in release
-  (`src/qb/io/async/coroutine/utils.h:305`, `:229`). A second, deeper
+  (`src/qb/io/async/coroutine/utils.h:310`, `:234`). A second, deeper
   per-scheduler `in_run_ready_` guard inside `run_ready()` itself makes a
   nested drain a no-op: it resumes nothing and returns `0`
   (`src/qb/io/async/coroutine/scheduler.h:1112-1114`). That is what the member
