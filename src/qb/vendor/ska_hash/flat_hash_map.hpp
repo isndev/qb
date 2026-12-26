@@ -367,6 +367,44 @@ next_power_of_two(size_t i) {
     return i > greatest_power_of_two ? 0 : std::bit_ceil(i);
 }
 
+// qb local modification (Huly QB-1284): what the two tables make of a maximum load factor, whatever number it is. The
+// magnitude is what a table keeps, and a NaN, which no insertion ever found exceeded, as infinity.
+inline float
+usable_load_factor(float given) {
+    return std::isnan(given) ? std::numeric_limits<float>::infinity() : std::fabs(given);
+}
+
+// The slots `count` entries need under `factor`. A quotient that no size_t holds -- a factor of 0 or near it, a count out
+// of reach -- was converted all the same, and read 0 on one compiler, 2^63 on another. It is 0 here: rehash() and
+// reserve() go on without it. An insertion that grows a table cannot -- no array would do, and it would double the
+// table's for ever --: it asks for 2^63 slots, which no allocation gives.
+template <bool Growing = false>
+size_t
+slots_needed(size_t count, double factor) {
+    constexpr auto reach = static_cast<double>(greatest_power_of_two); // half of what a size_t holds
+    const double   slots = std::ceil(count / factor);
+    if (slots < reach) [[likely]]
+        return static_cast<size_t>(static_cast<ptrdiff_t>(slots));
+    if constexpr (Growing)
+        return greatest_power_of_two;
+    else
+        return slots < 2 * reach ? static_cast<size_t>(slots) : 0;
+}
+
+// For an insertion: `slots` becomes the first size of `policy`'s, of those it makes of `slots` doubled again and again,
+// that holds `count` entries under `factor`, or 2^63 where none does. An array taken at each step would end at the same
+// size. The answer is what `policy` is to commit to.
+template <typename Policy>
+SKA_NOINLINE(auto)
+size_with_room(Policy &policy, size_t &slots, size_t count, double factor) {
+    auto index = policy.next_size_over(slots);
+    while (static_cast<double>(count) > static_cast<double>(slots) * factor && slots < greatest_power_of_two) {
+        slots = slots > greatest_power_of_two / 2 ? greatest_power_of_two : 2 * slots;
+        index = policy.next_size_over(slots);
+    }
+    return index;
+}
+
 template <typename...>
 using void_t = void;
 
@@ -747,16 +785,29 @@ public:
         insert(il.begin(), il.end());
     }
 
+    // qb local modification (Huly QB-1284): the values move to the slots asked for whatever the factor is -- one so small
+    // that no table is large enough refuses an insertion, not this --, and a factor that asks for no slot (infinity)
+    // leaves them one: 3.3.0 dropped the slots with the values in them.
     void
     rehash(size_t num_buckets) {
-        num_buckets = slots_needed(num_buckets);
+        num_buckets = std::max(num_buckets, detailv3::slots_needed(num_elements, _max_load_factor));
         if (num_buckets == 0) {
-            reset_to_empty_state();
-            return;
+            if (!num_elements) {
+                reset_to_empty_state();
+                return;
+            }
+            num_buckets = 1;
         }
         auto new_prime_index = hash_policy.next_size_over(num_buckets);
         if (num_buckets == bucket_count())
             return;
+        struct given_back {
+            float      &factor;
+            const float own;
+            ~given_back() {
+                factor = own;
+            }
+        } const held{_max_load_factor, std::exchange(_max_load_factor, std::numeric_limits<float>::infinity())};
         move_to(new_slots(num_buckets, new_prime_index));
     }
 
@@ -919,7 +970,7 @@ public:
     }
     void
     max_load_factor(float value) {
-        _max_load_factor = value;
+        _max_load_factor = detailv3::usable_load_factor(value);
     }
     float
     max_load_factor() const {
@@ -947,7 +998,7 @@ private:
 
     size_t
     num_buckets_for_reserve(size_t num_elements) const {
-        return static_cast<size_t>(std::ceil(num_elements / std::min(0.5, static_cast<double>(_max_load_factor))));
+        return detailv3::slots_needed(num_elements, std::min(0.5, static_cast<double>(_max_load_factor)));
     }
     void
     rehash_for_other_container(const sherwood_v3_table &other) {
@@ -973,7 +1024,7 @@ private:
     SKA_NOINLINE(std::pair<iterator, bool>)
     emplace_and_grow(Key &&key, Args &&...args) {
         if (num_elements == 0) {
-            grow();
+            move_to(larger_slots());
             return emplace(std::forward<Key>(key), std::forward<Args>(args)...);
         }
         const slots_taken larger = larger_slots();
@@ -1037,20 +1088,6 @@ private:
                     return grow_for_a_pushed_entry(to_insert, result.current, current_entry, given_up<Key, Args...>(key));
             }
         }
-    }
-
-    void
-    grow() {
-        rehash(slots_to_grow_to());
-    }
-    size_t
-    slots_to_grow_to() const {
-        return std::max(size_t(4), 2 * bucket_count());
-    }
-    // Those asked for, or those the values need under the factor.
-    size_t
-    slots_needed(size_t num_buckets) const {
-        return std::max(num_buckets, static_cast<size_t>(std::ceil(num_elements / static_cast<double>(_max_load_factor))));
     }
 
     // qb local modification (Huly QB-1284): whether erase() moves a value out of its slot to die. (A function, whose body
@@ -1176,17 +1213,19 @@ private:
     new_slots(size_t num_buckets, SizeIndex size_index) {
         slots_taken to = {nullptr, num_buckets - 1, compute_max_lookups(num_buckets), hash_policy};
         to.policy.commit(size_index);
-        to.first               = AllocatorTraits::allocate(*this, num_buckets + to.lookups);
+        // (the greatest prime and its lookups are more than a size_t holds: the prime alone is refused as well)
+        to.first               = AllocatorTraits::allocate(*this, std::max(num_buckets, num_buckets + to.lookups));
         const EntryPointer end = to.end();
         for (EntryPointer it = to.first; it != end; ++it)
             it->distance_from_desired = -1;
         end->distance_from_desired = Entry::special_end_value;
         return to;
     }
+    // For an insertion: twice the slots, 4 at least, and as many as one value more needs under the factor.
     slots_taken
     larger_slots() {
-        size_t     num_buckets = slots_needed(slots_to_grow_to());
-        const auto size_index  = hash_policy.next_size_over(num_buckets);
+        size_t     num_buckets = std::max({size_t(4), 2 * bucket_count(), detailv3::slots_needed<true>(num_elements, _max_load_factor)});
+        const auto size_index  = detailv3::size_with_room(hash_policy, num_buckets, num_elements + 1, _max_load_factor);
         return new_slots(num_buckets, size_index);
     }
     // ... and the table's values moved to them, its own slots freed. What stops that half-way -- an allocation refused to

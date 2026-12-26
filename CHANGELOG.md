@@ -2132,6 +2132,15 @@ policy.
   `WhicheverStepThrowsTheTableIsWholeAndNothingIsLeaked`, `WhateverTheMaximumLoadFactorATableKeepsItsEntries`,
   `ADestructorThatThrowsOutOfTheTableLeavesItWhole` and seven more).
 
+- **A flat table keeps its values under every maximum load factor, and refuses an insertion for which no table is large
+  enough (Huly QB-1284).** In 3.3.0, `qb::unordered_flat_map` and `qb::unordered_flat_set` had what is said of
+  `qb::unordered_map` above, and now have the same answers. Under a factor of 0 or near it an insertion never returned,
+  or doubled the table until an allocation was refused; it is refused at once, the table as it was. Under an infinite one
+  `rehash(0)` dropped the slots with the values in them. The table keeps the magnitude of the factor it is given, and a
+  NaN as infinity. And with `ska::prime_number_hash_policy`, a number of slots close to the greatest a `size_t` holds
+  made an array of a few dozen, written past its end: the allocation refuses it. In both tables an insertion under a
+  small factor takes one array, of the size the table came to by one array after another.
+
 - **A `qb::unordered_map` of one slot keeps its entry when it grows (Huly QB-1284).** With the power-of-two policy
   (`ska::power_of_two_std_hash`), `rehash(1)` of a map or a set that holds one entry makes an array of one slot; the
   next insertion that grew the table left that entry behind -- `size()` said two, the key was not found, a walk

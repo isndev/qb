@@ -2700,7 +2700,8 @@ struct throwing_equal {
     }
 };
 
-inline long blocks = 0; ///< blocks taken and not given back, whatever build looks at them
+inline long blocks       = 0; ///< blocks taken and not given back, whatever build looks at them
+inline long blocks_taken = 0; ///< blocks taken, given back or not
 template <typename T>
 struct counting_alloc {
     using value_type = T;
@@ -2715,6 +2716,7 @@ struct counting_alloc {
             throw std::bad_alloc();
         T *const p = static_cast<T *>(::operator new(n * sizeof(T)));
         ++blocks;
+        ++blocks_taken;
         return p;
     }
     void
@@ -2777,6 +2779,8 @@ number_of(int v) {
 
 template <typename Policy, typename Value>
 using table_of = qb::unordered_map<int, Value, throwing_hash<Policy>, throwing_equal, counting_alloc<std::pair<int, Value>>>;
+template <typename Policy, typename Value>
+using flat_table_of = qb::unordered_flat_map<int, Value, throwing_hash<Policy>, throwing_equal, counting_alloc<std::pair<int, Value>>>;
 
 template <typename Table>
 std::vector<int>
@@ -3094,8 +3098,7 @@ TYPED_TEST(TableFaults, WhateverTheMaximumLoadFactorATableKeepsItsEntries) {
     constexpr float infinity = std::numeric_limits<float>::infinity();
     constexpr float none     = std::numeric_limits<float>::quiet_NaN();
     constexpr float least    = std::numeric_limits<float>::denorm_min();
-    const auto      try_all  = [&](auto value) {
-        using table_t = table_of<policy, decltype(value)>;
+    const auto      try_all  = [&]<typename table_t>(std::type_identity<table_t>) {
         for (const int entries : {0, 1, 3, 40})
             for (const float factor : {infinity, none, 1e30f, 0.0f, least, 1e-30f, -infinity, -none, -0.0f, -least, -1.0f, -0.25f})
                 for (int what = 0; what < 7; ++what) {
@@ -3141,7 +3144,7 @@ TYPED_TEST(TableFaults, WhateverTheMaximumLoadFactorATableKeepsItsEntries) {
                         if (!(std::fabs(factor) < 0.1f)) {
                             table.try_emplace(500, 3500);
                             EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", act " << what << ", one more";
-                        } else if (entries || factor == 0.0f) {
+                        } else {
                             const auto slots = table.bucket_count();
                             EXPECT_THROW(table.try_emplace(500, 3500), std::bad_alloc) << "a factor of " << factor << ", act " << what;
                             EXPECT_EQ(table.bucket_count(), slots) << "the insertion that was refused took slots";
@@ -3158,8 +3161,31 @@ TYPED_TEST(TableFaults, WhateverTheMaximumLoadFactorATableKeepsItsEntries) {
                         return;
                 }
     };
-    try_all(living());
-    try_all(0);
+    try_all(std::type_identity<table_of<policy, living>>());
+    try_all(std::type_identity<table_of<policy, int>>());
+    try_all(std::type_identity<flat_table_of<policy, living>>());
+    try_all(std::type_identity<flat_table_of<policy, int>>());
+}
+
+// An insertion takes the slots that hold one entry more under the factor, however small it is: one array, of the size the
+// table would have come to by one array after another.
+TYPED_TEST(TableFaults, AnInsertionUnderASmallFactorTakesItsSlotsAtOnce) {
+    using namespace unordered_map_fault_test;
+    const auto of = [&]<typename table_t>(std::type_identity<table_t>, long nodes) {
+        for (const int entries : {0, 1, 3, 40})
+            for (const float factor : {0.2f, 0.1f, 0.03f, 0.001f}) {
+                table_t table;
+                fill(table, entries);
+                table.max_load_factor(factor);
+                const long taken = blocks_taken;
+                table.try_emplace(500, 3500);
+                EXPECT_EQ(blocks_taken - taken, 1 + nodes) << "a factor of " << factor << ", " << entries << " entries";
+                EXPECT_LE(static_cast<double>(table.size()), static_cast<double>(table.bucket_count()) * static_cast<double>(factor));
+                EXPECT_TRUE(whole(table)) << "a factor of " << factor << ", " << entries << " entries";
+            }
+    };
+    of(std::type_identity<table_of<typename TypeParam::policy, int>>(), 1);
+    of(std::type_identity<flat_table_of<typename TypeParam::policy, int>>(), 0);
 }
 
 // A count of slots out of reach has 3.3.0's answer wherever that left a table that can be used: past 2^63 the Fibonacci
@@ -3201,6 +3227,49 @@ TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesATableThatHoldsItsEntries) 
                 EXPECT_THROW(table.reserve(count), std::bad_alloc) << "room for " << count;
                 EXPECT_EQ(table.bucket_count(), had) << "room for " << count;
             }
+            EXPECT_EQ(sorted(walk(table)), keys) << "room for " << count;
+            for (int k = 100; k < 150; ++k)
+                table.try_emplace(k, k * 7);
+            EXPECT_TRUE(whole(table)) << count << ", then 50 more";
+        }
+    EXPECT_EQ(blocks, before);
+}
+
+// The flat table, which asks for twice the slots of a count, has the same answers; its values take more slots than the
+// two of such a count as they move there.
+TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesAFlatTableThatHoldsItsEntries) {
+    using namespace unordered_map_fault_test;
+    using policy             = typename TypeParam::policy;
+    using table_t            = flat_table_of<policy, living>;
+    constexpr auto most      = std::numeric_limits<std::size_t>::max();
+    constexpr auto top       = most / 2 + 1;
+    constexpr bool two_slots = std::is_same_v<policy, ska::fibonacci_hash_policy>;
+    const long     before    = blocks;
+    for (const int entries : {0, 20})
+        for (const std::size_t count : {most, most - 1, top + top / 2, top + 1, top, top - 1, top / 2}) {
+            table_t table;
+            fill(table, entries);
+            const auto keys  = sorted(walk(table));
+            const auto slots = table.bucket_count();
+            if (two_slots && count > top) {
+                EXPECT_NO_THROW(table.rehash(count)) << count << " slots";
+                if (entries)
+                    EXPECT_GE(table.bucket_count(), table.size()) << count << " slots";
+                else
+                    EXPECT_EQ(table.bucket_count(), 2u) << count << " slots";
+            } else {
+                EXPECT_THROW(table.rehash(count), std::bad_alloc) << count << " slots";
+                EXPECT_EQ(table.bucket_count(), slots) << count << " slots";
+            }
+            EXPECT_EQ(sorted(walk(table)), keys) << count << " slots";
+            EXPECT_TRUE(whole(table)) << count << " slots";
+            const auto had = table.bucket_count();
+            if (count > top / 2) { // twice the count reads 2^64 and more
+                EXPECT_NO_THROW(table.reserve(count)) << "room for " << count;
+            } else {
+                EXPECT_THROW(table.reserve(count), std::bad_alloc) << "room for " << count;
+            }
+            EXPECT_EQ(table.bucket_count(), had) << "room for " << count;
             EXPECT_EQ(sorted(walk(table)), keys) << "room for " << count;
             for (int k = 100; k < 150; ++k)
                 table.try_emplace(k, k * 7);

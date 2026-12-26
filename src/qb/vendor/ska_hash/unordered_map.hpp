@@ -765,7 +765,7 @@ public:
     // table uses.
     void
     max_load_factor(float value) {
-        _max_load_factor = std::copysign(std::isnan(value) ? std::numeric_limits<float>::infinity() : value, _max_load_factor);
+        _max_load_factor = std::copysign(detailv3::usable_load_factor(value), _max_load_factor);
     }
     float
     max_load_factor() const {
@@ -884,22 +884,11 @@ private:
             return num_elements + 1 > (num_slots_minus_one + 1) * static_cast<double>(_max_load_factor);
     }
 
-    // qb local modification (Huly QB-1284): the slots `count` entries need under the table's factor. A quotient that no
-    // size_t holds -- a factor of 0 or near it, a count out of reach -- was converted all the same, and read 0 on one
-    // compiler, 2^63 on another. It is 0 here: rehash() and reserve() go on without it. An insertion that grows a table
-    // cannot -- no array would do, and it would double the table's for ever --: it asks for 2^63 slots, which no
-    // allocation gives.
+    // The slots `count` entries need under the table's factor.
     template <bool Growing = false>
     size_t
     slots_needed_for(size_t count) const {
-        constexpr auto reach = static_cast<double>(detailv3::greatest_power_of_two); // half of what a size_t holds
-        const double   slots = std::ceil(count / static_cast<double>(max_load_factor()));
-        if (slots < reach) [[likely]]
-            return static_cast<size_t>(static_cast<ptrdiff_t>(slots));
-        if constexpr (Growing)
-            return detailv3::greatest_power_of_two;
-        else
-            return slots < 2 * reach ? static_cast<size_t>(slots) : 0;
+        return detailv3::slots_needed<Growing>(count, max_load_factor());
     }
 
     // qb local modification (Huly QB-1284): rehash() of a table whose array a clear() walks. Asked for the slots the
@@ -1088,8 +1077,7 @@ private:
         return slot_of(hash);
     }
 
-    // An array of twice the slots, 4 at least, and again until one entry more has room -- at once, unless the factor is
-    // small. A table whose array a clear() walks is "full" for every insertion (is_full()): it parts with the array for one
+    // An array of twice the slots, 4 at least, or as many as one entry more needs, where the factor is small. A table whose array a clear() walks is "full" for every insertion (is_full()): it parts with the array for one
     // of as many slots. The slots the entries need are told by one product; the quotient is worked out when these are too
     // few, under a factor lowered since.
     SKA_NOINLINE(EntryPointer *)
@@ -1100,15 +1088,17 @@ private:
                 return is_full() ? grow(hash) : slot_of(hash);
             }
         }
-        size_t     slots = std::max(size_t(4), 2 * bucket_count());
-        const bool room  = static_cast<double>(static_cast<ptrdiff_t>(num_elements + 1))
-                          <= static_cast<double>(static_cast<ptrdiff_t>(slots)) * static_cast<double>(_max_load_factor);
-        if (!room) [[unlikely]]
+        size_t slots  = std::max(size_t(4), 2 * bucket_count());
+        auto   policy = hash_policy;
+        if (static_cast<double>(static_cast<ptrdiff_t>(num_elements + 1))
+            > static_cast<double>(static_cast<ptrdiff_t>(slots)) * static_cast<double>(_max_load_factor)) [[unlikely]] {
             slots = std::max(slots, slots_needed_for<true>(num_elements));
-        auto policy = hash_policy;
-        policy.commit(policy.next_size_over(slots));
+            policy.commit(detailv3::size_with_room(policy, slots, num_elements + 1, _max_load_factor));
+        } else {
+            policy.commit(policy.next_size_over(slots));
+        }
         take_array_of(slots, policy);
-        return room || !is_full() ? slot_of(hash) : grow(hash);
+        return slot_of(hash);
     }
 
     // An array of `slots` empty slots, with the word before them.
