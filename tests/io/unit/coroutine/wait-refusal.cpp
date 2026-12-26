@@ -136,6 +136,14 @@ struct cancellable_void : cancellable {
     }
 };
 
+/// The operation kept in a local, not its awaiter: each `co_await` makes one of its own, which ends with the refusal.
+struct cancellable_kept : cancellable {
+    static constexpr bool awaited_itself = true;
+};
+struct cancellable_void_kept : cancellable_void {
+    static constexpr bool awaited_itself = true;
+};
+
 struct runs_nothing {
     static constexpr int runs_in_all = 0;
     int                  ran         = 0;
@@ -383,10 +391,10 @@ struct seen {
     bool ended   = false;
 };
 
-template <typename Awaitable>
+template <typename Wait, typename Awaitable>
 decltype(auto)
 awaiter_of(Awaitable &awaitable) {
-    if constexpr (requires { awaitable.operator co_await(); })
+    if constexpr (!requires { Wait::awaited_itself; } && requires { awaitable.operator co_await(); })
         return awaitable.operator co_await();
     else
         return (awaitable);
@@ -404,7 +412,7 @@ template <typename Coroutine, typename Wait>
 Coroutine
 keeps(Wait &wait, seen &saw) {
     auto &&awaitable = wait.make();
-    auto &&awaiter   = awaiter_of(awaitable);
+    auto &&awaiter   = awaiter_of<Wait>(awaitable);
     co_await std::suspend_always{};
     try {
         ++saw.begun;
@@ -443,7 +451,7 @@ Coroutine
 gives_up(Wait &wait, seen &saw) {
     {
         auto &&awaitable = wait.make();
-        auto &&awaiter   = awaiter_of(awaitable);
+        auto &&awaiter   = awaiter_of<Wait>(awaitable);
         co_await std::suspend_always{};
         try {
             ++saw.begun;
@@ -581,17 +589,19 @@ protected:
             GTEST_SKIP() << "the runtime owns the global allocation functions";
     }
 };
-using waits = ::testing::Types<all_of_two, all_of_a_vector, any_of_two, any_of_a_vector, timed, timed_void, cancellable, cancellable_void,
-                               received, sent, selected, selected_vector, permit, permit_or_cancel, locked, locked_for_reading,
-                               locked_for_writing, locked_behind_a_writer, signaled, signaled_once, counted_down, met, shared>;
+using waits =
+    ::testing::Types<all_of_two, all_of_a_vector, any_of_two, any_of_a_vector, timed, timed_void, cancellable, cancellable_void,
+                     cancellable_kept, cancellable_void_kept, received, sent, selected, selected_vector, permit, permit_or_cancel, locked,
+                     locked_for_reading, locked_for_writing, locked_behind_a_writer, signaled, signaled_once, counted_down, met, shared>;
 struct wait_name {
     template <typename Wait>
     static std::string
     GetName(int) {
-        constexpr char const *names[] = {"WhenAll",     "WhenAllVector",   "WhenAny", "WhenAnyVector", "Timeout",   "TimeoutVoid",
-                                         "Cancellable", "CancellableVoid", "Recv",    "Send",          "Select",    "SelectVector",
-                                         "Semaphore",   "SemaphoreToken",  "Mutex",   "ReadLock",      "WriteLock", "ReadLockBehindAWriter",
-                                         "Event",       "EventAutoReset",  "Latch",   "Barrier",       "SharedTask"};
+        constexpr char const *names[] = {"WhenAll",        "WhenAllVector",  "WhenAny",         "WhenAnyVector",   "Timeout",
+                                         "TimeoutVoid",    "Cancellable",    "CancellableVoid", "CancellableKept", "CancellableVoidKept",
+                                         "Recv",           "Send",           "Select",          "SelectVector",    "Semaphore",
+                                         "SemaphoreToken", "Mutex",          "ReadLock",        "WriteLock",       "ReadLockBehindAWriter",
+                                         "Event",          "EventAutoReset", "Latch",           "Barrier",         "SharedTask"};
         return []<typename... Ts>(::testing::Types<Ts...> *, char const *const *all) {
             std::size_t at = 0;
             static_cast<void>(((std::is_same_v<Wait, Ts> ? true : (++at, false)) || ...));
