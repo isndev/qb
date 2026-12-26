@@ -376,6 +376,13 @@ policy.
   rather than give the part it had; a registry that a scrape asks, refused memory, does not answer: its core goes on,
   and reads `qb_scrape_core_up 0` as one that was silent.
 
+- **A source of metrics that uses a name of qb's own no longer fails the scrape (Huly QB-1306).** The registry adds
+  `qb_metrics_source_failures_total`, and a scrape adds `qb_scrape_core_up`, `qb_scrape_conflicts` and
+  `qb_scrape_duration_seconds`. In 3.3.0, with the first given another type by a source, the snapshot had no failures
+  line; with one of the others, `scrape()` threw `std::invalid_argument`; with the same type, the text had the same
+  series twice. These names are now qb's: what a source adds under one is dropped, and another type counts in
+  `qb_scrape_conflicts`.
+
 - **The table of the asks, when it is full, throws (Huly QB-1306).** The ask past the 4 194 304 entries that a worker
   keeps ended the program; it throws `std::bad_alloc` where it is awaited, and the asks that wait go on.
 
@@ -1030,11 +1037,12 @@ policy.
   step's failure and no compensation ran, in 3.3.0 too. The rollback needs none of its own now. A compensation that is
   refused memory itself is logged, as one that throws, and the others run.
 
-- **A death notice there is no memory to send is sent again (Huly QB-1306).** An actor that watches another (`watch()`)
-  is told of its end once. Refused the memory to post that notice, or to withdraw a watch on another core, the program
+- **A death notice there is no memory to send is sent again (Huly QB-1306).** An actor that watches another (`watch()`) is
+  told of its end once. Refused the memory to post that notice, or to withdraw a watch on another core, the program
   ended. The core now keeps what it owes, in order, and tries again a millisecond later; it asks for no memory to keep
   it, and polls nothing while nothing is owed. A core that stops before it could answers its watchers with
-  `core_stopped`.
+  `core_stopped`. A core with no memory to register a watch asked from another core ends, as on an exception that
+  escaped a handler, and that watcher hears `core_stopped`.
 
 - **An actor there is no memory for is not added, and leaves nothing (Huly QB-1306).** `CoreInitializer::addActor()` and
   its `builder()` ended the program when they were refused an allocation. They answer an invalid id, as for a duplicate

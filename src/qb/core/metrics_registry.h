@@ -84,6 +84,21 @@ struct source_list {
 
 /// The service tag of `qb::metrics::Registry`.
 struct registry_tag {};
+
+/// A family that qb adds by itself to what programs report. Its name is made before their families are merged, so that of
+/// one name with two types the merge drops theirs, and what they added under it is cleared.
+struct own_family {
+    char const *name;
+    char const *help;
+};
+inline constexpr own_family source_failures_family{
+    "qb_metrics_source_failures_total", "Metrics sources that threw while their core's registry collected them."
+};
+inline constexpr own_family core_up_family{"qb_scrape_core_up", "Whether the core's metrics registry answered the scrape in time."};
+inline constexpr own_family conflicts_family{
+    "qb_scrape_conflicts", "Families or histograms this scrape's merge dropped: one name with two types, or two bucket layouts."
+};
+inline constexpr own_family duration_family{"qb_scrape_duration_seconds", "How long the scrape took."};
 } // namespace detail
 
 /**
@@ -152,7 +167,8 @@ public:
 
     /**
      * @brief This core's snapshot: its `CoreStats` (when on), every source, canonicalized, and
-     *        `qb_metrics_source_failures_total{core}`. What a `CollectRequest` is answered with.
+     *        `qb_metrics_source_failures_total{core}`. What a `CollectRequest` is answered with. That name is the registry's:
+     *        what a source adds under it is dropped, and counted as a conflict of the merge when it gives it another type.
      * @throws std::bad_alloc when refused memory, a source included: a snapshot with a part missing reads as a whole one.
      */
     [[nodiscard]] snapshot collect();
@@ -191,7 +207,8 @@ public:
  *          is asked at the same time (`qb::ask`, `timeout` each), and every answer or its timeout is awaited; the
  *          answers merge in the order of `cores`, then `canonicalize()`. Adds `qb_scrape_core_up{core}` (1 when
  *          the core answered, 0 when it did not: no registry there, or a core busy past `timeout`),
- *          `qb_scrape_conflicts` (families or histograms the merge dropped) and `qb_scrape_duration_seconds`.
+ *          `qb_scrape_conflicts` (families or histograms the merge dropped) and `qb_scrape_duration_seconds`: names of
+ *          its own, under which what a source adds is dropped.
  *          A core that does not answer never fails the scrape; the scraping registry killed while it waits ends it
  *          with `qb::io::async::cancelled_error`. Call it from a coroutine of an actor and `co_await` it.
  * @tparam RegistryType The registry service (`qb::metrics::Registry`).
@@ -248,6 +265,10 @@ basic_registry<Tag>::collect() {
     snapshot snap;
     if (_core_stats)
         describe(snap, this->getCoreStats(), this->getIndex());
+    const auto own = [&snap]() -> family & {
+        return snap.counter(source_failures_family.name, source_failures_family.help);
+    };
+    own();
     std::uint64_t failures  = 0;
     const auto    contained = [&failures](auto &&step) {
         try {
@@ -271,8 +292,8 @@ basic_registry<Tag>::collect() {
         });
     }
     snap.canonicalize();
-    snap.counter("qb_metrics_source_failures_total", "Metrics sources that threw while their core's registry collected them.")
-        .add({{"core", std::to_string(this->getIndex())}}, _source_failures + failures);
+    own().samples.clear();
+    own().add({{"core", std::to_string(this->getIndex())}}, _source_failures + failures);
     _source_failures += failures;
     return snap;
 }
@@ -311,7 +332,12 @@ run_scrape(qb::ScopedCoroContext ctx, std::vector<qb::CoreId> cores, qb::CoreId 
         if (cores[i] == here && local)
             answers[i] = *local;
 
-    snapshot          out;
+    snapshot   out;
+    const auto own = [&out](own_family const &mine) -> family & {
+        return out.gauge(mine.name, mine.help);
+    };
+    for (auto const &mine : {core_up_family, conflicts_family, duration_family})
+        own(mine);
     std::vector<bool> up(cores.size(), false);
     for (std::size_t i = 0; i < answers.size(); ++i) {
         if (answers[i]) {
@@ -320,12 +346,12 @@ run_scrape(qb::ScopedCoroContext ctx, std::vector<qb::CoreId> cores, qb::CoreId 
         }
     }
     out.canonicalize();
-    auto &core_up = out.gauge("qb_scrape_core_up", "Whether the core's metrics registry answered the scrape in time.");
+    for (auto const &mine : {core_up_family, conflicts_family, duration_family})
+        own(mine).samples.clear();
     for (std::size_t i = 0; i < cores.size(); ++i)
-        core_up.add({{"core", std::to_string(cores[i])}}, up[i] ? 1 : 0);
-    out.gauge("qb_scrape_conflicts", "Families or histograms this scrape's merge dropped: one name with two types, or two bucket layouts.")
-        .add({}, out.conflicts());
-    out.gauge("qb_scrape_duration_seconds", "How long the scrape took.").add({}, std::chrono::duration<double>(qb::mono_now() - start).count());
+        own(core_up_family).add({{"core", std::to_string(cores[i])}}, up[i] ? 1 : 0);
+    own(conflicts_family).add({}, out.conflicts());
+    own(duration_family).add({}, std::chrono::duration<double>(qb::mono_now() - start).count());
     co_return out;
 }
 

@@ -976,7 +976,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   is dropped and counted, unless it was refused memory: `collect()` then throws, and the registry a scrape asked does not
   answer -- never a part for the whole (3.4). Nothing runs and nothing is shared between two scrapes: the counters stay the core's own
   integers. Names: `qb_<layer>_<name>_<unit>[_total]`, base units; a family made on several cores carries `core` or is
-  summed by the merge. _(metrics.h:208; metrics_registry.h:182, :205)_
+  summed by the merge. _(metrics.h:208; metrics_registry.h:198, :222)_
 - **Autonomous listener metrics are dispatch metrics, not whole-loop metrics.**
   `describe_dispatch(snapshot&, TimingStats const&, uint64_t last_run_events, label_set)` in
   `<qb/core/metrics.h>` consumes `listener.dispatch_timing()` and `listener.nb_invoked_event()`

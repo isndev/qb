@@ -20,6 +20,8 @@
  *   - a source that throws is contained: its samples of that scrape are dropped (even those it added before it
  *     threw), the others are there, and `qb_metrics_source_failures_total` counts it;
  *   - a source whose copy throws -- a scrape calls a copy -- counts the same, on the core that scrapes as on another one;
+ *   - a source that uses a name the registry or the scrape keeps for itself, as another type or as the same one, ends
+ *     neither the scrape nor the engine: the value under that name is qb's, once;
  *   - a source whose handle was reset is no longer called, and a scrape from a core with no registry throws
  *     `std::logic_error` before it suspends.
  *
@@ -91,7 +93,7 @@ class Scraper : public qb::Actor {
             try {
                 auto snap = co_await qb::metrics::scrape(*this, cores, timeout);
                 g_text    = qb::metrics::write_text(snap);
-            } catch (std::runtime_error const &e) {
+            } catch (std::exception const &e) {
                 g_text = e.what();
             }
             ctx.push<Done>();
@@ -350,6 +352,68 @@ TEST(MetricsScrape, ASourceWhoseCopyThrowsIsContained) {
         EXPECT_TRUE(has_line(g_text, "test_ahead 7")) << g_text;
         EXPECT_TRUE(has_line(g_text, "test_behind 7")) << g_text;
         EXPECT_EQ(g_text.find("test_unwilling"), std::string::npos) << g_text;
+    }
+}
+
+// Two sources that use qb's own names: one gives them another type, the other the same.
+class NamingWorker : public qb::Actor {
+    qb::ActorId                             _scraper;
+    std::vector<qb::metrics::source_handle> _sources;
+
+public:
+    explicit NamingWorker(qb::ActorId scraper) noexcept
+        : _scraper(scraper) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        auto *registry = getService<qb::metrics::Registry>();
+        if (!registry)
+            co_return false;
+        const auto core = std::to_string(getIndex());
+        _sources.push_back(registry->add_source([core](qb::metrics::snapshot &s) {
+            s.gauge("qb_metrics_source_failures_total", "A program's.").add({{"core", core}}, 5);
+            s.counter("qb_scrape_core_up", "A program's.").add({{"core", core}}, 5);
+            s.gauge("test_kept", "Beside a name of qb's.").add({}, 7);
+        }));
+        _sources.push_back(registry->add_source([core](qb::metrics::snapshot &s) {
+            s.counter("qb_metrics_source_failures_total", "A program's.").add({{"core", core}}, 5);
+            s.gauge("qb_scrape_conflicts", "A program's.").add({}, 5);
+            s.gauge("qb_scrape_duration_seconds", "A program's.").add({}, 5000);
+        }));
+        push<Go>(_scraper);
+        co_return true;
+    }
+};
+
+TEST(MetricsScrape, ANameOfTheRegistrysOwnIsNotASources) {
+    const auto two_cores = std::thread::hardware_concurrency() >= 2u;
+    const auto count     = [](std::string const &what) {
+        std::size_t n = 0;
+        for (auto at = g_text.find(what); at != std::string::npos; at = g_text.find(what, at + 1))
+            ++n;
+        return n;
+    };
+    for (const qb::CoreId asked : {qb::CoreId{0}, qb::CoreId{1}}) {
+        if (asked && !two_cores)
+            break;
+        SCOPED_TRACE(asked);
+        g_text.clear();
+        qb::Main main;
+        for (qb::CoreId core = 0; core <= asked; ++core)
+            main.addActor<qb::metrics::Registry>(core);
+        const auto scraper = main.addActor<Scraper>(0, std::vector<qb::CoreId>{asked}, qb::duration{10s}, true);
+        main.addActor<NamingWorker>(asked, scraper);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+        const auto core = "{core=\"" + std::to_string(asked) + "\"}";
+        EXPECT_TRUE(has_line(g_text, "qb_metrics_source_failures_total" + core + " 0")) << g_text;
+        EXPECT_TRUE(has_line(g_text, "qb_scrape_core_up" + core + " 1")) << g_text;
+        EXPECT_TRUE(has_line(g_text, "qb_scrape_conflicts 2")) << g_text;
+        EXPECT_TRUE(has_line(g_text, "test_kept 7")) << g_text;
+        EXPECT_FALSE(has_line(g_text, "qb_scrape_duration_seconds 5000")) << g_text;
+        for (std::string const series :
+             {"\nqb_metrics_source_failures_total{", "\nqb_scrape_core_up{", "\nqb_scrape_conflicts ", "\nqb_scrape_duration_seconds "})
+            EXPECT_EQ(count(series), 1u) << series << '\n' << g_text;
     }
 }
 
