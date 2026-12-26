@@ -959,7 +959,7 @@ public:
      *          the thread that runs the coroutines (a `VirtualCore` thread under qb-core). A coroutine of a type of
      *          your own that awaits qb's awaiters is recorded, but its destruction is not seen: its last record stays
      *          until its address is reused or tracking goes off.
-     * @return false when the record table could not be allocated (tracking stays off).
+     * @return false when the memory it needs was refused (tracking stays off; the same call may be made again).
      */
     bool set_suspension_tracking(bool on);
 
