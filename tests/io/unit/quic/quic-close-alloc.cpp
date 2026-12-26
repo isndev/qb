@@ -564,8 +564,8 @@ struct Server final : t::Told {
     /// `next`, where the close told after the call starts the server again on it: a peer of the new start connects.
     qb::io::test::FakeQuicBackend *second    = nullptr;
     std::uint64_t                  at        = 0;
-    int                            nth       = -1; ///< the allocation refused; -1: every one
-    bool                           closes_it = false;
+    int                            nth       = -1;                           ///< the allocation refused; -1: every one
+    bool                           closes_it = false, as_it_drained = false; ///< from which handler, else the close of `at`
     bool                           replaced = false, met = false, listening = false;
 
     void
@@ -589,6 +589,11 @@ struct Server final : t::Told {
         replace();
     }
     void
+    dispatch(qb::io::async::quic::event::drained const &) override {
+        if (as_it_drained)
+            replace();
+    }
+    void
     dispatch(qb::io::async::quic::event::connection_closed const &ev) override {
         Told::dispatch(ev);
         if (!closes_it && ev.connection_id == at)
@@ -607,8 +612,9 @@ struct Server final : t::Told {
  * @brief A server closed -- by its listener's end, or by its program under a dispatch -- is given another backend from a
  *        handler: set_backend() takes out the closes still untold, and asks for memory to keep them. Refused, it let them
  *        go: three connections told connected, one told closed. Each allocation of the call is refused in turn, then all
- *        of them, with a backend put in place and with none, and with a start from the next close's handler: each peer is
- *        told its close once, and what the new backend tells comes after them.
+ *        of them, with a backend put in place and with none, after a drain of the backend's events that failed and after
+ *        none, and with a start from the next close's handler: each peer is told its close once, and what the new backend
+ *        tells comes after them.
  */
 TEST(QuicCloseAlloc, TheClosesOfAReplacedBackendAreToldWhateverItsAllocationsDo) {
     namespace t = quic_close_replaced_test;
@@ -619,13 +625,16 @@ TEST(QuicCloseAlloc, TheClosesOfAReplacedBackendAreToldWhateverItsAllocationsDo)
         char const   *from;
         std::uint64_t at;
         bool          closes_it, with_a_backend, restarts;
+        bool          after_a_failure = false; ///< the drain before the one that tells the event throws
     };
     for (Row const &row :
          {Row{"the listener's close", 0, false, true, false}, Row{"the first peer's close", 1, false, true, false},
           Row{"the first peer's close, a start from the next", 1, false, true, true},
           Row{"the first peer's close, no backend given", 1, false, false, false},
           Row{"a stream's event, after a close() there", 0, true, true, false},
-          Row{"a stream's event, after a close() there, no backend given", 0, true, false, false}}) {
+          Row{"a stream's event, after a close() there, no backend given", 0, true, false, false},
+          Row{"a stream's event after a failed drain, after a close() there", 0, true, true, false, true},
+          Row{"a stream's event after a failed drain, after a close() there, no backend given", 0, true, false, false, true}}) {
         int refused = 0;
         for (int nth = 0;; ++nth) {
             const bool all = refused < nth; // the sweep met its end: every allocation of the call, once
@@ -644,6 +653,10 @@ TEST(QuicCloseAlloc, TheClosesOfAReplacedBackendAreToldWhateverItsAllocationsDo)
                 auto second   = std::make_unique<qb::io::test::FakeQuicBackend>();
                 server.second = row.restarts ? second.get() : nullptr;
                 server.next   = std::move(second);
+            }
+            if (row.after_a_failure) {
+                raw->event_drain_throws = 1;
+                EXPECT_THROW(server.poll(), std::runtime_error);
             }
             if (row.closes_it) {
                 raw->queued_events.push_back({kind::stream_started, 1, 0, 0, {}, {}});
@@ -722,6 +735,43 @@ TEST(QuicCloseAlloc, AReplacementOutOfAnyHandlerIsToldByTheLoopOrTheNextStart) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
+        for (std::uint64_t peer = 1; peer <= 3; ++peer)
+            EXPECT_EQ(server.times('-', peer), 1u) << "peer " << peer << " told connected";
+    }
+}
+
+/**
+ * @test The peers of a backend replaced as a failed drain ends are told by the loop
+ * @brief A close() whose drain of events fails, then the pass of the loop that tries again and fails too: its `drained`
+ *        handler gives the endpoint another backend, or none, every allocation of that call refused. Each peer is told its
+ *        close once, with no further call of the program's.
+ */
+TEST(QuicCloseAlloc, AReplacementAsAFailedPassOfTheLoopEndsIsToldByTheNextOne) {
+    namespace t = quic_close_replaced_test;
+    using t::t::kind;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    for (const bool with_a_backend : {true, false}) {
+        SCOPED_TRACE(with_a_backend ? "a backend put in place" : "no backend given");
+        auto     *raw = new qb::io::test::FakeQuicBackend;
+        t::Server server{std::unique_ptr<qb::io::quic::backend>{raw}};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        for (std::uint64_t peer = 1; peer <= 3; ++peer)
+            raw->queued_events.push_back({kind::connected, peer, 0, 0, {}, {}});
+        raw->stats.active_connections = 3;
+        server.poll();
+        ASSERT_EQ(server.count, 3u);
+        raw->event_drain_throws = 1000;
+        EXPECT_THROW(server.close(3, "over"), std::runtime_error);
+        ASSERT_EQ(server.count, 3u) << "the close told something: the case proves nothing";
+        server.next          = with_a_backend ? std::make_unique<qb::io::test::FakeQuicBackend>() : nullptr;
+        server.as_it_drained = true;
+        const auto until     = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (server.count < 6 && std::chrono::steady_clock::now() < until) {
+            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(server.replaced) << "no pass of the loop tried again";
         for (std::uint64_t peer = 1; peer <= 3; ++peer)
             EXPECT_EQ(server.times('-', peer), 1u) << "peer " << peer << " told connected";
     }
