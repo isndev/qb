@@ -10,18 +10,16 @@ How to add qb to a project and build it from source. For the day-to-day build-co
 
 Continuous integration builds and tests every change on the following matrix:
 
-| OS                         | Compilers   | Standard library | CI status |
-|----------------------------|-------------|------------------|-----------|
-| Linux (`ubuntu-24.04`)     | GCC, Clang  | libstdc++        | enabled |
-| macOS (`macos-26`)         | Apple Clang | libc++           | enabled |
-| Windows (`windows-2025-vs2026`) | MSVC   | MSVC STL         | **currently disabled** |
+| OS                               | Compilers                          | Standard library |
+|----------------------------------|------------------------------------|------------------|
+| Linux x86_64 (`ubuntu-24.04`)    | GCC 13 and 14, Clang 19 and 22     | libstdc++        |
+| Linux ARM64 (`ubuntu-24.04-arm`) | GCC 14                             | libstdc++        |
+| macOS ARM64 (`macos-26`)         | Apple Clang                        | libc++           |
 
-> **Windows/MSVC is supported source, but is not exercised by CI right now.** The
-> `windows-msvc-cxx20-release` matrix entry is commented out in
-> [`.github/workflows/cmake.yml`](.github/workflows/cmake.yml) — every run would rebuild all
-> dependencies from source, which is what makes it unaffordable until the CI has a vcpkg binary
-> cache. Treat a Windows build as verified by you, not by this project's CI, until that entry is
-> uncommented.
+> **Windows is supported, and tested outside this matrix.** The `windows-msvc-cxx20-release` entry of
+> [`.github/workflows/cmake.yml`](.github/workflows/cmake.yml) is commented out: a hosted run would rebuild every
+> dependency from source. The maintainers build qb and run its suite on a Windows machine of their own, with MSVC and with
+> clang-cl, before a release. Those runs are not public: run the suite with your own toolchain if you depend on it there.
 
 Requirements:
 

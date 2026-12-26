@@ -2751,6 +2751,10 @@ policy.
 
 ### Documentation
 
+- **The pages name the compilers the CI builds with, and say how Windows is tested (Huly QB-1326).** The table listed
+  GCC and Clang without a version nor the ARM64 row, and presented Windows as untested: it is built and tested with MSVC
+  and clang-cl, outside the public CI, before a release.
+
 - **The pages say which standard containers an event may hold by value (Huly QB-1303).** `std::vector` and smart
   pointers are fine with every standard library. `std::deque` is not with Microsoft's, in Release too: iterating it
   after it crossed cores reads its old address. `std::list`, `std::map`, `std::set` and the unordered containers are
