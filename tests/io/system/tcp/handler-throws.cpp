@@ -374,6 +374,49 @@ struct HasAnAcceptorsMember {
 // A server whose own `disconnected()` throws (Huly QB-1352)
 // ---------------------------------------------------------------------------------------------------------------------
 
+class StartingServer;
+
+/// A session whose class has a `start()` of its own, which does what its server says: throws before qb's or after, or ends
+/// the server. It has no hook to contain it, and `StartingServer` has none either.
+class StartingSession : public qb::io::use<StartingSession>::tcp::client<StartingServer> {
+public:
+    using Protocol = qb::protocol::text::command<StartingSession>;
+
+    explicit StartingSession(IOServer &server)
+        : client(server) {}
+
+    void start();
+    void
+         on(Protocol::message &&) {}
+    void on(qb::io::async::event::disconnected &&event);
+};
+
+class StartingServer
+    : public qb::io::use<StartingServer>::tcp::io_handler<StartingSession>
+    , public qb::test::buried {
+public:
+    std::vector<int>      reasons; ///< the reason each session ended with
+    bool                  throw_before = false;
+    bool                  throw_after  = false;
+    std::function<void()> while_starting;
+};
+
+void
+StartingSession::start() {
+    if (server().throw_before)
+        throw handler_threw("the session's start() threw before qb's");
+    base_io_t::start();
+    if (server().throw_after)
+        throw handler_threw("the session's start() threw after qb's");
+    if (auto const act = server().while_starting)
+        act();
+}
+
+void
+StartingSession::on(qb::io::async::event::disconnected &&event) {
+    server().reasons.push_back(event.reason);
+}
+
 class LeavingServer;
 
 /// A session the peer ends, or a line of its: it does nothing of its end itself. Its extraction runs what the case asks.
@@ -804,6 +847,57 @@ TEST_F(HandlerThrows, RegisterSessionEndsTheSessionWhoseHookThrewAndReturnsNull)
     EXPECT_EQ(server.reasons, (std::vector<int>{kHandlerError}));
     EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; })) << "the server still holds the session";
     EXPECT_TRUE(peer_reads_its_end(peer));
+}
+
+// A session's class may have a start() of its own (Huly QB-1361). One that threw left its session in the registry, which
+// nothing ended when qb's start() had not run: its connection stayed open, counted by max_sessions().
+TEST_F(HandlerThrows, RegisterSessionEndsTheSessionWhoseOwnStartThrewAndGoesOn) {
+    for (const bool before : {true, false}) {
+        SCOPED_TRACE(before ? "it threw before qb's start()" : "it threw after");
+        StartingServer server;
+        server.set_max_sessions(1);
+
+        qb::io::tcp::listener listener;
+        ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        const auto handed = [&](qb::io::tcp::socket &peer) {
+            EXPECT_EQ(peer.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+            qb::io::tcp::socket accepted;
+            EXPECT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+            return accepted;
+        };
+        qb::io::tcp::socket peer;
+        StartingSession    *registered                      = nullptr;
+        (before ? server.throw_before : server.throw_after) = true;
+        EXPECT_NO_THROW(registered = server.registerSession(handed(peer))) << "the exception of its start() reached the caller";
+        EXPECT_EQ(registered, nullptr) << "a session whose start() threw was reported registered";
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; })) << "the server still holds the session";
+        EXPECT_EQ(server.reasons, (std::vector<int>{kHandlerError}));
+        EXPECT_TRUE(peer_reads_its_end(peer));
+
+        server.throw_before = server.throw_after = false;
+        qb::io::tcp::socket next;
+        EXPECT_NE(server.registerSession(handed(next)), nullptr) << "the session that ended still counts against the cap";
+        EXPECT_EQ(server.session_count(), 1u);
+    }
+}
+
+// The same start() may end the server: nothing of the registry is read after it, and no session is reported.
+TEST_F(HandlerThrows, RegisterSessionReadsNothingOfAServerItsSessionsStartEnded) {
+    auto                  server = std::make_unique<StartingServer>();
+    auto                 *place  = server.get();
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    qb::io::tcp::socket accepted;
+    ASSERT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+    place->while_starting = [&server] {
+        server.reset();
+    };
+    EXPECT_EQ(place->registerSession(std::move(accepted)), nullptr) << "a session of a server that ended was reported registered";
+    EXPECT_EQ(server, nullptr);
+    EXPECT_TRUE(peer_reads_its_end(peer));
+    EXPECT_TRUE(qb::test::buried_intact()) << "a server that had ended was written";
 }
 
 TEST_F(HandlerThrows, AnEndTheHandlerMadeBeforeItThrewKeepsItsReason) {
