@@ -264,11 +264,11 @@ register_all() {
 
         const bool scalable = (be != EVBACKEND_SELECT && be != EVBACKEND_POLL);
 
-        auto *d = benchmark::RegisterBenchmark(("Dispatch/" + nm).c_str(), [be](benchmark::State &st) { bench_dispatch(st, be); });
+        auto *d = benchmark::RegisterBenchmark(("Dispatch/" + nm).c_str(), [be = be](benchmark::State &st) { bench_dispatch(st, be); });
         d->Arg(64)->Arg(512)->Arg(2048)->Arg(8192);
         d->Unit(benchmark::kMicrosecond);
 
-        auto *a = benchmark::RegisterBenchmark(("ActiveFew/" + nm).c_str(), [be](benchmark::State &st) { bench_active_few(st, be); });
+        auto *a = benchmark::RegisterBenchmark(("ActiveFew/" + nm).c_str(), [be = be](benchmark::State &st) { bench_active_few(st, be); });
         a->Arg(256)->Arg(2048)->Arg(8192);
         /* Heavy scale only for O(active) backends: poll() EINVALs (and libev aborts)
          * on huge nfds on some platforms, and select is already past FD_SETSIZE here. */

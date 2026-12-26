@@ -898,7 +898,7 @@ struct FedAtEveryPass {
     /// Defers the callback, for the in-loop drain to run at the next pass's entry.
     static void
     feed(std::shared_ptr<FedAtEveryPass> const &self) {
-        async::defer([self] {
+        async::defer([self = self] {
             if (self->waiting && *self->waiting)
                 ++self->fed_while_waiting;
             if (!self->stop)

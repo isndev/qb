@@ -154,17 +154,17 @@ protected:
         return {
             {"n_connect_v4(), a Context's session", [at](client &c) { return set_up(c.n_connect_v4("127.0.0.1", at)); }, true, false},
             {"n_connect(), a Context's session, the server's name given",
-             [at, name](client &c) {
+             [at, name = name](client &c) {
                  return set_up(c.n_connect(qb::io::endpoint("127.0.0.1", at), name.empty() ? std::string("localhost") : name));
              },
              true, false},
             {"n_connect(), the socket's own context, set_insecure()",
-             [at, name](client &c) {
+             [at, name = name](client &c) {
                  return set_up(c.n_connect(qb::io::endpoint("127.0.0.1", at), name.empty() ? std::string("localhost") : name));
              },
              false, false},
             {"init_client(), a Context's session",
-             [name](client &c) { return c.init_client(name.empty() ? std::string("localhost") : name) == 0; }, true, true},
+             [name = name](client &c) { return c.init_client(name.empty() ? std::string("localhost") : name) == 0; }, true, true},
         };
     }
 
