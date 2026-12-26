@@ -1880,8 +1880,8 @@ policy.
   479 and 652 against 517), and what remains above it is the endpoint's, as
   above, and the registry's own work of this cycle -- its frames, the hold of a session across a hand-over that runs the
   program's code, its checks of a stream's end, of the sessions taken out of it and of the transport, and the server's
-  settlement after each drain. `sizeof(endpoint)` is 712 bytes where 3.3.0's was 520 (Apple clang 21, arm64) -- the
-  state those rules keep --, and that work left it as it was; `call_scope`, `handler_frame` and every signature are as
+  settlement after each drain. `sizeof(endpoint)` is 736 bytes where 3.3.0's was 520 (Apple clang 21, arm64) -- the
+  state those rules keep --; `call_scope`, `handler_frame` and every signature are as
   they were.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** The
