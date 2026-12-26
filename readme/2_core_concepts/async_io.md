@@ -65,11 +65,11 @@ The loop only makes progress while it is being run.
 | Free function | Behavior |
 | --- | --- |
 | `run(int flag = 0)` | Runs `listener::current.run(flag)`; returns the number of events invoked. `flag` is a libev run flag. |
-| `run_once()` | Equivalent to `run(EVRUN_ONCE)`: waits for and processes one event block. |
+| `run_once()` | Equivalent to `run(EVRUN_ONCE)`: waits for and processes one event block, without waiting when something is ready to run already. |
 | `run_until(bool const &status)` | Repeatedly runs `run(EVRUN_NOWAIT)` while `status` is `true`. |
 | `break_parent()` | Requests the current thread's loop to break out of its `run()` cycle. |
 
-With the default `flag == 0`, libev blocks until `break_parent()` is called or no active watchers remain. `EVRUN_NOWAIT` checks once and returns; `EVRUN_ONCE` waits for and processes one block of events.
+With the default `flag == 0`, the loop blocks until `break_parent()` is called or nothing is left to wait for. `EVRUN_NOWAIT` checks once and returns; `EVRUN_ONCE` waits for and processes one block of events.
 
 These functions throw `std::logic_error` when called from inside a **coroutine body**, which by construction runs under the scheduler's ready-drain. They do **not** throw from a plain actor event handler, which runs *after* the drain has returned — there the call simply blocks the `VirtualCore`, with no diagnostic at all. [The async runtime](../3_qb_io/async_system.md#run_sync-and-run_for-block-the-calling-thread) owns that distinction and the scope test that follows from it. (See the pitfalls below for `run_once` and timerfd.)
 
@@ -226,7 +226,7 @@ Key entry points (`qb::io::async`):
 
 The scheduler is cooperative and single-threaded per listener: exactly one coroutine runs at a time, and another can only start at a `co_await` suspension point. That invariant gives the coroutine sync primitives (`async_mutex`, `semaphore`, channels) mutual exclusion without OS locks. The full coroutine surface — generators, channels, combinators (`when_all`/`when_any`), cancellation, structured concurrency — is covered in [qb-io: coroutines](../3_qb_io/coroutines.md).
 
-Callbacks and coroutines coexist on one loop; `listener::run()` drains ready libev watchers and then runs ready coroutines in the same cycle. Choose readiness callbacks for protocol-shaped, stream-of-messages I/O, and coroutines for sequential request/response logic that would otherwise fragment across callbacks.
+Callbacks and coroutines coexist on one loop; `listener::run()` drains ready libev watchers and then runs ready coroutines in the same cycle -- at every iteration under a `run()` with no flag (since 3.4). Choose readiness callbacks for protocol-shaped, stream-of-messages I/O, and coroutines for sequential request/response logic that would otherwise fragment across callbacks.
 
 ### Asynchronous I/O event types
 

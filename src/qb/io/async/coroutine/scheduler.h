@@ -129,6 +129,7 @@ struct thread_loop_t {
     unsigned            inline_resumes; ///< coroutines of this thread being resumed outside a `run_ready()` drain, that one aside
     thread_loop_phase   phase;
     core_runs_t const  *core_runs; ///< the counters of the core this thread runs; null off a core
+    void               *run_of;    ///< the listener whose `run()` with no flag is the innermost on this thread's stack; else null
 
     /// A coroutine of this thread is being resumed outside a `run_ready()` drain: an `onInit()`, or an `ask` reply's.
     [[nodiscard]] bool

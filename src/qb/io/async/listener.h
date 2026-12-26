@@ -792,6 +792,22 @@ private:
             _say_break_again(); // a callback of this drain pumped: the loop forgot it (`_run_until_broken`)
     }
 
+    /// A turn that began now would run something without waiting for it: a deferred callback, a coroutine, an event fed to
+    /// the loop. None of the three shortens `ev_run`'s wait, which it computes from the watchers' deadlines alone, so an
+    /// `EVRUN_ONCE` turn that has one does not block (Huly QB-1349: a coroutine ready to resume waited for the next timer,
+    /// or for libev's longest wait).
+    [[nodiscard]] bool
+    _has_something_to_run() const noexcept {
+        return !_deferred.empty() || _has_coroutine_to_resume() || _loop_has_pending();
+    }
+
+    /// A coroutine is ready and this turn can resume it. A turn nested in a drain of its scheduler resumes none
+    /// (`run_ready()`): there it blocks as if none were ready, or the pump that runs it would spin.
+    [[nodiscard]] bool
+    _has_coroutine_to_resume() const noexcept {
+        return _coro_scheduler && _coro_scheduler->has_ready() && !_coro_scheduler->is_draining_ready();
+    }
+
     /// A blocking `ev_run` (`run(0)`, `EVRUN_ONCE`): the hook's runs. What was deferred before the
     /// call is handed to the hook on entry -- the loop may block in its first poll, and only the hook
     /// drains inside it; a blocking turn opened from a callback being drained hands it over likewise
@@ -807,11 +823,12 @@ private:
                 --runs;
             }
         } const depth{++_blocking_runs};
-        _hook_drains = false; // another loop, were it opened from a callback the hook is draining: its handlers feed
+        _hook_drains     = false;                   // another loop, were it opened from a callback the hook is draining: its handlers feed
+        bool const ready = _has_something_to_run(); // before the feed below, itself something the loop holds
         if (!_deferred.empty() && !_defer_held && !_defer_wake.is_pending() && !_defer_wake.is_active())
             _defer_wake.feed_event(EV_CUSTOM);
         if (flags & EVRUN_ONCE) {
-            _loop.run(flags); // one iteration: it ends by itself, a break has nothing to end there
+            _loop.run(ready ? flags | EVRUN_NOWAIT : flags); // one iteration: it ends by itself, a break has nothing to end there
             if (_break_asked) [[unlikely]]
                 _say_break_again(); // a pump's park: the loop forgot it as the park began
         } else {
@@ -859,18 +876,81 @@ private:
     _run_until_broken(int const flags) {
         struct Run {
             listener          &self;
+            void *const        outer_of;
             unsigned int const outer_depth;
             bool const         outer_run;
             bool const         outer_asked;
             ~Run() {
-                self._break_depth = outer_depth;
-                self._break_run   = outer_run;
-                self._break_asked = outer_asked;
+                detail::thread_loop().run_of = outer_of;
+                self._break_depth            = outer_depth;
+                self._break_run              = outer_run;
+                self._break_asked            = outer_asked;
+                self._choose_dispatch();
                 if (outer_asked)
                     self._say_break_again(); // the outer run's, which this one made the loop forget as it began
             }
-        } const run{*this, std::exchange(_break_depth, _loop.depth() + 1), std::exchange(_break_run, true), std::exchange(_break_asked, false)};
+        } const run{
+            *this, std::exchange(detail::thread_loop().run_of, this), std::exchange(_break_depth, _loop.depth() + 1),
+            std::exchange(_break_run, true), std::exchange(_break_asked, false)
+        };
+        _choose_dispatch();
         _loop.run(flags);
+    }
+
+    // ---- Coroutines under a run that only a break ends (Huly QB-1350) ---------------------------
+    // Ready coroutines are resumed at the tail of `run()`, and a run that only a break ends has none to count on: it may
+    // never return. A coroutine a timer or a socket woke there stayed queued for as long as the run lasted -- a coroutine
+    // handler of a standalone server never ran. So while such a run is on the stack its loop dispatches through
+    // `_invoke_and_resume`: what is pending, then the coroutines that are ready, at the end of every iteration and on
+    // entry. No watcher does it: libev's check watchers are compiled out of the loop qb embeds, and a wake would have to
+    // feed one. Nothing is added to a non-blocking pass, a core's, nor to a wake.
+    void
+    _choose_dispatch() noexcept {
+        ev_set_invoke_pending_cb(_loop, _break_run        ? &listener::_invoke_and_resume
+                                        : _dispatch_timed ? &listener::_timed_invoke_pending
+                                                          : &ev_invoke_pending);
+    }
+
+    static void
+    _invoke_and_resume(struct ev_loop *loop) {
+        auto &self = *static_cast<listener *>(detail::thread_loop().run_of);
+        if (self._loop.raw_loop != loop) [[unlikely]]
+            return ev_invoke_pending(loop); // a pass of another listener's loop, which has such a run further out: its tail resumes
+        auto *const invoke = self._dispatch_timed ? &listener::_timed_invoke_pending : &ev_invoke_pending;
+        invoke(loop);
+        if (!self._has_coroutine_to_resume())
+            return;
+        self._resume_in_run();
+        invoke(loop); // what they deferred or fed: nothing else would run it before the loop waits
+        // Ready still -- the turn's bound was reached, or a deferred callback woke one: the next iteration, without waiting.
+        if (self._has_coroutine_to_resume() && !self._defer_wake.is_active())
+            self._defer_wake.start(0.);
+    }
+
+    /// The coroutines ready now, bounded as at the tail of `run()`. Under libev's frames, so what one lets escape -- a
+    /// coroutine type of the program's own, whose promise rethrows -- is contained and said, as a handler's is.
+    void
+    _resume_in_run() {
+        std::size_t resumed = 0;
+        try {
+            resumed = _coro_scheduler->run_ready(kMaxCoroutineResumesPerTurn);
+        } catch (...) {
+            log_contained_exception("a coroutine");
+        }
+        _nb_invoked_events += resumed;
+        _total_events_processed += resumed;
+        if (_break_asked) [[unlikely]]
+            _say_break_again(); // one of them pumped: the loop forgot it (`_run_until_broken`)
+    }
+
+    /// `run()` with no flag, before it asks the loop whether anything is left to wait for: a deferred callback or a ready
+    /// coroutine is work of the run, and what it starts is waited for. The loop is built for it if nothing needed one yet.
+    [[nodiscard]] QB_NOINLINE bool
+    _has_work_for_a_run() const {
+        if (_deferred.empty() && !_has_coroutine_to_resume())
+            return false;
+        _require_loop("listener::current.run()");
+        return true;
     }
 
     /// The kept break, said to the loop again: only from the `ev_run` of the run that keeps it, and only when the
@@ -898,6 +978,7 @@ private:
     ev::timer _park_cap;
     bool      _wake_armed      = false;
     bool      _scheduler_dying = false; ///< a reset or a `recycle()` is busy with its frames: a nested one is a no-op
+    bool      _dispatch_timed  = false; ///< `set_dispatch_timing(true)`: the loop's dispatch is `_timed_invoke_pending`
 
     // ---- The pass without the loop, its fields (see the block above `_timer_due`). Declared LAST
     //      on purpose: `has_work()` reads `_deferred` and `_coro_scheduler` on every pass of every
@@ -1667,8 +1748,12 @@ public:
      * `Redis::await()`, `Transaction::await()`): that drain resumes them (Huly QB-253).
      *
      * @param flag The libev run flag (e.g., `EVRUN_NOWAIT` to check once and return,
-     *             `EVRUN_ONCE` to wait for and process one event block, `0` for default blocking run).
-     *             Default is `0`, which means `ev_run` will block until `ev_break` is called or no active watchers remain.
+     *             `EVRUN_ONCE` to wait for and process one event block, `0` for default blocking run). An `EVRUN_ONCE`
+     *             turn that already has something to run -- a deferred callback, a ready coroutine, an event fed to
+     *             the loop -- runs it and returns, without waiting (3.4, Huly QB-1349).
+     *             Default is `0`: the call blocks until a break is asked (`break_one()`) or nothing is left to wait for.
+     *             It runs the deferred callbacks and resumes the ready coroutines at every iteration, those queued
+     *             before the call included, and waits for what they start (3.4, Huly QB-1350).
      */
     inline void
     run(int flag = 0) {
@@ -1688,7 +1773,7 @@ public:
         // coroutine awaiter, a fed `_defer_wake` event and a `loop.unref()`-ed
         // watcher are all judged exactly as `ev_run` itself judges them.
         const bool pending = _loop_has_pending(); // walked once here, for the liveness rule and the gate
-        if (*_active_count > 0 || pending) {
+        if (*_active_count > 0 || pending || (!(flag & (EVRUN_NOWAIT | EVRUN_ONCE)) && _has_work_for_a_run())) {
             _nb_invoked_events = 0;
             int f              = flag;
             // A non-blocking pass asks the gate (out of line, see `_nowait_gate`) whether the loop
@@ -2059,8 +2144,7 @@ public:
     inline std::size_t
     run_once_for(qb::duration const cap) {
         _require_loop("listener::current.run_once_for()");
-        const bool prompt = !_deferred.empty() || (_coro_scheduler && _coro_scheduler->has_ready()) || _loop_has_pending();
-        if (prompt || cap <= qb::duration::zero()) {
+        if (_has_something_to_run() || cap <= qb::duration::zero()) {
             run(EVRUN_NOWAIT);
             relay_break(); // the pass of a pump: the turn below says a kept break again by itself (`_run_blocking`)
             return _nb_invoked_events;
@@ -2219,12 +2303,10 @@ public:
             return;
         if (!_loop.raw_loop) [[unlikely]]
             _build_loop();
-        if (enabled) {
+        if (enabled)
             ev_set_userdata(_loop, this);
-            ev_set_invoke_pending_cb(_loop, &listener::_timed_invoke_pending);
-        } else {
-            ev_set_invoke_pending_cb(_loop, &ev_invoke_pending);
-        }
+        _dispatch_timed = enabled;
+        _choose_dispatch();
     }
 
     /**
@@ -2446,7 +2528,8 @@ defer(_Func &&func) {
 /**
  * @brief Run the event loop once for the current thread, waiting for at least one event.
  *
- * Equivalent to `listener::current.run(EVRUN_ONCE)`.
+ * Equivalent to `listener::current.run(EVRUN_ONCE)`: a turn that already has something to run -- a deferred
+ * callback, a ready coroutine, an event fed to the loop -- runs it and returns, without waiting.
  *
  * @warning With libev monotonic clock and timerfd enabled (`QB_EV_USE_TIMERFD=ON`),
  *          `EVRUN_ONCE` can block for libev's internal maximum waittime when there are

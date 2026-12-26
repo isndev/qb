@@ -194,6 +194,10 @@ qb_add_test(MODULE qb-io TIER unit NAME listener-has-work SOURCES async/listener
 # listener-defer-nested: a deferred callback that runs the loop opens a new turn inside its own (Huly QB-1246); every
 # pump in it is bounded, so against a listener that refuses the nested drain its cases fail, they do not hang.
 qb_add_test(MODULE qb-io TIER unit NAME listener-defer-nested SOURCES async/listener-defer-nested.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
+# listener-blocking-turn: an EVRUN_ONCE turn that has something to run does not wait first (Huly QB-1349), and run() with
+# no flag resumes the coroutines it wakes (Huly QB-1350). A watchdog breaks a run() that would not end, so that its cases
+# fail, they do not hang.
+qb_add_test(MODULE qb-io TIER unit NAME listener-blocking-turn SOURCES async/listener-blocking-turn.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
 # listener-deferred-queue pins the queue those callbacks stand in (Huly QB-1284): order, what a callback finds in its own
 # place after it queued, dropped or destroyed the queue's blocks, and that a turn that defers as the last one did
 # allocates nothing -- counted by the global allocation functions the binary replaces.

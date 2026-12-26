@@ -1999,6 +1999,21 @@ policy.
   then reads 0: a holder that restarts the session sets it again. A timer re-armed in `on(event::extracted&&)` is
   stopped too. Input read and not consumed stays in the session's buffer.
 
+- **`qb::io::async::run()` resumes the coroutines it wakes (Huly QB-1350).** In 3.3.0 a coroutine woken under a `run()`
+  with no flag -- by a timer, a socket, a server's handler that spawned it -- was resumed once that run had ended: under a
+  server that runs until `break_parent()`, never. The run now resumes what is ready at every iteration of the loop, after
+  the deferred callbacks. It also waits for what a deferred callback or a coroutine queued before the call starts, where it
+  returned at once when nothing was watched yet. What a coroutine lets escape there is contained and logged, as a handler's
+  is. An actor's coroutines were never concerned, nor `run_until()`, `run_for()` and `run_sync()`. A core's pass and the
+  wake of a coroutine cost what they did.
+
+- **`run_once()` does not wait when it has something to run (Huly QB-1349).** `run_once()`, `run(EVRUN_ONCE)`, waited for an
+  event of the loop before it resumed a coroutine that was ready when it was called: until the next timer, for 0.743 s with
+  none, and for days with `QB_EV_USE_TIMERFD=ON`. It ran a deferred callback, or an event fed to the loop, and then waited
+  likewise. A turn that has one of the three now runs it and returns, as `listener::run_once_for()` did already. A turn run
+  from inside a coroutine resumes none, and waits as before; `run_once_for()` waits there too, where it returned at once,
+  again and again, for as long as another coroutine was ready.
+
 - **A deferred callback that runs the loop no longer waits for ever for what `defer()` delivers: the loop it runs
   drains the deferred queue (Huly QB-1246).** In 3.3.0 a callback given to `defer()` that waited with `run_sync()`,
   `run_until()` or a module's `await()` never saw what `defer()` delivers, such as a refused connect. Now:
