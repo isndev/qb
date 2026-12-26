@@ -1933,8 +1933,13 @@ policy.
   the coroutine: `std::bad_alloc` is thrown where the coroutine is made, by `spawn()`, which leaves the task with its
   caller, or, for a coroutine type of the program, at its first `co_await` that can wait. A place costs 32 bytes on a 64-bit
   build, in blocks that double, given back once the queue itself has grown that far; a coroutine whose frame comes from the
-  pool costs nothing more. A `co_await` whose registration is refused throws before anything is armed. The place is taken
-  on the thread that makes the coroutine: a task made on one thread and spawned on another has none where it runs.
+  pool costs nothing more. One whose frame comes from the system pays for its place: 374 instructions then 390 for a
+  coroutine spawned among 1000, 499 then 521 among 5000 (clang 19, x86-64). The end of a spawned coroutine, which
+  could be refused memory too, asks for none; a frame of the program's own type handed to `defer_frame_destruction()` is
+  destroyed after the spawned ones of the same pass, no longer among them, and one that waits gives it its place where
+  the memory of a longer list is refused. A `co_await` whose registration is refused throws before anything is
+  armed. The place is taken on the thread that makes the coroutine: a task made on one thread and spawned on another
+  has none where it runs.
 - **A coroutine type of the program may be destroyed at any moment of a wait, its wake queued too (Huly QB-1292).** A wait
   of qb wakes its coroutine by queuing it, and the loop resumes it later. Destroyed in between -- by the code that
   cancelled it, by another coroutine of the same pass --, a `task` leaves the queue; a coroutine of another type stayed

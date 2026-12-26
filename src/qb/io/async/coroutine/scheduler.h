@@ -377,8 +377,27 @@ public:
     insert(void *p, wake_buffer<void *> *spare = nullptr) {
         if (!p)
             return false;
-        if ((std::size_t{_count} + 1) * 2 > _cap && !grow(p, spare))
+        if (!has_room() && !grow(p, spare))
             return false;
+        return put(p);
+    }
+
+    /// One more entry asks for no memory.
+    [[nodiscard]] bool
+    has_room() const noexcept {
+        return (std::size_t{_count} + 1) * 2 <= _cap;
+    }
+
+    /// Make room for `p`, or throw with nothing changed. An entry already there needs none.
+    void
+    make_room(void *p, wake_buffer<void *> *spare = nullptr) {
+        if (!has_room())
+            (void) grow(p, spare);
+    }
+
+    /// `insert()` where there is room, or `p` is there already.
+    QB_GNU_ALWAYS_INLINE bool
+    put(void *p) noexcept {
         std::size_t i = home(p);
         for (;; i = (i + 1) & _mask) {
             void *const s = _tab[i];
@@ -547,7 +566,7 @@ public:
      */
     CoroutineScheduler() {
         prepare(detail::wake_budget::bound);
-        reserve_completions(owned_count());
+        frames_to_destroy_.reserve(8); // one place at least, whatever is refused later (defer_destroy())
         next_ = std::exchange(detail::wake_budget::first, this);
         detail::track_live_scheduler(this, true);
     }
@@ -599,26 +618,8 @@ private:
         ready_queue_.clear();
         forgotten_.clear();
         in_flight_.clear();
+        drop_completed(); // what the last pass's destructors left
         detail::track_live_scheduler(this, false);
-    }
-
-    static std::size_t
-    owned_count() noexcept {
-        std::size_t total = 0;
-        for (auto *s = detail::wake_budget::first; s; s = s->next_)
-            total += s->owned_frames_.size();
-        return total;
-    }
-
-    // Completed frames may be handed to any scheduler on this thread. Count
-    // null entries too, since cancellation leaves the other indices intact.
-    void
-    reserve_completions(std::size_t outstanding) {
-        auto const need = frames_to_destroy_.size() + outstanding;
-        if (need > UINT32_MAX)
-            throw std::bad_alloc{};
-        if (need > frames_to_destroy_.capacity())
-            frames_to_destroy_.reserve(std::max(need, 2 * frames_to_destroy_.capacity()));
     }
 
     // A live address has at most one entry here. Each asynchronous system
@@ -711,8 +712,8 @@ private:
     abandon_everything(coroutine_abandon_reason why) noexcept {
         const std::size_t abandoned = owned_frames_.size();
         QB_SCHED_TRACE("  abandoning %zu owned coroutine(s), NOT destroying them", abandoned);
-        ready_queue_.clear();       // queued, never resumed: dropped, not destroyed
-        frames_to_destroy_.clear(); // completed, at their final suspension: their parameters are not destroyed either
+        ready_queue_.clear(); // queued, never resumed: dropped, not destroyed
+        drop_completed();     // completed, at their final suspension: their parameters are not destroyed either
         suspended_coroutines_.clear();
         in_flight_.clear();
         owned_frames_.clear();
@@ -744,16 +745,13 @@ private:
         }
         QB_SCHED_TRACE("  drained ready_queue: %zu items", ready_drained);
         (void) ready_drained;
-        // Destroy the spawned frames a final run_ready() did not drain, one popped at a time: a destruction may cancel,
-        // null or defer another, which a range-for read past. One another live scheduler owns leaves its set (Huly QB-1243).
-        for (std::size_t deferred = frames_to_destroy_.size(); deferred != 0 && !frames_to_destroy_.empty(); --deferred) {
-            std::coroutine_handle<> const h = frames_to_destroy_.back();
-            frames_to_destroy_.pop_back();
-            if (h && owned_frames_.erase(h.address()) == 0)
-                scrub_elsewhere(this, h, false); // deferred once, here: in no other deferred list
-            if (h)
-                h.destroy();
-        }
+        // Destroy the spawned frames a final run_ready() did not drain, those that waited when this began: a destruction
+        // may cancel or defer another. One another live scheduler owns leaves its set (Huly QB-1243).
+        std::size_t waiting = frames_to_destroy_.size();
+        for (auto const *frame = completed_; frame; frame = frame->next_completed_)
+            ++waiting;
+        for (; waiting != 0 && has_completed(); --waiting)
+            destroy_one_completed();
         // A frame still registered as suspended is not this scheduler's (destroy_all_suspended() ran first): it is
         // its task's, and its registration is dropped, unreported. The dedup set keeps what a destruction queued
         // meanwhile: forget() counts a queued frame's entry, which stays and is skipped unread by the drain.
@@ -819,8 +817,8 @@ public:
      *    `spawn`/`spawn_tracked` and not yet reclaimed): a freed handle is not owned, so a
      *    stale handle is safe. A frame that completed is owned until the drain that frees it:
      *    it is freed here, once (callers gate on a shared "done" flag anyway).
-     *  - O(1) here: it touches the frame's own entries -- owned / suspended / in-flight; its deferred-destroy
-     *    entry, found by the index its promise kept, is nulled; a ready-queue entry stays, counted, and the drain
+     *  - O(1) here: it touches the frame's own entries -- owned / suspended / in-flight; completed, it leaves the
+     *    list it waits in by the links it holds; a ready-queue entry stays, counted, and the drain
      *    that reaches it makes one probe of that count a pop until the last such entry is popped (at most one probe
      *    an entry of that drain) -- all BEFORE freeing the frame: no drain can resume or re-destroy it.
      *    Only a refused count-table growth needs a scan to clear the queued slot.
@@ -846,20 +844,17 @@ public:
         // scheduler's, or another's, current when its waker fired (Huly QB-1245). Scrub them before freeing it, so no
         // later run_ready() resumes a destroyed handle.
         forget(h);
-        // Completed (owned, so alive: done() may be read), it waits in the deferred destructions of the scheduler that
-        // was current then, owned until that drain (Huly QB-1243): out of this scheduler's list by the index its promise
-        // kept -- the list is never searched -- else out of another's (scrub_elsewhere), so no drain frees it again. Not
-        // completed, it is in no deferred list.
-        const bool completed     = h.done();
-        const bool deferred_here = completed && take_deferred(h);
+        // Completed, it waits in the list of the scheduler that was current then, owned until that drain (Huly QB-1243):
+        // out of it by the links it holds, whichever scheduler's it is, so no drain frees it again.
+        leave_completed(h);
         if (!alone_on_its_thread()) [[unlikely]]
-            scrub_elsewhere(this, h, completed && !deferred_here); // completed elsewhere: its entry by the same index
-        // Freed now, as a reclaim always freed it, completed or not: the deferred entry it had is null or gone.
+            scrub_elsewhere(this, h);
+        // Freed now, as a reclaim always freed it, completed or not.
         h.destroy();
     }
 
-private: // `h` out of the thread's other schedulers: queues (Huly QB-1245), ownership, deferred list (QB-1243). At the end.
-    static void scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool deferred_elsewhere) noexcept;
+private: // `h` out of the thread's other schedulers: queues (Huly QB-1245), ownership (QB-1243). At the end.
+    static void scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h) noexcept;
     // The usual thread: this scheduler is its only one and the current one, so nobody else holds a frame. The one destroying
     // its frames, if any, is then this one too: it stands in the table to the end of its destructor, unless it found no slot.
     [[nodiscard]] bool alone_on_its_thread() const noexcept;
@@ -888,7 +883,7 @@ public:
      *    so there is no stale-address hazard (unlike `cancel_spawned`, which gates on
      *    ownership precisely because it is handed possibly-completed handles).
      *  - Only touches the non-owning containers (suspended / in-flight). An
-     *    awaited inner task is never in `owned_frames_` / `frames_to_destroy_` (those are for
+     *    awaited inner task is never in `owned_frames_` nor among the completed frames (those are
      *    spawned frames), so they are intentionally left alone.
      *
      * @param h A live handle owned by a `task<T>` the caller is about to destroy.
@@ -1038,7 +1033,7 @@ public:
      */
     void
     leave_queue(std::coroutine_handle<> h, std::uint32_t place) noexcept {
-        if (ready_queue_.holds(place)) [[unlikely]]
+        if (ready_queue_.may_hold(place)) [[unlikely]]
             forget_apart(h, place);
     }
 
@@ -1113,33 +1108,64 @@ public:
                 // awaited inner task — its own handle is never re-examined by
                 // this loop, so an inline destroy would miss it (frame leak).
                 // Instead a detached frame defers its own destruction at
-                // final_suspend (task<T>::final_awaiter) into frames_to_destroy_,
-                // which is drained below. Continuation/owned-by-task<T> frames
+                // final_suspend (task<void>'s final awaiter) into the completed frames,
+                // which are drained below. Continuation/owned-by-task<T> frames
                 // are freed by their owning task object, never here.
                 if (++count == max_count)
                     break;
             }
         }
 
-        if (!frames_to_destroy_.empty())
+        if (has_completed())
             drain_completed();
         return count;
     }
 
 private:
+    /// A completed frame waits here for its destruction.
+    [[nodiscard]] bool
+    has_completed() const noexcept {
+        return completed_ != nullptr || !frames_to_destroy_.empty();
+    }
+
+    // Destroy the completed frames, the last one first and each once, with those that a destruction completes.
+    // Out of line: inlined, it keeps a register or two from the loop that resumes.
     QB_NOINLINE void
     drain_completed() {
-        // Drain the spawned frames that reached final_suspend (suspended there, not running): each is freed once. One
-        // another live scheduler owns -- it finished here -- leaves that owner's set too (Huly QB-1243).
-        while (!frames_to_destroy_.empty()) {
-            auto h = frames_to_destroy_.back();
-            frames_to_destroy_.pop_back();
-            if (h) {
-                if (owned_frames_.erase(h.address()) == 0)
-                    scrub_elsewhere(this, h, false); // deferred once, here: in no other deferred list
-                h.destroy();
-            }
-        }
+        do {
+            while (completed_)
+                destroy_last_completed();
+            if (!frames_to_destroy_.empty()) [[unlikely]]
+                destroy_one_completed();
+        } while (has_completed());
+    }
+
+    QB_NOINLINE QB_COLD void
+    destroy_one_completed() {
+        if (completed_)
+            return destroy_last_completed();
+        auto const h = frames_to_destroy_.back();
+        frames_to_destroy_.pop_back();
+        destroy_completed_frame(h);
+    }
+
+    // It leaves the list before anything of it ends.
+    QB_GNU_ALWAYS_INLINE void
+    destroy_last_completed() {
+        completed_frame &frame = *completed_;
+        completed_             = frame.next_completed_;
+        if (completed_)
+            completed_->completed_in_ = &completed_;
+        frame.borrower_ = nullptr; // its destructor reads it
+        destroy_completed_frame(detail::handle_from_promise(frame));
+    }
+
+    // One another live scheduler owns -- it finished here -- leaves that owner's set too (Huly QB-1243).
+    QB_GNU_ALWAYS_INLINE void
+    destroy_completed_frame(std::coroutine_handle<> h) {
+        if (owned_frames_.erase(h.address()) == 0) [[unlikely]]
+            scrub_elsewhere(this, h);
+        h.destroy();
     }
 
 public:
@@ -1163,7 +1189,7 @@ public:
      */
     [[nodiscard]] bool
     has_work() const {
-        return !in_flight_.empty() || !frames_to_destroy_.empty();
+        return !in_flight_.empty() || has_completed();
     }
 
     /**
@@ -1316,29 +1342,20 @@ public:
         detail::flat_ptr_set owned_roots;
         owned_roots.swap(owned_frames_);
         owned_roots.for_each([this](void *addr) {
-            // A root at final_suspend may also sit in frames_to_destroy_; take it out
-            // of there first so the deferred-destroy drain never frees it a second time --
-            // and then FREE IT HERE. Such a root is `done()`, so the guard below would
-            // skip it, and with it gone from the deferred list nothing else would: a
-            // 192-byte frame leaked per spawned coroutine that completed between the last
-            // run_ready() drain and this teardown. That window was empty as long as a
-            // spawned coroutine could only complete inside run_ready(); it is not empty any
-            // more -- an `ask` reply resumes its frame inline from the handler that routed
-            // it (ask_awaiter::deliver_thunk), so a coroutine can reach final_suspend inside a
-            // core pass, and the actor it belongs to can die in that same pass.
-            // Found by the index its promise kept and nulled, never erased from the middle: the other entries' indices
-            // hold. O(1) a root.
-            auto       handle   = std::coroutine_handle<>::from_address(addr);
-            bool const deferred = handle && handle.done() && take_deferred(handle);
-            if (handle && (deferred || !handle.done())) {
-                // A stale ready entry -- a root resumed by hand rather than by run_ready(), so never popped, or one a
-                // waker queued in another live scheduler, current when it fired (Huly QB-1245) -- is forgotten before
-                // its frame goes: the drain skips it unread instead of calling done() on freed memory.
-                forget(handle);
-                scrub_elsewhere(this, handle, handle.done() && !deferred);
-                QB_SCHED_TRACE("destroy_all_suspended destroying owned root handle=%p", (void *) addr);
-                handle.destroy();
-            }
+            // A root at its final suspension may also wait among completed frames, here or in another scheduler: out of
+            // there first, by the links it holds, so that no drain frees it a second time -- and FREED HERE like the
+            // others, or nothing would. That window is not empty: an `ask` reply resumes its frame inline from the
+            // handler that routed it (ask_awaiter::deliver_thunk), so a coroutine can reach its end inside a core pass,
+            // and the actor it belongs to can die in that same pass.
+            auto const handle = std::coroutine_handle<>::from_address(addr);
+            leave_completed(handle);
+            // A stale ready entry -- a root resumed by hand rather than by run_ready(), so never popped, or one a
+            // waker queued in another live scheduler, current when it fired (Huly QB-1245) -- is forgotten before
+            // its frame goes: the drain skips it unread instead of calling done() on freed memory.
+            forget(handle);
+            scrub_elsewhere(this, handle);
+            QB_SCHED_TRACE("destroy_all_suspended destroying owned root handle=%p", (void *) addr);
+            handle.destroy();
         });
         if (owned_frames_.empty()) {
             owned_roots.clear();
@@ -1362,56 +1379,107 @@ public:
     }
 
     /**
-     * @brief Queue a completed detached (spawned) frame for destruction.
+     * @brief Queue a completed frame that nobody owns for destruction by the next drain.
      *
-     * Called from task<T>::final_suspend when a spawned coroutine finishes with
-     * no continuation to resume. The frame is suspended at final_suspend (it
-     * cannot destroy itself), so run_ready() destroys it on the current drain.
+     * For a coroutine type of the program: the end of a spawned `task<void>` does not come here, it links its own frame
+     * (`detail::defer_spawned_frame_destruction()`) and asks for no memory. The frame is suspended at its end (it cannot
+     * destroy itself), so run_ready() destroys it: in the drain that destroys the spawned coroutines that ended, after
+     * them, the last one queued first. Where the memory of a longer list is refused, the one that has waited longest is
+     * destroyed now and leaves its place: nothing is thrown at the end of a coroutine, which could not take it.
      */
     void
-    defer_destroy(std::coroutine_handle<> h) {
-        if (h) {
-            reserve_completions(owned_count() + 1);
-            frames_to_destroy_.push_back(h);
+    defer_destroy(std::coroutine_handle<> h) noexcept {
+        if (!h)
+            return;
+        std::coroutine_handle<> gives_its_place;
+        if (frames_to_destroy_.size() == frames_to_destroy_.capacity()) [[unlikely]] {
+            try {
+                frames_to_destroy_.reserve(2 * frames_to_destroy_.size());
+            } catch (std::bad_alloc const &) {
+                gives_its_place = frames_to_destroy_.front(); // the constructor made room for eight
+                frames_to_destroy_.erase(frames_to_destroy_.begin());
+            }
         }
+        frames_to_destroy_.push_back(h);
+        if (gives_its_place) [[unlikely]]
+            destroy_completed_frame(gives_its_place);
     }
 
 private:
     /// `forget()`, out of line: the end of a wait calls it for a coroutine resumed by its handle alone.
     QB_NOINLINE QB_COLD void
     forget_apart(std::coroutine_handle<> h, std::uint32_t place) noexcept {
+        ready_queue_.settle();
         if (h && in_flight_.contains(h.address()) && ready_queue_.at_or_before(h, place))
             forget(h);
     }
 
-    friend std::coroutine_handle<> detail::defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
-
-    /// `detail::defer_spawned_frame_destruction()` with no scheduler bound here, or no room left in its list. Out of line,
-    /// so that the end of a spawned coroutine is a leaf.
-    QB_NOINLINE static std::coroutine_handle<>
-    defer_spawned_apart(std::coroutine_handle<> handle, std::uint32_t &at) noexcept {
-        auto *sched = current_ptr();
-        if (!sched) {
-            if (detail::thread_loop_gone())
-                return std::noop_coroutine(); // finished after the thread's loop: its owner keeps the frame, and counts it
-            sched = &detail::bind_thread_scheduler();
-        }
-        assert(sched->frames_to_destroy_.size() < sched->frames_to_destroy_.capacity());
-        at = static_cast<std::uint32_t>(sched->frames_to_destroy_.size());
-        sched->frames_to_destroy_.push_back(handle);
-        return std::noop_coroutine();
+    /// Room for one more spawned coroutine wherever `spawn_tracked()` enters it, or an exception and nothing entered.
+    /// Out of line: inlined, it keeps `spawn_tracked()` itself from being.
+    QB_NOINLINE void
+    make_room_to_spawn(std::coroutine_handle<> h) {
+        owned_frames_.make_room(h.address());
+        if (in_flight_.contains(h.address()))
+            return;
+        in_flight_.make_room(h.address());
+        ready_queue_.make_room(h, *this);
     }
 
-    /// A completed frame this scheduler owns -- a task<void>'s: spawn() takes no other -- out of its deferred
-    /// destructions, nulled in place (a drain skips a null), when the index its promise kept names it there. O(1).
-    /// False when this list does not hold it (it completed while another scheduler was current).
-    [[nodiscard]] bool
-    take_deferred(std::coroutine_handle<> h) noexcept {
-        auto const at = std::coroutine_handle<task<void>::promise_type>::from_address(h.address()).promise().deferred_at_;
-        if (at >= frames_to_destroy_.size() || frames_to_destroy_[at] != h)
-            return false;
-        frames_to_destroy_[at] = {};
-        return true;
+    friend std::coroutine_handle<> detail::defer_spawned_frame_destruction(std::coroutine_handle<> handle) noexcept;
+
+    using completed_frame = task<void>::promise_type;
+
+    static completed_frame &
+    completed_of(std::coroutine_handle<> h) noexcept {
+        return detail::promise_of(task<void>::handle_type::from_address(h.address()));
+    }
+
+    /// The end of a spawned coroutine: its frame waits here for a drain, linked through its own promise.
+    void
+    enter_completed(completed_frame &frame) noexcept {
+        if (completed_)
+            completed_->completed_in_ = &frame.next_completed_;
+        frame.next_completed_ = completed_;
+        frame.completed_in_   = &completed_;
+        frame.deferred_       = true;
+        completed_            = &frame;
+    }
+
+    /// A completed frame leaves the list it waits in, this scheduler's or another's: O(1), nothing is searched. The two
+    /// links read again as what they are the rest of the time, null. No-op for a frame that waits in none.
+    static void
+    leave_completed(completed_frame &frame) noexcept {
+        if (!frame.deferred_)
+            return;
+        completed_frame *const next = frame.next_completed_;
+        *frame.completed_in_        = next;
+        if (next)
+            next->completed_in_ = frame.completed_in_;
+        frame.deferred_     = false;
+        frame.continuation_ = nullptr;
+        frame.borrower_     = nullptr;
+    }
+
+    static void
+    leave_completed(std::coroutine_handle<> owned) noexcept {
+        leave_completed(completed_of(owned));
+    }
+
+    /// The completed frames are let go, not destroyed: each may still have an owner, which must not find this list.
+    void
+    drop_completed() noexcept {
+        while (completed_)
+            leave_completed(*completed_);
+        frames_to_destroy_.clear();
+    }
+
+    /// `detail::defer_spawned_frame_destruction()` with no scheduler bound here. Out of line, so that the end of a
+    /// spawned coroutine is a leaf.
+    QB_NOINLINE static std::coroutine_handle<>
+    defer_spawned_apart(std::coroutine_handle<> handle) noexcept {
+        if (!detail::thread_loop_gone()) // finished after the thread's loop: its owner keeps the frame, and counts it
+            detail::bind_thread_scheduler().enter_completed(completed_of(handle));
+        return std::noop_coroutine();
     }
 
     /**
@@ -1458,11 +1526,11 @@ private:
         }
         [[nodiscard]] bool
         empty() const noexcept {
-            return size_ == 0;
+            return head_ == tail_;
         }
         [[nodiscard]] std::size_t
         tail() const noexcept {
-            return head_ + size_;
+            return tail_;
         }
         [[nodiscard]] bool
         before(std::size_t end) const noexcept {
@@ -1475,19 +1543,32 @@ private:
         void
         pop_front() noexcept {
             ++head_;
-            --size_;
+            ++floor_;
         }
         void
         push_back(std::coroutine_handle<> h, CoroutineScheduler &scheduler) {
-            if (size_ == cap_)
+            make_room(h, scheduler);
+            put(h);
+        }
+        /// One more entry asks for no memory.
+        [[nodiscard]] bool
+        has_room() const noexcept {
+            return tail_ - head_ != cap_;
+        }
+        void
+        make_room(std::coroutine_handle<> h, CoroutineScheduler &scheduler) {
+            if (!has_room())
                 grow(scheduler, h);
-            buf_[tail() & mask_] = {h, tail()};
-            ++size_;
+        }
+        void
+        put(std::coroutine_handle<> h) noexcept {
+            buf_[tail_ & mask_] = {h, tail_};
+            ++tail_;
         }
         void
         clear() noexcept {
-            head_ += size_;
-            size_ = 0;
+            head_ = tail_;
+            settle();
         }
         /// An entry's place: how many were queued before it since the ring was built, its low 32 bits. The ring growing,
         /// turning or compacting does not change it.
@@ -1495,11 +1576,15 @@ private:
         last_place() const noexcept {
             return static_cast<std::uint32_t>(tail() - 1);
         }
-        // A duplicate may keep a later ticket than its own. Include the
-        // gaps between surviving tickets until the head passes them.
+        /// False once the entry at `place` was taken: one comparison, for every wait asks as it ends. True for the others,
+        /// and for some that were taken: those a compaction left below the first entry, until settle().
         [[nodiscard]] bool
-        holds(std::uint32_t place) const noexcept {
-            return !empty() && static_cast<std::uint32_t>(last_place() - place) <= last_place() - static_cast<std::uint32_t>(front().place);
+        may_hold(std::uint32_t place) const noexcept {
+            return static_cast<std::int32_t>(place - floor_) >= 0;
+        }
+        void
+        settle() noexcept {
+            floor_ = static_cast<std::uint32_t>(empty() ? tail_ : front().place);
         }
         // A hand resume can leave a wake behind. An earlier ticket cannot withdraw a newer wake at the same address.
         bool
@@ -1540,7 +1625,6 @@ private:
                 if (item.handle)
                     buf_[--out & mask_] = item;
             }
-            size_ = tail() - out;
             head_ = out;
         }
 
@@ -1553,7 +1637,7 @@ private:
                 next = static_cast<ready_item *>(::operator new[](ncap * sizeof(ready_item)));
             } catch (std::bad_alloc const &) {
                 compact(scheduler);
-                if (size_ < cap_)
+                if (has_room())
                     return;
                 if (spare_.capacity < ncap) {
                     // A program may also queue a raw handle that never waited
@@ -1570,11 +1654,12 @@ private:
             cap_  = ncap;
             mask_ = ncap - 1;
         }
-        ready_item                     *buf_  = nullptr;
-        std::size_t                     cap_  = 0;
-        std::size_t                     mask_ = 0;
-        std::size_t                     head_ = 0; ///< Free-running, never set back.
-        std::size_t                     size_ = 0;
+        ready_item                     *buf_   = nullptr;
+        std::size_t                     cap_   = 0;
+        std::size_t                     mask_  = 0;
+        std::size_t                     head_  = 0; ///< Free-running, as `tail_`: the place of the next entry.
+        std::size_t                     tail_  = 0;
+        std::uint32_t                   floor_ = 0; ///< no entry has a lower place; `head_`, but after a compaction
         detail::wake_buffer<ready_item> spare_;
     };
 
@@ -1747,6 +1832,24 @@ private:
             }
             return first_ != p && others_.insert(p, &spare_);
         }
+        /// As in the set below: room for one more, made or refused, then an entry that asks for nothing.
+        [[nodiscard]] bool
+        has_room() const noexcept {
+            return others_.has_room() || empty();
+        }
+        void
+        make_room(void *p) {
+            if (!empty() && first_ != p)
+                others_.make_room(p, &spare_);
+        }
+        QB_GNU_ALWAYS_INLINE bool
+        put(void *p) noexcept {
+            if (empty()) [[likely]] {
+                first_ = p;
+                return true;
+            }
+            return first_ != p && others_.put(p);
+        }
         QB_GNU_ALWAYS_INLINE bool
         erase(void *p) noexcept {
             if (first_ == p) {
@@ -1772,10 +1875,12 @@ private:
     // Accessed only from the VirtualCore thread — no mutex needed.
     detail::flat_ptr_set suspended_coroutines_;
 
-    // Detached (spawned) frames that reached final_suspend and must be destroyed
-    // by the scheduler on the current run_ready() drain. A completing detached
-    // coroutine cannot destroy its own frame from inside final_suspend (it is
-    // suspended in it), so it queues its handle here instead.
+    // The spawned frames that reached their final suspension and that the run_ready() drain has to destroy, the last one
+    // first. A coroutine cannot destroy its own frame from there (it is suspended in it): it links it here, and its
+    // promise holds the link to the next, so that no end of a coroutine asks for memory.
+    completed_frame *completed_ = nullptr;
+
+    // The same for coroutine types of the program, handed to defer_destroy().
     std::vector<std::coroutine_handle<>> frames_to_destroy_;
 
     // Re-entrancy guard for run_ready(). Set to true for the
@@ -1906,15 +2011,14 @@ defer_frame_destruction(std::coroutine_handle<> handle) noexcept {
 }
 
 namespace detail {
-/// defer_frame_destruction() for a spawned task<void>, keeping the frame's index in that scheduler's deferred
-/// destructions in `at` (its promise's), which CoroutineScheduler::cancel_spawned() reads. Declared in task.h.
+/// defer_frame_destruction() for a spawned task<void>, whose promise holds the links of the list it waits in: what lets
+/// CoroutineScheduler::cancel_spawned() take it out without searching. Declared in task.h.
 inline std::coroutine_handle<>
-defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept {
+defer_spawned_frame_destruction(std::coroutine_handle<> handle) noexcept {
     auto *const sched = CoroutineScheduler::current_ptr();
-    if (sched == nullptr || sched->frames_to_destroy_.size() == sched->frames_to_destroy_.capacity()) [[unlikely]]
-        return CoroutineScheduler::defer_spawned_apart(handle, at);
-    at = static_cast<std::uint32_t>(sched->frames_to_destroy_.size());
-    sched->frames_to_destroy_.push_back(handle);
+    if (sched == nullptr) [[unlikely]]
+        return CoroutineScheduler::defer_spawned_apart(handle);
+    sched->enter_completed(CoroutineScheduler::completed_of(handle));
     return std::noop_coroutine();
 }
 } // namespace detail
@@ -1976,18 +2080,13 @@ CoroutineScheduler::spawn_tracked(task<void> &&t) {
     if (!handle)
         return {};
 
-    // A completing root may defer to any current scheduler. Do all fallible
-    // preparation while the task still owns its frame.
-    auto const roots = owned_count() + 1;
-    for (auto *s = detail::wake_budget::first; s; s = s->next_)
-        s->reserve_completions(roots);
-    owned_frames_.insert(handle.address());
-    try {
-        schedule_resume(handle);
-    } catch (...) {
-        owned_frames_.erase(handle.address());
-        throw;
-    }
+    // All that can be refused comes first, while the task still owns its frame.
+    void *const frame = handle.address();
+    if (!owned_frames_.has_room() || !in_flight_.has_room() || !ready_queue_.has_room()) [[unlikely]]
+        make_room_to_spawn(handle);
+    owned_frames_.put(frame);
+    if (in_flight_.put(frame)) // else queued already: it keeps its place
+        ready_queue_.put(handle);
     // Nobody owns the frame from here: its end hands it to the scheduler current then.
     detail::promise_of(handle).spawned_ = true;
     (void) t.detach();
@@ -2143,9 +2242,7 @@ namespace detail {
 struct foreign_place {
     bool counted = false;
 
-    foreign_place() = default;
-    foreign_place(foreign_place &&other) noexcept
-        : counted(std::exchange(other.counted, false)) {}
+    foreign_place()                                 = default;
     foreign_place(foreign_place const &)            = delete;
     foreign_place &operator=(foreign_place const &) = delete;
 
@@ -2188,9 +2285,26 @@ struct foreign_place {
         }
     }
 
-    ~foreign_place() {
-        if (counted)
-            wake_budget::release();
+    /// The coroutine goes with its wake queued, or not: the wake leaves the queue, then the place is given back. Out of
+    /// line, for a coroutine of qb never comes here.
+    QB_NOINLINE QB_COLD void
+    give_back(std::coroutine_handle<> h) noexcept {
+        if (h)
+            forget_frame_if_current(h);
+        wake_budget::release();
+        counted = false;
+    }
+};
+
+/// The same, given back by its own destructor.
+struct held_foreign_place : foreign_place {
+    held_foreign_place() = default;
+    held_foreign_place(held_foreign_place &&other) noexcept {
+        counted = std::exchange(other.counted, false);
+    }
+    ~held_foreign_place() {
+        if (counted) [[unlikely]]
+            give_back({});
     }
 };
 
@@ -2222,17 +2336,22 @@ struct foreign_wait {
 
     void
     resumed() noexcept {
-        if (handle) {
-            handle = {};
-            wake_budget::release();
-        }
+        if (handle) [[unlikely]]
+            give_back(false);
     }
 
     ~foreign_wait() {
-        if (handle) {
-            forget_frame_if_current(handle);
-            wake_budget::release();
-        }
+        if (handle) [[unlikely]]
+            give_back(true);
+    }
+
+private:
+    /// Out of line, as foreign_place's: a coroutine of qb never comes here.
+    QB_NOINLINE QB_COLD void
+    give_back(bool still_waiting) noexcept {
+        if (auto const h = std::exchange(handle, {}); still_waiting)
+            forget_frame_if_current(h);
+        wake_budget::release();
     }
 };
 
@@ -2246,8 +2365,8 @@ struct queued_wait {
     foreign_place           foreign{};
 
     ~queued_wait() {
-        if (foreign.counted && handle)
-            forget_frame_if_current(handle);
+        if (foreign.counted) [[unlikely]]
+            foreign.give_back(handle);
     }
 
     QB_GNU_ALWAYS_INLINE void
@@ -2392,23 +2511,18 @@ CoroutineScheduler::alone_on_its_thread() const noexcept {
 }
 
 /**
- * Every other scheduler of the thread that may hold `h` forgets it. Each drops it from its queues and sets
- * (Huly QB-1245), from its ownership set and from its deferred destructions (Huly QB-1243): a root completes
- * where it was resumed, and its destruction is deferred to the scheduler current then, so its owner keeps a
- * handle the other one frees, or the other one an entry its owner frees. Found by the index the frame's
- * promise kept, never searched; nulled, not erased: a drain skips a null.
+ * Every other scheduler of the thread that may hold `h` forgets it: each drops it from its queues and sets (Huly
+ * QB-1245) and from its ownership set (Huly QB-1243) -- a root completes where it was resumed, and waits for its
+ * destruction in the scheduler current then, so that one frees a frame another owns. The list it waits in is no other's
+ * business: the frame holds its own links.
  */
 QB_NOINLINE inline void // out of line: run_ready()'s drain calls it on its foreign path only
-CoroutineScheduler::scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h, bool deferred_elsewhere) noexcept {
+CoroutineScheduler::scrub_elsewhere(CoroutineScheduler const *self, std::coroutine_handle<> h) noexcept {
     for (auto *other = detail::wake_budget::first; other; other = other->next_) {
         if (other == self)
             continue;
         other->forget(h);
         other->owned_frames_.erase(h.address());
-        // A completed spawned frame waits in ONE deferred list, the one current when it completed, at the index its
-        // promise kept: take_deferred() checks that entry in each list and nulls it where it names h. O(1) a list.
-        if (deferred_elsewhere)
-            (void) other->take_deferred(h);
     }
 }
 

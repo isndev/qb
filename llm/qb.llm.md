@@ -915,8 +915,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   from construction of a later scheduler. For a program's own promise, the first qb wait that can queue the frame
   reserves at suspension, and the awaiter takes a queued wake back if the frame is destroyed before it runs (3.4).
   Catch failures of that reservation or wait registration at `co_await`. A refused `spawn`
-  leaves ownership with the caller. A wake with a reserved place survives refused growth. On 64-bit builds allow
-  32 bytes per reserved place per scheduler before rounding, plus 8 bytes per deferred completion slot.
+  leaves ownership with the caller. A wake with a reserved place survives refused growth; the end of a coroutine
+  asks for no memory. On 64-bit builds allow 32 bytes per reserved place per scheduler before rounding.
   The next reservation check frees a spare when the active buffer covers the bound.
 - **An over-aligned object in a coroutine frame is at its alignment only if the frame's `operator new` returns blocks
   aligned for it** — C++20 does not align a frame: GCC, clang and clang-cl lay it out from what `operator new(size)`

@@ -45,12 +45,14 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <atomic>
 #include <coroutine>
 #include <cstdint>
 #include <deque>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
@@ -1191,9 +1193,9 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedTearsDownMixedFrames) {
 }
 
 /**
- * @test defer_destroy() drains on the next run_ready()
- * @brief A spawned coroutine completing via symmetric transfer hands its frame to defer_destroy.
- *        run_ready() then frees it on its deferred-destroy drain. The live-frame counter
+ * @test A completed frame is freed by the next run_ready()
+ * @brief A spawned coroutine completing via symmetric transfer hands its frame to its scheduler.
+ *        run_ready() then frees it on its drain of the completed frames. The live-frame counter
  *        returning to baseline after that drain verifies reclamation.
  */
 TEST_F(CoroutineSchedulerTests, DeferDestroyDrainsCompletedFrame) {
@@ -1204,7 +1206,7 @@ TEST_F(CoroutineSchedulerTests, DeferDestroyDrainsCompletedFrame) {
     auto              done_ptr = &done;
 
     // A spawned root that awaits an inner task: it reaches final_suspend via symmetric transfer,
-    // so its frame is reclaimed only through the defer_destroy / frames_to_destroy_ drain.
+    // so its frame is reclaimed only through the drain of the completed frames.
     coro_scheduler().spawn([done_ptr]() -> task<void> {
         auto inner = []() -> task<int> {
             co_return 7;
@@ -1219,7 +1221,7 @@ TEST_F(CoroutineSchedulerTests, DeferDestroyDrainsCompletedFrame) {
 
     // After the drain that completed it, the deferred frame is freed and the counter is back to baseline.
     const long after = detail::CoroutineFrameAllocator::live_frames;
-    EXPECT_EQ(after, baseline) << "defer_destroy drain leaked " << (after - baseline) << " frame(s)";
+    EXPECT_EQ(after, baseline) << "the drain leaked " << (after - baseline) << " frame(s)";
     EXPECT_EQ(sched.active_count(), 0u);
 }
 
@@ -1378,13 +1380,13 @@ TEST_F(CoroutineSchedulerTests, DestructorDestroysOwnedReadyHandle) {
 }
 
 /**
- * @test ~CoroutineScheduler drains frames_to_destroy_ at teardown
+ * @test ~CoroutineScheduler frees the completed frames at teardown
  * @brief Destructor deferred-destroy drain (drain_for_teardown) — the branch that frees
  *        a completed spawned frame that no final run_ready() reclaimed.
  *
  * We spawn_tracked a trivial `co_return` frame and resume it ONCE *outside* run_ready().
  * It reaches final_suspend and, because our standalone scheduler is the TLS current, hands
- * itself to `defer_frame_destruction` → it lands in frames_to_destroy_ AND stays in
+ * itself over → it waits among the completed frames AND stays in
  * owned_frames_ (no run_ready() runs to drain it). Destroying the scheduler then exercises
  * the teardown loop at 175-181, which erases it from owned_frames_ and frees the frame.
  */
@@ -1404,7 +1406,7 @@ TEST_F(CoroutineSchedulerTests, DestructorDrainsDeferredDestroyFrames) {
         ASSERT_TRUE(h.done()) << "frame should be parked at final_suspend after one resume";
         EXPECT_GT(detail::CoroutineFrameAllocator::live_frames, baseline)
             << "the completed-but-undrained frame must still be alive before teardown";
-        // standalone dies here: the frames_to_destroy_ teardown loop frees it.
+        // standalone dies here: its teardown frees the completed frame.
     }
 
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "destructor failed to drain the deferred-destroy frame";
@@ -1413,16 +1415,16 @@ TEST_F(CoroutineSchedulerTests, DestructorDrainsDeferredDestroyFrames) {
 }
 
 /**
- * @test cancel_spawned() scrubs a handle out of frames_to_destroy_ before freeing it
+ * @test cancel_spawned() takes a frame out of the completed ones before freeing it
  * @brief The defensive deferred-destroy scrub in cancel_spawned: a frame already at
  *        final_suspend (so it is owned AND queued
- *        for deferred destruction) must be removed from frames_to_destroy_ when
+ *        for destruction) must leave the list it waits in when
  *        cancel_spawned frees it, so no later drain double-frees it.
  *
  * Construction: spawn_tracked + one manual resume parks the frame at final_suspend with the
  * standalone scheduler as TLS current, so it is simultaneously in owned_frames_ and
- * frames_to_destroy_. cancel_spawned() then passes the ownership gate, finds it in
- * frames_to_destroy_, and destroys it exactly once.
+ * among the completed frames. cancel_spawned() then passes the ownership gate, takes it
+ * out of there, and destroys it exactly once.
  */
 TEST_F(CoroutineSchedulerTests, CancelSpawnedScrubsDeferredDestroyEntry) {
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
@@ -1436,8 +1438,8 @@ TEST_F(CoroutineSchedulerTests, CancelSpawnedScrubsDeferredDestroyEntry) {
     ASSERT_TRUE(h.done());
     EXPECT_GT(detail::CoroutineFrameAllocator::live_frames, baseline) << "frame should be alive and queued for deferred destruction";
 
-    // The owned + deferred frame: cancel_spawned passes the ownership gate, scrubs it from
-    // frames_to_destroy_ (line 296), and frees it once.
+    // The owned, completed frame: cancel_spawned passes the ownership gate, takes it out of
+    // the list it waits in, and frees it once.
     standalone.cancel_spawned(h);
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "cancel_spawned failed to free the deferred frame";
 
@@ -1449,10 +1451,10 @@ TEST_F(CoroutineSchedulerTests, CancelSpawnedScrubsDeferredDestroyEntry) {
 }
 
 /**
- * @test destroy_all_suspended() frees an owned root it scrubs out of frames_to_destroy_
- * @brief The owned-root cascade's deferred-destroy scrub — an owned root that already reached
- *        final_suspend is BOTH in owned_frames_ and frames_to_destroy_. The cascade erases it
- *        from frames_to_destroy_ (so the deferred drain can never re-free it) and, because the
+ * @test destroy_all_suspended() frees an owned root that waits among the completed frames
+ * @brief The owned-root cascade — an owned root that already reached
+ *        final_suspend is BOTH in owned_frames_ and among the completed frames. The cascade
+ *        takes it out of there (so the drain can never re-free it) and, because the
  *        scheduler OWNS that frame and nothing else will ever free it, destroys it right there:
  *        a `done()` root is exactly what a completed spawned coroutine looks like, and until
  *        3.2 the cascade's `!handle.done()` guard declined it — a frame leaked per spawned
@@ -1464,7 +1466,7 @@ TEST_F(CoroutineSchedulerTests, CancelSpawnedScrubsDeferredDestroyEntry) {
  *        ASan first).
  *
  * NOTE on the ready queue: we resume the frame manually (h.resume()) instead of via run_ready()
- * to land it in frames_to_destroy_ WITHOUT draining it (run_ready() would free it on the same
+ * to have it wait there WITHOUT draining it (run_ready() would free it on the same
  * tick). That manual path bypasses the ready-queue pop, so a stale (done) ready entry for the
  * frame survives into destroy_all_suspended(), which must scrub it too: a later run_ready()
  * would otherwise call done() on freed memory. The contract pinned here is the whole of it —
@@ -1475,7 +1477,7 @@ TEST_F(CoroutineSchedulerTests, CancelSpawnedScrubsDeferredDestroyEntry) {
  * @test has_work() sees a deferred frame and run_ready() frees it without resuming anything
  * @brief A spawned coroutine that completes OUTSIDE run_ready() — an `ask` reply resumes it
  *        inline from the handler that routed the reply (QB-185) — leaves its frame in
- *        frames_to_destroy_ with nothing in the ready queue. `has_ready()` is false, so a
+ *        its scheduler with nothing in the ready queue. `has_ready()` is false, so a
  *        listener gating its `run()` on it would never drain the list and the frame would
  *        wait for the teardown; `has_work()` is what `listener::has_work()` asks instead,
  *        and it is true until a `run_ready()` turn — which resumes nothing — has freed it.
@@ -1522,11 +1524,11 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedScrubsOwnedRootFromDeferredDe
 
     auto h = standalone.spawn_tracked(trivial_completion_coro());
     ASSERT_TRUE(h);
-    h.resume(); // -> final_suspend: owned AND in frames_to_destroy_ (NOT drained — manual resume)
+    h.resume(); // -> final_suspend: owned AND among the completed frames (NOT drained — manual resume)
     ASSERT_TRUE(h.done());
     EXPECT_GT(detail::CoroutineFrameAllocator::live_frames, baseline) << "the completed frame is still allocated (deferred)";
 
-    // The cascade snapshots owned_frames_, scrubs this addr out of frames_to_destroy_ AND out of
+    // The cascade snapshots owned_frames_, takes this one out of the completed frames AND out of
     // the ready queue, then destroys it: the scheduler owns it and nobody else can.
     standalone.destroy_all_suspended();
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "owned-root scrub path leaked the frame";
@@ -1536,6 +1538,138 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedScrubsOwnedRootFromDeferredDe
     EXPECT_EQ(standalone.run_ready(), 0u) << "nothing ready after the cascade";
     EXPECT_EQ(standalone.active_count(), 0u);
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline);
+}
+
+namespace scheduler_lifecycle_test {
+/// What the frame of a spawned coroutine holds: its destruction is counted, and may do something.
+struct Kept {
+    int                  *destroyed;
+    std::function<void()> at_the_end{};
+
+    Kept(int &count, std::function<void()> then = {})
+        : destroyed(&count)
+        , at_the_end(std::move(then)) {}
+    Kept(Kept &&other) noexcept
+        : destroyed(std::exchange(other.destroyed, nullptr))
+        , at_the_end(std::move(other.at_the_end)) {}
+    ~Kept() {
+        if (destroyed) {
+            ++*destroyed;
+            if (at_the_end)
+                at_the_end();
+        }
+    }
+};
+
+inline task<void>
+holds(Kept) {
+    co_return;
+}
+
+/// A coroutine `owner` spawned, resumed to its end by hand: it waits in the list of the scheduler current here.
+inline auto
+completed(CoroutineScheduler &owner, Kept kept) {
+    auto const h = owner.spawn_tracked(holds(std::move(kept)));
+    h.resume();
+    EXPECT_TRUE(h.done());
+    return h;
+}
+} // namespace scheduler_lifecycle_test
+
+/**
+ * @test A completed frame leaves the list it waits in from any place, whichever scheduler's it is
+ * @brief The frames link each other: each order of cancellation of three among four, the drain or the teardown for the
+ *        fourth, in the owner's list and in another scheduler's. Each frame is destroyed once.
+ */
+TEST_F(CoroutineSchedulerTests, ACompletedFrameLeavesItsListFromAnyPlace) {
+    using namespace scheduler_lifecycle_test;
+    for (bool const elsewhere : {false, true})
+        for (bool const drained : {false, true}) {
+            int order[4]{0, 1, 2, 3};
+            do {
+                SCOPED_TRACE("order " + std::to_string(order[0]) + std::to_string(order[1]) + std::to_string(order[2]) + ", "
+                             + (elsewhere ? "another scheduler's list, " : "the owner's list, ") + (drained ? "drained" : "torn down"));
+                int                destroyed[4]{};
+                CoroutineScheduler owner;
+                {
+                    CoroutineScheduler                             other;
+                    CoroutineScheduler                            &current = elsewhere ? other : owner;
+                    ScopedCurrentScheduler                         guard{current};
+                    decltype(completed(owner, Kept{destroyed[0]})) h[4];
+                    for (int i = 0; i < 4; ++i)
+                        h[i] = completed(owner, Kept{destroyed[i]});
+                    for (int i = 0; i < 3; ++i) {
+                        owner.cancel_spawned(h[order[i]]);
+                        EXPECT_EQ(destroyed[order[i]], 1);
+                        EXPECT_TRUE(current.has_work());
+                    }
+                    EXPECT_EQ(destroyed[order[3]], 0);
+                    if (drained) {
+                        EXPECT_EQ(current.run_ready(), 0u);
+                        EXPECT_FALSE(current.has_work());
+                        EXPECT_EQ(destroyed[order[3]], 1);
+                    } else if (!elsewhere) {
+                        owner.destroy_all_suspended();
+                    }
+                }
+                EXPECT_EQ(owner.active_count(), 0u);
+                for (int const n : destroyed)
+                    EXPECT_EQ(n, 1);
+            } while (std::next_permutation(std::begin(order), std::end(order)));
+        }
+}
+
+/**
+ * @test A frame that completes as another is destroyed is destroyed too, once
+ * @brief The drain goes on with it. A teardown ends with the frames that waited when it began: one that completes
+ *        under it stays its owner's, and is no longer in the list of the scheduler that ended.
+ */
+TEST_F(CoroutineSchedulerTests, AFrameThatCompletesUnderADestructionIsItsOwners) {
+    using namespace scheduler_lifecycle_test;
+    for (bool const drained : {true, false}) {
+        SCOPED_TRACE(drained ? "a drain" : "a teardown");
+        int                first = 0, second = 0;
+        CoroutineScheduler owner;
+        auto               other = std::make_unique<CoroutineScheduler>();
+        {
+            ScopedCurrentScheduler guard{*other};
+            completed(owner, Kept{first, [&] { completed(owner, Kept{second}); }});
+            if (drained) {
+                EXPECT_EQ(other->run_ready(), 0u);
+                EXPECT_EQ(second, 1);
+                EXPECT_FALSE(other->has_work());
+            }
+            other.reset();
+        }
+        EXPECT_EQ(first, 1);
+        EXPECT_EQ(second, drained ? 1 : 0);
+        owner.destroy_all_suspended();
+        EXPECT_EQ(second, 1);
+        EXPECT_EQ(owner.active_count(), 0u);
+    }
+}
+
+/**
+ * @test A completed frame's destructor may cancel the one that waits behind it
+ * @brief The drain takes a frame out of its list before it destroys it: the next one leaves from the first place.
+ */
+TEST_F(CoroutineSchedulerTests, ADrainedFrameMayCancelTheOneBehindIt) {
+    using namespace scheduler_lifecycle_test;
+    int                    destroyed[3]{};
+    CoroutineScheduler     owner;
+    ScopedCurrentScheduler guard{owner};
+    completed(owner, Kept{destroyed[0]});
+    auto const behind = completed(owner, Kept{destroyed[1]});
+    completed(owner, Kept{destroyed[2], [&] {
+                              owner.cancel_spawned(behind);
+                              EXPECT_EQ(destroyed[1], 1);
+                              EXPECT_EQ(destroyed[0], 0);
+                          }});
+    EXPECT_EQ(owner.run_ready(), 0u);
+    for (int const n : destroyed)
+        EXPECT_EQ(n, 1);
+    EXPECT_FALSE(owner.has_work());
+    EXPECT_EQ(owner.active_count(), 0u);
 }
 
 namespace scheduler_lifecycle_test {

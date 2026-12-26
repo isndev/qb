@@ -268,7 +268,13 @@ public:
         send_awaiter &operator=(send_awaiter &&)      = delete;
 
         ~send_awaiter() {
-            if (_entry.linked && *_ch_alive) // still parked on a live channel: retract (a freed channel has no list)
+            if (_entry.linked) [[unlikely]]
+                retract();
+        }
+
+        QB_NOINLINE QB_COLD void
+        retract() noexcept {
+            if (*_ch_alive) // still parked on a live channel (a freed one has no list)
                 ch.unlink_sender(_entry);
         }
 
@@ -385,6 +391,12 @@ public:
         recv_awaiter &operator=(recv_awaiter &&)      = delete;
 
         ~recv_awaiter() {
+            if (_parked || (!_resumed && _result.has_value())) [[unlikely]]
+                retract();
+        }
+
+        QB_NOINLINE QB_COLD void
+        retract() noexcept {
             if (!*_ch_alive)
                 return; // channel already freed: nothing to de-register
             if (_parked) {
@@ -396,8 +408,7 @@ public:
             // -- a receiver or a select waiter parked since takes it, as it would have taken a send -- and to the
             // buffer only when nobody can (Huly QB-273: straight to the buffer, it skipped a parked receiver, which
             // stayed parked, and put a value in a capacity-0 channel's buffer).
-            if (!_resumed && _result.has_value())
-                ch.restore(std::move(*_result));
+            ch.restore(std::move(*_result));
         }
 
         [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
@@ -807,12 +818,6 @@ public:
                     state.wake(h);
                     return true;
                 }
-                if (timeout_ms.count() > 0) {
-                    auto &scheduler = CoroutineScheduler::current();
-                    scheduler.register_suspended(h);
-                    _handle    = h;
-                    _scheduler = &scheduler;
-                }
                 state.outer = h;
                 entry.state = &state;
                 entry.index = 0;
@@ -831,6 +836,11 @@ public:
                 }
                 // Parked on a watcher: in the scheduler's suspended set while armed, as timer_awaiter is -- so
                 // active_count(), dump(), the abandoned-frame report and destroy_all_suspended() see the wait.
+                // Refused its memory, the wait is over: the exception ends this awaiter, whose destructor unlinks us.
+                auto &scheduler = CoroutineScheduler::current();
+                scheduler.register_suspended(h);
+                _handle    = h;
+                _scheduler = &scheduler;
                 // A stale loop clock would compute the expiry in the past and fire at once: refresh it first,
                 // the fix timer_awaiter and async::callback carry.
                 ev_now_update(static_cast<struct ev_loop *>(loop));

@@ -329,12 +329,13 @@ namespace qb::io::async {
 
 std::vector<parked_coroutine>
 CoroutineScheduler::dump() const {
-    // Completed roots wait in frames_to_destroy_ for the drain that frees them: not parked. The test is on the list,
+    // Completed roots wait for the drain that frees them: not parked. The test is on the list,
     // never on the frame -- a record may outlive a frame no promise of qb owned (see set_suspension_tracking).
     std::unordered_set<void const *> completed;
+    for (auto const *frame = completed_; frame; frame = frame->next_completed_)
+        completed.insert(detail::handle_from_promise(const_cast<completed_frame &>(*frame)).address());
     for (auto const &h : frames_to_destroy_)
-        if (h)
-            completed.insert(h.address());
+        completed.insert(h.address());
     auto name_of = [](void const *f) {
         return std::string(detail::frame_name(f));
     };

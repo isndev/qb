@@ -8,6 +8,8 @@
 #include <chrono>
 #include <coroutine>
 #include <cstddef>
+#include <exception>
+#include <memory>
 #include <new>
 #include <thread>
 #include <utility>
@@ -372,30 +374,34 @@ TEST_F(SchedulerRefusal, SpawnKeepsAnExistingPlaceAndDefersOnTheSchedulerThatFin
 }
 
 TEST_F(SchedulerRefusal, SpawnRefusalLeavesTheTaskOwnedByItsCaller) {
-    for (int nth : {1, 2}) {
+    int  refused = 0;
+    bool failed  = true;
+    for (int nth = 1; failed; ++nth) {
         CoroutineScheduler s;
         auto              *previous = CoroutineScheduler::current_ptr();
         CoroutineScheduler::set_current(&s);
-        int  ran    = 0;
-        auto t      = record(ran);
-        bool failed = false;
+        int  ran = 0;
+        auto t   = record(ran);
+        failed   = false;
         try {
             refusal one(nth);
             s.spawn(std::move(t));
         } catch (std::bad_alloc const &) {
             failed = true;
         }
-        EXPECT_TRUE(failed);
-        EXPECT_TRUE(t);
-        EXPECT_FALSE(s.has_work());
+        EXPECT_EQ(static_cast<bool>(t), failed);
+        EXPECT_EQ(s.has_work(), !failed);
         if (t) {
+            ++refused;
             EXPECT_FALSE(t.handle().promise().spawned_);
+            EXPECT_EQ(s.active_count(), 0u);
             s.spawn(std::move(t));
-            EXPECT_EQ(s.run_ready(), 1u);
-            EXPECT_EQ(ran, 1);
         }
+        EXPECT_EQ(s.run_ready(), 1u);
+        EXPECT_EQ(ran, 1);
         CoroutineScheduler::set_current(previous);
     }
+    EXPECT_GE(refused, 1) << "the premise: a scheduler's first spawn asks for memory";
 }
 
 TEST_F(SchedulerRefusal, RejectedOwnerGrowthKeepsAllSixteenRoots) {
@@ -408,8 +414,7 @@ TEST_F(SchedulerRefusal, RejectedOwnerGrowthKeepsAllSixteenRoots) {
         auto t      = record(ran);
         bool failed = false;
         try {
-            // The deferred list doubles first, then the ownership set.
-            refusal one(2);
+            refusal one(1); // the ownership set doubles
             s.spawn(std::move(t));
         } catch (std::bad_alloc const &) {
             failed = true;
@@ -431,7 +436,7 @@ TEST_F(SchedulerRefusal, RejectedOwnerGrowthKeepsAllSixteenRoots) {
     }).join();
 }
 
-TEST_F(SchedulerRefusal, DeferredHolesDoNotConsumeAnotherRootsPlace) {
+TEST_F(SchedulerRefusal, TheEndOfACoroutineAsksForNothingWhateverWaitsAndWhateverIsCancelled) {
     CoroutineScheduler s;
     auto              *previous = CoroutineScheduler::current_ptr();
     CoroutineScheduler::set_current(&s);
@@ -475,6 +480,128 @@ fill_while_draining(CoroutineScheduler &s, task<void> &first, task<void> &second
     ++turns;
     co_await sleep(0ms);
     ++turns;
+}
+
+/// A coroutine type of the program, whose end hands its frame to the scheduler: `defer_frame_destruction()`.
+struct program_task {
+    struct promise_type {
+        program_task
+        get_return_object() noexcept {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always
+        initial_suspend() const noexcept {
+            return {};
+        }
+        auto
+        final_suspend() const noexcept {
+            struct hands_over {
+                bool
+                await_ready() const noexcept {
+                    return false;
+                }
+                bool
+                await_suspend(std::coroutine_handle<> h) const noexcept {
+                    defer_frame_destruction(h);
+                    return true;
+                }
+                void
+                await_resume() const noexcept {}
+            };
+            return hands_over{};
+        }
+        void
+        return_void() const noexcept {}
+        void
+        unhandled_exception() const noexcept {
+            std::terminate();
+        }
+    };
+    std::coroutine_handle<> handle;
+};
+
+/// Says its name when it is destroyed, with the frame it is a parameter of. Moved, it is the one it was moved to.
+struct says_its_end {
+    std::vector<int> *ends;
+    int               name;
+    says_its_end(std::vector<int> &where, int it) noexcept
+        : ends(&where)
+        , name(it) {}
+    says_its_end(says_its_end &&other) noexcept
+        : ends(std::exchange(other.ends, nullptr))
+        , name(other.name) {}
+    ~says_its_end() {
+        if (ends)
+            ends->push_back(name);
+    }
+};
+
+program_task QB_NOINLINE
+of_the_program(says_its_end) {
+    co_return;
+}
+
+task<void> QB_NOINLINE
+spawned(says_its_end) {
+    co_return;
+}
+
+// One drain destroys both kinds: the spawned coroutines first, then the frames of the program's types, each kind the last
+// one that ended first.
+TEST_F(SchedulerRefusal, ADrainDestroysTheSpawnedFramesThenTheProgramsEachLastFirst) {
+    std::vector<int> ends;
+    ends.reserve(8);
+    auto        s        = std::make_unique<CoroutineScheduler>();
+    auto *const previous = CoroutineScheduler::current_ptr();
+    CoroutineScheduler::set_current(s.get());
+    for (int i = 0; i < 3; ++i) { // 0, 10, 1, 11, 2, 12 end in that order
+        s->spawn_tracked(spawned(says_its_end{ends, i})).resume();
+        of_the_program(says_its_end{ends, 10 + i}).handle.resume();
+    }
+    EXPECT_TRUE(ends.empty());
+    EXPECT_EQ(s->run_ready(), 0u);
+    EXPECT_EQ(ends, (std::vector<int>{2, 1, 0, 12, 11, 10}));
+    EXPECT_FALSE(s->has_work());
+    s.reset(); // while it is the thread's
+    CoroutineScheduler::set_current(previous);
+}
+
+// The end of a coroutine of the program's type cannot be refused: with no memory for a longer list, the frame that has
+// waited longest is destroyed and gives its place. Each frame is destroyed once, by that or by the drain.
+TEST_F(SchedulerRefusal, AFrameHandedOverWithoutMemoryTakesThePlaceOfTheOldest) {
+    std::vector<int> ends;
+    ends.reserve(64);
+    auto        s        = std::make_unique<CoroutineScheduler>();
+    auto *const previous = CoroutineScheduler::current_ptr();
+    CoroutineScheduler::set_current(s.get());
+    std::vector<program_task> made;
+    for (int i = 0; i < 20; ++i)
+        made.push_back(of_the_program(says_its_end{ends, i}));
+    int asked = 0;
+    {
+        refusal none;
+        for (auto const &one : made)
+            one.handle.resume();
+        asked = denied;
+    }
+    EXPECT_GE(asked, 12) << "no longer list was asked for: the case proves nothing";
+    std::vector<int> expected;
+    for (int i = 0; i < 12; ++i)
+        expected.push_back(i);
+    EXPECT_EQ(ends, expected) << "the frames that gave their place";
+    EXPECT_EQ(s->run_ready(), 0u);
+    for (int i = 19; i >= 12; --i)
+        expected.push_back(i);
+    EXPECT_EQ(ends, expected);
+    // And with memory again the list grows: nothing is destroyed before its drain.
+    ends.clear();
+    for (int i = 0; i < 20; ++i)
+        of_the_program(says_its_end{ends, i}).handle.resume();
+    EXPECT_TRUE(ends.empty());
+    s->run_ready();
+    EXPECT_EQ(ends.size(), 20u);
+    s.reset(); // while it is the thread's
+    CoroutineScheduler::set_current(previous);
 }
 
 TEST_F(SchedulerRefusal, RefusedGrowthKeepsWrappedOrderAndPlaces) {

@@ -78,6 +78,7 @@
 #include <memory>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <coroutine>
 #include "promise_access.h" // handle_from_promise / promise_of: right for an over-aligned promise on clang-cl (QB-200)
 #include "tracking.h"       // opt-in suspension tracking (QB-71)
@@ -960,10 +961,9 @@ private:
 
 namespace detail {
 // Defined in scheduler.h, `inline` for the reason defer_frame_destruction() is: the hand-over of a completed spawned
-// task<void> frame to the current scheduler for destruction, its index in that scheduler's deferred destructions kept in
-// `at` -- what lets CoroutineScheduler::cancel_spawned() take it out of that list without searching it. It returns what the
-// thread goes on with, nothing (`std::noop_coroutine()`), so that the end of a coroutine calls it last.
-inline std::coroutine_handle<> defer_spawned_frame_destruction(std::coroutine_handle<> handle, std::uint32_t &at) noexcept;
+// task<void> frame to the current scheduler for destruction, linked there through its own promise: it asks for no memory.
+// It returns what the thread goes on with, nothing (`std::noop_coroutine()`), so that the end of a coroutine calls it last.
+inline std::coroutine_handle<> defer_spawned_frame_destruction(std::coroutine_handle<> handle) noexcept;
 } // namespace detail
 
 /**
@@ -985,14 +985,22 @@ public:
          */
         std::exception_ptr exception_;
 
-        /// Continuation for coroutine composition
-        std::coroutine_handle<> continuation_;
+        union {
+            /// Continuation for coroutine composition
+            std::coroutine_handle<> continuation_{};
+            /// Once `deferred_`: the next frame of the same list. A spawned coroutine at its end continues nobody.
+            promise_type *next_completed_;
+        };
 
         /// Reads as the scheduler that resumes this coroutine (see `detail::running_scheduler`).
         static constexpr detail::running_scheduler scheduler_{};
 
-        /// While a coroutine that does not own this task awaits it: the awaiter's link to this promise (see task<T>).
-        void **borrower_ = nullptr;
+        union {
+            /// While a coroutine that does not own this task awaits it: the awaiter's link to this promise (see task<T>).
+            void **borrower_ = nullptr;
+            /// Once `deferred_`: the link that names this frame, its scheduler's or the previous frame's.
+            promise_type **completed_in_;
+        };
 
         /**
          * @brief Completion flag
@@ -1002,8 +1010,8 @@ public:
         /// A scheduler took the frame over (`spawn_tracked()`): nobody owns it, its end hands it back to be destroyed.
         bool spawned_ = false;
 
-        /// A spawned frame that completed: its index in the deferred destructions of the scheduler current then.
-        std::uint32_t deferred_at_ = 0;
+        /// A spawned frame that completed: it waits, in the list of the scheduler current then, to be destroyed.
+        bool deferred_ = false;
 
 #ifdef QB_DEBUG_COROUTINES
         static inline std::atomic<std::size_t> next_id{0};
@@ -1058,7 +1066,7 @@ public:
                     if (promise_->spawned_) {
                         if (promise_->exception_) [[unlikely]]
                             return end_with_exception(*promise_, h);
-                        return detail::defer_spawned_frame_destruction(h, promise_->deferred_at_);
+                        return detail::defer_spawned_frame_destruction(h);
                     }
                     return std::noop_coroutine();
                 }
@@ -1068,7 +1076,7 @@ public:
                 QB_NOINLINE static std::coroutine_handle<>
                 end_with_exception(promise_type &self, std::coroutine_handle<> h) noexcept {
                     report_detached_coroutine_exception(self.exception_);
-                    return detail::defer_spawned_frame_destruction(h, self.deferred_at_);
+                    return detail::defer_spawned_frame_destruction(h);
                 }
 
                 void
@@ -1107,6 +1115,7 @@ public:
         /// and the link of a coroutine still waiting on it that does not own it (Huly QB-1243).
         QB_CORO_PROMISE_DTOR_INLINE ~promise_type() {
             detail::track_frame_destroyed(detail::handle_from_promise(*this).address());
+            assert((!deferred_ || !borrower_) && "destroyed while it waits in a list of completed frames");
             if (borrower_) [[unlikely]]
                 *borrower_ = nullptr;
 #ifdef QB_DEBUG_COROUTINES
@@ -1179,6 +1188,7 @@ public:
      */
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> caller) noexcept {
+        assert(!detail::promise_of(handle_).deferred_ && "a spawned coroutine at its end continues nobody");
         detail::promise_of(handle_).continuation_ = caller;
         // Record this await even if tracking was enabled after allocation, as in task<T>::await_suspend.
         if (detail::tracking_on()) [[unlikely]]

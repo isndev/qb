@@ -107,7 +107,7 @@ struct awaiter_base {
     bool resumed_{false};
 
 protected:
-    detail::foreign_place foreign_{}; ///< its destructor and unschedule() take back the wake it queued
+    detail::held_foreign_place foreign_{}; ///< its destructor and unschedule() take back the wake it queued
 
 public:
     /**
@@ -293,8 +293,9 @@ public:
      * the suspended and in-flight sets and counts its queued entry (skipped unread): destroying a frame is safe
      * regardless of whether its watcher had already fired this tick. Destructors must call this
      * (not just unregister_suspended) so the queued-leaf-then-destroyed window cannot UAF.
+     * Out of line: a wait that ended never comes here, and the destructor of each stays small.
      */
-    void
+    QB_NOINLINE QB_COLD void
     unschedule() noexcept {
         if (scheduler_ && handle_) {
             forget_frame_from(scheduler_, handle_);
@@ -384,15 +385,16 @@ struct timer_awaiter : awaiter_base {
     await_suspend(std::coroutine_handle<> h) override {
         detail::track_suspension(h.address(), qb_suspension_kind);
         auto &scheduler = CoroutineScheduler::current();
-        if (!yield_only_)
-            scheduler.register_suspended(h);
-        handle_    = h;
-        scheduler_ = &scheduler;
         if (yield_only_) {
-            scheduler_->enqueue_for_later(h);
-            place_ = scheduler_->last_place();
+            handle_    = h;
+            scheduler_ = &scheduler;
+            scheduler.enqueue_for_later(h);
+            place_ = scheduler.last_place();
             return;
         }
+        scheduler.register_suspended(h);
+        handle_    = h;
+        scheduler_ = &scheduler;
 
         // libev caches the current monotonic time in `mn_now`
         // at loop iteration boundaries. If the worker thread has been out of
