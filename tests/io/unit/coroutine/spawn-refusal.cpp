@@ -194,7 +194,7 @@ refuse_each(Make make) {
 
 TYPED_TEST(SpawnDoor, ACoroutineRefusedAnyAllocationIsNotSpawned) {
     const int thrown = refuse_each<TypeParam>([](held const &own, int &ran) {
-        return [own, &ran]() -> task<void> {
+        return [own = own, &ran]() -> task<void> {
             co_await count(ran);
         };
     });
@@ -203,7 +203,7 @@ TYPED_TEST(SpawnDoor, ACoroutineRefusedAnyAllocationIsNotSpawned) {
 
 TYPED_TEST(SpawnDoor, AnOrdinaryCallableRefusedAnyAllocationIsNotSpawned) {
     const int thrown = refuse_each<TypeParam>([](held const &own, int &ran) {
-        return [own, &ran] {
+        return [own = own, &ran] {
             return count(ran);
         };
     });
