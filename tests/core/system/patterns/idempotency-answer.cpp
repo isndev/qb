@@ -9,7 +9,7 @@
 
 /**
  * @file system/patterns/idempotency-answer.cpp
- * @brief Responder-side exactly-once effects: `qb::answer_idempotent` + a `dedup_map` keyed store.
+ * @brief Responder-side de-duplication: `qb::answer_idempotent` + a `dedup_map` keyed store.
  *
  * Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
  * timeout would make the responder run its side effect twice. `answer_idempotent` de-duplicates by a
@@ -19,7 +19,8 @@
  * value the asker set):
  *   - SAME KEY twice → both replies are the cached response (50), but the effect ran EXACTLY ONCE;
  *   - DEFAULT (zero) KEY → never de-duplicated → the effect ran each time (twice);
- *   - DISTINCT KEYS → independent → each runs its own effect, each gets its own value.
+ *   - DISTINCT KEYS → independent → each runs its own effect, each gets its own value;
+ *   - EVICTED KEY → its response is no longer kept → the effect runs again: the cache is sized for the keys still retried.
  *
  * The effect counter and both reply values are mirrored to atomics behind a "ran" flag asserted
  * after join(), so a never-scheduled asker cannot pass vacuously. The asker stops the engine the
@@ -53,9 +54,11 @@ struct Charge : qb::Request<int> {
 } // namespace
 
 class IdemBank : public qb::Actor {
-    qb::dedup_map<std::uint64_t, int> _seen{16};
+    qb::dedup_map<std::uint64_t, int> _seen;
 
 public:
+    explicit IdemBank(std::size_t room = 16)
+        : _seen(room) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Charge>(*this);
@@ -64,7 +67,7 @@ public:
     void
     on(Charge &e) {
         qb::answer_idempotent(*this, e, _seen, [](Charge const &r) {
-            g_idem_processed.fetch_add(1); // the effect — must run at most once per non-zero key
+            g_idem_processed.fetch_add(1); // the effect — not run again while its key is kept
             return r.amount * 10;
         });
     }
@@ -144,4 +147,49 @@ TEST(Idempotency, DistinctKeysBothProcessed) {
     EXPECT_EQ(g_idem_r1.load(), 10);
     EXPECT_EQ(g_idem_r2.load(), 20);
     EXPECT_EQ(g_idem_processed.load(), 2) << "distinct keys are independent → each runs its effect";
+}
+
+// ===========================================================================
+// What de-duplication promises, and no more: a key evicted between two attempts runs its effect again (Huly QB-1284).
+// ===========================================================================
+class IdemRetryAfterOthers : public qb::Actor {
+    qb::ActorId _bank;
+
+public:
+    explicit IdemRetryAfterOthers(qb::ActorId bank)
+        : _bank(bank) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Charge>(*this);
+        spawn([bank = _bank](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            auto const to = bank; // the frame's own
+            for (std::uint64_t const key : {1u, 1u, 2u, 1u}) {
+                Charge charge;
+                charge.idempotency_key = key;
+                charge.amount          = static_cast<int>(key);
+                auto const answer      = co_await qb::ask(ctx, to, charge, 10s);
+                EXPECT_EQ(answer.response, static_cast<int>(key) * 10);
+            }
+            g_idem_ran.store(true);
+            qb::Main::stop();
+        });
+        co_return true;
+    }
+    void
+    on(Charge &e) {
+        resolve_ask(e);
+    }
+};
+
+TEST(Idempotency, AnEvictedKeyRunsItsEffectAgain) {
+    g_idem_processed.store(0);
+    g_idem_ran.store(false);
+    qb::Main   main;
+    const auto bank = main.addActor<IdemBank>(0, std::size_t{1}); // room for one key
+    main.addActor<IdemRetryAfterOthers>(0, bank);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    ASSERT_TRUE(g_idem_ran.load());
+    EXPECT_EQ(g_idem_processed.load(), 3) << "key 1, not its repeat, key 2, and key 1 again once evicted";
 }

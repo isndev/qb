@@ -292,13 +292,16 @@ private:
  * @param self  The responding actor.
  * @param e     The received request event.
  * @param cache The responder's `dedup_map` keyed by `idempotency_key`.
- * @param fn    Computes the response; **runs at most once per distinct key**. It ends neither `e` nor `cache`, which
- *              takes the response once `fn` has returned.
+ * @param fn    Computes the response; **not run again for a key whose response is in `cache`**. It ends neither `e` nor
+ *              `cache`, which takes the response once `fn` has returned.
  * @details
  * Call from the responder's `on(E&)`. It (1) consumes live or obsolete responses to `self`'s own asks
  * via `resolve_ask(e)`, (2) for a non-default key already in `cache`, replies the cached response
  * **without** running `fn`, otherwise (3) runs `fn`, caches the result under the key, and replies.
  * A default-valued key (`{}`) bypasses the cache (always runs `fn`) — set a stable key to dedup.
+ * @note The promise lasts as long as the response is kept: `fn` runs again for a key evicted since -- give the cache room
+ *       for the keys a client may still retry -- and for one whose response was not kept, `fn`, a copy of the response or
+ *       the cache having thrown. An effect that must not happen twice records its key with itself, in one transaction.
  * @code
  * struct Charge : qb::Request<Receipt> { std::uint64_t idempotency_key{}; double amount{}; };
  * // responder:

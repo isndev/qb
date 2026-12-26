@@ -785,8 +785,8 @@ push<Session>(pool.for_key(userId), s);          // same user → same worker
 
 ## Idempotency (`idempotency.h`)
 
-**Solves:** responder-side request de-duplication so a retried request runs its side effect at most
-once.
+**Solves:** responder-side request de-duplication: a retried request is answered from a cache, its side effect not run
+again.
 
 ### Public API
 
@@ -795,7 +795,7 @@ once.
 | `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:51-55` |
 | `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:92-283` |
 | `qb::dedup_reply_dies_quietly<Reply>` | `template <typename Reply> inline constexpr bool` — a program specialises it to `true` for its own reply | `idempotency.h:57-77` |
-| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:310-331` |
+| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:313-334` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
@@ -805,8 +805,11 @@ request (added to your `Request<Resp>` subtype) and let the responder de-duplica
 - `answer_idempotent` (1) consumes live or obsolete own responses via `resolve_ask(e)`, returning
   before cache lookup, effect or reply, (2) for a non-default key already in
   the cache, replies the cached response **without** running `fn`, otherwise (3) runs `fn`, caches
-  the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`
-  (`idempotency.h:286-331`).
+  the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`. The promise lasts as long as
+  the response is kept: `fn` runs again for a key evicted since -- give the cache room for the keys a client may still
+  retry -- and for one whose response was not kept, something having thrown. An effect that must not happen twice records
+  its key with itself, in one transaction
+  (`idempotency.h:286-334`).
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
   member (`idempotency.h:79-284`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it and the list has let its node go -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:131-146`, `:167-192`, `:212-237`, `:248-271`).
@@ -828,12 +831,12 @@ public:
     qb::io::async::task<bool> onInit() override { registerEvent<Charge>(*this); co_return true; }
     void on(Charge &e) {
         qb::answer_idempotent(*this, e, _seen, [](Charge const &r) {
-            return r.amount * 10;                // the side effect — runs at most once per non-zero key
+            return r.amount * 10;                // the side effect — not run again while the key is cached
         });
     }
 };
 ```
-<!-- src: qb/tests/core/system/patterns/idempotency-answer.cpp:49-71 -->
+<!-- src: qb/tests/core/system/patterns/idempotency-answer.cpp:50-74 -->
 
 ---
 
@@ -1011,7 +1014,7 @@ qb::io::async::task<bool> onInit() override {
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
-| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:312,94`) |
+| Answer a retried request without running its side effect again | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:315,94`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:67`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 
