@@ -1666,29 +1666,30 @@ operator>>(std::istream &is, qb::string<_Size> &str) noexcept {
 }
 
 // Equality operators for reverse comparisons: a char array on the left is read up to its first NUL, never past it;
-// the `char const *` forms are templates deduced from a pointer, so an array takes the array form (Huly QB-1002).
+// the `char const *` forms are templates deduced from a pointer, so an array takes the array form (Huly QB-1002). Each
+// calls the member by name: for `rhs == lhs` g++ 13 takes the reversed form of the function it is in, without end.
 template <std::size_t _Size, internal::char_element C, std::size_t N>
 bool
 operator==(C (&lhs)[N], const string<_Size> &rhs) noexcept {
-    return rhs == lhs;
+    return rhs.operator==(lhs);
 }
 
 template <std::size_t _Size, internal::char_pointer P>
 bool
 operator==(P lhs, const string<_Size> &rhs) noexcept {
-    return rhs == lhs;
+    return rhs.operator==(lhs);
 }
 
 template <std::size_t _Size, internal::char_element C, std::size_t N>
 bool
 operator!=(C (&lhs)[N], const string<_Size> &rhs) noexcept {
-    return rhs != lhs;
+    return rhs.operator!=(lhs);
 }
 
 template <std::size_t _Size, internal::char_pointer P>
 bool
 operator!=(P lhs, const string<_Size> &rhs) noexcept {
-    return rhs != lhs;
+    return rhs.operator!=(lhs);
 }
 
 } // namespace qb

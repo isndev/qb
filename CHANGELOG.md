@@ -1926,6 +1926,10 @@ policy.
 
 ### Fixed
 
+- **Under g++ 13, a `char const *` on the left of a `qb::string` is compared (Huly QB-1284).** `text == name` and
+  `text != name` called themselves without end and never returned, in 3.3.0 too: C++20 lets the compiler turn a comparison
+  round, and g++ 13 turned the one inside the operator back into the operator. An array on the left, a pointer on the
+  right and the other compilers were not concerned.
 - **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
   They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller, and
   the pipe holds what it held.
