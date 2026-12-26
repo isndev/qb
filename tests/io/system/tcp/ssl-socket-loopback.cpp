@@ -1096,8 +1096,9 @@ TEST(SSLSocketLoopback, AReconnectAfterAnUnfinishedRenegotiationCarriesWhatThePr
         const bool copied = SSL_ct_is_enabled(copy.get()) == 1;
         ASSERT_EQ(connect(client, server, ""), 1) << client.get_last_ssl_error_string();
         for (int again = 0; again < 2; ++again) {
-            if (again == 0 || copied)
+            if (again == 0 || copied) {
                 ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
+            }
             EXPECT_EQ(connect(client, server, ""), copied ? 1 : -1) << "served without the check the program asked for, or refused with it";
             EXPECT_EQ(static_cast<bool>(client.tls_failure()), !copied);
             ASSERT_NE(client.ssl_handle(), nullptr);
