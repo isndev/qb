@@ -305,7 +305,7 @@ public:
 - **`updateTimeout()`** reads the loop's clock -- `ev_clock_now()`, the one its timers run on -- and records it as the last activity (`src/qb/io/async/io.h:446`). It does **not** re-arm the watcher — which is the point: you can call it on every byte received without touching the timer heap.
 - **The watcher fires, then re-arms itself if it was premature.** The internal handler computes `_last_activity - ev_clock_now() + _timeout`; if that is still positive, activity was more recent than the deadline, so it re-arms for exactly the remaining interval and your `on()` is *not* called (`src/qb/io/async/io.h:484-524`). One timer, no re-arming per byte, exact deadline semantics -- on the loop's clock, so a step of the time of day between the activity and the fire neither shortens the timeout nor lengthens it (Huly QB-1194). With no activity recorded the fire is the timeout itself, whatever armed it, and no clock is read (`src/qb/io/async/io.h:504`).
 - **`setTimeout(qb::duration)`** changes the period and restarts; `qb::duration::zero()` disables (`src/qb/io/async/io.h:458`). **`getTimeout()`** returns the configured period, zero when disabled (`src/qb/io/async/io.h:474`).
-- **Your handler receives an lvalue.** The base forwards with `Derived.on(event)` (`src/qb/io/async/io.h:491-519`), so implement `on(event::timer const&)` or `on(event::timer&)`. An `on(event::timer&&)` rvalue handler will not bind.
+- **Your handler receives an lvalue.** The base forwards with `Derived.on(event)` (`src/qb/io/async/io.h:501-567`), so implement `on(event::timer const&)` or `on(event::timer&)`. An `on(event::timer&&)` rvalue handler will not bind.
 
 ## Watching the filesystem
 
