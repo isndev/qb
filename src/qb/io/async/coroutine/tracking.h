@@ -90,7 +90,7 @@ bool name_frame(void const *frame, std::string_view name) noexcept;
 
 /// Turns this thread's tracking on (allocating its table and calibrating the CPU counter against `qb::mono_now()`,
 /// once, ~200 us -- with no usable counter the stamps are `qb::mono_now()`) or off (dropping every record; the names
-/// stay). Returns false only when the table could not be allocated (tracking stays off).
+/// stay). Returns false only when the memory of it was refused (tracking stays off).
 bool set_thread_tracking(bool enable) noexcept;
 
 /// One record, as the dump reads it.

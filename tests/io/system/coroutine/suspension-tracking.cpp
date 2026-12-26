@@ -21,7 +21,8 @@
  *  - a record ages, the longest waits come first, a record goes with its frame; turning tracking off drops all;
  *  - a name lives as long as its frame, whether its root is cancelled or completes, tracking on or off;
  *  - a thread counts in the awaiters' gate while it tracks, in the destructors' gate while it tracks or names, and in
- *    neither after its exit: a name alone never opens the awaiters' gate.
+ *    neither after its exit: a name alone never opens the awaiters' gate;
+ *  - a thread that is refused the memory to track says so, tracks nothing, and tracks when it asks again.
  */
 
 #include <atomic>
@@ -41,6 +42,26 @@
 #include <qb/io/async/coroutine/sync.h>
 
 #include "../../shared/coroutine_test_support.h"
+#include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below refuses one
+
+// The allocation of this thread to refuse, counted from 1 (0: none), and how many were. Where a sanitizer's runtime
+// defines every form (clang's Thread-, Memory- or DataFlowSanitizer off Apple), none is replaced: that case skips.
+namespace suspension_tracking_refusal {
+thread_local int nth    = 0;
+thread_local int denied = 0;
+} // namespace suspension_tracking_refusal
+
+bool
+qb::test::global_allocation::admit([[maybe_unused]] std::size_t size) noexcept {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    if (size == sizeof(std::_Container_proxy)) // taken by constructors that are noexcept
+        return true;
+#endif
+    if (suspension_tracking_refusal::nth == 0 || --suspension_tracking_refusal::nth != 0)
+        return true;
+    ++suspension_tracking_refusal::denied;
+    return false;
+}
 
 using namespace qb::io::async;
 using namespace std::chrono_literals;
@@ -701,4 +722,44 @@ TEST_F(SuspensionTracking, AThreadCountsInTheGatesWhileItTracksOrNamesAndNotAfte
     ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == 1; }));
     run_for(2ms); // the drain that frees the completed root, and its name with it
     EXPECT_EQ(frames.load(), f0) << "the thread still counts in the destructors' gate after its last name went";
+}
+
+// A thread that never tracked asks to, and the first allocation of that call is refused, then the second, until a call
+// that needs no more: its table, then its recorder.
+TEST_F(SuspensionTracking, AThreadRefusedTheMemoryToTrackSaysSoAndTracksWhenItAsksAgain) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "the sanitizer's runtime defines every allocation function: none is refused";
+    using state      = qb::io::async::detail::suspension_tracking;
+    auto const &gate = state::gate.tracking;
+    const int   t0 = gate.load(), f0 = state::gate.frames.load();
+    int         refusals = 0;
+    for (bool refused = true; refused; refusals += refused) {
+        SCOPED_TRACE(testing::Message() << "allocation " << refusals + 1);
+        std::thread([&] {
+            auto &sched                      = coro_scheduler();
+            suspension_tracking_refusal::nth = refusals + 1;
+            const bool answer                = sched.set_suspension_tracking(true);
+            suspension_tracking_refusal::nth = 0;
+            refused                          = suspension_tracking_refusal::denied != 0;
+            EXPECT_EQ(answer, !refused);
+            EXPECT_EQ(sched.suspension_tracking(), !refused);
+            EXPECT_EQ(gate.load(), t0 + (refused ? 0 : 1));
+            EXPECT_TRUE(sched.set_suspension_tracking(true)) << "the memory is back";
+            EXPECT_EQ(gate.load(), t0 + 1);
+            async_event ev;
+            bool        done = false;
+            sched.spawn("waits", [&]() -> task<void> {
+                co_await ev.wait();
+                done = true;
+            });
+            run_for(2ms);
+            EXPECT_EQ(leaf_kind(sched.dump(), "waits"), "event") << "its suspension is recorded";
+            ev.set();
+            EXPECT_TRUE(qb::io::test::pump_until([&] { return done; }));
+        }).join();
+        EXPECT_EQ(gate.load(), t0);
+        EXPECT_EQ(state::gate.frames.load(), f0);
+        ASSERT_LT(refusals, 64) << "no call was granted all it asks for";
+    }
+    EXPECT_GE(refusals, 2) << "the table and the recorder: each is refused once";
 }

@@ -1947,6 +1947,11 @@ policy.
 - **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
   They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller, and
   the pipe holds what it held.
+- **`set_suspension_tracking(true)` works in a Debug build of clang-cl (Huly QB-1284).** It returned `false`, or the program
+  ended at the next coroutine that waited, in 3.3.0 too: clang 22 for Windows, not optimising (`/Od`), reads what a
+  coroutine returns before it is written when its promise declares `get_return_object_on_allocation_failure()`. qb's
+  recorder no longer declares it. The answer is what it was: `false` when the memory is refused, tracking off, and the
+  same call may be made again.
 - **Waking a coroutine asks for no memory it can be refused (Huly QB-1292).** The wake of a coroutine -- a timer, a reply, a
   channel -- queued it in storage that could have to grow at that moment. Refused, the program ended, or the coroutine was
   marked as queued and never resumed, and the loop did not sleep again; in 3.3.0 too. The place of a wake is now taken with
