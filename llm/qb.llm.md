@@ -1265,8 +1265,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   that ended out itself (3.4, Huly QB-1352).
   _(io.h:6877-6911)_
 - **A server's session closes after its peer** (Huly QB-1089): once its `close_after_deliver()` output is
-  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:4617-4642, from :4693-4695),
-  then reads and drops what the peer still sends (`linger_read()`, io.h:4709-4724, from :6709-6713) until the peer
+  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:4625-4650, from :4693-4695),
+  then reads and drops what the peer still sends (`linger_read()`, io.h:4717-4732, from :6709-6713) until the peer
   closes, the socket fails, or `linger()` elapses (2 s; `set_linger(qb::duration)`, zero closes at once); only then
   does `dispose()` run. A session whose read cap is 0 drains nothing: its linger ends at the peer's next octet. Closing at once reset a peer still sending — its send failed, and on Windows the reset
   dropped the answer it had not read. `lingering()` says a session is closing (never open work); `disconnect()`
@@ -1289,7 +1289,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   read, whatever the component writes. `async::io` and `async::input`, stream transports only: the calls do
   not compile on a datagram transport. A server is an `input<>` whose read accepts: suspended, it accepts nothing
   and the connections wait in the listen backlog. `stop()` is another thing -- it stops the watcher whole.
-  _(io.h:5346-5352, :5366-5373, :6141-6149, :6533-6550, :4959-4994, :4898-4915, :5289-5290, :6870-6873, :4863-4865)_
+  _(io.h:5354-5360, :5366-5373, :6141-6149, :6533-6550, :4959-4994, :4898-4915, :5289-5290, :6870-6873, :4863-4865)_
 - **An optional I/O handler the detection cannot see is never called — silently.** `disconnected`, `eos`,
   `pending_read`, `dispose`, ... are dispatched under `if constexpr (qb::has_on<D, Evt>)`: it probes an RVALUE, so
   take `on(Evt&&)` or `on(Evt const&)`, never `on(Evt&)`; and it is access-checked inside the `has_method_on` struct,

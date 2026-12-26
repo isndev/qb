@@ -6930,8 +6930,13 @@ TEST_F(TlsCloseNotify, AnAwaitedConnectOnTheCallersSocketVerifiesThePeerUnlessTo
         SCOPED_TRACE(static_cast<int>(how));
         tls_close_notify_l10_test::awaited_seen seen;
         qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
-            auto op      = how == asked::nothing ? qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s)
-                                                 : qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s, how == asked::to_verify);
+            // One return for each call: Visual Studio 2022 moves what `a ? f() : g()` gives, and an awaiter does not move.
+            const auto dial = [&] {
+                if (how == asked::nothing)
+                    return qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s);
+                return qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s, how == asked::to_verify);
+            };
+            auto op      = dial();
             auto socket  = co_await op;
             seen.engaged = socket.has_value(), seen.error = op.error(), seen.message = op.message(), seen.done = true;
         });
