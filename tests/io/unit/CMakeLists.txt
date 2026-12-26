@@ -254,6 +254,8 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
     # clang-cl without optimisation is where the recorder was wrong --: there it refuses the allocations a constructor
     # that may throw asks for (can_be_refused, in the file).
     qb_add_test(MODULE qb-io TIER unit NAME suspension-tracking-refusal SOURCES coroutine/suspension-tracking-refusal.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
+    # spawn-refusal: spawn(callable) refused any allocation throws in the call, and leaves nothing behind (Huly QB-1306).
+    qb_add_test(MODULE qb-io TIER unit NAME spawn-refusal           SOURCES coroutine/spawn-refusal.cpp               DEPENDS ${PROJECT_NAME} LABELS coroutine)
 endif ()
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)

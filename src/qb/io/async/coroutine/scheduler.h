@@ -74,6 +74,8 @@ QB_EV_CONFIG_H=<qb/ev/ev_config.h> definition, or the include directory carrying
 namespace qb::io::async {
 
 class CoroutineScheduler;
+template <typename T>
+class channel;
 
 namespace detail {
 /**
@@ -84,6 +86,7 @@ namespace detail {
  */
 CoroutineScheduler &bind_thread_scheduler();
 void                prepare_thread_scheduler();
+void                spawn_called(CoroutineScheduler &scheduler, std::string_view name, task<void> &&owner);
 
 /// Where this thread's `listener::current` stands: the listener whose loop every awaiter of qb arms its watcher on,
 /// and which owns the thread's scheduler.
@@ -436,6 +439,15 @@ public:
     }
 
     void
+    use_reserve(wake_buffer<void *> &spare) noexcept {
+        if (std::size_t{_count} * 2 == _cap && spare.capacity > _cap) {
+            std::size_t n;
+            auto      **next = spare.take(n);
+            install(next, n);
+        }
+    }
+
+    void
     prepare(wake_buffer<void *> &spare, std::size_t bound) const {
         spare.prepare(_cap, 2 * bound, 32);
         assert(_cap / 2 >= bound || spare.capacity / 2 >= bound);
@@ -492,10 +504,8 @@ private:
             return false;
         if (_cap > UINT32_MAX || _cap > ~std::size_t{} / (2 * sizeof(void *)))
             throw std::bad_alloc{};
-        void **const      old     = _tab;
-        const std::size_t old_cap = _cap;
-        std::size_t       n       = _cap ? _cap * 2 : 32;
-        void            **next;
+        std::size_t n = _cap ? _cap * 2 : 32;
+        void      **next;
         try {
             next = static_cast<void **>(::operator new[](n * sizeof(void *)));
         } catch (std::bad_alloc const &) {
@@ -503,6 +513,14 @@ private:
                 throw;
             next = spare->take(n);
         }
+        install(next, n);
+        return true;
+    }
+
+    void
+    install(void **next, std::size_t n) noexcept {
+        void **const      old     = _tab;
+        const std::size_t old_cap = _cap;
         std::fill_n(next, n, nullptr);
         _tab   = next;
         _cap   = n;
@@ -519,7 +537,6 @@ private:
             _tab[i] = old[j];
         }
         ::operator delete[](old);
-        return true;
     }
 
     void        **_tab   = nullptr;
@@ -606,6 +623,17 @@ public:
 
 private:
     friend class listener;
+    template <typename>
+    friend class channel;
+
+    // Returning an unread channel value runs in a destructor. Activate the
+    // storage already reserved for this wake without allocating a smaller
+    // buffer first. Ordinary wakes retain their incremental growth policy.
+    void
+    prepare_return() noexcept {
+        ready_queue_.use_reserve(*this);
+        in_flight_.use_reserve();
+    }
     friend void detail::forget_frame_on_every_scheduler(std::coroutine_handle<>) noexcept;
     friend struct detail::wake_budget;
 
@@ -657,7 +685,8 @@ private:
     // so at every pass would keep an unbounded teardown running for ever.
     static constexpr unsigned kMaxTeardownPasses = 16;
 
-    // One of this scheduler's coroutines is executing: its own drain is on the stack, or qb-core is resuming a
+    // One of this scheduler's coroutines is executing: its own drain is on the stack, it is calling the callable of one
+    // it spawns (`detail::spawn_called()`), or qb-core is resuming a
     // coroutine inline (an `ask` reply, an `onInit()`) -- and that coroutine is the thread's listener's scheduler's,
     // or the current one's. A scheduler that is neither (one the resumed coroutine built for itself) is not
     // concerned. The second half is the rule of every scheduler qb-core spawns on, not a proof: which scheduler owns
@@ -665,7 +694,7 @@ private:
     // a third scheduler is not seen, and a CURRENT one destroyed inside such a resume abandons, or refuses a reset.
     [[nodiscard]] bool
     resuming_one_of_its_own() const noexcept {
-        if (in_run_ready_)
+        if (in_run_ready_ || in_spawned_call_)
             return true;
         detail::thread_loop_t const &thread = detail::thread_loop();
         return thread.resuming_inline() && (thread.scheduler == this || current_ == this);
@@ -914,6 +943,11 @@ public:
      * that function parameters are copied into the coroutine state, so the
      * callable stays alive for the entire duration of the spawned task.
      *
+     * It is called there before this returns; the body of the coroutine it makes
+     * starts in the loop. Refused its memory, this throws `std::bad_alloc` and
+     * has spawned nothing. Any other exception of the call is the coroutine's, as
+     * one of its body is. What moving `fn` throws leaves this call as it is.
+     *
      * Usage:
      * @code
      * // BROKEN — lambda can dangle:
@@ -931,7 +965,7 @@ public:
     void
     spawn(Callable fn) {
         // invoke_owned_ moves fn into its own coroutine frame (value param)
-        spawn(invoke_owned_(std::move(fn)));
+        detail::spawn_called(*this, {}, invoke_owned_(std::move(fn)));
     }
 
     /**
@@ -947,7 +981,7 @@ public:
              && (!std::same_as<std::decay_t<Callable>, task<void>>)
     void
     spawn(std::string_view name, Callable fn) {
-        spawn(name, invoke_owned_(std::move(fn)));
+        detail::spawn_called(*this, name, invoke_owned_(std::move(fn)));
     }
 
     /**
@@ -1414,17 +1448,21 @@ private:
             forget(h);
     }
 
-    /// Room for one more spawned coroutine wherever `spawn_tracked()` enters it, or an exception and nothing entered.
-    /// Out of line: inlined, it keeps `spawn_tracked()` itself from being.
+    /// Room for one more spawned coroutine wherever `enter_spawned()` enters it, or an exception and nothing entered.
+    /// Out of line: inlined, it keeps `enter_spawned()` itself from being.
     QB_NOINLINE void
-    make_room_to_spawn(std::coroutine_handle<> h) {
-        owned_frames_.make_room(h.address());
-        if (in_flight_.contains(h.address()))
+    make_room_to_spawn(void *frame, std::coroutine_handle<> first) {
+        owned_frames_.make_room(frame);
+        if (in_flight_.contains(first.address()))
             return;
-        in_flight_.make_room(h.address());
-        ready_queue_.make_room(h, *this);
+        in_flight_.make_room(first.address());
+        ready_queue_.make_room(first, *this);
     }
 
+    /// Takes the frame of @p t over and queues @p first: the frame itself, or the task it waits for (`spawn_called()`).
+    std::coroutine_handle<> enter_spawned(task<void> &t, std::coroutine_handle<> first);
+
+    friend void                    detail::spawn_called(CoroutineScheduler &scheduler, std::string_view name, task<void> &&owner);
     friend std::coroutine_handle<> detail::defer_spawned_frame_destruction(std::coroutine_handle<> handle) noexcept;
 
     using completed_frame = task<void>::promise_type;
@@ -1493,7 +1531,10 @@ private:
     template <typename F>
     static task<void>
     invoke_owned_(F fn) {
-        co_await fn();
+        detail::called made{fn};
+        co_await made;
+        if constexpr (!decltype(made)::is_task) // called as an lvalue, `fn` may answer something else
+            co_await made.answer();
     }
 
     struct ready_item {
@@ -1544,6 +1585,20 @@ private:
         pop_front() noexcept {
             ++head_;
             ++floor_;
+        }
+        void
+        use_reserve(CoroutineScheduler &scheduler) noexcept {
+            if (has_room())
+                return;
+            if (spare_.capacity <= cap_) {
+                // Forgotten entries may fill the ring even when all live
+                // handles fit. Reclaim their places before the next push.
+                compact(scheduler);
+                return;
+            }
+            std::size_t n;
+            auto       *next = spare_.take(n);
+            install(next, n);
         }
         void
         push_back(std::coroutine_handle<> h, CoroutineScheduler &scheduler) {
@@ -1647,6 +1702,10 @@ private:
                 }
                 next = spare_.take(ncap);
             }
+            install(next, ncap);
+        }
+        void
+        install(ready_item *next, std::size_t ncap) noexcept {
             for (std::size_t n = head_; n != tail(); ++n)
                 next[n & (ncap - 1)] = buf_[n & mask_];
             ::operator delete[](buf_);
@@ -1824,6 +1883,11 @@ private:
         prepare(std::size_t bound) {
             others_.prepare(spare_, bound);
         }
+        void
+        use_reserve() noexcept {
+            if (!empty())
+                others_.use_reserve(spare_);
+        }
         QB_GNU_ALWAYS_INLINE bool
         insert(void *p) {
             if (empty()) [[likely]] {
@@ -1887,6 +1951,10 @@ private:
     // duration of a `run_ready` call; the body of run_ready() checks this
     // up-front to refuse a nested invocation.
     bool in_run_ready_{false};
+
+    // The callable of a coroutine this scheduler spawns is being called, by `detail::spawn_called()`: what is asked from
+    // inside it -- a reset above all -- finds the scheduler busy, as from the coroutine's body.
+    bool in_spawned_call_{false};
 
     // Thread-local current scheduler. `inline` + QB_ABI_ANCHOR, NOT a .cpp definition: an
     // out-of-line thread_local emits a `non-external` TLS descriptor, which gives a host and a
@@ -2076,17 +2144,21 @@ cleanup_forget(std::coroutine_handle<> handle) noexcept {
  */
 inline std::coroutine_handle<>
 CoroutineScheduler::spawn_tracked(task<void> &&t) {
-    auto handle = t.handle();
-    if (!handle)
+    if (!t.handle())
         return {};
+    return enter_spawned(t, t.handle());
+}
 
+QB_GNU_ALWAYS_INLINE std::coroutine_handle<>
+CoroutineScheduler::enter_spawned(task<void> &t, std::coroutine_handle<> first) {
+    const auto handle = t.handle();
     // All that can be refused comes first, while the task still owns its frame.
     void *const frame = handle.address();
     if (!owned_frames_.has_room() || !in_flight_.has_room() || !ready_queue_.has_room()) [[unlikely]]
-        make_room_to_spawn(handle);
+        make_room_to_spawn(frame, first);
     owned_frames_.put(frame);
-    if (in_flight_.put(frame)) // else queued already: it keeps its place
-        ready_queue_.put(handle);
+    if (in_flight_.put(first.address())) // else queued already: it keeps its place
+        ready_queue_.put(first);
     // Nobody owns the frame from here: its end hands it to the scheduler current then.
     detail::promise_of(handle).spawned_ = true;
     (void) t.detach();
@@ -2106,6 +2178,26 @@ CoroutineScheduler::spawn(std::string_view name, task<void> &&t) {
     // leaves the coroutine spawned and unnamed -- a name is a diagnostic, never a failed spawn
     if (handle && !name.empty())
         (void) detail::name_frame(handle.address(), name);
+}
+
+/**
+ * @brief Spawns a coroutine that owns a callable, `owner`, the callable called before this returns (Huly QB-1306).
+ * @details `owner` runs up to its `co_await` of a `called`. Refused an allocation anywhere, this throws `std::bad_alloc`:
+ *          `owner`'s frame, the callable and what it made go once each, and @p scheduler is as it was. For the time of the call
+ *          the scheduler is executing one of its own: the callable cannot reset it (Huly QB-1306).
+ */
+inline void
+detail::spawn_called(CoroutineScheduler &scheduler, std::string_view name, task<void> &&owner) {
+    const auto handle = owner.handle();
+    const bool outer  = std::exchange(scheduler.in_spawned_call_, true);
+    handle.resume(); // throws nothing: what the owner throws is kept for `await_resume()`
+    scheduler.in_spawned_call_ = outer;
+    if (handle.done()) [[unlikely]]
+        return owner.await_resume(); // the callable was refused its memory: thrown here
+    const auto first = std::exchange(promise_of(handle).continuation_, {});
+    scheduler.enter_spawned(owner, first);
+    if (!name.empty())
+        (void) name_frame(handle.address(), name);
 }
 
 inline bool
@@ -2334,6 +2426,24 @@ struct foreign_wait {
         }
     }
 
+    /// The wait of @p h begins: @p begin starts it, whole or, where it throws, not at all, and the place goes back then --
+    /// an awaiter with a name outlives the exception.
+    template <typename Promise, typename Begin>
+    void
+    start(std::coroutine_handle<Promise> h, Begin begin) {
+        if constexpr (!foreign_place::needed<Promise>()) {
+            begin();
+        } else {
+            prepare(h);
+            try {
+                begin();
+            } catch (...) {
+                resumed();
+                throw;
+            }
+        }
+    }
+
     void
     resumed() noexcept {
         if (handle) [[unlikely]]
@@ -2367,6 +2477,22 @@ struct queued_wait {
     ~queued_wait() {
         if (foreign.counted) [[unlikely]]
             foreign.give_back(handle);
+    }
+
+    /// The wait of @p h begins: @p park registers it, whole or, where it throws, not at all, and the place goes back then. No
+    /// handle is left either: with one, the destructor of a lock's awaiter, or of an event's, gives back what it was granted.
+    template <typename Promise, typename Park>
+    QB_GNU_ALWAYS_INLINE void
+    start(std::coroutine_handle<Promise> h, Park park) {
+        foreign.start(h, [&](std::coroutine_handle<>) {
+            handle = h; // first: `park` may wake it
+            try {
+                park();
+            } catch (...) {
+                handle = {};
+                throw;
+            }
+        });
     }
 
     QB_GNU_ALWAYS_INLINE void
@@ -2503,6 +2629,21 @@ private:
     std::shared_ptr<State>   state_;
     std::coroutine_handle<> *slot_;
 };
+
+/// Spawns the frames of such a helper, their handles kept in @p slots: all of them or, where one is refused its memory,
+/// none (Huly QB-1306). None has run, the loop starts them: the tasks they were to await are as they were.
+template <typename Slots, typename Spawn>
+void
+spawn_all_or_none(Slots &slots, Spawn spawn) {
+    try {
+        spawn();
+    } catch (...) {
+        for (auto &slot : slots)
+            if (slot)
+                cleanup_cancel_spawned(std::exchange(slot, {})); // the thread's scheduler has them, current or not
+        throw;
+    }
+}
 } // namespace detail
 inline bool
 CoroutineScheduler::alone_on_its_thread() const noexcept {

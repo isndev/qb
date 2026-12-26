@@ -318,6 +318,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::nth_type<1, int, char>),
     sizeof(qb::index_builder<1, qb::indexes_tuple<>>),
     sizeof(qb::io::async::detail::is_task<qb::io::async::task<int>>),
+    sizeof(qb::io::async::detail::made_by_call<int>),
     // A refused deduction asks the hidden friends, or a final class's own component by name.
     sizeof(qb::detail::hidden_place<final_client_stub>),
     sizeof(qb::detail::found_hidden<input_stub, qb::io::async::output>),
