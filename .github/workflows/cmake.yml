@@ -607,6 +607,52 @@ jobs:
           fi
           echo "layout oracle CTest gate: a junit CTest wrote with $last skipped is refused by that name (exit 1)"
 
+      # The third form of a QB_LOG_* line, after the logger's and none at all: QB_STDOUT_LOGGING without the logger writes
+      # it to the standard output (Huly QB-1325). No lane built the library so, and it once did not compile; the entry
+      # stdout-log-fallback of every row reads the header alone, as a consumer does. A second tree of this row, whose
+      # dependencies are there: qb-io and qb-core, warnings as errors, and the programs that make them write -- an engine
+      # that starts, stops, fails to start or throws, actors born and dead, dead letters, connects, sessions, timers.
+      # Not the whole suite: a line of another thread's inside GoogleTest's summary makes an entry's skips unreadable.
+      # A line of the library's own on the output says that this tree had the form it is named for.
+      - name: The library with its log lines on the standard output
+        if: matrix.logging == 'OFF'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="${{ github.workspace }}/build/stdout-logging"
+          programs=(
+            qb-io-test-unit-stdout-log-fallback
+            qb-io-test-system-connector-async
+            qb-io-test-system-handler-throws
+            qb-io-test-system-kernel-events
+            qb-io-test-system-teardown-throwing-handlers
+            qb-io-test-system-text-session-loopback
+            qb-io-test-system-timeout-handler
+            qb-io-test-system-tls-text-roundtrip
+            qb-core-test-system-actor-add
+            qb-core-test-system-dead-letters
+            qb-core-test-system-engine-restart-faults
+            qb-core-test-system-handler-throw
+            qb-core-test-system-init-lifecycle
+            qb-core-test-system-main-lifecycle
+            qb-core-test-system-supervisor-strategies
+          )
+          cmake -S "${{ github.workspace }}" -B "$tree" -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_C_COMPILER=${{ matrix.c_compiler }} -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }} \
+            -DQB_CXX_STANDARD=${{ matrix.cxx_standard }} -DQB_WITH_LOGGING=OFF -DQB_STDOUT_LOGGING=ON \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_WITH_SSL=ON -DQB_REQUIRE_FEATURES=ON \
+            -DQB_BUILD_TESTS=ON -DQB_BUILD_EXAMPLES=OFF -DQB_BUILD_BENCHMARKS=OFF \
+            -DQB_USE_SYSTEM_GTEST=ON -DQB_ENABLE_NATIVE_ARCH=OFF
+          cmake --build "$tree" --parallel ${{ steps.build.outputs.jobs }} --target "${programs[@]}"
+          names="$(IFS='|'; echo "${programs[*]}")"
+          ctest --test-dir "$tree" --no-tests=error --output-on-failure -R "^(${names})\$" | tee "${RUNNER_TEMP}/stdout-logging.log"
+          ran="$(grep -cE '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .* Passed ' "${RUNNER_TEMP}/stdout-logging.log" || true)"
+          [ "$ran" -eq "${#programs[@]}" ] || {
+            echo "::error::${ran} of ${#programs[@]} programs ran and passed with QB_STDOUT_LOGGING"; exit 1; }
+          lines="$(grep -cE ' Init Success [0-9]+ actor' "$tree/Testing/Temporary/LastTest.log" || true)"
+          echo "programs: ${ran}/${#programs[@]}; lines of qb-core's on the standard output: ${lines}"
+          [ "$lines" -gt 0 ] || { echo '::error::no log line of the library reached the standard output'; exit 1; }
+
   abi-layout-floors:
     # The layout oracle's floors (tests/core/unit/build-contracts/abi-layout/floors.txt) are MEASURES of this tree, one
     # row a configuration: the command measures every configuration CMake makes here (the standard by SSL by
