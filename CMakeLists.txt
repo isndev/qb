@@ -277,7 +277,7 @@ elseif (CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT WIN32 AND QB_BUILD_COVERAGE)
 
         SETUP_COVERAGE_RUN(
                 NAME qb-coverage-run
-                EXECUTABLE ctest
+                EXECUTABLE ctest EXECUTABLE_ARGS --output-on-failure
                 DEPENDENCIES ${QB_COVERAGE_DEPENDENCIES}
                 LCOV_ARGS ${QB_COVERAGE_LCOV_ARGS}
         )
