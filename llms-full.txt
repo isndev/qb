@@ -451,6 +451,11 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
   constructed. A class deriving from `awaiter_base` keeps its `void` override and adds beside it
   `template <typename Promise> bool await_suspend(std::coroutine_handle<Promise> h)`, which calls it and returns `true`.
   `scripts/check-awaiter-return.py` holds qb, the modules and the examples to it. _(awaiter.h:162)_
+- **A closure that keeps a copy of what a reference names says so: `[name = name]`, never `[name]`** (`std::string const
+  &name`, `T &&name`, `auto &&name`). MSVC takes the copy a bare name makes for one that cannot throw, and a
+  `std::bad_alloc` there ends the program; and the member is `const` for a reference to a const, so that moving the
+  closure copies it. A value, a pointer and `[&name]` are not concerned. `scripts/check-reference-capture.py` holds qb,
+  the modules and the examples to it.
 - **An awaitable whose destructor undoes something is not copyable**: one that registers a queue node, a parked
   handle, an `on_cancel` id or a timer for its coroutine, and undoes it in its destructor, deletes its copy, move and
   both assignments -- as `channel<T>::send_awaiter` does -- or a copy destroyed first undoes it for the live one (a wait

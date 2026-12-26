@@ -94,7 +94,7 @@ template <typename Awaiter>
 async::task<int>
 two_operations(std::shared_ptr<int> answer) {
     auto const operation = [](std::string const &name, std::shared_ptr<int> const &value) {
-        return Awaiter([name, value](auto const &done) {
+        return Awaiter([name = name, value = value](auto const &done) {
             if (before_throw-- == 0)
                 throw std::runtime_error(name);
             done(std::make_shared<int>(*value));

@@ -42,6 +42,7 @@ Verified by grep across all six repositories, not by filename.
 | `check-header-extensions.py` | `.github/workflows/format-check.yml` |
 | `check-header-linkage.py` | `.github/workflows/format-check.yml` |
 | `check-namespace-scoped-includes.py` | `.github/workflows/format-check.yml` |
+| `check-reference-capture.py` | `.github/workflows/format-check.yml` over qb; each module's own `tests.yml` and the superproject's `dev/agent/verify.sh` over the modules and the examples |
 | `check-abi-fingerprint.sh` | `.github/workflows/abi-fingerprint.yml` |
 | `check-cross-compiler-statics.sh` | `.github/workflows/cmake.yml` |
 | `ci-gtest-skips.py` | `.github/workflows/cmake.yml` (every skip and every reading of a row, the skips held against `.github/ci/gtest-skips/<row>.txt`; `--self-test` is the step's negative control) |

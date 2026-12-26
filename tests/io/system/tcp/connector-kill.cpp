@@ -120,7 +120,7 @@ struct Outcome {
 template <typename Socket>
 auto
 completion(std::shared_ptr<Outcome> const &o) {
-    return [o](Socket &&s, std::error_code const &code) {
+    return [o = o](Socket &&s, std::error_code const &code) {
         ++o->calls;
         o->open = s.is_open();
         o->code = code;
