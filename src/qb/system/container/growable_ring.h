@@ -66,7 +66,7 @@ class growable_ring {
     template <typename>
     friend class io::async::channel;
 
-    T          *_buf  = nullptr; ///< the storage, `_end - _buf` slots (a power of two; 0 until the first element)
+    T          *_buf  = nullptr; ///< the storage, `_end - _buf` slots (a power of two; 0 until the first element, 1 a slot lent by a channel)
     T          *_end  = nullptr; ///< one past the storage
     T          *_head = nullptr; ///< the oldest element
     T          *_tail = nullptr; ///< the next free slot
@@ -88,10 +88,21 @@ class growable_ring {
         const auto room = static_cast<std::size_t>(_end - _head);
         return i < room ? _head + i : _buf + (i - room);
     }
+    // A channel lends its ring the first slot: the ring's own storage never has one slot only, so that is what tells it.
+    void
+    lend(void *slot) noexcept {
+        _buf = _head = _tail = static_cast<T *>(slot);
+        _end                 = _buf + 1;
+    }
+    void
+    give_back() noexcept {
+        clear();
+        _buf = _end = _head = _tail = nullptr;
+    }
     void
     grow() {
         const std::size_t cap  = static_cast<std::size_t>(_end - _buf);
-        const std::size_t ncap = cap ? cap * 2 : 8;
+        const std::size_t ncap = cap > 1 ? cap * 2 : 8;
         T                *nb   = allocate(ncap);
         if constexpr (std::is_nothrow_move_constructible_v<T>) {
             // Every element type the tree queues (coroutine handles, waiter entries, event
@@ -120,7 +131,8 @@ class growable_ring {
             for (std::size_t i = 0; i < _size; ++i)
                 std::destroy_at(at(i));
         }
-        deallocate(_buf);
+        if (cap != 1) // one slot is a lent one
+            deallocate(_buf);
         _buf  = nb;
         _end  = nb + ncap;
         _head = nb;

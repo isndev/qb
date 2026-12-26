@@ -7,6 +7,7 @@
 #include <any>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <future>
 #include <new>
@@ -102,6 +103,7 @@ return_delivery() {
             auto &scheduler = coro_scheduler();
             (void) listener::current.loop();
             channel<Value>                            ch;
+            typename channel<Value>::recv_awaiter     holder(ch, Value(9)); // it has the channel's first slot
             std::optional<task<std::optional<Value>>> wait;
             const auto                                create = [&] {
                 wait.emplace(timed ? ch.recv_for(1h) : receive(ch));
@@ -143,6 +145,80 @@ TEST_F(ChannelRefusal, UnreadDeliveryReturnsWithoutAllocating) {
 }
 TEST_F(ChannelRefusal, TimedDeliveryReturnsWithoutAllocating) {
     return_delivery<true>();
+}
+
+template <typename T, typename Make>
+void
+first_exchange(Make make) {
+    (void) coro_scheduler();
+    channel<T> ch(1);
+    auto const receive = [](channel<T> &from) -> task<std::optional<T>> {
+        co_return co_await from.recv();
+    };
+    auto wait = std::make_optional(receive(ch));
+    {
+        arm all(-1);
+        wait->handle().resume();
+        EXPECT_EQ(denied, 0) << "the first receive to park asked for memory";
+    }
+    ASSERT_FALSE(wait->done());
+    {
+        arm all(-1);
+        EXPECT_TRUE(ch.try_send(make(2)));
+        wait.reset(); // unread: the value goes back to the slot
+    }
+    coro_scheduler().run_ready();
+    auto value = ch.try_recv();
+    ASSERT_TRUE(value);
+    EXPECT_EQ(*value, make(2));
+    // From one slot to eight and more, in order, and what is left goes with the channel.
+    channel<T> burst(40);
+    for (int i = 0; i < 40; ++i)
+        ASSERT_TRUE(burst.try_send(make(i)));
+    for (int i = 0; i < 30; ++i) {
+        auto next = burst.try_recv();
+        ASSERT_TRUE(next);
+        EXPECT_EQ(*next, make(i));
+    }
+}
+
+struct alignas(64) Aligned {
+    int number;
+    explicit Aligned(int i)
+        : number(i) {
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(this) % alignof(Aligned), 0u);
+    }
+    Aligned(Aligned &&other) noexcept
+        : number(other.number) {
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(this) % alignof(Aligned), 0u);
+    }
+    bool operator==(Aligned const &) const = default;
+};
+
+TEST_F(ChannelRefusal, TheFirstExchangeOfAChannelAsksForNoMemory) {
+    first_exchange<int>([](int i) { return i; });
+    first_exchange<Aligned>([](int i) { return Aligned(i); });
+}
+
+TEST_F(ChannelRefusal, AReceiveOutlivesTheChannelThatLentItsSlot) {
+    (void) coro_scheduler();
+    auto ch   = std::make_unique<channel<Value>>(1);
+    auto wait = std::make_optional(receive(*ch));
+    wait->handle().resume();
+    ASSERT_TRUE(ch->try_send(Value(2)));
+    ASSERT_TRUE(ch->try_send(Value(3))); // in the ring, which grew: the receive holds the first slot
+    ch.reset();
+    coro_scheduler().run_ready();
+    ASSERT_TRUE(wait->done());
+    auto value = wait->await_resume();
+    ASSERT_TRUE(value);
+    EXPECT_EQ(value->text, Value(2).text);
+
+    ch = std::make_unique<channel<Value>>(1);
+    ASSERT_TRUE(ch->try_send(Value(4))); // in the first slot when the channel ends
+    auto token = ch->liveness();
+    ch.reset();
+    EXPECT_FALSE(*token);
 }
 
 TEST_F(ChannelRefusal, BufferedReturnNeedsNoStorage) {
@@ -675,32 +751,38 @@ TEST_F(ChannelRefusal, AReturnGivenBackAgainIsNotLostToTheReaderInBetween) {
 }
 
 // The place a select's value would come back to is asked for as the value is handed over: the sender is told of a refusal, and
-// the select waits on.
+// the select waits on. The first place is the channel's own slot; the next one asks for memory.
 TEST_F(ChannelRefusal, ASendRefusedAnyOfWhatASelectNeedsLosesNothing) {
-    int refusals = 0;
-    sweep([&refusals](int nth) {
-        channel<Block> ch;
-        auto           choice = select(ch);
-        choice.await_suspend(std::noop_coroutine());
-        Block message{8};
-        bool  sent = false;
-        try {
-            arm fail(nth);
-            sent = ch.try_send(std::move(message));
-        } catch (std::bad_alloc const &) {
-        }
-        bool const refused = denied != 0;
-        refusals += refused;
-        EXPECT_EQ(sent, !refused);
-        if (!sent) {
-            EXPECT_EQ(ch.waiter_census().selects, 1u);
-            EXPECT_TRUE(ch.try_send(std::move(message)));
-        }
-        EXPECT_EQ(choice.await_resume().get<Block>().words[0], 8);
-        EXPECT_TRUE(ch.empty());
-        return refused;
-    });
-    EXPECT_GE(refusals, 2) << "the place, and the value's";
+    for (bool const slot_taken : {false, true}) {
+        SCOPED_TRACE(slot_taken);
+        int refusals = 0;
+        sweep([&refusals, slot_taken](int nth) {
+            channel<Block>                              ch;
+            std::optional<channel<Block>::recv_awaiter> holder;
+            if (slot_taken)
+                holder.emplace(ch, Block{9});
+            auto choice = select(ch);
+            choice.await_suspend(std::noop_coroutine());
+            Block message{8};
+            bool  sent = false;
+            try {
+                arm fail(nth);
+                sent = ch.try_send(std::move(message));
+            } catch (std::bad_alloc const &) {
+            }
+            bool const refused = denied != 0;
+            refusals += refused;
+            EXPECT_EQ(sent, !refused);
+            if (!sent) {
+                EXPECT_EQ(ch.waiter_census().selects, 1u);
+                EXPECT_TRUE(ch.try_send(std::move(message)));
+            }
+            EXPECT_EQ(choice.await_resume().get<Block>().words[0], 8);
+            EXPECT_TRUE(ch.empty());
+            return refused;
+        });
+        EXPECT_GE(refusals, slot_taken ? 2 : 1) << "the place, where the slot is taken, and the value's";
+    }
 }
 
 // What a select was handed by a channel that is gone ends with it.

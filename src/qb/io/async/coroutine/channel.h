@@ -205,7 +205,12 @@ public:
      * @param capacity Buffer size (0 = unbuffered, rendezvous mode)
      */
     explicit channel(size_t capacity = 0)
-        : _capacity(capacity) {}
+        : _capacity(capacity) {
+        auto first = std::make_shared<first_block>();
+        _buffer.lend(first->slot);
+        auto *const alive = &first->alive;
+        _alive            = std::shared_ptr<bool>(std::move(first), alive);
+    }
 
     /**
      * @brief Destructor - closes the channel
@@ -217,6 +222,8 @@ public:
         // access to this channel.
         *_alive = false;
         close();
+        if (_buffer.capacity() == 1)
+            _buffer.give_back(); // the slot goes with `_alive`, before the ring
     }
 
     // Non-copyable, non-movable
@@ -1473,7 +1480,7 @@ private:
     }
 
     qb::growable_ring<T> _buffer;
-    std::size_t          _free_slots   = 0;       ///< the ring's capacity, less one slot for each receive parked or not read yet
+    std::size_t          _free_slots   = 1;       ///< the ring's capacity, less one slot for each receive parked or not read yet
     recv_awaiter        *_recv_head    = nullptr; ///< parked receivers, FIFO: an intrusive list, the awaiters its nodes
     recv_awaiter        *_recv_tail    = nullptr;
     send_waiter_entry   *_send_head    = nullptr; ///< parked senders, FIFO (Huly QB-273: an intrusive list)
@@ -1490,7 +1497,15 @@ private:
     // touch freed channel state (_buffer, the three lists). Each awaiter captures this token by value and no-ops its
     // channel access when it is false, so the deferred resume completes (recv → nullopt, send → channel_closed)
     // without a use-after-free.
-    std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
+    std::shared_ptr<bool> _alive;
+
+    // The token's allocation carries the ring's first slot (Huly QB-1355): a channel whose ring never holds more than one
+    // value, or keeps one place for a receive, asks for no other memory.
+    struct first_block {
+        bool alive = true;
+        alignas(T) std::byte slot[sizeof(T)];
+        first_block() noexcept {} // the slot is left as it is
+    };
 };
 
 /**

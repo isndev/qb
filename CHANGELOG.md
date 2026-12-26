@@ -760,6 +760,14 @@ policy.
   no longer counts a system suspend. `rate_limiter` itself is unchanged, and `CircuitBreaker` changes only by QB-1237
   (an older reading no longer wraps, under Fixed) and QB-1264.
 
+- **A channel that holds one value at a time makes one allocation in its life (Huly QB-1355).** The token that says a
+  channel still exists and the first slot of its buffer are now one block, asked for when the channel is made. A channel
+  whose buffer never holds more than one value, or keeps a place for one parked receive, asks for nothing more; a second
+  value makes the buffer grow to eight slots, as before. A first exchange, receiver first, on a new `channel<int>` costs
+  1168 instructions and one allocation, for 1489 and two in 3.3.0; with a value of 256 bytes, 1224 for 1547 (clang 19,
+  `-O3`). A channel already in use costs what it did. A new channel takes the room of one `T` before its first value, and
+  a `liveness()` token kept after the channel keeps that room.
+
 - **The select registration takes a node the caller owns: `channel<T>::register_select_waiter(select_entry &entry,
   channel_select_state &state, size_t idx)`, with `unregister_select_waiter(select_entry &entry) noexcept` as its
   counterpart (Huly QB-273).** In 3.3.0 the registration took a `std::shared_ptr<channel_select_state>` and had no
