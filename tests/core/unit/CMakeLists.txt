@@ -203,7 +203,9 @@ qb_add_test(MODULE qb-core TIER unit NAME program-using-names SOURCES core/progr
 # sanitize-refused (Huly QB-1284; cmake/qbSanitizerCheck.cmake): what qb does with a QB_SANITIZE the compiler refuses --
 # a warning in the compiler's words, the value on every unit, the build the judge -- and that one a unit takes, alone or
 # beside another option of the tree, builds. Each row is a configure and a build of qb's compiler module alone, held to
-# what this build's compiler answers by hand. The contract stops itself before TIMEOUT.
+# what this build's compiler answers by hand. The contract stops itself before TIMEOUT. It is a configure and a build
+# after another: 37 to 130 s on a quiet x86-64 host, 267 s, whole, beside another build of qb -- the longest that ended,
+# and TIMEOUT stands above three times it.
 if(QB_BUILD_TESTS AND (QB_COMPILER_GCC OR QB_COMPILER_CLANG) AND NOT WIN32
    AND CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")
     add_test(NAME qb-core-test-unit-sanitize-refused
@@ -211,7 +213,7 @@ if(QB_BUILD_TESTS AND (QB_COMPILER_GCC OR QB_COMPILER_CLANG) AND NOT WIN32
                      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-refused" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/sanitize-refused/check.cmake")
-    set_tests_properties(qb-core-test-unit-sanitize-refused PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 300)
+    set_tests_properties(qb-core-test-unit-sanitize-refused PROPERTIES LABELS "tier:unit;module:qb-core" TIMEOUT 900)
 endif()
 # sanitizer-report-<rule> (Huly QB-1284): in a tree configured with QB_SANITIZE, and in no other, one entry for each rule
 # the runtimes of its sanitizers report. A program built with qb's own options breaks the rule, and the entry passes when

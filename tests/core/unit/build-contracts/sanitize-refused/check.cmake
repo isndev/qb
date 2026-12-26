@@ -33,7 +33,7 @@
 # apostrophe.
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch> -DGENERATOR=<this build's> -DCXX_COMPILER=..
-#         [-DCXX_COMPILER_ARG1=..] [-DMAKE_PROGRAM=..] [-DLIMIT=280] -P check.cmake
+#         [-DCXX_COMPILER_ARG1=..] [-DMAKE_PROGRAM=..] [-DLIMIT=880] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
 foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR CXX_COMPILER)
@@ -43,7 +43,7 @@ foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR CXX_COMPILER)
 endforeach()
 include("${QB_CMAKE_MODULE_DIR}/qbChildTimeout.cmake")
 if(NOT LIMIT)
-    set(LIMIT 280)
+    set(LIMIT 880)
 endif()
 string(TIMESTAMP _started "%s")
 set(ENV{LC_ALL} C) # the compiler's words are compared
