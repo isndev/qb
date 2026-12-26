@@ -2,6 +2,7 @@
 """check-sanitizer-run.py -- a sanitizer lane's tests ran, and a report could only fail them.
 
     check-sanitizer-run.py <build directory> <CTest's result file> <the fewest tests that ran> <report>[,<report>..]
+                           [<option of the lane's ctest that selects tests>...]
 
 A sanitizer lane is green when no test failed, so it is green when no test ran, and when the runtime was told to let a
 report pass. The lane runs this behind its tests, over the result file its own ctest wrote (`--output-junit`), and reads
@@ -10,7 +11,9 @@ no workflow, preset or source: what counts is the run.
 Of the run:
   * the result file is there, was written after the last build, and holds every test the tree registers (`ctest
     --show-only`) and no other: neither a listing (`ctest -N`) nor a selection is the run. No two have one name: the
-    file tells them apart by nothing else;
+    file tells them apart by nothing else. A lane that runs a part of the tree on purpose, in another environment, gives
+    the options that select it (`-L`, `-LE`, `-R`, `-E`) here too: the tests are then those ctest lists with them, and a
+    run made with others is refused;
   * no test is disabled, none failed, and as many ran, skipped ones aside, as the third argument says at least;
   * no test printed a sanitizer's report in the output CTest kept, one it took as a pass or as a skip included.
 
@@ -127,7 +130,9 @@ def ended(said: str, signal: bool) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 5 or not argv[3].isdigit() or not argv[4]:
+    selection = argv[5:]
+    if (len(argv) < 5 or not argv[3].isdigit() or not argv[4] or len(selection) % 2
+            or not set(selection[::2]) <= {"-L", "-LE", "-R", "-E"}):
         print(__doc__, file=sys.stderr)
         return 2
     build, path, fewest, wanted = argv[1], argv[2], int(argv[3]), argv[4].split(",")
@@ -146,8 +151,8 @@ def main(argv: list[str]) -> int:
                                   if part.tag in ("system-out", "system-err", "failure", "error"))), None)
         if told:
             reports.append(f"{name}: a sanitizer's report in its output: {told.group()}")
-    listed = subprocess.run(["ctest", "--test-dir", build, "--show-only=json-v1"], check=True, stdout=subprocess.PIPE,
-                            text=True)
+    listed = subprocess.run(["ctest", "--test-dir", build, "--show-only=json-v1", *selection], check=True,
+                            stdout=subprocess.PIPE, text=True)
     listing = json.loads(listed.stdout)["tests"]
     tests = {test["name"]: test for test in listing}
     errors = [f"{times} tests are named {name}: the result file does not tell them apart"
@@ -188,8 +193,8 @@ def main(argv: list[str]) -> int:
         print(f"::error::{len(errors)} in all")
         return 1
     skipped = sum(was == "notrun" for was in results.values())
-    print(f"{len(tests)} registered / {len(results) - skipped} executed / {skipped} skipped, {fewest} at least; ended "
-          f"by a signal: {', '.join(wanted)}; {len(held)} environments of a test's own")
+    print(f"{len(tests)} {'selected' if selection else 'registered'} / {len(results) - skipped} executed / {skipped} "
+          f"skipped, {fewest} at least; ended by a signal: {', '.join(wanted)}; {len(held)} environments of a test's own")
     return 0
 
 

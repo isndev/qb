@@ -460,7 +460,8 @@ def main(argv: list[str]) -> int:
     failed, cases = [], 0
     try:
         for judge, *words in [("lines",), ("lines", "."), ("lines", ".", ""), ("gtest-provenance",), ("run",), ("run", ".", "r", "9"),
-                              ("run", ".", "r", "a", "vptr"), ("run", ".", "r", "9", "")]:
+                              ("run", ".", "r", "a", "vptr"), ("run", ".", "r", "9", ""),
+                              ("run", ".", "r", "9", "vptr", "-L"), ("run", ".", "r", "9", "vptr", "--rerun-failed", "-L")]:
             done = subprocess.run([sys.executable, os.path.join(HERE, f"check-sanitizer-{judge}.py"), *words],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             cases += 1
@@ -525,6 +526,23 @@ def main(argv: list[str]) -> int:
             answered("the result of another tree", judged(
                 tree, [os.path.join(HERE, "check-sanitizer-run.py"), tree.build, result, "1", reports[0]], env,
                 "1 tests of the result file are not registered: of_no_tree"))
+            # a part of the tree, run on purpose: the judge is given the options that select it
+            part, whole = ["-E", "^unit$"], str(len(reports) + 1)
+            for what, ran_with, judged_with, floor, wanted in (
+                    ("a selection the judge is given", part, part, str(len(reports)), ""),
+                    ("a selection too small for its floor", part, part, whole, "tests ran, and the lane runs"),
+                    ("the whole suite, where a selection is asked for", [], part, "1",
+                     "1 tests of the result file are not registered: unit"),
+                    ("another selection than the judge is given", ["-R", "^unit$"], part, "1",
+                     f"{len(reports)} registered tests are not in the result file"),
+                    ("a selection of nothing", ["-R", "^none$"], ["-R", "^none$"], "1", "0 tests ran, and the lane runs"),
+                    ("a selection without the reports", ["-R", "^unit$"], ["-R", "^unit$"], "1",
+                     f"sanitizer-report-{reports[0]}: not there")):
+                if os.path.exists(result):
+                    os.remove(result)
+                tree.run("ctest", "--test-dir", tree.build, "--output-junit", result, *ran_with, env=env)
+                answered(what, judged(tree, [os.path.join(HERE, "check-sanitizer-run.py"), tree.build, result, floor,
+                                             ",".join(reports), *judged_with], env, wanted))
             before = os.path.getmtime(os.path.join(tree.build, ".ninja_log")) - 5
             os.utime(result, (before, before))
             answered("the result of an earlier build", judged(
