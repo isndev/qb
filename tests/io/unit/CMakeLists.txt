@@ -596,7 +596,7 @@ unset(_qb_quic_verdict_args)
 set(_qb_found_libraries_args
     "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/found-libraries"
     "-DGENERATOR=${CMAKE_GENERATOR}" "-DPLATFORM=${CMAKE_GENERATOR_PLATFORM}" "-DTOOLSET=${CMAKE_GENERATOR_TOOLSET}"
-    "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
+    "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" "-DC_COMPILER=${CMAKE_C_COMPILER}")
 set(_qb_found_searched "") # each package qbDependencies.cmake searched: its feature on, its search not turned off
 if(QB_HAS_SSL AND NOT CMAKE_DISABLE_FIND_PACKAGE_Argon2)
     list(APPEND _qb_found_searched argon2)

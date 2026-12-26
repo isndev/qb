@@ -18,7 +18,7 @@
 #   header -- is an input of the configure (LIVE_<entry> = <value>|<value before the search>|<record>).
 #
 #   cmake -DQB_CMAKE_MODULE_DIR=<qb>/cmake -DWORK_DIR=<scratch directory> -DGENERATOR=<this build's>
-#         [-DPLATFORM=..] [-DTOOLSET=..] [-DMAKE_PROGRAM=..]
+#         [-DPLATFORM=..] [-DTOOLSET=..] [-DMAKE_PROGRAM=..] [-DC_COMPILER=<this build's>]
 #         [-DLIVE_SEARCHED=<argon2|zlib|zstd|brotli> -DLIVE_INPUTS=<'|'-separated> -DLIVE_<entry>=..] -P check.cmake
 
 cmake_minimum_required(VERSION 3.24)
@@ -41,6 +41,9 @@ foreach(_env ARGON2_ROOT ZLIB_ROOT OPENSSL_ROOT_DIR CMAKE_TOOLCHAIN_FILE)
     unset(ENV{${_env}})
 endforeach()
 set(_env "") # an environment for the fixture's configures and builds: `cmake -E env` arguments
+if(NOT WIN32 AND C_COMPILER) # the consumer enables C, and a host may have this build's compiler and no `cc`
+    set(ENV{CC} "${C_COMPILER}")
+endif()
 
 set(_posix FALSE)
 if(NOT WIN32 AND EXISTS /bin/sh)
