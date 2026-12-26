@@ -797,7 +797,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 
 - **qbm-pgsql.** A structured binding of `connect_options` or of `stats()` names the new members at its end. A failed query is read with `r.error()`. `connect(dsn)` answers `false` for a string it cannot read, where it threw. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
 - **qbm-redis.** A structured binding of `stats()` names `redirects` and `oneway` at its end. `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary. A failure text that starts `"reconnection attempts exhausted"` says more after those words.
-- **qbm-http.** `Body::try_as()` answers without a value where the body does not decode, and the client keeps a copy of a callback given by name.
+- **qbm-http.** `Body::try_as()` answers without a value where the body does not decode, and the client keeps a copy of a callback given by name. An HTTP/1.1 request is cancelled with its connection, whichever side ended it: 3.3 cancelled it when the peer did, and HTTP/2 and HTTP/3 in every case.
 
 ## See also
 
