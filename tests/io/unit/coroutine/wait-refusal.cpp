@@ -149,7 +149,8 @@ struct runs_nothing {
     int                  ran         = 0;
 };
 struct received : runs_nothing {
-    channel<int> values{1};
+    static constexpr bool asks_nothing = true; // the place its value may come back to is the channel's own first one
+    channel<int>          values{1};
     auto
     make() {
         return values.recv();
@@ -158,6 +159,11 @@ struct received : runs_nothing {
     end() {
         EXPECT_TRUE(values.try_send(7));
     }
+};
+/// The same with that place taken: another wait of the channel has it, and this one asks for its own.
+struct received_behind_another : received {
+    static constexpr bool      asks_nothing = false;
+    channel<int>::recv_awaiter holder{values, 9};
 };
 struct sent : runs_nothing {
     static constexpr bool asks_nothing = true; // its place in the channel's list is in the awaiter
@@ -176,6 +182,7 @@ struct sent : runs_nothing {
 };
 // The timed waits of a channel are tasks: refused, one has ended, and the call is made again.
 struct received_in_time : received {
+    static constexpr bool asks_nothing = false;
     auto
     make() {
         return values.recv_for(1h);
@@ -594,19 +601,42 @@ protected:
             GTEST_SKIP() << "the runtime owns the global allocation functions";
     }
 };
-using waits =
-    ::testing::Types<all_of_two, all_of_a_vector, any_of_two, any_of_a_vector, timed, timed_void, cancellable, cancellable_void,
-                     cancellable_kept, cancellable_void_kept, received, sent, selected, selected_vector, permit, permit_or_cancel, locked,
-                     locked_for_reading, locked_for_writing, locked_behind_a_writer, signaled, signaled_once, counted_down, met, shared>;
+using waits = ::testing::Types<all_of_two, all_of_a_vector, any_of_two, any_of_a_vector, timed, timed_void, cancellable, cancellable_void,
+                               cancellable_kept, cancellable_void_kept, received, received_behind_another, sent, selected, selected_vector,
+                               permit, permit_or_cancel, locked, locked_for_reading, locked_for_writing, locked_behind_a_writer, signaled,
+                               signaled_once, counted_down, met, shared>;
 struct wait_name {
     template <typename Wait>
     static std::string
     GetName(int) {
-        constexpr char const *names[] = {"WhenAll",        "WhenAllVector",  "WhenAny",         "WhenAnyVector",   "Timeout",
-                                         "TimeoutVoid",    "Cancellable",    "CancellableVoid", "CancellableKept", "CancellableVoidKept",
-                                         "Recv",           "Send",           "Select",          "SelectVector",    "Semaphore",
-                                         "SemaphoreToken", "Mutex",          "ReadLock",        "WriteLock",       "ReadLockBehindAWriter",
-                                         "Event",          "EventAutoReset", "Latch",           "Barrier",         "SharedTask"};
+        constexpr char const *names[] = {
+            "WhenAll",
+            "WhenAllVector",
+            "WhenAny",
+            "WhenAnyVector",
+            "Timeout",
+            "TimeoutVoid",
+            "Cancellable",
+            "CancellableVoid",
+            "CancellableKept",
+            "CancellableVoidKept",
+            "Recv",
+            "RecvBehindAnother",
+            "Send",
+            "Select",
+            "SelectVector",
+            "Semaphore",
+            "SemaphoreToken",
+            "Mutex",
+            "ReadLock",
+            "WriteLock",
+            "ReadLockBehindAWriter",
+            "Event",
+            "EventAutoReset",
+            "Latch",
+            "Barrier",
+            "SharedTask"
+        };
         return []<typename... Ts>(::testing::Types<Ts...> *, char const *const *all) {
             std::size_t at = 0;
             static_cast<void>(((std::is_same_v<Wait, Ts> ? true : (++at, false)) || ...));
