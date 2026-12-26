@@ -82,6 +82,8 @@ qb_add_test(MODULE qb-io TIER system NAME channel-lifetime       SOURCES corouti
 qb_add_test(MODULE qb-io TIER system NAME stream-async-sources   SOURCES coroutine/stream-async-sources.cpp   DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER system NAME tcp-connector-loopback SOURCES coroutine/tcp-connector-loopback.cpp DEPENDS ${PROJECT_NAME} REQUIRES network LABELS coroutine)
 qb_add_test(MODULE qb-io TIER system NAME offload                SOURCES coroutine/offload.cpp                DEPENDS ${PROJECT_NAME} LABELS coroutine)
+# queued-wake-teardown: a coroutine of a program's own type destroyed at each step of each wait (Huly QB-1292).
+qb_add_test(MODULE qb-io TIER system NAME queued-wake-teardown   SOURCES coroutine/queued-wake-teardown.cpp   DEPENDS ${PROJECT_NAME} REQUIRES network LABELS coroutine asan)
 
 # --- tcp (loopback socket surface / connector state machine / async connector / TLS loopback) ---
 qb_add_test(MODULE qb-io TIER system NAME tcp-socket-loopback        SOURCES tcp/tcp-socket-loopback.cpp        DEPENDS ${PROJECT_NAME} REQUIRES network)

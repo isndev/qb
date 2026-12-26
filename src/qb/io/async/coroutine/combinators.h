@@ -114,7 +114,6 @@ private:
         // execute concurrently, so incrementing is always sequential.
         size_t                  completed{0};
         std::coroutine_handle<> continuation;
-        detail::foreign_wait    foreign{};
         std::exception_ptr      first_exception;
         // The spawned run_one frame for each branch, recorded so a destroy-while-parked teardown
         // (awaiter unwound before all branches finished — e.g. a when_any/race loser reclaim) can
@@ -126,6 +125,7 @@ private:
     };
 
     std::shared_ptr<state_t> _state;
+    detail::foreign_wait     _foreign{};
 
     template <size_t I>
     static task<void>
@@ -214,7 +214,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation = h;
         start_all(std::make_index_sequence<N>{});
         return true;
@@ -222,6 +222,7 @@ public:
 
     result_type
     await_resume() {
+        _foreign.resumed();
         if (_state->first_exception) {
             std::rethrow_exception(_state->first_exception);
         }
@@ -280,7 +281,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation           = h;
         const size_t             n     = _state->tasks.size();
         std::shared_ptr<state_t> state = _state;
@@ -294,6 +295,7 @@ public:
 
     result_type
     await_resume() {
+        _foreign.resumed();
         if (_state->first_exception) {
             std::rethrow_exception(_state->first_exception);
         }
@@ -306,7 +308,6 @@ private:
         std::vector<detail::value_slot_t<T>> results;
         size_t                               completed{0}; // single-thread
         std::coroutine_handle<>              continuation;
-        detail::foreign_wait                 foreign{};
         std::exception_ptr                   first_exception;
         // Spawned run_one frame per branch — see the variadic when_all_awaiter. Recorded so a
         // destroy-while-parked teardown can reclaim every not-yet-finished branch.
@@ -316,6 +317,7 @@ private:
             , results(this->tasks.size()) {}
     };
     std::shared_ptr<state_t> _state;
+    detail::foreign_wait     _foreign{};
 
     // Reclaim one branch: destroy its spawned run_one frame, then the inner task<T> it awaited.
     // Mirrors the when_any vector reclaim_branch. No-op for a cleared / self-completed slot.
@@ -476,7 +478,6 @@ private:
         // Plain bool: only one run_one can be executing at a time (cooperative).
         bool                    done{false};
         std::coroutine_handle<> continuation;
-        detail::foreign_wait    foreign{};
         // The spawned run_one frame for each branch, recorded so the winner (and the
         // pending-teardown destructor) can reclaim every losing branch instead of
         // letting it run detached to completion. A slot is cleared as its branch is
@@ -488,6 +489,7 @@ private:
     };
 
     std::shared_ptr<state_t> _state;
+    detail::foreign_wait     _foreign{};
 
     // Reclaim one losing branch: destroy its spawned run_one frame (owned — freed via
     // cancel_spawned) and the inner task<T> it was parked on (owned by state->tasks —
@@ -603,7 +605,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation = h;
         start_all(std::make_index_sequence<N>{});
         return true;
@@ -611,6 +613,7 @@ public:
 
     result_type
     await_resume() {
+        _foreign.resumed();
         if (!_state->result) {
             return when_any_result{0, std::any{}, nullptr};
         }
@@ -665,7 +668,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation           = h;
         const size_t             n     = _state->tasks.size();
         std::shared_ptr<state_t> state = _state;
@@ -680,6 +683,7 @@ public:
 
     result_type
     await_resume() {
+        _foreign.resumed();
         if (_state->exception)
             std::rethrow_exception(_state->exception);
         if (!_state->result)
@@ -694,13 +698,13 @@ private:
         std::exception_ptr         exception;
         bool                       done{false}; // single-thread
         std::coroutine_handle<>    continuation;
-        detail::foreign_wait       foreign{};
         // Spawned run_one frame per branch — see the variadic when_any_awaiter.
         std::vector<std::coroutine_handle<>> branch_handles;
         explicit state_t(std::vector<task<T>> t)
             : tasks(std::move(t)) {}
     };
     std::shared_ptr<state_t> _state;
+    detail::foreign_wait     _foreign{};
 
     // Reclaim one losing branch: destroy its spawned run_one frame (cancel_spawned) and
     // the inner task<T> it awaited (forget() to scrub the scheduler queues, then the
@@ -812,7 +816,6 @@ class timeout_awaiter {
         bool                    completed{false};
         bool                    timed_out{false};
         std::coroutine_handle<> continuation;
-        detail::foreign_wait    foreign{};
         // Single self-stopping timeout watcher (see class doc). Lives here, not in the
         // awaiter, so it survives the awaiter's destruction while run_task is still
         // running; `finish()` always stops it before this state_t is destroyed.
@@ -843,6 +846,7 @@ class timeout_awaiter {
 
     std::shared_ptr<state_t> _state;
     qb::duration             _timeout;
+    detail::foreign_wait     _foreign{};
 
     static task<void>
     run_task(detail::spawned_state<state_t> state) {
@@ -930,7 +934,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation  = h;
         _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle}));
         // Arm a single self-stopping ev_timer instead of spawning a `co_await sleep`
@@ -949,6 +953,7 @@ public:
 
     T
     await_resume() {
+        _foreign.resumed();
         finish();
         if (_state->timed_out) {
             throw timeout_error();
@@ -998,7 +1003,6 @@ class timeout_awaiter<void> {
         bool                    completed{false}; // single-thread
         bool                    timed_out{false};
         std::coroutine_handle<> continuation;
-        detail::foreign_wait    foreign{};
         // Single self-stopping timeout watcher; stopped via finish() before this state_t
         // is destroyed. See the non-void timeout_awaiter for the full lifetime contract.
         ev_timer        timer{};
@@ -1023,6 +1027,7 @@ class timeout_awaiter<void> {
 
     std::shared_ptr<state_t> _state;
     qb::duration             _timeout;
+    detail::foreign_wait     _foreign{};
 
     static task<void>
     run_task(detail::spawned_state<state_t> state) {
@@ -1095,7 +1100,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->continuation  = h;
         _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle}));
         auto loop             = detail::thread_listener_loop();
@@ -1110,6 +1115,7 @@ public:
 
     void
     await_resume() {
+        _foreign.resumed();
         finish();
         if (_state->timed_out) {
             throw timeout_error();

@@ -282,7 +282,8 @@ public:
     }
 
     ~offload_awaiter() override {
-        unschedule(); // full scrub: a drained-but-not-yet-resumed frame must leave the ready queue too
+        if (!resumed_)
+            unschedule(); // full scrub: a drained-but-not-yet-resumed frame must leave the ready queue too
         if (job_) {
             job_->awaiter = nullptr; // abandoned, if the call is still running: the drain discards it
             job_->release();

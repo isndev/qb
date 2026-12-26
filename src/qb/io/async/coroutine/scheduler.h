@@ -2137,21 +2137,28 @@ leave_queue_of(CoroutineScheduler *queued_on, std::coroutine_handle<> handle, st
 }
 
 namespace detail {
-// Only a program promise needs a place at suspension. The compiler drops
-// the admission for qb promises, whose allocator has already paid for it.
-struct foreign_wait {
+/// The place that the wake of a program's own coroutine needs, for a wait that takes its wake back itself:
+/// awaiter_base, queued_wait and ask_awaiter know what they queued. The compiler drops the admission for qb's
+/// promises, whose allocator has already paid for it.
+struct foreign_place {
     bool counted = false;
 
-    foreign_wait() = default;
-    foreign_wait(foreign_wait &&other) noexcept
+    foreign_place() = default;
+    foreign_place(foreign_place &&other) noexcept
         : counted(std::exchange(other.counted, false)) {}
-    foreign_wait(foreign_wait const &)            = delete;
-    foreign_wait &operator=(foreign_wait const &) = delete;
+    foreign_place(foreign_place const &)            = delete;
+    foreign_place &operator=(foreign_place const &) = delete;
+
+    template <typename Promise>
+    [[nodiscard]] static constexpr bool
+    needed() noexcept {
+        return !requires { typename Promise::qb_frame_allocator; };
+    }
 
     template <typename Promise>
     void
     prepare(std::coroutine_handle<Promise>) {
-        if constexpr (!requires { typename Promise::qb_frame_allocator; }) {
+        if constexpr (needed<Promise>()) {
             if (!counted) {
                 wake_budget::acquire();
                 counted = true;
@@ -2164,7 +2171,7 @@ struct foreign_wait {
     template <typename Promise, typename Start>
     void
     start(std::coroutine_handle<Promise> h, Start fn) {
-        if constexpr (requires { typename Promise::qb_frame_allocator; }) {
+        if constexpr (!needed<Promise>()) {
             fn(h);
         } else {
             bool const held = counted;
@@ -2181,9 +2188,51 @@ struct foreign_wait {
         }
     }
 
-    ~foreign_wait() {
+    ~foreign_place() {
         if (counted)
             wake_budget::release();
+    }
+};
+
+/// The same place, for a wait whose record lies in a state it shares with what wakes it. This stays in the AWAITER, so
+/// in the coroutine's frame: a coroutine destroyed with its wake queued takes the wake out of the queue before its place
+/// is given back, however long the state lives on. A `task` does that for its own frame. The awaiter says resumed() first
+/// thing in await_resume(): from there the coroutine may queue itself, and that wake is not the wait's to take.
+struct foreign_wait {
+    std::coroutine_handle<> handle{}; ///< set while a place is held
+
+    foreign_wait() = default;
+    foreign_wait(foreign_wait &&other) noexcept
+        : handle(std::exchange(other.handle, {})) {}
+    foreign_wait &
+    operator=(foreign_wait &&other) noexcept {
+        std::swap(handle, other.handle);
+        return *this;
+    }
+
+    template <typename Promise>
+    void
+    prepare(std::coroutine_handle<Promise> h) {
+        if constexpr (foreign_place::needed<Promise>()) {
+            if (!handle)
+                wake_budget::acquire();
+            handle = h;
+        }
+    }
+
+    void
+    resumed() noexcept {
+        if (handle) {
+            handle = {};
+            wake_budget::release();
+        }
+    }
+
+    ~foreign_wait() {
+        if (handle) {
+            forget_frame_if_current(handle);
+            wake_budget::release();
+        }
     }
 };
 
@@ -2194,7 +2243,7 @@ struct queued_wait {
     std::coroutine_handle<> handle{};
     CoroutineScheduler     *scheduler = nullptr;
     std::uint32_t           place     = 0;
-    foreign_wait            foreign{};
+    foreign_place           foreign{};
 
     ~queued_wait() {
         if (foreign.counted && handle)

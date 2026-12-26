@@ -913,7 +913,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **Handle memory refusal at creation and suspension.** A new system block for a task or async generator reserves
   room for its wake on every scheduler on that thread. A refused reserve throws `std::bad_alloc` from creation or
   from construction of a later scheduler. For a program's own promise, the first qb wait that can queue the frame
-  reserves at suspension. Catch failures of that reservation or wait registration at `co_await`. A refused `spawn`
+  reserves at suspension, and the awaiter takes a queued wake back if the frame is destroyed before it runs (3.4).
+  Catch failures of that reservation or wait registration at `co_await`. A refused `spawn`
   leaves ownership with the caller. A wake with a reserved place survives refused growth. On 64-bit builds allow
   32 bytes per reserved place per scheduler before rounding, plus 8 bytes per deferred completion slot.
   The next reservation check frees a spare when the active buffer covers the bound.

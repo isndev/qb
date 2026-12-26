@@ -107,7 +107,7 @@ struct awaiter_base {
     bool resumed_{false};
 
 protected:
-    detail::foreign_wait foreign_{};
+    detail::foreign_place foreign_{}; ///< its destructor and unschedule() take back the wake it queued
 
 public:
     /**
@@ -796,7 +796,8 @@ struct async_awaiter : awaiter_base {
     }
 
     ~async_awaiter() override {
-        unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
+        if (!resumed_)
+            unschedule(); // forget(): a fired, not yet resumed frame leaves in_flight_; its queued entry is skipped unread
         if (valid_) {
             *valid_ = false;
         }

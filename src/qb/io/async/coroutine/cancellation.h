@@ -859,6 +859,7 @@ public:
         cancellation_token              token;
         bool                            throw_on_cancel;
         cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended, if throw_on_cancel
+        detail::foreign_wait            _foreign{};
 
         // The deleted copy below makes this a non-aggregate → provide the ctor the
         // brace-init in operator co_await() relies on.
@@ -906,7 +907,7 @@ public:
         QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            state->continuation.foreign.prepare(h);
+            _foreign.prepare(h);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
@@ -943,6 +944,7 @@ public:
 
         QB_GNU_ALWAYS_INLINE T
         await_resume() {
+            _foreign.resumed();
             state->continuation.leave();
             // Cancellation takes priority: if the caller asked for throwing
             // cancellation and a cancel signal raced with completion, we
@@ -1020,6 +1022,7 @@ public:
         cancellation_token              token;
         bool                            throw_on_cancel;
         cancellation_token::cancel_hook _hook{&on_token_cancelled, this}; ///< linked while suspended, if throw_on_cancel
+        detail::foreign_wait            _foreign{};
 
         awaiter(std::shared_ptr<shared_state> s, cancellation_token t, bool toc)
             : state(std::move(s))
@@ -1058,7 +1061,7 @@ public:
         QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            state->continuation.foreign.prepare(h);
+            _foreign.prepare(h);
             state->continuation.handle = h;
             state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
@@ -1088,6 +1091,7 @@ public:
 
         QB_GNU_ALWAYS_INLINE void
         await_resume() {
+            _foreign.resumed();
             state->continuation.leave();
             if (token.is_cancelled() && throw_on_cancel)
                 throw cancelled_error();

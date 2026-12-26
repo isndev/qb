@@ -259,6 +259,8 @@ qb_add_test(MODULE qb-core TIER system NAME mailbox-footprint SOURCES engine/mai
 qb_add_test(MODULE qb-core TIER system NAME core-affinity SOURCES core/core-affinity.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 # ask-self: an ask addressed to the asking actor itself, in every form (Huly QB-1100).
 qb_add_test(MODULE qb-core TIER system NAME ask-self SOURCES coroutine/ask-self.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
+# queued-wake-ask: a coroutine of a program's own type destroyed once its ask or its stream has woken it (Huly QB-1292).
+qb_add_test(MODULE qb-core TIER system NAME queued-wake-ask SOURCES coroutine/queued-wake-ask.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
 # ask-exit-teardown pins `exit()` from an actor's coroutine (Huly QB-1246): resumed by the core's drain, inline by
 # its `ask` reply or by hand for an `onInit()`, it destroys no frame and resumes none -- the thread's scheduler
 # abandons, in a child process -- and a scheduler the resumed coroutine built for itself destroys what it owns.

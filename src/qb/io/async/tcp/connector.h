@@ -1256,10 +1256,9 @@ class connect_awaiter {
     static constexpr char const *qb_suspension_kind = "connect"; ///< suspension tracking (coroutine/tracking.h)
 
     struct state_t {
-        std::optional<Socket_>                result;
-        detail::connect_failure               failure; ///< `error()`, `message()`: the connect's failure, when it failed
-        std::coroutine_handle<>               handle{};
-        ::qb::io::async::detail::foreign_wait foreign{};
+        std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
+        std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
@@ -1273,6 +1272,8 @@ class connect_awaiter {
     qb::duration                  _timeout;
     bool                          _verify_peer{true};
     std::shared_ptr<state_t>      _state{std::make_shared<state_t>()};
+
+    ::qb::io::async::detail::foreign_wait _foreign{};
 
 public:
     explicit connect_awaiter(uri remote, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)
@@ -1307,7 +1308,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->handle = h;
         // The thread's scheduler is bound here if none is, as it always was; none is kept for the resume,
         // which goes through the one current at the completion (Huly QB-1234).
@@ -1343,6 +1344,7 @@ public:
 
     [[nodiscard]] std::optional<Socket_>
     await_resume() {
+        _foreign.resumed();
         _state->active = false;
         _state->handle = {};
         return detail::take_once(_state->result, _state->failure, _state->taken);
@@ -1424,10 +1426,9 @@ class connect_with_socket_awaiter {
     static constexpr char const *qb_suspension_kind = "connect"; ///< suspension tracking (coroutine/tracking.h)
 
     struct state_t {
-        std::optional<Socket_>                result;
-        detail::connect_failure               failure; ///< `error()`, `message()`: the connect's failure, when it failed
-        std::coroutine_handle<>               handle{};
-        ::qb::io::async::detail::foreign_wait foreign{};
+        std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
+        std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
@@ -1438,6 +1439,8 @@ class connect_with_socket_awaiter {
     uri                      _remote;
     qb::duration             _timeout;
     std::shared_ptr<state_t> _state{std::make_shared<state_t>()};
+
+    ::qb::io::async::detail::foreign_wait _foreign{};
 
 public:
     connect_with_socket_awaiter(Socket_ &&sock, uri remote, qb::duration timeout)
@@ -1460,7 +1463,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->handle = h;
         // The thread's scheduler is bound here if none is, as it always was; none is kept for the resume,
         // which goes through the one current at the completion (Huly QB-1234).
@@ -1495,6 +1498,7 @@ public:
 
     [[nodiscard]] std::optional<Socket_>
     await_resume() {
+        _foreign.resumed();
         _state->active = false;
         _state->handle = {};
         return detail::take_once(_state->result, _state->failure, _state->taken);
@@ -1556,10 +1560,9 @@ class starttls_connect_awaiter {
     static constexpr char const *qb_suspension_kind = "connect"; ///< suspension tracking (coroutine/tracking.h)
 
     struct state_t {
-        std::optional<Socket_>                result;
-        detail::connect_failure               failure; ///< `error()`, `message()`: the connect's failure, when it failed
-        std::coroutine_handle<>               handle{};
-        ::qb::io::async::detail::foreign_wait foreign{};
+        std::optional<Socket_>  result;
+        detail::connect_failure failure; ///< `error()`, `message()`: the connect's failure, when it failed
+        std::coroutine_handle<> handle{};
         // (no scheduler cached for the resume: Huly QB-1234)
         bool ready{false};
         bool active{true};
@@ -1570,6 +1573,8 @@ class starttls_connect_awaiter {
     qb::duration             _timeout;
     bool                     _verify_peer{true};
     std::shared_ptr<state_t> _state{std::make_shared<state_t>()};
+
+    ::qb::io::async::detail::foreign_wait _foreign{};
 
 public:
     explicit starttls_connect_awaiter(uri remote, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)
@@ -1592,7 +1597,7 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state->foreign.prepare(h);
+        _foreign.prepare(h);
         _state->handle = h;
         // The thread's scheduler is bound here if none is, as it always was; none is kept for the resume,
         // which goes through the one current at the completion (Huly QB-1234).
@@ -1626,6 +1631,7 @@ public:
 
     [[nodiscard]] std::optional<Socket_>
     await_resume() {
+        _foreign.resumed();
         _state->active = false;
         _state->handle = {};
         return detail::take_once(_state->result, _state->failure, _state->taken);

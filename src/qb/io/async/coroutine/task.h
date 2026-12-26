@@ -220,7 +220,7 @@ namespace detail {
 
 // Every system block can supply one queued frame on each scheduler. A bucket hit
 // reuses that place. A foreign wait borrows one until its awaiter goes away.
-struct foreign_wait;
+struct foreign_place;
 struct wake_budget {
     QB_ABI_ANCHOR static inline thread_local std::size_t         bound   = 0;
     QB_ABI_ANCHOR static inline thread_local CoroutineScheduler *first   = nullptr;
@@ -420,7 +420,7 @@ private:
 #define QB_CORO_PROMISE_POOLED_NEW_DELETE()                                                                   \
                                                                                                               \
 private:                                                                                                      \
-    friend struct ::qb::io::async::detail::foreign_wait;                                                      \
+    friend struct ::qb::io::async::detail::foreign_place;                                                     \
     using qb_frame_allocator = ::qb::io::async::detail::CoroutineFrameAllocator;                              \
                                                                                                               \
 public:                                                                                                       \

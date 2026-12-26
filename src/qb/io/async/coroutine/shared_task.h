@@ -176,8 +176,6 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
-            if (foreign.counted && _parked)
-                forget_frame_if_current(_parked);
             if (!_parked || !s)
                 return;
             auto &w = s->_waiters;
@@ -223,6 +221,7 @@ public:
 
         T
         await_resume() {
+            foreign.resumed();
             if (!s) {
                 throw std::logic_error("co_await on default-constructed shared_task<T>");
             }
@@ -338,8 +337,6 @@ public:
         awaiter &operator=(awaiter &&)      = delete;
 
         ~awaiter() {
-            if (foreign.counted && _parked)
-                forget_frame_if_current(_parked);
             if (!_parked || !s)
                 return;
             auto &w = s->_waiters;
@@ -375,6 +372,7 @@ public:
         }
         void
         await_resume() {
+            foreign.resumed();
             if (!s) {
                 throw std::logic_error("co_await on default-constructed shared_task<void>");
             }

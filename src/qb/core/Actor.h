@@ -2107,6 +2107,12 @@ struct ask_awaiter {
     }
 
     ~ask_awaiter() {
+        if (finished)
+            return;
+        // The asker is destroyed as it waits, and a timeout or a cancel may have queued it already: a `task` takes its
+        // own frame out of the queue, a program's coroutine leaves it to the wait.
+        if (cont)
+            qb::io::async::forget_frame_if_current(cont);
         finish();
     }
 

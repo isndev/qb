@@ -194,6 +194,7 @@ struct stream_next_awaiter {
 
     std::optional<E>
     await_resume() {
+        foreign.resumed();
         stop_timer();
         _hook.unlink();
         st->waiter = {};

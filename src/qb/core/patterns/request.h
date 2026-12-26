@@ -114,8 +114,8 @@ class ask_operation {
     qb::ActorId                               _target;
     qb::duration                              _timeout;
     E                                         _req;
-    qb::io::async::detail::foreign_wait       _foreign{};
-    std::optional<qb::detail::ask_awaiter<E>> _aw; ///< engaged by `await_suspend()`; address-stable from there
+    qb::io::async::detail::foreign_place      _foreign{}; ///< outlives `_aw`, which takes back the wake it queued
+    std::optional<qb::detail::ask_awaiter<E>> _aw;        ///< engaged by `await_suspend()`; address-stable from there
 
 public:
     using value_type = E;                      ///< what `co_await` yields
@@ -200,8 +200,8 @@ class ask_emplace_operation {
     qb::ActorId                               _target;
     qb::duration                              _timeout;
     std::tuple<Args...>                       _args;
-    qb::io::async::detail::foreign_wait       _foreign{};
-    std::optional<qb::detail::ask_awaiter<E>> _aw; ///< engaged by `await_suspend()`; address-stable from there
+    qb::io::async::detail::foreign_place      _foreign{}; ///< outlives `_aw`, which takes back the wake it queued
+    std::optional<qb::detail::ask_awaiter<E>> _aw;        ///< engaged by `await_suspend()`; address-stable from there
 
 public:
     using value_type = E;                      ///< what `co_await` yields

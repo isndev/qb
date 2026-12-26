@@ -1933,7 +1933,17 @@ policy.
   the coroutine: `std::bad_alloc` is thrown where the coroutine is made, by `spawn()`, which leaves the task with its
   caller, or, for a coroutine type of the program, at its first `co_await` that can wait. A place costs 32 bytes on a 64-bit
   build, in blocks that double, given back once the queue itself has grown that far; a coroutine whose frame comes from the
-  pool costs nothing more. A `co_await` whose registration is refused throws before anything is armed.
+  pool costs nothing more. A `co_await` whose registration is refused throws before anything is armed. The place is taken
+  on the thread that makes the coroutine: a task made on one thread and spawned on another has none where it runs.
+- **A coroutine type of the program may be destroyed at any moment of a wait, its wake queued too (Huly QB-1292).** A wait
+  of qb wakes its coroutine by queuing it, and the loop resumes it later. Destroyed in between -- by the code that
+  cancelled it, by another coroutine of the same pass --, a `task` leaves the queue; a coroutine of another type stayed
+  there and the loop resumed freed memory, whatever it waited on: a timer, a lock, a channel, `when_all`, a connect, an
+  `ask`; in 3.3.0 too. The wait now takes back the wake it queued. Witnessed in `qb-io-test-system-queued-wake-teardown`
+  and `qb-core-test-system-queued-wake-ask`.
+- **A wait that has ended takes no wake but its own (Huly QB-1292).** A coroutine that kept a timer, socket,
+  `async_awaiter` or `offload()` awaiter in a local, went on after it and queued itself (`schedule_via_current()`) lost
+  that wake when the awaiter was destroyed, and never ran again; in 3.3.0 too.
 
 - **An awaited operation that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** An
   exception that leaves `await_suspend` ends the coroutine's objects and goes to its caller. MSVC 19.51, optimising,
