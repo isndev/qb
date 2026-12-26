@@ -4965,6 +4965,36 @@ struct refused_value {
             throw std::invalid_argument("refused");
     }
 };
+
+/// A key that moves, is assigned nothing, and has a swap of its own.
+struct swapped_key {
+    int number;
+    explicit swapped_key(int n) noexcept
+        : number(n) {}
+    swapped_key(swapped_key &&other) noexcept
+        : number(other.number) {}
+    swapped_key &operator=(swapped_key &&) = delete;
+    friend void
+    swap(swapped_key &a, swapped_key &b) noexcept {
+        const int n = a.number;
+        a.number    = b.number;
+        b.number    = n;
+    }
+    friend bool
+    operator==(swapped_key const &a, swapped_key const &b) noexcept {
+        return a.number == b.number;
+    }
+};
+struct by_ten_swapped {
+    using hash_policy         = ska::power_of_two_hash_policy;
+    static inline int refused = 0; ///< the call that throws, counted down; none at 0
+    std::size_t
+    operator()(swapped_key const &key) const {
+        if (refused && !--refused)
+            throw std::invalid_argument("refused");
+        return static_cast<std::size_t>(key.number / 10);
+    }
+};
 } // namespace unordered_map_growing_test
 
 template <typename Tables>
@@ -5098,6 +5128,37 @@ TYPED_TEST(TableGrowing, WhatIsInsertedMayBeReadInTheTableThatGrows) {
     const auto close = insert_what_the_table_holds<TypeParam, crowded>();
     EXPECT_GE(close.by_the_factor + close.by_the_limit, 50);
     EXPECT_EQ(close.by_the_limit >= 30, TypeParam::slots) << close.by_the_limit;
+}
+
+// A flat table exchanges its values by the swap they have. A key that no assignment takes, but that has a swap of its own,
+// may be in one, whichever step of a growth throws -- one that an entry pushed on asks for is undone by exchanges.
+TEST(UnorderedMapContract, AKeyThatIsSwappedAndNeverAssignedMayBeInAFlatTable) {
+    using namespace unordered_map_growing_test;
+    using set   = qb::unordered_flat_set<swapped_key, by_ten_swapped>;
+    int stopped = 0;
+    for (int at = 1;; ++at) {
+        set table;
+        table.max_load_factor(0.9f);
+        for (int k : {20, 21, 22, 23, 10})
+            table.emplace(swapped_key(k));
+        ASSERT_EQ(table.bucket_count(), 8u);
+        by_ten_swapped::refused = at;
+        bool threw              = false;
+        try {
+            table.emplace(swapped_key(11)); // 23 is pushed out of its reach: the table grows
+        } catch (std::invalid_argument const &) {
+            threw = true;
+        }
+        by_ten_swapped::refused = 0;
+        EXPECT_EQ(table.size(), threw ? 5u : 6u) << "the call " << at << " of the hash";
+        for (int k : {20, 21, 22, 23, 10})
+            EXPECT_TRUE(table.contains(swapped_key(k))) << k << ", the call " << at << " of the hash";
+        EXPECT_EQ(table.contains(swapped_key(11)), !threw);
+        if (!threw)
+            break;
+        ++stopped;
+    }
+    EXPECT_GE(stopped, 7) << "the hash of the new key, then those of the values that move";
 }
 
 // The same from a value's destructor during clear(): the entry the key is read in is one still to die.

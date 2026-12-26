@@ -1212,7 +1212,8 @@ private:
             }
         } catch (...) {
             if (first && it <= first) { // grow_for_a_pushed_entry(): the entries pushed on have not moved yet
-                std::swap(*inserted, first->value);
+                using std::swap; // the value's own, where it has one
+                swap(*inserted, first->value);
                 take_back(*inserted, first, last);
             }
             move_back(old, it);
