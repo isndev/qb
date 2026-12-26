@@ -766,9 +766,10 @@ transport holds: `resume_reading()` asks for it, with what the input buffer reta
 session's octets are read from the loop after the buffer's. What OpenSSL itself has to read
 goes on under a suspension: a handshake under way -- `handshaking()`, `SSL_in_init()` whether
 the connection was established before or not, where `rehandshaking()` is a handshake after the
-first -- keeps readability watched until it completes, and a read made under a suspension that
-BEGINS one (a renegotiation the peer had asked for starts at OpenSSL's next read) watches it
-again. A read that must write first watches writability alone, which is also what a suspended
+first -- keeps readability watched until it completes, and one that begins under a suspension, with
+what the program writes or a step of its own on the session, watches it again. No other read is made:
+a renegotiation the peer asks for waits for the resume, and so does the read that follows a record
+OpenSSL had held for a full socket. A read that must write first watches writability alone, which is also what a suspended
 component watches for an empty write arm: the io layer tells the two apart by
 `read_wants_write()`, which since 3.4 is lowered by the next `read()` whatever that read
 answers -- a read that brought data used to leave it raised, and it was meaningful right

@@ -521,7 +521,8 @@ relies on:
   (`src/qb/io/async/io.h:6087-6095`); a dispatch that comes while suspended
   reads nothing for the application and is served, never an error
   (`src/qb/io/async/io.h:6479-6496`, `:4918-4947`).
-- **`resume_reading()` never calls a handler.** What the suspension retained is
+- **`resume_reading()` never calls a handler.** What the suspension retained --
+  octets the protocol has not seen; with none, no dispatch is asked for -- is
   sliced by a dispatch the resume asks of the loop
   (`src/qb/io/async/io.h:4861-4878`), before anything is read again, so the
   peer's end is seen after it, once. That slice is owed until it is made: a

@@ -193,9 +193,11 @@ policy.
   dropped it or the resume was made while stopped. `ready_to_read()` has no effect under a suspension.
   `close_after_deliver()` and its lingering close go through it; after a `disconnect()` what was retained is never
   delivered. A peer that closes is learned of at the next write or at the resume, not before: an inactivity timeout
-  bounds that wait. Over TLS a handshake under way is read until it completes, and a read the loop is asked for all
-  the same is still made; the application data such a read brings is retained up to the read cap, which ends the
-  connection as it does for any read. Stream transports only: the calls do not compile on a datagram transport, whose
+  bounds that wait. A resume asks for a dispatch only when the suspension held something the protocol has not seen:
+  an incomplete message waits for its next octets and calls no handler again, from `on(event::pending_read&&)`
+  included. Over TLS a handshake under way is read until it completes, and the application data those reads bring is
+  retained up to the read cap, which ends the connection as it does for any read; nothing else is read, whatever the
+  component writes meanwhile. Stream transports only: the calls do not compile on a datagram transport, whose
   every read is one datagram. An acceptor is an `input<>` whose read accepts a connection: a server that suspends its
   reading accepts nothing -- the connections wait in the listen backlog -- until it resumes. A component that never
   suspends pays one byte of state.

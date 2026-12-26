@@ -365,10 +365,12 @@ install(SSL *ssl) {
     attempts = 0;
 }
 
-int read_fail_with = 0; ///< The system error the next read fails with, once (no retry flag); 0: none.
+int         read_fail_with = 0; ///< The system error the next read fails with, once (no retry flag); 0: none.
+std::size_t read_attempts  = 0; ///< Reads attempted through the wrapper, failed or not.
 
 int
 read(BIO *self, BIO *inner, char *out, int size) {
+    ++read_attempts;
     if (const int error = std::exchange(read_fail_with, 0)) {
         qb::io::socket::set_last_errno(error);
         return -1;
@@ -380,6 +382,7 @@ read(BIO *self, BIO *inner, char *out, int size) {
 void
 install_reads(SSL *ssl) {
     qb::io::test::tls_wrapping_bio::wrapper<&qb::io::test::tls_wrapping_bio::forward_write, &refuse::read>::install(ssl, false);
+    read_attempts = 0;
 }
 } // namespace refuse
 
@@ -483,6 +486,16 @@ public:
     void
     feed_readiness() {
         this->_async_event.feed_event(EV_READ);
+    }
+
+    /// The two resets of `io<>` a program makes between one connection and the next: protected, made reachable.
+    void
+    reset_state() {
+        this->reset_io_state();
+    }
+    void
+    reset_connection() {
+        this->reset_for_reconnect();
     }
 };
 
@@ -716,6 +729,7 @@ protected:
         refuse::hold           = false;
         refuse::hold_with      = 0;
         refuse::read_fail_with = 0;
+        refuse::read_attempts  = 0;
         ASSERT_TRUE(qb::io::test::require_ssl_files());
         ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
         port = listener.local_endpoint().port();
@@ -932,38 +946,31 @@ protected:
         EXPECT_TRUE(peer.pump_until([&] { return client.pings == 1u; })) << "the data after the renegotiation was never read";
     }
 
-    /// `client`, a standalone object over TLS 1.2 whose reading is SUSPENDED (`pause_reading()`), while its server asks
-    /// for a renegotiation and sends "ping" behind its request. Nothing is read: both wait in the socket. Then a
-    /// readiness the loop held when the reading was suspended is dispatched (`feed_readiness()`), with the write of
-    /// the answer refused as `refuse_how` says: that read takes the HelloRequest and answers it, so a handshake is
-    /// under way from there, which only the peer's flight completes. Whether it does, with the ping retained and
-    /// nothing watched once it is over, and whether the resume delivers the ping.
+    /// `client`, a standalone object over TLS 1.2, reads its server's HelloRequest -- the write of its answer refused as
+    /// `refuse_how` says -- and its reading is SUSPENDED there (`pause_reading()`), a renegotiation under way that only the
+    /// peer's flight completes. The server sends "ping", then answers. Whether the reads OpenSSL needs go on, with the ping
+    /// they bring retained and nothing watched once the handshake is over, and whether the resume delivers the ping.
     template <typename Client>
     void
-    renegotiation_begun_under_a_suspension(Client &client, RawPeer &peer, std::string_view label, std::function<void()> refuse_how) {
+    renegotiation_under_way_at_a_suspension(Client &client, RawPeer &peer, std::string_view label, std::function<void()> refuse_how) {
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
         SSL *const ssl = client.transport().ssl_handle();
         ASSERT_EQ(SSL_version(ssl), TLS1_2_VERSION) << "the case proves nothing: no renegotiation after TLS 1.2";
         client.start();
         pump(20ms);
         ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
-        client.pause_reading();
-        ASSERT_EQ(spell(client.watching()), "nothing") << "the case proves nothing: a suspended object watches its socket";
+        refuse_how();
         ASSERT_EQ(SSL_renegotiate(peer.ssl), 1) << "the peer could not ask for a renegotiation";
         ERR_clear_error();
         ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
+        for (int pass = 0; pass < 2000 && refuse::attempts == 0 && client.disconnected == 0u; ++pass) { // no pass after that read
+            qb::io::async::run(EVRUN_NOWAIT);
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_GE(refuse::attempts, 1u) << "the case proves nothing: the read wrote no ClientHello";
+        ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no renegotiation is under way";
+        client.pause_reading();
         ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
-        // The request has ARRIVED before the readiness is fed below -- that read is made once, and one that found
-        // nothing left a suspended object with nothing to wait for --; then the window of what a suspended object
-        // must not do with it.
-        const auto handle = client.transport().native_handle();
-        wait_for([&] { return readable_now(handle); });
-        pump(50ms);
-        ASSERT_EQ(SSL_in_init(ssl), 0) << "a suspended object read its peer's HelloRequest by itself";
-        ASSERT_EQ(client.pings, 0u) << "a suspended object was handed a message";
-        ASSERT_TRUE(readable_now(handle)) << "the case proves nothing: the HelloRequest never arrived";
-        refuse_how();
-        client.feed_readiness();
         const bool renegotiated = peer.pump_until(
             [&] { return SSL_renegotiate_pending(peer.ssl) == 0 || peer.failed != SSL_ERROR_NONE || client.disconnected != 0u; });
         const bool finished = pump_while_not([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; }); // the peer's Finished
@@ -973,7 +980,7 @@ protected:
                   << SSL_in_init(ssl) << ", watching " << spell(client.watching()) << ", pings " << client.pings << ", client writes attempted "
                   << refuse::attempts << ", disconnected " << client.disconnected << ", peer failure " << peer.failed << '\n';
         ASSERT_EQ(refuse::would_block, 0) << "the case proves nothing: the read wrote no ClientHello";
-        ASSERT_TRUE(renegotiated) << "the renegotiation a suspended object's read began never completed: nothing read its peer's answer";
+        ASSERT_TRUE(renegotiated) << "the renegotiation under way at the suspension never completed: nothing read its peer's answer";
         ASSERT_EQ(peer.failed, SSL_ERROR_NONE) << "the peer's read failed";
         EXPECT_EQ(client.disconnected, 0u);
         EXPECT_TRUE(finished) << "the client never read its peer's Finished";
@@ -985,6 +992,69 @@ protected:
         }
         client.resume_reading();
         EXPECT_TRUE(peer.pump_until([&] { return client.pings == 1u; })) << "what the suspension retained was never delivered";
+    }
+
+    /// `client`, whose OpenSSL holds `record`, written in half, and has taken its server's HelloRequest meanwhile: suspended
+    /// there, the socket free again.
+    void
+    suspended_behind_a_held_record(PingClient &client, RawPeer &peer, const std::string &record) {
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        pump(20ms);
+        SSL *const ssl = client.transport().ssl_handle();
+        ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
+        refuse::half_once = 1;
+        client.publish(record);
+        wait_for([&] { return refuse::hold && SSL_want_write(ssl) == 1; });
+        ASSERT_TRUE(refuse::hold) << "the case proves nothing: no record was taken in half";
+        ASSERT_EQ(SSL_want_write(ssl), 1) << "the case proves nothing: OpenSSL holds no record";
+        ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
+        ERR_clear_error();
+        ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
+        // the client reads the HelloRequest while its record waits: waited for; then the window of what must not have
+        // happened by then -- the connection ended, the renegotiation begun behind the held record
+        wait_for([&] { return SSL_renegotiate_pending(ssl) == 1 || client.disconnected != 0u; });
+        pump(50ms);
+        ASSERT_EQ(client.disconnected, 0u) << "the connection ended while the record was held";
+        ASSERT_EQ(SSL_renegotiate_pending(ssl), 1) << "the case proves nothing: the client did not take the HelloRequest";
+        ASSERT_EQ(SSL_in_init(ssl), 0) << "the case proves nothing: OpenSSL started the renegotiation behind the held record";
+        client.pause_reading();
+        refuse::hold = false;
+    }
+
+    /// `client`, suspended while its server asks for a renegotiation and sends "ping" behind its request: both wait in the
+    /// socket, a readiness the loop held then (`feed_readiness()`) read for nobody, and the resume reads them.
+    template <typename Client>
+    void
+    renegotiation_asked_for_under_a_suspension(Client &client, RawPeer &peer) {
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        SSL *const ssl = client.transport().ssl_handle();
+        ASSERT_EQ(SSL_version(ssl), TLS1_2_VERSION) << "the case proves nothing: no renegotiation after TLS 1.2";
+        client.start();
+        pump(20ms);
+        client.pause_reading();
+        ASSERT_EQ(spell(client.watching()), "nothing") << "the case proves nothing: a suspended object watches its socket";
+        ASSERT_EQ(SSL_renegotiate(peer.ssl), 1) << "the peer could not ask for a renegotiation";
+        ERR_clear_error();
+        ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
+        ASSERT_TRUE(peer.write("ping\n")) << "the peer could not send behind its HelloRequest";
+        const auto handle = client.transport().native_handle();
+        wait_for([&] { return readable_now(handle); }); // the request has arrived; then the window of what must not happen
+        ASSERT_TRUE(readable_now(handle)) << "the case proves nothing: the HelloRequest never arrived";
+        for (int dispatch = 0; dispatch < 3; ++dispatch) {
+            client.feed_readiness();
+            pump(20ms);
+        }
+        EXPECT_TRUE(readable_now(handle)) << "a suspended object read its socket for nobody";
+        EXPECT_EQ(SSL_in_init(ssl), 0);
+        EXPECT_EQ(SSL_renegotiate_pending(ssl), 0) << "a suspended object read its peer's HelloRequest";
+        EXPECT_EQ(client.pings, 0u) << "a suspended object was handed a message";
+        EXPECT_EQ(spell(client.watching()), "nothing") << "a dispatch under the suspension watched the socket again";
+        client.resume_reading();
+        EXPECT_TRUE(peer.pump_until([&] { return SSL_renegotiate_pending(peer.ssl) == 0 && client.pings == 1u; }))
+            << "the resume did not read what had waited";
+        EXPECT_TRUE(pump_while_not([&] { return SSL_in_init(ssl) == 0; }));
+        EXPECT_EQ(client.disconnected, 0u);
     }
 };
 
@@ -2273,35 +2343,53 @@ TEST_F(TlsReadWantsWrite, AnswersHeldBackByARenegotiationLeaveWhenTheReadsInPiec
 // A suspended object hands no message to its protocol and watches no readability for the application. What OpenSSL
 // itself has to read goes on, and what such a read brings of the application's is retained for the resume.
 
-// A read made under a suspension -- a readiness the loop already held -- takes the peer's HelloRequest and answers it:
-// the renegotiation it began needs the peer's flight. Readability is watched again until it completes, then no more.
-TEST_F(TlsReadWantsWrite, ARenegotiationAReadBeganUnderASuspensionCompletesAndItsDataWaitsForTheResume) {
+// A renegotiation the reading had answered when it is suspended needs the peer's flight: readability stays watched until it
+// completes, then no more, and the application's octets those reads bring wait for the resume.
+TEST_F(TlsReadWantsWrite, ARenegotiationUnderWayAtASuspensionCompletesAndItsDataWaitsForTheResume) {
     RawContext context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer    peer{context, RawContext::role::server};
     PingClient client;
-    renegotiation_begun_under_a_suspension(client, peer, "io<> client suspended, a renegotiation its read began", [] {});
+    renegotiation_under_way_at_a_suspension(client, peer, "io<> client suspended, a renegotiation under way", [] {});
     EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the client's answer never arrived: " << peer.received;
 }
 
 // ...and an input<> object, the other base that reads.
-TEST_F(TlsReadWantsWrite, AnInputObjectCompletesARenegotiationItsReadBeganUnderASuspension) {
+TEST_F(TlsReadWantsWrite, AnInputObjectCompletesARenegotiationUnderWayAtItsSuspension) {
     RawContext context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer    peer{context, RawContext::role::server};
     PingInput  input;
     input.switch_protocol<PingInput::Protocol>(input);
-    renegotiation_begun_under_a_suspension(input, peer, "input<> object suspended, a renegotiation its read began", [] {});
+    renegotiation_under_way_at_a_suspension(input, peer, "input<> object suspended, a renegotiation under way", [] {});
 }
 
-// ...and when the socket refuses that read's own write once: writability alone is watched, which is also what a
+// ...and when the socket had refused that read's own write: writability alone is watched, which is also what a
 // suspended object watches for an empty arm -- the transport says which (`read_wants_write()`), the read is made again
 // when the write leaves, and no eos is earned.
-TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteUnderASuspensionIsMadeAgainWhenItsWriteLeaves) {
+TEST_F(TlsReadWantsWrite, AReadThatWaitsToWriteAtASuspensionIsMadeAgainWhenItsWriteLeaves) {
     RawContext context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer    peer{context, RawContext::role::server};
     PingClient client;
-    renegotiation_begun_under_a_suspension(client, peer, "io<> client suspended, the ClientHello refused once (try again)",
-                                           [] { refuse::would_block = 1; });
+    renegotiation_under_way_at_a_suspension(client, peer, "io<> client suspended, the ClientHello refused once (try again)",
+                                            [] { refuse::would_block = 1; });
     EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the client's answer never arrived: " << peer.received;
+}
+
+// A renegotiation the peer asks for under a suspension is not under way: its request waits for the resume with the data
+// behind it, a readiness the loop still held for the socket included.
+TEST_F(TlsReadWantsWrite, ARenegotiationAskedForUnderASuspensionWaitsForTheResume) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    PingClient client;
+    renegotiation_asked_for_under_a_suspension(client, peer);
+    EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the client's answer never arrived: " << peer.received;
+}
+
+TEST_F(TlsReadWantsWrite, AnInputObjectLeavesARenegotiationAskedForUnderItsSuspensionToTheResume) {
+    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer    peer{context, RawContext::role::server};
+    PingInput  input;
+    input.switch_protocol<PingInput::Protocol>(input);
+    renegotiation_asked_for_under_a_suspension(input, peer);
 }
 
 // ...and with no handshake under way: a read whose receive failed once (ENOBUFS) waits for writability, and the reading
@@ -2375,38 +2463,193 @@ TEST_F(TlsReadWantsWrite, AReadWhoseReceiveFailedOnceBeforeASuspensionEarnsNoEos
 }
 
 // An arm made under a suspension while a handshake the program began itself waits for the peer: the arm earns its eos, and
-// readability is watched from there, for the handshake alone, until it is over.
-TEST_F(TlsReadWantsWrite, AnArmUnderASuspensionWatchesAHandshakeTheProgramBegan) {
+// readability is watched from there, for the handshake alone, until it is over. A readiness dispatched there does the same.
+TEST_F(TlsReadWantsWrite, AnArmOrAReadinessUnderASuspensionWatchesAHandshakeTheProgramBegan) {
+    for (const bool armed : {true, false}) {
+        SCOPED_TRACE(armed ? "an arm" : "a readiness");
+        RawContext context{RawContext::role::server, TLS1_2_VERSION};
+        RawPeer    peer{context, RawContext::role::server};
+        PingClient client;
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+        client.start();
+        pump(20ms);
+        client.pause_reading();
+        pump(20ms);
+        SSL_set_options(peer.ssl, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+        SSL *const ssl = client.transport().ssl_handle();
+        ASSERT_EQ(SSL_renegotiate(ssl), 1);
+        ERR_clear_error();
+        static_cast<void>(SSL_do_handshake(ssl)); // its ClientHello, on the SSL object itself
+        ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no handshake is under way";
+        ASSERT_EQ(spell(client.watching()), "nothing") << "the case proves nothing: the handshake is watched already";
+        const std::size_t eos = client.eos;
+        if (armed)
+            client.ready_to_write();
+        else
+            client.feed_readiness();
+        const bool done = peer.pump_until([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; });
+        pump(20ms);
+        EXPECT_TRUE(done) << "nothing read the peer's answer";
+        EXPECT_EQ(client.disconnected, 0u);
+        EXPECT_EQ(client.eos, eos + (armed ? 1 : 0));
+        EXPECT_EQ(spell(client.watching()), "nothing") << "the handshake over, a suspended client still watches its socket";
+    }
+}
+
+// ...and an input<> object: a readiness makes the reads of such a handshake go on, for the handshake alone.
+TEST_F(TlsReadWantsWrite, AReadinessUnderAnInputObjectsSuspensionWatchesAHandshakeTheProgramBegan) {
     RawContext context{RawContext::role::server, TLS1_2_VERSION};
     RawPeer    peer{context, RawContext::role::server};
-    PingClient client;
-    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
-    client.start();
+    PingInput  input;
+    input.switch_protocol<PingInput::Protocol>(input);
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, input.transport()));
+    input.start();
     pump(20ms);
-    client.pause_reading();
+    input.pause_reading();
     pump(20ms);
     SSL_set_options(peer.ssl, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
-    SSL *const ssl = client.transport().ssl_handle();
+    SSL *const ssl = input.transport().ssl_handle();
     ASSERT_EQ(SSL_renegotiate(ssl), 1);
     ERR_clear_error();
     static_cast<void>(SSL_do_handshake(ssl)); // its ClientHello, on the SSL object itself
     ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no handshake is under way";
-    ASSERT_EQ(spell(client.watching()), "nothing") << "the case proves nothing: the handshake is watched already";
-    const std::size_t eos = client.eos;
-    client.ready_to_write();
-    const bool done = peer.pump_until([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; });
+    ASSERT_EQ(spell(input.watching()), "nothing") << "the case proves nothing: the handshake is watched already";
+    input.feed_readiness();
+    EXPECT_TRUE(peer.pump_until([&] { return SSL_in_init(ssl) == 0 || input.disconnected != 0u; })) << "nothing read the peer's answer";
     pump(20ms);
-    EXPECT_TRUE(done) << "nothing read the peer's answer";
-    EXPECT_EQ(client.disconnected, 0u);
-    EXPECT_EQ(client.eos, eos + 1);
-    EXPECT_EQ(spell(client.watching()), "nothing") << "the handshake over, a suspended client still watches its socket";
+    EXPECT_EQ(input.disconnected, 0u);
+    EXPECT_EQ(spell(input.watching()), "nothing") << "the handshake over, a suspended object still watches its socket";
 }
 
-// The real route to such a read: OpenSSL holds a record it could not write whole, the client takes its server's
-// HelloRequest meanwhile, and is then suspended. The write that sends the record makes a read follow
-// (`tls_held_flushed()`), which starts the renegotiation: it completes under the suspension.
-TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHeldRecordCompletesUnderASuspension) {
-    RawContext context{RawContext::role::server, TLS1_2_VERSION};
+// ...whose read had failed once and waited for writability when it was suspended: that writability reads nothing, and the
+// socket is watched no more -- with the peer's octets in it, it would be dispatched on every pass until the resume.
+TEST_F(TlsReadWantsWrite, AnInputObjectWhoseReceiveFailedOnceBeforeASuspensionWatchesNothing) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    PingInput  input;
+    input.switch_protocol<PingInput::Protocol>(input);
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, input.transport()));
+    ASSERT_NO_FATAL_FAILURE(refuse::install_reads(input.transport().ssl_handle()));
+    input.start();
+    pump(20ms);
+    refuse::read_fail_with = ENOBUFS;
+    ASSERT_TRUE(peer.write("ping\n"));
+    for (int pass = 0; pass < 2000 && refuse::read_fail_with != 0 && input.disconnected == 0u; ++pass) { // no pass after that read
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_EQ(refuse::read_fail_with, 0) << "the case proves nothing: nothing read";
+    if (OPENSSL_version_major() >= 4) // it ends the session on that error
+        return;
+    ASSERT_EQ(input.disconnected, 0u);
+    ASSERT_EQ(spell(input.watching()), "EV_WRITE") << "the case proves nothing: the read does not wait for writability";
+    input.pause_reading();
+    pump(50ms);
+    EXPECT_EQ(input.pings, 0u) << "a suspended object was handed a message";
+    EXPECT_EQ(spell(input.watching()), "nothing") << "a suspended object watches its socket";
+    input.resume_reading();
+    EXPECT_TRUE(pump_while_not([&] { return input.pings == 1u || input.disconnected != 0u; })) << "the ping was never read after the resume";
+    EXPECT_EQ(input.disconnected, 0u);
+}
+
+// OpenSSL holds a record it could not write whole, the client takes its server's HelloRequest meanwhile, and is then
+// suspended. The write that sends the record makes a read follow (`tls_held_flushed()`), which starts the renegotiation:
+// the application's read, so it waits for the resume -- a resume made while the client was stopped, for its start().
+TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHeldRecordWaitsForTheResumeOfASuspendedClient) {
+    for (const bool stopped : {false, true}) {
+        SCOPED_TRACE(stopped ? "resumed while stopped" : "resumed");
+        RawContext        context{RawContext::role::server, TLS1_2_VERSION};
+        RawPeer           peer{context, RawContext::role::server};
+        PingClient        client;
+        const std::string record = std::string(1000, 'x') + "\n";
+        ASSERT_NO_FATAL_FAILURE(suspended_behind_a_held_record(client, peer, record));
+        SSL *const ssl = client.transport().ssl_handle();
+        ASSERT_TRUE(peer.pump_until([&] { return peer.received == record || client.disconnected != 0u; }));
+        pump(50ms);
+        EXPECT_EQ(client.disconnected, 0u);
+        EXPECT_EQ(SSL_in_init(ssl), 0) << "a suspended client read once its record had left";
+        EXPECT_EQ(SSL_renegotiate_pending(peer.ssl), 1);
+        EXPECT_EQ(spell(client.watching()), "nothing") << "a suspended client watches its socket";
+        if (stopped)
+            client.stop();
+        client.resume_reading();
+        if (stopped)
+            client.start();
+        // Nothing has arrived since the HelloRequest: the read is the one the record's write left due.
+        const bool done = peer.pump_until([&] { return SSL_renegotiate_pending(peer.ssl) == 0 || client.disconnected != 0u; });
+        std::cout << "[ MEASURED ] a renegotiation behind a held record, the client suspended (" << OpenSSL_version(OPENSSL_VERSION)
+                  << "): " << (done ? "" : "NOT ") << "done after the resume, disconnected " << client.disconnected << ", peer failure "
+                  << peer.failed << '\n';
+        EXPECT_TRUE(done) << "the resume did not make the read the held record's write had left due";
+        EXPECT_TRUE(pump_while_not([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; }));
+        ASSERT_TRUE(peer.write("ping\n"));
+        EXPECT_TRUE(peer.pump_until([&] { return peer.received == record + "pong\n"; })) << "the ping was never answered after the resume";
+        EXPECT_EQ(client.pings, 1u);
+        EXPECT_EQ(client.disconnected, 0u);
+        // That read was due once: a suspension that holds nothing asks for none.
+        ASSERT_NO_FATAL_FAILURE(refuse::install_reads(ssl));
+        client.pause_reading();
+        client.resume_reading();
+        pump(20ms);
+        EXPECT_EQ(refuse::read_attempts, 0u) << "the read a record's write had left due was made again";
+    }
+}
+
+// What a TLS connection leaves of its reading ends with it: a record OpenSSL held, the read its write had left due. The next
+// connection of the same object reads when it has something to read.
+TEST_F(TlsReadWantsWrite, WhatAConnectionLeavesOfItsReadingEndsWithIt) {
+    enum class ended { by_its_disconnect, by_reset_io_state, by_reset_for_reconnect };
+    for (const bool flushed : {true, false}) {
+        for (const ended how : {ended::by_its_disconnect, ended::by_reset_io_state, ended::by_reset_for_reconnect}) {
+            SCOPED_TRACE(std::string(flushed ? "a read due" : "a record held") + ", ended " + std::to_string(static_cast<int>(how)));
+            RawContext context{RawContext::role::server, TLS1_2_VERSION};
+            PingClient client;
+            {
+                RawPeer           peer{context, RawContext::role::server};
+                const std::string record = std::string(1000, 'x') + "\n";
+                ASSERT_NO_FATAL_FAILURE(suspended_behind_a_held_record(client, peer, record));
+                if (flushed)
+                    ASSERT_TRUE(peer.pump_until([&] { return peer.received == record || client.disconnected != 0u; }));
+                ASSERT_EQ(client.disconnected, 0u);
+                switch (how) {
+                    case ended::by_its_disconnect:
+                        client.disconnect();
+                        wait_for([&] { return client.disconnected != 0u; });
+                        ASSERT_EQ(client.disconnected, 1u);
+                        break;
+                    case ended::by_reset_io_state:
+                        client.stop();
+                        client.transport().close();
+                        client.reset_state();
+                        break;
+                    case ended::by_reset_for_reconnect:
+                        client.stop();
+                        client.transport().close();
+                        client.reset_connection();
+                        static_cast<void>(client.switch_protocol<PingClient::Protocol>(client));
+                        break;
+                }
+                client.out().reset(); // the dead connection's
+            }
+            RawPeer peer{context, RawContext::role::server};
+            ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+            ASSERT_NO_FATAL_FAILURE(refuse::install_reads(client.transport().ssl_handle()));
+            client.start();
+            pump(20ms);
+            EXPECT_EQ(refuse::read_attempts, 0u) << "a start made the read the connection before it had left due";
+            client.publish(std::string("hello\n"));
+            EXPECT_TRUE(peer.pump_until([&] { return peer.received == "hello\n"; }));
+            EXPECT_EQ(refuse::read_attempts, 0u) << "a write was followed by the read a record of the connection before it asked for";
+            ASSERT_TRUE(peer.write("ping\n"));
+            EXPECT_TRUE(peer.pump_until([&] { return peer.received == "hello\npong\n"; })) << "the next connection does not read";
+        }
+    }
+}
+
+// Whatever a suspended client writes, records OpenSSL holds included, it reads nothing: a peer that sends as it is answered
+// keeps its octets in the socket, not in a buffer nobody empties, and the resume reads them all.
+TEST_F(TlsReadWantsWrite, ASuspendedClientWhoseRecordsWereHeldReadsNothing) {
+    RawContext context{RawContext::role::server};
     RawPeer    peer{context, RawContext::role::server};
     PingClient client;
     ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
@@ -2414,43 +2657,57 @@ TEST_F(TlsReadWantsWrite, ARenegotiationBehindAHeldRecordCompletesUnderASuspensi
     pump(20ms);
     SSL *const ssl = client.transport().ssl_handle();
     ASSERT_NO_FATAL_FAILURE(refuse::install(ssl));
-    refuse::half_once        = 1;
-    const std::string record = std::string(1000, 'x') + "\n";
-    client.publish(record);
-    wait_for([&] { return refuse::hold && SSL_want_write(ssl) == 1; });
-    ASSERT_TRUE(refuse::hold) << "the case proves nothing: no record was taken in half";
-    ASSERT_EQ(SSL_want_write(ssl), 1) << "the case proves nothing: OpenSSL holds no record";
-    ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
-    ERR_clear_error();
-    ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
-    // the client reads the HelloRequest while its record waits: waited for; then the window of what must not have
-    // happened by then -- the connection ended, the renegotiation begun behind the held record
-    wait_for([&] { return SSL_renegotiate_pending(ssl) == 1 || client.disconnected != 0u; });
-    pump(50ms);
-    ASSERT_EQ(client.disconnected, 0u) << "the connection ended while the record was held";
-    ASSERT_EQ(SSL_renegotiate_pending(ssl), 1) << "the case proves nothing: the client did not take the HelloRequest";
-    ASSERT_EQ(SSL_in_init(ssl), 0) << "the case proves nothing: OpenSSL started the renegotiation behind the held record";
     client.pause_reading();
-    refuse::hold        = false;
-    const bool done     = peer.pump_until([&] {
-        return (peer.received == record && SSL_renegotiate_pending(peer.ssl) == 0) || peer.failed != SSL_ERROR_NONE
-               || client.disconnected != 0u;
-    });
-    const bool finished = pump_while_not([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; });
-    pump(20ms);
-    std::cout << "[ MEASURED ] a renegotiation behind a held record, the client suspended (" << OpenSSL_version(OPENSSL_VERSION)
-              << "): " << (done ? "" : "NOT ") << "done, the peer read " << peer.received.size() << " of " << record.size()
-              << ", client in init " << SSL_in_init(ssl) << ", watching " << spell(client.watching()) << ", disconnected "
-              << client.disconnected << ", peer failure " << peer.failed << '\n';
-    ASSERT_TRUE(done) << "the renegotiation the read after the held record began never completed under the suspension";
+    const std::size_t read = client.bytes_read();
+    const std::string record(1000, 'x');
+    std::string       expected;
+    constexpr int     kAnswers = 8;
+    for (int answer = 0; answer < kAnswers; ++answer) {
+        SCOPED_TRACE(answer);
+        ASSERT_TRUE(peer.write("ping\n"));
+        refuse::half_once = 1;
+        client.publish(record);
+        wait_for([&] { return refuse::hold && SSL_want_write(ssl) == 1; });
+        ASSERT_TRUE(refuse::hold && SSL_want_write(ssl) == 1) << "the case proves nothing: OpenSSL holds no record";
+        refuse::hold = false;
+        expected += record;
+        ASSERT_TRUE(peer.pump_until([&] { return peer.received.size() >= expected.size() || client.disconnected != 0u; }));
+        pump(5ms);
+        ASSERT_EQ(client.bytes_read(), read) << "a suspended client read once a record OpenSSL held had left";
+        ASSERT_EQ(spell(client.watching()), "nothing");
+    }
+    EXPECT_EQ(client.pings, 0u) << "a suspended client was handed a message";
+    client.resume_reading();
+    EXPECT_TRUE(peer.pump_until([&] { return client.pings == static_cast<std::size_t>(kAnswers); })) << "what waited was never read";
     EXPECT_EQ(client.disconnected, 0u);
-    EXPECT_TRUE(finished) << "the client never read its peer's Finished";
+}
+
+// Output a suspended client queues with a renegotiation waiting behind it starts it -- OpenSSL does at its next write --:
+// from there it is under way, its reads are made, and the output leaves behind it, under the suspension.
+TEST_F(TlsReadWantsWrite, OutputOfASuspendedClientDrivesTheRenegotiationAHeldRecordHadLeftWaiting) {
+    RawContext        context{RawContext::role::server, TLS1_2_VERSION};
+    RawPeer           peer{context, RawContext::role::server};
+    PingClient        client;
+    const std::string record = std::string(1000, 'x') + "\n";
+    ASSERT_NO_FATAL_FAILURE(suspended_behind_a_held_record(client, peer, record));
+    SSL *const ssl = client.transport().ssl_handle();
+    ASSERT_TRUE(peer.pump_until([&] { return peer.received == record || client.disconnected != 0u; }));
+    pump(20ms);
+    client.publish(std::string("more\n"));
+    EXPECT_TRUE(peer.pump_until([&] {
+        return (peer.received == record + "more\n" && SSL_renegotiate_pending(peer.ssl) == 0) || client.disconnected != 0u;
+    })) << "the output of a suspended client never left: "
+        << peer.received.size();
+    EXPECT_TRUE(pump_while_not([&] { return SSL_in_init(ssl) == 0 || client.disconnected != 0u; }));
+    pump(20ms);
+    EXPECT_EQ(client.disconnected, 0u);
+    EXPECT_TRUE(client.reading_paused());
     EXPECT_EQ(spell(client.watching()), "nothing") << "the handshake over, a suspended client still watches its socket";
     ASSERT_TRUE(peer.write("ping\n"));
     pump(50ms);
     EXPECT_EQ(client.pings, 0u) << "a suspended client was handed a message";
     client.resume_reading();
-    EXPECT_TRUE(peer.pump_until([&] { return peer.received == record + "pong\n"; })) << "the ping was never answered after the resume";
+    EXPECT_TRUE(peer.pump_until([&] { return peer.received == record + "more\npong\n"; }));
     EXPECT_EQ(client.pings, 1u);
 }
 
@@ -2507,21 +2764,15 @@ TEST_F(TlsReadWantsWrite, AHandshakeReadUnderASuspensionThatFindsNoRoomUnderTheR
     client.start();
     pump(20ms);
     SSL *const ssl = client.transport().ssl_handle();
-    client.pause_reading();
     ASSERT_EQ(SSL_renegotiate(peer.ssl), 1);
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent";
+    wait_for([&] { return SSL_in_init(ssl) == 1 || client.disconnected != 0u; }); // the client has answered it
+    ASSERT_EQ(SSL_in_init(ssl), 1) << "the case proves nothing: no renegotiation is under way";
+    client.pause_reading();
     ASSERT_TRUE(peer.write(two_caps_of_lines())) << "the peer could not send behind its HelloRequest"; // one record of 2 x kCap
-    // The request has ARRIVED before the readiness is fed -- that read is made once --; then the window of what a
-    // suspended client must not do with it.
-    const auto handle = client.transport().native_handle();
-    wait_for([&] { return readable_now(handle); });
-    pump(50ms);
-    ASSERT_EQ(SSL_in_init(ssl), 0) << "a suspended client read its peer's HelloRequest by itself";
-    ASSERT_TRUE(readable_now(handle)) << "the case proves nothing: the HelloRequest never arrived";
-    client.feed_readiness();
-    // The read takes the HelloRequest, answers it, and fills the buffer to its cap with what followed: waited for; then
-    // the window of what must not have happened by then -- the connection ended, a message handed over.
+    // The read the handshake needs fills the buffer to its cap: waited for; then the window of what must not have happened
+    // by then -- the connection ended, a message handed over.
     wait_for([&] { return (client.in().size() == kCap && SSL_in_init(ssl) == 1) || client.disconnected != 0u; });
     pump(20ms);
     ASSERT_EQ(client.disconnected, 0u) << "the read that filled the buffer ended the connection (reason " << client.reason << ")";

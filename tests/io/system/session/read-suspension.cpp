@@ -16,6 +16,10 @@
  *    whatever the order of a resume around a `stop()` and a `start()` -- with nothing more on the wire;
  *  - a handler that suspends and resumes before it returns changes nothing, and a resume of a reading that is not
  *    suspended has no effect;
+ *  - a resume asks the loop for a dispatch only when the suspension held something: what a read pass had already seen
+ *    whole -- an incomplete message -- is not handed over again, no handler is called for it, from the `pending_read`
+ *    handler above all, which the same incomplete message would call for ever;
+ *  - whatever a suspended TLS session writes, nothing is read for the application;
  *  - a message that suspends and ends its protocol ends the session; `close_after_deliver()` with nothing queued
  *    still ends at the peer's end; one request at a time, each answer flushed before the next request is handled;
  *  - over TLS a session suspended before its first handshake completed still completes it;
@@ -48,6 +52,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -141,6 +146,7 @@ struct Probe {
     std::size_t arm_at                = 0;     ///< the handler of that line asks for a write pass with nothing queued
     std::size_t reply_and_clear_at    = 0;     ///< the handler of that line answers "bye", then clears the protocols
     bool        suspend_at_pending    = false; ///< the first `pending_read` handler suspends the reading
+    bool        resume_at_pending     = false; ///< every `pending_read` handler suspends the reading and resumes it at once
     bool        suspend_when_accepted = false; ///< the server suspends the session as soon as it holds it
     bool        suspend_when_built    = false; ///< the session suspends its reading in its constructor, before any start()
     std::size_t suspend_and_end_at    = 0;     ///< the handler of that line suspends, then clears the protocols
@@ -160,6 +166,10 @@ struct Probe {
 };
 
 Probe g_probe;
+
+/// The `pending_read` calls after which a handler that suspends and resumes leaves the reading alone: a loop that would
+/// never end is a count the case reads.
+inline constexpr int kHookBound = 200;
 
 /// Whether @p Transport is TLS, asked OUTSIDE the session: MSVC refuses `Transport::is_secure()` written inside a class
 /// that holds its transport as a private base (see tls-text-roundtrip.cpp).
@@ -241,6 +251,10 @@ public:
         ++g_probe.pending_reads;
         if (g_probe.suspend_at_pending && g_probe.pending_reads == 1)
             this->pause_reading(); // an incomplete message is in: nothing more is taken until the resume
+        if (g_probe.resume_at_pending && g_probe.pending_reads < kHookBound) {
+            this->pause_reading();
+            this->resume_reading();
+        }
     }
 
     void
@@ -255,6 +269,12 @@ public:
     void
     feed_readiness() {
         this->_async_event.feed_event(EV_READ);
+    }
+
+    /// An answer of `octets` octets, queued.
+    void
+    answer(std::size_t octets) {
+        this->publish(std::string(octets, 'r'));
     }
 
     /// Whether this session's own TLS handshake is still under way; never over TCP.
@@ -468,6 +488,7 @@ expect_a_handler_that_suspends_and_resumes_leaves_its_pass_going() {
     EXPECT_EQ(g_probe.lines, delivered(5));
     // Five short lines in one write are one segment (one record over TLS) and one read: one pass that left nothing.
     EXPECT_EQ(g_probe.eofs - passes, 1) << "the resume made inside the read pass asked the loop for a dispatch of its own";
+    EXPECT_EQ(g_probe.pending_reads, 0) << "the pass ended on the message whose handler had resumed";
     ASSERT_NE(io.session(), nullptr);
     EXPECT_FALSE(io.session()->reading_paused());
     EXPECT_TRUE(io.session()->is_reading());
@@ -1021,9 +1042,12 @@ struct ReaderProbe {
     std::size_t              suspend_and_end_at    = 0; ///< the handler of that line suspends, then clears the protocols
     std::size_t              suspend_and_resume_at = 0; ///< the handler of that line suspends, and resumes before it returns
     std::vector<std::string> lines;
-    int                      disconnections = 0;
-    int                      reason         = 0;
-    int                      eofs           = 0; ///< `eof` events: read passes that left nothing
+    int                      disconnections     = 0;
+    int                      reason             = 0;
+    int                      eofs               = 0;     ///< `eof` events: read passes that left nothing
+    bool                     resume_at_pending  = false; ///< every `pending_read` handler suspends the reading and resumes it at once
+    bool                     suspend_at_pending = false; ///< the first `pending_read` handler suspends the reading
+    int                      pending_reads      = 0;     ///< `pending_read` events: read passes that left octets
 };
 
 /// A reader on `input<>` alone over a stream it is handed in the open: the composition a user writes by hand.
@@ -1062,6 +1086,17 @@ public:
     void
     on(async::event::eof &&) {
         ++seen.eofs;
+    }
+
+    void
+    on(async::event::pending_read &&) {
+        ++seen.pending_reads;
+        if (seen.suspend_at_pending && seen.pending_reads == 1)
+            this->pause_reading();
+        if (seen.resume_at_pending && seen.pending_reads < kHookBound) {
+            this->pause_reading();
+            this->resume_reading();
+        }
     }
 
     void
@@ -1315,6 +1350,7 @@ TEST(ReadSuspension, AnInputComponentWhoseHandlerSuspendsAndResumesLeavesItsPass
         settle();
         EXPECT_EQ(reader.seen.lines, delivered(5));
         EXPECT_EQ(reader.seen.eofs, 1) << "the resume made inside the read pass asked the loop for a dispatch of its own";
+        EXPECT_EQ(reader.seen.pending_reads, 0) << "the pass ended on the message whose handler had resumed";
         EXPECT_FALSE(reader.reading_paused());
         EXPECT_TRUE(reader.is_reading());
     }
@@ -1644,6 +1680,389 @@ TEST(ReadSuspension, ASuspensionAskedFromPendingReadHoldsWhatFollowsOverTls) {
     expect_a_suspension_asked_from_pending_read_holds_what_follows<transport::stcp, transport::saccept>();
 }
 #endif // QB_HAS_SSL
+
+// ---- a resume asks for a dispatch only when the suspension held something -------------------------------------------
+// The read pass that ends on `pending_read` has looked at every octet of the buffer: a suspension that begins there holds
+// nothing, and a dispatch asked for it would find the same incomplete message and call the same handler.
+
+template <typename Transport, typename Accept>
+void
+expect_a_resume_from_pending_read_calls_no_handler_again() {
+    Link<Transport, Accept> io;
+    ASSERT_TRUE(io.open());
+    g_probe.resume_at_pending = true;
+
+    ASSERT_TRUE(io.send(line(0) + "li")); // a message, and the head of the next one
+    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }, 5s));
+    settle();
+    EXPECT_EQ(g_probe.pending_reads, 1) << "the resume handed over again what the read pass had seen";
+    ASSERT_NE(io.session(), nullptr);
+    EXPECT_TRUE(io.session()->is_reading());
+
+    ASSERT_TRUE(io.send("ne 1\n" + line(2) + "li"));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s)) << "the session no longer reads";
+    settle();
+    EXPECT_EQ(g_probe.lines, delivered(3));
+    EXPECT_EQ(g_probe.pending_reads, 2);
+    EXPECT_EQ(g_probe.disconnections, 0);
+}
+
+TEST(ReadSuspension, AResumeFromPendingReadCallsNoHandlerAgainOverTcp) {
+    expect_a_resume_from_pending_read_calls_no_handler_again<transport::tcp, transport::accept>();
+}
+
+#ifdef QB_HAS_SSL
+TEST(ReadSuspension, AResumeFromPendingReadCallsNoHandlerAgainOverTls) {
+    expect_a_resume_from_pending_read_calls_no_handler_again<transport::stcp, transport::saccept>();
+}
+#endif // QB_HAS_SSL
+
+TEST(ReadSuspension, AnInputComponentsResumeFromPendingReadCallsNoHandlerAgain) {
+    async::init();
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    qb::io::tcp::socket client;
+    ASSERT_EQ(client.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    qb::io::tcp::socket accepted;
+    ASSERT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+    {
+        LineReader<transport::tcp> reader;
+        reader.transport()            = std::move(accepted);
+        reader.seen.resume_at_pending = true;
+        reader.start();
+        const std::string first = line(0) + "li";
+        ASSERT_EQ(client.write(first.data(), first.size()), static_cast<int>(first.size()));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.pending_reads >= 1; }, 5s));
+        settle();
+        EXPECT_EQ(reader.seen.pending_reads, 1) << "the resume handed over again what the read pass had seen";
+        EXPECT_TRUE(reader.is_reading());
+        const std::string rest = "ne 1\n";
+        ASSERT_EQ(client.write(rest.data(), rest.size()), static_cast<int>(rest.size()));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 2u; }, 5s)) << "the reader no longer reads";
+        EXPECT_EQ(reader.seen.lines, delivered(2));
+        EXPECT_EQ(reader.seen.disconnections, 0);
+    }
+    async::listener::current.clear();
+}
+
+// The same from anywhere else -- a timer, another component --, at each of the turns that follow: a suspension that held
+// nothing leaves no trace. One that held something hands it over once.
+
+template <typename Transport, typename Accept>
+void
+expect_a_suspension_that_held_nothing_costs_nothing() {
+    Link<Transport, Accept> io;
+    ASSERT_TRUE(io.open());
+    ASSERT_TRUE(io.send(line(0) + "li"));
+    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }, 5s));
+    settle();
+    ASSERT_NE(io.session(), nullptr);
+    const int emptied = g_probe.eofs; // over TLS, the reads of the first handshake
+    for (int turn = 0; turn < 5; ++turn) {
+        io.session()->pause_reading();
+        settle(5ms);
+        EXPECT_FALSE(io.session()->is_reading());
+        io.session()->pause_reading(); // twice: still nothing
+        io.session()->resume_reading();
+        settle(5ms);
+        EXPECT_TRUE(io.session()->is_reading());
+    }
+    EXPECT_EQ(g_probe.pending_reads, 1) << "a suspension that held nothing handed something over";
+    EXPECT_EQ(g_probe.eofs, emptied);
+
+    // What a pass cut short had not seen is handed over, once -- through a second suspension made before its dispatch.
+    g_probe.suspend_at = 2;
+    ASSERT_TRUE(io.send("ne 1\n" + lines(2, 4) + "li"));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }, 5s));
+    settle(20ms);
+    const int seen = g_probe.pending_reads;
+    io.session()->resume_reading();
+    io.session()->pause_reading();
+    settle(20ms);
+    EXPECT_EQ(g_probe.lines.size(), 2u) << "a suspended session was handed messages";
+    io.session()->resume_reading();
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }, 5s)) << "a second suspension lost what the first had held";
+    settle(20ms);
+    EXPECT_EQ(g_probe.lines, delivered(4));
+    EXPECT_EQ(g_probe.pending_reads, seen + 1);
+    EXPECT_EQ(g_probe.disconnections, 0);
+}
+
+TEST(ReadSuspension, ASuspensionThatHeldNothingCostsNothingOverTcp) {
+    expect_a_suspension_that_held_nothing_costs_nothing<transport::tcp, transport::accept>();
+}
+
+#ifdef QB_HAS_SSL
+TEST(ReadSuspension, ASuspensionThatHeldNothingCostsNothingOverTls) {
+    expect_a_suspension_that_held_nothing_costs_nothing<transport::stcp, transport::saccept>();
+}
+
+// The last message of its pass suspends: the buffer is empty behind it, and the resume has nothing to hand over.
+template <typename Transport, typename Accept>
+void
+expect_a_suspension_by_the_last_message_of_its_pass_costs_nothing() {
+    Link<Transport, Accept> io;
+    ASSERT_TRUE(io.open());
+    g_probe.suspend_at = 2;
+    ASSERT_TRUE(io.send(lines(0, 2)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }, 5s));
+    settle();
+    ASSERT_NE(io.session(), nullptr);
+    ASSERT_TRUE(io.session()->reading_paused());
+    const int emptied = g_probe.eofs;
+    io.session()->resume_reading();
+    settle();
+    EXPECT_EQ(g_probe.eofs, emptied) << "a resume with nothing retained ran a read pass";
+    EXPECT_EQ(g_probe.pending_reads, 0);
+    ASSERT_TRUE(io.send(line(2)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s)) << "the session no longer reads";
+    EXPECT_EQ(g_probe.lines, delivered(3));
+}
+
+TEST(ReadSuspension, ASuspensionByTheLastMessageOfItsPassCostsNothingOverTcp) {
+    expect_a_suspension_by_the_last_message_of_its_pass_costs_nothing<transport::tcp, transport::accept>();
+}
+
+TEST(ReadSuspension, ASuspensionByTheLastMessageOfItsPassCostsNothingOverTls) {
+    expect_a_suspension_by_the_last_message_of_its_pass_costs_nothing<transport::stcp, transport::saccept>();
+}
+
+// The TLS session still holds the rest of the record: the resume reads it, and slices what it has not seen.
+TEST(ReadSuspension, AResumeFromPendingReadReadsWhatTheTlsStreamHolds) {
+    constexpr std::size_t                     kCap   = 1024u;
+    constexpr std::size_t                     kLines = 30u; // one record of 3000 octets
+    Link<transport::stcp, transport::saccept> io;
+    ASSERT_TRUE(io.open(false, 0, kCap));
+    g_probe.resume_at_pending = true;
+    ASSERT_TRUE(io.send(long_lines(kLines)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= kLines || g_probe.disconnections > 0; }, 5s))
+        << "what the TLS session held was never read: " << g_probe.lines.size() << " of " << kLines;
+    settle(20ms);
+    EXPECT_EQ(g_probe.lines.size(), kLines);
+    EXPECT_EQ(misordered_long_lines(g_probe.lines), 0u);
+    EXPECT_LE(g_probe.pending_reads, 3) << "a pass a read did not feed";
+    EXPECT_EQ(g_probe.disconnections, 0) << "disconnected with reason " << g_probe.reason;
+}
+
+// The same with the resume made later, from elsewhere: the pass that ended on the suspension asked for nothing.
+TEST(ReadSuspension, AResumeFromElsewhereReadsWhatTheTlsStreamHolds) {
+    constexpr std::size_t                     kCap   = 1024u;
+    constexpr std::size_t                     kLines = 30u; // one record of 3000 octets
+    Link<transport::stcp, transport::saccept> io;
+    ASSERT_TRUE(io.open(false, 0, kCap));
+    g_probe.suspend_at_pending = true;
+    ASSERT_TRUE(io.send(long_lines(kLines)));
+    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }, 5s));
+    settle();
+    const std::size_t before = g_probe.lines.size();
+    EXPECT_LT(before, kLines) << "the case proves nothing: the TLS session holds nothing";
+    ASSERT_NE(io.session(), nullptr);
+    ASSERT_TRUE(io.session()->reading_paused());
+    io.session()->resume_reading();
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= kLines || g_probe.disconnections > 0; }, 5s))
+        << "what the TLS session held was never read: " << g_probe.lines.size() << " of " << kLines;
+    EXPECT_EQ(misordered_long_lines(g_probe.lines), 0u);
+    EXPECT_EQ(g_probe.disconnections, 0) << "disconnected with reason " << g_probe.reason;
+}
+
+TEST(ReadSuspension, AnInputComponentsResumeFromElsewhereReadsWhatItsTlsStreamHolds) {
+    constexpr std::size_t kCap   = 1024u;
+    constexpr std::size_t kLines = 30u; // one record of 3000 octets
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    async::init();
+    qb::io::tcp::ssl::listener listener{ssl::Context::server(ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"))};
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    qb::io::test::tls_pair pair;
+    pair.client.set_insecure(); // self-signed local cert
+    ASSERT_TRUE(qb::io::test::open_tls_connection(listener, listener.local_endpoint().port(), pair));
+    ASSERT_TRUE(qb::io::test::complete_tls_handshake(pair));
+    {
+        LineReader<transport::stcp> reader;
+        reader.transport() = std::move(pair.server);
+        reader.set_max_read_buffer_size(kCap);
+        reader.seen.suspend_at_pending = true;
+        reader.start();
+        const std::string record = long_lines(kLines);
+        ASSERT_EQ(pair.client.write(record.data(), record.size()), static_cast<int>(record.size())); // one record
+        EXPECT_TRUE(pump_until([&] { return reader.seen.pending_reads >= 1; }, 5s));
+        settle();
+        EXPECT_NE(reader.held_input(), 0u) << "the case proves nothing: the TLS session holds nothing";
+        ASSERT_TRUE(reader.reading_paused());
+        reader.resume_reading();
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= kLines || reader.seen.disconnections > 0; }, 5s))
+            << "what the TLS session held was never read: " << reader.seen.lines.size() << " of " << kLines;
+        EXPECT_EQ(misordered_long_lines(reader.seen.lines), 0u);
+        EXPECT_EQ(reader.seen.disconnections, 0) << "disconnected with reason " << reader.seen.reason;
+    }
+    static_cast<void>(pair.client.disconnect());
+    async::listener::current.clear();
+}
+
+// ---- a suspended TLS session writes ---------------------------------------------------------------------------------
+// OpenSSL holds the record a full socket took in part, and a read follows the write that sends it. Under a suspension that
+// read would be the application's: the peer's octets, one read an answer, into a buffer nobody empties. A real socket here,
+// which macOS fills so; Linux takes each record whole or not at all -- held on every system: tls/tls-read-wants-write.cpp.
+
+TEST(ReadSuspension, ASuspendedTlsSessionThatAnswersReadsNothing) {
+    constexpr std::size_t                     kAnswers = 8u, kAnswer = 512u * 1024u;
+    Link<transport::stcp, transport::saccept> io;
+    ASSERT_TRUE(io.open());
+    g_probe.suspend_at = 1;
+    ASSERT_NE(io.session(), nullptr);
+    ASSERT_EQ(io.session()->transport().set_optval(SOL_SOCKET, SO_SNDBUF, 8192), 0);
+    ASSERT_TRUE(io.send(line(0)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    const std::size_t read = io.session()->bytes_read();
+    int               held = 0; // answers OpenSSL held a record of
+    for (std::size_t i = 0; i < kAnswers; ++i) {
+        ASSERT_TRUE(io.send(lines(1 + i * 50, 1 + (i + 1) * 50))); // the peer goes on sending
+        io.session()->answer(kAnswer);
+        async::run_for(5ms); // the socket is full from here: the client has read nothing of it
+        held += SSL_want_write(io.session()->transport().ssl_handle()) == 1 ? 1 : 0;
+        ASSERT_EQ(io.received(kAnswer).size(), kAnswer) << "answer " << i;
+        settle(2ms);
+        ASSERT_NE(io.session(), nullptr) << "a suspended session that answers ended, reason " << g_probe.reason;
+        ASSERT_EQ(io.session()->bytes_read(), read) << "a suspended session read after answer " << i;
+    }
+    std::cout << "[ MEASURED ] a record held of " << held << " answers in " << kAnswers << '\n';
+    io.session()->resume_reading();
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u + kAnswers * 50u; }, 5s)) << "what waited was never read";
+    EXPECT_EQ(g_probe.lines, delivered(1u + kAnswers * 50u));
+    EXPECT_EQ(g_probe.disconnections, 0);
+}
+
+// A readiness the loop held when the reading was suspended reads nothing over TLS either, whatever the room.
+TEST(ReadSuspension, AReadinessDispatchedUnderASuspensionReadsNothingOverTls) {
+    Link<transport::stcp, transport::saccept> io;
+    ASSERT_TRUE(io.open());
+    ASSERT_NE(io.session(), nullptr);
+    io.session()->pause_reading();
+    const std::size_t read = io.session()->bytes_read();
+    ASSERT_TRUE(io.send(lines(0, 3)));
+    settle(20ms);
+    for (int i = 0; i < 3; ++i) {
+        io.session()->feed_readiness();
+        settle(2ms);
+    }
+    EXPECT_EQ(io.session()->bytes_read(), read) << "a suspended session read for the application";
+    EXPECT_FALSE(io.session()->is_reading());
+    io.session()->resume_reading();
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_EQ(g_probe.lines, delivered(3));
+}
+#endif // QB_HAS_SSL
+
+// ---- an input<> object, the other base that reads --------------------------------------------------------------------
+
+/// A connected pair over TCP: `accepted` for a reader, `client` its peer.
+struct TcpPair {
+    qb::io::tcp::socket client;
+    qb::io::tcp::socket accepted;
+
+    [[nodiscard]] ::testing::AssertionResult
+    open() {
+        qb::io::tcp::listener listener;
+        if (listener.listen_v4(0, "127.0.0.1") != qb::io::SocketStatus::Done
+            || client.connect_v4("127.0.0.1", listener.local_endpoint().port()) != qb::io::SocketStatus::Done
+            || listener.accept(accepted) != qb::io::SocketStatus::Done)
+            return ::testing::AssertionFailure() << "no connected pair: error " << qb::io::socket::get_last_errno();
+        return ::testing::AssertionSuccess();
+    }
+
+    [[nodiscard]] bool
+    send(std::string_view octets) {
+        return client.write(octets.data(), octets.size()) == static_cast<int>(octets.size());
+    }
+};
+
+// What a suspension held is handed over once, through a second suspension made before its dispatch; one that begins on the
+// last message of a pass held nothing, and its resume runs no pass.
+TEST(ReadSuspension, AnInputComponentsResumeHandsOverWhatWasHeldAndNothingElse) {
+    async::init();
+    TcpPair pair;
+    ASSERT_TRUE(pair.open());
+    {
+        LineReader<transport::tcp> reader;
+        reader.transport()     = std::move(pair.accepted);
+        reader.seen.suspend_at = 2;
+        reader.start();
+        ASSERT_TRUE(pair.send(lines(0, 4)));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 2u; }, 5s));
+        settle(20ms);
+        reader.resume_reading();
+        reader.pause_reading(); // before the dispatch the resume asked for
+        settle(20ms);
+        EXPECT_EQ(reader.seen.lines.size(), 2u) << "a suspended reader was handed messages";
+        reader.resume_reading();
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 4u; }, 5s)) << "a second suspension lost what the first had held";
+        EXPECT_EQ(reader.seen.lines, delivered(4));
+
+        reader.seen.suspend_at = 5;
+        ASSERT_TRUE(pair.send(line(4)));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }, 5s));
+        settle(20ms);
+        ASSERT_TRUE(reader.reading_paused());
+        const int emptied = reader.seen.eofs;
+        const int left    = reader.seen.pending_reads;
+        reader.resume_reading();
+        settle();
+        EXPECT_EQ(reader.seen.eofs, emptied) << "a resume with nothing retained ran a read pass";
+        EXPECT_EQ(reader.seen.pending_reads, left);
+        ASSERT_TRUE(pair.send(line(5)));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 6u; }, 5s)) << "the reader no longer reads";
+        EXPECT_EQ(reader.seen.lines, delivered(6));
+        EXPECT_EQ(reader.seen.disconnections, 0);
+    }
+    async::listener::current.clear();
+}
+
+// A resume made with no protocol in place asks for no dispatch, as a start() does not: a dispatch without one ends the
+// object. What was retained waits with what comes next for the protocol installed after it.
+TEST(ReadSuspension, AResumeWithNoProtocolInPlaceAsksForNoDispatch) {
+    Link<transport::tcp, transport::accept> io;
+    ASSERT_TRUE(io.open());
+    g_probe.suspend_at = 1;
+    ASSERT_TRUE(io.send(lines(0, 3)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    settle(20ms);
+    using session_type = std::remove_reference_t<decltype(*io.session())>;
+    ASSERT_NE(io.session(), nullptr);
+    io.session()->clear_protocols();
+    io.session()->resume_reading();
+    settle();
+    ASSERT_NE(io.session(), nullptr) << "the resume ended a session whose protocol was not in place yet, reason " << g_probe.reason;
+    static_cast<void>(io.session()->template switch_protocol<typename session_type::Protocol>(*io.session()));
+    ASSERT_TRUE(io.send(line(3)));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }, 5s));
+    EXPECT_EQ(g_probe.lines, delivered(4));
+    EXPECT_EQ(g_probe.disconnections, 0);
+}
+
+TEST(ReadSuspension, AnInputComponentsResumeWithNoProtocolInPlaceAsksForNoDispatch) {
+    async::init();
+    TcpPair pair;
+    ASSERT_TRUE(pair.open());
+    {
+        LineReader<transport::tcp> reader;
+        reader.transport()     = std::move(pair.accepted);
+        reader.seen.suspend_at = 1;
+        reader.start();
+        ASSERT_TRUE(pair.send(lines(0, 3)));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 1u; }, 5s));
+        settle(20ms);
+        reader.clear_protocols();
+        reader.resume_reading();
+        settle();
+        ASSERT_EQ(reader.seen.disconnections, 0) << "the resume ended a reader whose protocol was not in place yet, reason "
+                                                 << reader.seen.reason;
+        static_cast<void>(reader.switch_protocol<LineReader<transport::tcp>::Protocol>(reader));
+        ASSERT_TRUE(pair.send(line(3)));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 4u; }, 5s));
+        EXPECT_EQ(reader.seen.lines, delivered(4));
+        EXPECT_EQ(reader.seen.disconnections, 0);
+    }
+    async::listener::current.clear();
+}
 
 // ---- what the suspension is for ---------------------------------------------------------------------------------------
 // A peer that keeps sending to a session whose reading is suspended is stopped by its own transport, and the session's

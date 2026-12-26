@@ -313,11 +313,14 @@ concept steps_handshake = tls_io<T>;
 /**
  * @brief Where a component's READING stands (`pause_reading()` / `resume_reading()`, Huly QB-1270): one byte, read
  *        with the disconnection reason -- the slicing loop tests both in one branch.
- * @details `read_suspended`: no message is handed to the protocol, and readability is not watched for the
- *          application. `read_resumed`: reading was resumed with input the suspension had retained -- the next
- *          dispatch slices it before anything is read; owed until then, a `stop()` and a `start()` included.
+ * @details `read_suspended`: no message is handed to the protocol, and nothing is read for the application.
+ *          `read_retained`: the input buffer holds octets no read pass has shown the protocol -- what followed the
+ *          message whose handler suspended, what a handshake's read brought meanwhile. Under a suspension it waits for
+ *          the resume; alone, reading is resumed and the next dispatch slices that input before anything is read: owed
+ *          until then, a `stop()` and a `start()` included. Octets a pass left because their message is incomplete are
+ *          not retained: the protocol has seen them, and a resume asks nothing for them.
  */
-enum read_state : std::uint8_t { read_flowing = 0, read_suspended = 1, read_resumed = 2 };
+enum read_state : std::uint8_t { read_flowing = 0, read_suspended = 1, read_retained = 2 };
 
 /// What a dispatch the component refused was for, in the four bits the protocol list keeps (`dispatch_refused()`):
 /// readability, writability, anything more -- the event a `disconnect()` feeds --, and the loop's error (fd_kill()),
@@ -2550,10 +2553,8 @@ public:
             if (qb_input_holder()->held_input() != 0 && takes_held_input()) [[unlikely]]
                 this->_async_event.feed_event(EV_READ); // what it already holds is read from here: a restart, a transport taken over
         }
-        if (_read_paused == detail::read_resumed) [[unlikely]] {
-            _read_paused = detail::read_flowing;
+        if (_read_paused == detail::read_retained) [[unlikely]]
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
-        }
     }
 
     /**
@@ -2564,7 +2565,7 @@ public:
     void
     ready_to_read() noexcept {
         if (!(this->_async_event.events & EV_READ)) {
-            if (_read_paused == detail::read_suspended)
+            if (reading_paused())
                 return; // reading is suspended (`pause_reading()`): `resume_reading()` is what reads again
             if constexpr (detail::tls_io<_Derived>) {
                 // A TLS read that waits to write reads again once that write leaves (Huly QB-1270).
@@ -2602,9 +2603,8 @@ public:
      *          - A peer that closes is learned of at the resume, not before: nothing watches the socket for the
      *            application meanwhile. An inactivity timeout bounds that wait.
      *          - Over TLS a handshake under way -- the first, or a renegotiation that had begun -- is read until it
-     *            completes, and a readiness the loop had already queued is still read. The application data such a
-     *            read brings stays in the buffer. A renegotiation the peer asks for under the suspension waits for the
-     *            resume, its request unread.
+     *            completes, and the application data those reads bring stays in the buffer. Nothing else is read: a
+     *            renegotiation the peer asks for under the suspension waits for the resume, its request unread.
      *          - A component with no protocol in place is ended by the first readiness dispatched to it, as it
      *            always was: a suspension keeps that away over TCP, where nothing is watched, not over TLS, whose
      *            handshake is read. Install the protocol before `start()`.
@@ -2618,15 +2618,18 @@ public:
     pause_reading() noexcept
     requires(!detail::resets_input_per_read<_Derived>)
     {
-        _read_paused = detail::read_suspended;
+        const auto cut_short = in_message_dispatch() ? detail::read_retained : detail::read_flowing; // the pass under way ends here
+        _read_paused         = static_cast<std::uint8_t>(_read_paused | detail::read_suspended | cut_short);
         suspend_read_interest();
     }
 
     /**
      * @brief Resumes the reading `pause_reading()` suspended; no effect when it is not suspended.
-     * @details Readability is watched again. What the suspension retained -- complete messages already in the buffer,
-     *          octets a TLS session already holds -- is handed to the protocol FROM THE LOOP, in the dispatch this
-     *          call asks for, before anything is read again: never from inside this call, whoever makes it. A peer
+     * @details Readability is watched again. What the suspension retained -- octets in the buffer the protocol has not
+     *          seen, octets a TLS session already holds -- is handed to the protocol FROM THE LOOP, in the dispatch this
+     *          call asks for, before anything is read again: never from inside this call, whoever makes it. A suspension
+     *          that retained nothing asks for no dispatch: the head of a message the protocol has seen waits for the
+     *          octets that follow it, and no handler is called for it again. A peer
      *          that closed meanwhile is seen after that, once. Called from the handler that suspended, before it
      *          returns, the read pass simply goes on -- a protocol's destructor is not that handler: called by one
      *          while the retired protocols end, it asks the loop too.
@@ -2635,16 +2638,16 @@ public:
     resume_reading() noexcept
     requires(!detail::resets_input_per_read<_Derived>)
     {
-        if (_read_paused != detail::read_suspended)
+        if (!reading_paused())
             return;
-        _read_paused = detail::read_flowing;
+        _read_paused = static_cast<std::uint8_t>(_read_paused & detail::read_retained);
         resume_read_interest();
     }
 
     /// Whether reading is suspended (`pause_reading()`), `resume_reading()` not called since.
     [[nodiscard]] bool
     reading_paused() const noexcept {
-        return _read_paused == detail::read_suspended;
+        return (_read_paused & detail::read_suspended) != 0;
     }
 
     /**
@@ -3132,7 +3135,7 @@ private:
     /// Whether a dispatch may be asked for what the transport holds: the watcher started, no suspension, a protocol.
     [[nodiscard]] bool
     takes_held_input() const noexcept {
-        return this->_async_event.is_active() && _read_paused != detail::read_suspended && _protocol->ok();
+        return this->_async_event.is_active() && !reading_paused() && _protocol->ok();
     }
     QB_NOINLINE void         feed_held_input() noexcept; ///< A transport's held input is read readiness: at the end of this file.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
@@ -3280,6 +3283,13 @@ private:
         this->_async_event.set(EV_WRITE);
     }
 
+    /// Whether a read pass is on the stack, whose loop goes on when a handler returns. Not while the retired protocols end:
+    /// the flag is raised around that too, and nothing is sliced after it (Huly QB-1278).
+    [[nodiscard]] bool
+    in_message_dispatch() const noexcept {
+        return _on_message && !_protocol_list.ending();
+    }
+
     /// The events a start() arms: a TLS read that waited to write when the object was stopped, or that begins the
     /// handshake, waits for writability; a component whose reading is suspended watches nothing, unless its transport
     /// needs the reads itself.
@@ -3289,7 +3299,7 @@ private:
             if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                 return EV_WRITE;
         }
-        if (_read_paused == detail::read_suspended && !transport_needs_read()) [[unlikely]]
+        if (reading_paused() && !transport_needs_read()) [[unlikely]]
             return EV_NONE; // reading suspended before this start (`pause_reading()`): nothing is watched for the application
         return EV_READ;
     }
@@ -3313,15 +3323,13 @@ private:
             return false;
     }
 
-    /// Whether the suspension retained input: messages already in the buffer, octets the transport already holds.
+    /// Whether the input buffer holds octets.
     [[nodiscard]] bool
-    retains_input() noexcept {
-        bool retained = false;
+    buffers_input() noexcept {
         if constexpr (requires { detail::asked<detail::operation::pending_read>(Derived).pendingRead(); })
-            retained = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
-        if constexpr (detail::holds_input<decltype(qb_input_holder())>)
-            retained = retained || qb_input_holder()->held_input() != 0;
-        return retained;
+            return detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
+        else
+            return false;
     }
 
     /// Readability is no longer watched for the application -- unless the transport needs the reads itself.
@@ -3331,8 +3339,8 @@ private:
             this->_async_event.set(this->_async_event.events & ~EV_READ);
     }
 
-    /// The resume, outside a read pass: readability watched again -- the mask alone, a stopped watcher stays stopped
-    /// --, and, when the suspension retained input, the dispatch that slices it asked of the loop
+    /// The resume: readability watched again -- the mask alone, a stopped watcher stays stopped --, and, outside a read
+    /// pass, when the suspension retained input, the dispatch that slices it asked of the loop
     /// (`slice_retained_from_loop()`).
     QB_NOINLINE QB_COLD void
     resume_read_interest() noexcept {
@@ -3345,22 +3353,25 @@ private:
             this->_async_event.set(this->_async_event.events | awaited);
         }
         // The handler that suspended resumed before it returned: its read pass goes on by itself. Not a protocol's
-        // destructor that resumes while the retired protocols end: the flag is raised around that too, and no
-        // read pass follows it (Huly QB-1278).
-        if (_on_message && !_protocol_list.ending())
-            return;
-        slice_retained_from_loop();
+        // destructor that resumes while the retired protocols end: no read pass follows it (Huly QB-1278).
+        if (in_message_dispatch())
+            _read_paused = detail::read_flowing;
+        else
+            slice_retained_from_loop();
     }
 
     /// What a suspension retained is sliced by a dispatch asked of the loop, never by the call that ends the
-    /// suspension. Owed (`read_resumed`) from here until that dispatch: a watcher that is stopped is asked nothing now,
-    /// and a `stop()` drops what was asked -- `start()` asks again.
+    /// suspension. Owed (`read_retained`) until that dispatch: a watcher that is stopped is asked nothing now,
+    /// and a `stop()` drops what was asked -- `start()` asks again. With nothing retained the reading goes on, and what
+    /// the transport holds is asked for as after a read.
     QB_NOINLINE QB_COLD void
     slice_retained_from_loop() noexcept {
-        if (_protocol->ok() && retains_input()) {
-            _read_paused = detail::read_resumed;
+        if (_read_paused == detail::read_retained && _protocol->ok() && buffers_input()) {
             if (this->_async_event.is_active())
                 this->_async_event.feed_event(EV_READ);
+        } else {
+            _read_paused = detail::read_flowing;
+            feed_held_input();
         }
     }
 
@@ -3386,12 +3397,13 @@ private:
      *          readability is watched again, so what the socket holds, an end included, comes at the next pass, after
      *          what was retained and once; what a TLS session holds is asked for (`feed_held_input()`). Suspended:
      *          nothing is read for the application, and the dispatch -- a readiness queued before the suspension -- is
-     *          served; over TLS the read is OpenSSL's (a handshake, which it may begin), what it brings is retained, and
-     *          readability is watched for as long as that handshake lasts.
+     *          served. Over TLS a handshake under way needs its reads: they are made, what they bring of the
+     *          application's is retained, and readability is watched for as long as that handshake lasts. A renegotiation
+     *          the peer asks for waits for the resume, in the socket or in OpenSSL.
      */
     QB_NOINLINE QB_COLD auto
     suspended_read() noexcept -> detail::suspended_dispatch {
-        if (_read_paused == detail::read_resumed) {
+        if (!reading_paused()) {
             _read_paused = detail::read_flowing;
             if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this))
                 return detail::suspended_dispatch::failed;
@@ -3401,6 +3413,10 @@ private:
             return detail::suspended_dispatch::served;
         }
         if constexpr (detail::tls_io<_Derived>) {
+            if (!transport_needs_read()) {
+                suspend_read_interest();
+                return detail::suspended_dispatch::served;
+            }
             const auto ret = static_cast<std::size_t>(detail::asked<detail::operation::read>(Derived).read());
             if (ret == static_cast<std::size_t>(-1)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
@@ -3416,8 +3432,10 @@ private:
                 return detail::suspended_dispatch::failed;
             }
             _bytes_read += ret;
-            // A handshake that read BEGAN -- a renegotiation the peer had asked for, which OpenSSL starts at its next
-            // read -- needs the peer's answer: readability again, until the read that completes it drops it (below).
+            if (ret != 0)
+                _read_paused = static_cast<std::uint8_t>(_read_paused | detail::read_retained);
+            // A handshake nothing had watched for -- one the program began on the session itself -- needs the peer's
+            // answer: readability, until the read that completes it drops it (below).
             if (!(this->_async_event.events & EV_READ) && transport_needs_read())
                 this->_async_event.set(this->_async_event.events | EV_READ);
         }
@@ -4542,6 +4560,7 @@ class io : public base<io<_Derived>, event::io> {
     std::uint8_t          _read_paused  = 0;         /**< Where reading stands, a `detail::read_state` (`pause_reading()`). */
     bool                  _nonblocking  = false;     /**< start() made the descriptor non-blocking: its end sets no mode (Huly QB-1284). */
     bool                  _read_waits   = false;     /**< TLS: writability was watched for a read; the transport says if one waits still. */
+    bool                  _tls_read_due = false;     /**< TLS: a record OpenSSL held left under a suspension: a read is due at the resume. */
     std::size_t _max_message_size       = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size for DoS protection. Configurable at runtime. */
     std::size_t _bytes_read             = 0;                   /**< Total number of bytes read from the transport. */
     std::size_t _bytes_written          = 0;                   /**< Total number of bytes written to the transport. */
@@ -4790,13 +4809,25 @@ class io : public base<io<_Derived>, event::io> {
      *        stalled. A read starts it, and takes the peer's interleaved application data as only a read can
      *        (`tls_read_drives()`); one that finds nothing costs an `SSL_read()` whose `recv()` would block, and a
      *        dispatch. Not while close_after_deliver() drains: its read pass is off. The mark outlives a start(): a
-     *        stop and a start on the same connection keep the record OpenSSL holds.
+     *        stop and a start on the same connection keep the record OpenSSL holds. Under a suspension of the reading
+     *        that read would be the application's: it waits for the resume, which makes it (`feed_held_input()`); a
+     *        renegotiation the peer asked for waits with it.
      */
     QB_NOINLINE QB_COLD void
     tls_held_flushed() noexcept {
         _tls_held = false;
-        if (_protocol->ok())
+        if (reading_paused())
+            _tls_read_due = true; // no handshake is under way: OpenSSL has just taken the application's octets
+        else if (_protocol->ok())
             this->_async_event.feed_event(EV_READ);
+    }
+
+    /// A connection's reading leaves nothing to the next one's: no suspension, no input retained, no record OpenSSL held,
+    /// no read due for it.
+    void
+    reading_starts_over() noexcept {
+        _read_paused = detail::read_flowing;
+        _tls_held = _tls_read_due = false;
     }
 
     // ---- Reading suspended (`pause_reading()`, Huly QB-1270): everything but two tests is here, out of line -------
@@ -4805,7 +4836,7 @@ class io : public base<io<_Derived>, event::io> {
     /// transport needs the reads itself. What a drain and a re-arm of queued output set, where they set `EV_READ`.
     [[nodiscard]] int
     read_interest() noexcept {
-        if (_read_paused == detail::read_suspended) [[unlikely]]
+        if (reading_paused()) [[unlikely]]
             return suspended_read_interest();
         return EV_READ;
     }
@@ -4835,15 +4866,13 @@ class io : public base<io<_Derived>, event::io> {
             return false;
     }
 
-    /// Whether the suspension retained input: messages already in the buffer, octets the transport already holds.
+    /// Whether the input buffer holds octets.
     [[nodiscard]] bool
-    retains_input() noexcept {
-        bool retained = false;
+    buffers_input() noexcept {
         if constexpr (requires { detail::asked<detail::operation::pending_read>(Derived).pendingRead(); })
-            retained = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
-        if constexpr (detail::holds_input<decltype(qb_input_holder())>)
-            retained = retained || qb_input_holder()->held_input() != 0;
-        return retained;
+            return detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
+        else
+            return false;
     }
 
     /// Readability is no longer watched for the application -- unless something else still reads
@@ -4854,8 +4883,8 @@ class io : public base<io<_Derived>, event::io> {
             this->_async_event.set(this->_async_event.events & ~EV_READ);
     }
 
-    /// The resume, outside a read pass: readability watched again -- the mask alone, a stopped watcher stays stopped
-    /// --, and, when the suspension retained input, the dispatch that slices it asked of the loop
+    /// The resume: readability watched again -- the mask alone, a stopped watcher stays stopped --, and, outside a read
+    /// pass, when the suspension retained input, the dispatch that slices it asked of the loop
     /// (`slice_retained_from_loop()`).
     QB_NOINLINE QB_COLD void
     resume_read_interest() noexcept {
@@ -4870,22 +4899,25 @@ class io : public base<io<_Derived>, event::io> {
             this->_async_event.set(this->_async_event.events | awaited);
         }
         // The handler that suspended resumed before it returned: its read pass goes on by itself. Not a protocol's
-        // destructor that resumes while the retired protocols end: the flag is raised around that too, and no
-        // read pass follows it (Huly QB-1278).
-        if (_on_message && !_protocol_list.ending())
-            return;
-        slice_retained_from_loop();
+        // destructor that resumes while the retired protocols end: no read pass follows it (Huly QB-1278).
+        if (in_message_dispatch())
+            _read_paused = detail::read_flowing;
+        else
+            slice_retained_from_loop();
     }
 
     /// What a suspension retained is sliced by a dispatch asked of the loop, never by the call that ends the
-    /// suspension. Owed (`read_resumed`) from here until that dispatch: a watcher that is stopped is asked nothing now,
-    /// and a `stop()` drops what was asked -- `start()` asks again.
+    /// suspension. Owed (`read_retained`) until that dispatch: a watcher that is stopped is asked nothing now,
+    /// and a `stop()` drops what was asked -- `start()` asks again. With nothing retained the reading goes on, and what
+    /// the transport holds is asked for as after a read.
     QB_NOINLINE QB_COLD void
     slice_retained_from_loop() noexcept {
-        if (_protocol->ok() && retains_input()) {
-            _read_paused = detail::read_resumed;
+        if (_read_paused == detail::read_retained && _protocol->ok() && buffers_input()) {
             if (this->_async_event.is_active())
                 this->_async_event.feed_event(EV_READ);
+        } else {
+            _read_paused = detail::read_flowing;
+            feed_held_input();
         }
     }
 
@@ -4911,17 +4943,22 @@ class io : public base<io<_Derived>, event::io> {
      *          readability is watched again, so what the socket holds, an end included, comes at the next pass, after
      *          what was retained and once; what a TLS session holds is asked for (`feed_held_input()`). Suspended:
      *          nothing is read for the application, and the dispatch -- a readiness queued before the suspension -- is
-     *          served; over TLS the read is OpenSSL's (a handshake, which it may begin), what it brings is retained, and
-     *          readability is watched for as long as that handshake lasts.
+     *          served. Over TLS a handshake under way needs its reads: they are made, what they bring of the
+     *          application's is retained, and readability is watched for as long as that handshake lasts. A renegotiation
+     *          the peer asks for waits for the resume, in the socket or in OpenSSL.
      */
     QB_NOINLINE QB_COLD auto
     suspended_read() noexcept -> detail::suspended_dispatch {
-        if (_read_paused == detail::read_resumed) {
+        if (!reading_paused()) {
             _read_paused = detail::read_flowing;
             // The dispatch owns the lifetime mark and the only framing loop. Retained bytes precede any new read.
             return detail::suspended_dispatch::resumed;
         }
         if constexpr (detail::tls_io<_Derived>) {
+            if (!transport_needs_read()) {
+                suspend_read_interest();
+                return detail::suspended_dispatch::served;
+            }
             const auto ret = static_cast<std::size_t>(detail::asked<detail::operation::read>(Derived).read());
             if (ret == static_cast<std::size_t>(-1)) {
                 if (qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) {
@@ -4937,8 +4974,10 @@ class io : public base<io<_Derived>, event::io> {
                 return detail::suspended_dispatch::failed;
             }
             _bytes_read += ret;
-            // A handshake that read BEGAN -- a renegotiation the peer had asked for, which OpenSSL starts at its next
-            // read -- needs the peer's answer: readability again, until the read that completes it drops it (below).
+            if (ret != 0)
+                _read_paused = static_cast<std::uint8_t>(_read_paused | detail::read_retained);
+            // A handshake nothing had watched for -- one the program began on the session itself -- needs the peer's
+            // answer: readability, until the read that completes it drops it (below).
             if (!(this->_async_event.events & EV_READ) && transport_needs_read())
                 this->_async_event.set(this->_async_event.events | EV_READ);
         }
@@ -4983,7 +5022,7 @@ class io : public base<io<_Derived>, event::io> {
                 return false;
             // Writability alone is also what a SUSPENDED component watches when it is asked for an empty arm
             // (`pause_reading()`).
-            if (_read_paused == detail::read_suspended && suspended_arm())
+            if (reading_paused() && suspended_arm())
                 return true;
             _read_waits = false;
             this->_async_event.set(EV_READ);
@@ -5220,9 +5259,11 @@ public:
             if (qb_input_holder()->held_input() != 0 && takes_held_input()) [[unlikely]]
                 this->_async_event.feed_event(EV_READ); // what it already holds is read from here: a restart, a transport taken over
         }
-        if (_read_paused == detail::read_resumed) [[unlikely]] {
-            _read_paused = detail::read_flowing;
+        if (_read_paused == detail::read_retained) [[unlikely]]
             slice_retained_from_loop(); // a resume made while stopped, or whose dispatch a stop() dropped: asked again
+        if constexpr (detail::tls_io<_Derived>) {
+            if (_tls_read_due) [[unlikely]]
+                feed_held_input(); // the resume was made while stopped
         }
         if constexpr (detail::asks_write_passes<_Derived>) {
             if (!in_message_dispatch()
@@ -5237,7 +5278,7 @@ public:
     void
     ready_to_read() noexcept {
         if (!(this->_async_event.events & EV_READ)) {
-            if (_read_paused == detail::read_suspended)
+            if (reading_paused())
                 return; // reading is suspended (`pause_reading()`): `resume_reading()` is what reads again
             if constexpr (detail::tls_io<_Derived>) {
                 // A TLS read that waits to write (writability alone, protocol ok) reads again once that write leaves
@@ -5278,10 +5319,12 @@ public:
      *          - A peer that closes is learned of at the next write or at the resume, not before: nothing watches
      *            the socket for the application meanwhile. An inactivity timeout bounds that wait.
      *          - Over TLS a handshake under way -- the first, or a renegotiation that had begun -- is read until it
-     *            completes, and a read the loop is asked for all the same is still made: a readiness already queued,
-     *            the read that follows a record OpenSSL had held. The application data such a read brings stays in
-     *            the buffer, up to the read cap, which ends the connection as it always does. A renegotiation the
-     *            peer asks for under the suspension waits for the resume, its request unread.
+     *            completes, and the application data those reads bring stays in the buffer, up to the read cap, which
+     *            ends the connection as it always does. Nothing else is read, whatever this side writes meanwhile: a
+     *            renegotiation the peer asks for under the suspension waits for the resume, its request unread, and
+     *            so does the read that follows a record OpenSSL had held. A renegotiation asked for before the
+     *            suspension that has not begun, OpenSSL still holding a record, waits for the resume too, or for this
+     *            side's next write, which begins it.
      *          - A component with no protocol in place is ended by the first readiness dispatched to it, as it
      *            always was: a suspension keeps that away over TCP, where nothing is watched, not over TLS, whose
      *            handshake is read. Install the protocol before `start()`.
@@ -5295,15 +5338,18 @@ public:
     pause_reading() noexcept
     requires(!detail::resets_input_per_read<_Derived>)
     {
-        _read_paused = detail::read_suspended;
+        const auto cut_short = in_message_dispatch() ? detail::read_retained : detail::read_flowing; // the pass under way ends here
+        _read_paused         = static_cast<std::uint8_t>(_read_paused | detail::read_suspended | cut_short);
         suspend_read_interest();
     }
 
     /**
      * @brief Resumes the reading `pause_reading()` suspended; no effect when it is not suspended.
-     * @details Readability is watched again. What the suspension retained -- complete messages already in the buffer,
-     *          octets a TLS session already holds -- is handed to the protocol FROM THE LOOP, in the dispatch this
-     *          call asks for, before anything is read again: never from inside this call, whoever makes it. A peer
+     * @details Readability is watched again. What the suspension retained -- octets in the buffer the protocol has not
+     *          seen, octets a TLS session already holds -- is handed to the protocol FROM THE LOOP, in the dispatch this
+     *          call asks for, before anything is read again: never from inside this call, whoever makes it. A suspension
+     *          that retained nothing asks for no dispatch: the head of a message the protocol has seen waits for the
+     *          octets that follow it, and no handler is called for it again. A peer
      *          that closed meanwhile is seen after that, once. Called from the handler that suspended, before it
      *          returns, the read pass simply goes on -- a protocol's destructor is not that handler: called by one
      *          while the retired protocols end, it asks the loop too.
@@ -5312,16 +5358,16 @@ public:
     resume_reading() noexcept
     requires(!detail::resets_input_per_read<_Derived>)
     {
-        if (_read_paused != detail::read_suspended)
+        if (!reading_paused())
             return;
-        _read_paused = detail::read_flowing;
+        _read_paused = static_cast<std::uint8_t>(_read_paused & detail::read_retained);
         resume_read_interest();
     }
 
     /// Whether reading is suspended (`pause_reading()`), `resume_reading()` not called since.
     [[nodiscard]] bool
     reading_paused() const noexcept {
-        return _read_paused == detail::read_suspended;
+        return (_read_paused & detail::read_suspended) != 0;
     }
 
     /**
@@ -5721,7 +5767,7 @@ public:
         // octets, end the connection as they do for any other. With something watched -- output queued, an empty
         // arm, a TLS read that waits to write -- the write pass that comes takes the close from there. A watcher
         // that is stopped keeps what is set here for nothing: `start()` computes the same (`start_events()`).
-        if (_read_paused == detail::read_suspended && !(this->_async_event.events & (EV_READ | EV_WRITE)))
+        if (reading_paused() && !(this->_async_event.events & (EV_READ | EV_WRITE)))
             this->_async_event.set(EV_READ);
     }
 
@@ -6565,7 +6611,7 @@ private:
                     }
                 }
             }
-            if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
+            if constexpr (detail::holds_input<decltype(qb_input_holder())> || detail::tls_io<_Derived>) {
                 // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
                 if (ret == invalid_ret) [[unlikely]]
                     feed_held_input();
@@ -6815,7 +6861,7 @@ protected:
         // The connection has ended, and the suspension of its reading with it -- once the hook that is told so has
         // returned: it still reads what the reading was (`reading_paused()`), and a suspension it asks for is the dead
         // connection's too. The next connection of a reused object reads.
-        _read_paused = detail::read_flowing;
+        reading_starts_over();
         if constexpr (detail::asks_write_passes<_Derived>)
             detail::withdraw_write_pass(Derived); // with the watcher, stopped below: nothing of the object stays on its loop
 
@@ -6898,9 +6944,9 @@ protected:
         // Not the dispatch flag: it is the read pass's own, and a handler that resets its component is still
         // under one (Huly QB-1278).
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
-        _read_paused  = detail::read_flowing;
         _reason       = 0;
         _system_error = 0;
+        reading_starts_over();
         end_linger();
     }
 
@@ -6940,7 +6986,7 @@ protected:
                 return;
         } else
             clear_protocols();
-        _read_paused = detail::read_flowing; // nothing is retained any more: a suspension would make the next connection deaf
+        reading_starts_over(); // nothing is retained any more: a suspension would make the next connection deaf
     }
 
 private:
@@ -6968,8 +7014,7 @@ private:
     /// Whether a dispatch may be asked for what the transport holds: the watcher started and reading, no suspension, a protocol.
     [[nodiscard]] bool
     takes_held_input() const noexcept {
-        return this->_async_event.is_active() && (this->_async_event.events & EV_READ) && _read_paused != detail::read_suspended
-               && _protocol->ok();
+        return this->_async_event.is_active() && (this->_async_event.events & EV_READ) && !reading_paused() && _protocol->ok();
     }
     QB_NOINLINE void         feed_held_input() noexcept;                  ///< A transport's held input is read readiness: defined below.
     QB_MSVC_FORCEINLINE void feed_held_input(std::size_t taken) noexcept; ///< After a read that took `taken` octets: the test before that feed.
@@ -7023,10 +7068,15 @@ input<_Derived>::feed_held_input(std::size_t const taken) noexcept {
 template <typename _Derived>
 QB_NOINLINE void
 io<_Derived>::feed_held_input() noexcept {
-    if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
-        if (takes_held_input() && qb_input_holder()->held_input() != 0)
-            this->_async_event.feed_event(EV_READ);
-    }
+    if (!takes_held_input())
+        return;
+    bool asked = false; // the read a held record's flush left due under a suspension, or octets the transport holds
+    if constexpr (detail::tls_io<_Derived>)
+        asked = std::exchange(_tls_read_due, false);
+    if constexpr (detail::holds_input<decltype(qb_input_holder())>)
+        asked = asked || qb_input_holder()->held_input() != 0;
+    if (asked)
+        this->_async_event.feed_event(EV_READ);
 }
 
 /// After the read of a dispatch, as `input`'s: the feed is entered only for a read that can have left input.

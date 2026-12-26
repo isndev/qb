@@ -1260,8 +1260,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `reset_for_reconnect()`); `start()` neither makes nor ends one, so a pause made in a session's constructor holds and
   a `stop()` / `start()` leaves it. `ready_to_read()` has no effect under it, `close_after_deliver()` and its
   lingering close go through it, and a peer that closes is learned of at the next write or at the resume (bound that
-  with an inactivity timeout). Over TLS a handshake under way is still read, and what such a read brings of the
-  application's is retained up to the read cap. `async::io` and `async::input`, stream transports only: the calls do
+  with an inactivity timeout). A resume asks for a dispatch only for input the protocol has not seen: after an
+  incomplete message it calls no handler, so `on(event::pending_read&&)` may pause and resume. Over TLS a handshake
+  under way is still read, what those reads bring of the application's retained up to the read cap; nothing else is
+  read, whatever the component writes. `async::io` and `async::input`, stream transports only: the calls do
   not compile on a datagram transport. A server is an `input<>` whose read accepts: suspended, it accepts nothing
   and the connections wait in the listen backlog. `stop()` is another thing -- it stops the watcher whole.
   _(io.h:5295-5300, :5312-5319, :6087-6095, :6479-6496, :4918-4947, :4861-4878, :5240-5241, :6815-6818, :4824-4826)_
