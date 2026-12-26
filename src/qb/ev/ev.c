@@ -4296,7 +4296,9 @@ loop_init(EV_P_ unsigned int flags) EV_NOEXCEPT {
     }
 }
 
-static void once_reclaim(EV_P);
+struct ev_once;
+static struct ev_once *once_gather(EV_P);
+static void once_free(struct ev_once *list);
 static void watchers_detach(EV_P);
 
 /* free up a loop structure */
@@ -4327,11 +4329,15 @@ ev_loop_destroy(EV_P) {
     }
 #endif
 
-    /* no watcher stays "active" or "pending" in a loop that is gone; after the cleanup watchers ran (Huly QB-1246) */
-    watchers_detach(EV_A);
+    /* no watcher stays "active" or "pending" in a loop that is gone; after the cleanup watchers ran (Huly QB-1246). The
+     * ev_once objects still waiting are gathered first, from the lists it empties, and freed after it, for it writes to
+     * their watchers too; never invoked (Huly QB-736) */
+    {
+        struct ev_once *const waiting = once_gather(EV_A);
 
-    /* the ev_once objects still waiting: freed, never invoked (Huly QB-736) */
-    once_reclaim(EV_A);
+        watchers_detach(EV_A);
+        once_free(waiting);
+    }
 
     if (ev_is_active(&pipe_w)) {
         /*ev_ref (EV_A);*/
@@ -6720,7 +6726,7 @@ struct ev_once {
     ev_timer to;
     void (*cb)(int revents, void *arg);
     void           *arg;
-    struct ev_once *reclaim; /* once_reclaim's list at loop destruction (self at its tail); 0 while live */
+    struct ev_once *reclaim; /* once_gather's list at loop destruction (self at its tail); 0 while live */
 };
 
 static void
@@ -6769,15 +6775,15 @@ once_collect(struct ev_once **list, W w) {
 
 /* qev (Huly QB-736): what ev_once allocates is private -- its caller gets no handle on it -- and
  * only once_cb frees it, so a loop destroyed first (a timeout still ahead, an event queued but not
- * yet invoked) kept it. ev_loop_destroy calls this before freeing the arrays that lead to it. A
+ * yet invoked) kept it. ev_loop_destroy calls this before it empties the lists that lead to it. A
  * live ev_once is reachable through the loop's own structures -- its io on its fd's list, its timer
  * in the heap, either half on a pending queue -- and is recognised by its callbacks, the way
  * ev_walk recognises the loop's internal watchers (a pending or active watcher is valid memory by
  * libev's contract: ev_invoke_pending and ev_verify read the same ones). Reachable twice, it is
  * collected once, and freed after the walk; nothing is invoked: a loop being destroyed delivers no
  * ev_once callback. */
-ecb_noinline ecb_cold static void
-once_reclaim(EV_P) {
+ecb_noinline ecb_cold static struct ev_once *
+once_gather(EV_P) {
     struct ev_once *list = 0;
     int             i, pri;
     WL              wl;
@@ -6793,6 +6799,11 @@ once_reclaim(EV_P) {
     for (i = timercnt + HEAP0; i-- > HEAP0;)
         once_collect(&list, (W) ANHE_w(timers[i]));
 
+    return list;
+}
+
+ecb_cold static void
+once_free(struct ev_once *list) {
     while (list) {
         struct ev_once *once = list;
 
@@ -6805,13 +6816,13 @@ once_reclaim(EV_P) {
  * left inactive and not pending -- the state ev_TYPE_stop leaves -- so a stop that comes AFTER the loop (the
  * watcher's owner outlived it: static storage, a thread_local destroyed later, a coroutine frame freed late)
  * returns at its ev_is_active test, before it reads the loop. Until then such a stop read and wrote the freed
- * loop: its timer heap, its fd lists, its counters. Nothing is invoked, as for ev_once (once_reclaim, which runs
- * next and frees the ev_once objects this walk passes); the cleanup watchers have run before it, as they always
+ * loop: its timer heap, its fd lists, its counters. Nothing is invoked, as for ev_once (whose objects this walk
+ * passes: once_gather ran before, once_free runs next); the cleanup watchers have run before it, as they always
  * did. A watcher that lives INSIDE the loop is the loop's own (pipe_w, sigfd_w, timerfd_w, the backends'):
  * ev_loop_destroy still tests those, and they are freed with it. A signal or a child watcher sits on a
  * process-wide list that names its loop: those are stopped for real, which takes the loop out of that list and
- * gives the signal back its default action once no watcher is left on it. What the loop counted of them is reset
- * with them (activecnt, iocnt, idleall, the inotify hash).
+ * gives the signal back its default action once no watcher is left on it. What the loop held of them is emptied
+ * with them (its counts, its heaps and lists, the inotify hash).
  *
  * THE PRICE: the loop now WRITES to every such watcher (active = 0, pending = 0), so a watcher that is started or
  * pending when its loop is destroyed must still be allocated at that moment. Free it AFTER ev_loop_destroy, or
@@ -6878,9 +6889,15 @@ watchers_detach(EV_P) {
             if (!EV_DETACH_OWN(pendings[pri][i].w))
                 pendings[pri][i].w->pending = 0;
 
-    for (i = 0; i < anfdmax; ++i)
-        for (wl = anfds[i].head; wl; wl = wl->next)
-            if (!EV_DETACH_OWN(wl)) {
+    /* off its lists too: the backends stop a watcher of their own after this, and that stop reads them (ev_verify()) */
+    for (i = 0; i < anfdmax; ++i) {
+        WL *link = &anfds[i].head;
+
+        while ((wl = *link))
+            if (EV_DETACH_OWN(wl))
+                link = &wl->next;
+            else {
+                *link            = wl->next;
                 ((W) wl)->active = 0;
 #if defined(_WIN32)
                 /* what ev_io_stop does last: the watcher's reference on the process-wide fd registry */
@@ -6890,12 +6907,11 @@ watchers_detach(EV_P) {
                 }
 #endif
             }
+    }
 
-    for (i = timercnt + HEAP0; i-- > HEAP0;) {
+    for (i = timercnt + HEAP0; i-- > HEAP0;) { /* the loop has no timer of its own */
         W w = (W) ANHE_w(timers[i]);
 
-        if (EV_DETACH_OWN(w))
-            continue;
 #if EV_STAT_ENABLE
         if (ev_cb((ev_timer *) w) == stat_timer_cb) /* an ev_stat polling through its timer */
             ((W) EV_CONTAINER_OF((ev_timer *) w, ev_stat, timer))->active = 0;
@@ -6950,6 +6966,24 @@ watchers_detach(EV_P) {
     activecnt = 0;
     iocnt     = 0;
     idleall   = 0;
+    timercnt  = 0;
+#if EV_PERIODIC_ENABLE
+    periodiccnt = 0;
+#endif
+#if EV_IDLE_ENABLE
+    for (pri = NUMPRI; pri--;)
+        idlecnt[pri] = 0;
+#endif
+    preparecnt = checkcnt = 0;
+#if EV_FORK_ENABLE
+    forkcnt = 0;
+#endif
+#if EV_CLEANUP_ENABLE
+    cleanupcnt = 0;
+#endif
+#if EV_ASYNC_ENABLE
+    asynccnt = 0;
+#endif
 #undef EV_DETACH_OWN
 }
 

@@ -41,7 +41,8 @@ ev_tcp_socket(void) {
     s = socket(AF_INET, SOCK_STREAM, 0);
 #endif
     if (s != INVALID_SOCKET)
-        SetHandleInformation((HANDLE) s, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation((HANDLE) s, HANDLE_FLAG_INHERIT, 0); /* a refusal leaves a pair that works, inheritable:
+                                                                     better than a loop nothing can wake */
     return s;
 }
 

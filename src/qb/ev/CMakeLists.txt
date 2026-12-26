@@ -885,10 +885,11 @@ endif ()
 # demand -- so they are driven white-box the same way, ev.c compiled in.
 if (QB_EV_BUILD_TESTS AND TARGET qev AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_SYS_TIMERFD_H
         AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-linux-internals.c")
-    # Built twice: linux-internals, ev.c as this configuration builds it; linux-internals-size, ev.c built for size --
+    # Built three times: linux-internals, ev.c as this configuration builds it; linux-internals-verify, ev.c with the
+    # loop's own checks (EV_VERIFY 3) and assertions on (qb Huly QB-1309); linux-internals-size, ev.c built for size --
     # EV_FEATURES 0x7c, what ev.h makes it under -Os where no configuration pins it (this one pins 0x7f) -- where ev.c
     # makes linux aio's system calls through its own x86-64 asm block, which no other build compiles (qb Huly QB-1283).
-    foreach (_qev_internals IN ITEMS linux-internals linux-internals-size)
+    foreach (_qev_internals IN ITEMS linux-internals linux-internals-verify linux-internals-size)
         add_executable(qev-test-${_qev_internals} tests/test-linux-internals.c)
         target_include_directories(qev-test-${_qev_internals} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/include)
@@ -896,6 +897,8 @@ if (QB_EV_BUILD_TESTS AND TARGET qev AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND 
                 QB_EV_CONFIG_H=${QB_EV_CONFIG_INCLUDE} QB_EV_BUILDING_LIBRARY=1)
         if (_qev_internals STREQUAL "linux-internals-size")
             target_compile_definitions(qev-test-${_qev_internals} PRIVATE QEV_TEST_SIZE_PROFILE=1)
+        elseif (_qev_internals STREQUAL "linux-internals-verify")
+            target_compile_definitions(qev-test-${_qev_internals} PRIVATE QEV_TEST_VERIFY_PROFILE=1)
         endif ()
         target_link_libraries(qev-test-${_qev_internals} PRIVATE ${PLATFORM_LIBS})
         # the checks that may make an io_uring ring run on a thread of their own (qb Huly QB-1283)
