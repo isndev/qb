@@ -1310,6 +1310,8 @@ socket::select(socket_type s, fd_set *readfds, fd_set *writefds, fd_set *exceptf
         const auto start = std::chrono::steady_clock::now();
 #if defined(_WIN32)
         n = ::select(0, readfds, writefds, exceptfds, &waitd_tv);
+        if (n > 0) // ready: nobody asks for the time left, and the clock is not read for it
+            break;
 #else
         n = ::select(s + 1, readfds, writefds, exceptfds, &waitd_tv);
 #endif
@@ -1320,6 +1322,14 @@ socket::select(socket_type s, fd_set *readfds, fd_set *writefds, fd_set *exceptf
                 continue;
             n = 0;
         }
+#if defined(_WIN32)
+        // Windows counts a wait from its last timer tick and ends it up to one tick before its time: one of 2 ms came
+        // back after 1.03 ms (Huly QB-1284). What is left is waited for, as after a signal: the timeout is told once the
+        // time asked for has passed on the clock it is measured on. Less than a microsecond left is a wait of nothing,
+        // asked again until the clock has passed it. Elsewhere the system's answer is the end of the wait, as it was.
+        if (n == 0 && wtimeout.count() > 0)
+            continue;
+#endif
 
         if (n == 0)
             socket::set_last_errno(ETIMEDOUT);

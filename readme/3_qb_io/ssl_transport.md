@@ -480,7 +480,7 @@ Key behaviors verified in the header:
   the FIN leaves after the peer's own too (3.4): XNU refuses a shutdown of both directions once
   its receiving side is shut, and `qb::io::socket::shutdown()` then shuts the sending side alone —
   until 3.4 a socket that answered its peer's `close_notify` sent nothing more until it was closed.
-  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1455-1474 (shutdown) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1465-1484 (shutdown) -->
 
 #### Secure by default
 

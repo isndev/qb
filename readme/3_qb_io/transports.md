@@ -83,7 +83,7 @@ A server-associated TCP session's `ip() const` returns `std::string` by value. I
 uses `socket::peer_ip()`: the first successful IP lookup is formatted and retained by the socket, so repeated
 reads reuse it. A transport that does not provide a compatible `peer_ip()` keeps the existing
 `peer_endpoint().ip()` fallback. `port()` and `peer_endpoint()` still perform their ordinary queries.
-<!-- src: qb/src/qb/io/async/tcp/client.h:239-253 (ip and port), qb/src/qb/io/system/sys__socket.cpp:1379-1397 (peer_ip and invalidate_peer_ip) -->
+<!-- src: qb/src/qb/io/async/tcp/client.h:239-253 (ip and port), qb/src/qb/io/system/sys__socket.cpp:1389-1407 (peer_ip and invalidate_peer_ip) -->
 
 The cache is empty until an IP is successfully requested. An unconnected socket or a non-IP peer returns
 an empty string without allocating or remembering a cache entry, so a failed lookup before connection
@@ -92,7 +92,7 @@ allocation-free IP access. The cache follows the descriptor through moves and sw
 the socket clears it, as do the low-level socket's member connection/disconnection attempts, even when an
 attempt fails. Adopting a generic `io::socket` into a TCP socket closes the old destination before
 transferring the incoming descriptor and its cache; a fresh raw-handle adoption starts uncached.
-<!-- src: qb/src/qb/io/system/sys__socket.cpp:728-734 (swap), :818-822 (release_handle), :944-946 (connect), :971-978 (timed connect_n), :1037-1050,1069-1073 (connect_n and disconnect), :1378-1397 (peer_ip), :1477-1484 (close); qb/src/qb/io/tcp/socket.cpp:61-70 (generic socket adoption) -->
+<!-- src: qb/src/qb/io/system/sys__socket.cpp:728-734 (swap), :818-822 (release_handle), :944-946 (connect), :971-978 (timed connect_n), :1037-1050,1069-1073 (connect_n and disconnect), :1388-1407 (peer_ip), :1487-1494 (close); qb/src/qb/io/tcp/socket.cpp:61-70 (generic socket adoption) -->
 
 The wrapper cannot observe a peer changed through a raw descriptor or a static socket helper. After
 such an operation, call `invalidate_peer_ip()` on the owning socket before reading its IP again. Keep

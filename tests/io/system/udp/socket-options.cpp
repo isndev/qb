@@ -43,6 +43,7 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -222,6 +223,33 @@ TEST(UDPSocket, TryReadAndTimeoutRestoreBlockingMode) {
 
     EXPECT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, 1ms), -ETIMEDOUT);
     EXPECT_EQ(socket.test_nonblocking(), 0);
+}
+
+// A timed wait tells its timeout once its time has passed on `steady_clock`, never before (Huly QB-1284). The reading
+// is taken before the call and the next after it, so the floor holds however this thread is scheduled. Windows counts a
+// wait from its last timer tick: one such call in four came back early, by up to half of these 2 ms.
+TEST(UDPSocket, ReadTimeoutNeverEndsBeforeItsTime) {
+    qb::io::udp::socket socket;
+    ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+
+    char                   buffer[16] = {};
+    qb::io::endpoint       peer;
+    constexpr qb::duration wait     = 2ms;
+    qb::duration           shortest = qb::duration::max();
+    int                    early    = 0;
+    for (int i = 0; i < 200; ++i) {
+        const auto begun = std::chrono::steady_clock::now();
+        ASSERT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, wait), -ETIMEDOUT);
+        const qb::duration took = std::chrono::steady_clock::now() - begun;
+        shortest                = (std::min) (shortest, took);
+        early += took < wait;
+    }
+    EXPECT_EQ(early, 0) << "of 200 waits of " << wait.count() << " ns; the shortest lasted " << shortest.count() << " ns";
+
+    // A wait of nothing, and one shorter than the microsecond the system counts in, both end and tell their timeout.
+    for (const qb::duration brief : {qb::duration::zero(), qb::duration{500}}) {
+        ASSERT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, brief), -ETIMEDOUT);
+    }
 }
 
 TEST(UDPSocket, ReadTimeoutReceivesDatagramAndReportsPeer) {

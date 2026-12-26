@@ -2020,6 +2020,15 @@ policy.
   handed over. On the loop of a listener, `listener::current`'s among them, such a timer fired about 200 us early: the
   processor's counter was calibrated over that time once the loop was made. It is calibrated before now.
 
+- **On Windows, a timed wait on a socket tells its timeout once its time has passed, never before (Huly QB-1284).**
+  `socket::select()` -- and through it `handle_read_ready()`, `handle_write_ready()`, `connect_n`, `send_n`, `recv_n`
+  and `udp::socket::read_timeout()` -- took the system's "nothing is ready" for the end of its wait. Windows counts a
+  wait from its last timer tick, 1 ms apart in a process that uses qb-io: a `read_timeout()` of 2 ms came back after
+  1.03 ms, and 295 calls in 1000 ended early; 3.3.0 has the same code. What is left is now waited for there, as after a
+  signal: one system call more when the system came back early, and a timeout up to one tick later. A wait of nothing is
+  still one question; a wait that finds its descriptor ready reads the clock once less. Linux, where no wait ended
+  early, and macOS are unchanged. Witnessed in `qb-io-test-system-socket-options`.
+
 - **libev's default loop made again after it was destroyed is a new loop (Huly QB-1284).** Its structure is static, and
   a program that calls `ev_loop_destroy()` on `ev_default_loop()` and makes it again found in the new loop what the old
   one had left: on io_uring and linux aio a count of active watchers one short, so that its run ended at once with the

@@ -203,7 +203,7 @@ llm/qb.llm.api.md	src/qb/io/quic/backend.h:109-113	19f80fbc9984	/// The named co
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:115-123	cbc5dcc7cbbf	/// How many streams of `direction` this side may still open on the n...
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:88-107	ec2d3314ea37	virtual void on_udp_datagram(packet_view datagram)                 = 0;
 llm/qb.llm.api.md	src/qb/io/quic/types.h:93-109	a8fbf3a1d458	struct stats {
-llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1360-1397	b855eda938a5	socket::peer_endpoint(void) const {
+llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1370-1407	b855eda938a5	socket::peer_endpoint(void) const {
 llm/qb.llm.api.md	src/qb/io/system/sys__socket.h:1310-1321	d3c84ce551f8	/**
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:415-440	c921a75d78cd	// Synchronous producer transaction: fill the two writable runs, then...
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:749-753	fa4f2498297e	template <typename Fill>
