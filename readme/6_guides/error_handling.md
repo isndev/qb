@@ -44,7 +44,7 @@ The consequence: when an `on(Event&)` handler or an `on(qb::LoopEvent const&)` t
 
 This is a deliberate fail-stop design: a thrown exception signals that an invariant the actor relied on has been violated, and the runtime declines to keep running corrupt or half-initialized state. It is not a recovery mechanism. The handler-level corollary is below.
 
-> **Note.** Both arms of the `start_thread` boundary are caught: `catch (const std::exception &)` logs `what()`, and a `catch (...)` beside it logs "Non-standard exception thrown". Both select the error by phase: a throw before `__workflow__` stores `ExceptionThrown`, while a runtime throw stores the distinct marker (`src/qb/core/Main.cpp:694-756`). A non-`std::exception` throw therefore does not escape this `noexcept` boundary and terminate the process. Prefer `std::exception` subtypes so the log can say *what* was thrown.
+> **Note.** Both arms of the `start_thread` boundary are caught: `catch (const std::exception &)` logs `what()`, and a `catch (...)` beside it logs "Non-standard exception thrown". Both select the error by phase: a throw before `__workflow__` stores `ExceptionThrown`, while a runtime throw stores the distinct marker (`src/qb/core/Main.cpp:695-757`). A non-`std::exception` throw therefore does not escape this `noexcept` boundary and terminate the process. Prefer `std::exception` subtypes so the log can say *what* was thrown.
 
 ```mermaid
 flowchart TD
@@ -92,7 +92,7 @@ An event that reaches no actor is a **dead letter**, and since 3.3 every one of 
 |---|---|
 | `not_found` | No live actor holds the destination id on its core: it never existed, or it was removed — the stale-id and kill/message-race signal. Also a `BroadcastId` of a core the engine does not run (Huly QB-268): every id outside the core set lands on the first core, where such a broadcast reaches no actor |
 | `unhandled` | The destination is alive but handles no event of that type: a `registerEvent<E>(*this)` that was never made |
-| `stash_overflow` | The destination was in its asynchronous `onInit()` and its stash of early events was full; the activation fails with it |
+| `stash_overflow` | The destination was in its asynchronous `onInit()` and its stash of early events was full, or refused the memory of one more; the activation fails with it |
 | `init_failed` | The event was stashed for an actor whose asynchronous `onInit()` then failed, threw, timed out or was killed: discarded unreplayed |
 | `oversize` | Wider than the cross-core mailbox ring (the tail of a `Pipe::allocated_push`): it could never be delivered |
 | `peer_stopped` | Still queued for a core that had already stopped when this core shut down |
@@ -116,6 +116,8 @@ An exception that escapes the handler is contained and logged; the core carries 
 Because an escaping exception stops the whole core, keep failure inside the actor that owns it. Two techniques cover most cases.
 
 ### Catch where you can recover
+
+A refused allocation is one more failure you can answer, where you asked (since 3.4, Huly QB-1306): `std::bad_alloc` leaves `registerEvent`, `registerCallback`, `watch`, `build_event`, `spawn` and the start of an `ask`, and each has then done nothing. The `co_await` of an `ask`, of a chunk of `ask_stream` or of a discovery throws when there was no memory to keep the answer. Before the engine runs, `Main()` and `start()` throw and the same engine can be started again, and an `addActor()` answers an invalid id. The one place that does not throw is the send: `push`, `send` and `broadcast` are `noexcept`, and [a pipe that cannot grow ends the program](../4_qb_core/messaging.md).
 
 Wrap any operation that may throw — third-party calls, parsing, allocation you cannot otherwise bound — in a local `try`/`catch`, and turn the failure into a value: log it, reply with a status event, transition to a degraded state, or self-terminate with `kill()`.
 
@@ -180,7 +182,7 @@ struct ValidationResult : qb::Event {
 
 ### Self-termination with `kill()`
 
-If an actor reaches a state from which it cannot safely continue, it calls `this->kill()`. `kill()` is `noexcept` and schedules the actor for removal at the end of the current loop iteration (the actor finishes the current handler first, and may still process events already in its queue — `kill()` stops *new* events reaching it, not the ones already queued; `src/qb/core/Actor.h:505-515`). This is the right last step in a `catch` block for an unrecoverable, *local* fault — it removes one actor without taking down the core.
+If an actor reaches a state from which it cannot safely continue, it calls `this->kill()`. `kill()` is `noexcept` and schedules the actor for removal at the end of the current loop iteration (the actor finishes the current handler first, and may still process events already in its queue — `kill()` stops *new* events reaching it, not the ones already queued; `src/qb/core/Actor.h:505-516`). This is the right last step in a `catch` block for an unrecoverable, *local* fault — it removes one actor without taking down the core.
 
 `kill()` notifies the actor's watchers — each gets one `qb::DownEvent{…, killed}`, after the destructor ran — and nobody else. To tell a supervisor *why*, `push` it a notification *before* calling `kill()` (see [Supervision](#supervision)).
 
@@ -222,7 +224,7 @@ qb has no Erlang-style supervision *tree*, but it ships the pieces one is made o
 
 ### Learning that an actor is gone: death watch
 
-`watch(id)`, from any actor, of an actor on any core, is answered by exactly one `qb::DownEvent{watched, reason}` — after the watched actor's destructor ran, whatever ended it: `killed`, `init_failed`, `init_threw`; at once with `unknown` for an id no actor holds; `core_stopped` when its core had stopped, or ended on an exception (`src/qb/core/DeathWatch.h:39-59`). Register `qb::DownEvent`, or the answer is an `unhandled` dead letter.
+`watch(id)`, from any actor, of an actor on any core, is answered by exactly one `qb::DownEvent{watched, reason}` — after the watched actor's destructor ran, whatever ended it: `killed`, `init_failed`, `init_threw`; at once with `unknown` for an id no actor holds; `core_stopped` when its core had stopped, or ended on an exception (`src/qb/core/DeathWatch.h:41-62`). Register `qb::DownEvent`, or the answer is an `unhandled` dead letter.
 
 ```cpp
 #include <qb/actor.h>
@@ -254,7 +256,7 @@ The rest of the contract — `unwatch()` is final even for an answer already on 
 
 ### Learning that an actor is stuck: a health check
 
-Death watch reports death. An actor that is alive but stuck — a handler in an endless loop, a blocking call — answers nothing, and neither does anything else on its core, so no notification can come from there. Ask instead, from another core, with a deadline: `co_await qb::ping(ctx, id, timeout)` answers `false` when no reply came in time (`src/qb/core/patterns/discovery.h:178-179`).
+Death watch reports death. An actor that is alive but stuck — a handler in an endless loop, a blocking call — answers nothing, and neither does anything else on its core, so no notification can come from there. Ask instead, from another core, with a deadline: `co_await qb::ping(ctx, id, timeout)` answers `false` when no reply came in time (`src/qb/core/patterns/discovery.h:191-192`).
 
 ```cpp
 struct Unresponsive : qb::Event {
@@ -385,7 +387,7 @@ A throw from inside a callback on its timer does **not** reach the `VirtualCore`
 
 `callback()` with a positive timeout allocates a self-deleting `Timeout<F>` on the heap and hands ownership to the event loop. The closure runs at some *later* loop iteration. If that closure captures `this` (an actor) by raw pointer or reference, and the actor is destroyed before the timer fires, the callback dereferences freed memory. ASan does not always catch this — the timing is loop-dependent.
 
-`is_alive()` is **not** a guard for a callback that captures `this`: it reads a member of the actor, so calling it after destruction is already a use-after-free (`qb/src/qb/core/Actor.h:870-873`). Same-core execution does not extend the actor's lifetime. Bind the wait to the actor's cancellation scope with `spawn` and `co_await ctx.sleep(delay)`, then send a self-addressed event through the context; the coroutine must not access actor members after suspension (`qb/src/qb/core/Actor.h:1540-1541`).
+`is_alive()` is **not** a guard for a callback that captures `this`: it reads a member of the actor, so calling it after destruction is already a use-after-free (`qb/src/qb/core/Actor.h:876-879`). Same-core execution does not extend the actor's lifetime. Bind the wait to the actor's cancellation scope with `spawn` and `co_await ctx.sleep(delay)`, then send a self-addressed event through the context; the coroutine must not access actor members after suspension (`qb/src/qb/core/Actor.h:1550-1551`).
 
 Another option is to **own the timer with `scoped_callback`** so it is cancelled deterministically when the actor dies. `scoped_callback` returns `std::unique_ptr<ScopedTimeout<…>>`; store it as an actor member. When the actor is destroyed, the member's destructor stops the watcher and releases its registration, so the callback cannot run after the actor is gone:
 

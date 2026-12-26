@@ -53,17 +53,17 @@ this page only states what the patterns depend on.
   hold (quorum tallies, dedup caches, breaker state) needs no locking
   (`qb/src/qb/core/patterns/scatter.h:155-157`, `qb/src/qb/core/patterns/idempotency.h:85-87`).
 - **`ScopedCoroContext` carries the actor's id and cancellation scope.** A coroutine launched with
-  `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1517-1519`);
+  `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1527-1529`);
   inside `onInit()` or any handler you obtain the same context from `Actor::context()`
-  (`qb/src/qb/core/Actor.h:1573`, `:2460-2464`). The context exposes the safe send surface
+  (`qb/src/qb/core/Actor.h:1583`, `:2488-2492`). The context exposes the safe send surface
   (`push`, `push_to`, `broadcast`, `id`, `time` from `CoroContext`,
-  `qb/src/qb/core/Actor.h:1722,1742,1754,1763,1770,1778`) plus the scope token and cancellation-aware `sleep`
-  (`qb/src/qb/core/Actor.h:2341-2342,2354-2358,2382-2384`). **Never capture `this` past a `co_await`** — capture by
-  value (`qb/src/qb/core/Actor.h:1521-1523`).
+  `qb/src/qb/core/Actor.h:1732,1752,1764,1773,1780,1788`) plus the scope token and cancellation-aware `sleep`
+  (`qb/src/qb/core/Actor.h:2369-2370,2382-2386,2410-2412`). **Never capture `this` past a `co_await`** — capture by
+  value (`qb/src/qb/core/Actor.h:1531-1533`).
 - **Correlation via `CorrelatedEvent`.** A reply is routed back to its waiting coroutine by a
   `correlation_id` carried at a fixed base-class offset. `qb::CorrelatedEvent` holds that id
   (`qb/src/qb/core/Event.h:877-878`); `qb::AskEvent` derives from it for the request/response API
-  (`qb/src/qb/core/Actor.h:1792`);
+  (`qb/src/qb/core/Actor.h:1802`);
   `qb::PingEvent` / `qb::RequireEvent` derive from it for
   discovery (`qb/src/qb/core/Event.h:900,919`). Because the id sits at a uniform offset, the
   per-core continuation registry can deliver a reply even to an actor that is still *Activating*
@@ -76,10 +76,10 @@ These behaviours are uniform across the awaitable patterns and are not repeated 
 
 - **Cancel-on-kill.** When an actor is killed/destroyed its scope token is cancelled; any pattern
   parked on a cancellation-aware wait wakes within the next loop iteration and throws
-  `qb::io::async::cancelled_error` (`qb/src/qb/core/Actor.h:1510-1514`).
+  `qb::io::async::cancelled_error` (`qb/src/qb/core/Actor.h:1520-1524`).
 - **Timeouts throw.** A relative `qb::duration` timeout that elapses throws
   `qb::io::async::timeout_error`. A `timeout <= 0` waits indefinitely (until reply or kill)
-  (`qb/src/qb/core/patterns/request.h:306-310`).
+  (`qb/src/qb/core/patterns/request.h:317-321`).
 - **A timeout costs the same whatever the others pending.** It is a deadline of the core's own
   clock: arming it puts it in the core's list, in order, when at most 4 of the list's deadlines fall
   after it -- requests that share one timeout, with or without one longer request armed before them,
@@ -100,51 +100,51 @@ response — without writing a reply handler that demultiplexes by hand.
 
 A single event type round-trips the whole exchange. Derive your event from `qb::Request<Resp>`: the
 base supplies the `response` slot and the `AskEvent` correlation id, you add the request fields
-(`qb/src/qb/core/patterns/request.h:74-78`). The exchange type must satisfy `ask_event_type`
+(`qb/src/qb/core/patterns/request.h:75-79`). The exchange type must satisfy `ask_event_type`
 (derives from `qb::AskEvent`, copyable — it is copied per attempt by `ask_retry` and per target by
-`ask_all`) (`qb/src/qb/core/patterns/request.h:50-51`).
+`ask_all`) (`qb/src/qb/core/patterns/request.h:51-52`).
 
 ### Public API
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::Request<Resp>` | `struct Request : qb::AskEvent { using response_type = Resp; Resp response{}; }` | `request.h:74-78` |
-| `qb::ask` | `ask_operation<E> ask(ScopedCoroContext ctx, ActorId target, E req, qb::duration timeout)` | `request.h:323-327` |
-| `qb::ask_operation<E>` | the exchange as an awaitable in the awaiting frame — `co_await` yields `E`; converts to `task<E>` (rvalue) | `request.h:110-183` |
-| `qb::ask<E>` (emplace) | `ask_emplace_operation<E, Args...> ask(ScopedCoroContext ctx, ActorId target, qb::duration timeout, Args... args)` — `E` explicit, the request is constructed in the pipe slot | `request.h:356-360` |
-| `qb::ask_emplace_operation<E, Args...>` | the emplace form's operation — holds the arguments, builds `E` in the slot at `await_suspend()` | `request.h:196-268` |
-| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(fn(e)))` | `request.h:475-482` |
-| `qb::deadline` | `struct deadline { std::uint64_t at_ns{0}; }` | `request.h:370-372` |
-| `qb::deadline_at` | `deadline deadline_at(qb::mono_time when) noexcept` (since 3.4) | `request.h:386-390` |
-| `qb::deadline_in` | `deadline deadline_in(ScopedCoroContext ctx, qb::duration dur) noexcept` | `request.h:393-396` |
-| `qb::remaining` | `qb::duration remaining(deadline dl, ScopedCoroContext ctx) noexcept` | `request.h:399-404` |
-| `qb::ask_by` | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, E req, deadline dl)` | `request.h:428-436` |
-| `qb::ask_by<E>` (emplace) | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, deadline dl, Args... args)` | `request.h:443-450` |
+| `qb::Request<Resp>` | `struct Request : qb::AskEvent { using response_type = Resp; Resp response{}; }` | `request.h:75-79` |
+| `qb::ask` | `ask_operation<E> ask(ScopedCoroContext ctx, ActorId target, E req, qb::duration timeout)` | `request.h:335-339` |
+| `qb::ask_operation<E>` | the exchange as an awaitable in the awaiting frame — `co_await` yields `E`; converts to `task<E>` (rvalue) | `request.h:111-189` |
+| `qb::ask<E>` (emplace) | `ask_emplace_operation<E, Args...> ask(ScopedCoroContext ctx, ActorId target, qb::duration timeout, Args... args)` — `E` explicit, the request is constructed in the pipe slot | `request.h:368-372` |
+| `qb::ask_emplace_operation<E, Args...>` | the emplace form's operation — holds the arguments, builds `E` in the slot at `await_suspend()` | `request.h:202-279` |
+| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(e.response = std::forward<Fn>(fn)(e)))` | `request.h:475-482` |
+| `qb::deadline` | `struct deadline { std::uint64_t at_ns{0}; }` | `request.h:382-384` |
+| `qb::deadline_at` | `deadline deadline_at(qb::mono_time when) noexcept` (since 3.4) | `request.h:398-402` |
+| `qb::deadline_in` | `deadline deadline_in(ScopedCoroContext ctx, qb::duration dur) noexcept` | `request.h:405-408` |
+| `qb::remaining` | `qb::duration remaining(deadline dl, ScopedCoroContext ctx) noexcept` | `request.h:411-416` |
+| `qb::ask_by` | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, E req, deadline dl)` | `request.h:440-448` |
+| `qb::ask_by<E>` (emplace) | `task<E> ask_by(ScopedCoroContext ctx, ActorId target, deadline dl, Args... args)` | `request.h:455-462` |
 
 - `ask` stamps a fresh correlation id, `push_to`s the request, and `co_await`s a single custom
   awaiter that handles correlation, timeout and cancel-on-kill with no detached helper
-  (`request.h:323-327`). Returns `task<E>` resolving to the filled response event; throws
-  `timeout_error` / `cancelled_error` (`request.h:305-314`).
-- `ask<E>(ctx, target, timeout, args...)` is the **emplace** form (`request.h:356-360`): `E` is named
+  (`request.h:335-339`). Returns `task<E>` resolving to the filled response event; throws
+  `timeout_error` / `cancelled_error` (`request.h:316-326`).
+- `ask<E>(ctx, target, timeout, args...)` is the **emplace** form (`request.h:368-372`): `E` is named
   explicitly and the request is constructed from `args` directly in the outgoing pipe slot —
   `ctx.push_to<E>(target, args...)` returns the slot, and only the correlation id is stamped after.
   Every `qb::Event` is cache-line aligned, so the by-value form moves a ≥ 64-byte object twice
   before it reaches the pipe (the caller's temporary into the operation, the operation into the slot),
   and the first of those copies reads back with 16-byte loads the header fields the constructor
-  just wrote with narrow stores — a store-forwarding stall on every ask (`request.h:344-351`).
+  just wrote with narrow stores — a store-forwarding stall on every ask (`request.h:356-363`).
   `Args` are taken **by value** and moved: a `task` is lazy, so a reference parameter would name the
-  caller's temporaries at a moment they may already be gone (`request.h:336-338`). Prefer it when
+  caller's temporaries at a moment they may already be gone (`request.h:348-350`). Prefer it when
   the request is built from a handful of values; keep the by-value form for a request you already
   hold (retry loops, fan-out). `ask_by<E>(ctx, target, dl, args...)` is its deadline twin
-  (`request.h:443-450`).
+  (`request.h:455-462`).
   Every one of these pattern coroutines opens with `qb::io::async::pin_frame_copy(req)`: clang older than 22 lays
   a never-written by-value parameter out at the wrong alignment on x86-64 Linux and Intel macOS (LLVM
   issue 159571) — the shield, and the rule for a coroutine of your own, are in
-  [the coroutine chapter](../3_qb_io/coroutines.md) (`request.h:275`, `coroutine/utils.h:399`). `qb::ask` itself
+  [the coroutine chapter](../3_qb_io/coroutines.md) (`request.h:286`, `coroutine/utils.h:399`). `qb::ask` itself
   is no coroutine since 3.2: it returns the exchange as an awaitable that lives in the awaiting frame —
   `ask_operation<E>` holds the context, the target, the request and the timeout, engages the `ask_awaiter` in
-  place at `await_suspend()` and hands the reply over with one move (`request.h:110-183`, the emplace form's
-  `ask_emplace_operation` at `request.h:196-268`). Nothing is sent until it is awaited, a cancelled scope sends
+  place at `await_suspend()` and hands the reply over with one move (`request.h:111-189`, the emplace form's
+  `ask_emplace_operation` at `request.h:202-279`). Nothing is sent until it is awaited, a cancelled scope sends
   nothing, and it converts to `task<E>` (rvalue) where a task is needed — `task<E> t = qb::ask(...)`, an
   `emplace_back` into a `std::vector<task<E>>` (the `ask_all` shape), while the variadic `when_all` / `when_any` /
   `race` and `coro_with_timeout` take it as is (`combinators.h:66`). What that removed, per ask: a pooled frame
@@ -154,9 +154,9 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
   type being exactly `task<E>`: a concept written that way silently selects a fallback.
 - `answer` is the responder helper. It first calls `self.resolve_ask(e)` (routing any reply to one of
   the responder's own pending asks, or discarding an obsolete own response, returning early in both cases), then sets `e.response = fn(e)` and
-  `reply()`s the same event back, preserving the correlation id (`request.h:475-482`). **`fn` must
+  `reply()`s the same event back, preserving the correlation id (`request.h:488-495`). **`fn` must
   not throw** — a throwing handler terminates the worker core; carry failure in the response payload
-  instead (`request.h:467-474`).
+  instead (`request.h:479-487`).
 - `deadline` is an **absolute** completion time on the monotonic clock: `at_ns` counts `qb::mono_now()`'s nanoseconds (since 3.4, Huly
   QB-1199; it was a date, and a step of the time of day spent or extended the budget). Build it with `deadline_in(ctx, d)` or
   `deadline_at(when)`, never `at_ns` from a date: that lies decades ahead and never expires (a debug build asserts on an
@@ -164,11 +164,11 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
   `deadline_at(mono_time::max())` pass). It is an instant of this boot: to hand a budget to another process or
   host, send what is left (`remaining`) and rebuild it there. Thread one `deadline` through a
   chain of `ask_by` calls to bound the *whole* chain end-to-end; each hop gets only the time the
-  previous hop left (`request.h:363-372`, `:406-436`). `ask_by` throws `timeout_error` immediately,
-  sending nothing, if the budget is already spent (`request.h:430-435`).
+  previous hop left (`request.h:375-384`, `:418-448`). `ask_by` throws `timeout_error` immediately,
+  sending nothing, if the budget is already spent (`request.h:442-447`).
 
 The asker routes replies by calling `resolve_ask(e)` in its own `on(E&)` handler
-(`qb/src/qb/core/Actor.h:1593-1616`); one actor can both ask and answer the same event type
+(`qb/src/qb/core/Actor.h:1603-1626`); one actor can both ask and answer the same event type
 because `answer`/`resolve_ask` disambiguate replies from inbound requests
 (`qb/tests/core/system/coroutine/ask-patterns.cpp:22-23`).
 
@@ -179,8 +179,8 @@ the exact incarnation (the complete 64-bit `ActorId`) that last held it, and a r
 dead incarnation never reaches the slot's next one. The registry retains the sum of the slots'
 high-water demands and lazily allocated slot queues; when a generation is exhausted the entry is
 retired instead of wrapping and also remains allocated. The 22-bit slot domain permits 4,194,304
-retained entries per worker thread. Exhausting it aborts the process; it bounds cumulative per-slot
-demand and retired generations, not just live asks.
+retained entries per worker thread. The ask past them throws `std::bad_alloc` at its `co_await`; the
+bound is on cumulative per-slot demand and retired generations, not just live asks.
 An already-ended self
 exchange is also discarded if its original request first arrives late.
 
@@ -189,7 +189,7 @@ it (Huly QB-1100). Its request and its reply then carry the same correlation id 
 tells them apart while the exchange is live: the first arrival is the request and reaches the handler — also when the handler calls
 `resolve_ask` before `answer` calls it again — and the next one is the answer, whatever its form: `reply()`,
 `push_reply()`, a copy of the request, a freshly built event, or the answer of an actor the request was forwarded
-to (see `ask_self_arrival` in `qb/src/qb/core/Actor.cpp:629-648`). The plain ask pays one compare for it at send time. Not from `onInit()`:
+to (see `ask_self_arrival` in `qb/src/qb/core/Actor.cpp:622-641`). The plain ask pays one compare for it at send time. Not from `onInit()`:
 a self-ask before `onInit()` completes could never be answered — the handlers run only afterwards — and throws
 `std::logic_error` at once (`qb/tests/core/system/coroutine/ask-self.cpp`).
 
@@ -263,7 +263,7 @@ sequenceDiagram
     Reg-->>Co: resume → returns filled E
     Note over Co: timeout → timeout_error · kill → cancelled_error
 ```
-<!-- Reflects qb/src/qb/core/patterns/request.h:323-327,475-482 and qb/src/qb/core/Actor.h:1593-1616 -->
+<!-- Reflects qb/src/qb/core/patterns/request.h:335-339,488-495 and qb/src/qb/core/Actor.h:1603-1626 -->
 
 ---
 
@@ -369,20 +369,20 @@ of a type within a time window.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::ping` | `task<bool> ping(ScopedCoroContext ctx, ActorId target, qb::duration timeout = std::chrono::seconds{1})` | `discovery.h:178-188` |
-| `qb::require<_Actor>` | `task<std::vector<ActorId>> require(ScopedCoroContext ctx, qb::duration timeout = std::chrono::milliseconds{200})` | `discovery.h:208-225` |
+| `qb::ping` | `task<bool> ping(ScopedCoroContext ctx, ActorId target, qb::duration timeout = std::chrono::seconds{1})` | `discovery.h:191-201` |
+| `qb::require<_Actor>` | `task<std::vector<ActorId>> require(ScopedCoroContext ctx, qb::duration timeout = std::chrono::milliseconds{200})` | `discovery.h:222-239` |
 
 - **`ping`** sends a wildcard `PingEvent` (`type == 0`); any live actor replies. Returns `true` if
-  `target` replied within `timeout`, else `false` (`discovery.h:166-188`).
+  `target` replied within `timeout`, else `false` (`discovery.h:178-201`).
 - **`require<_Actor>`** broadcasts a typed `PingEvent` to every core and collects the `RequireEvent`
   replies for the whole window, returning the responders' ids (empty if none)
-  (`discovery.h:190-225`).
+  (`discovery.h:203-239`).
 - Replies are routed automatically by `Actor`'s default `on(RequireEvent&)` (which calls
-  `resolve_require`) — **no handler boilerplate** (`qb/src/qb/core/Actor.h:676-691`). Both work
+  `resolve_require`) — **no handler boilerplate** (`qb/src/qb/core/Actor.h:682-697`). Both work
   inside `onInit()` because replies reach an *Activating* asker through the continuation registry
-  (`discovery.h:174-176`, `:198-202`). Throws `cancelled_error` on kill; never throws on timeout
+  (`discovery.h:187-189`, `:212-216`). Throws `cancelled_error` on kill; never throws on timeout
   (a timed-out `ping` returns `false`, a timed-out `require` returns the partial set)
-  (`discovery.h:127-137`). An obsolete own discovery reply is consumed without invoking the
+  (`discovery.h:136-148`). An obsolete own discovery reply is consumed without invoking the
   legacy unsolicited handler; true from `resolve_require` does not imply a coroutine resumed.
 
 ### Example
@@ -455,17 +455,17 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::retry_policy` | `struct { int max_attempts=3; qb::duration backoff=50ms; double multiplier=2.0; qb::duration max_backoff=1s; double jitter=0.0; }` | `resilience.h:46-60` |
-| `qb::ask_retry` | `task<E> ask_retry(ScopedCoroContext, ActorId target, E req, qb::duration timeout, qb::retry_policy policy = {})` | `resilience.h:465-485` |
-| `qb::CircuitBreaker` | `class { enum class State{closed,open,half_open}; CircuitBreaker(unsigned failure_threshold, qb::duration cooldown); bool allow(uint64_t now_ns); void on_success(); void on_failure(uint64_t); void on_abandoned(uint64_t); void on_abandoned(uint64_t now_ns, std::uint32_t trial); std::uint32_t trial() const; State state() const; unsigned failure_count() const; }` | `resilience.h:124-256` |
-| `qb::circuit_open_error` | `struct circuit_open_error : std::runtime_error` | `resilience.h:102-105` |
-| `qb::ask_guarded` | `task<E> ask_guarded(ScopedCoroContext, std::shared_ptr<CircuitBreaker> breaker, ActorId target, E req, qb::duration timeout)` | `resilience.h:557-584` |
-| `qb::rate_limiter` | `class { rate_limiter(double capacity, qb::duration per_token); bool try_acquire(uint64_t now_ns); task<void> acquire(ScopedCoroContext); double tokens(uint64_t now_ns); }` | `resilience.h:279-346` |
-| `qb::bulkhead` | `class { explicit bulkhead(std::size_t max_concurrent); class slot; task<slot> enter(ScopedCoroContext); bool try_enter(slot&); std::size_t available() const; }` | `resilience.h:371-444` |
+| `qb::ask_retry` | `task<E> ask_retry(ScopedCoroContext, ActorId target, E req, qb::duration timeout, qb::retry_policy policy = {})` | `resilience.h:466-486` |
+| `qb::CircuitBreaker` | `class { enum class State{closed,open,half_open}; CircuitBreaker(unsigned failure_threshold, qb::duration cooldown); bool allow(uint64_t now_ns); void on_success(); void on_failure(uint64_t); void on_abandoned(uint64_t); void on_abandoned(uint64_t now_ns, std::uint32_t trial); std::uint32_t trial() const; State state() const; unsigned failure_count() const; }` | `resilience.h:125-257` |
+| `qb::circuit_open_error` | `struct circuit_open_error : std::runtime_error` | `resilience.h:103-106` |
+| `qb::ask_guarded` | `task<E> ask_guarded(ScopedCoroContext, std::shared_ptr<CircuitBreaker> breaker, ActorId target, E req, qb::duration timeout)` | `resilience.h:558-585` |
+| `qb::rate_limiter` | `class { rate_limiter(double capacity, qb::duration per_token); bool try_acquire(uint64_t now_ns); task<void> acquire(ScopedCoroContext); double tokens(uint64_t now_ns); }` | `resilience.h:280-347` |
+| `qb::bulkhead` | `class { explicit bulkhead(std::size_t max_concurrent); class slot; task<slot> enter(ScopedCoroContext); bool try_enter(slot&); std::size_t available() const; }` | `resilience.h:372-445` |
 
 - **`ask_retry`** retries only `timeout_error` (a kill propagates at once). The wait before retry `n`
   is `min(backoff * multiplier^(n-1), max_backoff)`, computed overflow-safely; backoff waits are
   cancellation-aware (`ctx.sleep`). Throws `timeout_error` after `max_attempts` tries
-  (`resilience.h:38-60`, `:446-485`). `jitter` in `[0,1]` draws the actual wait uniformly from
+  (`resilience.h:38-60`, `:447-486`). `jitter` in `[0,1]` draws the actual wait uniformly from
   `[backoff*(1-jitter), backoff]` to desynchronize retry storms (`resilience.h:51-59`).
 - **`CircuitBreaker`** is a timer-less single-thread state machine the caller drives with readings of a
   monotonic clock, the same one for every call -- `ask_guarded` passes `qb::mono_now()`'s nanoseconds (since 3.4,
@@ -473,27 +473,27 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
   older than the one its cooldown runs from counts as no time elapsed (since 3.4, Huly QB-1237: it wrapped too), and a
   stamp older than that start leaves it in place, a trial's admission being the start too (since 3.4, Huly QB-1264: it moved the start back). It trips **open** after `failure_threshold` consecutive failures, fails fast during
   `cooldown`, then admits exactly **one** half-open trial; a success closes it, a failure re-opens it
-  (`resilience.h:107-168`). `on_abandoned` releases a half-open trial that ended without a verdict so
-  the breaker is not wedged (`resilience.h:190-204`). Every half-open admission is numbered
+  (`resilience.h:108-169`). `on_abandoned` releases a half-open trial that ended without a verdict so
+  the breaker is not wedged (`resilience.h:191-205`). Every half-open admission is numbered
   (`trial()`), and `on_abandoned(now_ns, trial)` releases only the trial it names, if it is still the
   one in flight — the form for a caller that may not hold it: a call admitted while closed, or a
-  trial already superseded (`resilience.h:206-235`). Hold it by `std::shared_ptr` so a coroutine can
-  capture it by value and outlive its actor (`resilience.h:115-118`).
+  trial already superseded (`resilience.h:207-236`). Hold it by `std::shared_ptr` so a coroutine can
+  capture it by value and outlive its actor (`resilience.h:116-119`).
 - **`ask_guarded`** fails fast with `circuit_open_error` (sending nothing) when the breaker is open;
   otherwise it records the outcome — success closes the breaker, a timeout/other error is a failure
   that may trip it, and a kill is **not** counted as a failure. The call `allow()` admitted as the
   half-open trial owns it until its verdict: killed, or its frame destroyed while parked (a `when_any`
   / race loser, a `with_deadline` expiry, a torn-down scope), it releases its own trial and the
-  cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:534-584`, the
-  lease `:498-531`; Huly QB-297).
+  cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:535-585`, the
+  lease `:499-532`; Huly QB-297).
 - **`rate_limiter`** is a token bucket: starts full with `capacity` tokens, regenerates one every
   `per_token`. `acquire(ctx)` waits (cancellation-aware) when empty; `try_acquire(now_ns)` is the
-  non-blocking probe (`resilience.h:261-346`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
+  non-blocking probe (`resilience.h:262-347`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
   (since 3.4, Huly QB-1199; on `ctx.time()` a step back stopped the refill until the time of day caught up).
 - **`bulkhead`** caps concurrent operations. `enter(ctx)` returns an RAII `slot` that frees the
   permit on scope exit, waiting (cancellation-aware) when full; `try_enter` is non-blocking. Built on
   the cancel-aware `semaphore`, so a killed actor parked on a full bulkhead unwinds without leaking a
-  slot (`resilience.h:351-444`).
+  slot (`resilience.h:352-445`).
 
 ### Example — retry, and a breaker-guarded ask
 
@@ -552,24 +552,24 @@ the asker drains them one at a time until end-of-stream.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::StreamRequest<Chunk>` | `struct StreamRequest : qb::AskEvent { using chunk_type = Chunk; Chunk chunk{}; bool stream_done = false; }` | `streaming.h:59-64` |
-| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:257-295` |
-| `qb::stream_overflow_error` | `struct stream_overflow_error : std::runtime_error` | `streaming.h:90-93` |
-| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:319-345` |
-| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:355-362` |
-| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:371-377` |
+| `qb::StreamRequest<Chunk>` | `struct StreamRequest : qb::AskEvent { using chunk_type = Chunk; Chunk chunk{}; bool stream_done = false; }` | `streaming.h:60-65` |
+| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:268-307` |
+| `qb::stream_overflow_error` | `struct stream_overflow_error : std::runtime_error` | `streaming.h:91-94` |
+| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:331-357` |
+| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:367-374` |
+| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:383-389` |
 
 - `ask_stream` sends the request (its `correlation_id` is the stream id) and returns a `stream<E>`.
   Drain it with `while (auto c = co_await s.next()) use(c->chunk);` — `next()` yields each chunk in
-  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:297-345`).
+  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:309-357`).
 - The responder pushes chunks with `yield_answer(self, request, chunk)` and signals completion with
-  `end_stream(self, request)` (`streaming.h:347-377`). Chunks are `AskEvent`s, so the asker routes
-  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:311-317`). Live chunks enter the stream
+  `end_stream(self, request)` (`streaming.h:359-389`). Chunks are `AskEvent`s, so the asker routes
+  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:323-329`). Live chunks enter the stream
   buffer and waiter wakeups may be queued; obsolete own chunks are consumed without waking anyone.
 - `next()` throws `timeout_error` if no chunk arrives within the **per-chunk** timeout,
   `cancelled_error` on kill, and `stream_overflow_error` if the responder outran the buffer (a loud
-  failure, not a silent drop) (`streaming.h:279-289`, `:124-135`). Works inside `onInit()`
-  (`streaming.h:311-312`).
+  failure, not a silent drop) (`streaming.h:290-301`, `:126-137`). Works inside `onInit()`
+  (`streaming.h:323-324`).
 
 ### Example
 
@@ -669,32 +669,32 @@ coroutine required.
 | `qb::supervision` | `enum class { cooperative, watch }` | `supervisor.h:56-60` |
 | `qb::ChildDown` | `struct ChildDown : qb::Event { std::size_t slot; std::uint64_t generation; ChildDown(std::size_t,std::uint64_t); }` | `supervisor.h:69-75` |
 | `qb::SupervisedActor` | `class SupervisedActor : public qb::Actor { SupervisedActor(ActorId,std::size_t,std::uint64_t); ActorId supervisor() const; void notify_supervisor_down() const; void stop(); }` | `supervisor.h:88-117` |
-| `qb::Supervisor` | `class Supervisor : public qb::Actor` | `supervisor.h:147-358` |
-| `Supervisor` ctor | `Supervisor(restart_strategy, std::size_t child_count, unsigned max_restarts = 0, qb::duration restart_window = qb::duration::zero(), qb::supervision mode = qb::supervision::cooperative)` | `supervisor.h:158-164` |
-| `Supervisor::spawn_child` | `virtual ActorId spawn_child(std::size_t slot, std::uint64_t generation) = 0` | `supervisor.h:257-262` |
-| `Supervisor::on_escalate` | `virtual void on_escalate()` (default no-op) | `supervisor.h:264-266` |
-| `Supervisor::child` / `restarts` / `restarts_in_window` / `child_count` | `ActorId child(std::size_t) const · unsigned restarts() const · std::size_t restarts_in_window() const · std::size_t child_count() const` | `supervisor.h:220-254` |
+| `qb::Supervisor` | `class Supervisor : public qb::Actor` | `supervisor.h:147-359` |
+| `Supervisor` ctor | `Supervisor(restart_strategy, std::size_t child_count, unsigned max_restarts = 0, qb::duration restart_window = qb::duration::zero(), qb::supervision mode = qb::supervision::cooperative)` | `supervisor.h:159-165` |
+| `Supervisor::spawn_child` | `virtual ActorId spawn_child(std::size_t slot, std::uint64_t generation) = 0` | `supervisor.h:258-263` |
+| `Supervisor::on_escalate` | `virtual void on_escalate()` (default no-op) | `supervisor.h:265-267` |
+| `Supervisor::child` / `restarts` / `restarts_in_window` / `child_count` | `ActorId child(std::size_t) const · unsigned restarts() const · std::size_t restarts_in_window() const · std::size_t child_count() const` | `supervisor.h:221-255` |
 
 - Override `spawn_child(slot, generation)` to create child `slot` with
   `addRefActor<Child>(id(), slot, generation, …)` where `Child` derives from `SupervisedActor`. A
   child calls `stop()` to terminate cooperatively (it sends `ChildDown`, then `kill()`s itself); the
   supervisor restarts it per the strategy, bumping each restarted slot's **generation** so stale
-  `ChildDown`s are ignored (`supervisor.h:122-147`, `:181-186`, `:270-296`).
+  `ChildDown`s are ignored (`supervisor.h:122-147`, `:182-187`, `:271-297`).
 - `one_for_one` restarts only the dead child; `one_for_all` restarts every child; `rest_for_one`
-  restarts the dead child and every child started after it (`supervisor.h:45-49`, `:284-295`).
+  restarts the dead child and every child started after it (`supervisor.h:45-49`, `:285-296`).
 - `max_restarts` (0 = unlimited) caps restart intensity and calls `on_escalate()` past the cap —
   cumulative, or, with a non-zero `restart_window`, as a sliding-window "N restarts within T" rule
-  (`supervisor.h:122-147`, `:313-335`). A slot given up on holds no child from then on (`child(slot)`
+  (`supervisor.h:122-147`, `:314-336`). A slot given up on holds no child from then on (`child(slot)`
   is invalid): its allocation slot can be reused with a new instance ID. The supervisor clears
-  its child record, so its teardown does not retain a retired child (`supervisor.h:272-283`).
+  its child record, so its teardown does not retain a retired child (`supervisor.h:273-284`).
   `restarts()` counts every restart since the start;
   `restarts_in_window()` counts those the window cap still sees, the number compared with
   `max_restarts`: how close the next failure is to escalating. It is 0 with no window, and 0 with no
   cap: an uncapped supervisor records no restart time, so its history cannot grow (3.3, Huly QB-299;
-  `supervisor.h:230-249`, `:327-335`).
+  `supervisor.h:231-250`, `:328-336`).
 - Killing the supervisor tears down its children first (sending each a `KillEvent`, then `kill()`ing
   itself), so children are never orphaned; `Main::stop()` / `SIGINT` already broadcast to every actor
-  (`supervisor.h:203-218`).
+  (`supervisor.h:204-219`).
 - **Cooperative by default:** a child that dies *without* calling `stop()` (e.g. a failed `onInit`) is
   not auto-detected — supervision keys off the `ChildDown` notification (`supervisor.h:136-146`). Its id
   can remain recorded in that supervision slot. Its stale instance ID cannot target a replacement,
@@ -705,7 +705,7 @@ coroutine required.
   child whose `onInit()` fails synchronously (`spawn_child` returns an invalid id) is restarted on the
   next pass, never recursively. A child that calls `stop()` is still restarted once: the supervisor
   unwatches a child before it replaces it, so the death of the outgoing child is never taken for its
-  replacement's, even if the same actor slot is reused with a new generation (`supervisor.h:188-201`, `:298-311`). Pair the mode
+  replacement's, even if the same actor slot is reused with a new generation (`supervisor.h:189-202`, `:299-312`). Pair the mode
   with `max_restarts`: a child that always fails would otherwise be restarted forever.
 
 ### Example
@@ -744,7 +744,7 @@ protected:
 
 A subclass that overrides `onInit()` must `co_await qb::Supervisor::onInit()` — the base registers
 `ChildDown` and `KillEvent` (and `qb::DownEvent` in watch mode) and spawns the initial children
-(`qb/src/qb/core/patterns/supervisor.h:166-179`,
+(`qb/src/qb/core/patterns/supervisor.h:167-180`,
 `qb/tests/core/system/patterns/supervisor-strategies.cpp:233-237`).
 
 ---
@@ -893,8 +893,8 @@ before `start()` only, and `Actor::addRefActor` creates on the caller's own core
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::spawn_on` | `[T<A, Args...>] task<spawn_result> spawn_on(ScopedCoroContext ctx, CoreId core, qb::duration timeout, Args... args)` | `spawn.h:551-581` |
-| `qb::Spawner` | `class : ServiceActor<Spawner>` — add one to every core that accepts run-time creation: `engine.addActor<qb::Spawner>(core)` | `spawn.h:321-487` |
+| `qb::spawn_on` | `[T<A, Args...>] task<spawn_result> spawn_on(ScopedCoroContext ctx, CoreId core, qb::duration timeout, Args... args)` | `spawn.h:561-591` |
+| `qb::Spawner` | `class : ServiceActor<Spawner>` — add one to every core that accepts run-time creation: `engine.addActor<qb::Spawner>(core)` | `spawn.h:321-497` |
 | `qb::spawn_result` | `struct { ActorId id; spawn_status status; explicit operator bool() const noexcept; }` — `true` for `spawned` only | `spawn.h:78-86` |
 | `qb::spawn_status` | `enum class { spawned, refused, not_ready, unreachable }` | `spawn.h:61-71` |
 | `qb::SpawnRequest` | `struct : Request<spawn_result>` — the exchange; the CALLING actor registers it and resolves it, as any `ask` exchange | `spawn.h:282-290` |
@@ -950,7 +950,7 @@ Whatever `timeout` says, the target core bounds an `onInit()` that suspends by i
 deadline (`qb::VirtualCore::activation_deadline_ns`, 5 s by default, as for every actor; 0 disables
 it): an init that outlasts it is failed by the core and answered `not_ready`.
 
-<!-- src: qb/src/qb/core/patterns/spawn.h:61-581; qb/tests/core/system/patterns/spawn-on.cpp:791-1877 -->
+<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:791-1877 -->
 
 ### Example
 
@@ -978,7 +978,7 @@ public:
 
 The awaitable patterns work during actor activation: obtain the context with `Actor::context()` and
 `co_await` directly in `onInit()`. Replies reach the still-*Activating* asker through the
-continuation registry (`qb/src/qb/core/Actor.h:1557-1573`,
+continuation registry (`qb/src/qb/core/Actor.h:1567-1583`,
 `qb/src/qb/core/Event.h:870-874`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
 `ask_any`, `ask_guarded`, `ask_quorum`, `ask_by`, `run_saga` and `rate_limiter` all inside `onInit()`
 (`qb/tests/core/system/init/init-patterns.cpp:105-107,166,203,260,295,327,367,398,503`).
@@ -997,26 +997,26 @@ qb::io::async::task<bool> onInit() override {
 
 | Goal | Pattern | Entry point |
 |---|---|---|
-| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:325,477`) |
-| Bound the total latency of a request chain | request/reply | `qb::ask_by` + `qb::deadline` (`request.h:430,370`) |
+| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:337,490`) |
+| Bound the total latency of a request chain | request/reply | `qb::ask_by` + `qb::deadline` (`request.h:442,382`) |
 | Ask many, need every reply | scatter-gather | `qb::ask_all` (`scatter.h:59`) |
 | Ask many, fan out without overwhelming a downstream | scatter-gather | `qb::ask_all(…, max_in_flight)` (`scatter.h:113`) |
 | Ask many, fastest reply wins (hedged) | scatter-gather | `qb::ask_any` (`scatter.h:143`) |
 | Ask many, need a majority / first `k` | scatter-gather | `qb::ask_quorum` (`scatter.h:292`) |
-| Is an actor alive? | discovery | `qb::ping` (`discovery.h:179`) |
-| Find all live actors of a type | discovery | `qb::require<T>` (`discovery.h:210`) |
+| Is an actor alive? | discovery | `qb::ping` (`discovery.h:192`) |
+| Find all live actors of a type | discovery | `qb::require<T>` (`discovery.h:224`) |
 | Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:145,45`) |
-| Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:467`) |
-| Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:559,124`) |
-| Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
-| Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
-| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:321,357,373`) |
+| Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:468`) |
+| Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:560,125`) |
+| Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:280`) |
+| Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:372`) |
+| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:333,369,385`) |
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Answer a retried request without running its side effect again | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:315,94`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:67`) |
-| Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
+| Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:563,321`) |
 
 ---
 
@@ -1024,12 +1024,12 @@ qb::io::async::task<bool> onInit() override {
 
 - **`answer`'s `fn` must not throw.** A throwing actor handler terminates the worker core; there is no
   per-event exception containment on the steady-state dispatch path. Validate before `answer`, or
-  carry failure in the response payload (`request.h:467-474`).
+  carry failure in the response payload (`request.h:479-487`).
 - **Capture by value, never `this`.** The scope token bounds a coroutine's lifetime but does not make
-  actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1521-1523`). The
+  actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1531-1533`). The
   long-lived resilience helpers (`CircuitBreaker`, `rate_limiter`, `bulkhead`) are held by
   `std::shared_ptr` and captured by value so they outlive the actor
-  (`resilience.h:115-118`, `:268-271`, `:360-362`).
+  (`resilience.h:116-119`, `:269-272`, `:361-363`).
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
   the scope-bound timer guarantees no post-death flush (`aggregate.h:54-64`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add
@@ -1043,10 +1043,10 @@ qb::io::async::task<bool> onInit() override {
   active, and `spawn_on` does not return for as long as the `Spawner` lives — then says `not_ready`, with the id
   — while the actor was created all the same. A cancelled `spawn_on` likewise leaves a created actor to its own
   lifecycle
-  (`spawn.h:511-512`).
+  (`spawn.h:521-522`).
 - **A bounded `ask_stream` buffer fails loudly.** If the responder outruns `capacity`, `next()`
-  throws `stream_overflow_error` rather than silently dropping chunks (`streaming.h:88-93`,
-  `streaming.h:124-135`).
+  throws `stream_overflow_error` rather than silently dropping chunks (`streaming.h:89-94`,
+  `streaming.h:126-137`).
 
 ## See also
 
