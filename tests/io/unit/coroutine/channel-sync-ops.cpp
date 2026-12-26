@@ -1081,19 +1081,13 @@ drain_values(channel<move_may_throw> &ch) {
     return out;
 }
 
-/// A sender's node that carries where its failure is told.
-template <typename Entry>
-concept carries_failure_slot = requires(Entry e) { e.handoff_failure; };
-
-/// The node of channel<int>, as it was before a sender's node could carry where its failure is told.
+// A parked sender needs its wait, value, two links and completion flags.
 struct plain_send_waiter_entry {
-    std::coroutine_handle<> handle;
-    bool                   *guard;
-    int                    *value;
-    bool                   *delivered;
-    void                   *prev;
-    void                   *next;
-    bool                    linked;
+    void *wait;
+    int  *value;
+    void *prev;
+    void *next;
+    bool  linked;
 };
 
 /// A value that only moves, that may throw as it does, and that nothing makes by default.
@@ -1114,12 +1108,11 @@ template <typename Channel, typename Value>
 concept sends_a_copy = requires(Channel ch, Value const &v) { ch.try_send(v); };
 } // namespace channel_sync_ops_test
 
-// Nothing is added for a T that moves without throwing: channel<int>'s node has no failure slot and keeps its size;
-// a T whose move may throw has one. And every member of channel<T> compiles for both kinds of T, and for a T that only
-// moves, whose channel has not the two members that copy: an explicit instantiation definition instantiates them all (QB-1284).
-static_assert(!channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<int>::send_waiter_entry>);
+// Even for int an allocating select can fail. The exception shares space
+// with links that are dead once the sender has been taken off the queue.
 static_assert(sizeof(qb::io::async::channel<int>::send_waiter_entry) == sizeof(channel_sync_ops_test::plain_send_waiter_entry));
-static_assert(channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<channel_sync_ops_test::move_may_throw>::send_waiter_entry>);
+static_assert(sizeof(qb::io::async::channel<channel_sync_ops_test::move_may_throw>::send_waiter_entry)
+              == sizeof(channel_sync_ops_test::plain_send_waiter_entry));
 template class qb::io::async::channel<int>;
 template class qb::io::async::channel<channel_sync_ops_test::move_may_throw>;
 template class qb::io::async::channel<channel_sync_ops_test::only_moves>;
@@ -1271,6 +1264,82 @@ TEST_F(ChannelLoopOps, AParkedReceiveWhoseOwnTakeThrowsIsToldAndTheValueEndsWith
     EXPECT_EQ(got, (std::vector<int>{-2})) << "the receive was not told its own take failed";
     EXPECT_EQ(ch.waiter_census().receivers, 0u);
     EXPECT_FALSE(ch.try_recv().has_value()) << "the value came back to the channel";
+}
+
+// A receive kept in a local gives one more value each time it is awaited, whether the one before was handed to it as it
+// waited, read from the buffer, or refused as it was taken (Huly QB-1306).
+namespace channel_sync_ops_test {
+
+inline int
+number(std::string const &value) {
+    return value.empty() ? -100 : std::stoi(value);
+}
+inline int
+number(move_may_throw const &value) {
+    return value.v;
+}
+inline int
+number(int value) {
+    return value;
+}
+
+template <typename T>
+task<void>
+receive_five_times(channel<T> &ch, std::vector<int> &got) {
+    auto next = ch.recv();
+    for (int i = 0; i < 5; ++i) {
+        try {
+            std::optional<T> const value = co_await next;
+            got.push_back(value ? number(*value) : 0);
+        } catch (move_refused const &) {
+            got.push_back(-1);
+        }
+    }
+}
+
+} // namespace channel_sync_ops_test
+
+TEST_F(ChannelLoopOps, ANamedReceiveAwaitedAgainTakesTheNextValue) {
+    const auto in_order = []<typename T>(T first, T second, T third, T fourth) {
+        channel<T>       ch(4);
+        std::vector<int> got;
+        auto             receiver = channel_sync_ops_test::receive_five_times(ch, got);
+        receiver.handle().resume();
+        EXPECT_EQ(ch.waiter_census().receivers, 1u);
+        EXPECT_TRUE(ch.try_send(std::move(first)));  // handed to it
+        EXPECT_TRUE(ch.try_send(std::move(second))); // buffered
+        coro_scheduler().run_ready();
+        EXPECT_EQ(got, (std::vector{1, 2}));
+        EXPECT_EQ(ch.waiter_census().receivers, 1u) << "it does not wait for the third value";
+        EXPECT_TRUE(ch.try_send(std::move(third)));
+        coro_scheduler().run_ready();
+        EXPECT_TRUE(ch.try_send(std::move(fourth)));
+        coro_scheduler().run_ready();
+        EXPECT_EQ(got, (std::vector{1, 2, 3, 4}));
+        ch.close();
+        coro_scheduler().run_ready();
+        EXPECT_EQ(got, (std::vector{1, 2, 3, 4, 0}));
+        EXPECT_TRUE(receiver.done());
+    };
+    in_order(1, 2, 3, 4);
+    in_order(std::string("1"), std::string("2"), std::string("3"), std::string("4"));
+}
+
+TEST_F(ChannelLoopOps, ANamedReceiveWhoseTakeThrewTakesTheNextValue) {
+    namespace t = channel_sync_ops_test;
+    channel<t::move_may_throw> ch(4);
+    std::vector<int>           got;
+    auto                       receiver = t::receive_five_times(ch, got);
+    receiver.handle().resume();
+    t::move_may_throw::moves              = 0;
+    t::move_may_throw::refuse_move_number = 2; // move 1 hands the value over, move 2 is the receive's own
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{1}));
+    coro_scheduler().run_ready();
+    t::move_may_throw::disarm();
+    EXPECT_EQ(got, (std::vector{-1}));
+    ASSERT_TRUE(ch.try_send(t::move_may_throw{2}));
+    coro_scheduler().run_ready();
+    EXPECT_EQ(got, (std::vector{-1, 2})) << "the value refused ended with its receive";
 }
 
 // A wait that queued its coroutine, resumed by its handle before the drain (Huly QB-1284).

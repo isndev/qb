@@ -45,6 +45,10 @@
 #include <utility>
 
 namespace qb {
+namespace io::async {
+template <typename T>
+class channel;
+} // namespace io::async
 
 /**
  * @class growable_ring
@@ -58,6 +62,10 @@ namespace qb {
  */
 template <typename T>
 class growable_ring {
+    // A channel keeps slots for the values that may come back to it, and so grows the ring before it is full.
+    template <typename>
+    friend class io::async::channel;
+
     T          *_buf  = nullptr; ///< the storage, `_end - _buf` slots (a power of two; 0 until the first element)
     T          *_end  = nullptr; ///< one past the storage
     T          *_head = nullptr; ///< the oldest element
@@ -127,6 +135,14 @@ class growable_ring {
         ++_size;
         return *p;
     }
+    void
+    pop_back() noexcept {
+        if (_tail == _buf)
+            _tail = _end;
+        std::destroy_at(--_tail);
+        --_size;
+    }
+
     void
     release() noexcept {
         clear();
@@ -295,11 +311,7 @@ public:
     erase_at(std::size_t i) noexcept {
         for (std::size_t j = i; j + 1 < _size; ++j)
             *at(j) = std::move(*at(j + 1));
-        if (_tail == _buf)
-            _tail = _end;
-        --_tail;
-        std::destroy_at(_tail);
-        --_size;
+        pop_back();
     }
     /// Deque-shaped erase: removes the element the iterator names, returns an iterator at the same
     /// index (the element that followed, or `end()`).
