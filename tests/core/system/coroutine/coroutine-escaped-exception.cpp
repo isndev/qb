@@ -123,6 +123,9 @@ TEST(CoroutineEscapedException, BothSpawnPathsReportInsteadOfSwallowing) {
     EXPECT_NE(captured.find("scoped-body-boom"), std::string::npos) << "spawn()'s escaped exception was not reported. Got:\n" << captured;
     EXPECT_NE(captured.find("detached-body-boom"), std::string::npos) << "spawn_detached()'s escaped exception was not reported. Got:\n"
                                                                       << captured;
+    // Once each, whatever the build logs with: a fallback that writes its critical lines to stderr says it there too.
+    for (char const *const what : {"scoped-body-boom", "detached-body-boom"})
+        EXPECT_EQ(captured.find(what), captured.rfind(what)) << what << " is told twice:\n" << captured;
     // The diagnostic has to name which call the user wrote, or it sends them looking.
     EXPECT_NE(captured.find("spawn()"), std::string::npos) << captured;
     EXPECT_NE(captured.find("spawn_detached()"), std::string::npos) << captured;

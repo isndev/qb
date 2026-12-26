@@ -881,20 +881,20 @@ Main::start(bool async) noexcept {
     }
 
     if (async) {
-        // Same cadence as the cores' own barrier: this thread is one more competitor for a CPU
-        // while the last core is still initialising, so it must not spin without backing off.
+        // The cores' own cadence at the barrier: one more competitor for a CPU while the last core initialises, it backs off.
         uint64_t ret = 0;
         wait_sync_start(_sync_start, _cores.size(), ret);
     }
 
-    // A runtime exception can overtake this load after every core passed the
-    // barrier. Only a startup failure requires joining here: on a runtime
-    // failure another core may still be live and need the caller to stop it.
+    // A runtime exception can overtake this load after every core passed the barrier. Only a startup failure requires joining
+    // here: on a runtime failure another core may still be live and need the caller to stop it.
     const auto start_state = _sync_start.load(std::memory_order_acquire);
     if (start_state >= VirtualCore::Error::BadInit && start_state < kRuntimeExceptionThrown) {
         join(); // keep shared resources and initializers alive until every failed worker exits
         _is_running = false;
+#ifdef QB_WITH_LOGGING // else the line below is the one
         QB_LOG_CRIT("[Main] Init Failed");
+#endif
         std::cerr << "CRITICAL: Core Init Failed -> show logs to have more details" << std::endl;
     }
 }

@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:896-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:3026-3029,6096-6099 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:894-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:3026-3029,6096-6099 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 

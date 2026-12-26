@@ -138,7 +138,7 @@ int main() {
 
 `addActor<T>(core, args...)` returns the new actor's `ActorId` (`src/qb/core/Main.h:1072`), which you pass to `push()` to address it from anywhere in the system. The dispatcher's `push<WorkEvent>` calls cross thread boundaries transparently: the framework places each event into the destination core's mailbox, and the destination core delivers it to the right `on()` handler during its own loop. From the handler's point of view there is no difference between a same-core and a cross-core message.
 
-By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1026`, `src/qb/core/Main.cpp:883-888`)
+By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1026`, `src/qb/core/Main.cpp:883-887`)
 
 > All actors and per-core configuration must be set up **before** `Main::start()`. `Main::core()` throws `std::runtime_error` once the engine is running. (`src/qb/core/Main.cpp:937-939`)
 

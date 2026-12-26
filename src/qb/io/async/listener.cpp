@@ -254,11 +254,13 @@ refuse_endpoint_destroyed_under_its_frames(void const *frame) noexcept {
     std::fputs(line, stderr);
     std::fputs("\n", stderr);
     std::fflush(stderr);
+#ifdef QB_WITH_LOGGING // else the line above is the one
     try {
         QB_LOG_CRIT(line);
     } catch (...) {
         // the log line could not be queued: the stderr line is written
     }
+#endif
     std::terminate();
 }
 } // namespace quic::detail

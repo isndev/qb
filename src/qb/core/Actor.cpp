@@ -934,9 +934,9 @@ namespace detail {
 // Declared in VirtualCore.h next to the two spawn wrappers that call it; see the note there for
 // why a spawned coroutine's exception has nowhere to go and was being dropped in silence.
 //
-// TWO CHANNELS. `QB_LOG_CRIT` is the structured one; it is a complete no-op unless the build
-// defines QB_WITH_LOGGING or QB_STDOUT_LOGGING. With QB_WITH_LOGGING it writes to nanolog,
-// which LogInitializer opens before main(); the stdout-only fallback writes to qb::io::cout().
+// TWO CHANNELS. `QB_LOG_CRIT` is the structured one: it writes to nanolog, which LogInitializer
+// opens before main(), and only in a build that defines QB_WITH_LOGGING -- the fallback of
+// QB_STDOUT_LOGGING writes a critical line to stderr, where the report below already is.
 // The independent stderr report therefore remains available when logging is disabled or its
 // file could not be opened. `qb::io::cerr()` is qb's always-compiled, mutex-guarded stderr
 // wrapper. Main's failed-core-init diagnostic also goes to stderr, through std::cerr rather
@@ -945,9 +945,11 @@ namespace detail {
 void
 report_unhandled_coroutine_exception(ActorId const owner, char const *const api, std::exception_ptr ep) noexcept {
     const auto emit = [&](char const *const what) {
+#ifdef QB_WITH_LOGGING
         QB_LOG_CRIT("Actor(" << owner.index() << '.' << owner.sid() << "@" << owner.generation() << ") " << api
                              << "() coroutine body let an exception escape: " << what
                              << " -- the frame unwound and the exception was DISCARDED.");
+#endif
         qb::io::cerr() << "CRITICAL: qb Actor(" << owner.index() << '.' << owner.sid() << "@" << owner.generation() << ") " << api
                        << "() coroutine body let an exception escape, and it was DISCARDED: " << what
                        << " -- a spawned coroutine has no caller to receive it. Catch it in the body and report through an event." << std::endl;
