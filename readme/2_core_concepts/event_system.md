@@ -82,7 +82,8 @@ Guidance for payload data:
 
 - **Small POD-like data:** direct members are the right choice.
 - **`qb::string<N>`:** use when a string has a known, modest maximum length. It avoids heap allocation and stays trivially destructible, so it is usable with `send()` as well as `push()`.
-- **`std::vector`, smart pointers, and other heap-backed members:** valid with `push()`. The framework calls the event's destructor after delivery, so these members are cleaned up correctly. They are **not** permitted with `send()`.
+- **`std::vector` and smart pointers:** valid with `push()`. The framework calls the event's destructor after delivery, so these members are cleaned up correctly. They are **not** permitted with `send()`.
+- **Any other standard container, and `std::function`:** hold it through a `std::shared_ptr` or a `std::unique_ptr`. Each of them is tied to its own address in one standard library or another, and an event changes address. ([Which ones, and where](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable).)
 - **A by-value `std::string` is NOT valid in an event, on any path.** The runtime relocates events with raw `memcpy`: the bytes are copied to a new address and the source is abandoned without a destructor running there, so a member holding a pointer into its own storage dangles after the move. This is not a cross-core-only concern: the source pipe `memcpy`s everything it already holds when it grows, and `reply`/`forward` byte-recycle the event — both apply to a same-core `push`. A *short* `std::string` is exactly the offending shape on libstdc++ (small-string buffer referenced by an internal pointer): the receiver reads reused memory and its destructor frees a non-heap address. libc++ recomputes `data()` from `this`, so this corrupts on Linux while passing every macOS test. Use `qb::string<N>`, or box the string in a `std::shared_ptr`. ([Full rule, and what the debug-build check does and does not cover](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable).)
 - **Large or shared payloads:** wrap them in a `std::shared_ptr` so that crossing cores copies only the pointer, not the bytes.
 
@@ -110,7 +111,7 @@ _Event &push(ActorId const &dest, _Args &&...args) const noexcept;
 `push<E>(dest, args...)` constructs an `E` in the pipe from this actor (the source) to `dest` and returns a **mutable reference** to it. Set any additional fields on that reference before your handler returns. Use `push` unless you have a specific reason not to.
 
 > **The returned reference lives until the handler or callback that obtained it returns** — not one instruction longer, and whatever is pushed in between. The pipe is segmented: a later `push`/`send`/`broadcast` resolving to that core links a new segment when it needs room and never reallocates or compacts what an earlier push placed. The engine consumes the event only between handlers, and that is when the reference dies — so a coroutine handler must be done with it **before its first `co_await`**, and it must never be stored in a member. (Until 3.2 the pipe was contiguous and the reference died at the very next event queued to that core; code written to that rule is still correct.) Pinned by `SegmentedPipeContract.*` in `qb/tests/io/unit/core/segmented-pipe.cpp` and `PushReferenceStability.*` in `qb/tests/core/system/messaging/push-reference-stability.cpp`.
-<!-- src: qb/src/qb/core/Actor.h:1111-1123; qb/src/qb/core/Pipe.h:128-138 -->
+<!-- src: qb/src/qb/core/Actor.h:1113-1125; qb/src/qb/core/Pipe.h:128-138 -->
 
 ```cpp
 // src: derived from qb/src/qb/core/Actor.h (push, mutable-reference idiom)

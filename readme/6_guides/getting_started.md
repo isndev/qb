@@ -310,7 +310,7 @@ The primitive you may have expected here, `qb::io::async::callback(func, delay)`
 
 For inactivity timeouts, coroutine-based async flows, and the full event-loop surface available to actors, see [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md).
 
-<!-- src: qb/src/qb/io/async/io.h:1823-1864, qb/src/qb/io/async/io.h:1773-1781,1808,1966-1974, qb/src/qb/core/Actor.h:1539,2380-2382, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:827-847, examples/01-actors/06-doing-things-later.cpp, examples/01-actors/06-doing-things-later.cpp:249-252 -->
+<!-- src: qb/src/qb/io/async/io.h:1823-1864, qb/src/qb/io/async/io.h:1773-1781,1808,1966-1974, qb/src/qb/core/Actor.h:1541,2382-2384, qb/src/qb/core/Actor.h:870-873, qb/src/qb/core/Actor.cpp:827-847, examples/01-actors/06-doing-things-later.cpp, examples/01-actors/06-doing-things-later.cpp:249-252 -->
 
 ## 6. Build and run
 
@@ -346,7 +346,7 @@ A non-zero exit code means `engine.hasError()` reported a core that terminated o
 - **Do not block in a handler or callback.** `on(...)` handlers and `qb::io::async::callback` bodies run on the core's event-loop thread; a blocking call stalls every actor on that core. Use the async surface in [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md) instead.
 - **Subscribe with `registerEvent<T>` in `onInit()`, not your constructor.** `onInit()` is the documented initialization hook: it runs once the actor is fully appended to its core, and `co_return false` from it aborts creation cleanly. A constructor cannot signal initialization failure that way.
 
-<!-- src: qb/src/qb/core/Main.cpp:937-939 (Main::core throws while running), :704-706 (Error::NoActor for a 0-actor core), qb/src/qb/core/Actor.cpp:673-680 (ctor asserts the worker thread), qb/src/qb/core/Actor.h:476-478 (onInit is where registerEvent belongs) -->
+<!-- src: qb/src/qb/core/Main.cpp:939-941 (Main::core throws while running), :706-708 (Error::NoActor for a 0-actor core), qb/src/qb/core/Actor.cpp:673-680 (ctor asserts the worker thread), qb/src/qb/core/Actor.h:476-478 (onInit is where registerEvent belongs) -->
 
 ## Where to go next
 

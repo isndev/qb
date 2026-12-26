@@ -45,7 +45,7 @@ Actor::push(ActorId const &dest, _Args &&...args) const noexcept {
 ```
 <!-- src: qb/src/qb/core/VirtualCore.h:1511-1515 -->
 
-`Actor::send` is the same one-line shape (`src/qb/core/VirtualCore.h:1517-1521`), and so is `Actor::broadcast` (`src/qb/core/VirtualCore.h:1544-1548`). So are the non-template members: `getPipe` (`src/qb/core/Actor.h:1382-1389`, reading the thread's table of outbound pipes, `src/qb/core/Pipe.h:106`, bound with the core by `__bind_thread__`, `src/qb/core/VirtualCore.h:92-100`), `reply` and `forward` (`src/qb/core/Actor.cpp:865-882`), `time` (`src/qb/core/Actor.cpp:746-749`). No lock, no atomic, no fence appears anywhere on that path.
+`Actor::send` is the same one-line shape (`src/qb/core/VirtualCore.h:1517-1521`), and so is `Actor::broadcast` (`src/qb/core/VirtualCore.h:1544-1548`). So are the non-template members: `getPipe` (`src/qb/core/Actor.h:1384-1391`, reading the thread's table of outbound pipes, `src/qb/core/Pipe.h:106`, bound with the core by `__bind_thread__`, `src/qb/core/VirtualCore.h:92-100`), `reply` and `forward` (`src/qb/core/Actor.cpp:865-882`), `time` (`src/qb/core/Actor.cpp:746-749`). No lock, no atomic, no fence appears anywhere on that path.
 
 ### A `Pipe` is per destination **core**, not per destination actor
 
@@ -78,8 +78,8 @@ The journey of a single `push` across a core boundary, in the order it happens.
 **Later in the same loop pass, in `__flush_all__`.**
 
 8. The flush walks each non-empty outbound pipe one segment at a time — `front()` is the head segment's live range, and no event straddles two — stepping over whole events by their `bucket_size` (`src/qb/core/VirtualCore.cpp:526-552`).
-9. `try_send` → `SharedCoreCommunication::send(_resolved_index, event)`. In a debug build this first scans the event's whole bucket range for a pointer-sized word addressing that same range and aborts if it finds one (`src/qb/core/Main.cpp:313-326`).
-10. `enqueue(source_index, buckets, bucket_size)` copies the buckets into the destination mailbox's SPSC ring for *this* producer core — constructed since 3.3 in `Main::start()` without its slots, which on Windows the first event this core ever sends there commits (`src/qb/system/lockfree/mpsc.h:910-928`, `src/qb/system/lockfree/spsc.h:302-311`) — then `notify()` wakes a parked consumer (`src/qb/core/Main.cpp:335-337`). The producer slot is **this core's** resolved index, never `event.source` — `forward()` preserves the original sender, so deriving the slot from it would let two threads write one single-producer ring (`src/qb/core/Main.cpp:328-332`).
+9. `try_send` → `SharedCoreCommunication::send(_resolved_index, event)`. In a debug build this first scans the event's whole bucket range for a pointer-sized word addressing that same range and aborts if it finds one (`src/qb/core/Main.cpp:315-328`).
+10. `enqueue(source_index, buckets, bucket_size)` copies the buckets into the destination mailbox's SPSC ring for *this* producer core — constructed since 3.3 in `Main::start()` without its slots, which on Windows the first event this core ever sends there commits (`src/qb/system/lockfree/mpsc.h:910-928`, `src/qb/system/lockfree/spsc.h:302-311`) — then `notify()` wakes a parked consumer (`src/qb/core/Main.cpp:337-339`). The producer slot is **this core's** resolved index, never `event.source` — `forward()` preserves the original sender, so deriving the slot from it would let two threads write one single-producer ring (`src/qb/core/Main.cpp:330-334`).
 11. On success the pipe cursor advances past the event. Its destructor is **not** run here: the bytes now live in the ring, and the receiver owns them.
 
 **On the destination core, on its next pass.**
@@ -214,7 +214,7 @@ copyAllocatedPayload(e);
 That reference **stays valid until the handler or callback that obtained it returns** — whatever else is pushed in between — and not one instruction longer. The header says so itself:
 
 > The returned reference lives until the handler or callback that obtained it returns — not merely until the next event is queued, and not one instruction longer.
-> — the `@attention` on `Actor::push` (`src/qb/core/Actor.h:1111-1123`)
+> — the `@attention` on `Actor::push` (`src/qb/core/Actor.h:1113-1125`)
 
 The pipe is segmented (`qb::allocator::segmented_pipe`, `src/qb/system/allocator/segmented_pipe.h:377-378`). `allocate_back` has two branches, and neither moves anything already queued:
 
@@ -237,11 +237,23 @@ An event is moved by raw `memcpy`: the bytes are copied to a new address and the
 
 C++20 has no `is_trivially_relocatable` trait, clang's builtin rejects `std::vector` (which is safe here), and without reflection a `static_assert` cannot inspect an event's members. So there is no compile-time check, and there cannot be one. `qb::string<N>`, plain data, `std::unique_ptr`, `std::shared_ptr` and `std::vector` are all fine. A **by-value `std::string` is not**: on libstdc++ a short string's `_M_p` addresses its own inline `_M_local_buf`, so the receiver reads reused memory and `~basic_string()` calls `operator delete` on a pointer that never came from the heap. libc++ recomputes `data()` from `this`, so the defect is structurally invisible on macOS and corrupts only on Linux.
 
+The other standard containers are tied to their address in one library or another. Hold them behind a smart pointer:
+
+| Held by value | libstdc++ (Linux) | Microsoft's library (`cl`, `clang-cl`) |
+|---|---|---|
+| `std::vector` | fine | fine, see below for Debug |
+| `std::string`, `std::filesystem::path` | not when short or empty | fine |
+| `std::deque`, and `std::queue` or `std::stack` over it | fine | not in any build: iterating it reads the old address |
+| `std::list`, `std::map`, `std::set`, the unordered containers | not: the object is part of the chain of its nodes | fine |
+| `std::function` | fine | not when it stores a small callable in place |
+
+**Debug builds of Microsoft's library.** By default they give every container a link back to its own address, to check iterators with (`_ITERATOR_DEBUG_LEVEL` 2). The byte copy leaves that link on the old place, and a handler that iterates a `std::vector` member stops on an assertion such as `can't dereference out of range vector iterator`, or not, depending on what the old place holds by then. qb therefore compiles itself, and through CMake every target that links it, with `_ITERATOR_DEBUG_LEVEL=0`: a container is laid out as in Release. A Debug build keeps the checks that need no such link, an index out of range among them (`_MSVC_STL_HARDENING=1`). [Building](../7_reference/building.md#microsofts-iterator-checks) says what that asks of the other libraries of the program, and how to keep the checks.
+
 **The rule is not scoped to cross-core delivery.** An event is relocated at two independent points, and only the second crosses a core:
 
 | Where | What moves it | Applies to a same-core `push`? |
 |---|---|---|
-| `reply` / `forward` | same-core paths compose a copy in the stable self pipe; remote replies fill their producer ring before publication, with a full-ring fallback into the outbound pipe (`src/qb/core/VirtualCore.cpp:1519-1651`; `src/qb/core/Main.cpp:343-419`) | **yes** |
+| `reply` / `forward` | same-core paths compose a copy in the stable self pipe; remote replies fill their producer ring before publication, with a full-ring fallback into the outbound pipe (`src/qb/core/VirtualCore.cpp:1519-1651`; `src/qb/core/Main.cpp:345-421`) | **yes** |
 | The cross-core hop | sender pipe → mailbox ring → receive buffer: two more `memcpy`s | no |
 
 For a destination on the current logical core, raw `send` reserves directly in that core's stable `_self_pipe`, avoiding a second destination lookup before updating the write cursor. It still copies and clears the transported `alive` flag; cross-core routing, fallback buffering and metrics retain their existing paths (`src/qb/core/VirtualCore.cpp:1494-1509`, `:2194-2198`).
@@ -260,9 +272,9 @@ for (std::size_t off = 0; off + sizeof(std::uintptr_t) <= bytes; off += alignof(
         return true;
 }
 ```
-<!-- src: qb/src/qb/core/Main.cpp:266-272 -->
+<!-- src: qb/src/qb/core/Main.cpp:268-274 -->
 
-It is `#ifndef NDEBUG`, so release pays nothing (`src/qb/core/Main.cpp:313`). Two gaps follow from where it sits:
+It is `#ifndef NDEBUG`, so release pays nothing (`src/qb/core/Main.cpp:315`). Two gaps follow from where it sits:
 
 - **It never runs for same-core delivery**, which does not go through the mailbox layer at all — the exact path the table above says is *not* exempt.
 - **It looks for a word addressing the event's current bytes.** A self-pointer that an earlier pipe growth already left dangling now points at the old buffer, outside the scanned range, and passes.
@@ -280,7 +292,7 @@ A remote reply reserves all required ring slots before copying. Its synchronous 
 both contiguous runs at wrap, rewrites the original header, then publishes once with a release store.
 The receiving core may consume and destroy the payload immediately after publication. A full ring
 runs no fill callback and leaves the original unchanged until the normal buffered fallback takes it
-(`src/qb/core/Main.cpp:343-419`; `src/qb/system/lockfree/spsc.h:415-440`;
+(`src/qb/core/Main.cpp:345-421`; `src/qb/system/lockfree/spsc.h:415-440`;
 `src/qb/core/VirtualCore.cpp:1583-1594`).
 
 `forward` changes the destination while **preserving the original source**, so a downstream reply
@@ -429,7 +441,7 @@ Type ids are dense and assigned once per type on first use, cached in a per-type
 
 ## `noexcept` on the message path
 
-`push`, `send`, `broadcast`, `reply`, `forward`, `Pipe::push` and `Pipe::allocated_push` are all `noexcept`, yet they grow a pipe buffer — which can throw `std::bad_alloc` — and run your event's constructor in place, which can throw anything. A throw cannot cross a `noexcept` boundary, so **any such failure calls `std::terminate()` and aborts the process** (`src/qb/core/Actor.h:1124-1128`; `src/qb/core/Pipe.h:148-160`).
+`push`, `send`, `broadcast`, `reply`, `forward`, `Pipe::push` and `Pipe::allocated_push` are all `noexcept`, yet they grow a pipe buffer — which can throw `std::bad_alloc` — and run your event's constructor in place, which can throw anything. A throw cannot cross a `noexcept` boundary, so **any such failure calls `std::terminate()` and aborts the process** (`src/qb/core/Actor.h:1126-1130`; `src/qb/core/Pipe.h:148-160`).
 
 This is a design position, not an oversight: events are expected to be small, allocation-light messages on an adequately provisioned system, and an allocation failure in the messaging hot path is treated as fatal. Keep event constructors cheap, and move heap data in through an already-allocated `std::shared_ptr` rather than allocating inside the constructor.
 

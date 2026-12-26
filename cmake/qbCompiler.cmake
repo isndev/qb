@@ -833,6 +833,17 @@ if(QB_COMPILER_MSVC)
     list(APPEND QB_COMPILE_DEFINITIONS "NOMINMAX" "WIN32_LEAN_AND_MEAN")
 endif()
 
+# The iterator checks of Microsoft's library: see QB_ENABLE_MSVC_ITERATOR_DEBUG in qbConfig.cmake. By the library, not
+# the driver: clang++ on an MSVC target uses it too. Public, as the two above, for the targets that link qb; and for the
+# directory, which reaches the googletest and benchmark targets built here, whose objects the linker would refuse
+# beside qb's (LNK2038). This file is included before qbFetchGoogleDeps.cmake.
+if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERATOR_DEBUG)
+    set(_qb_msvc_stl_definitions "_ITERATOR_DEBUG_LEVEL=0" "$<$<CONFIG:Debug>:_MSVC_STL_HARDENING=1>")
+    list(APPEND QB_COMPILE_DEFINITIONS ${_qb_msvc_stl_definitions})
+    add_compile_definitions(${_qb_msvc_stl_definitions})
+    unset(_qb_msvc_stl_definitions)
+endif()
+
 # -----------------------------------------------------------------------------
 # Compiler Configuration Summary
 # -----------------------------------------------------------------------------

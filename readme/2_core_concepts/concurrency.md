@@ -66,9 +66,9 @@ Delivery ordering between two specific actors depends on which send primitive yo
 
 `push()` is the primary, recommended primitive. Events pushed from a given source actor to a given destination actor are processed in the order they were pushed, even when the two actors live on different cores. (`src/qb/core/Actor.h:1079-1081`)
 The per-destination pipe preserves that FIFO order across the core boundary. (`src/qb/core/Pipe.h:141-143`)
-`send()` trades that ordering for a narrower contract and is conventionally reserved for fire-and-forget, order-independent notifications of trivially-destructible event types — a rule the compiler holds you to only for `qb::EventQOS0`-derived events. (`src/qb/core/Actor.h:1139-1143`)
+`send()` trades that ordering for a narrower contract and is conventionally reserved for fire-and-forget, order-independent notifications of trivially-destructible event types — a rule the compiler holds you to only for `qb::EventQOS0`-derived events. (`src/qb/core/Actor.h:1141-1145`)
 
-Both `push()` and `send()` are `noexcept`. The messaging hot path may grow a buffer or run an event constructor that throws (for example under out-of-memory); a throw across that `noexcept` boundary calls `std::terminate()` and aborts the process. Keep events small and allocation-light. This is intentional. (`src/qb/core/Actor.h:1124-1127`, `src/qb/core/Pipe.h:148-160`)
+Both `push()` and `send()` are `noexcept`. The messaging hot path may grow a buffer or run an event constructor that throws (for example under out-of-memory); a throw across that `noexcept` boundary calls `std::terminate()` and aborts the process. Keep events small and allocation-light. This is intentional. (`src/qb/core/Actor.h:1126-1129`, `src/qb/core/Pipe.h:148-160`)
 
 Ordering is *pairwise*. `push()` orders messages along one source→destination pipe. It does not impose a global order across different sources or different destinations: if actors A and B both push to C, C sees A's messages in order and B's messages in order, but the two streams may interleave arbitrarily.
 
@@ -138,9 +138,9 @@ int main() {
 
 `addActor<T>(core, args...)` returns the new actor's `ActorId` (`src/qb/core/Main.h:1072`), which you pass to `push()` to address it from anywhere in the system. The dispatcher's `push<WorkEvent>` calls cross thread boundaries transparently: the framework places each event into the destination core's mailbox, and the destination core delivers it to the right `on()` handler during its own loop. From the handler's point of view there is no difference between a same-core and a cross-core message.
 
-By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1026`, `src/qb/core/Main.cpp:883-888`)
+By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1026`, `src/qb/core/Main.cpp:885-890`)
 
-> All actors and per-core configuration must be set up **before** `Main::start()`. `Main::core()` throws `std::runtime_error` once the engine is running. (`src/qb/core/Main.cpp:937-939`)
+> All actors and per-core configuration must be set up **before** `Main::start()`. `Main::core()` throws `std::runtime_error` once the engine is running. (`src/qb/core/Main.cpp:939-941`)
 
 ## Two threading surfaces: lock-free internals, single-thread-per-core code
 
@@ -183,9 +183,9 @@ Both calls return the `CoreInitializer` for chaining and must run before `start(
 - **Assuming a global event order.** `push()` orders one source→destination pair, not the whole system. Do not rely on messages from different senders, or to different recipients, arriving in any particular interleaving.
 - **Letting an event constructor throw or allocate heavily.** `push()`/`send()` are `noexcept`; a throw across that boundary calls `std::terminate()`. Keep events small and allocation-light. (`src/qb/core/Pipe.h:148-160`)
 - **Blocking inside a handler or `on(qb::LoopEvent const&)`.** Both run on the `VirtualCore` event-loop thread. A blocking call (a synchronous syscall, a sleep, a long computation) stalls that core and every actor on it. Use [`qb-io`](./async_io.md)'s non-blocking operations instead. (`src/qb/core/ICallback.h:16`)
-- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination, and requires trivially-destructible events. Default to `push()`. The requirement is compiler-enforced only for events deriving from `qb::EventQOS0`, because those are the only ones the flush may drop undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass holding a `std::string` compiles, is never dropped, and is disposed exactly once. (`src/qb/core/Actor.h:1153`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1293-1295`)
+- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination, and requires trivially-destructible events. Default to `push()`. The requirement is compiler-enforced only for events deriving from `qb::EventQOS0`, because those are the only ones the flush may drop undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass holding a `std::string` compiles, is never dropped, and is disposed exactly once. (`src/qb/core/Actor.h:1155`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1293-1295`)
 - **Touching another core's actor state directly.** Holding a raw pointer to an actor on another core and calling its methods bypasses the model and races. Address it by `ActorId` and `push()`. (`src/qb/core/Actor.h:338-345`, `src/qb/core/VirtualCore.h:406`)
-- **Configuring cores after `start()`.** Affinity, latency, and actor placement must be set before the engine runs; `Main::core()` throws once started. (`src/qb/core/Main.cpp:937-939`)
+- **Configuring cores after `start()`.** Affinity, latency, and actor placement must be set before the engine runs; `Main::core()` throws once started. (`src/qb/core/Main.cpp:939-941`)
 
 ## See also
 

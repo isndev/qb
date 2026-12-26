@@ -1091,7 +1091,9 @@ public:
      *          `~basic_string()` then calls `operator delete` on a pointer that never came from
      *          the heap. libc++ recomputes `data()` from `this`, so macOS never shows it and only
      *          Linux corrupts. Use `qb::string<N>` for inline text, or keep the data on the heap
-     *          behind a `std::shared_ptr` / `std::unique_ptr` member.
+     *          behind a `std::shared_ptr` / `std::unique_ptr` member. So for a `std::deque`, a
+     *          `std::map`, a `std::list`, an unordered container or a `std::function`: each is tied
+     *          to its address in one standard library or another.
      * @note    **Debug builds catch this for you.** Before relocating an event cross-core the
      *          engine scans it for a pointer into its own storage and aborts with a diagnostic
      *          instead of corrupting the peer (`SharedCoreCommunication::send`). It is compiled

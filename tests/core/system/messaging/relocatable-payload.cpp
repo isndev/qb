@@ -175,6 +175,127 @@ TEST(RelocatablePayload, CrossCorePayloadSurvivesMemcpyRelocation) {
     EXPECT_EQ(g_ok.load(), 1);
 }
 
+// --- A container that is walked ----------------------------------------------------------------
+// The event above is read by index. A handler that WALKS the vector, or changes it, goes through the checks of a debug
+// library: Microsoft's gives each container of a Debug build a link back to its own address, which the byte copy leaves
+// on the sender's pipe. So the build turns those checks off (QB_ENABLE_MSVC_ITERATOR_DEBUG, qb/cmake/qbConfig.cmake),
+// and this case reads the vector once its old place holds other bytes: left as it was, that place answers right by luck.
+#if defined(_ITERATOR_DEBUG_LEVEL) && !defined(QB_TEST_KEEPS_ITERATOR_CHECKS)
+static_assert(_ITERATOR_DEBUG_LEVEL == 0, "every target that links qb is compiled without the iterator checks of Microsoft's library");
+#ifdef _DEBUG
+static_assert(_MSVC_STL_HARDENING == 1, "a Debug build keeps the checks that need no link to the container");
+#endif
+#endif
+
+namespace {
+
+struct WalkedEvent : public qb::Event {
+    std::vector<int>         numbers{1, 2, 3, 4, 5};
+    std::vector<std::string> names{kShort, std::string(512, 'L')};
+};
+/// As wide as `WalkedEvent`, every byte of its payload set: what overwrites the place it was built in.
+struct OverwriteEvent : public qb::Event {
+    unsigned char bytes[sizeof(WalkedEvent) - sizeof(qb::Event)];
+    OverwriteEvent() noexcept {
+        std::memset(bytes, 0xDD, sizeof bytes);
+    }
+};
+struct NextPassEvent : public qb::Event {};
+static_assert(sizeof(OverwriteEvent) == sizeof(WalkedEvent));
+
+std::atomic<bool> g_overwritten{false};
+std::atomic<int>  g_walked{0};
+
+class WalkedRecv final : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<WalkedEvent>(*this);
+        registerEvent<OverwriteEvent>(*this);
+        co_return true;
+    }
+    void
+    on(WalkedEvent &e) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!g_overwritten.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        int         sum   = 0;
+        std::size_t chars = 0;
+        for (int const n : e.numbers)
+            sum += n;
+        for (std::string const &name : e.names)
+            chars += name.size();
+        e.numbers.erase(e.numbers.begin());
+        e.numbers.insert(e.numbers.end(), {6, 7});
+        e.names.emplace_back("one more");
+        g_walked.store(sum == 15 && chars == 9 + 512 && e.numbers.size() == 6 && *(e.numbers.end() - 1) == 7 && e.names.size() == 3 ? 1 : -1);
+        kill();
+    }
+    void
+    on(OverwriteEvent const &) {}
+};
+
+class WalkedSend final : public qb::Actor {
+    const qb::ActorId _to;
+    void const       *_place = nullptr; ///< where the event was built, in the pipe to the other core
+    int               _left  = 1000;    ///< the passes it may take the pipe to give that place again
+
+public:
+    explicit WalkedSend(qb::ActorId to)
+        : _to(to) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<NextPassEvent>(*this);
+        _place = &push<WalkedEvent>(_to);
+        push<NextPassEvent>(id());
+        co_return true;
+    }
+    void
+    on(NextPassEvent const &) {
+        void const *const at = &push<OverwriteEvent>(_to);
+        if (at == _place) {
+            g_overwritten.store(true, std::memory_order_release);
+            kill();
+        } else if (--_left)
+            push<NextPassEvent>(id());
+        else
+            kill();
+    }
+};
+
+} // namespace
+
+TEST(RelocatablePayload, AVectorIsWalkedAndChangedOnTheOtherCoreOnceItsOldPlaceIsOverwritten) {
+#ifdef QB_TEST_KEEPS_ITERATOR_CHECKS
+    GTEST_SKIP() << "QB_ENABLE_MSVC_ITERATOR_DEBUG is ON: no event that crosses cores may hold a container by value";
+#else
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: relocation only happens on the cross-core path";
+    g_overwritten      = false;
+    g_walked           = 0;
+    auto        done   = std::make_shared<std::promise<void>>();
+    auto        future = done->get_future();
+    std::thread worker([done] {
+        {
+            qb::Main   main;
+            auto const to = main.addActor<WalkedRecv>(1);
+            main.addActor<WalkedSend>(0, to);
+            main.start();
+            main.join();
+        }
+        done->set_value();
+    });
+    if (future.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+        ADD_FAILURE() << "engine deadline expired; stopping this test process before the still-running worker can contaminate later cases";
+        std::fflush(nullptr);
+        std::_Exit(EXIT_FAILURE);
+    }
+    worker.join();
+    EXPECT_TRUE(g_overwritten.load()) << "the pipe never gave the event's place again: nothing was tested";
+    EXPECT_EQ(g_walked.load(), 1);
+#endif
+}
+
 // --- Self-reference detector -----------------------------------------------------------------
 // The property the transport actually requires, checked directly on a value so it holds on every
 // platform and in Release too. This is a TYPE-level probe, not the shipped guard: it decides the

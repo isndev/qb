@@ -239,6 +239,8 @@ namespace {
  *          `qb-core-test-system-shutdown-saturation` (Linux, libstdc++), with the offending word
  *          at offsets 40 and 56 of a 64-byte event whose live members end at 52. Do not remove the
  *          prepare calls without also removing this guard.
+ * @warning It cannot see an address kept in a heap block: that of a `std::deque` in Microsoft's
+ *          library, those the nodes of a `std::map` or a `std::list` hold in libstdc++.
  */
 /// The three words every event opens with -- the header, `dest`, `source` -- are routing, never a
 /// payload pointer, and the two identities are 64-bit values that READ as addresses: a generation-1

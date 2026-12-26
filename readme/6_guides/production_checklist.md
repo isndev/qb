@@ -79,7 +79,7 @@ TLS lives in `qb-io` and is gated by `QB_WITH_SSL` (default **`ON`**, backed by 
 
 Verify with the configuration banner the build prints, or check that `QB_WITH_SSL=1` is in the compile definitions — since 3.2 that definition is emitted after the OpenSSL probe, so it agrees with the banner (until then a host without OpenSSL compiled with `QB_WITH_SSL=1` while the banner said `SSL: OFF`).
 
-<!-- src: qb/cmake/qbDependencies.cmake:669-671 (QB_WITH_SSL=1 compile def, after the probe), qb/cmake/qbConfig.cmake:581-613 (configuration banner; the SSL line is :608) -->
+<!-- src: qb/cmake/qbDependencies.cmake:669-671 (QB_WITH_SSL=1 compile def, after the probe), qb/cmake/qbConfig.cmake:588-620 (configuration banner; the SSL line is :615) -->
 
 ### Client connections are secure by default
 
@@ -204,7 +204,7 @@ For a busy server every active core at zero latency pins a CPU; on a shared or o
 
 Logging is gated by `QB_WITH_LOGGING` (default **`ON`**), which defines `QB_WITH_LOGGING=1` and compiles in the nanolog-backed `qb::io::log` API. When the option is off, the `qb::io::log` namespace (init/setLevel/Level) is not available. The `LOG_*` macros remain defined — as a `qb::io::cout()` fallback when `QB_STDOUT_LOGGING` is set, otherwise as no-ops.
 
-<!-- src: qb/cmake/qbConfig.cmake:159 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:506-508 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-87 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
+<!-- src: qb/cmake/qbConfig.cmake:159 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:513-515 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-87 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
 
 Initialize logging once at startup, before any logging call. `init` takes the log-file path and a roll size in megabytes (default 128):
 
@@ -227,7 +227,7 @@ int main() {
 
 Two related options affect diagnostics rather than the file logger: `QB_STDOUT_LOGGING` (default **OFF**) enables a stdout fallback, and `QB_DEBUG_ACTOR` (default **OFF**) enables actor debugging output. Leave both off in production unless you are actively debugging.
 
-<!-- src: qb/cmake/qbConfig.cmake:198-199 (QB_DEBUG_ACTOR / QB_STDOUT_LOGGING options), :518-523 (compile defs) -->
+<!-- src: qb/cmake/qbConfig.cmake:198-199 (QB_DEBUG_ACTOR / QB_STDOUT_LOGGING options), :525-530 (compile defs) -->
 
 `qb::io::cout()` is a thread-safe console wrapper, but the header itself notes that production code should prefer the logging system over direct console output.
 
@@ -245,11 +245,11 @@ Two related options affect diagnostics rather than the file logger: `QB_STDOUT_L
 
 `qb::Main::start()` installs handlers for **both** `SIGINT` and `SIGTERM` automatically (in both async and synchronous modes), before it launches its cores: a signal that arrives while the engine starts already shuts it down (Huly QB-1070). The handler is async-signal-safe: it bumps that signal's own generation and a global `_signal_generation` counter that each `VirtualCore` polls every loop iteration — one `SignalEvent` per signal raised, so a signal raised after a `SIGTERM` can never hide it — and the write is observed within the configured mailbox latency and the engine shuts down gracefully.
 
-<!-- src: qb/src/qb/core/Main.cpp:535-546 (onSignal), :996-1006 (install_default_signals registers SIGINT + SIGTERM), :849 (start(): installed before any core is launched, both modes) -->
+<!-- src: qb/src/qb/core/Main.cpp:537-548 (onSignal), :998-1008 (install_default_signals registers SIGINT + SIGTERM), :851 (start(): installed before any core is launched, both modes) -->
 
 On POSIX the handler is installed with `sigaction` (no `SA_RESETHAND`, with `SA_RESTART`), so a *second* `SIGINT` still triggers the graceful path rather than the historical System-V behavior of resetting to default and terminating the process. On Windows, `std::signal` is used.
 
-<!-- src: qb/src/qb/core/Main.cpp:953-971 (install_signal incl. comment + sigaction body) -->
+<!-- src: qb/src/qb/core/Main.cpp:955-973 (install_signal incl. comment + sigaction body) -->
 
 `SIGINT` and `SIGTERM` need no explicit registration. To receive an additional
 platform signal such as `SIGHUP`, register it after constructing the engine and
@@ -279,13 +279,13 @@ int main() {
 
 The three signal entry points are static and `noexcept`: `registerSignal(signum)` routes the signal to the graceful-shutdown handler, `unregisterSignal(signum)` restores the OS default disposition (`SIG_DFL`), and `ignoreSignal(signum)` sets `SIG_IGN`.
 
-<!-- src: qb/src/qb/core/Main.cpp:1016-1029 (registerSignal / unregisterSignal / ignoreSignal) -->
+<!-- src: qb/src/qb/core/Main.cpp:1018-1031 (registerSignal / unregisterSignal / ignoreSignal) -->
 
 > **Both** `SIGINT` and `SIGTERM` are registered automatically by `start()`, so the signal most container runtimes and service managers send on shutdown already gets the graceful drain — you do not need to register it. `registerSignal()` is for the non-terminal signals (`SIGHUP`, `SIGUSR1`, …), which are delivered as a `qb::SignalEvent` but do **not** kill anything unless you override `on(qb::SignalEvent &)`.
 
 `qb::Main::stop()` is itself async-signal-safe and may be called from a signal handler; it raises SIGINT's generation the same way and leaves the heavier `std::stop_source` broadcast to `~Main()` / `join()` where normal thread synchronization is safe.
 
-<!-- src: qb/src/qb/core/Main.cpp:907-916 (stop) -->
+<!-- src: qb/src/qb/core/Main.cpp:909-918 (stop) -->
 
 **Checklist**
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:896-898 (LOG_CRIT/stderr on init failure), :902-905 (hasError), qb/src/qb/io/async/io.h:3026-3029,6096-6099 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:898-900 (LOG_CRIT/stderr on init failure), :904-907 (hasError), qb/src/qb/io/async/io.h:3026-3029,6096-6099 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:878 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 

@@ -85,8 +85,8 @@
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
  * - **`NDEBUG`** — selects **no** layout of a record qb declares, nor do `_DEBUG`, `DEBUG` and the optimizer's level. Under MSVC `_DEBUG` also
- *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise, and
- *   that library's `#pragma detect_mismatch` makes the linker refuse the mix (LNK2038). Two guards hold qb's part, one reads, one measures:
+ *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise;
+ *   qb's build sets level 0, and the linker refuses a mix (LNK2038). Two guards hold qb's part, one reads, one measures:
  *   `qb/scripts/check-abi-macro-split.py` refuses each line of qb's headers a build-mode conditional compiles that no pinned reason answers;
  *   ctest `qb-core-test-unit-abi-layout-modes` (clang) compares every record one TU lays out in seven modes, each body of qb's headers holding
  *   storage laid out but those listed (no vtable), and what a class or alias template names with defaults left out. Neither holds a width in a
