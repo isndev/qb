@@ -579,7 +579,7 @@ Main::release_shared_com() noexcept {
 }
 
 namespace {
-std::string
+[[maybe_unused]] std::string // read by a log line alone
 cpu_list(std::span<unsigned const> const cpus) {
     std::ostringstream out;
     out << '{';

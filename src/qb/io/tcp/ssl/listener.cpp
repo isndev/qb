@@ -70,7 +70,7 @@ namespace {
 int
 abort_accepted(tcp::socket &sock, unsigned long const reason, bool const no_context, bool &told) noexcept {
     try {
-        const char *const text = reason != 0 ? ERR_reason_error_string(reason) : nullptr;
+        [[maybe_unused]] const char *const text = reason != 0 ? ERR_reason_error_string(reason) : nullptr;
         if (no_context && !told) {
             told = true;
             QB_LOG_CRIT("TLS listener: it was given no TLS context, and refuses every connection it accepts -- each aborted"
