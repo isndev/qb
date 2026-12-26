@@ -1956,11 +1956,14 @@ policy.
 - **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
   They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller, and
   the pipe holds what it held.
-- **`set_suspension_tracking(true)` works in a Debug build of clang-cl (Huly QB-1284).** It returned `false`, or the program
-  ended at the next coroutine that waited, in 3.3.0 too: clang 22 for Windows, not optimising (`/Od`), reads what a
-  coroutine returns before it is written when its promise declares `get_return_object_on_allocation_failure()`. qb's
-  recorder no longer declares it. The answer is what it was: `false` when the memory is refused, tracking off, and the
-  same call may be made again.
+- **`set_suspension_tracking(true)` works in a Debug build of clang-cl, and may be refused its memory with Microsoft's
+  library (Huly QB-1284).** Under clang-cl without optimisation (`/Od`) it returned `false`, or the program ended at
+  the next coroutine that waited, in 3.3.0 too: clang 22 for Windows then reads what a coroutine returns before it is
+  written, when its promise declares `get_return_object_on_allocation_failure()`. qb's recorder no longer declares it.
+  With Microsoft's library the tables of the tracking ask for memory as they are made: refused there, the program
+  ended, in `spawn(name, ...)` too, whatever the compiler. Now `set_suspension_tracking(true)` answers `false`,
+  tracking stays off and the same call may be made again, and `spawn(name, ...)` runs the coroutine without its name.
+  If a coroutine type of your own declares that function, remove it, and let its `operator new` throw.
 - **Waking a coroutine asks for no memory it can be refused (Huly QB-1292).** The wake of a coroutine -- a timer, a reply, a
   channel -- queued it in storage that could have to grow at that moment. Refused, the program ended, or the coroutine was
   marked as queued and never resumed, and the loop did not sleep again; in 3.3.0 too. The place of a wake is now taken with

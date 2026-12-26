@@ -75,10 +75,10 @@ set_frames(bool const seen) noexcept {
 /// and transfers here, so that the awaiter makes no call (coroutine/tracking.h); the recorder records the suspension,
 /// transfers to the coroutine the awaiter handed the thread to, and waits there for the next one. It never finishes:
 /// it is created when this thread starts tracking and destroyed, suspended, when it stops or at thread exit.
-///
-/// Refused the memory of its frame, the call that makes it throws, and `set_on()` answers for it. The promise does not
-/// declare `get_return_object_on_allocation_failure()`, the standard's form for that case: with it, clang 22 for Windows
-/// reads the returned handle before `get_return_object()` has written it, when it does not optimise (/Od).
+/// Its frame comes from the global `operator new`, which throws when it is refused: `set_on()` answers that. The
+/// promise declares no `get_return_object_on_allocation_failure()`: with it, clang without optimisation, under the
+/// Microsoft ABI, returns from `run_recorder()` a slot `get_return_object()` never wrote, and the next transfer jumps
+/// there (Huly QB-1284, scripts/check-coroutine-return-object.py).
 struct recorder_coroutine {
     struct promise_type {
         recorder_coroutine
@@ -100,7 +100,7 @@ struct recorder_coroutine {
             std::terminate();
         }
     };
-    std::coroutine_handle<promise_type> handle;
+    std::coroutine_handle<promise_type> handle{};
 };
 
 /// The recorder's hop to the coroutine whose suspension it has just recorded.
@@ -128,8 +128,8 @@ run_recorder() {
     }
 }
 
-/// `on`, this thread's recorder and its count in `gate.tracking` move together. False when the recorder cannot be
-/// allocated: tracking stays off.
+/// `on`, this thread's recorder and its count in `gate.tracking` move together. False when the recorder's frame is
+/// refused its memory, the one exception `run_recorder()` throws: tracking stays off.
 bool
 set_on(bool const on) noexcept {
     if (suspension_tracking::on == on)
@@ -137,8 +137,8 @@ set_on(bool const on) noexcept {
     if (on) {
         try {
             suspension_tracking::recorder = run_recorder().handle.address();
-        } catch (std::bad_alloc const &) {
-            return false;
+        } catch (...) {
+            return false; // out of memory: no recorder
         }
         suspension_tracking::on = true;
         suspension_tracking::gate.tracking.fetch_add(1, std::memory_order_relaxed);
@@ -164,21 +164,25 @@ struct table_reaper {
 };
 thread_local table_reaper t_reaper;
 
-/// This thread's table, allocated on first use; null when it cannot be -- the maps of Microsoft's library allocate as
-/// they are made, so their constructors too may throw.
-[[nodiscard]] suspension_table *
-table_or_create() noexcept {
-    if (auto *t = table())
-        return t;
-    suspension_table *t = nullptr;
+/// Allocates this thread's table; null when it cannot be. MSVC's maps allocate when they are built: a refusal there is
+/// an exception, as the table's own is. Out of line: its callers keep a test and a call.
+[[nodiscard]] QB_NOINLINE suspension_table *
+create_table() noexcept {
     try {
-        t = new suspension_table{};
-    } catch (std::bad_alloc const &) {
+        auto *t                    = new suspension_table{};
+        suspension_tracking::table = t;
+        t_reaper.armed             = true;
+        return t;
+    } catch (...) {
         return nullptr;
     }
-    suspension_tracking::table = t;
-    t_reaper.armed             = true;
-    return t;
+}
+
+/// This thread's table, allocated on first use; null when it cannot be.
+[[nodiscard]] suspension_table *
+table_or_create() noexcept {
+    auto *t = table();
+    return t ? t : create_table();
 }
 
 /// With tracking off and no name left there is nothing to keep: the table goes, and a frame's destruction stops being

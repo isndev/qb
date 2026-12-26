@@ -92,6 +92,14 @@ jobs:
       - name: Closures - no capture of a reference by its bare name
         run: ./scripts/check-reference-capture.py
 
+      # With `get_return_object_on_allocation_failure` declared, clang without optimisation returns from the
+      # coroutine's call a slot `get_return_object()` did not write, when the coroutine's type is returned in a
+      # register and written through a pointer -- what a member function does under the Microsoft ABI: the suspension
+      # recorder's handle under clang-cl (Huly QB-1284). The frame's `operator new` throws instead. Same phase: pure
+      # Python, no toolchain; qb's sources and tests.
+      - name: Coroutines - no promise type declares get_return_object_on_allocation_failure
+        run: ./scripts/check-coroutine-return-object.py
+
       # An awaiter whose destructor undoes something (a queue node, a parked handle, an on_cancel
       # registration, a timer) and that can be copied lets the copy destroyed first undo it for the
       # live awaiter -- a wait that never resumes, a grant returned twice (Huly QB-302, QB-1000). Same
