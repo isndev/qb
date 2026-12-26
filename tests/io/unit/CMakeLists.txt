@@ -248,6 +248,12 @@ endif ()
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
     qb_add_test(MODULE qb-io TIER unit NAME scheduler-refusal       SOURCES coroutine/scheduler-refusal.cpp           DEPENDS ${PROJECT_NAME} LABELS coroutine)
+    # suspension-tracking-refusal (Huly QB-1284): set_suspension_tracking(true) refused each of its allocations in turn
+    # answers false and leaves nothing behind, and the recorder it makes when granted is the coroutine a task's awaiter
+    # transfers to. Alone in its binary, for the reason above. Registered under MSVC's Debug standard library too --
+    # clang-cl without optimisation is where the recorder was wrong --: there it refuses the allocations a constructor
+    # that may throw asks for (can_be_refused, in the file).
+    qb_add_test(MODULE qb-io TIER unit NAME suspension-tracking-refusal SOURCES coroutine/suspension-tracking-refusal.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
 endif ()
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)
