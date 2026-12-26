@@ -33,7 +33,8 @@
 #include <utility>
 #include <vector>
 #include <qb/core/Actor.h>         // qb::ScopedCoroContext
-#include <qb/io/async/coroutine.h> // coro_scheduler / task / cancelled_error
+#include <qb/io/async/coroutine.h> // coro_scheduler / task
+#include <qb/system/time.h>        // qb::mono_now
 
 namespace qb {
 
@@ -44,8 +45,8 @@ namespace qb {
  * @tparam T The buffered item type.
  * @details
  * Call `add(ctx, item)` from an actor handler; the batch flushes (your `on_flush(std::vector<T>&&)`
- * runs once with the whole vector) as soon as either `max` items are buffered or `window` elapses
- * since the first item of the current batch — whichever comes first. The time trigger is a
+ * runs once with the whole vector) as soon as either `max` items are buffered or `window` has elapsed
+ * since the first item of the current batch was added — whichever comes first. The time trigger is a
  * cancellation-aware coroutine bound to the actor scope (`ctx`), so a killed actor cancels the
  * pending flush (buffered items are dropped, not flushed — call `flush()` from a shutdown handler
  * if you need a final drain). Core-local (single thread): no locking.
@@ -103,6 +104,7 @@ public:
      * @param ctx The actor's context (scopes the window timer to the actor's lifetime).
      * @param item The item to buffer (moved).
      * @throws std::bad_alloc without the memory for the item or for its batch's window: the item is not buffered.
+     * @throws Whatever `on_flush` throws, by the count trigger: the batch, this item included, was handed over already.
      */
     void
     add(qb::ScopedCoroContext ctx, T item) {
@@ -113,11 +115,12 @@ public:
         }
         if (!_s->timer_armed && _s->window > qb::duration::zero()) {
             try {
-                arm_timer(ctx);
+                qb::io::async::coro_scheduler().spawn(end_of_window(_s, _s->gen, qb::mono_now(), ctx));
             } catch (...) {
                 _s->buf.pop_back(); // the first of its batch: kept without a window, it waited for the count (Huly QB-1284)
                 throw;
             }
+            _s->timer_armed = true;
         }
     }
 
@@ -135,22 +138,18 @@ public:
     }
 
 private:
-    void
-    arm_timer(qb::ScopedCoroContext ctx) {
-        auto                s = _s;      // keep state alive while the timer is pending
-        const std::uint64_t g = _s->gen; // the batch this timer guards
-        // lambda-safe spawn (closure owned, no trailing `()`); ctx.sleep is cancel-on-kill.
-        qb::io::async::coro_scheduler().spawn([s, g, ctx]() -> qb::io::async::task<void> {
-            try {
-                co_await ctx.sleep(s->window);
-            } catch (const qb::io::async::cancelled_error &) {
-                co_return; // actor killed → drop the timer; buffered items are not flushed
-            }
-            if (s->gen != g)
-                co_return; // already flushed (count trigger or manual) → this timer is stale
+    /// Flushes batch @p g once its window, counted from @p began, has elapsed. All it needs is asked for by `add()`, which
+    /// takes the item back without it -- but for its wait: refused the memory of that, the batch leaves at once (Huly QB-1284).
+    static qb::io::async::task<void>
+    end_of_window(std::shared_ptr<state> s, std::uint64_t g, qb::mono_time began, qb::ScopedCoroContext ctx) {
+        try {
+            if (const auto left = s->window - (qb::mono_now() - began); left > qb::duration::zero())
+                co_await ctx.sleep(left); // cancel-on-kill
+        } catch (...) {
+        }
+        // A killed actor drops its batch; one flushed since, by the count or by hand, is not this window's.
+        if (!ctx.token().is_cancelled() && s->gen == g)
             s->do_flush();
-        });
-        _s->timer_armed = true; // once it runs: the spawn may throw
     }
 
     std::shared_ptr<state> _s;

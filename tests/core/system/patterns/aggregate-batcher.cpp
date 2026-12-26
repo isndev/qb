@@ -28,7 +28,8 @@
  *   - ENDED by its own flush: an `on_flush` that destroys its batcher (one per key, erased as it
  *     flushes) runs to its end, its captures whole, by the count trigger and by flush().
  *   - REFUSED: an `add()` that throws, for want of memory, buffers nothing and arms nothing: the next one is flushed by
- *     the window.
+ *     the window. A window refused the memory of its wait flushes at once.
+ *   - LATE: a handler that lasts longer than the window it opened: the batch leaves as soon as the core is free.
  *
  * De-flaked vs the monolith: each run's shutdown is event-driven — the count/window/manual cases
  * stop the engine from inside the flush callback (the observable completion), and the kill cases
@@ -44,12 +45,14 @@
 #include <qb/core/patterns.h>
 #include <qb/main.h>
 #include <qb/io/async.h>
+#include <qb/io/async/coroutine.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 #include "qb_test_global_allocation.h"
@@ -346,4 +349,102 @@ TEST(Batcher, AnAddThatThrowsBuffersNothingAndTheWindowOfTheNextRuns) {
     main.join();
     EXPECT_FALSE(main.hasError());
     EXPECT_EQ(BatchRefusedActor::refused, 2) << "the item's allocation, and one of the window's";
+}
+
+// ===========================================================================
+// The window counts from the first item, not from the moment its coroutine is first run: a handler that lasts longer than
+// the window leaves a batch that is due (Huly QB-1284).
+// ===========================================================================
+class BatchLateActor : public qb::Actor {
+    int              _flushed = 0;
+    qb::batcher<int> _batch{100u, 20ms, [this](std::vector<int> &&) { ++_flushed; }};
+
+public:
+    static inline int flushed_at_first = -1; ///< once the coroutines queued by the handler have each run once
+
+    qb::io::async::task<bool>
+    onInit() override {
+        _batch.add(context(), 1);
+        std::this_thread::sleep_for(40ms);
+        spawn([this](qb::ScopedCoroContext) -> qb::io::async::task<void> {
+            flushed_at_first = _flushed;
+            kill();
+            co_return;
+        });
+        co_return true;
+    }
+};
+
+TEST(Batcher, TheWindowCountsFromTheFirstItem) {
+    BatchLateActor::flushed_at_first = -1;
+    qb::Main main;
+    main.addActor<BatchLateActor>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_EQ(BatchLateActor::flushed_at_first, 1) << "a window past already was waited for once more";
+}
+
+// ===========================================================================
+// The window's coroutine, refused the memory of its wait, flushes at once: its items would have waited for the count, or
+// for ever (Huly QB-1284).
+// ===========================================================================
+class BatchWaitRefusedActor : public qb::Actor {
+    struct one {
+        std::vector<int>                  flushed;
+        std::unique_ptr<qb::batcher<int>> batch;
+    };
+    std::vector<std::unique_ptr<one>> _tried;
+
+    static qb::io::async::task<void>
+    arm() {
+        aggregate_batcher_test::refuse = 1;
+        co_return;
+    }
+    static qb::io::async::task<void>
+    look(one const &tried) {
+        if (std::exchange(aggregate_batcher_test::refuse, 0) == 0) {
+            reached = true;
+            left    = tried.flushed == std::vector<int>{1};
+        }
+        co_return;
+    }
+
+public:
+    static inline bool reached = false;
+    static inline bool left    = false;
+
+    qb::io::async::task<bool>
+    onInit() override {
+        spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            // A wait takes a frame kept from an earlier one while there is any: windows are left waiting until one asks for memory.
+            for (int made = 0; made < 4096 && !reached; ++made) {
+                auto &tried = *_tried.emplace_back(std::make_unique<one>());
+                tried.batch = std::make_unique<qb::batcher<int>>(100u, 60s, [&tried](std::vector<int> &&b) { tried.flushed = std::move(b); });
+                auto &queue = qb::io::async::coro_scheduler(); // each runs once, in this order
+                queue.spawn(arm());
+                tried.batch->add(context(), 1);
+                queue.spawn(look(tried));
+                co_await ctx.sleep(1ms);
+            }
+            kill();
+        });
+        co_return true;
+    }
+};
+
+TEST(Batcher, AWindowThatCannotWaitFlushesAtOnce) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none refused";
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
+#endif
+    BatchWaitRefusedActor::reached = BatchWaitRefusedActor::left = false;
+    qb::Main main;
+    main.addActor<BatchWaitRefusedActor>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_TRUE(BatchWaitRefusedActor::reached) << "the case proves nothing: no window asked for memory";
+    EXPECT_TRUE(BatchWaitRefusedActor::left) << "the batch stayed behind, without a window";
 }

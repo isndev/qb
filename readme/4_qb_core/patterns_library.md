@@ -846,20 +846,20 @@ amortize a costly per-item action.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:65-157` |
+| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:66-156` |
 
 `batcher` flushes the whole buffered vector (running `on_flush(std::vector<T>&&)` once) as soon as
-either `max` items are buffered or `window` elapses since the first item of the batch — whichever
+either `max` items are buffered or `window` has elapsed since the first item of the batch was added — whichever
 comes first (`window <= 0` ⇒ size-only, no timer). The window timer is a cancellation-aware coroutine
 bound to the actor scope (`ctx`), so a killed actor **drops** the pending flush (buffered items are
 not flushed — call `flush()` from a shutdown handler to drain). An `add()` that throws, for want of
-memory, has buffered nothing. Core-local, no locking
-(`aggregate.h:40-122`).
+memory, has buffered nothing; what `on_flush` throws comes after the batch was handed over. Core-local, no locking
+(`aggregate.h:41-125`).
 
 Hold it as an **actor member**. Unlike the resilience helpers (captured by value into a coroutine), a
 `batcher` is used synchronously from handlers and `on_flush` **may safely reference the actor**
 (`[this]`): the scope-bound timer guarantees the flush never fires after the actor is gone
-(`aggregate.h:53-63`). It may also end its own batcher -- one per key, erased as it flushes: what it captured lasts until
+(`aggregate.h:54-64`). It may also end its own batcher -- one per key, erased as it flushes: what it captured lasts until
 it has returned.
 
 ### Example
@@ -876,7 +876,7 @@ public:
     }
 };
 ```
-<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:70-85 -->
+<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:73-88 -->
 
 ---
 
@@ -1012,7 +1012,7 @@ qb::io::async::task<bool> onInit() override {
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
 | Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:312,94`) |
-| Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:66`) |
+| Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:67`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 
 ---
@@ -1028,7 +1028,7 @@ qb::io::async::task<bool> onInit() override {
   `std::shared_ptr` and captured by value so they outlive the actor
   (`resilience.h:115-118`, `:268-271`, `:360-362`).
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
-  the scope-bound timer guarantees no post-death flush (`aggregate.h:53-63`).
+  the scope-bound timer guarantees no post-death flush (`aggregate.h:54-64`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add
   a bus per core for cross-core topics (`pubsub.h:227-229`).
 - **Supervision is cooperative by default.** A child must call `stop()` (or
