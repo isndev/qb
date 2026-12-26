@@ -900,3 +900,16 @@ qb_io_owned_callable_contract(owned-callable-changed-by-its-call changed-by-its-
                               "a call may change this one, the copy and not your object: give std::ref.name. to keep its state in your object, alive until its last call, or std::move.name. to hand it over")
 qb_io_owned_callable_contract(connect-name-that-changes name-that-changes
                               "a call may change this one, the copy and not your object: give std::ref.name.")
+
+# Build contract (Huly QB-1284; qb/utility/abi.h): with Microsoft's library, a source compiled at another
+# _ITERATOR_DEBUG_LEVEL than qb is refused, with the setting to give. iterator-level-kept is the other side: the same
+# source, with the definition the targets of a qb configured to keep those checks carry, compiles; an object, never
+# linked, since its containers are not laid out as qb's.
+if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERATOR_DEBUG)
+    qb_add_build_contract(MODULE qb-io NAME iterator-level SOURCE build-contracts/iterator-level/iterator-level.cpp
+                          LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL
+                          MESSAGE "qb is built with _ITERATOR_DEBUG_LEVEL=0 and this source is not")
+    add_library(qb-io-test-unit-iterator-level-kept OBJECT build-contracts/iterator-level/iterator-level.cpp)
+    target_link_libraries(qb-io-test-unit-iterator-level-kept PRIVATE ${PROJECT_NAME})
+    target_compile_definitions(qb-io-test-unit-iterator-level-kept PRIVATE QB_MSVC_ITERATOR_DEBUG=1)
+endif()

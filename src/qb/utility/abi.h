@@ -122,7 +122,8 @@
  *   `defined(QB_ENABLE_UDS)`, so it cannot differ between two translation units. Verified:
  *   `-DQB_ENABLE_UDS=0` leaves `sizeof(qb::io::endpoint)` at 108.
  * - **Standard-library hardening / debug modes** (`_GLIBCXX_DEBUG`, `_LIBCPP_HARDENING_MODE`, …)
- *   — real ABI axes, but not qb's to arbitrate; the standard libraries carry their own ABI tags.
+ *   — real ABI axes, but not qb's to arbitrate; the standard libraries carry their own ABI tags. Microsoft's
+ *   `_ITERATOR_DEBUG_LEVEL` is refused at compile time instead, below: a DLL's import library carries no tag.
  * - **Architecture, pointer size, target triple** — the linker already refuses those.
  *
  * @author qb - C++ Actor Framework
@@ -149,6 +150,17 @@
 // any qb dependency (it is the *source* of two of the values it fingerprints, not a consumer
 // of them). <version> is macros only and is what advertises __cpp_lib_jthread.
 #include <version>
+
+// Microsoft's library: a source compiled at another _ITERATOR_DEBUG_LEVEL than qb lays every container out otherwise.
+// The linker compares objects and static libraries (LNK2038); an import library carries no level, so a mix through a
+// DLL links without a word. Refused here, where every source that reads qb passes. QB_MSVC_ITERATOR_DEBUG comes with
+// the targets of a qb configured with QB_ENABLE_MSVC_ITERATOR_DEBUG=ON.
+#if defined(_MSC_VER) && !defined(QB_MSVC_ITERATOR_DEBUG)
+#include <iosfwd>                                                // the level, which <version> does not define
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0 // abi-lint: allow 6b1358f06199 it refuses the source
+#error "qb is built with _ITERATOR_DEBUG_LEVEL=0 and this source is not: pass it, or set QB_ENABLE_MSVC_ITERATOR_DEBUG for qb"
+#endif
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Axis values. Each is derived here, once, from the raw knob -- and qb's own switch is then

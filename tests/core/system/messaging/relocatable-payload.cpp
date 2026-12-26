@@ -180,7 +180,7 @@ TEST(RelocatablePayload, CrossCorePayloadSurvivesMemcpyRelocation) {
 // library: Microsoft's gives each container of a Debug build a link back to its own address, which the byte copy leaves
 // on the sender's pipe. So the build turns those checks off (QB_ENABLE_MSVC_ITERATOR_DEBUG, qb/cmake/qbConfig.cmake),
 // and this case reads the vector once its old place holds other bytes: left as it was, that place answers right by luck.
-#if defined(_ITERATOR_DEBUG_LEVEL) && !defined(QB_TEST_KEEPS_ITERATOR_CHECKS)
+#if defined(_ITERATOR_DEBUG_LEVEL) && !defined(QB_MSVC_ITERATOR_DEBUG)
 static_assert(_ITERATOR_DEBUG_LEVEL == 0, "every target that links qb is compiled without the iterator checks of Microsoft's library");
 #ifdef _DEBUG
 static_assert(_MSVC_STL_HARDENING == 1, "a Debug build keeps the checks that need no link to the container");
@@ -266,7 +266,7 @@ public:
 } // namespace
 
 TEST(RelocatablePayload, AVectorIsWalkedAndChangedOnTheOtherCoreOnceItsOldPlaceIsOverwritten) {
-#ifdef QB_TEST_KEEPS_ITERATOR_CHECKS
+#ifdef QB_MSVC_ITERATOR_DEBUG
     GTEST_SKIP() << "QB_ENABLE_MSVC_ITERATOR_DEBUG is ON: no event that crosses cores may hold a container by value";
 #else
     if (std::thread::hardware_concurrency() < 2u)

@@ -237,17 +237,17 @@ An event is moved by raw `memcpy`: the bytes are copied to a new address and the
 
 C++20 has no `is_trivially_relocatable` trait, clang's builtin rejects `std::vector` (which is safe here), and without reflection a `static_assert` cannot inspect an event's members. So there is no compile-time check, and there cannot be one. `qb::string<N>`, plain data, `std::unique_ptr`, `std::shared_ptr` and `std::vector` are all fine. A **by-value `std::string` is not**: on libstdc++ a short string's `_M_p` addresses its own inline `_M_local_buf`, so the receiver reads reused memory and `~basic_string()` calls `operator delete` on a pointer that never came from the heap. libc++ recomputes `data()` from `this`, so the defect is structurally invisible on macOS and corrupts only on Linux.
 
-The other standard containers are tied to their address in one library or another. Hold them behind a smart pointer:
+The other standard containers are tied to their address in one library or another, `std::forward_list` apart. Hold them behind a smart pointer:
 
-| Held by value | libstdc++ (Linux) | Microsoft's library (`cl`, `clang-cl`) |
-|---|---|---|
-| `std::vector` | fine | fine, see below for Debug |
-| `std::string`, `std::filesystem::path` | not when short or empty | fine |
-| `std::deque`, and `std::queue` or `std::stack` over it | fine | not in any build: iterating it reads the old address |
-| `std::list`, `std::map`, `std::set`, the unordered containers | not: the object is part of the chain of its nodes | fine |
-| `std::function` | fine | not when it stores a small callable in place |
+| Held by value | libstdc++ (Linux) | libc++ (macOS) | Microsoft's library (`cl`, `clang-cl`) |
+|---|---|---|---|
+| `std::vector`, `std::forward_list` | fine | fine | fine, see below for Debug |
+| `std::string`, `std::filesystem::path` | not when short or empty | fine | fine |
+| `std::deque`, and `std::queue` or `std::stack` over it | fine | fine | not in any build: its iterators read the old address |
+| `std::list`, `std::map`, `std::set`, the unordered containers | not: the object is part of the chain of its nodes | not, for the same reason; an empty `std::map` answers wrong without a crash | fine |
+| `std::function` | fine | not when it stores a small callable in place | not when it stores a small callable in place |
 
-**Debug builds of Microsoft's library.** By default they give every container a link back to its own address, to check iterators with (`_ITERATOR_DEBUG_LEVEL` 2). The byte copy leaves that link on the old place, and a handler that iterates a `std::vector` member stops on an assertion such as `can't dereference out of range vector iterator`, or not, depending on what the old place holds by then. qb therefore compiles itself, and through CMake every target that links it, with `_ITERATOR_DEBUG_LEVEL=0`: a container is laid out as in Release. A Debug build keeps the checks that need no such link, an index out of range among them (`_MSVC_STL_HARDENING=1`). [Building](../7_reference/building.md#microsofts-iterator-checks) says what that asks of the other libraries of the program, and how to keep the checks.
+**Debug builds of Microsoft's library.** By default they give every container a link back to its own address, to check iterators with (`_ITERATOR_DEBUG_LEVEL` 2). The byte copy leaves that link on the old place, and a handler that iterates a `std::vector` member stops on an assertion such as `can't dereference out of range vector iterator`, or not, depending on what the old place holds by then. qb therefore compiles itself, and through CMake every target that links it, with `_ITERATOR_DEBUG_LEVEL=0`: a container is laid out as in Release. A Debug build keeps the checks that need no such link, an index out of range among them, with the library of Visual Studio 2022 17.14 or newer (`_MSVC_STL_HARDENING=1`). [Building](../7_reference/building.md#microsofts-iterator-checks) says what that asks of the other libraries of the program, and how to keep the checks.
 
 **The rule is not scoped to cross-core delivery.** An event is relocated at two independent points, and only the second crosses a core:
 

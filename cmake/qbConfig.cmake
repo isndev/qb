@@ -201,8 +201,8 @@ option(QB_STDOUT_LOGGING "Enable stdout logging fallback" OFF)
 # address, to check iterators with; an event crosses cores as a copy of its bytes, which leaves that link on the old
 # place, and the handler that walks a std::vector member stops on an assertion. OFF: qb and what links it are compiled
 # with _ITERATOR_DEBUG_LEVEL=0, so a container is laid out as in Release, and Debug keeps the checks that need no
-# link, such as an index out of range (_MSVC_STL_HARDENING). Every C++ library of the program takes the same level:
-# the linker refuses a mix, LNK2038.
+# link, such as an index out of range (_MSVC_STL_HARDENING, Visual Studio 2022 17.14 or newer). Every C++ library of the
+# program takes the same level: the linker refuses a mix, LNK2038, but not one through a DLL.
 option(QB_ENABLE_MSVC_ITERATOR_DEBUG "Keep the iterator checks of Microsoft's Debug library (no event that crosses cores may then hold a container by value)" OFF)
 
 # Sanitizers: comma-separated list applied to every qb / qbm / test target and their

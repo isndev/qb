@@ -837,8 +837,13 @@ endif()
 # the driver: clang++ on an MSVC target uses it too. Public, as the two above, for the targets that link qb; and for the
 # directory, which reaches the googletest and benchmark targets built here, whose objects the linker would refuse
 # beside qb's (LNK2038). This file is included before qbFetchGoogleDeps.cmake.
-if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERATOR_DEBUG)
-    set(_qb_msvc_stl_definitions "_ITERATOR_DEBUG_LEVEL=0" "$<$<CONFIG:Debug>:_MSVC_STL_HARDENING=1>")
+# With the option, the definition says so to qb/utility/abi.h, which refuses a source compiled at another level than qb.
+if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    if(QB_ENABLE_MSVC_ITERATOR_DEBUG)
+        set(_qb_msvc_stl_definitions "QB_MSVC_ITERATOR_DEBUG=1")
+    else()
+        set(_qb_msvc_stl_definitions "_ITERATOR_DEBUG_LEVEL=0" "$<$<CONFIG:Debug>:_MSVC_STL_HARDENING=1>")
+    endif()
     list(APPEND QB_COMPILE_DEFINITIONS ${_qb_msvc_stl_definitions})
     add_compile_definitions(${_qb_msvc_stl_definitions})
     unset(_qb_msvc_stl_definitions)

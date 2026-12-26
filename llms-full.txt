@@ -878,10 +878,13 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   event even for a same-core `push`; `qb::string<N>`, `std::vector` and smart pointers are fine.
   Every other standard container goes behind a smart pointer, and so does a `std::function`: a `std::deque` is tied to
   its address in Microsoft's library, in Release too (iterating it after the hop faults), a `std::list`, a `std::map` or
-  an unordered container in libstdc++, a `std::function` that stores a small callable in Microsoft's.
+  an unordered container in libstdc++ and in libc++, a `std::function` that stores a small callable in libc++ and in
+  Microsoft's.
   In a Debug build of Microsoft's library (`cl`, `clang-cl`) a `std::vector` is fine because qb turns its iterator
   checks off: `_ITERATOR_DEBUG_LEVEL=0`, received by every target that links qb through CMake. A C++ library of the
-  program compiled at another level does not link (`LNK2038`). `QB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps the checks;
+  program compiled at another level does not link (`LNK2038`), or, as a DLL, links and corrupts memory: compile it with
+  `_ITERATOR_DEBUG_LEVEL=0`. qb's headers refuse a source at another level (`#error`).
+  `QB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps the checks;
   then no event may hold a container by value.
   _(VirtualCore.cpp `__flush_all__`; Event.h `detail::event_wire::copy`)_
 - **An event is aligned to one `EventBucket` at most** (the cache line, 64 bytes by default, which every event

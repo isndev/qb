@@ -132,7 +132,7 @@ the machine that built it, or on hardware you know matches it — never for some
 | `QB_DEBUG_MEMORY` | `OFF` | Legacy alias: when set and `QB_SANITIZE` is empty, turns on `QB_SANITIZE=address,undefined`. Also defines `QB_DEBUG_MEMORY=1`. With clang-cl it is refused at configure as `QB_SANITIZE=address` is, the refusal naming `QB_DEBUG_MEMORY`. |
 | `QB_DEBUG_ACTOR` | `OFF` | Enable actor debugging; defines `QB_DEBUG_ACTOR=1`. |
 | `QB_STDOUT_LOGGING` | `OFF` | Enable the stdout logging fallback; defines `QB_STDOUT_LOGGING=1`. |
-| `QB_ENABLE_MSVC_ITERATOR_DEBUG` | `OFF` | Since 3.4, `cl` and `clang-cl` only. `OFF`: qb and every target that links it are compiled with `_ITERATOR_DEBUG_LEVEL=0`, and in Debug with `_MSVC_STL_HARDENING=1`. `ON`: Microsoft's defaults stay, and no event that crosses cores may hold a container by value. See [Microsoft's iterator checks](./building.md#microsofts-iterator-checks). |
+| `QB_ENABLE_MSVC_ITERATOR_DEBUG` | `OFF` | Since 3.4, `cl` and `clang-cl` only. `OFF`: qb and every target that links it are compiled with `_ITERATOR_DEBUG_LEVEL=0`, and in Debug with `_MSVC_STL_HARDENING=1`. `ON`: Microsoft's defaults stay, the targets carry `QB_MSVC_ITERATOR_DEBUG=1`, and no event that crosses cores may hold a container by value. See [Microsoft's iterator checks](./building.md#microsofts-iterator-checks). |
 
 `QB_SANITIZE` is applied to all targets regardless of `CMAKE_BUILD_TYPE`, so the instrumented set stays
 consistent. The flags include `-fno-omit-frame-pointer`, `-fno-sanitize-recover=all` (abort on first
