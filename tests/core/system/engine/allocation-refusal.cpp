@@ -1500,6 +1500,29 @@ struct Announced : qb::Actor {
     }
 };
 
+/// The end of a case that waits for what a core owes, or counts it: a while after the last notice, where one too many would be there,
+/// or when none comes. The while is not enough by itself: a pass looks at its deadlines first and calls the actors last, and one that
+/// sends all a case filled may last longer than any delay. A tick that finds it over leaves the word to the next one, which comes
+/// after a whole pass.
+class Quiet {
+    qb::mono_time _from   = qb::mono_now();
+    bool          _told   = false;
+    bool          _lasted = false;
+
+public:
+    void
+    told() {
+        _from   = qb::mono_now();
+        _told   = true;
+        _lasted = false;
+    }
+    /// Asked by a tick, once.
+    [[nodiscard]] bool
+    over() {
+        return std::exchange(_lasted, qb::mono_now() - _from > (_told ? qb::duration{10ms} : qb::duration{10s}));
+    }
+};
+
 struct Observer
     : qb::Actor
     , qb::ICallback {
@@ -1527,18 +1550,18 @@ struct Observer
             countdown     = 0;
             state.refused = denied != 0;
             observe(0);
-        } else if (state.down >= 2 && std::chrono::steady_clock::now() - both > 10ms)
+        } else if (state.down >= 2 && both.over())
             kill();
     }
     void
     on(qb::DownEvent const &e) {
         EXPECT_EQ(e.reason, qb::DownReason::killed);
         ++state.down;
-        both = std::chrono::steady_clock::now();
+        both.told();
     }
 
 private:
-    std::chrono::steady_clock::time_point both;
+    Quiet both;
 };
 TEST_F(AllocationRefusal, RefusedRemovalNoticeArrivesExactlyOnce) {
     sweep([](int nth) {
@@ -1821,23 +1844,6 @@ TEST_F(AllocationRefusal, StopAnswersTheLastRefusedNotice) {
     EXPECT_EQ(count, 1);
 }
 
-/// The end of a case that counts notices: a while after the last one, where one too many would be there, or when none comes.
-class Quiet {
-    qb::mono_time _from = qb::mono_now();
-    bool          _told = false;
-
-public:
-    void
-    told() {
-        _from = qb::mono_now();
-        _told = true;
-    }
-    [[nodiscard]] bool
-    over() const {
-        return qb::mono_now() - _from > (_told ? qb::duration{10ms} : qb::duration{10s});
-    }
-};
-
 // A watch of an actor of another core, refused wherever it is: it is not open, and the next call opens it.
 struct Distant
     : qb::Actor
@@ -2020,7 +2026,7 @@ struct Rewatch
     qb::ActorHandle<Leaving> leaving;
     WatchOrder              &order;
     int                      ticks = 0;
-    qb::mono_time            last  = qb::mono_now(); ///< the last notice's, from which nothing more may come
+    Quiet                    quiet;
     explicit Rewatch(WatchOrder *out)
         : order(*out) {}
     task<bool>
@@ -2051,7 +2057,7 @@ struct Rewatch
             ASSERT_NE(replacement.id(), order.wanted[0]);
             watch(order.wanted[2]);
             replacement->kill();
-        } else if (qb::mono_now() - last > 20ms) // past the retry of what was refused
+        } else if (quiet.over())
             kill();
     }
     void
@@ -2060,7 +2066,7 @@ struct Rewatch
         if (order.count < order.received.size())
             order.received[order.count] = event.watched;
         ++order.count;
-        last = qb::mono_now();
+        quiet.told();
     }
 };
 
@@ -2149,10 +2155,10 @@ struct Remote : qb::Actor {
 struct Withdrawing
     : qb::Actor
     , qb::ICallback {
-    qb::ActorId   remote;
-    Withdrawal   &result;
-    int           tick = 0;
-    qb::mono_time asked{};
+    qb::ActorId remote;
+    Withdrawal &result;
+    int         tick = 0;
+    Quiet       quiet;
     Withdrawing(qb::ActorId target, Withdrawal *out)
         : remote(target)
         , result(*out) {}
@@ -2171,8 +2177,8 @@ struct Withdrawing
                 unwatch(remote);
             }
             result.refused = denied;
-            asked          = qb::mono_now();
-        } else if (qb::mono_now() - asked > 20ms) { // past the retry of the withdrawal
+            quiet.told(); // over past the retry of the withdrawal, a millisecond later
+        } else if (quiet.over()) {
             push<EndFill>(remote);
             kill();
         }
