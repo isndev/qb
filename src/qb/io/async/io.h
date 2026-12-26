@@ -63,7 +63,7 @@
 // Whether the member that a call without arguments finds in the class is the one its component gives it, whatever other
 // overloads the class adds. A name of one function tells by its type. An overload set has none: the function of it that takes
 // no argument is compared with the component's. `std::bool_constant`: no pointer to a virtual function is compared in a
-// constant expression, and a class that declares one has a member of its own.
+// constant expression, and a class that declares one has a member of its own. (g++ 13, and 14 on arm64, fold none without its noexcept.)
 #define QB_IS_THE_COMPONENTS(name, qualifiers)                                                                                            \
     requires(T &object) {                                                                                                                 \
         requires std::bool_constant<(static_cast<decltype(object.name()) (T::*)() qualifiers>(&T::name)                                   \
@@ -74,9 +74,9 @@
         if constexpr (requires { requires detail::given_by<decltype(&T::name), detail::component_t<T>>; })   \
             return true;                                                                                     \
         else if constexpr (requires(T &object) { static_cast<decltype(object.name()) (T::*)()>(&T::name); }) \
-            return QB_IS_THE_COMPONENTS(name, );                                                             \
+            return QB_IS_THE_COMPONENTS(name, ) || QB_IS_THE_COMPONENTS(name, noexcept);                     \
         else                                                                                                 \
-            return QB_IS_THE_COMPONENTS(name, const);                                                        \
+            return QB_IS_THE_COMPONENTS(name, const) || QB_IS_THE_COMPONENTS(name, const noexcept);          \
     }
 
 // What `detail::class_operations` asks of the class on an io base, asked by that base: with its access, which a class may

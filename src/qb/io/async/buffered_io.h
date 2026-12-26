@@ -31,7 +31,7 @@ class stream;
 // Whether the member that a call without arguments finds in a session's class is the one its stream's part gives it, whatever
 // other overloads the class adds. The two are compared: a pointer to an overload that a using-declaration brings has another
 // type for MSVC. `std::bool_constant`: no pointer to a virtual function is compared in a constant expression, and a class that
-// declares one has a member of its own.
+// declares one has a member of its own. A stream's `noexcept` is one of the qualifiers: g++ 13, and 14 on arm64, fold no pointer without it.
 #define QB_GIVEN_BY_THE_STREAM(name, result, qualifiers)                                                                  \
     requires {                                                                                                            \
         requires std::bool_constant<(static_cast<result (T::*)() qualifiers>(&T::name)                                    \
@@ -626,10 +626,10 @@ protected:
         if constexpr (qb_has_a_stream<T>) {
             constexpr bool id_is_its_streams = !requires(T &session) {
                 { session.id() } -> std::convertible_to<std::uint64_t>;
-            } || QB_GIVEN_BY_THE_STREAM(id, std::uint64_t, const);
+            } || QB_GIVEN_BY_THE_STREAM(id, std::uint64_t, const noexcept);
             constexpr bool connection_id_is_its_streams = !requires(T &session) {
                 { session.connection_id() } -> std::convertible_to<std::uint64_t>;
-            } || QB_GIVEN_BY_THE_STREAM(connection_id, std::uint64_t, const);
+            } || QB_GIVEN_BY_THE_STREAM(connection_id, std::uint64_t, const noexcept);
             static_assert(id_is_its_streams,
                           "qb::io: id() is the stream a QUIC session serves, and this class declares one of its own: rename it");
             static_assert(
@@ -642,9 +642,9 @@ protected:
     qb_holds_its_output() noexcept {
         if constexpr (qb_has_a_stream<T>) {
             constexpr bool pending_write_is_its_streams = !requires(T &session) { static_cast<std::size_t>(session.pendingWrite()); }
-                                                          || QB_GIVEN_BY_THE_STREAM(pendingWrite, std::size_t, const);
-            constexpr bool out_is_its_streams = !requires(T &session) { session.out().size(); }
-                                                || QB_GIVEN_BY_THE_STREAM(out, decltype(std::declval<detail::write_part_t<T> &>().out()), );
+                                                          || QB_GIVEN_BY_THE_STREAM(pendingWrite, std::size_t, const noexcept);
+            constexpr bool out_is_its_streams =
+                !requires(T &session) { session.out().size(); } || QB_GIVEN_BY_THE_STREAM(out, decltype(std::declval<T &>().out()), noexcept);
             static_assert(
                 pending_write_is_its_streams,
                 "qb::io: pendingWrite() counts the output queued for a session's stream, and this class declares one of its own: rename it");
@@ -657,7 +657,7 @@ protected:
     qb_counts_its_input() noexcept {
         if constexpr (qb_has_a_stream<T>) {
             constexpr bool pending_read_is_its_streams = !requires(T &session) { static_cast<std::size_t>(session.pendingRead()); }
-                                                         || QB_GIVEN_BY_THE_STREAM(pendingRead, std::size_t, const);
+                                                         || QB_GIVEN_BY_THE_STREAM(pendingRead, std::size_t, const noexcept);
             static_assert(
                 pending_read_is_its_streams,
                 "qb::io: pendingRead() counts the input a session's stream brought, and this class declares one of its own: rename it");
@@ -673,7 +673,7 @@ protected:
                                                  == static_cast<bool (T::*)(std::string_view)>(&detail::write_part_t<T>::append))>::value;
                 };
             constexpr bool process_is_its_streams =
-                !requires(T &session) { static_cast<bool>(session.process()); } || QB_GIVEN_BY_THE_STREAM(process, bool, );
+                !requires(T &session) { static_cast<bool>(session.process()); } || QB_GIVEN_BY_THE_STREAM(process, bool, noexcept);
             // Comparing member pointers instantiates dispose(), even for a host that only feeds the session and
             // has no disconnection hook. The inherited declaration is enough unless the name is overloaded.
             constexpr bool dispose_is_its_streams = [] {

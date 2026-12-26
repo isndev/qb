@@ -586,6 +586,9 @@ g_swapping(std::vector<int> *after) {
 /// and clang-cl 22 the initializer_list's vector of one `std::any`, clang 19 and MSVC 19.51 a copy of the element, a
 /// vector of three). So the operand is held to what a by-value parameter of `T` is on the compiler that builds it,
 /// whatever that is. A reference operand would bind the element itself, a vector of three, on all of them.
+/// g++ 13 builds none: an internal error on such a brace given to a by-value parameter of a promise, qb's or not.
+#if !defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 14
+#define QB_TEST_BRACE_OF_ONE 1
 using anys = std::vector<std::any>;
 generator<anys>
 g_brace_of_one(anys const *p) {
@@ -620,6 +623,7 @@ brace_of_one_local_as_a_parameter() {
     anys v{1, 2, 3};
     return size_of({v});
 }
+#endif
 
 // ---- the noexcept a by-value parameter gives ----------------------------------------------------------------------
 
@@ -1020,6 +1024,7 @@ TEST_F(PromiseOperands, ASwappingMoveAssignmentLeavesTheOperandMovedFrom) {
     EXPECT_NE(after, (std::vector<int>{1})) << "the operand of the second co_yield std::move(x) got the first value back";
 }
 
+#ifdef QB_TEST_BRACE_OF_ONE
 TEST_F(PromiseOperands, AOneElementBraceIsWhatEachCompilerBuildsForAParameter) {
     anys const        three{1, 2, 3};
     std::size_t const as_a_parameter       = brace_of_one_as_a_parameter(&three);
@@ -1043,3 +1048,4 @@ TEST_F(PromiseOperands, AOneElementBraceIsWhatEachCompilerBuildsForAParameter) {
     EXPECT_EQ(task_size, as_a_parameter);
     EXPECT_EQ(local_size, local_as_a_parameter);
 }
+#endif

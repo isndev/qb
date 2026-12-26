@@ -2824,7 +2824,9 @@ struct names_reader_privately : quic::client<names_reader_privately> {
 private:
     using base_io_t = reader;
 };
+#if !defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 14 // g++ 13 lets the protocol name a private type
 static_assert(!read_by_reader<names_reader_privately>);
+#endif
 struct names_reader_to_its_protocol : quic::client<names_reader_to_its_protocol> {
 private:
     using base_io_t = reader;
