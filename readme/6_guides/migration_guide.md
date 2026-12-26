@@ -777,6 +777,10 @@ In 3.3 these were `noexcept` and ended the process when an allocation was refuse
 - `qb::io::uri::decode()` and `encode()`. A `uri` that could not be read for want of memory has `is_valid() == false`.
 - `pipe<char>::put(data, size)`, `write(data, size)` and `str()`.
 - `CoroutineScheduler()`, `awaiter_base::register_suspended()`, `ActorBuilder::idList()`, the constructors of `async::tcp::acceptor` and of a TCP client that names its `Protocol`.
+- `qb::Main`'s constructor and `start()`, which also throw `std::system_error` when a thread is refused. Nothing of your program has run then, and the same engine can start again.
+- `registerEvent()`, `registerCallback()`, `watch()` and `build_event()` of an actor, `subscribe()` of an event router, the constructor of `qb::Supervisor`, `qb::metrics::Registry::collect()`. Nothing is registered, and the call can be made again.
+- `spawn()`, on an actor, a scope or the scheduler: 3.3 told the refusal in the log alone.
+- the `co_await` of an `ask`, of `ask_stream()` and of a `require`, when their answer cannot be kept.
 - `qb::dedup_map::contains()`, for another reason: it throws what the hash or the equality of your key throws.
 
 Four functions that judge something no longer answer "refused" when they could not judge. `qb::jwt::verify()`, `crypto::verify_token()` and `crypto::decrypt_with_metadata()` throw `std::bad_alloc`, and `crypto::verify_password()` throws `std::runtime_error`, as `hash_password()` does. Catch it where you answer a login: a full host is not a wrong password.
@@ -796,6 +800,9 @@ Four functions that judge something no longer answer "refused" when they could n
 | `*this << x;` twice on an async UDP object, one destination | could leave in one datagram | two datagrams | build one datagram in one expression |
 | a datagram to a Unix socket whose queue is full | held back every other datagram until that peer read | dropped and counted, `transport::udp::dropped_writes()` | read more often, or answer from the peer |
 | `recv_n()` when the peer ends its stream | a short count, and the last error of the thread, often `EAGAIN` | a short count, and the error 0 | a short count with no error is the end: do not call again |
+| `spawn(f)` with `f` an ordinary function that returns a task | `f` was called at the coroutine's turn | `f` is called inside `spawn()`; the coroutine it returns still starts in the loop | nothing if `f` is itself a coroutine; otherwise expect its own code to run at once, before what follows `spawn()` |
+| `addActor()` before `start()`, refused its memory | ended the process | answers an invalid id, `valid() == false`, as for a duplicate service | test the id where you test it for a service |
+| `is_alive()` in the destructor of an actor whose `onInit()` failed at once | `true` | `false`, as when it failed after it had waited | nothing, unless the destructor read it |
 | `flush_stream_session()` and `finish_stream_session()` of a QUIC endpoint, given a stream id | `true` as soon as the stream had a session | whether the session goes on, and whether this call sent the end of the stream | ask `stream_session()` whether there is one |
 | `PubSub::subscribe()` with an id of another core | was added, and dropped later without a word | returns `false` | add a bus on that core |
 | `endpoint` of a Unix path too long for an address | `true`, and it named another socket | `false`; `path_too_long()` tells it from an empty one | test the endpoint |
@@ -813,6 +820,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - A failed query is read with `r.error()`. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
 - `connect(dsn)` answers `false` for a string it cannot read, where it threw. `connect_timeout` bounds the whole attempt, transport and handshake together, where each had it: raise it if a slow network needs more.
 - What an error callback throws no longer leaves `disconnect()`: handle it in the callback.
+- `query_stream()` whose rows all came answers an error, `34000`, when another statement of the connection rolled its block back before its end.
 
 **qbm-redis**
 
@@ -821,6 +829,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary.
 - `connect()` on a client that is ready answers `true`, where it answered `false`. Given another address, it answers `false`: `disconnect()` first. The connect timeout bounds the whole attempt here too.
 - A failure text that starts `"reconnection attempts exhausted"` says more after those words.
+- `connect(uri)` sets `uri()` when its attempt begins, and no longer at the call.
 
 **qbm-http, what stops a build**
 
@@ -841,6 +850,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - A request with no `Host`, or two, is answered `400`, and so is any malformed one, where the connection closed without an answer. `CONNECT` is refused on HTTP/2 and HTTP/3.
 - An HTTP/1.1 request is cancelled with its connection, whichever side ended it: 3.3 cancelled it when the peer did, and HTTP/2 and HTTP/3 in every case.
 - An HTTP/2 handler that writes nothing for the session's inactivity timeout, 60 s by default, has its stream reset: write a heartbeat, or raise it.
+- An HTTP/3 server resets, as HTTP/2 does, a request whose body brings nothing for 10 s, and a response of which its client takes nothing for 30 s.
 - A static file over 1 MiB is streamed: `with_stream_threshold()` sets the size.
 
 ## See also
