@@ -1556,11 +1556,12 @@ log_file_opened() {
 }
 
 // qb fork (Huly QB-1284): what qb logs until the program sets a level -- INFO in a build with NDEBUG, DEBUG in any other --
-// from the start: a constant, so a global object's constructor reads it, and the one it sets is not set over.
+// from the start: a constant, so a global object's constructor reads it, and the one it sets is not set over. constinit
+// (Huly QB-1331): the compiler refuses any other.
 #ifdef NDEBUG
-std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(LogLevel::INFO)};
+constinit std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(LogLevel::INFO)};
 #else
-std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(log_level_debug)};
+constinit std::atomic<unsigned int> loglevel = {static_cast<unsigned int>(log_level_debug)};
 #endif
 
 void
