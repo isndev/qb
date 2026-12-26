@@ -359,7 +359,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:160-199, :1414; tcp/socket.cpp:115-134)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:162-201, :1427; tcp/socket.cpp:115-134)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
@@ -380,12 +380,12 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1297; combinators.h:196; channel.h:1866)_
+  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1310; combinators.h:196; channel.h:1866)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
   given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
   on a handshake that waits to read spins a level-triggered loop until the peer answers (Huly QB-301).
-  _(ssl/socket.h:775; tcp/connector.h:509)_
+  _(ssl/socket.h:775; tcp/connector.h:511)_
 - **A TLS read that must write first, a TLS write that waits for the peer: the io objects wait for what OpenSSL waits
   for (3.4, Huly QB-1270).** A handshake met mid-connection -- a renegotiation (a TLS 1.2 client answering its
   server's HelloRequest, a server answering a client's ClientHello its context allows), a client certificate asked for

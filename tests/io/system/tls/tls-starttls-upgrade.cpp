@@ -50,6 +50,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -125,6 +126,31 @@ struct immediate_upgrade_negotiator {
     qb::io::async::tcp::starttls_action
     advance(qb::io::tcp::socket &, int) noexcept {
         return qb::io::async::tcp::starttls_action::upgrade;
+    }
+};
+
+// What it throws. Its text is asked for as the exception is logged: a call made there writes the thread's last error.
+struct negotiator_threw : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    char const *
+    what() const noexcept override {
+        qb::io::socket::set_last_errno(0);
+        return std::runtime_error::what();
+    }
+};
+
+// A negotiator that throws at each step: with the error of a failed call of its own left in the thread, or none.
+template <int FailedCall>
+struct throwing_negotiator {
+    static constexpr bool enabled = true;
+    static inline int     steps   = 0;
+
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) {
+        ++steps;
+        if constexpr (FailedCall != 0)
+            qb::io::socket::set_last_errno(FailedCall);
+        throw negotiator_threw("the negotiator threw");
     }
 };
 
@@ -282,6 +308,74 @@ TEST(TlsStarttlsUpgrade, RefusedUpgradeDeliversNonSecureSocket) {
     EXPECT_FALSE(cb_secure) << "a declined STARTTLS upgrade must not yield a completed TLS handshake";
 
     server.shutdown();
+    qb::io::async::listener::current.clear();
+}
+
+// A negotiator that throws ends its connect as failed, at its first exception (Huly QB-1353): asked no more, its
+// callback told once -- a socket never open, the error of the negotiator's own failed call or ECONNABORTED --, its
+// watcher gone. No deadline: nothing else would end this connect.
+template <int FailedCall>
+void
+a_negotiator_that_throws_fails_the_connect_with(int told) {
+    using negotiator  = throwing_negotiator<FailedCall>;
+    negotiator::steps = 0;
+    qb::io::async::init();
+    qb::io::tcp::listener plain; // the kernel completes a TCP connect from its backlog: nothing is accepted
+    ASSERT_EQ(plain.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const qb::io::uri remote{"tcp://127.0.0.1:" + std::to_string(plain.local_endpoint().port())};
+    const auto        watchers = qb::io::async::listener::current.size();
+
+    int  completions = 0;
+    int  error       = 0;
+    bool open        = true;
+    qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, negotiator>(
+        remote,
+        [&](qb::io::tcp::ssl::socket &&sock) {
+            error = qb::io::socket::get_last_errno();
+            open  = sock.is_open();
+            ++completions;
+        },
+        qb::duration::zero(), /*verify_peer=*/false);
+    EXPECT_TRUE(pump_until([&] { return completions > 0; }, 2s)) << "the connect was never answered";
+    for (int pass = 0; pass < 50; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_EQ(completions, 1);
+    EXPECT_EQ(error, told);
+    EXPECT_FALSE(open);
+    EXPECT_EQ(negotiator::steps, 1) << "a negotiator that had thrown was asked again";
+    EXPECT_EQ(qb::io::async::listener::current.size(), watchers) << "the connect that failed left a watcher";
+    qb::io::async::listener::current.clear();
+}
+TEST(TlsStarttlsUpgrade, ANegotiatorThatThrowsFailsTheConnectOnce) {
+    a_negotiator_that_throws_fails_the_connect_with<0>(ECONNABORTED);
+}
+TEST(TlsStarttlsUpgrade, ANegotiatorThatThrowsAfterItsOwnCallFailedFailsTheConnectWithThatError) {
+    a_negotiator_that_throws_fails_the_connect_with<ECONNRESET>(ECONNRESET);
+}
+
+// The same awaited: the coroutine resumes with no socket, and the awaiter's error says why.
+TEST(TlsStarttlsUpgrade, ANegotiatorThatThrowsResumesTheAwaitingCoroutineWithItsError) {
+    qb::io::async::init();
+    qb::io::tcp::listener plain;
+    ASSERT_EQ(plain.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const qb::io::uri remote{"tcp://127.0.0.1:" + std::to_string(plain.local_endpoint().port())};
+
+    throwing_negotiator<0>::steps = 0;
+    bool            done          = false;
+    bool            engaged       = true;
+    std::error_code error;
+    auto const      attempt = [&]() -> qb::io::async::task<void> {
+        auto op   = qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, throwing_negotiator<0>>(remote, 2s, false);
+        auto sock = co_await op;
+        engaged   = sock.has_value();
+        error     = op.error();
+        done      = true;
+    };
+    qb::io::async::run_sync(attempt());
+    EXPECT_TRUE(done);
+    EXPECT_FALSE(engaged);
+    EXPECT_EQ(error.value(), ECONNABORTED);
+    EXPECT_EQ(throwing_negotiator<0>::steps, 1);
     qb::io::async::listener::current.clear();
 }
 

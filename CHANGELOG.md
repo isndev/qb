@@ -1016,6 +1016,13 @@ policy.
   covered: a server on two registries whose session classes share one `tcp::client<>` base. An `extractSession()` whose
   `on(event::extracted&&)` throws leaves a lingering session its bound: it still ends.
 
+- **A STARTTLS negotiator that throws fails its connect (3.4, Huly QB-1353).** An exception from the `advance()` of
+  the negotiator given to `starttls_connect()` was logged, and `advance()` was called again at every pass of the loop:
+  without a deadline the connect was never answered. The first exception now ends the connect as `fail` does. It is
+  logged, the watcher released and the callback told once, with the error of the negotiator's own failed call, or
+  ECONNABORTED when it left none. An awaited `starttls_connect()` resumes without a socket, and its `error()` says the
+  same.
+
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One
