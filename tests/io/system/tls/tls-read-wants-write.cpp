@@ -2608,8 +2608,9 @@ TEST_F(TlsReadWantsWrite, WhatAConnectionLeavesOfItsReadingEndsWithIt) {
                 RawPeer           peer{context, RawContext::role::server};
                 const std::string record = std::string(1000, 'x') + "\n";
                 ASSERT_NO_FATAL_FAILURE(suspended_behind_a_held_record(client, peer, record));
-                if (flushed)
+                if (flushed) {
                     ASSERT_TRUE(peer.pump_until([&] { return peer.received == record || client.disconnected != 0u; }));
+                }
                 ASSERT_EQ(client.disconnected, 0u);
                 switch (how) {
                     case ended::by_its_disconnect:
