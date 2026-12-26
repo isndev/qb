@@ -171,7 +171,7 @@ private:
     qb::io::async::event::io    *_io_event    = nullptr;
     qb::io::async::event::timer *_timer_event = nullptr;
     // The backend's deadline the timer was last armed at by a drain that completed (arm_after_a_drain()), while it is
-    // armed: max() when anything else armed it. A drain that finds the deadline where it was arms nothing.
+    // armed: max() when anything else armed it (start_timer()). A drain that finds the deadline where it was arms nothing.
     std::chrono::steady_clock::time_point _armed_for   = std::chrono::steady_clock::time_point::max();
     state                                 _state       = state::idle;
     bool                                  _server_role = false;
@@ -915,14 +915,19 @@ private:
             _timer_event->stop();
             return;
         }
-        _armed_for     = std::chrono::steady_clock::time_point::max(); // capped, or a streak's: no drain's to keep
         const auto now = std::chrono::steady_clock::now();
         // A timer pass failing in a row: a deadline left in the past is served no sooner than the instant the streak's
         // backoff set, whoever arms -- a read's drain re-armed it at once, a failing pass at every read event
         // -- and no later: only the streak moves that instant.
         if (_timer_failures > 0 && deadline <= now && deadline < _timer_retry_at) [[unlikely]]
             deadline = _timer_retry_at;
-        const qb::duration delay = deadline <= now ? qb::duration::zero() : (deadline - now);
+        start_timer(deadline <= now ? qb::duration::zero() : (deadline - now)); // capped, or a streak's: no drain's to keep
+    }
+
+    /// The timer, in place, started by anything but a drain that completed: `_armed_for` names no drain's deadline then.
+    QB_GNU_ALWAYS_INLINE void
+    start_timer(qb::duration delay) noexcept {
+        _armed_for = std::chrono::steady_clock::time_point::max();
         _timer_event->start(qb::detail::to_ev_seconds(delay));
     }
 
@@ -997,8 +1002,7 @@ private:
     retry_once_closed() noexcept {
         if (!_backend || !_timer_event || static_cast<struct ev_loop *>(_timer_event->loop) != qb::io::async::detail::thread_loop().raw)
             return;
-        _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
-        _timer_event->start(qb::detail::to_ev_seconds(backoff(_event_drain_failures - 1)));
+        start_timer(backoff(_event_drain_failures - 1));
     }
 
 protected:
@@ -1048,10 +1052,8 @@ protected:
                 // A start from a close's handler whose transport failed at once: its closes are told at a later pass,
                 // by the timer armed now -- the call that told the close returns, and the loop runs in between.
                 _deferred_closes += _pending_closes.size() - before;
-                if (_timer_event) {
-                    _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
-                    _timer_event->start(qb::detail::to_ev_seconds(qb::duration::zero()));
-                }
+                if (_timer_event)
+                    start_timer(qb::duration::zero());
             }
             if (queued) {
                 call.finish();
@@ -2218,7 +2220,6 @@ public:
                     : owner(ep)
                     , held(std::exchange(ep._timer_event, nullptr)) {}
                 ~timer_aside() noexcept {
-                    owner._armed_for = std::chrono::steady_clock::time_point::max(); // of either watcher
                     if (auto *const second = std::exchange(owner._timer_event, held))
                         listener::release(second->_interface); // a derived endpoint's, never a start's: not left armed (QB-1246)
                 }
@@ -2516,8 +2517,7 @@ private:
         } catch (...) {
             // Its deadline could not be read: tried again at that instant all the same (Huly QB-1283: nothing was
             // armed, and only a drain tried the pass again).
-            _armed_for = std::chrono::steady_clock::time_point::max(); // no drain's
-            _timer_event->start(qb::detail::to_ev_seconds(wait));
+            start_timer(wait);
         }
     }
 

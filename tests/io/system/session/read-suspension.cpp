@@ -1562,6 +1562,37 @@ TEST(ReadSuspension, ASuspensionAskedAfterACloseWithNothingQueuedLeavesItsWatchO
 }
 #endif // QB_HAS_SSL
 
+// ...and past an empty write arm, which the suspended session answers with its eos: the watch is the close's still.
+template <typename Transport, typename Accept>
+void
+expect_a_close_under_a_suspension_keeps_its_watch_past_an_empty_write_arm() {
+    Link<Transport, Accept> io;
+    ASSERT_TRUE(io.open());
+    ASSERT_NE(io.session(), nullptr);
+
+    io.session()->pause_reading();
+    io.session()->close_after_deliver();
+    io.session()->ready_to_write();
+    settle();
+    ASSERT_EQ(g_probe.disconnections, 0);
+    ASSERT_NE(io.session(), nullptr);
+
+    io.end_of_stream();
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 3s)) << "the empty arm took the close's watch away";
+    EXPECT_EQ(g_probe.disconnections, 1);
+    EXPECT_TRUE(g_probe.lines.empty());
+}
+
+TEST(ReadSuspension, ACloseUnderASuspensionKeepsItsWatchPastAnEmptyWriteArmOverTcp) {
+    expect_a_close_under_a_suspension_keeps_its_watch_past_an_empty_write_arm<transport::tcp, transport::accept>();
+}
+
+#ifdef QB_HAS_SSL
+TEST(ReadSuspension, ACloseUnderASuspensionKeepsItsWatchPastAnEmptyWriteArmOverTls) {
+    expect_a_close_under_a_suspension_keeps_its_watch_past_an_empty_write_arm<transport::stcp, transport::saccept>();
+}
+#endif // QB_HAS_SSL
+
 // ...and across a stop() and a start(), which leave a suspension: they leave the close what it watched as well -- the
 // close made before the stop, or while the session was stopped.
 enum class closed { before_the_stop, while_stopped };
