@@ -427,7 +427,7 @@ The correct primitive for "continue **after the current event handler returns**,
 Use it when a handler must do something that is unsafe inline — above all, destroy or replace the very object it is running on:
 
 ```cpp
-// src: qb/src/qb/io/async/listener.h:2526 (qb::io::async::defer), :1889 (listener::defer)
+// src: qb/src/qb/io/async/listener.h:2529 (qb::io::async::defer), :1892 (listener::defer)
 // This connection is owned by std::shared_ptr and derives from
 // std::enable_shared_from_this<Connection>.
 void on(event::disconnected const &) {

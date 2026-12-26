@@ -815,16 +815,19 @@ private:
     /// inlines `run(EVRUN_NOWAIT)`, where this is dead.
     /// The count is 32 bits wide: a byte read zero with 256 blocking turns on the stack, and the hook
     /// stood down in the 256th; four thousand million of them do not fit on a stack.
+    /// `pending` is what `run()` read of the loop's pending events as it began: nothing is fed between that and this
+    /// call, so the turn does not walk the counts again (Huly QB-1346).
     QB_NOINLINE void
-    _run_blocking(int const flags) {
+    _run_blocking(int const flags, bool const pending) {
         struct Depth {
             std::uint32_t &runs;
             ~Depth() {
                 --runs;
             }
         } const depth{++_blocking_runs};
-        _hook_drains     = false;                   // another loop, were it opened from a callback the hook is draining: its handlers feed
-        bool const ready = _has_something_to_run(); // before the feed below, itself something the loop holds
+        _hook_drains = false; // another loop, were it opened from a callback the hook is draining: its handlers feed
+        // `_has_something_to_run()`, before the feed below, itself something the loop holds.
+        bool const ready = pending || !_deferred.empty() || _has_coroutine_to_resume();
         if (!_deferred.empty() && !_defer_held && !_defer_wake.is_pending() && !_defer_wake.is_active())
             _defer_wake.feed_event(EV_CUSTOM);
         if (flags & EVRUN_ONCE) {
@@ -1784,7 +1787,7 @@ public:
                 if (_supply)
                     _loop.now_set(_supply_loop_s);
                 if (!(flag & EVRUN_NOWAIT))
-                    _run_blocking(f); // the in-loop defer drain's runs (see `_defer_wake`)
+                    _run_blocking(f, pending); // the in-loop defer drain's runs (see `_defer_wake`)
                 else
                     _loop.run(f);
                 // The poll reported a ready fd: stay at one poll per pass for the next one (a

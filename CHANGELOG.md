@@ -2041,7 +2041,10 @@ policy.
   none, and for days with `QB_EV_USE_TIMERFD=ON`. It ran a deferred callback, or an event fed to the loop, and then waited
   likewise. A turn that has one of the three now runs it and returns, as `listener::run_once_for()` did already. A turn run
   from inside a coroutine resumes none, and waits as before; `run_once_for()` waits there too, where it returned at once,
-  again and again, for as long as another coroutine was ready.
+  again and again, for as long as another coroutine was ready. A turn that waits costs 642 instructions against 592 in
+  3.3.0 (g++ 14, x86-64, one descriptor ready), 691 against 651 with clang 19: 26 are the wait made again when its
+  events fed no watcher (Huly QB-1283), the rest this test and a break kept for the run it is for (Huly QB-1246). A
+  non-blocking pass costs 425 against 420 (Huly QB-1346).
 
 - **A deferred callback that runs the loop no longer waits for ever for what `defer()` delivers: the loop it runs
   drains the deferred queue (Huly QB-1246).** In 3.3.0 a callback given to `defer()` that waited with `run_sync()`,
