@@ -112,7 +112,7 @@ private:
         // Shares state with the owning scope's _cancel_token (set in the scope ctor;
         // null_token until then so an un-wired impl allocates nothing). run_wrapped
         // consults it to tell a cooperative stop (cancel_all() asked the worker to
-        // unwind) apart from a genuine task failure — see run_wrapped().
+        // unwind) apart from a genuine task failure.
         cancellation_token cancel_token{null_token};
 
         static void
@@ -127,9 +127,31 @@ private:
             slots.clear();
         }
 
+        /// Whether a worker's cancelled_error is its failure.
+        ///
+        /// A worker that unwinds via cancelled_error BECAUSE this scope was
+        /// cancelled is honouring a cooperative stop the caller themselves
+        /// requested (cancel_all() / the cancel_all dtor policy) — it is not a
+        /// task failure. Recording it as first_error would make the matching
+        /// join_all() rethrow the very cancellation the caller triggered,
+        /// forcing every cancel_all()+join_all() site to wrap join_all in a
+        /// try/catch just to swallow its own signal (and silently skip any
+        /// post-join work, which reads from the outside as a hung join_all).
+        /// The scope then drains cleanly. A cancelled_error from
+        /// an UNRELATED token (scope not cancelled) is still surfaced — e.g.
+        /// parallel(), whose scope is never cancelled, must propagate it
+        /// rather than hand back empty result optionals.
+        [[nodiscard]] bool
+        cancellation_is_failure() const noexcept {
+            return !cancel_token.is_cancelled();
+        }
+
         void
-        on_task_done(std::exception_ptr err) {
+        on_task_done(task_state &task, std::exception_ptr const &err) {
             QB_SCOPE_TRACE("on_task_done enter active_before=%zu err=%d", active_count, (int) (!!err));
+            task.completed  = true;
+            task.completion = ++completions;
+            task.error      = err;
             if (err && !first_error)
                 first_error = err;
             --active_count;
@@ -229,17 +251,11 @@ public:
     template <typename T>
     void
     spawn(task<T> t) {
-        auto state = std::make_shared<task_state>();
-        _impl->tasks.push_back(state);
-        ++_impl->active_count;
-        QB_SCOPE_TRACE("spawn impl=%p active=%zu", (void *) _impl.get(), _impl->active_count);
-        try {
-            coro_scheduler().spawn(run_wrapped(_impl, std::move(state), std::move(t)));
-        } catch (...) {
-            --_impl->active_count;
-            _impl->tasks.pop_back();
-            throw;
-        }
+        auto       state = std::make_shared<task_state>();
+        task<void> owner = run_wrapped(_impl, state, std::move(t));
+        admission  one{*_impl, std::move(state)};
+        coro_scheduler().spawn(std::move(owner));
+        one.keep();
     }
 
     /**
@@ -247,7 +263,10 @@ public:
      *
      * Identical motivation as CoroutineScheduler::spawn(Callable): the
      * callable is moved into an owning wrapper coroutine frame so its
-     * captures remain valid for the full coroutine lifetime.
+     * captures remain valid for the full coroutine lifetime. It is called
+     * before this returns, as there: refused its memory, this throws
+     * `std::bad_alloc` and the scope is as it was; any other exception is
+     * the task's, for `join_all()`.
      *
      * Usage:
      * @code
@@ -262,58 +281,74 @@ public:
     requires std::invocable<Callable> && (!std::same_as<std::decay_t<Callable>, task<void>>)
     void
     spawn(Callable fn) {
-        spawn(owned_invoke_(std::move(fn)));
+        auto       state = std::make_shared<task_state>();
+        task<void> owner = run_called(_impl, state, std::move(fn)); // keeps the scope's state past `one`, whatever `fn` does
+        admission  one{*_impl, std::move(state)};
+        detail::spawn_called(coro_scheduler(), {}, std::move(owner));
+        one.keep();
     }
 
 private:
-    /**
-     * @brief Wrapper coroutine that owns a callable inside its frame.
-     *
-     * F is a VALUE PARAMETER — the standard copies/moves it into the
-     * coroutine state, so the original closure lifetime does not matter.
-     */
-    template <typename F>
-    static task<void>
-    owned_invoke_(F fn) {
-        co_await fn();
-    }
+    /// One more task of the scope, counted from here; gone again at the end of the block, unless it was spawned.
+    class admission {
+        scope_impl       *_impl;
+        task_state const *_state;
+
+    public:
+        admission(scope_impl &impl, std::shared_ptr<task_state> &&state)
+            : _impl(&impl)
+            , _state(state.get()) {
+            impl.tasks.push_back(std::move(state));
+            ++impl.active_count;
+            QB_SCOPE_TRACE("spawn impl=%p active=%zu", (void *) _impl, _impl->active_count);
+        }
+        admission(admission const &)            = delete;
+        admission &operator=(admission const &) = delete;
+        ~admission() {
+            if (_impl) [[unlikely]] {
+                --_impl->active_count;
+                // Not always the last one: a callable may spawn here before it is refused its memory.
+                std::erase_if(_impl->tasks, [this](auto const &state) { return state.get() == _state; });
+            }
+        }
+        void
+        keep() noexcept {
+            _impl = nullptr;
+        }
+    };
 
     template <typename T>
     static task<void>
     run_wrapped(std::shared_ptr<scope_impl> impl, std::shared_ptr<task_state> state, task<T> inner) {
-        QB_SCOPE_TRACE("run_wrapped entry impl=%p active=%zu", (void *) impl.get(), impl->active_count);
         std::exception_ptr err;
         try {
             co_await std::move(inner); // the frame's own task: awaited in place, no borrow (Huly QB-1243)
         } catch (const cancelled_error &) {
-            // A worker that unwinds via cancelled_error BECAUSE this scope was
-            // cancelled is honouring a cooperative stop the caller themselves
-            // requested (cancel_all() / the cancel_all dtor policy) — it is not a
-            // task failure. Recording it as first_error would make the matching
-            // join_all() rethrow the very cancellation the caller triggered,
-            // forcing every cancel_all()+join_all() site to wrap join_all in a
-            // try/catch just to swallow its own signal (and silently skip any
-            // post-join work, which reads from the outside as a hung join_all).
-            // Leave err null so the scope drains cleanly. A cancelled_error from
-            // an UNRELATED token (scope not cancelled) is still surfaced — e.g.
-            // parallel(), whose scope is never cancelled, must propagate it
-            // rather than hand back empty result optionals.
-            if (impl->cancel_token.is_cancelled()) {
-                QB_SCOPE_TRACE("run_wrapped absorbed self-cancellation");
-            } else {
+            if (impl->cancellation_is_failure())
                 err = std::current_exception();
-                QB_SCOPE_TRACE("run_wrapped caught external cancelled_error");
-            }
         } catch (...) {
             err = std::current_exception();
-            QB_SCOPE_TRACE("run_wrapped caught exception");
         }
-        state->completed  = true;
-        state->completion = ++impl->completions;
-        state->error      = err;
-        QB_SCOPE_TRACE("run_wrapped pre-done impl=%p active_before=%zu", (void *) impl.get(), impl->active_count);
-        impl->on_task_done(err);
-        QB_SCOPE_TRACE("run_wrapped post-done impl=%p", (void *) impl.get());
+        impl->on_task_done(*state, err);
+    }
+
+    /// The same for a callable, a VALUE PARAMETER: this frame keeps it, whatever becomes of the caller's.
+    template <typename F>
+    static task<void>
+    run_called(std::shared_ptr<scope_impl> impl, std::shared_ptr<task_state> state, F fn) {
+        std::exception_ptr err;
+        detail::called     made{fn};
+        try {
+            co_await made;
+            if constexpr (!decltype(made)::is_task)
+                co_await made.answer();
+        } catch (const cancelled_error &) {
+            if (impl->cancellation_is_failure())
+                err = std::current_exception();
+        } catch (...) {
+            err = std::current_exception();
+        }
+        impl->on_task_done(*state, err);
     }
 
 public:

@@ -28,6 +28,7 @@
 #include <exception>
 #include <filesystem>
 #include <ios>
+#include <new>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -101,7 +102,7 @@ namespace {
 // or a writer that lives across a suspension and dies under another unwinding than the one it was built under, is not
 // told apart.
 std::string
-line_to_write(std::stringstream &ss, int const unwinding) {
+line_to_write(std::stringstream &ss, int const unwinding) try {
     constexpr std::string_view marked = " [cut]\n";
     bool const                 cut    = std::uncaught_exceptions() > unwinding || ss.fail();
     auto *const                buf    = ss.rdbuf();
@@ -117,6 +118,9 @@ line_to_write(std::stringstream &ss, int const unwinding) {
     mark.copy(line.data() + size, mark.size());
     line.resize(size + mark.size());
     return line;
+} catch (std::bad_alloc const &) {
+    // No room for the line itself: the mark alone, which a string holds in place.
+    return "[cut]\n";
 }
 } // namespace
 

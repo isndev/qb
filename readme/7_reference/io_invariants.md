@@ -120,7 +120,7 @@ registry, or as a member — never relocate them.
   (`src/qb/io/async/coroutine/utils.h:305`, `:229`). A second, deeper
   per-scheduler `in_run_ready_` guard inside `run_ready()` itself makes a
   nested drain a no-op: it resumes nothing and returns `0`
-  (`src/qb/io/async/coroutine/scheduler.h:1078-1080`). That is what the member
+  (`src/qb/io/async/coroutine/scheduler.h:1109-1111`). That is what the member
   `listener::run()` meets when it is nested inside a drain — the library
   drains `Redis::await()` and `Transaction::await()` run one from a coroutine
   body: the pass runs its watchers and deferred callbacks and leaves the
@@ -551,7 +551,7 @@ with I/O lifetime are:
 
 - The entire layer is **strictly mono-thread (cooperative)**. One
   `CoroutineScheduler` belongs to exactly one thread — the VirtualCore worker or
-  the listener's I/O thread (`src/qb/io/async/coroutine/scheduler.h:266-270`).
+  the listener's I/O thread (`src/qb/io/async/coroutine/scheduler.h:267-271`).
   Resuming or pushing from another thread is undefined behavior; cross-thread
   wake-ups go through the actor mailbox.
 - A thread's scheduler is its `listener::current` loop's, created on first use:
@@ -560,7 +560,7 @@ with I/O lifetime are:
   is bound, so a waiter queued before anything bound a scheduler is drained by
   that loop. `schedule_via_current()` used to assert in debug and drop the
   handle in release, and `current()` to create a private scheduler no loop pumped
-  (`src/qb/io/async/coroutine/scheduler.h:1227-1231`, `:1931-1965`).
+  (`src/qb/io/async/coroutine/scheduler.h:1258-1262`, `:1992-2026`).
 - **Awaiters must remain alive until `await_resume()`**
   (`src/qb/io/async/coroutine/awaiter.h:30-33`). Never create a temporary
   awaiter that goes out of scope before resumption; watchers are stopped in
@@ -579,7 +579,7 @@ with I/O lifetime are:
   QB-1246).
 - `spawn()` takes ownership of the coroutine handle and runs it to completion
   even if the original `task` object is destroyed
-  (`src/qb/io/async/coroutine/scheduler.h:771-786`). Pass a callable to `spawn`
+  (`src/qb/io/async/coroutine/scheduler.h:797-812`). Pass a callable to `spawn`
   **without invoking it** (`spawn(f)`, not `spawn(f())`): creating a coroutine
   from a temporary lambda with reference or loop-variable captures dangles after
   the first suspension. `spawn(Callable)` moves the closure into an owning frame

@@ -1328,6 +1328,148 @@ task<void>::operator co_await() && noexcept {
     return *this;
 }
 
+namespace detail {
+template <typename R>
+inline constexpr bool made_a_task = false;
+template <typename T>
+inline constexpr bool made_a_task<task<T>> = true;
+
+/// The task of a callable that threw instead of answering: it fails with that exception, as a body does, once resumed.
+template <typename Task>
+Task
+failed_task(std::exception_ptr failure) {
+    co_await std::suspend_never{};
+    std::rethrow_exception(std::move(failure));
+}
+
+/// What a callable answered, called as this is built; `called` says the rest. A task: the loop starts at it, and its end
+/// resumes the owner.
+template <typename Made, bool = made_a_task<Made>>
+class made_by_call {
+    Made _made;
+
+    template <typename Call>
+    QB_GNU_ALWAYS_INLINE static Made
+    make(Call &call) {
+        try {
+            return call();
+        } catch (std::bad_alloc const &) {
+            throw;
+        } catch (...) {
+            return failed_task<Made>(std::current_exception());
+        }
+    }
+
+public:
+    static constexpr bool        is_task            = true;
+    static constexpr char const *qb_suspension_kind = "task";
+
+    template <typename Call>
+    QB_GNU_ALWAYS_INLINE explicit made_by_call(Call call)
+        : _made(make(call)) {}
+
+    [[nodiscard]] bool
+    await_ready() const noexcept {
+        return false;
+    }
+    void
+    await_suspend(std::coroutine_handle<task<void>::promise_type> owner) noexcept {
+        track_suspension(owner.address(), qb_suspension_kind, _made.handle().address());
+        std::coroutine_handle<> first = owner;
+        if (_made && !_made.done()) [[likely]] {
+            promise_of(_made.handle()).continuation_ = owner;
+            first                                    = _made.handle();
+        }
+        promise_of(owner).continuation_ = first;
+    }
+    void
+    await_resume() {
+        static_cast<void>(_made.await_resume());
+    }
+};
+
+/// An answer that is no task: the loop resumes the owner, which awaits it itself.
+template <typename Made>
+class made_by_call<Made, false> {
+    using stored_t = std::conditional_t<std::is_reference_v<Made>, std::add_pointer_t<Made>, std::remove_const_t<Made>>;
+
+    union {
+        stored_t           _made;
+        std::exception_ptr _failure;
+    };
+    bool _failed = false;
+
+public:
+    static constexpr bool        is_task            = false;
+    static constexpr char const *qb_suspension_kind = "task";
+
+    template <typename Call>
+    explicit made_by_call(Call call) {
+        try {
+            if constexpr (std::is_reference_v<Made>)
+                ::new (static_cast<void *>(std::addressof(_made))) stored_t(std::addressof(call()));
+            else
+                ::new (static_cast<void *>(std::addressof(_made))) stored_t(call());
+        } catch (std::bad_alloc const &) {
+            throw;
+        } catch (...) {
+            ::new (static_cast<void *>(std::addressof(_failure))) std::exception_ptr(std::current_exception());
+            _failed = true;
+        }
+    }
+    made_by_call(made_by_call const &)            = delete;
+    made_by_call &operator=(made_by_call const &) = delete;
+    ~made_by_call() {
+        if (_failed)
+            std::destroy_at(std::addressof(_failure));
+        else
+            std::destroy_at(std::addressof(_made));
+    }
+
+    [[nodiscard]] bool
+    await_ready() const noexcept {
+        return false;
+    }
+    void
+    await_suspend(std::coroutine_handle<task<void>::promise_type> owner) noexcept {
+        track_suspension(owner.address(), qb_suspension_kind, nullptr);
+        promise_of(owner).continuation_ = owner;
+    }
+    void
+    await_resume() const {
+        if (_failed)
+            std::rethrow_exception(_failure);
+    }
+
+    /// The answer, for the owner to await once the loop has resumed it.
+    [[nodiscard]] Made &&
+    answer() noexcept {
+        if constexpr (std::is_reference_v<Made>)
+            return static_cast<Made &&>(*_made);
+        else
+            return static_cast<Made &&>(_made);
+    }
+};
+
+/**
+ * @brief The answer of a spawned callable: asked for in the call that spawns it, awaited in the loop (Huly QB-1284).
+ * @details A coroutine that owns the callable declares this first -- `detail::called made{fn};`, outside any `try` of its
+ *          own -- and `spawn_called()` runs that coroutine up to its `co_await made`: the callable is called there, in the
+ *          frame that keeps it. An allocation it is refused, its own coroutine's frame above all, leaves the owner before
+ *          a scheduler has it and goes to the caller of `spawn()`. Any other exception is the coroutine's: it is thrown
+ *          where `made` is awaited, in the loop, as an exception of the body is. Suspended there, the owner tells
+ *          `spawn_called()` through its promise, which continues nobody, what the loop resumes first: one resume each, as
+ *          when the owner made the call in the loop.
+ */
+template <typename F, typename... Args>
+struct called : made_by_call<std::invoke_result_t<F &, Args &...>> {
+    QB_GNU_ALWAYS_INLINE explicit called(F &fn, Args &...args)
+        : called::made_by_call([&]() -> decltype(auto) { return fn(args...); }) {}
+};
+template <typename F, typename... Args>
+called(F &, Args &...) -> called<F, Args...>;
+} // namespace detail
+
 } // namespace qb::io::async
 
 // The two free functions declared near the top of this file (defer_frame_destruction,

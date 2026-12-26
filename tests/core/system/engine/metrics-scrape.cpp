@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
+#include <new>
 #include <string>
 #include <thread>
 #include <utility>
@@ -157,6 +158,72 @@ TEST(MetricsScrape, ACoreWithoutARegistryIsReportedDown) {
     EXPECT_TRUE(has_line(g_text, "qb_scrape_core_up{core=\"1\"} 0")) << g_text;
     EXPECT_NE(g_text.find("qb_core_loop_passes_total{core=\"0\"} "), std::string::npos) << g_text;
     EXPECT_EQ(g_text.find("qb_core_loop_passes_total{core=\"1\"}"), std::string::npos) << g_text;
+}
+
+// A source of core 1 is refused memory by the first scrape and sound at the second: the first says that core did not answer,
+// the second has its sample -- the core and its actors are still there.
+class ShortWorker : public qb::Actor {
+    qb::ActorId                _scraper;
+    int                        _asked = 0;
+    qb::metrics::source_handle _source;
+
+public:
+    explicit ShortWorker(qb::ActorId scraper) noexcept
+        : _scraper(scraper) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        auto *registry = getService<qb::metrics::Registry>();
+        if (!registry)
+            co_return false;
+        _source = registry->add_source([this](qb::metrics::snapshot &s) {
+            if (++_asked == 1)
+                throw std::bad_alloc{};
+            s.gauge("test_asked", "The scrapes that asked this source.").add({}, _asked);
+        });
+        push<Go>(_scraper);
+        co_return true;
+    }
+};
+class ScrapesTwice : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Go>(*this);
+        registerEvent<Done>(*this);
+        co_return true;
+    }
+    void
+    on(Go const &) {
+        spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            for (const auto timeout : {qb::duration{100ms}, qb::duration{10s}})
+                g_text += qb::metrics::write_text(co_await qb::metrics::scrape(*this, std::vector<qb::CoreId>{1}, timeout));
+            ctx.push<Done>();
+        });
+    }
+    void
+    on(Done const &) {
+        broadcast<qb::KillEvent>();
+    }
+};
+
+TEST(MetricsScrape, ACoreRefusedMemoryDoesNotAnswerAndGoesOn) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: the scrape must cross a mailbox";
+    g_text.clear();
+    qb::Main main;
+    main.addActor<qb::metrics::Registry>(0);
+    main.addActor<qb::metrics::Registry>(1);
+    const auto scraper = main.addActor<ScrapesTwice>(0);
+    main.addActor<ShortWorker>(1, scraper);
+    main.start(false);
+    main.join();
+    ASSERT_FALSE(main.hasError()) << "the scrape ended the core it asked";
+    const auto down = g_text.find("qb_scrape_core_up{core=\"1\"} 0\n");
+    const auto up   = g_text.find("qb_scrape_core_up{core=\"1\"} 1\n");
+    EXPECT_NE(down, std::string::npos) << g_text;
+    EXPECT_NE(up, std::string::npos) << g_text;
+    EXPECT_LT(down, up) << g_text;
+    EXPECT_TRUE(has_line(g_text, "test_asked 2")) << g_text;
 }
 
 // Adds a throwing source and a sound one on its own core, scrapes it, removes a third source first.

@@ -31,7 +31,6 @@
 #include <qb/core/VirtualCore.h>
 #include <qb/io/async/listener.h>
 #include <qb/system/cpu.h>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -163,7 +162,7 @@ set_from_core_initializers(CoreInitializerMap const &core_initializers) {
 }
 
 // SharedCoreCommunication
-SharedCoreCommunication::SharedCoreCommunication(CoreInitializerMap const &core_initializers) noexcept
+SharedCoreCommunication::SharedCoreCommunication(CoreInitializerMap const &core_initializers)
     : _core_set(set_from_core_initializers(core_initializers))
     , _mail_boxes(_core_set.getSize())
     , _core_stopped(_core_set.getSize()) {
@@ -176,6 +175,7 @@ SharedCoreCommunication::SharedCoreCommunication(CoreInitializerMap const &core_
         const auto nb_producers               = _core_set.getNbCore();
         _mail_boxes[_core_set.resolve(index)] = std::make_unique<Mailbox>(nb_producers, initializer.getLatency(), initializer.getIdleSpin());
     }
+    _drain = std::make_unique_for_overwrite<EventBucket[]>(MaxRingEvents);
     // The death watch's bits, zeroed, after the mailboxes (see the member). Made before any core thread exists and freed
     // after every one has joined, never moved: the Dekker pair in `__watch__` / `__announce_stop__` reads the same
     // atomics it always did, only from another address.
@@ -492,8 +492,7 @@ SharedCoreCommunication::dispose_residual_mailbox_events() noexcept {
     // call reinterprets that event's TAIL buckets as a fresh event header and disposes a bogus
     // type. A saturated mailbox (exactly the state this teardown sweep exists for) is guaranteed
     // to wrap. Copying out first yields one contiguous, event-aligned batch per producer ring.
-    router::memh<Event>                   disposer;
-    allocator::region_vector<EventBucket> scratch(MaxRingEvents);
+    router::memh<Event> disposer;
     for (auto &mb : _mail_boxes) {
         if (!mb)
             continue;
@@ -509,7 +508,7 @@ SharedCoreCommunication::dispose_residual_mailbox_events() noexcept {
                     i += bsz;
                 }
             },
-            scratch.data(), MaxRingEvents);
+            _drain.get(), MaxRingEvents);
     }
 }
 
@@ -545,7 +544,7 @@ Main::onSignal(int const signum) noexcept {
     _signal_generation.fetch_add(1u, std::memory_order_release);
 }
 
-Main::Main() noexcept
+Main::Main()
     : _stop_source()
     , _shared_com(nullptr)
     , _is_running(false) {}
@@ -581,12 +580,14 @@ Main::release_shared_com() noexcept {
 namespace {
 [[maybe_unused]] std::string // read by a log line alone
 cpu_list(std::span<unsigned const> const cpus) {
-    std::ostringstream out;
-    out << '{';
-    for (std::size_t i = 0; i < cpus.size(); ++i)
-        out << (i ? "," : "") << cpus[i];
-    out << '}';
-    return out.str();
+    std::string out{"{"};
+    for (auto cpu : cpus) {
+        if (out.size() > 1)
+            out += ',';
+        out += std::to_string(cpu);
+    }
+    out += '}';
+    return out;
 }
 
 /// The CPUs core @p index is pinned to, on its own thread before its init (Huly QB-1081): `qb::detail::place_thread`
@@ -625,19 +626,19 @@ warn_spinning_beyond_usable_cpus(CoreInitializerMap const &initializers, std::sp
     const unsigned usable = detail::usable_cpus(inherited);
     if (spinning <= usable)
         return;
-    std::ostringstream text;
-    text << "[Start Sequence] WARNING: " << spinning << " VirtualCores spin at latency 0 but this process can run only " << usable
-         << (usable == 1 ? " CPU" : " CPUs")
-         << " at a time (its affinity mask; on Linux, its cgroup CPU quota): the spinning cores preempt one another and every "
-            "event between them waits for a time slice. Give the cores that can wait a latency (CoreInitializer::setLatency) "
-            "or run fewer cores.";
-    QB_LOG_WARN(text.str());
-    qb::io::cerr() << text.str() << '\n';
+    const std::string text =
+        "[Start Sequence] WARNING: " + std::to_string(spinning) + " VirtualCores spin at latency 0 but this process can run only "
+        + std::to_string(usable) + (usable == 1 ? " CPU" : " CPUs")
+        + " at a time (its affinity mask; on Linux, its cgroup CPU quota): the spinning cores preempt one another and every "
+          "event between them waits for a time slice. Give the cores that can wait a latency (CoreInitializer::setLatency) "
+          "or run fewer cores.";
+    QB_LOG_WARN(text);
+    qb::io::cerr() << text << '\n';
 }
 } // namespace
 
 void
-Main::start_thread(CoreSpawnerParameter const &params) noexcept {
+Main::start_thread(CoreSpawnerParameter const &params) noexcept try {
     auto &initializer = params.initializer;
     // Death watch (Huly QB-51): after this core is destroyed with its actors, mark it
     // stopped and tell the cores still running that watched one of its actors (QB-203).
@@ -653,7 +654,7 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
             com.mark_core_stopped(resolved_index);
             VirtualCore::__announce_stop__(com, index);
         }
-    } stop_notice{params.shared_com, initializer.getIndex(), 0};
+    } stop_notice{params.shared_com, initializer.getIndex(), params.shared_com._core_set.resolve(params.id)};
     // The actor destructors in VirtualCore's terminal teardown still need the
     // owning-thread context. This guard precedes `core`, hence runs after it.
     struct ThreadContextGuard {
@@ -662,7 +663,6 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
         }
     } thread_context_guard;
     VirtualCore core(initializer.getIndex(), params.shared_com);
-    stop_notice.resolved_index = core._resolved_index;
     // The signals raised before this engine's start are not its core's to deliver (Huly QB-364).
     core._last_signal_generation = params.signal_mark.generation;
     core._signal_seen            = params.signal_mark.raised;
@@ -671,6 +671,7 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
     core.__set_stop_token__(params.stop_token);
     VirtualCore::__bind_thread__(&core);
     io::async::init();
+    (void) io::async::listener::current.loop(); // built here, where a refusal fails the start; the setter below cannot throw
     io::async::listener::current.set_io_poll_interval(initializer.getIoPollInterval());
     core._dead_letter_handler = std::move(initializer._dead_letter_handler); // before any actor runs (Huly QB-163)
     core._pass_timing         = initializer.getPassTiming();                 // read once, by __workflow__ (Huly QB-165)
@@ -752,6 +753,10 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
         params.sync_start.store(entered_workflow ? kRuntimeExceptionThrown : VirtualCore::Error::ExceptionThrown, std::memory_order_release);
         initializer.clear();
     }
+} catch (...) {
+    // The core could not be built: a start that failed, told before the barrier the others wait at.
+    params.sync_start.store(VirtualCore::Error::ExceptionThrown, std::memory_order_release);
+    params.initializer.clear();
 }
 
 // The start barrier's wait, shared by the cores (`__wait__all__cores__ready`) and by the
@@ -773,19 +778,31 @@ Main::start_thread(CoreSpawnerParameter const &params) noexcept {
 // initialises at full speed, and an engine whose cores arrive more than ~100 µs apart pays at
 // most one quantum once. A release build never notices any of it: a load is a cache hit there.
 namespace {
+class start_pause {
+    unsigned _polls = 0;
+
+public:
+    void
+    operator()() noexcept {
+        constexpr unsigned kSpinsBeforeYield  = 1024;
+        constexpr unsigned kYieldsBeforeSleep = 256;
+        constexpr auto     kSleepQuantum      = std::chrono::microseconds{50};
+        if (++_polls < kSpinsBeforeYield)
+            spin_loop_pause();
+        else if (_polls < kSpinsBeforeYield + kYieldsBeforeSleep)
+            std::this_thread::yield();
+        else {
+            _polls = kSpinsBeforeYield + kYieldsBeforeSleep;
+            std::this_thread::sleep_for(kSleepQuantum);
+        }
+    }
+};
+
 void
 wait_sync_start(std::atomic<uint64_t> &sync_start, std::size_t const nb_core, uint64_t &ret) noexcept {
-    constexpr unsigned kSpinsBeforeYield  = 1024;
-    constexpr unsigned kYieldsBeforeSleep = 256;
-    constexpr auto     kSleepQuantum      = std::chrono::microseconds{50};
-    unsigned           spins              = 0;
+    start_pause pause;
     do {
-        if (++spins < kSpinsBeforeYield)
-            spin_loop_pause();
-        else if (spins < kSpinsBeforeYield + kYieldsBeforeSleep)
-            std::this_thread::yield();
-        else
-            std::this_thread::sleep_for(kSleepQuantum);
+        pause();
         ret = sync_start.load(std::memory_order_acquire);
     } while (ret < nb_core);
 }
@@ -820,10 +837,9 @@ Main::usedCoreSet() const {
 }
 
 void
-Main::start(bool async) noexcept {
+Main::start(bool async) {
     if (_is_running)
         return;
-    _sync_start.store(0, std::memory_order_release);
     if (_core_initializers.empty()) {
         _sync_start.store(VirtualCore::Error::BadInit, std::memory_order_release);
         QB_LOG_CRIT("[Start Sequence] Failed: No Core registered");
@@ -834,7 +850,6 @@ Main::start(bool async) noexcept {
     const std::vector<unsigned> inherited = detail::inherited_cpus();
     warn_spinning_beyond_usable_cpus(_core_initializers, inherited); // Huly QB-1082
 
-    _is_running = true;
     // This engine's cores deliver the signals raised from here on, and none before (Huly QB-364). The counts are
     // read, never reset: the cores of an engine already running compare their own cursors with them, and a reset
     // under them erased a signal they had not seen yet and replayed one they had. The generation first, then the
@@ -843,44 +858,57 @@ Main::start(bool async) noexcept {
     signal_mark.generation = _signal_generation.load(std::memory_order_acquire);
     for (std::size_t signum = 0; signum < SignalSlots; ++signum)
         signal_mark.raised[signum] = _signal_raised[signum].load(std::memory_order_relaxed);
+    // No core runs until the last thread exists (Huly QB-1284): a start that is refused one has called no factory, and can be
+    // made again. Everything the threads read outlives them: a launch that fails joins them before it goes.
+    auto communication = std::make_unique<SharedCoreCommunication>(_core_initializers);
+    enum class Launch { waiting, run, cancel };
+    std::atomic<Launch>      launch{Launch::waiting};
+    std::vector<qb::jthread> workers;
+    const auto               count = _core_initializers.size() - (async ? 0u : 1u);
+    workers.reserve(count);
+    const auto stop_token = _stop_source.get_token();
+    auto       it         = _core_initializers.begin();
+    try {
+        for (; workers.size() < count; ++it) {
+            CoreSpawnerParameter params{it->first, it->second, *communication, _sync_start, stop_token, signal_mark, inherited};
+            workers.emplace_back([this, params, &launch] {
+                Launch      state;
+                start_pause pause; // the start barrier's: the starting thread, which writes `launch`, is waited for by them all
+                while ((state = launch.load(std::memory_order_acquire)) == Launch::waiting)
+                    pause();
+                if (state == Launch::run)
+                    start_thread(params);
+            });
+        }
+    } catch (...) {
+        launch.store(Launch::cancel, std::memory_order_release);
+        throw; // workers join before communication is destroyed
+    }
+
+    release_shared_com(); // a failed start's mailboxes: their blocks go back to the region cache
+    _shared_com = std::move(communication);
+    _cores      = std::move(workers);
+    _sync_start.store(0, std::memory_order_release);
+    _is_running = true;
     // Before the first core is launched (Huly QB-1070): an actor's onInit() runs before the start barrier and the
     // first passes right after it, both while this call is still under way. A SIGTERM raised then -- or the
     // console's SIGBREAK on Windows -- met the disposition the process had before the engine: by default, its end.
     Main::install_default_signals();
-
-    release_shared_com(); // a failed start's mailboxes first: their blocks go back to the region cache for these
-    _shared_com = std::make_unique<SharedCoreCommunication>(_core_initializers);
-    _cores.resize(_core_initializers.size());
-
-    auto       i          = 0u;
-    const auto stop_token = _stop_source.get_token();
-    for (auto &it : _core_initializers) {
-        if (!async && i == (_core_initializers.size() - 1)) {
-            // Synchronous fallback: the caller becomes the last worker. The
-            // stop token is still wired so a `request_stop()` on the source
-            // (from destruction or a signal-free stop path) cancels it too.
-            // Its core pins this thread; the thread's affinity is put back however the core returns -- start_thread
-            // never throws (Huly QB-1083). It stayed on its core's CPU before, and every thread it started after
-            // inherited that one CPU.
-            const auto caller_affinity = detail::current_thread_affinity();
-            start_thread({it.first, it.second, *_shared_com, _sync_start, stop_token, signal_mark, inherited});
-            if (const int error = detail::restore_thread_affinity(caller_affinity); error != 0)
+    launch.store(Launch::run, std::memory_order_release);
+    if (!async) {
+        // Synchronous fallback: the caller becomes the last worker, its stop token wired as theirs. Its core pins this thread;
+        // the thread's affinity is put back however the core returns -- start_thread never throws (Huly QB-1083). It stayed on
+        // its core's CPU before, and every thread it started after inherited that one CPU.
+        const auto caller_affinity = detail::current_thread_affinity();
+        start_thread({it->first, it->second, *_shared_com, _sync_start, stop_token, signal_mark, inherited});
+        if (const int error = detail::restore_thread_affinity(caller_affinity); error != 0) {
+            try {
                 QB_LOG_WARN("[Main] the calling thread's affinity could not be put back: " << std::system_category().message(error));
-        } else {
-            // C++20: `qb::jthread` auto-joins on destruction. The worker is
-            // spawned with the stop_token captured by value so the lifetime
-            // of the token is tied to each thread — `Main::_stop_source` can
-            // request_stop() asynchronously at any moment during `~Main()`
-            // or `stop()` without fearing lifetime issues.
-            _cores[i] = qb::jthread(
-                [params = CoreSpawnerParameter{it.first, it.second, *_shared_com, _sync_start, stop_token, signal_mark, inherited}] {
-                    start_thread(params);
-                });
+            } catch (std::bad_alloc const &) {
+                QB_LOG_WARN("[Main] the calling thread's affinity could not be put back, error " << error);
+            }
         }
-        ++i;
-    }
-
-    if (async) {
+    } else {
         // The cores' own cadence at the barrier: one more competitor for a CPU while the last core initialises, it backs off.
         uint64_t ret = 0;
         wait_sync_start(_sync_start, _cores.size(), ret);

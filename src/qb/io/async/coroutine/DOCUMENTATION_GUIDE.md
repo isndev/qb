@@ -64,8 +64,8 @@ coro_scheduler().spawn(fn());   // valid only while fn outlives the spawned coro
 
 #### New preferred pattern — `spawn(Callable)` overload
 
-Both `CoroutineScheduler` and `coroutine_scope` expose a callable overload that wraps the lambda in an owning
-`invoke_owned_` / `owned_invoke_` coroutine (value parameter ⟹ always alive):
+Both `CoroutineScheduler` and `coroutine_scope` expose a callable overload that calls the lambda in the call and keeps it
+in a coroutine of their own for as long as its task runs (since 3.4, `std::bad_alloc` reaches who spawns):
 
 ```cpp
 // ✅ BEST — pass the lambda WITHOUT trailing ()

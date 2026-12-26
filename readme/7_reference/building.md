@@ -15,7 +15,7 @@ This page is the contributor-facing build reference. If you only want to *add qb
 |---|---|---|
 | C++ compiler | C++20-capable: GCC, Clang, Apple Clang, or MSVC. qb sets `QB_CXX_STANDARD=20` by default, accepts `QB_CXX_STANDARD=23`, and keeps `CMAKE_CXX_STANDARD_REQUIRED=ON` with extensions off. | `qb/cmake/qbConfig.cmake` |
 | CMake | 3.24 or newer. 3.24 is the floor because dependency resolution uses the `FetchContent` + `find_package` integration (`FIND_PACKAGE_ARGS`). The whole range is exercised, not just the newest: the qb-dev superproject's `cmake-floor` job configures qb on 3.24.4 and on 3.28.3, so the stock CMake of Ubuntu 24.04 LTS (3.28.3), Debian 12 (3.25.1) and RHEL 9 (3.26.5) stays inside the claim rather than merely being promised by it. Consuming qb's own `CMakePresets.json` needs 3.24 (schema v3); the qb-dev superproject's presets are schema v6 and need 3.25. | `qb/CMakeLists.txt:31`, `qb/CMakePresets.json:3-7` |
-| Threads | A POSIX threads (pthreads) implementation is required on non-Windows platforms; configuration fails with a fatal error if it is missing. | `qb/cmake/qbCompiler.cmake:596-599` |
+| Threads | A POSIX threads (pthreads) implementation is required on non-Windows platforms; configuration fails with a fatal error if it is missing. | `qb/cmake/qbCompiler.cmake:603-606` |
 | Git | Needed on the configure machine only when a fetchable dependency (GoogleTest, Google Benchmark, zlib) is absent from the system and is built from source. | see [cmake_dependencies.md](./cmake_dependencies.md) |
 
 Architectures: x86_64 and ARM64 (including Apple Silicon). The continuous integration matrix builds and tests every change on Linux (GCC, Clang / libstdc++) and macOS (Apple Clang / libc++). **Windows (MSVC / MSVC STL) is supported source but its CI job is currently disabled** — it is validated out of band before each release, so treat a Windows build as verified by you, not by this project's CI. An `await_suspend` of your own that can throw returns `bool` there, not `void`: MSVC unwinds the other form wrongly ([coroutines](../3_qb_io/coroutines.md#compiler-note--an-await_suspend-that-throws-under-msvc)). See [INSTALL.md](../../INSTALL.md#supported-toolchains) for the matrix.
@@ -100,7 +100,7 @@ cmake -DCMAKE_BUILD_TYPE=Debug -DQB_BUILD_TESTS=ON \
       -DQB_WITH_SSL=OFF -DQB_WITH_COMPRESSION=OFF -B build
 ```
 
-If `CMAKE_BUILD_TYPE` is not set, qb defaults it to `Release` — but only under three conditions, all three read off the same `if` (`qb/cmake/qbConfig.cmake:226-229`): qb must be the top-level project, `CMAKE_BUILD_TYPE` must actually be empty, and the generator must be single-config. An **embedded** qb leaves the parent's choice alone, and on a **multi-config** generator (Visual Studio, Ninja Multi-Config, Xcode) nothing is defaulted because `CMAKE_BUILD_TYPE` is not the knob — pick the configuration at build time with `--config`. qb also enables `CMAKE_EXPORT_COMPILE_COMMANDS` by default (for clangd / IDE tooling) unless a parent project already set it (`qbConfig.cmake:243-244`).
+If `CMAKE_BUILD_TYPE` is not set, qb defaults it to `Release` — but only under three conditions, all three read off the same `if` (`qb/cmake/qbConfig.cmake:227-230`): qb must be the top-level project, `CMAKE_BUILD_TYPE` must actually be empty, and the generator must be single-config. An **embedded** qb leaves the parent's choice alone, and on a **multi-config** generator (Visual Studio, Ninja Multi-Config, Xcode) nothing is defaulted because `CMAKE_BUILD_TYPE` is not the knob — pick the configuration at build time with `--config`. qb also enables `CMAKE_EXPORT_COMPILE_COMMANDS` by default (for clangd / IDE tooling) unless a parent project already set it (`qbConfig.cmake:244-245`).
 
 ## Build options
 
@@ -110,13 +110,13 @@ Pass these at configure time (`cmake -D<NAME>=<VALUE> ...`). Defaults and source
 
 | Option | Type / default | Effect |
 |---|---|---|
-| `CMAKE_BUILD_TYPE` | `Debug` \| `Release` \| `RelWithDebInfo` \| `MinSizeRel`; defaulted to `Release` **only** in a standalone, single-config configure | Standard CMake build configuration (`qbConfig.cmake:225-239`). The `Release` default is guarded on all three of top-level / empty / single-config (`qbConfig.cmake:227`); embedded or multi-config, qb sets nothing and the variable stays as the parent or the generator left it. |
-| `BUILD_SHARED_LIBS` / `QB_BUILD_SHARED_LIBS` | bool; `QB_BUILD_SHARED_LIBS` defaults to the value of `BUILD_SHARED_LIBS` (itself `OFF` unless set) | Build `qb-io`/`qb-core` (and modules) as shared objects instead of static. Setting `BUILD_SHARED_LIBS=ON` switches qb to shared; `QB_BUILD_SHARED_LIBS` is an explicit qb-only override (`qbConfig.cmake:125`). A **standalone** qb build is position-independent throughout (`CMAKE_POSITION_INDEPENDENT_CODE ON`, `qbConfig.cmake:290-292`); when qb is embedded via `add_subdirectory` that global is deliberately left alone, so the parent project's own setting governs. |
+| `CMAKE_BUILD_TYPE` | `Debug` \| `Release` \| `RelWithDebInfo` \| `MinSizeRel`; defaulted to `Release` **only** in a standalone, single-config configure | Standard CMake build configuration (`qbConfig.cmake:226-240`). The `Release` default is guarded on all three of top-level / empty / single-config (`qbConfig.cmake:228`); embedded or multi-config, qb sets nothing and the variable stays as the parent or the generator left it. |
+| `BUILD_SHARED_LIBS` / `QB_BUILD_SHARED_LIBS` | bool; `QB_BUILD_SHARED_LIBS` defaults to the value of `BUILD_SHARED_LIBS` (itself `OFF` unless set) | Build `qb-io`/`qb-core` (and modules) as shared objects instead of static. Setting `BUILD_SHARED_LIBS=ON` switches qb to shared; `QB_BUILD_SHARED_LIBS` is an explicit qb-only override (`qbConfig.cmake:125`). A **standalone** qb build is position-independent throughout (`CMAKE_POSITION_INDEPENDENT_CODE ON`, `qbConfig.cmake:297-299`); when qb is embedded via `add_subdirectory` that global is deliberately left alone, so the parent project's own setting governs. |
 | `QB_BUILD_TESTS` | bool; `ON` **standalone**, computed when embedded | Build the unit and system tests (GoogleTest). Gates GoogleTest resolution (`qbConfig.cmake:98`). The default is not a literal — `qbConfig.cmake:87-97` computes it: `ON` only when qb is the top-level project; under `add_subdirectory` it follows `BUILD_TESTING` when the parent defined it, and is `OFF` otherwise. |
 | `QB_BUILD_BENCHMARKS` | bool; `OFF` | Build performance benchmarks (Google Benchmark). Unconditionally `OFF` — this one really is a literal (`qbConfig.cmake:102`). |
 | `QB_BUILD_EXAMPLES` | bool; `ON` **standalone**, `OFF` embedded | Build the example applications (`qbConfig.cmake:111`, default computed at `qbConfig.cmake:87-97`). No `BUILD_TESTING` escape hatch here, unlike `QB_BUILD_TESTS`: an embedded qb is flatly `OFF` (`qbConfig.cmake:96`). |
-| `QB_BUILD_DOCS` | bool; `OFF` | Add the Doxygen documentation subdirectory (`qbConfig.cmake:122`, `CMakeLists.txt:317-319`). |
-| `QB_INSTALL` | bool; `ON` **standalone**, `OFF` embedded | Generate installation rules (`cmake --install`) (`qbConfig.cmake:130-134`, `CMakeLists.txt:324`). Same standalone/embedded split, for a different reason: an embedded qb that added its own `install()` rules would inject qb's headers and CMake package files into the *parent* project's `cmake --install`. A superproject that genuinely wants them passes `-DQB_INSTALL=ON`. |
+| `QB_BUILD_DOCS` | bool; `OFF` | Add the Doxygen documentation subdirectory (`qbConfig.cmake:122`, `CMakeLists.txt:324-326`). |
+| `QB_INSTALL` | bool; `ON` **standalone**, `OFF` embedded | Generate installation rules (`cmake --install`) (`qbConfig.cmake:130-134`, `CMakeLists.txt:331`). Same standalone/embedded split, for a different reason: an embedded qb that added its own `install()` rules would inject qb's headers and CMake package files into the *parent* project's `cmake --install`. A superproject that genuinely wants them passes `-DQB_INSTALL=ON`. |
 | `CMAKE_INSTALL_PREFIX` | path | Standard install root. |
 
 With `QB_BUILD_DOCS=ON`, Doxygen describes the **configured build** rather than a
@@ -156,9 +156,9 @@ toolchain is configured for that target.
 | Option | Type / default | Effect |
 |---|---|---|
 | `QB_SANITIZE` | string; empty (off) | Comma-separated sanitizer list applied to every qb/qbm/test target and its link step, e.g. `address,undefined`, `thread`, `memory`, `leak`. Use the `sanitize` / `sanitize-thread` presets. Incompatible with `QB_WITH_PROFILING`. Under g++ and clang the configure asks the compiler to compile one empty program with the value and warns, in the compiler's words, when it refuses it -- a name it does not know, a sanitizer it lacks for the target, a space in the list --; it stops nothing, the value goes to every unit of qb as it is written, and the build judges. Beside the value stand `CMAKE_CXX_FLAGS`, the configuration's flags, `QB_ENABLE_LTO`'s and what `add_compile_options()` gave the directory before qb was added; an option given to qb's targets once qb is added, by `add_definitions()`, by a generator expression or by a library of `link_libraries()` is not seen, so a value that wants it (clang's `cfi` wants `-flto`) warns and builds. qb gives its targets the sanitizers the list names and no other, and asks nothing of the link line of a program over them: give that program the same `-fsanitize=`. clang's `undefined` group held `vptr` through clang 20 and clang 21 took it out; the configure says so in one line, and `QB_SANITIZE=address,undefined,vptr` asks for the check. With clang on an ELF system every program that links qb's libraries then needs `-fsanitize=vptr` on its own link line -- without it the link stops at `__ubsan_vptr_type_cache` --, and clang refuses the check for a target of the MSVC ABI, beside `-fno-rtti` and beside `-fsanitize-minimal-runtime`. g++ keeps `vptr` in its group, and a program linked with `-fsanitize=address,undefined` over a qb built with the three links, runs and has the check's reports (`qbCompiler.cmake:915-933`). `leak` alone — clang's LeakSanitizer, on Linux — is held by a whole run: the whole suite, qb's and the qbm modules', runs under it with clang 19 (Debug, measured 2026-12-05) and none fails; the allocation-failure tests whose global `operator new` cannot link beside that runtime's are not built there, as under ThreadSanitizer and MemorySanitizer, and the sources that count allocations compile their counters out. g++'s `-fsanitize=leak` has not been run whole. **MSVC ships only AddressSanitizer**: `address` is honoured (build-wide, because MSVC cannot link mixed ASan/non-ASan objects), every other component is dropped with a warning naming it — so the `sanitize` preset's `undefined` and `vptr` do not run there (`qbConfig.cmake:204`, `qbCompiler.cmake:493-537`). Where the configuration has no debug information (Release, MinSizeRel) cl is given `/Z7` too: its C5072 warning — AddressSanitizer without debug information — is an error in GoogleTest's `/WX` targets and stopped such a build; and they link with `/DEBUG` under it, so a report names qb's frames instead of reading `module+offset` — with `/OPT:REF /OPT:ICF` beside it, which `/DEBUG` alone turns off: a frame in a function `/OPT:ICF` folded into an identical one may name that twin. With clang-cl, `QB_SANITIZE=address` — or `QB_DEBUG_MEMORY=ON`, which the refusal then names — is refused at configure: CMake links its objects without the runtime, and with the runtime named by hand its binaries do not run clean (a later thread's `thread_local` initializer writes into storage the MSVC C runtime had poisoned at an earlier thread's exit) — build the AddressSanitizer configuration with cl (the block that follows the compiler flags in `qbCompiler.cmake`). `sanitize-thread` and `coverage` are worse on Windows, because nothing here stops them: neither preset of `qb/CMakePresets.json` carries a `condition` (`clang-cl`'s, the one there is, names Windows), so both configure normally on MSVC and then quietly produce an *uninstrumented* build. `QB_SANITIZE=thread` is dropped with a warning (`qbCompiler.cmake:535-537`) and `QB_BUILD_COVERAGE` adds no flags and no report targets, also with a warning (`qbCompiler.cmake:555-556`, `qb/CMakeLists.txt:160,163`) — read the configure output before reporting a green Windows run as sanitized or covered. The qb-dev superproject *does* gate them: its `sanitize-thread` and `coverage` presets carry a `condition` on `hostSystemName != Windows`, so there they are unavailable rather than silent. |
-| `QB_DEBUG_MEMORY` | bool; `OFF` | Legacy alias: when `QB_SANITIZE` is empty, turns on `QB_SANITIZE=address,undefined` (`qbConfig.cmake:197,206-208`). With clang-cl it is refused at configure as `QB_SANITIZE=address` is, the refusal naming `QB_DEBUG_MEMORY`. |
-| `QB_BUILD_COVERAGE` | bool; `OFF` | gcov/lcov coverage instrumentation. Debug and non-Windows only; sets up `qb-coverage-run` plus the `qb-coverage`, `qb-coverage-xml` and `qb-coverage-html` report targets when `lcov`/`gcov` are found, qb is the top-level project **and the toolchain emits gcov-style counters** (`qbConfig.cmake:156`, `CMakeLists.txt:160-312`). On clang the instrumentation is LLVM source-based (`QB_COVERAGE_KIND` is `llvm`: `-fprofile-instr-generate -fcoverage-mapping`, so `.profraw` and no `.gcno`/`.gcda`), and those four names are created as **fail-fast stubs** instead — they exit non-zero in under a second naming the two real paths, rather than building the tree, running the whole suite and writing an empty report. |
-| `QB_DEBUG_ACTOR` | bool; `OFF` | Extra actor-system debug instrumentation; defines `QB_DEBUG_ACTOR=1` (`qbConfig.cmake:198,518-520`). |
+| `QB_DEBUG_MEMORY` | bool; `OFF` | Legacy alias: when `QB_SANITIZE` is empty, turns on `QB_SANITIZE=address,undefined` (`qbConfig.cmake:198,207-209`). With clang-cl it is refused at configure as `QB_SANITIZE=address` is, the refusal naming `QB_DEBUG_MEMORY`. |
+| `QB_BUILD_COVERAGE` | bool; `OFF` | gcov/lcov coverage instrumentation. Debug and non-Windows only; sets up `qb-coverage-run` plus the `qb-coverage`, `qb-coverage-xml` and `qb-coverage-html` report targets when `lcov`/`gcov` are found, qb is the top-level project **and the toolchain emits gcov-style counters** (`qbConfig.cmake:156`, `CMakeLists.txt:160-319`). On clang the instrumentation is LLVM source-based (`QB_COVERAGE_KIND` is `llvm`: `-fprofile-instr-generate -fcoverage-mapping`, so `.profraw` and no `.gcno`/`.gcda`), and those four names are created as **fail-fast stubs** instead — they exit non-zero in under a second naming the two real paths, rather than building the tree, running the whole suite and writing an empty report. |
+| `QB_DEBUG_ACTOR` | bool; `OFF` | Extra actor-system debug instrumentation; defines `QB_DEBUG_ACTOR=1` (`qbConfig.cmake:199,525-527`). |
 
 ### Dependency resolution
 
@@ -181,7 +181,7 @@ qb does not pin a generator; it uses whatever CMake selects or you request. `cma
 - **Visual Studio** (multi-config, e.g. `-G "Visual Studio 17 2022"`): pick the configuration at build time with `cmake --build build --config Release`. With a multi-config generator, `CMAKE_BUILD_TYPE` has no effect — pass `--config`.
 - **Ninja Multi-Config**: also multi-config; select with `--config` at build time.
 
-For multi-config generators, qb routes per-configuration outputs into the same `bin`/`lib` layout described below (`qbConfig.cmake:328-349`); test and benchmark executables are the exception, in `bin/tests/<CONFIG>` and `bin/benchmarks/<CONFIG>`, beside the runtime DLLs deployed for them on Windows.
+For multi-config generators, qb routes per-configuration outputs into the same `bin`/`lib` layout described below (`qbConfig.cmake:335-356`); test and benchmark executables are the exception, in `bin/tests/<CONFIG>` and `bin/benchmarks/<CONFIG>`, beside the runtime DLLs deployed for them on Windows.
 
 ## Build the code and run tests
 
@@ -204,7 +204,7 @@ ctest --test-dir build --output-on-failure
 A successful build produces the two libraries and, when enabled, the example, test, and benchmark executables.
 
 - **Libraries:** `qb-io` (asynchronous I/O and utilities) and `qb-core` (the actor engine, which depends on `qb-io`). Consumers link the namespaced aliases `qb::io` and `qb::core` (`CMakeLists.txt:113-117,123-133`). Shared builds carry the platform extension (`libqb-io.so`, `libqb-io.dylib`, `qb-io.dll`).
-- **Output directories:** unless a parent project has already chosen them, runtime artifacts go under `${CMAKE_BINARY_DIR}/bin` and libraries/archives under `${CMAKE_BINARY_DIR}/lib` (`qbConfig.cmake:314-316`). When qb is embedded via `add_subdirectory`, it does not override an output tree the parent already set.
+- **Output directories:** unless a parent project has already chosen them, runtime artifacts go under `${CMAKE_BINARY_DIR}/bin` and libraries/archives under `${CMAKE_BINARY_DIR}/lib` (`qbConfig.cmake:321-323`). When qb is embedded via `add_subdirectory`, it does not override an output tree the parent already set.
 - **Coverage targets** (`QB_BUILD_COVERAGE=ON`, Debug, non-Windows, qb top-level, gcov toolchain): `qb-coverage-run` — the one target that zeroes the counters and runs the suite — plus the report targets `qb-coverage`, `qb-coverage-xml`, `qb-coverage-html`, each ordered after it. Under LLVM instrumentation the same four names exist but refuse to run; use the qb-dev superproject's `coverage` target, which is LLVM-native.
 
 ## Install
@@ -219,15 +219,15 @@ cmake --build build --parallel
 cmake --install build --prefix /your/prefix    # omit --prefix for the system default
 ```
 
-The install (`CMakeLists.txt:324-487`) lays out. It records the resolved
+The install (`CMakeLists.txt:331-494`) lays out. It records the resolved
 `QB_BUILD_SHARED_LIBS` choice in its ABI fingerprint and honours `DESTDIR` staging for that
-file (`CMakeLists.txt:432-479`). Every rule below is emitted by the one shared
-helper `qb_install_package()` (`cmake/qbPackage.cmake:92-233`), which each qbm module calls with
+file (`CMakeLists.txt:439-486`). Every rule below is emitted by the one shared
+helper `qb_install_package()` (`cmake/qbPackage.cmake:92-234`), which each qbm module calls with
 the same arguments shape:
 
 - **Libraries** under `${CMAKE_INSTALL_LIBDIR}`, **runtime** under `${CMAKE_INSTALL_BINDIR}`, **headers** under `${CMAKE_INSTALL_INCLUDEDIR}` (GNU install dirs). The export set bundles `qb-io`, `qb-core`, and the bundled `qev`/`stduuid` targets so their names are rewritten under the `qb::` namespace in the dependency graph.
-- **CMake package files** under `${CMAKE_INSTALL_LIBDIR}/cmake/qb`: `qbTargets.cmake` (namespaced `qb::`), `qbConfig.cmake`, and a `qbConfigVersion.cmake` written with `COMPATIBILITY SameMajorVersion` (`CMakeLists.txt:405-416`, generated at `cmake/qbPackage.cmake:211-227`).
-- **Find modules for consumers:** `FindArgon2.cmake` is installed when the build resolved Argon2 (`QB_HAS_ARGON2`), `FindNgtcp2.cmake` when QUIC was enabled (`QB_HAS_QUIC`), `FindZstd.cmake` and `FindBrotli.cmake` with their codecs (`QB_HAS_ZSTD`, `QB_HAS_BROTLI`), so a downstream `find_package(qb)` can recreate the imported targets `qb::io` links transitively; `qbFoundLibraries.cmake` always, with which `qbConfig.cmake` searches again a library an update removed from the consumer's build directory (`CMakeLists.txt:357-372`; Huly QB-1201, see [cmake_dependencies.md](./cmake_dependencies.md)).
+- **CMake package files** under `${CMAKE_INSTALL_LIBDIR}/cmake/qb`: `qbTargets.cmake` (namespaced `qb::`), `qbConfig.cmake`, and a `qbConfigVersion.cmake` written with `COMPATIBILITY SameMajorVersion` (`CMakeLists.txt:412-423`, generated at `cmake/qbPackage.cmake:212-228`).
+- **Find modules for consumers:** `FindArgon2.cmake` is installed when the build resolved Argon2 (`QB_HAS_ARGON2`), `FindNgtcp2.cmake` when QUIC was enabled (`QB_HAS_QUIC`), `FindZstd.cmake` and `FindBrotli.cmake` with their codecs (`QB_HAS_ZSTD`, `QB_HAS_BROTLI`), so a downstream `find_package(qb)` can recreate the imported targets `qb::io` links transitively; `qbFoundLibraries.cmake` always, with which `qbConfig.cmake` searches again a library an update removed from the consumer's build directory (`CMakeLists.txt:364-379`; Huly QB-1201, see [cmake_dependencies.md](./cmake_dependencies.md)).
 
 Downstream then consumes the installed copy with `find_package`:
 
@@ -238,12 +238,12 @@ target_link_libraries(my_app PRIVATE qb::core qb::io)
 
 The two supported integration modes — embed via `add_subdirectory(qb)` or consume an installed copy via `find_package(qb)` — both expose `qb::core` and `qb::io` (`CMakeLists.txt:24-28`). The embed mode is covered in [INSTALL.md](../../INSTALL.md#embed-the-source-tree).
 For an embedded consumer, qb also exports the **resolved** `QB_HAS_ZSTD` and
-`QB_HAS_BROTLI` flags to the parent (`CMakeLists.txt:533-537`). Thus a parent
+`QB_HAS_BROTLI` flags to the parent (`CMakeLists.txt:540-544`). Thus a parent
 `qb_add_executable(... REQUIRES zstd)` or `REQUIRES brotli` is registered when
 the corresponding codec was built, and omitted when it was not
-(`cmake/qbFunctions.cmake:425-435`).
+(`cmake/qbFunctions.cmake:432-442`).
 The installed `qbConfig.cmake`, generated from the
-[feature template](../../cmake/qbConfig.cmake.in) (`CMakeLists.txt:410-414`),
+[feature template](../../cmake/qbConfig.cmake.in) (`CMakeLists.txt:417-421`),
 supplies the same feature answers to `find_package(qb)` consumers.
 
 ### Link-time configuration fingerprint
@@ -409,7 +409,7 @@ the tail of `<qb/core/VirtualCore.h>` (they were `Actor.tpp` through 2.6.0), bec
 complete `qb::VirtualCore`. Including `VirtualCore.h` directly supplies those bodies and is
 covered by an installed-entry-point link test. The umbrellas remain the usual entry points:
 `VirtualCore.h` also brings `<windows.h>`, `WIN32_LEAN_AND_MEAN` and `NOMINMAX` into a TU.
-<!-- src: qb/src/qb/core/VirtualCore.h:1511-1515; qb/scripts/installed-entry-points/qb_core_VirtualCore_h.cpp:21-42 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1541-1545; qb/scripts/installed-entry-points/qb_core_VirtualCore_h.cpp:21-42 -->
 
 `<qb/main.h>` was on the wrong side of that table until 3.0.0.
 

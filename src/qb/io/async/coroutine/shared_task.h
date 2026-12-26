@@ -200,22 +200,23 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            foreign.prepare(h);
-            // Same safety check — if the state is null, the caller
-            // `co_await`ed an invalid handle. Fail loudly rather than
-            // silently corrupt.
-            if (!s) {
-                throw std::logic_error("co_await on default-constructed shared_task<T>");
-            }
-            if (s->is_done()) {
+            foreign.start(h, [this, h] {
+                // Same safety check — if the state is null, the caller
+                // `co_await`ed an invalid handle. Fail loudly rather than
+                // silently corrupt.
+                if (!s) {
+                    throw std::logic_error("co_await on default-constructed shared_task<T>");
+                }
+                if (s->is_done()) {
+                    _parked = h;
+                    schedule_via_current(h);
+                    return;
+                }
+                // Pre-reserved capacity (see state::state) makes push_back
+                // effectively noexcept for the common case.
+                s->_waiters.push_back(h);
                 _parked = h;
-                schedule_via_current(h);
-                return true;
-            }
-            // Pre-reserved capacity (see state::state) makes push_back
-            // effectively noexcept for the common case.
-            s->_waiters.push_back(h);
-            _parked = h;
+            });
             return true;
         }
 
@@ -357,17 +358,18 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            foreign.prepare(h);
-            if (!s) {
-                throw std::logic_error("co_await on default-constructed shared_task<void>");
-            }
-            if (s->is_done()) {
+            foreign.start(h, [this, h] {
+                if (!s) {
+                    throw std::logic_error("co_await on default-constructed shared_task<void>");
+                }
+                if (s->is_done()) {
+                    _parked = h;
+                    schedule_via_current(h);
+                    return;
+                }
+                s->_waiters.push_back(h);
                 _parked = h;
-                schedule_via_current(h);
-                return true;
-            }
-            s->_waiters.push_back(h);
-            _parked = h;
+            });
             return true;
         }
         void

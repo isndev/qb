@@ -131,11 +131,14 @@ private:
             // frame went with it. Ended here rather than by the member's own destructor, which runs
             // after this body and then finds the slot empty.
             producer.end();
-            // Every element still buffered carries a permit its consumer will never release now.
-            if (sem)
-                while (buffer->try_recv())
-                    sem->release();
+            if (!buffer)
+                return;
             buffer->close();
+            // Every element still buffered carries a permit its consumer will never release now. Counted, not received: they end
+            // with the buffer, and none is moved.
+            if (sem)
+                for (auto count = buffer->size(); count; --count)
+                    sem->release();
         }
     };
 

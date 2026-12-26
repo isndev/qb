@@ -30,6 +30,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -106,14 +107,11 @@ class VirtualCore : detail::service_registry_seal {
     QB_ABI_ANCHOR static inline std::atomic<ServiceId> _nb_service{0};
     QB_ABI_ANCHOR static inline std::size_t            _live_cores = 0;
     friend struct detail::service_registry_seal;
-    /// `TypeId` of a tag -> its `ServiceId`, one map per process: an image whose own `registerIndex<Tag>()` slot is
+    /// `TypeId` of a tag -> its `ServiceId`, one table per process: an image whose own `registerIndex<Tag>()` slot is
     /// still 0 finds there the id another image drew, instead of drawing a second one for the same tag.
-    QB_ABI_ANCHOR static qb::unordered_map<TypeId, ServiceId> &
-    getServices() {
-        static qb::unordered_map<TypeId, ServiceId> service_ids;
-        return service_ids;
-    }
-    /// Guards the registry. A magic static: safe to call from any TU's static initialiser.
+    /// The whole domain of the tags, so that a registration asks for no memory; read and written under `servicesMutex()`.
+    QB_ABI_ANCHOR static inline std::array<ServiceId, std::size_t{1} << 16> _services{};
+
     QB_ABI_ANCHOR static std::mutex &
     servicesMutex() noexcept {
         static std::mutex mtx;
@@ -162,7 +160,7 @@ private:
                                                             void *) noexcept;
     friend std::ptrdiff_t           detail::activation_waiters(qb::ActorId) noexcept; // an entry's waiters, -1 for none (tests)
     // A self-ask is refused in its actor's onInit(), and tells its request from its answer by the dispatch count (QB-1100).
-    friend bool detail::ask_self_begin(std::uint64_t, detail::ask_slot &) noexcept;
+    friend bool detail::ask_self_begin(std::uint64_t, detail::ask_slot &);
     friend bool detail::ask_self_arrival(std::uint64_t, detail::ask_slot &, Event &) noexcept;
     friend class CoroContext;
     friend class Service;
@@ -201,7 +199,6 @@ private:
      * never in the vector being walked (see `_actor_remove_batch`).
      */
     using RemoveActorList = allocator::detail::region_stack<ActorId>;
-    using DyingActorSet   = qb::unordered_set<ActorId>;
 
     using AvailableIdList = detail::ActorIdPool;
 
@@ -344,6 +341,11 @@ private:
         std::uint64_t ticket;
     };
 
+    // The messages of the death watch are the only ones whose sender has an answer to a pipe that cannot grow: it keeps them.
+    template <typename T>
+    static constexpr bool watch_message =
+        std::is_same_v<T, detail::WatchDown> || std::is_same_v<T, detail::WatchRequest> || std::is_same_v<T, detail::UnwatchRequest>;
+
     template <typename _Control>
     class WatchControlResolver final : public router::memh<Event>::IEventResolver {
         VirtualCore &_core;
@@ -464,6 +466,7 @@ private:
         qb::io::async::task<bool>             init;                ///< owns the suspended onInit frame
         std::uint64_t                         deadline_ns = 0;     ///< monotonic deadline, `qb::detail::mono_nanos()` (0 = none)
         bool                                  cancelling  = false; ///< deadline fired → scope cancelled, awaiting unwind
+        bool                                  dying       = false; ///< killed with a suspended frame
         std::vector<std::vector<EventBucket>> stash;               ///< FIFO of byte-copied inbound unicast events
         /// The `ready_async` waiters on this activation (Huly QB-62): intrusive nodes living in the waiting coroutines'
         /// frames, fired -- unlinked first -- by whichever path ends the activation (`__fire_activation_waiters__`), else
@@ -483,6 +486,7 @@ private:
             : init(std::move(rhs.init))
             , deadline_ns(rhs.deadline_ns)
             , cancelling(rhs.cancelling)
+            , dying(rhs.dying)
             , stash(std::move(rhs.stash)) {
             take_waiters(rhs);
         }
@@ -493,6 +497,7 @@ private:
                 init        = std::move(rhs.init);
                 deadline_ns = rhs.deadline_ns;
                 cancelling  = rhs.cancelling;
+                dying       = rhs.dying;
                 stash       = std::move(rhs.stash);
                 take_waiters(rhs);
             }
@@ -518,8 +523,10 @@ private:
                 waiters->link = &waiters;
         }
     };
-    detail::ordered_table<ActorId, Activation, 0> _activating;       ///< in the order the activations began (Huly QB-1284)
-    DyingActorSet                                 _dying_with_frame; ///< killed while their onInit frame was still suspended
+    detail::ordered_table<ActorId, Activation, 0> _activating; ///< in the order the activations began (Huly QB-1284)
+    // The stopped cores some watch of this one is still to be answered for (`__on_core_stopping__`): cold. It stands here
+    // to give the members below, which every pass reads, the offsets they were measured at.
+    CoreIdBitSet _pending_stops;
 
 public:
     /// Per-actor stash cap: the events an Activating actor holds; the next one fails its activation.
@@ -645,10 +652,10 @@ private:
     // Death watch (Huly QB-51). `_watchers_of`: who watches each actor of this core, from any core, as they registered. `_watching`: the
     // watches each actor of this core holds open, on any core, as it opened them -- one per watch, closed by its one answer, by `unwatch()`
     // or by the watcher's removal; each found by its two ids (QB-1284). Touched by the watch calls, the control events and a removal.
-    detail::watcher_table<ActorId, std::uint64_t, qb::unordered_map> _watchers_of;
-    detail::open_watches<ActorId, std::uint64_t, qb::unordered_map>  _watching;
-    std::uint64_t                                                    _watch_tickets = 0;     ///< the last ticket a watch of this core got
-    bool                                                             _tearing_down  = false; ///< terminal teardown refuses new actors
+    detail::watcher_table<ActorId, std::uint64_t, qb::unordered_map, std::uint64_t> _watchers_of;
+    detail::open_watches<ActorId, std::uint64_t, qb::unordered_map>                 _watching;
+    std::uint64_t _watch_tickets = 0;     ///< the last ticket a watch of this core got
+    bool          _tearing_down  = false; ///< terminal teardown refuses new actors
     /// The tick phase's snapshot of `_callback_list` (Huly QB-257): a tick handler may register or
     /// unregister actors during the dispatch (`addRefActor`), so the dispatch walks a copy. A member rather
     /// than the `thread_local` it was in the loop, whose guard and destructor registration were a TLS derivation
@@ -669,9 +676,13 @@ private:
         killing const *outer;
     };
     killing const *_killing = nullptr; ///< the innermost of them
+    /// Armed while a message of the death watch is owed to a pipe that could not grow (`__retry_later__`).
+    detail::request_deadline _watch_retry;
+    bool                     _pending_withdrawals = false; ///< a watch of `_watching` has the ticket 0: withdrawn, its core not told
     // !Members
 
-    VirtualCore(CoreId id, SharedCoreCommunication &engine) noexcept;
+    /// What it is refused fails the start (`Main::start_thread`).
+    VirtualCore(CoreId id, SharedCoreCommunication &engine);
     ~VirtualCore() noexcept;
 
     /**
@@ -687,7 +698,9 @@ private:
      * @brief Generate a new actor ID
      * @return Newly generated actor ID for use within this core
      */
+    /// An invalid id when there is no slot, or no memory for one: nothing is reserved then.
     [[nodiscard]] ActorId __generate_id__() noexcept;
+    /// The same for a service of this tag.
     [[nodiscard]] ActorId __generate_service_id__(ServiceId tag) noexcept;
 
     // Event Management
@@ -697,7 +710,7 @@ private:
     static void __write_subscription_log__(_Actor &actor, char const *file, char const *function, std::uint32_t line) noexcept;
 #endif
     template <typename _Event, typename _Actor>
-    void registerEvent(_Actor &actor) noexcept;
+    void registerEvent(_Actor &actor);
     template <typename _Event, typename _Actor>
     void unregisterEvent(_Actor &actor) noexcept;
     void unregisterEvents(ActorId id) const noexcept;
@@ -755,7 +768,8 @@ private:
     /// The tick phase (`qb::ICallback`), out of the pass's loop (Huly QB-257): one `LoopEvent`, the snapshot,
     /// the dispatch. True when a tick killed an actor. Not inlined: that is the point.
     [[nodiscard]] QB_NOINLINE bool __tick__();
-    /// The reap of `_actor_to_remove`, out of the pass's loop: true once the last actor is gone.
+    /// The reap of `_actor_to_remove`, out of the pass's loop: true once the last actor is gone. The batch is walked by index:
+    /// an actor admitted by a destructor may move its storage.
     [[nodiscard]] QB_NOINLINE QB_COLD bool __reap__() noexcept;
     //! Workflow
 
@@ -765,7 +779,8 @@ private:
      * @param actor Actor to initialize
      * @param doInit Whether to call the actor's init method
      * @pre appendActor has verified the actor's reserved identity, which is immutable.
-     * @return True if initialization succeeded or is pending, false if it failed
+     * @return True if initialization succeeded or is pending, false if it failed; refused the memory of its frame or of its
+     *         activation, it failed.
      */
     [[nodiscard]] bool initActor(Actor &actor, bool doInit) noexcept;
     /*!
@@ -779,6 +794,7 @@ private:
     /// Destroy an actor; `reason` is what its watchers are told (Huly QB-51).
     void removeActor(ActorId id, DownReason reason = DownReason::killed) noexcept;
     // Called only for an activating id; false defers teardown until its init frame completes.
+    /// The deferral is a mark in the activation itself, so that it asks for no memory.
     [[nodiscard]] QB_NOINLINE bool __prepare_activating_removal__(ActorId id) noexcept;
 
     // --- Asynchronous initialization driver (the *Activating* phase) ---------
@@ -794,8 +810,9 @@ private:
      *          exception is reported as `ReadyFalse` (init failure).
      */
     [[nodiscard]] InitOutcome __drive_init__(Actor &actor, qb::io::async::task<bool> &init) noexcept;
-    /// Move a suspended `onInit()` frame into the Activating set (+arm deadline, flip phase).
-    void __begin_activation__(Actor &actor, qb::io::async::task<bool> &&init) noexcept;
+    /// Move a suspended `onInit()` frame into the Activating set (+arm deadline, flip phase). Refused its entry, it throws with
+    /// the frame still the caller's.
+    void __begin_activation__(Actor &actor, qb::io::async::task<bool> &&init);
     /// True iff `id` is currently Activating (or dying with a still-live onInit frame).
     [[nodiscard]] bool __is_activating__(ActorId id) const noexcept;
     /// True iff `id`'s `onInit()` has not completed: it runs right now (driven by `__drive_init__`) or it is
@@ -810,7 +827,7 @@ private:
     [[nodiscard]] QB_NOINLINE QB_COLD qb::duration __activation_park_cap__(qb::duration cap) const noexcept;
     /// Byte-copy a gated inbound unicast event into the destination actor's FIFO stash.
     /// @return true if the event was taken into the stash (ownership transferred — the caller must
-    ///         NOT dispose the original); false if it was dropped (cap overflow) and the caller
+    ///         NOT dispose the original); false if it was dropped (cap overflow, or no memory for it) and the caller
     ///         must `_router.dispose()` the original to free a non-trivial payload.
     /// Out of line on purpose: since its overflow log became a `__dead_letter__` call (Huly QB-163)
     /// it is small enough for MSVC to inline into `__receive_events__`, whose loop then spilled its
@@ -828,23 +845,33 @@ private:
     [[nodiscard]] QB_NOINLINE QB_COLD DeadLetterReason __undelivered_reason__(ActorId dest) const noexcept;
     /// Every dead letter of this core, all reasons: the sum `CoreStats::dead_letters` is documented as.
     [[nodiscard]] QB_NOINLINE QB_COLD std::uint64_t __dead_letter_count__() const noexcept;
+    /// Send the request of a watch just opened, or its answer when no core can hold the target; what is thrown leaves the open
+    /// watch to the caller to close.
+    void __post_watch__(ActorId watcher, ActorId target, std::uint64_t ticket);
+    void __retry_later__() noexcept;
+    void __retry_watches__() noexcept;
+    bool __post_down__(ActorId watcher, ActorId target, DownReason reason, std::uint64_t ticket) noexcept;
+    bool __withdraw__(ActorId watcher, ActorId target, std::uint64_t &ticket) noexcept;
+    void __finish_withdrawals__() noexcept;
     /// Death watch (Huly QB-51), on the watcher's core: open the watch -- one record, answered once
     /// -- and register it with the target's core, directly when it is this one and by a
-    /// `detail::WatchRequest` otherwise; answer it at once when no core can hold the target.
-    QB_NOINLINE QB_COLD void __watch__(ActorId watcher, ActorId target) noexcept;
+    /// `detail::WatchRequest` otherwise; answer it at once when no core can hold the target. Refused its memory, it throws and
+    /// the watch is not open.
+    QB_NOINLINE QB_COLD void __watch__(ActorId watcher, ActorId target);
     /// Close a watch `__watch__` opened and withdraw it from the target's core; a no-op for a
     /// watch not open (never opened, or answered already).
     QB_NOINLINE QB_COLD void __unwatch__(ActorId watcher, ActorId target) noexcept;
     /// On the target's core: register the watch, or answer it (`DownReason::unknown`) when no actor
-    /// holds `target`.
-    QB_NOINLINE QB_COLD void __register_watch__(ActorId target, ActorId watcher, std::uint64_t ticket) noexcept;
+    /// holds `target`. Refused its memory, it throws: to `watch()` on the same core; from a request of another core, out of the
+    /// dispatch, as any handler.
+    QB_NOINLINE QB_COLD void __register_watch__(ActorId target, ActorId watcher, std::uint64_t ticket);
     /// On the target's core: forget `watcher`.
     QB_NOINLINE QB_COLD void __unregister_watch__(ActorId target, ActorId watcher) noexcept;
     /// On the watcher's core: the answer to a watch (`detail::WatchDown`) -- close the watch and
     /// deliver its `DownEvent`, or drop the answer when that watch is not open any more.
     QB_NOINLINE QB_COLD void __on_watch_down__(ActorId watcher, ActorId target, DownReason reason, std::uint64_t ticket);
     /// On every core still running: `core` has stopped -- answer the watches still open on it.
-    QB_NOINLINE QB_COLD void __on_core_stopping__(CoreId core) noexcept;
+    QB_NOINLINE QB_COLD void __on_core_stopping__(CoreId core);
     /// After a core's thread is done with it -- the core marked stopped, then destroyed with its
     /// actors, whatever ended it: a normal stop, a failed start, an exception that unwound it --
     /// tell the cores still running that watched one of its actors (`detail::CoreStopping`).
@@ -864,7 +891,7 @@ private:
     /// Cold (the signal generation moved): one `SignalEvent` per signal raised since this core's last
     /// scan, in ascending signum order, and the cooperative stop's synthetic SIGINT once. Returns the
     /// generation scanned, for the pass's register copy.
-    QB_NOINLINE QB_COLD unsigned int __deliver_signals__() noexcept;
+    QB_NOINLINE QB_COLD unsigned int __deliver_signals__();
     //! Actor Management
 
 private:
@@ -925,6 +952,7 @@ private:
      */
     [[nodiscard]] bool isActorAlive(ActorId id) const noexcept;
 
+    /// Asks for no memory: both queues have room for every actor admitted (`__reserve_removals__`).
     void killActor(ActorId id) noexcept;
     /**
      * @brief The registry lookup: the actor registered on THIS core under exactly `id`.
@@ -959,11 +987,12 @@ private:
     }
 
     [[nodiscard]] ActorId __resolve_destination__(ActorId id) const noexcept;
+    void                  __reserve_removals__(std::size_t count);
     void                  __prepare_actor_slot__(ActorId id);
     void                  __install_id_pool__(detail::ActorIdPool &pool);
 
     template <typename _Actor>
-    void registerCallback(_Actor &actor) noexcept;
+    void registerCallback(_Actor &actor);
     void __unregisterCallback(ActorId id) noexcept;
     void unregisterCallback(ActorId id) noexcept;
 
@@ -1025,7 +1054,7 @@ private:
      * @return Reference to the created and pushed event
      */
     template <typename T, typename... _Init>
-    T &push(ActorId dest, ActorId source, _Init &&...init) noexcept;
+    T &push(ActorId dest, ActorId source, _Init &&...init) noexcept(!watch_message<T>);
     //! Event Api
 
 public:
@@ -1119,7 +1148,7 @@ template <typename _Event, typename _Actor>
 QB_NOINLINE
 #endif
     void
-    VirtualCore::registerEvent(_Actor &actor) noexcept {
+    VirtualCore::registerEvent(_Actor &actor) {
     // Never subscribe an actor that failed id allocation (service-id pool
     // exhausted -> __generate_id__ returned NotFound). Its constructor still
     // runs registerEvent for the default events, but appendActor() rejects it
@@ -1264,12 +1293,17 @@ VirtualCore::getService() const noexcept {
 
 template <typename _Actor>
 void
-VirtualCore::registerCallback(_Actor &actor) noexcept {
+VirtualCore::registerCallback(_Actor &actor) {
     // Same guard as registerEvent: an actor that failed id allocation must not
     // leave a callback entry keyed by its NotFound id (it is about to be
     // destroyed by appendActor()). A killed actor ticks no more, one whose onInit() has yet to end included.
     if (unlikely(!actor.id().is_valid() || !actor.is_alive()))
         return;
+    if (_callback_list.size() == _callback_list.capacity()) {
+        if (_actor_callbacks.find(actor.id()) != _actor_callbacks.end())
+            return;
+        allocator::detail::region_reserve(_callback_list, _callback_list.size() + 1, ActorId::BroadcastSid);
+    }
     auto [it, inserted] = _actor_callbacks.insert({actor.id(), _callback_list.size()}); // the place its entry takes below
     if (inserted) {
         // Maintain the flat snapshot for the workflow loop (2.6).
@@ -1347,7 +1381,7 @@ VirtualCore::broadcast(ActorId const source, _Init &&...init) noexcept {
 
 template <typename T, typename... _Init>
 T &
-VirtualCore::push(ActorId const dest, ActorId const source, _Init &&...init) noexcept {
+VirtualCore::push(ActorId const dest, ActorId const source, _Init &&...init) noexcept(!watch_message<T>) {
     // THE enqueue funnel for Actor::push / to().push / reply / forward: guarantee this type can
     // be freed on any drop path even if no actor ever subscribes to it. See Pipe.h.
     router::ensure_disposer<Event, T>();
@@ -1452,13 +1486,12 @@ inline const ServiceId ServiceActor<Tag>::ServiceIndex = Actor::registerIndex<Ta
 // entity in the program, which is the identity-duplication class this release spent a whole
 // step fixing (see qb/utility/abi.h).
 // ============================================================================================
-#include <cassert> // carried from Actor.tpp; vestigial there too, kept so the move drops nothing
 
 namespace qb {
 
 template <callback_type _Actor>
 void
-Actor::registerCallback(_Actor &actor) const noexcept {
+Actor::registerCallback(_Actor &actor) const {
     VirtualCore::_handler->registerCallback(actor);
 }
 
@@ -1470,7 +1503,7 @@ Actor::unregisterCallback(_Actor &actor) const noexcept {
 
 template <event_type _Event, actor_type _Actor>
 void
-Actor::registerEvent(_Actor &actor) const noexcept {
+Actor::registerEvent(_Actor &actor) const {
     VirtualCore::_handler->registerEvent<_Event>(actor);
 }
 
@@ -1522,7 +1555,7 @@ Actor::send(ActorId const &dest, _Args &&...args) const noexcept {
 
 template <typename _Event, typename... _Args>
 _Event
-Actor::build_event(ActorId const source, _Args &&...args) const noexcept {
+Actor::build_event(ActorId const source, _Args &&...args) const {
     _Event event{std::forward<_Args>(args)...};
     VirtualCore::fill_event(event, id(), source);
     return event;
@@ -1618,14 +1651,19 @@ Actor::resolve_ask(E &e) const noexcept {
 namespace detail {
 
 /**
- * @brief RAII guard that decrements the actor's active-coroutine census when a
- *        wrapper frame completes or is destroyed (even after the owning actor is
+ * @brief RAII guard: one more in the actor's active-coroutine census while a wrapper frame lives, from the call that
+ *        spawns it until it completes or is destroyed (even after the owning actor is
  *        gone — the handle keeps the cell alive). Shared by both spawn wrappers so
- *        the decrement logic lives in one place. Same thread as the increment in
- *        `Actor::spawn*`, by construction (`detail::coro_census`), hence no atomic.
+ *        the count lives in one place. One thread, by construction (`detail::coro_census`), hence no atomic.
  */
 struct coro_count_guard {
     coro_census_ref c;
+    explicit coro_count_guard(coro_census_ref census) noexcept
+        : c(std::move(census)) {
+        ++c->active;
+    }
+    coro_count_guard(coro_count_guard const &)            = delete;
+    coro_count_guard &operator=(coro_count_guard const &) = delete;
     ~coro_count_guard() {
         --c->active;
     }
@@ -1677,9 +1715,12 @@ void report_unhandled_coroutine_exception(ActorId owner, char const *api, std::e
 template <typename Func>
 qb::io::async::task<void>
 actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counter) {
-    coro_count_guard guard{std::move(counter)};
+    coro_count_guard              guard{std::move(counter)};
+    qb::io::async::detail::called made{func, ctx}; // in the call that spawns: refused its memory, it leaves from here
     try {
-        co_await func(ctx);
+        co_await made;
+        if constexpr (!decltype(made)::is_task)
+            co_await made.answer();
     } catch (const qb::io::async::cancelled_error &) {
         // A detached coroutine joined no scope, so this can only come from a token the user
         // manages themselves — their control flow, not a failure. Silent, as it already was.
@@ -1698,9 +1739,12 @@ actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counter) {
 template <typename Func, typename Ctx>
 qb::io::async::task<void>
 actor_scoped_coro_wrapper(Func func, Ctx ctx, coro_census_ref counter) {
-    coro_count_guard guard{std::move(counter)};
+    coro_count_guard              guard{std::move(counter)};
+    qb::io::async::detail::called made{func, ctx}; // as in `actor_coro_wrapper`
     try {
-        co_await func(ctx);
+        co_await made;
+        if constexpr (!decltype(made)::is_task)
+            co_await made.answer();
     } catch (const qb::io::async::cancelled_error &) {
         // Expected on actor-scope cancellation (kill/destroy) — swallow.
     } catch (...) {
@@ -1730,12 +1774,11 @@ Actor::spawn_detached(std::string_view name, Func &&func) const {
     __resolve_coro_scheduler__();
     __ensure_coro_counter__(); // lazily allocate the shared census on first use.
 
-    ++active_coroutines_->active;
     CoroContext ctx(this);
 
     // actor_coro_wrapper takes func BY VALUE → stored in the coroutine frame.
-    // The scheduler takes ownership of the wrapper task's handle via spawn(); an empty name stores nothing.
-    coro_scheduler_->spawn(name, detail::actor_coro_wrapper(std::forward<Func>(func), ctx, active_coroutines_));
+    // The scheduler takes ownership of the wrapper task's handle; an empty name stores nothing.
+    qb::io::async::detail::spawn_called(*coro_scheduler_, name, detail::actor_coro_wrapper(std::forward<Func>(func), ctx, active_coroutines_));
 }
 
 template <typename Func>
@@ -1745,13 +1788,13 @@ Actor::spawn(std::string_view name, Func &&func) const {
     __ensure_coro_scope__(); // lazily allocate the real cancellation token on first use.
     __ensure_coro_counter__();
 
-    ++active_coroutines_->active;
     // ScopedCoroContext carries the actor id + a copy of the scope token; the wrapper
     // stores it by value in the coroutine frame, so the token's shared state safely
     // outlives the actor.
     ScopedCoroContext ctx(this, _coro_scope);
 
-    coro_scheduler_->spawn(name, detail::actor_scoped_coro_wrapper(std::forward<Func>(func), std::move(ctx), active_coroutines_));
+    qb::io::async::detail::spawn_called(*coro_scheduler_, name,
+                                        detail::actor_scoped_coro_wrapper(std::forward<Func>(func), std::move(ctx), active_coroutines_));
 }
 
 namespace detail {

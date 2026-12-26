@@ -83,15 +83,21 @@ struct channel_select_state {
     detail::queued_wait     wait{};
 
     void
-    resolve(size_t idx, std::any v, bool ch_closed = false) {
+    resolve(size_t idx, std::any v, bool ch_closed = false) noexcept {
         if (!resolved) {
-            resolved = true;
-            winner   = idx;
-            value    = std::move(v);
-            closed   = ch_closed;
-            if (outer)
-                wake(std::exchange(outer, {}));
+            value  = std::move(v);
+            closed = ch_closed;
+            resolved_by(idx);
         }
+    }
+
+    /// Channel @p idx is the one, `value` already in place.
+    void
+    resolved_by(size_t idx) noexcept {
+        resolved = true;
+        winner   = idx;
+        if (outer)
+            wake(std::exchange(outer, {}));
     }
 
     void
@@ -111,13 +117,6 @@ struct channel_waiter_census {
     std::size_t selects{0};   ///< parked `select()` and `recv_for()` registrations
 };
 
-namespace detail {
-/// Whether the move of a `T` that hands over a parked sender's value cannot throw. Not a constant of `channel<T>`: MSVC
-/// evaluates such a constant with the class, and a class may name a `channel<T>` whose `T` is completed later.
-template <typename T>
-inline constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
-} // namespace detail
-
 /**
  * @brief Multi-Producer Single-Consumer channel
  * @tparam T Type of values passed through the channel. A copy or a move of `T` that throws while a value is handed
@@ -127,9 +126,14 @@ inline constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
  *           returns) is told to that receive, and the value ends with it; `try_recv()`'s first move, before the pop,
  *           leaves the value first in line if it throws. An allocation the channel makes during a hand-off -- the
  *           `std::any` of a `select()` / `recv_for()` waiter, for a `T` it cannot hold inline -- that fails is told to
- *           the waiter for a `T` that moves without throwing, to the sender for one whose move may throw; nothing is
- *           lost in either. One limit: a reclaimed receive gives its value back from its destructor, where a move that
- *           throws, or the growth of the buffer it is put back into (any `T`), ends the program.
+ *           the sender, and the waiter keeps its place. A `select()` woken for a value that came back builds its
+ *           `std::any` when it resumes, or in the next receive if that one comes first: refused there, that receive
+ *           throws, and the value stays first in line, for the `select()`.
+ *
+ * A receive that parks reserves first the slot its value would come back to: reclaimed before it reads the value, it
+ * hands it to the next receive, or puts it back in that slot, for a `select()` to build its `std::any` from when it
+ * resumes (Huly QB-1284). Giving back a `T` that moves without throwing asks for no memory and cannot fail; one whose
+ * move may throw is copied where it can be, and if that throws too the value ends there, alone.
  *
  * Channels enable communication between coroutines without explicit locks.
  * Multiple producers can send values; a single consumer receives them.
@@ -163,6 +167,32 @@ inline constexpr bool handoff_nothrow = std::is_nothrow_move_constructible_v<T>;
  */
 template <typename T>
 class channel {
+    template <typename...>
+    friend class channel_select_awaiter;
+    template <typename>
+    friend class channel_select_vector_awaiter;
+
+    // Room for one value more, the slots receives reserved left free.
+    void
+    ensure_room() {
+        if (_buffer.size() == _free_slots) [[unlikely]]
+            add_slots();
+    }
+
+    QB_NOINLINE void
+    add_slots() {
+        auto const slots = _buffer.capacity();
+        _buffer.grow();
+        _free_slots += _buffer.capacity() - slots;
+    }
+
+    // A receive about to park: the slot its value comes back to, should it never be read.
+    void
+    reserve_return() {
+        ensure_room();
+        --_free_slots;
+    }
+
 public:
     /**
      * @brief Create a channel with given capacity
@@ -194,26 +224,48 @@ public:
      *        awaiter embeds one, so parking allocates nothing and leaving -- a hand-off, a timeout, a close, a
      *        reclaim -- unlinks it in O(1) wherever it sits. A node must not move while `linked`.
      */
-    /// A parked sender's value is handed over by a move of `T` (into a receiver's result, the buffer, a select waiter's
-    /// `std::any`). When that move can throw, a sender's node and awaiter also carry where that sender is told its own
-    /// failure (`wake_one_sender`); for a `T` that moves without throwing they carry nothing more
-    /// (`detail::handoff_nothrow`).
-    struct no_handoff_failure {};
-    struct handoff_failure_slot {
-        std::exception_ptr *handoff_failure{nullptr}; ///< the node's: where its sender is told
-    };
-    struct handoff_failure_held {
-        std::exception_ptr _handoff_failure; ///< the awaiter's: what the hand-off of its own value threw
-    };
+    struct send_waiter_entry {
+        detail::queued_wait *wait  = nullptr;
+        T                   *value = nullptr;
+        struct links {
+            send_waiter_entry *prev;
+            send_waiter_entry *next;
+        };
+        // Told that its hand-off failed, a sender is in no queue any more: the two share their bytes.
+        union {
+            links              queue{};
+            std::exception_ptr failure;
+        };
+        bool linked    = false;
+        bool delivered = false;
+        bool failed    = false;
 
-    struct send_waiter_entry : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_slot> {
-        detail::queued_wait *wait{nullptr};      // the parked sender keeps the place of its wake
-        bool                *guard{nullptr};     // send_for only: the awaiter's own flag, set by the wake, the watchdog, close()
-        T                   *value{nullptr};     // the parked sender's value, handed over by wake_one_sender()
-        bool                *delivered{nullptr}; // set by wake_one_sender() once `value` is handed over
-        send_waiter_entry   *prev{nullptr};
-        send_waiter_entry   *next{nullptr};
-        bool                 linked{false};
+        send_waiter_entry() noexcept
+            : queue{} {}
+        ~send_waiter_entry() {
+            if (failed)
+                std::destroy_at(&failure);
+        }
+
+        bool
+        result() {
+            if (delivered) [[likely]]
+                return true;
+            if (failed)
+                rethrow();
+            return false;
+        }
+
+    private:
+        // The failure is told once, and its bytes are links again: the send may be awaited anew.
+        [[noreturn]] QB_NOINLINE QB_COLD void
+        rethrow() {
+            auto told = std::move(failure);
+            std::destroy_at(&failure);
+            std::construct_at(&queue);
+            failed = false;
+            std::rethrow_exception(std::move(told));
+        }
     };
 
     /**
@@ -229,6 +281,7 @@ public:
         select_waiter_entry  *next{nullptr};
         channel const        *owner{nullptr}; ///< the channel it was linked into: the debug check of `unregister_select_waiter`
         bool                  linked{false};
+        bool                  claimed{false}; ///< resolved, with the value still in the ring
     };
     using select_entry = select_waiter_entry; ///< the public name, for a caller of `register_select_waiter`
 
@@ -238,12 +291,11 @@ public:
      * Fast path: await_ready() returns true when send can complete without
      * suspending (buffer has space or a receiver is waiting).
      */
-    struct send_awaiter : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_held> {
+    struct send_awaiter {
         static constexpr char const *qb_suspension_kind = "channel send"; ///< suspension tracking (coroutine/tracking.h)
 
         channel              &ch;
         T                     value;
-        bool                  _completed = false;
         detail::queued_wait   _wait{};
         send_waiter_entry     _entry{};  ///< our node in ch's list of senders while parked (Huly QB-273)
         std::shared_ptr<bool> _ch_alive; ///< channel liveness; skip ch access when false
@@ -258,8 +310,8 @@ public:
         // If this sender is still parked when its coroutine frame is destroyed,
         // unlink its node from the channel's list of senders so a later wake_one_sender()/close()
         // cannot schedule_via_current() a dangling handle (use-after-free).
-        // Neither copyable nor movable (Huly QB-1000): it queues its own handle with pointers to its value and
-        // completion flag, and its destructor retracts that entry, so a copy destroyed first retracted the live send
+        // The channel holds this node and a pointer into this frame. Its destructor retracts the node.
+        // A copy destroyed first retracted the live send
         // -- and a "move" was one, the user-declared destructor suppressing the implicit move. send() returns a
         // prvalue.
         send_awaiter(const send_awaiter &)            = delete;
@@ -288,13 +340,11 @@ public:
         // `try_send` which returns `false` on a closed channel.
         [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
         await_ready() {
-            if (ch._closed) {
-                // Stay !_completed so await_resume throws channel_closed.
+            if (ch._closed)
                 return true;
-            }
             // A waiting receiver, then a waiting select waiter, then the buffer -- deliver() is the one hand-off.
-            _completed = ch.deliver(std::move(value));
-            return _completed;
+            _entry.delivered = ch.deliver(std::move(value));
+            return _entry.delivered;
         }
 
         // Only parks: await_ready() has just found nobody to take the value, and nothing can run in between. The
@@ -304,12 +354,9 @@ public:
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
             _wait.foreign.prepare(h);
-            _wait.handle     = h;
-            _entry.wait      = &_wait;
-            _entry.value     = std::addressof(value);
-            _entry.delivered = &_completed;
-            if constexpr (!detail::handoff_nothrow<T>)
-                _entry.handoff_failure = &this->_handoff_failure;
+            _wait.handle = h;
+            _entry.wait  = &_wait;
+            _entry.value = std::addressof(value);
             ch.link_sender(_entry);
             return true;
         }
@@ -317,13 +364,9 @@ public:
         QB_GNU_ALWAYS_INLINE void
         await_resume() {
             _wait.leave();
-            // The wake's hand-off of our value threw: ours to know, and no one else's (the room went to the next sender).
-            if constexpr (!detail::handoff_nothrow<T>)
-                if (this->_handoff_failure)
-                    std::rethrow_exception(this->_handoff_failure);
             // Delivered -- at once, or by the wake that resumed us (the value moved into the channel or straight to a
             // receiver then, Huly QB-272). Nothing of the channel is touched here: it may already be gone.
-            if (_completed)
+            if (_entry.result())
                 return;
             // Resumed without a hand-off: close() woke us, or the channel was destroyed (whose destructor closes it).
             // The value must be rejected loudly rather than silently dropped -- the
@@ -355,11 +398,27 @@ public:
     struct recv_awaiter {
         static constexpr char const *qb_suspension_kind = "channel recv"; ///< suspension tracking (coroutine/tracking.h)
 
-        channel              &ch;
-        std::optional<T>      _result;
-        bool                  _resumed = false; ///< set in await_resume: distinguishes woken-then-reclaimed
-        bool                  _parked  = false; ///< in ch's receivers: cleared by the hand-off, close() and retraction
-        std::shared_ptr<bool> _ch_alive;        ///< channel liveness; skip ch access when false
+        channel         &ch;
+        std::optional<T> _result;
+        bool             _parked = false; ///< in ch's receivers: cleared by the hand-off, close() and retraction
+
+    private:
+        bool _reserved = false; ///< owns a return slot until await_resume
+
+        void
+        take_buffered() {
+            // The value leaves its own slot free unless a waiting sender fills it.
+            if (ch._send_head)
+                ch.ensure_room();
+            _result.emplace(std::move(ch.front()));
+            ch._buffer.pop_front();
+            --ch._free_slots;
+            _reserved = true;
+            ch.wake_one_sender();
+        }
+
+    public:
+        std::shared_ptr<bool> _ch_alive; ///< channel liveness; skip ch access when false
         detail::queued_wait   _wait{};
         recv_awaiter         *_prev = nullptr; ///< ch's receivers: an intrusive FIFO, this awaiter its own node
         recv_awaiter         *_next = nullptr;
@@ -368,21 +427,17 @@ public:
         // non-aggregate, so recv() needs a constructor for brace-init.
         recv_awaiter(channel &c, std::optional<T> r)
             : ch(c)
-            , _result(std::move(r))
-            , _ch_alive(c._alive) {}
+            , _ch_alive(c._alive) {
+            if (r) {
+                ch.ensure_room();
+                _result.emplace(std::move(*r)); // first: it may throw
+                --ch._free_slots;
+                _reserved = true;
+            }
+        }
 
-        // If this receiver is still parked when its coroutine frame is destroyed (scheduler teardown, a cancelled
-        // parent), it unlinks itself from the channel's receivers -- O(1), it is its own node -- so a later send cannot
-        // write through the now-dangling &_result into freed memory (use-after-free).
-        //
-        // Wake-token preservation: a sender (send_awaiter / try_send) hands its value by writing
-        // our _result and UNLINKING us from the receivers. If we are reclaimed before
-        // resuming (a when_any/race loser, woken-then-reclaimed), that value would be destroyed with
-        // the frame — a LOST MESSAGE, though the sender reported success. Detect it (no longer
-        // parked AND never resumed AND _result holds a value) and give it back so the next
-        // receiver gets it. Gated on !_resumed: on the normal path await_resume std::move's _result
-        // (which leaves the optional engaged-but-moved-from), so without the gate we would give back a
-        // moved-from value (double/garbage delivery).
+        // A parked receiver unlinks itself. A woken receiver keeps its return slot
+        // until await_resume takes the value or the destructor gives it back.
         // Neither copyable nor movable (Huly QB-1000): see send_awaiter; this one queues the address of its own
         // result slot, and its destructor retracts it or puts back a value handed but never read.
         recv_awaiter(const recv_awaiter &)            = delete;
@@ -391,7 +446,7 @@ public:
         recv_awaiter &operator=(recv_awaiter &&)      = delete;
 
         ~recv_awaiter() {
-            if (_parked || (!_resumed && _result.has_value())) [[unlikely]]
+            if (_reserved) [[unlikely]]
                 retract();
         }
 
@@ -399,6 +454,7 @@ public:
         retract() noexcept {
             if (!*_ch_alive)
                 return; // channel already freed: nothing to de-register
+            ++ch._free_slots;
             if (_parked) {
                 ch.unlink_receiver(*this); // still parked: no value handed yet, just retract -- O(1)
                 return;
@@ -408,41 +464,35 @@ public:
             // -- a receiver or a select waiter parked since takes it, as it would have taken a send -- and to the
             // buffer only when nobody can (Huly QB-273: straight to the buffer, it skipped a parked receiver, which
             // stayed parked, and put a value in a capacity-0 channel's buffer).
-            ch.restore(std::move(*_result));
+            if (_result)
+                ch.restore(std::move(*_result));
         }
 
+        /// What is there is taken by await_resume(), which follows at once: it needs no slot to come back to.
         [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
-        await_ready() {
-            if (!ch._buffer.empty()) {
-                _result = std::move(ch._buffer.front());
-                ch._buffer.pop_front();
-                ch.wake_one_sender();
-                return true;
-            }
-            if (ch._closed)
-                return true;
-            return false;
+        await_ready() const noexcept {
+            return !ch.empty() || ch._closed || _result;
         }
 
         template <typename Promise>
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            _wait.foreign.prepare(h);
-            _wait.handle = h;
-            if (!ch._buffer.empty()) {
-                _result = std::move(ch._buffer.front());
-                ch._buffer.pop_front();
-                ch.wake_one_sender();
-                _wait.wake();
-            } else if (ch._closed) {
-                _wait.wake();
-            } else {
-                ch.link_receiver(*this); // at the tail: receivers are served in the order they parked
-                // Rendezvous (capacity==0) sender-first: if a sender is already parked,
-                // wake one -- the wake hands its value straight to this newly parked receiver.
-                ch.wake_one_sender();
-            }
+            _wait.start(h, [this] {
+                if (!ch.empty()) {
+                    take_buffered();
+                    _wait.wake();
+                } else if (ch._closed) {
+                    _wait.wake();
+                } else {
+                    ch.reserve_return();
+                    _reserved = true;
+                    ch.link_receiver(*this); // at the tail: receivers are served in the order they parked
+                    // Rendezvous (capacity==0) sender-first: if a sender is already parked,
+                    // wake one -- the wake hands its value straight to this newly parked receiver.
+                    ch.wake_one_sender_if_any();
+                }
+            });
             return true;
         }
 
@@ -450,16 +500,11 @@ public:
         std::optional<T>
         await_resume() {
             _wait.leave();
-            _resumed = true; // consumed normally → the dtor must not re-buffer the moved-from _result
-            // The channel was destroyed while we were parked (close() scheduled this resume, ~channel then freed the
-            // channel): return nullopt — the documented "channel closed" result — without touching the freed channel.
-            if (!*_ch_alive)
-                return std::move(_result);
-            // If woken by close() while data is still in the buffer, drain it.
-            if (!_result && !ch._buffer.empty()) {
-                _result = std::move(ch._buffer.front());
-                ch._buffer.pop_front();
-                ch.wake_one_sender();
+            if (*_ch_alive) {
+                if (std::exchange(_reserved, false))
+                    ++ch._free_slots;
+                if (!_result && !ch.empty())
+                    return ch.take();
             }
             return std::move(_result);
         }
@@ -506,12 +551,8 @@ public:
      */
     std::optional<T>
     try_recv() {
-        if (!_buffer.empty()) {
-            T value = std::move(_buffer.front()); // if this move throws, the value stays first in line
-            _buffer.pop_front();
-            wake_one_sender_if_any();
-            return value;
-        }
+        if (!empty())
+            return take();
         return std::nullopt;
     }
 
@@ -533,10 +574,6 @@ public:
         // (the senders' and the select waiters' lists, below, are emptied the same way)
         while (auto *entry = _send_head) {
             unlink_sender(*entry); // its awaiter's destructor finds nothing to retract
-            if (entry->guard && *entry->guard)
-                continue;
-            if (entry->guard)
-                *entry->guard = true;
             entry->wait->wake_channel();
         }
         // Notify select waiters with "closed" signal
@@ -552,7 +589,7 @@ public:
     }
     size_t
     size() const noexcept {
-        return _buffer.size();
+        return _buffer.size() - _claimed;
     }
     size_t
     capacity() const noexcept {
@@ -560,7 +597,7 @@ public:
     }
     bool
     empty() const noexcept {
-        return _buffer.empty();
+        return size() == 0;
     }
 
     /**
@@ -611,22 +648,19 @@ public:
      * token reads false (the channel's destructor closed it, which resolved the state and unlinked the node).
      * A state already resolved (an earlier channel of the same select delivered during this registration) is
      * not queued. A node is registered on one channel at a time: registering one still linked is a caller error,
-     * asserted in a debug build (it would rewrite the list it hangs in). The state holds a `std::any`: a copyable `T`.
+     * asserted in a debug build. A waiter woken by a value that came back -- its receive was reclaimed before it read
+     * it -- finds it still in the ring (`entry.claimed`): call `finish_select(entry)` on the channel that won, while it
+     * lives, before reading `state.value`. Unregistering instead leaves the value to the next reader.
      */
     void
     register_select_waiter(select_waiter_entry &entry, channel_select_state &state, size_t idx)
     requires std::is_copy_constructible_v<T>
     {
-        assert(!entry.linked && "channel::register_select_waiter: the node is already linked");
+        assert(!entry.linked && !entry.claimed && "channel::register_select_waiter: the node is already linked");
         if (state.resolved)
             return;
-        if (!_buffer.empty()) {
-            T val = std::move(_buffer.front());
-            _buffer.pop_front();
-            wake_one_sender_if_any();
-            state.resolve(idx, std::any(std::move(val)));
+        if (try_select(state, idx))
             return;
-        }
         if (_closed) {
             state.resolve(idx, std::any{}, true);
             return;
@@ -637,7 +671,26 @@ public:
         // Rendezvous (capacity==0) sender-first: wake one parked sender, whose value goes to this select/recv_for
         // waiter. Without this, select() and recv_for() never observe a pending rendezvous value that recv()/try_recv()
         // would (a parked sender is only ever served by a wake). Mirrors recv_awaiter::await_suspend.
-        wake_one_sender();
+        wake_one_sender_if_any();
+    }
+
+    /**
+     * @brief Move into the state of @p entry the value it was woken for, when that value is still in the ring; nothing
+     *        otherwise. Called by the waiter once it resumes, before it reads `state.value` (Huly QB-1284).
+     * @details What it throws -- the `std::any`'s allocation, `T`'s own move -- is the waiter's to tell; the value then
+     *          stays in the channel, for the next reader.
+     */
+    void
+    finish_select(select_entry &entry)
+    requires std::is_copy_constructible_v<T>
+    {
+        assert(!entry.claimed || entry.owner == this);
+        try {
+            finish_claims(entry);
+        } catch (...) {
+            release_claim(entry);
+            throw;
+        }
     }
 
     /**
@@ -650,9 +703,12 @@ public:
      */
     void
     unregister_select_waiter(select_waiter_entry &entry) noexcept {
-        assert((!entry.linked || entry.owner == this) && "channel::unregister_select_waiter: the node is linked into another channel");
+        assert(((!entry.linked && !entry.claimed) || entry.owner == this)
+               && "channel::unregister_select_waiter: the node is linked into another channel");
         if (entry.linked)
             unlink_select(entry);
+        else if (entry.claimed)
+            release_claim(entry);
     }
 
     /**
@@ -709,7 +765,7 @@ public:
     task<std::optional<T>>
     recv_for(qb::duration timeout) {
         // Fast path
-        if (!_buffer.empty()) {
+        if (!empty()) {
             co_return try_recv();
         }
         if (_closed)
@@ -728,8 +784,8 @@ public:
             ev::loop_ref            loop;                 ///< the loop the watchdog is armed on: `listener::current`'s (Huly QB-197)
             CoroutineScheduler     *_scheduler = nullptr; ///< where the frame is registered while armed (timer_awaiter's rule)
             std::coroutine_handle<> _handle{};            ///< the frame registered there
-            bool                    _armed   = false;     ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
-            bool                    _resumed = false;     ///< distinguishes resolved-then-reclaimed
+            bool                    _armed    = false;    ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
+            bool                    _reserved = false;    ///< distinguishes resolved-then-reclaimed
             std::shared_ptr<bool>   _ch_alive;            ///< channel liveness; skip ch access when false
 
             timed_recv_awaiter(channel<T> &c, qb::duration t)
@@ -749,7 +805,7 @@ public:
             // value (state.resolved, not a timeout/close) but we are reclaimed before consuming it,
             // hand that value back to the channel (restore(): a waiter parked since, else the buffer) so the
             // sender's message is not lost. Guarded by _ch_alive (the channel may be torn down first) and
-            // !_resumed (await_resume already took the value).
+            // the reservation, which await_resume releases when it takes the value.
             // Neither copyable nor movable (Huly QB-1000): see send_awaiter; its destructor retracts the entry the
             // live wait is parked on, stops its watchdog, or restores a value it was handed and never read.
             timed_recv_awaiter(const timed_recv_awaiter &)            = delete;
@@ -763,22 +819,21 @@ public:
                 if (_scheduler)
                     forget_frame_from(_scheduler, _handle); // never through `_scheduler` alone: it may be gone (QB-1220)
                 disarm();
+                if (_reserved && *_ch_alive)
+                    ++ch._free_slots;
                 if (!state.resolved) {
                     unregister();
                     state.resolved = true;
                     state.outer    = {};
                     return;
                 }
-                // `if constexpr`: `std::any_cast<T>` carries a hard `static_assert` that T be
-                // CopyConstructible, and libstdc++ fires it at INSTANTIATION — so leaving this
-                // unguarded made `channel<std::unique_ptr<...>>::recv_for()` fail to COMPILE on
-                // Linux/libstdc++ even though the branch can never run there. (libc++ accepts it,
-                // which is why macOS never saw this.) For a move-only T nothing can populate
-                // `state.value` in the first place — see the select-machinery note on
-                // `offer_to_select_waiter` — so the branch is provably dead, not merely untaken.
                 if constexpr (std::is_copy_constructible_v<T>) {
-                    if (!_resumed && *_ch_alive && state.winner != 1 && !state.closed && state.value.has_value())
-                        ch.restore(std::any_cast<T>(std::move(state.value)));
+                    if (_reserved && *_ch_alive) {
+                        if (entry.claimed)
+                            ch.release_claim(entry);
+                        else if (auto *value = std::any_cast<T>(&state.value))
+                            ch.restore(std::move(*value));
+                    }
                 }
             }
 
@@ -818,13 +873,15 @@ public:
                     state.wake(h);
                     return true;
                 }
+                ch.reserve_return();
+                _reserved   = true;
                 state.outer = h;
                 entry.state = &state;
                 entry.index = 0;
                 ch.link_select(entry);
                 // Rendezvous (capacity==0) sender-first: wake a parked sender -- the wake hands its value
                 // to this recv_for waiter. Mirrors register_select_waiter / recv_awaiter::await_suspend.
-                ch.wake_one_sender();
+                ch.wake_one_sender_if_any();
                 if (state.resolved)
                     return true; // the wake handed a value over (and scheduled us): no watchdog to arm
                 if (timeout_ms.count() <= 0) {
@@ -852,7 +909,9 @@ public:
             std::optional<T>
             await_resume() {
                 state.wait.leave();
-                _resumed = true; // consumed normally → the dtor must not re-buffer the value
+                if (_reserved && *_ch_alive)
+                    ++ch._free_slots;
+                _reserved = false; // consumed normally → the dtor must not re-buffer the value
                 disarm();
                 unregister_suspended();
                 _scheduler = nullptr; // the registration and the wake are both gone, nothing left for the destructor
@@ -868,6 +927,8 @@ public:
                 // Same `if constexpr` rationale as the destructor above: `std::any_cast<T>` must
                 // not be INSTANTIATED for a move-only T (hard static_assert under libstdc++).
                 if constexpr (std::is_copy_constructible_v<T>) {
+                    if (entry.claimed && *_ch_alive)
+                        ch.finish_select(entry);
                     if (!state.value.has_value())
                         return std::nullopt;
                     return std::any_cast<T>(std::move(state.value));
@@ -925,17 +986,13 @@ public:
         // otherwise time out despite a match. It counts only for a copyable T: no send hands a move-only value to
         // a select waiter (offer_to_select_waiter), so for one the fast path's send() parked with no watchdog and
         // ignored the timeout (Huly QB-273).
-        if (_buffer.size() < _capacity || _recv_head != nullptr || (std::is_copy_constructible_v<T> && has_live_select_waiter())) {
+        if (size() < _capacity || _recv_head != nullptr || (std::is_copy_constructible_v<T> && has_live_select_waiter())) {
             co_await send(std::move(value));
             co_return true;
         }
 
-        // Slow path: wait for space or timeout. The awaiter owns its guard and its watchdog, inside the send_for
-        // frame (Huly QB-273): the guard is the flag whichever ends the wait first sets -- the hand-off
-        // (wake_one_sender), the watchdog, close(), the destructor -- so the others do nothing; the watchdog is
-        // stopped when the wait ends and the node unlinked from the channel's sender list by the timeout or the destructor
-        // while the channel lives. No shared flag, no spawned timer coroutine, no allocation.
-        struct timed_send_awaiter : std::conditional_t<detail::handoff_nothrow<T>, no_handoff_failure, handoff_failure_held> {
+        // Delivery, timeout and close all unlink first. Only the first can wake this sender.
+        struct timed_send_awaiter {
             channel<T>           &ch;
             T                     val;
             qb::duration          timeout_ms;
@@ -943,11 +1000,9 @@ public:
             ev::loop_ref          loop;                 ///< the loop the watchdog is armed on: `listener::current`'s (Huly QB-197)
             CoroutineScheduler   *_scheduler = nullptr; ///< where the frame is registered while armed (timer_awaiter's rule)
             detail::queued_wait   _wait{};
-            send_waiter_entry     _entry{};           ///< our node in ch's list of senders while parked
-            bool                  _guard     = false; ///< set by whichever ends the wait; `send_waiter_entry::guard` points here
-            bool                  _delivered = false; ///< set by wake_one_sender() when it hands `val` over
-            bool                  _armed     = false; ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
-            std::shared_ptr<bool> _ch_alive;          ///< channel liveness; skip ch access when false
+            send_waiter_entry     _entry{};       ///< our node in ch's list of senders while parked
+            bool                  _armed = false; ///< the watchdog was started: stop it unconditionally (timer_awaiter's rule)
+            std::shared_ptr<bool> _ch_alive;      ///< channel liveness; skip ch access when false
 
             timed_send_awaiter(channel<T> &c, T v, qb::duration t)
                 : ch(c)
@@ -959,10 +1014,7 @@ public:
                 watchdog.data = this;
             }
 
-            // Frame-destruction guard: if the send_for frame is destroyed while parked, the guard is set, the
-            // watchdog stopped and the entry retracted, so nothing can hand `val` over or resume the dangling
-            // handle. Neither copyable nor movable (Huly QB-1000): see send_awaiter; its destructor sets the guard
-            // and retracts the queued value, out from under the live send.
+            // A parked frame owns its watchdog and its node. Neither may outlive it.
             timed_send_awaiter(const timed_send_awaiter &)            = delete;
             timed_send_awaiter(timed_send_awaiter &&)                 = delete;
             timed_send_awaiter &operator=(const timed_send_awaiter &) = delete;
@@ -972,10 +1024,7 @@ public:
                 if (_scheduler)
                     forget_frame_from(_scheduler, _wait.handle); // timer_awaiter's unschedule(): see ~timed_recv_awaiter
                 disarm();
-                if (!_guard) {
-                    _guard = true;
-                    unregister();
-                }
+                unregister();
             }
 
             /// Stop the watchdog whenever it was armed (never gated on `ev_is_active`: see ~timer_awaiter).
@@ -1014,13 +1063,9 @@ public:
                     scheduler.register_suspended(h);
                     _scheduler = &scheduler;
                 }
-                _wait.handle     = h;
-                _entry.wait      = &_wait;
-                _entry.guard     = &_guard;
-                _entry.value     = std::addressof(val);
-                _entry.delivered = &_delivered;
-                if constexpr (!detail::handoff_nothrow<T>)
-                    _entry.handoff_failure = &this->_handoff_failure;
+                _wait.handle = h;
+                _entry.wait  = &_wait;
+                _entry.value = std::addressof(val);
                 ch.link_sender(_entry);
                 if (timeout_ms.count() <= 0) {
                     // One cooperative turn, not a kernel timer (timer_awaiter's rule): a wake in that turn still
@@ -1039,20 +1084,13 @@ public:
             // buffer). Resumed without it: the watchdog fired, close() woke us, or the channel was destroyed -- false,
             // and nothing of the channel is touched (it may already be gone).
             bool
-            await_resume() noexcept(detail::handoff_nothrow<T>) {
+            await_resume() {
                 disarm();
                 unregister_suspended();
                 _wait.leave();
                 _scheduler = nullptr; // the registration and the wake are both gone, nothing left for the destructor
-                if (!_guard) {
-                    // The cooperative turn of a zero timeout ended without a hand-off: a timeout.
-                    _guard = true;
-                    unregister();
-                }
-                if constexpr (!detail::handoff_nothrow<T>)
-                    if (this->_handoff_failure) // the wake's hand-off of our value threw: ours to know
-                        std::rethrow_exception(this->_handoff_failure);
-                return _delivered;
+                unregister();         // a zero timeout can finish while still linked
+                return _entry.result();
             }
 
             /// The watchdog: the deadline passed with the value still queued. One resume, deduplicated by the
@@ -1060,9 +1098,8 @@ public:
             static void
             on_watchdog(struct ev_loop *, ev_timer *w, int) noexcept {
                 auto *self = static_cast<timed_send_awaiter *>(w->data);
-                if (!self || self->_guard)
+                if (!self || !self->_entry.linked)
                     return; // a wake or close() got there first; the resume stops this watcher
-                self->_guard = true;
                 self->unregister();
                 self->unregister_suspended(); // out of the suspended set before the resume is queued (on_event_ready)
                 self->_wait.wake();
@@ -1114,7 +1151,8 @@ private:
                     unlink_select(*entry); // a select resolved by another channel: required skip, see above
                     continue;
                 }
-                entry->state->resolve(entry->index, std::any(std::forward<U>(value))); // built first: may throw
+                entry->state->value.template emplace<T>(std::forward<U>(value)); // first: it may throw
+                entry->state->resolved_by(entry->index);
                 unlink_select(*entry);
                 return true;
             }
@@ -1127,19 +1165,18 @@ private:
     // The two intrusive lists (Huly QB-273): FIFO, the nodes owned by the parked awaiters, every operation O(1).
     void
     link_sender(send_waiter_entry &e) noexcept {
-        e.prev                                       = _send_tail;
-        e.next                                       = nullptr;
-        (_send_tail ? _send_tail->next : _send_head) = &e;
-        _send_tail                                   = &e;
-        e.linked                                     = true;
+        e.queue                                            = {_send_tail, nullptr};
+        (_send_tail ? _send_tail->queue.next : _send_head) = &e;
+        _send_tail                                         = &e;
+        e.linked                                           = true;
         ++_send_count;
     }
     void
     unlink_sender(send_waiter_entry &e) noexcept {
-        (e.prev ? e.prev->next : _send_head) = e.next;
-        (e.next ? e.next->prev : _send_tail) = e.prev;
-        e.prev = e.next = nullptr;
-        e.linked        = false;
+        auto [prev, next]                      = e.queue;
+        (prev ? prev->queue.next : _send_head) = next;
+        (next ? next->queue.prev : _send_tail) = prev;
+        e.linked                               = false;
         --_send_count;
     }
     void
@@ -1178,30 +1215,153 @@ private:
     deliver(U &&value) {
         if (auto *const receiver = _recv_head) { // the first parked: FIFO
             // Handed the value BEFORE it is unlinked: a copy or a move that throws leaves it parked, first.
-            receiver->_result = std::forward<U>(value);
+            receiver->_result.emplace(std::forward<U>(value));
             unlink_receiver(*receiver); // then its destructor knows it is not parked any more
             receiver->_wait.wake();
             return true;
         }
         if (offer_to_select_waiter(std::forward<U>(value)))
             return true;
-        if (_buffer.size() < _capacity) {
-            _buffer.push_back(std::forward<U>(value));
+        if (size() < _capacity) {
+            ensure_room();
+            _buffer.place(std::forward<U>(value));
             return true;
         }
         return false;
     }
 
-    /**
-     * @brief Give back a value a receiver was handed and never read (its frame reclaimed first): through
-     *        `deliver()` -- a receiver or a select waiter parked since takes it, as it would a send -- and into
-     *        the buffer only when nobody can, past the capacity if the buffer is full or the channel has none:
-     *        the value was sent, and it must not be lost (Huly QB-273).
-     */
+    /// The first value, of a channel that has one. If its move throws, it stays first in line.
+    std::optional<T>
+    take() {
+        std::optional<T> value(std::in_place, std::move(front()));
+        _buffer.pop_front();
+        wake_one_sender_if_any();
+        return value;
+    }
+
+    bool
+    try_select(channel_select_state &state, size_t index)
+    requires std::is_copy_constructible_v<T>
+    {
+        if (empty())
+            return false;
+        state.value.template emplace<T>(std::move(front())); // refused, it leaves the value first in line
+        _buffer.pop_front();
+        wake_one_sender_if_any();
+        state.resolved_by(index);
+        return true;
+    }
+
+    // The selects woken for a value that came back to the ring: the first `_claimed` values are theirs, in the order they were
+    // woken, until each builds its `std::any` as it resumes. Their nodes, which no list of waiters holds any more, make the
+    // chain: neither the return of the value nor the wake asks for memory. By rank, so that sends, a growth of the ring and
+    // another order of resumption change nothing.
+    select_entry *_last_claim = nullptr;
+    size_t        _claimed    = 0;
+
+    static void
+    prepare_return_wake() noexcept {
+        if (auto *scheduler = detail::wake_scheduler())
+            scheduler->prepare_return();
+    }
+
     void
-    restore(T &&value) {
-        if (!deliver(std::move(value)))
-            _buffer.push_back(std::move(value));
+    claim(select_entry &entry) noexcept {
+        unlink_select(entry);
+        entry.claimed = true;
+        // Circular: the oldest comes right after the newest.
+        if (_last_claim) {
+            entry.next       = _last_claim->next;
+            entry.prev       = _last_claim;
+            entry.next->prev = _last_claim->next = &entry;
+        } else {
+            entry.prev = entry.next = &entry;
+        }
+        _last_claim = &entry;
+        ++_claimed;
+        if (entry.state->outer)
+            prepare_return_wake();
+        entry.state->resolve(entry.index, {});
+    }
+
+    void
+    unlink_claim(select_entry &entry) noexcept {
+        if (_last_claim == &entry)
+            _last_claim = entry.prev == &entry ? nullptr : entry.prev;
+        entry.prev->next = entry.next;
+        entry.next->prev = entry.prev;
+        entry.prev = entry.next = nullptr;
+        entry.claimed           = false;
+        --_claimed;
+    }
+
+    // One claim fewer: those after it move up one rank, and the value that leaves the claimed ones goes to whoever waits.
+    void
+    release_claim(select_entry &entry) noexcept {
+        unlink_claim(entry);
+        if (auto *receiver = _recv_head) {
+            // A receiver was parked, so every value was claimed: the one that no longer is comes last.
+            assert(size() == 1);
+            try {
+                receiver->_result.emplace(std::move_if_noexcept(_buffer[_claimed]));
+                unlink_receiver(*receiver);
+                prepare_return_wake();
+                receiver->_wait.wake();
+            } catch (...) {
+                // `T`'s own construction, as in restore().
+            }
+            _buffer.pop_back();
+            return;
+        }
+        while (_select_head && _select_head->state->resolved)
+            unlink_select(*_select_head);
+        if (_select_head)
+            claim(*_select_head);
+    }
+
+    // The claims up to that of `entry`, in their order whichever waiter resumes first; a value leaves the ring once its
+    // `std::any` is built.
+    QB_NOINLINE void
+    finish_claims(select_entry &entry)
+    requires std::is_copy_constructible_v<T>
+    {
+        while (entry.claimed) {
+            auto &first = *_last_claim->next;
+            first.state->value.template emplace<T>(std::move_if_noexcept(_buffer.front()));
+            unlink_claim(first);
+            _buffer.pop_front();
+        }
+    }
+
+    T &
+    front() {
+        if constexpr (std::is_copy_constructible_v<T>)
+            if (_last_claim) [[unlikely]]
+                finish_claims(*_last_claim);
+        return _buffer.front();
+    }
+
+    void
+    restore(T &&value) noexcept {
+        try {
+            if (auto *const receiver = _recv_head) {
+                receiver->_result.emplace(std::move_if_noexcept(value));
+                unlink_receiver(*receiver);
+                prepare_return_wake();
+                receiver->_wait.wake();
+                return;
+            }
+            assert(_buffer.size() < _buffer.capacity());
+            _buffer.place(std::move_if_noexcept(value));
+            if constexpr (std::is_copy_constructible_v<T>) {
+                while (_select_head && _select_head->state->resolved)
+                    unlink_select(*_select_head);
+                if (_select_head)
+                    claim(*_select_head);
+            }
+        } catch (...) {
+            // `T`'s own construction: the value ends here, its receive has no caller left to tell.
+        }
     }
 
     /**
@@ -1225,26 +1385,22 @@ private:
      */
     QB_NOINLINE void
     wake_one_sender() {
-        if constexpr (!detail::handoff_nothrow<T>) // a move of T may throw: each failure told to its own sender, at the end of the file
-            return wake_one_sender_telling_failures();
         while (auto *entry = _send_head) {
-            if (entry->guard && *entry->guard) {
-                unlink_sender(*entry); // guard already set: a safety net since Huly QB-273 (a timed-out or reclaimed send_for unlinks itself)
-                continue;
+            try {
+                if (!deliver(std::move(*entry->value)))
+                    return;
+                unlink_sender(*entry);
+                entry->delivered = true;
+            } catch (...) {
+                unlink_sender(*entry);
+                std::construct_at(&entry->failure, std::current_exception());
+                entry->failed = true;
             }
-            if (!deliver(std::move(*entry->value)))
-                return; // no room after all: it stays parked, first in line
-            *entry->delivered = true;
-            if (entry->guard)
-                *entry->guard = true; // its watchdog must not resume it a second time
-            unlink_sender(*entry);
             entry->wait->wake_channel();
-            return;
+            if (entry->delivered)
+                return;
         }
     }
-
-    void wake_one_sender_telling_failures()
-    requires(!detail::handoff_nothrow<T>); // an explicit instantiation skips it otherwise
 
     /// The pop sites' wake: see `wake_one_sender` for why the test is inline on GCC and Clang and not on MSVC.
     void
@@ -1258,6 +1414,7 @@ private:
     }
 
     qb::growable_ring<T> _buffer;
+    std::size_t          _free_slots   = 0;       ///< the ring's capacity, less one slot for each receive parked or not read yet
     recv_awaiter        *_recv_head    = nullptr; ///< parked receivers, FIFO: an intrusive list, the awaiters its nodes
     recv_awaiter        *_recv_tail    = nullptr;
     send_waiter_entry   *_send_head    = nullptr; ///< parked senders, FIFO (Huly QB-273: an intrusive list)
@@ -1561,13 +1718,8 @@ class channel_select_awaiter {
     template <size_t I>
     bool
     try_data() {
-        auto *ch = std::get<I>(_channels);
-        if (!ch->empty()) {
-            if (auto val = ch->try_recv()) {
-                _state.resolve(I, std::any(std::move(*val)));
-                return true;
-            }
-        }
+        if (std::get<I>(_channels)->try_select(_state, I))
+            return true;
         if constexpr (I + 1 < sizeof...(Ts))
             return try_data<I + 1>();
         return false;
@@ -1611,10 +1763,37 @@ class channel_select_awaiter {
             std::get<I>(_channels)->unregister_select_waiter(std::get<I>(_entries));
     }
 
+    template <size_t I = 0>
+    void
+    take_winner() {
+        if (_state.winner == I) {
+            if (!_alive[I])
+                return; // a select that has answered already, at once
+            if (*_alive[I])
+                std::get<I>(_channels)->finish_select(std::get<I>(_entries));
+            else
+                _state.closed = true;
+        } else if constexpr (I + 1 < sizeof...(Ts))
+            take_winner<I + 1>();
+    }
+
     template <size_t... Is>
     void
     unregister_all(std::index_sequence<Is...>) noexcept {
         (unregister_one<Is>(), ...);
+    }
+
+    // Woken for a value that came back to its channel: it is read here. Refused, this wait is over on every channel, and
+    // the select may be awaited anew.
+    QB_NOINLINE QB_COLD void
+    finish() {
+        try {
+            take_winner();
+        } catch (...) {
+            unregister_all(std::make_index_sequence<sizeof...(Ts)>{});
+            _state.resolved = false;
+            throw;
+        }
     }
 
 public:
@@ -1636,14 +1815,7 @@ public:
     // coroutine handle even if an entry survived (it cannot, since Huly QB-273; before, the entries stayed until a
     // sender met and skipped them). Only the channels still alive are touched.
     //
-    // NOTE (intentional, documented edge): unlike recv()/recv_for() — which give back a value handed
-    // to a receiver that is then reclaimed — a multi-way select() that is RESOLVED with a value but
-    // abandoned before resume (an outer when_any/race loser) DROPS that one value. Giving it back
-    // would require a runtime-index→compile-time-type dispatch over the heterogeneous channel tuple;
-    // and abandoning a whole multi-source select is semantically a choice-level abandon (you gave up
-    // waiting on ALL of them), so dropping the single in-flight value is acceptable and consistent
-    // across the variadic and vector select forms. Single-channel receives preserve the value; select
-    // does not. If this ever matters, route the receive through recv()/recv_for() on one channel.
+    // A value already in the state ends with it; one still in the ring goes to the next reader (unregister_select_waiter()).
     ~channel_select_awaiter() {
         unregister_all(std::make_index_sequence<sizeof...(Ts)>{});
         _state.resolved = true;
@@ -1659,19 +1831,20 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state.wait.foreign.prepare(h);
-        if (_state.resolved) {
-            _state.wake(h);
-            return true;
-        }
-        _state.outer = h;
-        register_all(std::make_index_sequence<sizeof...(Ts)>{});
+        _state.wait.start(h, [this, h] {
+            if (_state.resolved)
+                return _state.wake(h);
+            _state.outer = h;
+            register_all(std::make_index_sequence<sizeof...(Ts)>{});
+        });
         return true;
     }
 
     QB_GNU_ALWAYS_INLINE select_result
     await_resume() {
         _state.wait.leave();
+        if (!_state.closed && !_state.value.has_value()) [[unlikely]]
+            finish();
         return {_state.winner, _state.closed, std::move(_state.value)};
     }
 };
@@ -1716,6 +1889,33 @@ class channel_select_vector_awaiter {
     std::vector<channel<T> *> _channels;
     std::vector<slot>         _slots; ///< filled at the park: the one allocation this form keeps
 
+    void
+    unregister_all() noexcept {
+        for (size_t i = 0; i < _slots.size(); ++i)
+            if (_slots[i].alive && *_slots[i].alive)
+                _channels[i]->unregister_select_waiter(_slots[i].entry);
+    }
+
+    // See channel_select_awaiter::finish.
+    QB_NOINLINE QB_COLD void
+    finish() {
+        if (_state.winner >= _slots.size())
+            return;
+        auto &won = _slots[_state.winner];
+        if (!*won.alive) {
+            _state.closed = true;
+            return;
+        }
+        try {
+            _channels[_state.winner]->finish_select(won.entry);
+        } catch (...) {
+            unregister_all();
+            _slots.clear();
+            _state.resolved = false;
+            throw;
+        }
+    }
+
 public:
     explicit channel_select_vector_awaiter(std::vector<channel<T> *> chs)
         : _channels(std::move(chs)) {}
@@ -1729,9 +1929,7 @@ public:
     // See channel_select_awaiter::~channel_select_awaiter: the entries still pointing at our state are retracted
     // from every channel still alive, then the state is closed.
     ~channel_select_vector_awaiter() {
-        for (size_t i = 0; i < _slots.size(); ++i)
-            if (_slots[i].alive && *_slots[i].alive)
-                _channels[i]->unregister_select_waiter(_slots[i].entry);
+        unregister_all();
         _state.resolved = true;
         _state.outer    = {};
     }
@@ -1740,14 +1938,8 @@ public:
     await_ready() {
         // Pass 1: prefer data over close signals (avoids starvation).
         for (size_t i = 0; i < _channels.size(); ++i) {
-            auto *ch = _channels[i];
-            if (!ch->empty()) {
-                auto val = ch->try_recv();
-                if (val) {
-                    _state.resolve(i, std::any(std::move(*val)));
-                    return true;
-                }
-            }
+            if (_channels[i]->try_select(_state, i))
+                return true;
         }
         // Pass 2: report first closed-and-empty channel.
         for (size_t i = 0; i < _channels.size(); ++i) {
@@ -1764,24 +1956,25 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _state.wait.foreign.prepare(h);
-        if (_state.resolved) {
-            _state.wake(h);
-            return true;
-        }
-        _state.outer = h;
-        _slots.reserve(_channels.size()); // the one allocation: before any registration, so a throw here registers nothing
-        for (size_t i = 0; i < _channels.size(); ++i) {
-            auto *ch                    = _channels[i];
-            _slots.emplace_back().alive = ch->liveness(); // the token first (Huly QB-273): a throwing wake below still finds it
-            ch->register_select_waiter(_slots.back().entry, _state, i);
-        }
+        _state.wait.start(h, [this, h] {
+            if (_state.resolved)
+                return _state.wake(h);
+            _slots.reserve(_channels.size()); // the one allocation: before any registration, so a throw here registers nothing
+            _state.outer = h;
+            for (size_t i = 0; i < _channels.size(); ++i) {
+                auto *ch                    = _channels[i];
+                _slots.emplace_back().alive = ch->liveness(); // the token first (Huly QB-273): a throwing wake below still finds it
+                ch->register_select_waiter(_slots.back().entry, _state, i);
+            }
+        });
         return true;
     }
 
     QB_GNU_ALWAYS_INLINE select_result
     await_resume() {
         _state.wait.leave();
+        if (!_state.closed && !_state.value.has_value()) [[unlikely]]
+            finish();
         return {_state.winner, _state.closed, std::move(_state.value)};
     }
 };
@@ -1790,39 +1983,6 @@ template <typename T>
 auto
 select(std::vector<channel<T> *> chs) {
     return channel_select_vector_awaiter<T>(std::move(chs));
-}
-
-// `wake_one_sender()` for a `T` whose move may throw. A hand-off that throws is told to the sender whose value it was,
-// and to no other: that sender is unlinked and resumed, its `send` / `send_for` rethrows the exception, and the room
-// goes to the next parked sender. The receive that made the room keeps the value it took, in its place; a receiver
-// that just parked stays parked (deliver() assigns before it unlinks).
-template <typename T>
-void
-channel<T>::wake_one_sender_telling_failures()
-requires(!detail::handoff_nothrow<T>)
-{
-    while (auto *entry = _send_head) {
-        if (entry->guard && *entry->guard) {
-            unlink_sender(*entry);
-            continue;
-        }
-        bool handed = false;
-        try {
-            handed = deliver(std::move(*entry->value));
-        } catch (...) {
-            *entry->handoff_failure = std::current_exception();
-        }
-        if (!handed && !*entry->handoff_failure)
-            return; // no room after all: it stays parked, first in line
-        if (handed)
-            *entry->delivered = true;
-        if (entry->guard)
-            *entry->guard = true; // its watchdog must not resume it a second time
-        unlink_sender(*entry);
-        entry->wait->wake_channel();
-        if (handed)
-            return;
-    }
 }
 
 // The receivers' list: FIFO, each node a parked recv_awaiter (neither copied nor moved while parked), so parking

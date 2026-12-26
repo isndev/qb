@@ -247,6 +247,8 @@ endif ()
 # (tests/shared/qb_test_global_allocation.h), registered where a program can replace them -- global-allocation's gate (below).
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qb_add_test(MODULE qb-io TIER unit NAME channel-refusal         SOURCES coroutine/channel-refusal.cpp
+                DEPENDS ${PROJECT_NAME} LABELS coroutine)
     qb_add_test(MODULE qb-io TIER unit NAME scheduler-refusal       SOURCES coroutine/scheduler-refusal.cpp           DEPENDS ${PROJECT_NAME} LABELS coroutine)
     # suspension-tracking-refusal (Huly QB-1284): set_suspension_tracking(true) refused each of its allocations in turn
     # answers false and leaves nothing behind, and the recorder it makes when granted is the coroutine a task's awaiter
@@ -254,6 +256,10 @@ if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
     # clang-cl without optimisation is where the recorder was wrong --: there it refuses the allocations a constructor
     # that may throw asks for (can_be_refused, in the file).
     qb_add_test(MODULE qb-io TIER unit NAME suspension-tracking-refusal SOURCES coroutine/suspension-tracking-refusal.cpp DEPENDS ${PROJECT_NAME} LABELS coroutine)
+    # spawn-refusal: spawn(callable) refused any allocation throws in the call, and leaves nothing behind (Huly QB-1284).
+    qb_add_test(MODULE qb-io TIER unit NAME spawn-refusal           SOURCES coroutine/spawn-refusal.cpp               DEPENDS ${PROJECT_NAME} LABELS coroutine)
+    # wait-refusal: a wait whose start is refused an allocation has not begun, and can be awaited again (Huly QB-1284).
+    qb_add_test(MODULE qb-io TIER unit NAME wait-refusal            SOURCES coroutine/wait-refusal.cpp                DEPENDS ${PROJECT_NAME} LABELS coroutine)
 endif ()
 qb_add_test(MODULE qb-io TIER unit NAME scheduler-lifecycle         SOURCES coroutine/scheduler-lifecycle.cpp         DEPENDS ${PROJECT_NAME} LABELS coroutine)
 qb_add_test(MODULE qb-io TIER unit NAME awaiter-protocol            SOURCES coroutine/awaiter-protocol.cpp            DEPENDS ${PROJECT_NAME} LABELS coroutine)

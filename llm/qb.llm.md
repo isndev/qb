@@ -123,7 +123,7 @@ Source: `src/qb/core/ActorId.h` (`ActorId`), `src/qb/core/Main.h` (`CoreInitiali
 `src/qb/core/VirtualCore.cpp` (`__install_id_pool__`, `__prepare_actor_slot__`, `__receive_events__`,
 `removeActor`, `ActorIdPool::reserve_ordinary`, `ActorIdPool::release`).
 
-<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2365-2381 -->
+<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2532-2548 -->
 
 ## Core APIs (verified signatures)
 
@@ -233,6 +233,14 @@ it at poll latency and a callback armed on it fires at its delay — `latency` o
 no io watchers it parks on its mailbox condition variable and wakes for a producer's event or the
 timeout. Either park ends the moment another core enqueues an event to it.
 
+**What is refused memory says so where it is asked (3.4, Huly QB-1284).** `Main()` and `start()` throw `std::bad_alloc`; a
+`start()` that threw has called no factory and can be called again on the same engine. `CoreInitializer::addActor()` answers an
+invalid id, its service and its place free again. `registerEvent`, `registerCallback`, `watch`, `build_event`, `spawn` and the
+start of an `ask` throw, with nothing registered, watched, started or sent; the `co_await` of an answer there is no memory to
+keep throws too. What a core does by itself has nobody to throw to: a death notice is sent again a millisecond later, an event
+an activating actor's stash cannot take is a `stash_overflow`. **The send path keeps its rule: `push`, `send` and `broadcast`
+are `noexcept`, and a pipe that cannot grow ends the program.**
+
 **An engine's memory follows its traffic.** Each core's mailbox (`qb::lockfree::mpsc::block_ringbuffer`) has one 64
 KiB ring per core of the engine, every one constructed in `start()` without its slot array (3.3, Huly QB-203) — its
 lock and index lines, a page — and a ring's slot pages are written as events land, while a core's outbound pipe
@@ -340,7 +348,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
 - **A running call is never interrupted.** A frame destroyed while its call runs (a `when_any` loser, a
   cancelled scope, a killed actor's `ctx.offload`) is not resumed: the result is destroyed on the loop and
   counted in `offload_stats::discarded`. A bare `offload` inside an actor is NOT woken by a kill — it
-  waits on, as a bare `sleep` does — so inside an actor write `ctx.offload`. _(Actor.h:2446-2449)_
+  waits on, as a bare `sleep` does — so inside an actor write `ctx.offload`. _(Actor.h:2474-2477)_
 - The pool is process-wide and starts with the first `offload` (no thread before it), two threads unless
   `qb::io::async::set_offload_threads(n)` ran first (`false` once started);
   `qb::io::async::current_offload_stats()` reads `threads` / `submitted` / `completed` / `discarded` /
@@ -372,7 +380,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1297; combinators.h:194; channel.h:1628)_
+  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1297; combinators.h:196; channel.h:1781)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
   given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
@@ -410,7 +418,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
 
 A coroutine that never resumes says nothing by itself. `CoroutineScheduler::dump()` lists the coroutines
 parked on THIS thread — the roots it owns, by the name given at spawn, and, with suspension tracking on,
-what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:978)_
+what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:1009)_
 
 ```cpp
 // on the thread that runs the coroutines (a VirtualCore thread: inside a handler, onInit, a coroutine)
@@ -423,11 +431,11 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
 - **Off costs one branch.** Every awaiter of qb and of the modules records in `await_suspend` — first, or, a
   task's and a generator's, last, just before the transfer: while no thread tracks, names or not, it is one load of
   a process-wide count and one branch — no thread-local access, no clock, nothing in the frame. On, a suspension
-  records its kind and the CPU counter. _(scheduler.h:964)_
+  records its kind and the CPU counter. _(scheduler.h:995)_
 - **A name is given at spawn** — `spawn("name", fn)`, `spawn_detached("name", fn)`, the scheduler's
   `spawn(name, task)` — and lives as long as the frame; an unnamed spawn stores nothing. While a named coroutine
   lives, every frame destruction on its thread pays one name lookup and on another thread one thread-local read;
-  suspensions pay nothing for names. _(Actor.h:1549, scheduler.h:942)_
+  suspensions pay nothing for names. _(Actor.h:1559, scheduler.h:973)_
 - **An awaitable of your own labels itself**: `qb::io::async::track_suspension(h, "my queue")` first in its
   `await_suspend`. One that does not leaves the coroutine with the record of its PREVIOUS wait, ageing.
   `scripts/check-awaiter-tracking.py` holds every awaiter of qb and of the modules to it. _(tracking.h:209)_
@@ -445,10 +453,10 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
   handle, an `on_cancel` id or a timer for its coroutine, and undoes it in its destructor, deletes its copy, move and
   both assignments -- as `channel<T>::send_awaiter` does -- or a copy destroyed first undoes it for the live one (a wait
   that never resumes, a grant returned twice). `co_await` what the factory returns, or name it once and `co_await` the
-  name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to it. _(channel.h:265)_
+  name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to it. _(channel.h:306)_
 - A `parked_coroutine` gives `frame`, `name`, `kind` (`"sleep"`, `"io"`, `"ask"`, `"mutex"`, `"task"`, … —
   `"watcher"` for a coroutine parked on a loop watcher with no record), `age`, `waits_on` (the awaited
-  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:544)_
+  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:559)_
 
 ### Network actors via `qb::io::use<>`
 
@@ -589,7 +597,7 @@ on a *cancellation-aware* await (`ctx.sleep`, `ctx.cancellation_point`, `ctx.unt
 `ctx.cancellable`, and everything in the patterns library — `qb::ask` and friends) wakes on the next
 loop iteration, throws `qb::io::async::cancelled_error`, and unwinds cleanly (destructors and `catch`
 blocks run). A killed actor therefore cannot leave a coroutine parked on a long timeout or a dead
-socket. `spawn()` hands the lambda a `qb::ScopedCoroContext`. _(Actor.h:1504-1539)_
+socket. `spawn()` hands the lambda a `qb::ScopedCoroContext`. _(Actor.h:1514-1549)_
 
 ```cpp
 #include <qb/actor.h>
@@ -626,7 +634,7 @@ actor can be destroyed, and the coroutine frame outlives it. So:
 - **After any `co_await`, the only legal channel back is the context.** `ctx.push<E>()` /
   `ctx.push_to<E>(dest, …)` / `ctx.broadcast<E>()` / `ctx.id()` / `ctx.time()` are safe by
   construction — the context stores the `ActorId` by value, and events addressed to a dead actor are
-  dropped, not delivered into freed memory. _(Actor.h:1715-1721)_
+  dropped, not delivered into freed memory. _(Actor.h:1725-1731)_
 - **`spawn()` must be called from the actor's own VirtualCore thread** (i.e. from a handler,
   `onInit()`, or `on(qb::LoopEvent const&)`).
 - **Pass the lambda WITHOUT a trailing `()`.** `spawn(f())` invokes the closure to get a `task`, the
@@ -636,18 +644,18 @@ actor can be destroyed, and the coroutine frame outlives it. So:
 - **A lazy coroutine that accepts `task<T>&&` can outlive its operand.** `with_deadline` takes
   ownership at the call, so a temporary operation remains alive when the returned wrapper is
   stored and awaited later. When writing another wrapper coroutine, take a task parameter by
-  value or move it into an owning frame before returning. _(coroutine/cancellation.h:1394,1452-1453)_
+  value or move it into an owning frame before returning. _(coroutine/cancellation.h:1392,1450-1451)_
 
 `qb::ScopedCoroContext` is a superset of `qb::CoroContext`. On top of `push`/`push_to`/`broadcast`/
 `id`/`time` it adds the cancellation-aware surface: `sleep(qb::duration)`, `cancellation_point()`,
 `until_cancelled()`, `cancellable(task<T>&&)`, `offload(fn, args...)` (3.3: a blocking call on the
 offload pool, whose wait a kill ends — see "A call that blocks"), `child_token()`, `token()`,
-`cancelled()`. A `child_token()` can be cancelled independently and detaches from the parent on child cancellation or destruction; public cancel hooks run before descendant propagation. _(Actor.h:2339-2450; coroutine/cancellation.h:287-304,399-400,417-432)_
+`cancelled()`. A `child_token()` can be cancelled independently and detaches from the parent on child cancellation or destruction; public cancel hooks run before descendant propagation. _(Actor.h:2367-2478; coroutine/cancellation.h:287-304,399-400,417-432)_
 
 `Actor::context()` returns that same `ScopedCoroContext` **wherever you hold the actor** — most
 importantly inside `onInit()`, which is itself a coroutine (`task<bool>`) and gets no `ctx`
 parameter. It is also what you pass to the free functions of the patterns library:
-`co_await qb::ask(context(), target, req, 500ms)`. _(Actor.h:1555-1571, :2458-2461)_
+`co_await qb::ask(context(), target, req, 500ms)`. _(Actor.h:1565-1581, :2486-2489)_
 
 **When `spawn_detached()` is the right tool — and only then.** It is the low-level form: the lambda
 receives a plain `qb::CoroContext` (no scope token), and killing the actor does **not** cancel the
@@ -655,9 +663,9 @@ coroutine. It can outlive the actor only while the **same VirtualCore stays runn
 task does not keep that core alive, and its loop exits when its last actor dies. Keep another actor
 on that core alive until the task reports completion (or complete the work before shutdown). It cannot be used
 with `qb::ask` or any patterns-library helper, all of which require a `ScopedCoroContext`; passing a
-`CoroContext` there is a compile error, not a runtime risk. _(Actor.h:1444-1502;
+`CoroContext` there is a compile error, not a runtime risk. _(Actor.h:1454-1512;
 VirtualCore.h:1727-1738; coroutine-detached.cpp:878-938)_
-The core loop breaks when `__reap__()` reports the last actor gone. _(VirtualCore.cpp:1081-1083)_
+The core loop breaks when `__reap__()` reports the last actor gone. _(VirtualCore.cpp:1126-1128)_
 
 ```cpp
 void on(const AuditEvent &) {
@@ -693,7 +701,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `qb::ActorHandle<T>` (alias `RefActorHandle<T>`); `get()` resolves the live actor on demand
   and yields `nullptr` while the child is Activating, after a failed init, or once it died — never a
   dangling pointer. `operator->` requires `ready()` and asserts in debug when unavailable
-  (`Actor.h:2630-2635`). It retains the exact incarnation and never resolves a replacement within the run.
+  (`Actor.h:2658-2663`). It retains the exact incarnation and never resolves a replacement within the run.
   `ready_async()` captures that ID at the call, even if the handle changes before awaiting its task.
   Check `handle.valid()` before sending to its id; gate direct calls on `handle.ready()`.
   `addRefHandle<Child>()` is `addRefActor` marked `[[nodiscard]]` — same handle type, not a stronger or
@@ -703,10 +711,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   (`qb::AskEvent`/`qb::Request<Resp>`, responder `qb::answer`, asker `resolve_ask`) over hand-rolled
   pending-state. `qb::ask` is a **free function** and its first parameter is a `qb::ScopedCoroContext` —
   the `ctx` of a `spawn()` body, or `context()` anywhere else. A `CoroContext` from `spawn_detached`
-  does not convert and will not compile. _(patterns/request.h:325)_ When the request is built from
+  does not convert and will not compile. _(patterns/request.h:337)_ When the request is built from
   a handful of values, use the **emplace** form `co_await qb::ask<E>(ctx, target, timeout, args...)`
   (`E` explicit; `ask_by<E>(ctx, target, dl, args...)` likewise): it constructs the event in the
-  pipe slot instead of copying a cache-line-aligned temporary three times. _(patterns/request.h:358,445)_
+  pipe slot instead of copying a cache-line-aligned temporary three times. _(patterns/request.h:370,457)_
   The target may be the asker itself — a scatter over every core's registry includes its own: the actor's own
   handler answers the request (Huly QB-1100). Not from `onInit()`: a self-ask before `onInit()` completes throws
   `std::logic_error` at once, since the handlers run only afterwards.
@@ -719,12 +727,12 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   applies to `resolve_require`. An entry belongs to its owner's actor slot for good and records the
   exact incarnation that last held it; it is reused only for that slot, and an exhausted generation
   retires it. The table retains each slot's high-water demand plus those exhausted entries. The 22-bit domain allows 4,194,304 retained entries per worker;
-  exhausting it aborts the process, including through cumulative actor churn.
+  the ask past them throws `std::bad_alloc` at its `co_await`, cumulative actor churn included (3.4).
 - **`qb::ask` is an awaitable, not a coroutine (3.2)** — `co_await qb::ask(...)` costs no coroutine frame: the
   operation (`qb::ask_operation<E>`; `qb::ask_emplace_operation<E, Args...>` for the emplace form) is built in your
   frame, sends nothing until awaited, and converts to `task<E>` where a task is needed (`task<E> t = qb::ask(...)`,
   `emplace_back` into a `std::vector<task<E>>`; the variadic `when_all` / `when_any` / `race` and `coro_with_timeout`
-  take it as is). Never constrain on the return type being exactly `task<E>`. _(request.h:110, :196; combinators.h:66)_
+  take it as is). Never constrain on the return type being exactly `task<E>`. _(request.h:111, :202; combinators.h:66)_
 - **Patterns library** (`<qb/core/patterns.h>`, header-only over the kernel — narrative home
   `qb/readme/4_qb_core/patterns_library.md`; signatures in qb.llm.api.md "Patterns"; recipes in the
   cookbook) — request/response (`ask`, `answer`, `ask_by`/`deadline`), discovery (`ping`,
@@ -766,7 +774,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   in flight). Instance generations distinguish replacements; logical service watch tickets distinguish
   repeated watches of the same address. `qb::Supervisor(...,
   qb::supervision::watch)` restarts children gone for any reason. Death watch says *gone*; `co_await qb::ping` says
-  *responsive*. _(Actor.h:517-540; DeathWatch.h:39-99)_
+  *responsive*. _(Actor.h:518-546; DeathWatch.h:39-100)_
 - **reply vs forward** — both reuse the received event (require a non-const `on(Event&)` handler).
   `reply(e)` swaps dest↔source; `forward(dest, e)` keeps the original source. Neither works on
   broadcast events (dropped). After the call the event is consumed — do not touch it. Both are
@@ -778,13 +786,13 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the **same** core. Neither makes a blocking call non-blocking. Prefer a non-blocking API or
   `co_await ctx.offload(fn, copied_values...)` inside an actor coroutine; a worker actor is another
   option only when placed on a different core and returning the result by event. _(io.h:1813-1849;
-  Actor.h:2419-2449; offload.h:313)_
+  Actor.h:2447-2477; offload.h:313)_
 
 ## Invariants & gotchas (cite-backed; violating these = UB, terminate, or miscompile)
 
 - **Actors are constructed only on a VirtualCore worker thread.** Never `new MyActor` from `main()` or
   an arbitrary thread (asserts). Use `Main::core(i).addActor<T>(...)` / `addActor<T>(core, ...)` /
-  `addRefActor<T>()`. _(Actor.cpp:673-678)_
+  `addRefActor<T>()`. _(Actor.cpp:668-673)_
 - **The actor object itself comes from its core thread's arena, not from `malloc`.** `qb::Actor` declares
   class-level `operator new` / `operator delete` over `qb::allocator::thread_arena` -- 16-byte size classes
   up to 1 KiB, LIFO reuse per class, chunks from `slab_cache`, no lock and no thread-local init guard on the
@@ -795,7 +803,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   built it destroys it, on its own thread, in the reap phase. Under AddressSanitizer the arena poisons a
   block it holds, so a read through a dead actor's pointer (a `this` captured by a loop-owned callback, a
   handle read without its gate) is reported as `use-after-poison` -- the report `malloc` used to give and
-  the arena had taken away. _(Actor.h:563-584, thread_arena.h:126-171)_
+  the arena had taken away. _(Actor.h:569-590, thread_arena.h:126-171)_
 - **An engine's per-core buffers outlive it, mapped, for the next engine; `region_cache::trim()` gives them back.**
   What a core builds that grows with the engine -- the router's handler table of each event type, the actor
   registry, the kill queues, the callback list, the broadcast snapshots, the receive buffer -- and the mailbox
@@ -814,15 +822,15 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   failure removes the actor; a pre-start id is only a reservation. Gate use on readiness, not id validity.
   No scheduler is bound for that first resume: a `sleep(0)` or an inline callback that queues during
   it binds the loop's own on a cold path, so it lands on the loop's ready drain.
-  _(Actor.cpp:673-688; VirtualCore.cpp:709-721, :866-878, :1232-1256; coroutine/scheduler.h:1227-1231)_
+  _(Actor.cpp:668-683; VirtualCore.cpp:740-752, :905-917, :1277-1299; coroutine/scheduler.h:1258-1262)_
 - **An `offload` callable runs on a pool thread, not on the loop.** Capturing `this`, an actor member,
   a qb-io object or a reference into the loop's state is a data race with the loop that owns it; hand
   the call values and take its result back by `co_await`. A running call cannot be interrupted, and a
   bare `offload` in an actor's coroutine is not woken by the actor's kill: `ctx.offload` is.
-  _(offload.h:24-40; Actor.h:2446-2449)_
+  _(offload.h:24-40; Actor.h:2474-2477)_
 - **`push`/`send`/`broadcast` and the messaging hot path are `noexcept`.** A throw across that boundary
   (e.g. OOM growing the pipe, or a throwing event constructor) calls `std::terminate()`. Keep events
-  small and allocation-light. _(Actor.h:1124-1130; Pipe.h:148-163)_
+  small and allocation-light. _(Actor.h:1132-1138; Pipe.h:148-163)_
 - **`send<T>()` is unordered; `push<T>()` is ordered.** Trivial destructibility is a guideline on `send`
   and a `static_assert` only when `T` derives from `qb::EventQOS0` — the one kind the cross-core flush
   may DROP undisposed. A DELIVERED event is disposed exactly once whichever primitive queued it, so a
@@ -830,7 +838,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   "faster" is not one: `send` hands the event to the peer's ring at once instead of the pass's batched
   flush, which wins for ONE event with nothing behind it to batch (a request the sender then idles
   for) and LOSES on sustained traffic (all-to-all, 120 actors: 26.1 ns per round trip against `push`'s
-  24.9, measured in the qb-vs-others benchmark, TUNING guide §9.6). _(Actor.h:1079-1084, :1139-1143)_
+  24.9, measured in the qb-vs-others benchmark, TUNING guide §9.6). _(Actor.h:1087-1092, :1147-1151)_
 - **An actor lives on the core where it was created, for life: qb has no migration and no
   work-stealing.** `addActor<T>(core, ...)` is a topology decision, and the cost it decides is the
   core crossing: a ring of actors spread `i % cores` crosses a core on EVERY hop (112 ns a hop on two
@@ -844,7 +852,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   hypervisor, a few µs on native Linux — for qb as for every framework; the floor decides how long a
   core keeps polling before it takes that sleep, so that a gap shorter than the floor never pays the
   wake and a longer one pays it once. Raise it to trade idle CPU for wake latency, lower it to trade
-  the other way; `setLatency(0)` never sleeps at all. _(Main.h:315-332; measured in the
+  the other way; `setLatency(0)` never sleeps at all. _(Main.h:318-335; measured in the
   qb-vs-others benchmark, TUNING guide §8.2)_
 - **A `setLatency` under a millisecond sleeps a millisecond and a half on Windows, and what it says
   on Linux.** Both parks — the condition variable of a core that owns no io watcher (MSVC's `wait_for`
@@ -869,18 +877,18 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   enqueue sink reaches (Huly QB-269). Until then it compiled and was constructed misaligned. Keep over-aligned data
   behind a pointer member. _(Event.h `detail::event_fits_bucket_alignment`, `detail::routing_safe_type_id`)_
 - **`reply`/`forward` consume the event and need a non-const `on(Event&)`;** broadcast events can't be
-  replied/forwarded. _(Actor.cpp:865-882)_ They are `send`-family: unordered relative to the handler's
+  replied/forwarded. _(Actor.cpp:860-877)_ They are `send`-family: unordered relative to the handler's
   pushes. `push_reply`/`push_forward` are the `push`-family twins (same reuse, same guard, FIFO with
   your pushes to that destination). _(VirtualCore.cpp `push_reply`, `push_forward`)_
   Raw `send(Event const&)` uses `_self_pipe` directly only when the destination's logical core
   equals the current core; cross-core fallback still selects the destination pipe and clears
-  `alive` in the copied header. _(VirtualCore.cpp:1494-1509, :2194-2198)_
+  `alive` in the copied header. _(VirtualCore.cpp:1544-1559, :2355-2359)_
 - **`addRefActor<T>()` returns a phase-aware `qb::ActorHandle<T>` (alias `RefActorHandle<T>`);**
   check `valid()` before sending, because terminal core teardown returns an empty handle without constructing
   a child. `get()` revalidates the ID without writing through a const handle and returns `nullptr` while Activating, after failed init or after death;
   `operator->` requires `ready()` and asserts in debug if unavailable. Send to a valid `handle.id()`;
   gate direct calls on `handle.ready()`. Cross-thread deref of a `RefActorHandle` is a logic error.
-  _(Actor.h:1396-1401, :1422, :2576-2596, :2630-2635)_
+  _(Actor.h:1405-1410, :1432, :2604-2624, :2658-2663)_
 - **`getService<T>()` is the ONE lookup that is not phase-gated: it hands back a service whose async
   `onInit()` is still in flight AND one that has been `kill()`ed but not yet reaped.** Deliberate — it
   is what lets a service look itself or a peer up from inside its own `onInit()`, and what keeps a
@@ -889,8 +897,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   target and drops to a dead one) rather than read its state, and re-check `is_active()` yourself
   before a direct call that must not land mid-init or post-kill. `findActor`, every `ActorHandle` accessor and `is_actor_alive`
   require `is_active()`. The registry check `is_actor_alive_or_activating` keeps an actor from its
-  constructor on, unless it is killed or its activation failed. _(VirtualCore.h:1241-1263;
-  the inventory table Actor.h:875-919)_
+  constructor on, unless it is killed or its activation failed. _(VirtualCore.h:1267-1289;
+  the inventory table Actor.h:881-925)_
 - **A service tag registers before the cores, or not while they live.** Its 16-bit tag is
   process-stable, while every actual service incarnation has a nonzero-generation ActorId.
   First registration while a core lives remains refused: `getServiceId<Tag>()` yields an invalid
@@ -903,19 +911,21 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   it can finish afterwards only while another actor keeps the same VirtualCore running);
   both must be called from the actor's own worker thread. An exception escaping either body (other than
   `cancelled_error`) is caught by the wrapper and REPORTED on `std::cerr`; it reaches no caller, so catch it in the
-  body and answer through an event. _(`spawn_detached` Actor.h:1502 / VirtualCore.h:1679-1688; `spawn` Actor.h:1539 /
-  VirtualCore.h:1700-1710)_ The core loop breaks when `__reap__()` reports no actors. _(VirtualCore.cpp:1081-1083)_
+  body and answer through an event. _(`spawn_detached` Actor.h:1512 / VirtualCore.h:1714-1726; `spawn` Actor.h:1549 /
+  VirtualCore.h:1738-1751)_ The core loop breaks when `__reap__()` reports no actors. _(VirtualCore.cpp:1126-1128)_
 - **A by-value parameter that the coroutine never assigns to: `qb::io::async::pin_frame_copy(param)` first** — clang
   older than 22 on x86-64 Linux / Intel macOS folds the copy into the caller's `byval` slot and spills it into the frame
   at alignment 8 while reading it at 64 (LLVM issue 159571): a layout-dependent crash at `-O2`/`-O3` that `-O0` and the
   sanitizers never show. The call emits no instruction and is a no-op on GCC, MSVC and clang-cl; every `qb::ask*` pattern
-  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:399; request.h:275, resilience.h:468)_
+  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:399; request.h:286, resilience.h:469)_
 - **Handle memory refusal at creation and suspension.** A new system block for a task or async generator reserves
   room for its wake on every scheduler on that thread. A refused reserve throws `std::bad_alloc` from creation or
   from construction of a later scheduler. For a program's own promise, the first qb wait that can queue the frame
   reserves at suspension, and the awaiter takes a queued wake back if the frame is destroyed before it runs (3.4).
   Catch failures of that reservation or wait registration at `co_await`. A refused `spawn`
-  leaves ownership with the caller. A wake with a reserved place survives refused growth; the end of a coroutine
+  leaves ownership with the caller; a callable is called in the call, so what it was refused reaches who spawns too, and
+  nothing has started. A wait that starts in several steps (`when_any`, `select`) undoes them when one is refused, and
+  can be awaited again; `recv_for()` and `send_for()` are tasks: call them again. A wake with a reserved place survives refused growth; the end of a coroutine
   asks for no memory. On 64-bit builds allow 32 bytes per reserved place per scheduler before rounding.
   The next reservation check frees a spare when the active buffer covers the bound.
 - **An over-aligned object in a coroutine frame is at its alignment only if the frame's `operator new` returns blocks
@@ -929,7 +939,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **`on(qb::LoopEvent const&)` (ICallback) runs every loop iteration and must be fast/non-blocking;** blocking it
   stalls the whole core and every actor on it. _(ICallback.h:16-19)_
 - **Configure cores/actors before `start()`.** `Main::core()` throws once the engine is running. A core
-  with 0 actors fails startup. _(Main.cpp:937-939, :704-706)_
+  with 0 actors fails startup. _(Main.cpp:965-967, :705-707)_
 - **`Actor::time()` is the VirtualCore's cached nanosecond timestamp,** constant within one handler /
   `on(qb::LoopEvent const&)` invocation, and sampled on demand — the first call in a pass reads the clock, every
   later one in that pass returns it, a pass nobody asks reads none — and a core with no registered callback skips the tick phase, so its `LoopEvent` does not ask either. Inside `onInit()` there is no pass yet (pass 0), so it is
@@ -939,12 +949,12 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   deadline, a `Supervisor`'s restart window, a `qb::deadline` (`deadline_in`, `deadline_at`, `remaining`, `ask_by`) and the clock
   `ask_guarded` / `rate_limiter::acquire(ctx)` hand their breaker and limiter are on `qb::mono_now()`, like the request deadlines. For a
   continuously-updating value use `qb::wall_now()` /
-  `qb::unix_nanos(qb::wall_now())`. _(Actor.h:805-822; VirtualCore.h:1052-1064; VirtualCore.cpp:1662-1669)_
+  `qb::unix_nanos(qb::wall_now())`. _(Actor.h:811-828; VirtualCore.h:1078-1090; VirtualCore.cpp:1712-1719)_
 - **`getCoreStats()` reads the CALLER's own core; a view across cores is asked for, never read.** It returns a copy of
   `qb::CoreStats` — cumulative counters the core's thread writes and never resets: passes, events received, events
   published into another core's mailbox, publishes that met a full mailbox, `EventQOS0` drops, io callbacks.
   Same-core traffic is received and never "sent", and a counter moves after the event it counts was handled. Nothing
-  is shared or atomic: to see every core, ask one responder per core (`qb::ask_all`). _(Actor.h:782-802; CoreStats.h:52-89)_
+  is shared or atomic: to see every core, ask one responder per core (`qb::ask_all`). _(Actor.h:788-808; CoreStats.h:52-89)_
 - **Metrics are pulled at scrape time, never pushed (Huly QB-154).** `qb::metrics::snapshot` (`<qb/core/metrics.h>`,
   plain values, no actor) is what a source reports -- families of counters, gauges and histograms -- and
   `qb::metrics::write_text()` renders it in the Prometheus text format 0.0.4. `engine.addActor<qb::metrics::Registry>(core)`
@@ -953,9 +963,10 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   source); `co_await qb::metrics::scrape(*this, getCoreSet(), timeout)` from a coroutine of an actor whose own core has
   a registry gathers every core -- that registry asks the others and receives the answers, so the scraping actor
   registers nothing. A core that does not answer is `qb_scrape_core_up{core} 0`, never an exception; a throwing source
-  is dropped and counted. Nothing runs and nothing is shared between two scrapes: the counters stay the core's own
+  is dropped and counted, unless it was refused memory: `collect()` then throws, and the registry a scrape asked does not
+  answer -- never a part for the whole (3.4). Nothing runs and nothing is shared between two scrapes: the counters stay the core's own
   integers. Names: `qb_<layer>_<name>_<unit>[_total]`, base units; a family made on several cores carries `core` or is
-  summed by the merge. _(metrics.h:208; metrics_registry.h:178, :201)_
+  summed by the merge. _(metrics.h:208; metrics_registry.h:182, :205)_
 - **Autonomous listener metrics are dispatch metrics, not whole-loop metrics.**
   `describe_dispatch(snapshot&, TimingStats const&, uint64_t last_run_events, label_set)` in
   `<qb/core/metrics.h>` consumes `listener.dispatch_timing()` and `listener.nb_invoked_event()`
@@ -986,7 +997,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   when that core stops is answered `core_stopped`, whatever ended the target meanwhile -- a test that expects the
   target's own reason must hold the target until the watch is registered (Huly QB-1072). Nothing follows `unwatch()`.
   A `DownEvent` whose type the watcher did not register is an `unhandled` dead letter; internal watch events never are.
-  _(VirtualCore.cpp:1402-1426, :1844-1859, :1903-1933, :1969-2001)_
+  _(VirtualCore.cpp:1444-1472, :1913-1928, :2079-2111, :2147-2163)_
 - **One listener per thread; never share I/O objects across threads.** Construct and destroy an async
   object on the same thread whose `listener::current` it bound to. _(async/listener.h:237-249; async/io.h:373-378, :393-394, :402-406)_
 - **Don't call `async::run`/`run_once`/`run_until`/`run_sync`/`run_for` from inside a coroutine or actor
@@ -1301,7 +1312,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   stream), and the peer's next data stops it (`STOP_SENDING`). A server's `on(Session&)` hook that throws ends that
   session and `registerSession()` returns `nullptr`. A protocol you write: declare its `onMessage()`
   without `noexcept`, or a throw in it still terminates. A JSON handler's exception is no longer reported as a protocol
-  error. _(teardown.h:131-168, :218-253; io.h:2973-2990, :213-218, :517-563; protocol/accept.h:119-130;
+  error. _(teardown.h:131-168, :218-253; io.h:2973-2990, :214-219, :517-563; protocol/accept.h:119-130;
   event/disconnected.h:51-57; quic/endpoint.h:390-467; quic/io_handler.h:904-993)_
 - **Server bind is exclusive on Windows.** `socket::pserve` sets `SO_EXCLUSIVEADDRUSE` on Windows (`#ifdef _WIN32`)
   so an in-use bind fails fast with `WSAEADDRINUSE` and no other process can hijack/shadow the port; POSIX keeps

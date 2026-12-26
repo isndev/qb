@@ -1081,19 +1081,13 @@ drain_values(channel<move_may_throw> &ch) {
     return out;
 }
 
-/// A sender's node that carries where its failure is told.
-template <typename Entry>
-concept carries_failure_slot = requires(Entry e) { e.handoff_failure; };
-
-/// The node of channel<int>, as it was before a sender's node could carry where its failure is told.
+// A parked sender needs its wait, value, two links and completion flags.
 struct plain_send_waiter_entry {
-    std::coroutine_handle<> handle;
-    bool                   *guard;
-    int                    *value;
-    bool                   *delivered;
-    void                   *prev;
-    void                   *next;
-    bool                    linked;
+    void *wait;
+    int  *value;
+    void *prev;
+    void *next;
+    bool  linked;
 };
 
 /// A value that only moves, that may throw as it does, and that nothing makes by default.
@@ -1114,12 +1108,11 @@ template <typename Channel, typename Value>
 concept sends_a_copy = requires(Channel ch, Value const &v) { ch.try_send(v); };
 } // namespace channel_sync_ops_test
 
-// Nothing is added for a T that moves without throwing: channel<int>'s node has no failure slot and keeps its size;
-// a T whose move may throw has one. And every member of channel<T> compiles for both kinds of T, and for a T that only
-// moves, whose channel has not the two members that copy: an explicit instantiation definition instantiates them all (QB-1284).
-static_assert(!channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<int>::send_waiter_entry>);
+// Even for int an allocating select can fail. The exception shares space
+// with links that are dead once the sender has been taken off the queue.
 static_assert(sizeof(qb::io::async::channel<int>::send_waiter_entry) == sizeof(channel_sync_ops_test::plain_send_waiter_entry));
-static_assert(channel_sync_ops_test::carries_failure_slot<qb::io::async::channel<channel_sync_ops_test::move_may_throw>::send_waiter_entry>);
+static_assert(sizeof(qb::io::async::channel<channel_sync_ops_test::move_may_throw>::send_waiter_entry)
+              == sizeof(channel_sync_ops_test::plain_send_waiter_entry));
 template class qb::io::async::channel<int>;
 template class qb::io::async::channel<channel_sync_ops_test::move_may_throw>;
 template class qb::io::async::channel<channel_sync_ops_test::only_moves>;

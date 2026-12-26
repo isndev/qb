@@ -427,8 +427,8 @@ protected:
     /**
      * @brief Default constructor
      *
-     * Creates an actor with a default (invalid) ID. The actual ID will be
-     * assigned when the actor is registered with a VirtualCore.
+     * Takes the id reserved for this construction, or reserves one; an actor there is no slot or no memory for
+     * has an invalid id, and its admission fails.
      */
     Actor() noexcept;
 
@@ -510,7 +510,8 @@ public:
      * when the actor decides to terminate itself, or it can be triggered by sending a `KillEvent`
      * to the actor.
      * @note This method only flags the actor for termination; the actual destruction
-     *       and `~Actor()` call occur later, managed by the `VirtualCore`.
+     *       and `~Actor()` call occur later, managed by the `VirtualCore`. It asks for no memory: the actor's place
+     *       among the dead was taken when it was admitted.
      */
     void kill() const noexcept;
 
@@ -521,16 +522,21 @@ public:
      *          ran, whatever ended it -- a `kill()`, an `onInit()` that failed or threw, the
      *          engine's shutdown; at once for an id that holds no actor (`unknown`); and with
      *          `core_stopped` when the target's core stopped before the watch reached it, even at
-     *          the very moment it stops, or ended on an exception that escaped a handler there.
+     *          the very moment it stops, ended on an exception that escaped a handler there, or
+     *          stopped before it had the memory to send the notice.
      *          Register the event (`registerEvent<qb::DownEvent>(*this)`) to receive it. Watching
      *          an actor already watched is a no-op until the answer arrives; watching oneself is
      *          ignored. The watch ends with the watcher: a watcher that dies first is never
      *          notified, and its watches are withdrawn. Costs nothing to an actor nobody watches,
      *          nor to any pass.
+     * @throws std::bad_alloc when this core has no memory to open the watch or to send its request: nothing is watched
+     *         then (Huly QB-1284).
+     * @note A notice, or a withdrawal, that a core has no memory to send is kept and sent again a millisecond later. The
+     *       target's core, when it has no memory to register the watch, ends as on an exception that escaped a handler.
      * @note Reused slots have different instance IDs. A logical service watch resolves once
      *       on the target core; its answer retains the logical address that was requested.
      */
-    void watch(ActorId target) const noexcept;
+    void watch(ActorId target) const;
 
     /**
      * @brief Stop watching `target` (`watch()`); a no-op if it was not watched, or already answered.
@@ -963,9 +969,10 @@ public:
      *   // ... other methods and event handlers ...
      * };
      * @endcode
+     * @throws std::bad_alloc when refused the memory of the registration: nothing is registered then.
      */
     template <callback_type _Actor>
-    void registerCallback(_Actor &actor) const noexcept;
+    void registerCallback(_Actor &actor) const;
 
     /**
      * @brief Unregister a previously registered looped callback for this actor.
@@ -1013,9 +1020,10 @@ public:
      * // void on(const MyCustomEvent& event) {  handle MyCustomEvent... }
      * // void on(AnotherEvent& event) { handle AnotherEvent, can reply/forward }
      * @endcode
+     * @throws std::bad_alloc when refused the memory of the subscription: nothing is subscribed then.
      */
     template <event_type _Event, actor_type _Actor>
-    void registerEvent(_Actor &actor) const noexcept;
+    void registerEvent(_Actor &actor) const;
 
     /**
      * @brief Unsubscribe this actor from listening to a specific event type.
@@ -1172,9 +1180,10 @@ public:
      * @endcode
      * @note The lifetime of the returned event is managed by the caller.
      *       This does not involve the actor framework's event queue.
+     * @throws What the event's constructor throws.
      */
     template <typename _Event, typename... _Args>
-    [[nodiscard]] _Event build_event(qb::ActorId const source, _Args &&...args) const noexcept;
+    [[nodiscard]] _Event build_event(qb::ActorId const source, _Args &&...args) const;
 
     /**
      * @brief Is `id` an actor that is alive and active on **this** VirtualCore? `false` for an invalid id, an actor of
@@ -1399,6 +1408,7 @@ public:
      *         `nullptr` while Activating, after a failed init, or after it died. An empty
      *         handle (`!valid()`) means creation failed or the core has entered
      *         terminal teardown; in the latter case no child constructor runs.
+     * @throws std::bad_alloc when there is no memory for the actor, and whatever its constructor throws: nothing is added.
      * @details
      * Referenced actors are created on the same `VirtualCore` as the calling (parent) actor and
      * manage their own lifecycle (the parent does **not** own them). Once `valid()`, send to
@@ -1694,7 +1704,7 @@ private:
      * @details Shared hot path of `spawn_detached` / `spawn`.
      *          `current_ptr()` is a plain thread_local load; the comparison is one cmp+jne.
      */
-    void __resolve_coro_scheduler__() const noexcept;
+    void __resolve_coro_scheduler__() const; // First binding can allocate.
 
     /** @brief Lazily allocate the real cancellation scope on first scoped spawn. */
     void __ensure_coro_scope__() const;
@@ -1813,13 +1823,14 @@ struct ask_slot {
     void (*deliver)(void *self, qb::Event &resp) noexcept = nullptr;
 };
 
-/// Take a registry entry for an ask owned by `owner`, bound to `slot`; returns its correlation id.
-[[nodiscard]] std::uint64_t ask_take(qb::ActorId owner, ask_slot *slot) noexcept;
+/// Bind a correlation id to `slot`. A failed growth leaves the slot and all live bindings intact.
+[[nodiscard]] std::uint64_t ask_take(qb::ActorId owner, ask_slot *slot);
 /// Give the entry back. Idempotent: a released (or never taken) id is a no-op.
 void ask_unregister(std::uint64_t id) noexcept;
 /// True consumes a live reply or discards an obsolete reply owned by this actor; false means unrelated.
-bool                       ask_deliver(std::uint64_t id, qb::ActorId owner, qb::Event &resp) noexcept;
-[[nodiscard]] ev::loop_ref ask_loop() noexcept;
+bool ask_deliver(std::uint64_t id, qb::ActorId owner, qb::Event &resp) noexcept;
+/// The loop of this thread, which its first use on a thread builds.
+[[nodiscard]] ev::loop_ref ask_loop();
 
 /// What a self-ask the asker cannot make reports: see `ask_self_begin`.
 inline constexpr char const *ask_self_refused = "qb::ask: an actor cannot ask itself while it is activating -- its handlers run only "
@@ -1835,8 +1846,9 @@ inline constexpr char const *ask_self_refused = "qb::ask: an actor cannot ask it
  *          actor: without this, `resolve_ask` matched the REQUEST and resumed the ask with it, and the handler
  *          never ran. The slot's `deliver` is parked here and set to null; `ask_self_arrival` then hands the
  *          first arrival of `id` -- the request -- to the handler, and delivers the next one, whatever its form.
+ * @throws std::bad_alloc when the self-ask cannot be recorded; the slot stays bound, for its owner to unregister.
  */
-[[nodiscard]] bool ask_self_begin(std::uint64_t id, ask_slot &slot) noexcept;
+[[nodiscard]] bool ask_self_begin(std::uint64_t id, ask_slot &slot);
 /**
  * @brief The delivery of a taken slot whose `deliver` is null: a self-ask's (see `ask_self_begin`).
  * @return `true` when `resp` was delivered to the waiting ask; `false` for the request itself -- its first
@@ -1848,15 +1860,28 @@ inline constexpr char const *ask_self_refused = "qb::ask: an actor cannot ask it
  */
 bool ask_self_arrival(std::uint64_t id, ask_slot &slot, qb::Event &resp) noexcept;
 
+/// The event types known to carry `CorrelatedEvent::correlation_id`, one bit per 16-bit type id, for the process: a type has
+/// one layout in every image and on every thread, and the bit only allows the id to be read. Its core, its owner and its
+/// generation still have to match an entry of the reading thread's own table.
+QB_ABI_ANCHOR inline constinit std::atomic<std::uint64_t> ask_types[1u << 10]{};
+void                                                      ask_register_type(qb::Event::id_type type) noexcept;
+
 /**
- * @brief Register an event type as ask-correlated (carries `AskEvent::correlation_id`).
- * @details Called once per exchange type per worker thread by `qb::ask<E>` (the registry is
- *          thread_local, and so is the awaiter's "already registered" guard). The
- *          activation dispatch gate consults this set so an in-flight ask **reply** can reach
- *          an actor that is still *Activating* (a `co_await qb::ask(...)` inside `onInit`)
+ * @brief Register an event type as ask-correlated (carries `CorrelatedEvent::correlation_id`).
+ * @details Called by `qb::ask<E>` and its kin, once per exchange type. The activation dispatch gate reads the bit so that an
+ *          in-flight ask **reply** can reach an actor that is still *Activating* (a `co_await qb::ask(...)` inside `onInit`)
  *          instead of being stashed — which would deadlock the init on its own reply.
  */
-void ask_register_type(qb::Event::id_type type) noexcept;
+template <typename E>
+inline void
+ask_register_type() noexcept {
+    static_assert(std::is_base_of_v<CorrelatedEvent, E>);
+    static constinit std::atomic<bool> type_registered{false};
+    if (!type_registered.load(std::memory_order_acquire)) [[unlikely]] {
+        ask_register_type(qb::Event::type_to_id<E>());
+        type_registered.store(true, std::memory_order_release);
+    }
+}
 
 /**
  * @brief Deliver a live correlated response or discard an obsolete own response.
@@ -2028,8 +2053,12 @@ struct ask_awaiter {
     const qb::io::async::cancellation_token &token;
     std::optional<E>                         result;
     std::coroutine_handle<>                  cont;
-    request_deadline                         deadline{};            ///< the timeout, in the core's own clock (no `ev_timer`)
-    bool                                     finished      = false; ///< `finish()` ran (await_resume, else the dtor)
+    request_deadline                         deadline{};       ///< the timeout, in the core's own clock (no `ev_timer`)
+    bool                                     finished = false; ///< `finish()` ran (await_resume, else the dtor)
+    /// Only a response whose move can throw may fail to reach the waiting frame.
+    static constexpr bool move_may_throw = !std::is_nothrow_move_constructible_v<E>;
+    struct no_failure {};
+    std::conditional_t<move_may_throw, std::exception_ptr, no_failure> failure;
     using kind                                             = ask_outcome;
     kind                                           outcome = kind::pending;
     qb::io::async::cancellation_token::cancel_hook hook{}; ///< scope cancel hook; unlinked in finish().
@@ -2040,19 +2069,8 @@ struct ask_awaiter {
         slot.owner   = owner;
         slot.self    = this;
         slot.deliver = &ask_awaiter::deliver_thunk;
-        id           = ask_take(owner, &slot); // bound from here; nothing can deliver before we suspend
-        // Make this exchange type recognisable to the activation gate (asker's core), so an
-        // in-onInit ask's reply is delivered here instead of stashed (which would deadlock).
-        // The registry is per worker thread, so one hash-set insert per thread per E is all it
-        // ever needs — not one per ask.
-        // `constinit`: a thread_local with dynamic initialisation is read through the TLS init
-        // wrapper (`__tls_init` on gcc), one call per ask; a constant-initialised one is a plain
-        // TLS load.
-        static constinit thread_local bool type_registered = false;
-        if (!type_registered) {
-            ask_register_type(qb::Event::type_to_id<E>());
-            type_registered = true;
-        }
+        ask_register_type<E>();
+        id = ask_take(owner, &slot);
     }
     ask_awaiter(const ask_awaiter &)            = delete;
     ask_awaiter(ask_awaiter &&)                 = delete;
@@ -2085,6 +2103,9 @@ struct ask_awaiter {
     E
     await_resume() {
         finish();
+        if constexpr (move_may_throw)
+            if (failure) // the response could not move into the waiting frame
+                std::rethrow_exception(failure);
         switch (outcome) {
             case kind::ok:
                 return std::move(*result);
@@ -2157,7 +2178,14 @@ private:
             return;
         me->slot.done = true;
         me->outcome   = kind::ok;
-        me->result.emplace(std::move(static_cast<E &>(resp)));
+        if constexpr (move_may_throw) {
+            try {
+                me->result.emplace(std::move(static_cast<E &>(resp)));
+            } catch (...) {
+                me->failure = std::current_exception();
+            }
+        } else
+            me->result.emplace(std::move(static_cast<E &>(resp)));
         if (const auto h = me->cont; h) { // bound in await_suspend, before any reply can be routed
             // No drain is on the stack: the mark says a coroutine of this thread is executing, so a teardown reached
             // from it -- `exit()` in its body -- destroys no frame under it (Huly QB-1246).
