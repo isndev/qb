@@ -1905,7 +1905,7 @@ policy.
   (602 | 605 against 463 | 462): the packet drain after the pass that told, 102 | 103, and the pass after it, 50 | 50.
   For those a program gets, before the call returns, what its handlers left the backend to write written, the timer
   set at the backend's deadline as the handlers left it, and what that write queued told; 3.3.0 gave none of the three
-  before the next drain, and without the two lines the same call runs 13 | 10 under 3.3.0. A read does not pay them:
+  before the next drain. Those two aside, the same call runs 13 | 10 instructions fewer than in 3.3.0. A read does not pay them:
   its packets are owed from the read on, so its packet drain is 3.3.0's own, made after the handlers. A read that
   tells one event runs 101 | 109 more than in 3.3.0 (1562 | 1509 against 1461 | 1400), of which 45 | 51 are the UDP
   socket's own for the datagram written and the one read, and about 50 the pass that follows the read's packet drain.
@@ -5204,7 +5204,7 @@ policy.
   `event::disconnected::error_code`, and one that grows in the same pass of the loop is served. `publish(data, size)`
   answers `nullptr` with the same last error, the queue as it was, as it does at the write cap. A file's read answers
   `-1`, `errno` `ENOMEM`, and closes the file. `publish(args...)` and `*this << x` throw, as before.
-  `pipe<char>::put(data, size)` and `write(data, size)`, and an event's `push`, still end the process. Witnessed in
+  An event's `push` still ends the process. Witnessed in
   `qb-io-test-system-refused-growth`.
 
 - **A stream's `publish(data, size)` may be given octets its own output buffer holds (Huly QB-1284).** With no room after
