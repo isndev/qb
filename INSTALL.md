@@ -65,6 +65,25 @@ If you are pinned to GCC 14.2, either:
   ICE reports, or
 - **build with Clang**, which the CI matrix above exercises on the same platform.
 
+### Known-bad toolchain: GCC 13 and a braced list of strings in a `co_await`
+
+**GCC 13.3 crashes with an internal compiler error on a `co_await` whose operand builds, in place, a braced list of
+`std::string`s** or of a type that holds one. Measured on Ubuntu 24.04 / aarch64, without qb, on a coroutine of one line:
+
+```
+internal compiler error: in build_special_member_call, at cp/call.cc:11096
+```
+
+`co_await redis.eval<long long>(script, {key}, {token})` is such a line, and so is a call that takes a
+`std::vector<std::string>{...}` written there. A list of numbers compiles. GCC 14 and Clang 22 compile every form, and a
+program written against qb 3.3.0 meets the crash too: it is the **compiler's defect, not qb's**, and qb does not work around
+it, for the reason given above. qb itself and its tests build with GCC 13 (a row of the CI matrix); the integration tests of
+`qbm-redis` and seven programs of `qb-examples` do not. x86_64 has **not** been verified, and no upstream bug number is
+recorded here.
+
+If you are pinned to GCC 13, name the list before awaiting -- `std::vector<std::string> keys{key};
+auto reply = co_await redis.eval<long long>(script, keys, args);` -- or keep the call and await it on the next line.
+
 ## Dependencies
 
 qb resolves dependencies in three ways. Most builds need nothing installed beyond a compiler and CMake.
