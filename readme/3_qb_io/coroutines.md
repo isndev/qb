@@ -216,7 +216,7 @@ auto wait = wait_for_io(fd, EV_READ | EV_WRITE);
 co_await wait;                      // resume on either one: wait.revents_ says which
 ```
 
-Note what `wait_readable` takes: a **raw descriptor**. A descriptor the loop gives up, a closed one say, ends the wait too, with `EV_ERROR` in `revents_`: the next call on the descriptor says why. It is the coroutine layer's only entry into the network stack, and it is one level below sessions and protocols — see [what has no coroutine form](./gaps.md) for the list of things that therefore have no awaiter.
+Note what `wait_readable` takes: a **raw descriptor**. A descriptor the loop gives up ends the wait too, with `EV_ERROR` in `revents_`: the next call on the descriptor says why. A closed one is a fault of the program, on which a build with assertions stops. It is the coroutine layer's only entry into the network stack, and it is one level below sessions and protocols — see [what has no coroutine form](./gaps.md) for the list of things that therefore have no awaiter.
 
 ### Bridging a callback API
 

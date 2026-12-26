@@ -10,9 +10,9 @@ policy.
 ### Added
 
 - **A coroutine's wait for a socket tells what ended it (Huly QB-1326).** `co_await wait_for_io(fd, EV_READ | EV_WRITE)`
-  resumed on either event and did not say which, nor that the loop had given the descriptor up, a closed one say. The
-  wait keeps them in `revents_`, with `EV_ERROR` for a descriptor given up; it is read on a wait kept in a local, and it
-  is 0 when the coroutine was resumed by anything else. The size of `socket_awaiter` is the same.
+  resumed on either event and did not say which, nor that the loop had given the descriptor up. The wait keeps them in
+  `revents_`, with `EV_ERROR` for a descriptor given up; it is read on a wait kept in a local, and it is 0 when the
+  coroutine was resumed by anything else. The size of `socket_awaiter` is the same.
 
 - **`tcp::connect_with_socket()` takes `verify_peer` (Huly QB-1284).** The awaited connect on a socket of yours now
   takes `verify_peer` as its last argument, as the other connects do. It defaults to `true`, and a call written for

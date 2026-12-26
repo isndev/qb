@@ -567,8 +567,8 @@ struct socket_awaiter : awaiter_base {
     /**
      * @brief The events that ended the wait
      *
-     * Those of `events_` that came, and `EV_ERROR` beside them when the loop gave the descriptor up, a closed one say.
-     * 0 until then, and for a coroutine resumed by anything else than its descriptor.
+     * Those of `events_` that came, and `EV_ERROR` beside them when the loop gave the descriptor up (on a closed one a build
+     * with assertions stops instead). 0 until then, and for a coroutine resumed by anything else than its descriptor.
      */
     int revents_ = 0;
 

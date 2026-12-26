@@ -853,22 +853,21 @@ TEST_F(CoroutineAwaiterTests, ASocketWaitResumedByItsHandleLeavesTheSuspendedSet
 
 /**
  * @test socket_awaiter: the wait tells what ended it (Huly QB-1326)
- * @brief One end of a socket pair, waited for both ways: writable alone, then readable too. A descriptor the loop cannot
- *        watch ends the wait with EV_ERROR, and a coroutine resumed by its handle reads no event.
+ * @brief One end of a socket pair, waited for both ways: writable alone, then readable too. A descriptor the loop gives up
+ *        ends the wait with EV_ERROR, and a coroutine resumed by its handle reads no event. The loop is not given a closed
+ *        descriptor for that: its backends stop a build with assertions there. The case does what the loop does next, it
+ *        stops the watcher and feeds it the error.
  */
 TEST_F(CoroutineAwaiterTests, ASocketWaitTellsWhatEndedIt) {
-    int fds[2], refused[2];
+    int fds[2];
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-    ASSERT_EQ(::pipe(refused), 0);
-    ::close(refused[0]);
-    ::close(refused[1]); // a number no descriptor has: the loop's backend refuses it
 
     std::vector<int>                            events;
     socket_awaiter                             *parked  = nullptr;
     auto                                        told    = &events;
     auto                                        waiting = &parked;
     const qb::io::test::coroutine_scope_cleanup cleanup_events;
-    coro_scheduler().spawn([told, waiting, own = fds[0], peer = fds[1], none = refused[0]]() -> task<void> {
+    coro_scheduler().spawn([told, waiting, own = fds[0], peer = fds[1]]() -> task<void> {
         auto either = wait_for_io(own, EV_READ | EV_WRITE);
         co_await either;
         told->push_back(either.revents_);
@@ -877,16 +876,20 @@ TEST_F(CoroutineAwaiterTests, ASocketWaitTellsWhatEndedIt) {
         auto both = wait_for_io(own, EV_READ | EV_WRITE);
         co_await both;
         told->push_back(both.revents_);
-        auto gone = wait_readable(none);
-        co_await gone;
-        told->push_back(gone.revents_);
-        auto silent = wait_readable(peer); // nothing comes
+        auto given_up = wait_readable(peer); // nothing comes
+        *waiting      = &given_up;
+        co_await given_up;
+        told->push_back(given_up.revents_);
+        auto silent = wait_readable(peer);
         *waiting    = &silent;
         co_await silent;
         told->push_back(silent.revents_);
     });
 
     ASSERT_TRUE(pump_until([&] { return parked != nullptr; }));
+    ev_io_stop(parked->loop_, &parked->watcher_);
+    ev_feed_event(parked->loop_, &parked->watcher_, EV_ERROR | EV_READ | EV_WRITE);
+    ASSERT_TRUE(pump_until([&] { return events.size() == 3; }));
     coro_scheduler().schedule_resume(parked->handle_);
     ASSERT_TRUE(pump_until([&] { return events.size() == 4; }));
     EXPECT_EQ(events[0], EV_WRITE);
