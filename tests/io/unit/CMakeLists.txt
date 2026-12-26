@@ -247,6 +247,8 @@ endif ()
 # (tests/shared/qb_test_global_allocation.h), registered where a program can replace them -- global-allocation's gate (below).
 if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
          AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qb_add_test(MODULE qb-io TIER unit NAME channel-refusal         SOURCES coroutine/channel-refusal.cpp
+                DEPENDS ${PROJECT_NAME} LABELS coroutine)
     qb_add_test(MODULE qb-io TIER unit NAME scheduler-refusal       SOURCES coroutine/scheduler-refusal.cpp           DEPENDS ${PROJECT_NAME} LABELS coroutine)
     # suspension-tracking-refusal (Huly QB-1284): set_suspension_tracking(true) refused each of its allocations in turn
     # answers false and leaves nothing behind, and the recorder it makes when granted is the coroutine a task's awaiter
