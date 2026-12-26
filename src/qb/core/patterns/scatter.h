@@ -176,6 +176,40 @@ quorum_wake(quorum_state<E> &st) noexcept {
         qb::io::async::schedule_via_current(std::exchange(st.cont, {}));
 }
 
+// A target that will not answer: counted, its error kept if it is the first, the quorum decided once those that are left
+// could not reach `need`. Called from a `catch` only.
+template <typename E>
+inline void
+quorum_missed(quorum_state<E> &st) noexcept {
+    if (st.done)
+        return;
+    if (!st.error)
+        st.error = std::current_exception();
+    if (++st.fail > st.total - st.need) {
+        st.done = true;
+        quorum_wake(st);
+    }
+}
+
+// Asks one target and folds the outcome into the shared state, waking the parked quorum once it is decided.
+template <typename E>
+qb::io::async::task<void>
+quorum_collect(qb::ScopedCoroContext ctx, qb::ActorId target, E req, qb::duration timeout, std::shared_ptr<quorum_state<E>> st) {
+    qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its own alignment on clang < 22
+    try {
+        E r = co_await qb::ask<E>(ctx, target, std::move(req), timeout);
+        if (!st->done) {
+            st->results.emplace_back(std::move(r));
+            if (++st->ok >= st->need) {
+                st->done = true;
+                quorum_wake(*st);
+            }
+        }
+    } catch (...) {
+        quorum_missed(*st);
+    }
+}
+
 // Parks the ask_quorum coroutine until the shared state is `done` (set by a collector).
 template <typename E>
 struct quorum_awaiter {
@@ -241,8 +275,8 @@ struct quorum_awaiter {
  * @param timeout Per-ask timeout.
  * @return `task<std::vector<E>>` — exactly `k` filled response envelopes, in completion order
  *         (fastest first). An empty vector if `k == 0` or there are no targets.
- * @throws qb::io::async::timeout_error if the quorum becomes **unreachable** (too many targets
- *         failed/timed out for `k` successes to be possible) — carries the first underlying error.
+ * @throws The first failure of a target, as it is, once the quorum is **unreachable** (too many failed for `k` successes
+ *         to be possible): a `timeout_error` for one that did not answer, `std::bad_alloc` for one that could not be asked.
  * @throws qb::io::async::cancelled_error if the actor is killed while waiting.
  * @details Fills the gap between `ask_any` (k = 1) and `ask_all` (k = N): replicated reads /
  *          quorum writes that need a majority. Surplus replies beyond `k` are dropped (their asks
@@ -266,32 +300,15 @@ ask_quorum(qb::ScopedCoroContext ctx, std::vector<qb::ActorId> targets, std::siz
     st->need  = k;
     st->total = n;
     st->results.reserve(k);
-    // One collector per target (lambda-safe spawn — closure owned, no trailing `()`): await the
-    // scope-bound ask, fold the outcome into the shared state, wake the parked quorum when decided.
+    // One collector per target. One that cannot start is a target that will not answer (Huly QB-1284).
     for (auto const target : targets) {
-        qb::io::async::coro_scheduler().spawn([ctx, target, req, timeout, st]() -> qb::io::async::task<void> {
-            try {
-                E r = co_await qb::ask<E>(ctx, target, req, timeout);
-                if (!st->done) {
-                    st->results.emplace_back(std::move(r));
-                    if (++st->ok >= st->need) {
-                        st->done = true;
-                        detail::quorum_wake(*st);
-                    }
-                }
-            } catch (...) {
-                if (!st->done) {
-                    // First real error (not a kill) — surfaced if the quorum proves unreachable.
-                    if (!st->error)
-                        st->error = std::current_exception();
-                    // Unreachable once even all remaining successes could not reach `need`.
-                    if (++st->fail > st->total - st->need) {
-                        st->done = true;
-                        detail::quorum_wake(*st);
-                    }
-                }
-            }
-        });
+        try {
+            qb::io::async::coro_scheduler().spawn(detail::quorum_collect<E>(ctx, target, req, timeout, st));
+        } catch (...) {
+            detail::quorum_missed(*st);
+            if (st->done)
+                break; // no quorum left to wait for: the others are not asked
+        }
     }
     co_return co_await detail::quorum_awaiter<E>{st, ctx.token()};
 }

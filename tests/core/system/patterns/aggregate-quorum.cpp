@@ -19,6 +19,7 @@
  *   - UNREACHABLE: 2 repliers + 3 silent → quorum of 3 impossible → timeout_error, no result;
  *   - CANCEL: killed while parked on silent targets → cancelled_error (not timeout);
  *   - EDGES: k == 0 resolves immediately with an empty vector (no wait); k > n clamps to n;
+ *   - REFUSED: a target that cannot be asked, for want of memory, is one that will not answer: the quorum ends;
  *   - FRAME RECLAIM: a completed quorum leaves the coroutine-frame allocator balanced (the awaiter
  *     plus all N collectors are reclaimed) — caught via the thread-local live_frames invariant.
  *
@@ -39,9 +40,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <new>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include "../../shared/ProbeResponders.h"
+#include "qb_test_global_allocation.h"
 
 using namespace qb;
 using namespace std::chrono_literals;
@@ -314,4 +318,133 @@ TEST(AskQuorum, AwaiterIsNeitherCopyableNorMovable) {
     using quorum_t = qb::detail::quorum_awaiter<Probe>;
     static_assert(!std::is_copy_constructible_v<quorum_t> && !std::is_move_constructible_v<quorum_t>);
     static_assert(!std::is_copy_assignable_v<quorum_t> && !std::is_move_assignable_v<quorum_t>);
+}
+
+// ===========================================================================
+// Refused the memory to ask one target, a quorum counts it as one that will not answer: it goes on with the others, and ends
+// when they are too few. It waited for ever, that target never asked and no timeout running (Huly QB-1284).
+// ===========================================================================
+namespace aggregate_quorum_test {
+thread_local std::size_t refuse = 0; ///< n: this thread's n-th allocation from now is refused; 0: none is, or it was
+} // namespace aggregate_quorum_test
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    return aggregate_quorum_test::refuse == 0 || --aggregate_quorum_test::refuse != 0;
+}
+
+/// Answers nothing, and counts what it was asked.
+class SilentCounter : public qb::Actor {
+public:
+    static inline int asked = 0;
+
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Probe>(*this);
+        co_return true;
+    }
+    void
+    on(Probe &) {
+        ++asked;
+    }
+};
+
+class QuorumRefused : public qb::Actor {
+    qb::ActorId _silent, _fast;
+
+    static qb::io::async::task<void>
+    arm(std::size_t nth) {
+        aggregate_quorum_test::refuse = nth;
+        co_return;
+    }
+    static qb::io::async::task<void>
+    look() {
+        reached = std::exchange(aggregate_quorum_test::refuse, 0) == 0;
+        co_return;
+    }
+    /// Queued behind the coroutine that asks its quorum: what it queues runs behind what the quorum queued.
+    static qb::io::async::task<void>
+    look_behind() {
+        qb::io::async::coro_scheduler().spawn(look());
+        co_return;
+    }
+
+    enum class refused { nothing, once_queued, while_asking };
+    void
+    ask(std::vector<qb::ActorId> targets, refused what, std::size_t nth = 0) {
+        spawn([targets = std::move(targets), what, nth](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            auto const mine = targets; // the frame's own
+            if (what == refused::once_queued)
+                qb::io::async::coro_scheduler().spawn(arm(nth)); // runs before what the quorum queues
+            else if (what == refused::while_asking)
+                aggregate_quorum_test::refuse = nth;
+            try {
+                answers = (co_await qb::ask_quorum(ctx, mine, 1, Probe{10}, 60s)).size();
+            } catch (...) {
+            }
+            ++ended;
+        });
+        if (what != refused::nothing)
+            qb::io::async::coro_scheduler().spawn(look_behind());
+    }
+
+public:
+    static inline bool        reached = false;
+    static inline std::size_t answers = 0;
+    static inline int         ended = 0, without_one = 0;
+    static inline bool        left_waiting = true;
+
+    QuorumRefused(qb::ActorId silent, qb::ActorId fast)
+        : _silent(silent)
+        , _fast(fast) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Probe>(*this);
+        spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            // A coroutine takes a frame kept from an earlier one while there is any: quorums left waiting take them all.
+            constexpr int waiting = 256;
+            for (int i = 0; i < waiting; ++i)
+                ask({_silent}, refused::nothing);
+            co_await ctx.sleep(1ms);
+            ask({_silent}, refused::once_queued, 1);
+            for (int turn = 0; turn < 200 && ended == 0 && SilentCounter::asked <= waiting; ++turn)
+                co_await ctx.sleep(5ms);
+            left_waiting = ended == 0 && SilentCounter::asked <= waiting;
+            // Each allocation of a quorum in turn, two targets asked and one answer enough.
+            for (std::size_t nth = 1; nth <= 16; ++nth) {
+                auto const before = ended;
+                answers           = 0;
+                ask({_silent, _fast}, refused::while_asking, nth);
+                for (int turn = 0; turn < 200 && ended == before; ++turn)
+                    co_await ctx.sleep(5ms);
+                EXPECT_EQ(ended, before + 1) << "allocation " << nth << ": the quorum waits";
+                without_one += reached && answers == 1;
+            }
+            qb::Main::stop();
+        });
+        co_return true;
+    }
+    void
+    on(Probe &e) {
+        resolve_ask(e);
+    }
+};
+
+TEST(AskQuorum, ATargetThatCannotBeAskedIsOneThatWillNotAnswer) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none refused";
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
+#endif
+    QuorumRefused::ended = QuorumRefused::without_one = SilentCounter::asked = 0;
+    QuorumRefused::left_waiting                                              = true;
+    qb::Main   main;
+    auto const silent = main.addActor<SilentCounter>(0);
+    auto const fast   = main.addActor<FastResponder>(0);
+    main.addActor<QuorumRefused>(0, silent, fast);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_FALSE(QuorumRefused::left_waiting) << "the quorum waits for a target nobody asked";
+    EXPECT_GE(QuorumRefused::without_one, 1) << "no quorum went on without the target it could not ask";
 }
